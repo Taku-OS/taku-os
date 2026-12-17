@@ -1,11 +1,10 @@
 package org.taku.actionrecorder
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.net.Uri
@@ -14,37 +13,53 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
-import android.text.SpannableString
 import android.text.TextUtils
-import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
-import android.widget.Button
-import android.widget.EditText
+import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
-import android.widget.Toast
 import java.text.DateFormat
 import java.util.Date
 import java.util.UUID
 import java.util.concurrent.Executors
+import org.agentos.design.TakuBottomSheet
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuButtonSize
+import org.agentos.design.TakuColor
+import org.agentos.design.TakuDialog
+import org.agentos.design.TakuHeader
+import org.agentos.design.TakuIcon
+import org.agentos.design.TakuListGroup
+import org.agentos.design.TakuListRow
+import org.agentos.design.TakuListRowType
+import org.agentos.design.TakuMenuAction
+import org.agentos.design.TakuMenuItem
+import org.agentos.design.TakuPopupMenu
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuShapes
+import org.agentos.design.TakuSize
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuText
+import org.agentos.design.TakuTextField
+import org.agentos.design.TakuToast
+import org.agentos.design.TakuToastTone
+import org.agentos.design.TakuToggle
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * Action Recorder: preinstalled launcher app for recording, editing, testing, running, and
- * repairing Taku Shortcuts, styled strictly with Taku OS design foundations (`taku_colors.xml`,
- * Space Grotesk / Hanken Grotesk, `#F1F1F3` wall, `#FFFFFF` hairline-bordered cards, `#1B1B1B`
- * primary ink, and `#FF5A1F` Taku Orange recording accent).
+ * repairing Taku Shortcuts, built on the Taku design system (`org.agentos.design`, see
+ * [RecorderStyle]): its semantic colors in light and dark, type, spacing, radii, icon buttons,
+ * toggles, list groups, fields, dialogs, sheets, popup menus and toasts.
  */
 class ActionRecorderActivity : Activity() {
     companion object {
@@ -96,6 +111,7 @@ class ActionRecorderActivity : Activity() {
     private lateinit var rootContainer: LinearLayout
     private lateinit var statusBannerBox: LinearLayout
     private lateinit var statusBannerText: TextView
+    private lateinit var statusBannerDot: View
     private var lastRenderedScreen: Screen? = null
     private var bannerIsError: Boolean = false
     private val dismissBannerRunnable = Runnable {
@@ -166,37 +182,39 @@ class ActionRecorderActivity : Activity() {
 
         outerContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(style.wall)
-            setPadding(style.dp(16), style.dp(16), style.dp(16), style.dp(16))
+            setPadding(style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.STANDARD))
         }
         outerContainer.setOnApplyWindowInsetsListener { view, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars())
             view.setPadding(
-                style.dp(16) + bars.left,
-                style.dp(16) + bars.top,
-                style.dp(16) + bars.right,
-                style.dp(16) + bars.bottom,
+                style.dp(TakuSpace.STANDARD) + bars.left,
+                style.dp(TakuSpace.STANDARD) + bars.top,
+                style.dp(TakuSpace.STANDARD) + bars.right,
+                style.dp(TakuSpace.STANDARD) + bars.bottom,
             )
             insets
         }
 
-        statusBannerText = style.bodyText("", 14f, style.ink).apply {
+        statusBannerText = style.bodyText("", TakuText.BODY_14_COMPACT, style.colors.labelsPrimary).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
+        statusBannerDot = style.dot(style.colors.accentsBrand)
+        // A persistent, dismissible notice: the library's toast is a single-line timed pill, so the
+        // banner takes the toast's tone dot and surface (control fill under the popup surface).
         statusBannerBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(style.dp(14), style.dp(4), style.dp(4), style.dp(4))
-            background = style.shape(style.surface, 12, style.border)
+            setPadding(style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.TIGHT), style.dp(TakuSpace.TIGHT), style.dp(TakuSpace.TIGHT))
             visibility = View.GONE
-            addView(statusBannerText, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(4) })
+            addView(statusBannerDot, style.dotParams(TakuSpace.SMALL))
+            addView(statusBannerText, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.TIGHT) })
             addView(
-                style.iconButton(RecorderGlyph.CLOSE, "Dismiss notice", RecorderStyle.IconTone.GHOST) {
+                style.action(RecorderGlyph.CLOSE, "Dismiss notice", TakuButtonHierarchy.TERTIARY) {
                     showBanner(null)
                 },
             )
         }
-        outerContainer.addView(statusBannerBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(12) })
+        outerContainer.addView(statusBannerBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.REGULAR) })
 
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -211,10 +229,47 @@ class ActionRecorderActivity : Activity() {
         }
         outerContainer.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(outerContainer)
+        applyAppearance()
 
         handleIncomingIntent(intent)
         if (screen == Screen.LIBRARY) render()
         refreshLibrary()
+    }
+
+    /**
+     * The activity handles uiMode itself (manifest configChanges), so a light/dark switch rebuilds
+     * the style and redraws the current screen in the new appearance; library components restyle
+     * themselves.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val next = RecorderStyle(this)
+        if (next.dark == style.dark) return
+        style = next
+        applyAppearance()
+        if (statusBannerBox.visibility == View.VISIBLE) styleBanner(bannerIsError)
+        render()
+    }
+
+    private fun applyAppearance() {
+        outerContainer.setBackgroundColor(style.colors.backgroundsPrimary)
+        val light = if (style.dark) 0 else
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(
+            light,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+        )
+    }
+
+    private fun styleBanner(isError: Boolean) {
+        statusBannerText.setTextColor(if (isError) style.colors.labelsDestructive else style.colors.labelsPrimary)
+        statusBannerDot.background = TakuShapes.fill(this, if (isError) style.colors.accentsRed else style.colors.accentsBrand, TakuRadius.FULL)
+        statusBannerBox.background = android.graphics.drawable.LayerDrawable(
+            arrayOf(
+                TakuShapes.fill(this, style.colors.fillsControlBackground, TakuRadius.CARDS_AND_MENUS),
+                TakuShapes.fill(this, style.colors.overlaysPopupSurface, TakuRadius.CARDS_AND_MENUS),
+            ),
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -296,12 +351,7 @@ class ActionRecorderActivity : Activity() {
             } else {
                 bannerIsError = isError
                 statusBannerText.text = message
-                statusBannerText.setTextColor(if (isError) style.error else style.ink)
-                statusBannerBox.background = if (isError) {
-                    style.shape(style.errorSurface, 12, style.error)
-                } else {
-                    style.shape(style.surface, 12, style.border)
-                }
+                styleBanner(isError)
                 statusBannerBox.visibility = View.VISIBLE
                 if (autoDismiss) {
                     main.postDelayed(dismissBannerRunnable, 4500L)
@@ -333,22 +383,22 @@ class ActionRecorderActivity : Activity() {
         activeRunPreviewPlaceholder = null
         val header = row().apply { gravity = Gravity.CENTER_VERTICAL }
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleCol.addView(style.displayTitle(getString(R.string.app_name), 28f))
+        titleCol.addView(style.pageTitle(getString(R.string.app_name)))
         titleCol.addView(
             style.metaText("Multi-app flows, AI steps & autonomous triggers")
-                .apply { setPadding(0, style.dp(4), 0, 0) },
+                .apply { setPadding(0, style.dp(TakuSpace.TIGHT), 0, 0) },
         )
-        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(12) })
+        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.REGULAR) })
         header.addView(
-            style.iconButton(
+            style.action(
                 RecorderGlyph.ADD,
                 getString(R.string.new_shortcut),
-                RecorderStyle.IconTone.PRIMARY_INK,
+                TakuButtonHierarchy.PRIMARY,
             ) {
                 openNewShortcutChooser()
             },
         )
-        rootContainer.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(20) })
+        rootContainer.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.RELAXED) })
 
         // Active / latest run receipt card with explicit section context
         activeRunReceipt?.let { receipt ->
@@ -366,10 +416,10 @@ class ActionRecorderActivity : Activity() {
             rootContainer.addView(style.sectionLabel("Shortcuts · ${shortcuts.size}"), sectionParams())
             if (shortcuts.isEmpty()) {
                 val emptyCard = style.card()
-                emptyCard.addView(style.titleText("No shortcuts yet", 16f))
+                emptyCard.addView(style.titleText("No shortcuts yet"))
                 emptyCard.addView(
                     style.metaText("Tap + to open an installed app on a background screen and record its steps.")
-                        .apply { setPadding(0, style.dp(4), 0, 0) },
+                        .apply { setPadding(0, style.dp(TakuSpace.TIGHT), 0, 0) },
                 )
                 rootContainer.addView(emptyCard, cardParams())
             } else {
@@ -379,7 +429,7 @@ class ActionRecorderActivity : Activity() {
             }
         }
 
-        // Autonomous Triggers section (hairline-divided card)
+        // Autonomous Triggers section (settings group of rows)
         if (triggers.isNotEmpty()) {
             val trigHeader = row().apply { gravity = Gravity.CENTER_VERTICAL }
             trigHeader.addView(
@@ -387,36 +437,19 @@ class ActionRecorderActivity : Activity() {
                 LinearLayout.LayoutParams(0, -2, 1f),
             )
             trigHeader.addView(
-                style.iconButton(
+                style.action(
                     RecorderGlyph.REFRESH,
                     "Evaluate triggers now",
-                    RecorderStyle.IconTone.GHOST,
+                    TakuButtonHierarchy.TERTIARY,
                 ) { evaluateTriggersNow() },
             )
-            rootContainer.addView(
-                trigHeader,
-                LinearLayout.LayoutParams(-1, -2).apply {
-                    topMargin = style.dp(4)
-                    bottomMargin = style.dp(2)
-                },
-            )
-            val trigCard = style.card(paddingDp = 0)
-            for ((idx, trig) in triggers.withIndex()) {
-                trigCard.addView(buildTriggerRow(trig))
-                if (idx < triggers.lastIndex) {
-                    trigCard.addView(
-                        style.hairline(),
-                        LinearLayout.LayoutParams(-1, style.dp(1)).apply {
-                            marginStart = style.dp(16)
-                            marginEnd = style.dp(16)
-                        },
-                    )
-                }
-            }
-            rootContainer.addView(trigCard, cardParams())
+            rootContainer.addView(trigHeader, groupHeaderParams())
+            val trigGroup = TakuListGroup(this)
+            for (trig in triggers) trigGroup.addRow(buildTriggerRow(trig))
+            rootContainer.addView(trigGroup, cardParams())
         }
 
-        // Drafts grouped in a single hairline-divided white card (matches Recent runs)
+        // Drafts grouped in one settings group (matches Recent runs)
         if (drafts.isNotEmpty()) {
             val draftsHeader = row().apply { gravity = Gravity.CENTER_VERTICAL }
             draftsHeader.addView(
@@ -424,55 +457,32 @@ class ActionRecorderActivity : Activity() {
                 LinearLayout.LayoutParams(0, -2, 1f),
             )
             draftsHeader.addView(
-                style.iconButton(
+                style.action(
                     RecorderGlyph.TRASH,
                     "Clear all drafts",
-                    RecorderStyle.IconTone.DANGER_GHOST,
+                    TakuButtonHierarchy.TERTIARY,
+                    destructiveGlyph = true,
                 ) {
                     confirmClearAllDrafts()
                 },
             )
-            rootContainer.addView(
-                draftsHeader,
-                LinearLayout.LayoutParams(-1, -2).apply {
-                    topMargin = style.dp(4)
-                    bottomMargin = style.dp(2)
-                },
-            )
-            val draftsCard = style.card(paddingDp = 0)
-            for ((idx, draft) in drafts.withIndex()) {
-                draftsCard.addView(buildDraftRow(draft))
-                if (idx < drafts.lastIndex) {
-                    draftsCard.addView(
-                        style.hairline(),
-                        LinearLayout.LayoutParams(-1, style.dp(1)).apply {
-                            marginStart = style.dp(16)
-                            marginEnd = style.dp(16)
-                        },
-                    )
-                }
-            }
-            rootContainer.addView(draftsCard, cardParams())
+            rootContainer.addView(draftsHeader, groupHeaderParams())
+            val draftsGroup = TakuListGroup(this)
+            for (draft in drafts) draftsGroup.addRow(buildDraftRow(draft))
+            rootContainer.addView(draftsGroup, cardParams())
         }
 
-        // Recent runs grouped in a single white card with hairline dividers (Taku settings style)
+        // Recent runs grouped in one settings group (title, rows, dividers)
         if (recentRuns.isNotEmpty()) {
-            rootContainer.addView(style.sectionLabel("Recent runs"), sectionParams())
-            val groupCard = style.card(paddingDp = 0)
-            val shown = recentRuns.take(8)
-            for ((idx, run) in shown.withIndex()) {
-                groupCard.addView(buildRecentRunRow(run))
-                if (idx < shown.lastIndex) {
-                    groupCard.addView(
-                        style.hairline(),
-                        LinearLayout.LayoutParams(-1, style.dp(1)).apply {
-                            marginStart = style.dp(16)
-                            marginEnd = style.dp(16)
-                        },
-                    )
-                }
-            }
-            rootContainer.addView(groupCard, cardParams())
+            val runsGroup = TakuListGroup(this).apply { setTitle("Recent runs") }
+            for (run in recentRuns.take(8)) runsGroup.addRow(buildRecentRunRow(run))
+            rootContainer.addView(
+                runsGroup,
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = style.dp(TakuSpace.INTERMEDIATE)
+                    bottomMargin = style.dp(TakuSpace.REGULAR)
+                },
+            )
         }
     }
 
@@ -488,52 +498,52 @@ class ActionRecorderActivity : Activity() {
 
         val headRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
         val dotColor = when (status) {
-            "succeeded" -> style.successStrong
-            "failed" -> style.error
-            "cancelled" -> style.subtle
-            else -> style.brand
+            "succeeded" -> style.colors.accentsGreen
+            "failed" -> style.colors.accentsRed
+            "cancelled" -> style.colors.labelsTertiary
+            else -> style.colors.accentsBrand
         }
-        headRow.addView(style.dot(dotColor, 8), LinearLayout.LayoutParams(style.dp(8), style.dp(8)).apply { marginEnd = style.dp(8) })
-        headRow.addView(style.titleText(title, 16f), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) })
-        val (badgeBg, badgeFg, badgeLabel) = when (status) {
-            "succeeded" -> Triple(style.successSurface, style.successStrong, "Done")
-            "failed" -> Triple(style.errorSurface, style.error, "Needs attention")
-            "cancelled" -> Triple(style.control, style.muted, "Cancelled")
-            "stopping" -> Triple(style.peach, style.ink, "Stopping")
-            else -> Triple(style.peach, style.ink, "Running")
+        headRow.addView(style.dot(dotColor), style.dotParams(TakuSpace.SMALL))
+        headRow.addView(style.titleText(title, TakuText.LABEL_16), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) })
+        val (badgeTone, badgeLabel) = when (status) {
+            "succeeded" -> RecorderStyle.Tone.POSITIVE to "Done"
+            "failed" -> RecorderStyle.Tone.CRITICAL to "Needs attention"
+            "cancelled" -> RecorderStyle.Tone.MUTED to "Cancelled"
+            "stopping" -> RecorderStyle.Tone.BRAND to "Stopping"
+            else -> RecorderStyle.Tone.BRAND to "Running"
         }
-        headRow.addView(style.pillBadge(badgeLabel, badgeBg, badgeFg))
+        headRow.addView(style.tag(badgeLabel, badgeTone))
         if (!terminal) {
             headRow.addView(
-                style.iconButton(
+                style.action(
                     RecorderGlyph.STOP,
                     getString(R.string.cancel_run),
-                    RecorderStyle.IconTone.DANGER,
+                    TakuButtonHierarchy.DESTRUCTIVE,
                 ) { cancelRun(runId) },
-                LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginStart = style.dp(4) },
+                touchSlotParams(marginStart = TakuSpace.TIGHT),
             )
         } else {
             if (status == "failed" && scId.isNotEmpty() && scRev > 0) {
                 headRow.addView(
-                    style.iconButton(
+                    style.action(
                         RecorderGlyph.TUNE,
                         getString(R.string.repair_shortcut),
-                        RecorderStyle.IconTone.BRAND,
+                        TakuButtonHierarchy.ATTENTION,
                     ) { startRepairFromRun(scId, scRev, failedStep) },
-                    LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginStart = style.dp(4) },
+                    touchSlotParams(marginStart = TakuSpace.TIGHT),
                 )
             }
             headRow.addView(
-                style.iconButton(
+                style.action(
                     RecorderGlyph.CLOSE,
                     "Dismiss result",
-                    RecorderStyle.IconTone.GHOST,
+                    TakuButtonHierarchy.TERTIARY,
                 ) {
                     activeRunId = null
                     activeRunReceipt = null
                     render()
                 },
-                LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginStart = style.dp(2) },
+                touchSlotParams(marginStart = TakuSpace.EXTRA_TIGHT),
             )
         }
         card.addView(headRow)
@@ -542,15 +552,15 @@ class ActionRecorderActivity : Activity() {
         if (!terminal) {
             activeRunRenderedId = runId
             val stepText = formatRunningStepSummary(receipt)
-            val stepLabel = style.metaText(stepText, style.muted).apply {
-                setPadding(0, style.dp(6), 0, style.dp(10))
+            val stepLabel = style.metaText(stepText, style.colors.labelsSecondary).apply {
+                setPadding(0, style.dp(TakuSpace.COMPACT), 0, style.dp(TakuSpace.INTERMEDIATE))
             }
             activeRunStepView = stepLabel
             card.addView(stepLabel)
 
             // Embedded live background-screen viewer so the user can watch the shortcut run in real time.
             val stage = FrameLayout(this).apply {
-                background = style.shape(0xFF141416.toInt(), 14)
+                background = TakuShapes.fill(this@ActionRecorderActivity, style.stage.backgroundsCanvas, TakuRadius.MEDIUM_ELEMENTS)
                 clipToOutline = true
             }
             val img = ImageView(this).apply {
@@ -560,7 +570,7 @@ class ActionRecorderActivity : Activity() {
             activeRunPreviewImage = img
             stage.addView(img, FrameLayout.LayoutParams(-1, -1))
 
-            val placeholder = style.metaText("Starting background screen…", 0xAAFFFFFF.toInt()).apply {
+            val placeholder = style.metaText("Starting background screen…", style.stage.labelsTertiary).apply {
                 gravity = Gravity.CENTER
             }
             activeRunPreviewPlaceholder = placeholder
@@ -569,26 +579,18 @@ class ActionRecorderActivity : Activity() {
             val livePill = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = style.shape(0xB81B1B1B.toInt(), 999)
-                setPadding(style.dp(9), style.dp(4), style.dp(10), style.dp(4))
+                background = TakuShapes.fill(this@ActionRecorderActivity, style.stage.backgroundsTranslucentPrimary, TakuRadius.FULL)
+                setPadding(style.dp(TakuSpace.SMALL), style.dp(TakuSpace.TIGHT), style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.TIGHT))
             }
             livePill.addView(
-                style.dot(style.brand, 7),
-                LinearLayout.LayoutParams(style.dp(7), style.dp(7)).apply { marginEnd = style.dp(6) },
+                style.dot(style.colors.accentsBrand), style.dotParams(TakuSpace.COMPACT),
             )
-            livePill.addView(
-                TextView(this).apply {
-                    text = "LIVE · Background screen"
-                    textSize = 11f
-                    typeface = style.medium
-                    setTextColor(0xFFFFFFFF.toInt())
-                },
-            )
+            livePill.addView(style.text("LIVE · Background screen", TakuText.LABEL_12, style.stage.labelsPrimary))
             stage.addView(
                 livePill,
                 FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
-                    topMargin = style.dp(10)
-                    marginStart = style.dp(10)
+                    topMargin = style.dp(TakuSpace.INTERMEDIATE)
+                    marginStart = style.dp(TakuSpace.INTERMEDIATE)
                 },
             )
             card.addView(stage, LinearLayout.LayoutParams(-1, style.dp(340)))
@@ -603,48 +605,42 @@ class ActionRecorderActivity : Activity() {
                 val healBanner = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = style.shape(style.peach, 12, style.brand)
-                    setPadding(style.dp(12), style.dp(10), style.dp(10), style.dp(10))
+                    background = TakuShapes.fill(
+                        this@ActionRecorderActivity,
+                        style.colors.fillsInsetContentBackground,
+                        TakuRadius.MEDIUM_ELEMENTS,
+                        style.colors.accentsBrand,
+                        TakuSize.DIVIDER,
+                    )
+                    setPadding(style.dp(TakuSpace.REGULAR), style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.INTERMEDIATE))
                 }
                 val healCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 healCol.addView(
                     style.titleText(
                         "Self-healed ${healedArr.length()} selector${if (healedArr.length() > 1) "s" else ""}",
-                        14f,
+                        TakuText.LABEL_14,
                     ),
                 )
                 val firstHeal = healedArr.optJSONObject(0)
                 val healDesc = if (firstHeal != null) {
                     "Step ${firstHeal.optString("stepId")} · ${Math.round(firstHeal.optDouble("confidence", 0.0) * 100)}% match"
                 } else "Drifted UI control matched automatically"
-                healCol.addView(style.metaText(healDesc, style.ink))
-                healBanner.addView(healCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) })
+                healCol.addView(style.metaText(healDesc, style.colors.labelsPrimary))
+                healBanner.addView(healCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) })
                 if (scId.isNotEmpty() && scRev > 0) {
-                    val applyBtn = TextView(this).apply {
-                        text = "Update"
-                        textSize = 13f
-                        typeface = style.medium
-                        setTextColor(style.surface)
-                        background = style.ripple(style.ink, 999)
-                        setPadding(style.dp(12), style.dp(7), style.dp(12), style.dp(7))
-                        setOnClickListener { applyHealedSelectors(scId, scRev, runId) }
+                    val applyBtn = style.button("Update", TakuButtonHierarchy.PRIMARY) {
+                        applyHealedSelectors(scId, scRev, runId)
                     }
                     healBanner.addView(applyBtn)
                 }
                 card.addView(
                     healBanner,
-                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = style.dp(10) },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = style.dp(TakuSpace.INTERMEDIATE) },
                 )
             }
             val outputs = receipt.optJSONObject("outputs")
             if (outputs != null && outputs.length() > 0) {
-                card.addView(
-                    style.hairline(),
-                    LinearLayout.LayoutParams(-1, style.dp(1)).apply {
-                        topMargin = style.dp(10)
-                        bottomMargin = style.dp(6)
-                    },
-                )
+                card.addView(style.divider(), style.dividerParams(top = TakuSpace.INTERMEDIATE, bottom = TakuSpace.COMPACT))
                 val outKeys = ArrayList<String>()
                 val keysIt = outputs.keys()
                 while (keysIt.hasNext()) outKeys.add(keysIt.next())
@@ -662,46 +658,43 @@ class ActionRecorderActivity : Activity() {
                     if (ts > latestTs) latestTs = ts
                     val outRow = row().apply {
                         gravity = Gravity.CENTER_VERTICAL
-                        setPadding(0, style.dp(6), 0, style.dp(6))
+                        setPadding(0, style.dp(TakuSpace.COMPACT), 0, style.dp(TakuSpace.COMPACT))
                     }
                     val valCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                    valCol.addView(style.metaText(humanIdentifier(key), style.subtle))
+                    valCol.addView(style.metaText(humanIdentifier(key), style.colors.labelsTertiary))
                     val valueView = if (isStructured) {
-                        style.bodyText(value, 12f, style.ink).apply {
-                            typeface = android.graphics.Typeface.MONOSPACE
-                            background = style.shape(style.wall, 10, style.border)
+                        style.monoText(value).apply {
+                            background = style.insetBackground()
                             setTextIsSelectable(true)
-                            setPadding(style.dp(10), style.dp(8), style.dp(10), style.dp(8))
+                            setPadding(style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.SMALL))
                         }
                     } else {
-                        style.bodyText(value.ifEmpty { "(empty)" }, 14.5f, style.ink).apply {
-                            typeface = style.medium
-                            setLineSpacing(style.dp(2).toFloat(), 1f)
+                        style.bodyText(value.ifEmpty { "(empty)" }, TakuText.LABEL_14, style.colors.labelsPrimary).apply {
                             setTextIsSelectable(true)
-                            setPadding(0, style.dp(2), 0, 0)
+                            setPadding(0, style.dp(TakuSpace.EXTRA_TIGHT), 0, 0)
                         }
                     }
                     valCol.addView(
                         valueView,
                         LinearLayout.LayoutParams(-1, -2).apply {
-                            if (isStructured) topMargin = style.dp(4)
+                            if (isStructured) topMargin = style.dp(TakuSpace.TIGHT)
                         },
                     )
-                    outRow.addView(valCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) })
+                    outRow.addView(valCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) })
                     outRow.addView(
-                        style.iconButton(
+                        style.action(
                             RecorderGlyph.COPY,
                             "Copy ${humanIdentifier(key)}",
-                            RecorderStyle.IconTone.SUBTLE,
+                            TakuButtonHierarchy.SECONDARY,
                         ) {
                             val cm = getSystemService(ClipboardManager::class.java)
                             cm?.setPrimaryClip(ClipData.newPlainText(humanIdentifier(key), value))
-                            Toast.makeText(this, "Copied ${humanIdentifier(key)}", Toast.LENGTH_SHORT).show()
+                            TakuToast.show(outerContainer, TakuToastTone.SUCCESS, "Copied ${humanIdentifier(key)}")
                         },
                     )
                     card.addView(outRow)
                     if (idx < outKeys.lastIndex) {
-                        card.addView(style.hairline(), LinearLayout.LayoutParams(-1, style.dp(1)))
+                        card.addView(style.divider(), style.dividerParams())
                     }
                 }
                 val formattedTime = if (latestTs > 0) DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(latestTs)) else ""
@@ -711,8 +704,8 @@ class ActionRecorderActivity : Activity() {
                 ).joinToString(" · ")
                 if (footer.isNotEmpty()) {
                     card.addView(
-                        style.metaText(footer, style.subtle)
-                            .apply { setPadding(0, style.dp(6), 0, 0) },
+                        style.metaText(footer, style.colors.labelsTertiary)
+                            .apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) },
                     )
                 }
             } else {
@@ -722,7 +715,7 @@ class ActionRecorderActivity : Activity() {
                 }
                 card.addView(
                     style.metaText(listOfNotNull(msg, cleanupSummary).joinToString(" · "))
-                        .apply { setPadding(0, style.dp(6), 0, 0) },
+                        .apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) },
                 )
             }
             renderTraceSection(card, receipt.optJSONArray("trace"))
@@ -731,23 +724,23 @@ class ActionRecorderActivity : Activity() {
             val reason = humanError(code)
             val stepSuffix = if (failedStep.isNotEmpty()) " at step \"${humanIdentifier(failedStep)}\"" else ""
             card.addView(
-                style.bodyText("$reason$stepSuffix.", 14f, style.error)
-                    .apply { setPadding(0, style.dp(8), 0, style.dp(4)) },
+                style.bodyText("$reason$stepSuffix.", TakuText.BODY_14_COMPACT, style.colors.labelsDestructive)
+                    .apply { setPadding(0, style.dp(TakuSpace.SMALL), 0, style.dp(TakuSpace.TIGHT)) },
             )
             if (receipt.optString("interactionStatus") == "unknown") {
                 card.addView(
                     style.metaText("An action was sent without confirmation. Check the app before running again.")
-                        .apply { setPadding(0, 0, 0, style.dp(4)) },
+                        .apply { setPadding(0, 0, 0, style.dp(TakuSpace.TIGHT)) },
                 )
             }
             if (cleanupSummary != null) {
-                card.addView(style.metaText(cleanupSummary, style.subtle))
+                card.addView(style.metaText(cleanupSummary, style.colors.labelsTertiary))
             }
             renderTraceSection(card, receipt.optJSONArray("trace"))
         } else if (status == "cancelled") {
             card.addView(
                 style.metaText(listOfNotNull("Stopped before completion", cleanupSummary).joinToString(" · "))
-                    .apply { setPadding(0, style.dp(6), 0, 0) },
+                    .apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) },
             )
         }
         return card
@@ -763,86 +756,68 @@ class ActionRecorderActivity : Activity() {
         val modelAllowed = item.optBoolean("modelAllowed", false)
 
         val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(style.titleText(title, 18f), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) })
-        val (effectBg, effectFg, effectLabel) = if (effect == "read") {
-            Triple(style.sage, style.ink, "Read only")
-        } else {
-            Triple(style.peach, style.ink, "App input")
-        }
-        head.addView(style.pillBadge(effectLabel, effectBg, effectFg))
+        head.addView(style.titleText(title, TakuText.LABEL_18), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) })
+        head.addView(
+            if (effect == "read") style.tag("Read only", RecorderStyle.Tone.POSITIVE)
+            else style.tag("App input", RecorderStyle.Tone.BRAND),
+        )
         card.addView(head)
 
         val appDisplay = appId.ifBlank { "System & AI flow" }
         card.addView(
             style.metaText("$appDisplay · rev $rev").apply {
-                setPadding(0, style.dp(4), 0, style.dp(12))
+                setPadding(0, style.dp(TakuSpace.TIGHT), 0, style.dp(TakuSpace.REGULAR))
                 setSingleLine(true)
                 ellipsize = TextUtils.TruncateAt.MIDDLE
             },
         )
-        card.addView(style.hairline(), LinearLayout.LayoutParams(-1, style.dp(1)))
+        card.addView(style.divider(), style.dividerParams())
 
-        val toggleRow = row().apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, style.dp(8), 0, style.dp(8))
-        }
-        val toggleLabel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        toggleLabel.addView(style.bodyText(getString(R.string.use_in_conversations), 15f))
-        toggleLabel.addView(style.metaText("Allow assistant turns to discover and run this shortcut"))
-        toggleRow.addView(toggleLabel, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(12) })
-        val modelSwitch = Switch(this).apply {
-            isChecked = modelAllowed
+        // Settings toggle row: the whole row flips the switch, as in the settings lists.
+        val modelRow = TakuListRow(this).apply {
+            type = TakuListRowType.TOGGLE
+            setLabel(getString(R.string.use_in_conversations))
+            setNote("Allow assistant turns to discover and run this shortcut")
+            checked = modelAllowed
             contentDescription = "${getString(R.string.use_in_conversations)} for $title"
-            minHeight = style.dp(48)
-            minWidth = style.dp(48)
-            thumbTintList = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(style.surface, style.surface),
-            )
-            trackTintList = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(style.ink, getColor(R.color.taku_content_300)),
-            )
-            setOnCheckedChangeListener { buttonView, isChecked ->
-                if (isChecked == modelAllowed) return@setOnCheckedChangeListener
-                if (isChecked) {
-                    AlertDialog.Builder(this@ActionRecorderActivity)
-                        .setTitle(getString(R.string.use_in_conversations))
-                        .setMessage(getString(R.string.use_in_conversations_disclosure))
-                        .setPositiveButton("Enable") { _, _ -> toggleModelAllowed(id, rev, true) }
-                        .setNegativeButton("Cancel") { _, _ -> buttonView.isChecked = false }
-                        .setOnCancelListener { buttonView.isChecked = false }
-                        .show()
-                } else {
-                    toggleModelAllowed(id, rev, false)
-                }
+        }
+        modelRow.toggle.onCheckedChangeListener = TakuToggle.OnCheckedChangeListener { _, isChecked ->
+            if (isChecked == modelAllowed) return@OnCheckedChangeListener
+            if (isChecked) {
+                showConfirm(
+                    title = getString(R.string.use_in_conversations),
+                    message = getString(R.string.use_in_conversations_disclosure),
+                    confirm = "Enable",
+                    onCancel = { modelRow.checked = false },
+                ) { toggleModelAllowed(id, rev, true) }
+            } else {
+                toggleModelAllowed(id, rev, false)
             }
         }
-        toggleRow.addView(modelSwitch)
-        card.addView(toggleRow)
-        card.addView(style.hairline(), LinearLayout.LayoutParams(-1, style.dp(1)))
+        card.addView(modelRow, LinearLayout.LayoutParams(-1, -2))
+        card.addView(style.divider(), style.dividerParams())
 
         val actionBar = row().apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, style.dp(4), 0, 0)
+            setPadding(0, style.dp(TakuSpace.TIGHT), 0, 0)
         }
         actionBar.addView(
-            style.iconButton(RecorderGlyph.EDIT, "Edit $title", RecorderStyle.IconTone.GHOST) {
+            style.action(RecorderGlyph.EDIT, "Edit $title") {
                 startRepairFromRun(id, rev, null)
             },
         )
         actionBar.addView(
-            style.iconButton(RecorderGlyph.PAGE_CHECK, "Automate $title", RecorderStyle.IconTone.GHOST) {
+            style.action(RecorderGlyph.PAGE_CHECK, "Automate $title") {
                 promptAddTrigger(id, title, effect == "appInput")
             },
         )
         actionBar.addView(
-            style.iconButton(RecorderGlyph.COPY, "Export $title JSON", RecorderStyle.IconTone.GHOST) {
+            style.action(RecorderGlyph.COPY, "Export $title JSON") {
                 exportShortcutToClipboard(id, title)
             },
         )
         actionBar.addView(
-            style.iconButton(RecorderGlyph.TRASH, "Delete $title", RecorderStyle.IconTone.DANGER_GHOST) {
+            style.action(RecorderGlyph.TRASH, "Delete $title", destructiveGlyph = true) {
                 confirmDeleteShortcut(id, rev, title)
             },
         )
@@ -850,20 +825,20 @@ class ActionRecorderActivity : Activity() {
         val hasDeclaredInputs = (item.optJSONArray("inputs")?.length() ?: 0) > 0
         if (hasDeclaredInputs) {
             actionBar.addView(
-                style.iconButton(
+                style.action(
                     RecorderGlyph.TUNE,
                     "Run $title with inputs",
-                    RecorderStyle.IconTone.SUBTLE,
+                    TakuButtonHierarchy.SECONDARY,
                 ) {
                     promptAndRunShortcut(id, forcePromptInputs = true)
                 },
-                LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginEnd = style.dp(6) },
+                touchSlotParams(marginEnd = TakuSpace.COMPACT),
             )
         }
         val playBtn = style.iconButton(
             RecorderGlyph.PLAY,
             "${getString(R.string.run_shortcut)} $title",
-            RecorderStyle.IconTone.PRIMARY_INK,
+            TakuButtonHierarchy.PRIMARY,
         ) {
             promptAndRunShortcut(id, forcePromptInputs = false)
         }
@@ -873,18 +848,22 @@ class ActionRecorderActivity : Activity() {
                 true
             }
         }
-        actionBar.addView(playBtn)
+        actionBar.addView(style.slot(playBtn))
         card.addView(actionBar)
         return card
     }
 
-    private fun buildDraftRow(draft: JSONObject): View {
-        val rowBox = LinearLayout(this).apply {
+    /** A row inside a [TakuListGroup]: the group supplies the side padding and dividers. */
+    private fun groupRow(clickable: Boolean = false): LinearLayout =
+        (if (clickable) PressableLayout(this) else LinearLayout(this)).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(style.dp(16), style.dp(12), style.dp(8), style.dp(12))
-            background = style.ripple(android.graphics.Color.TRANSPARENT, 12)
+            minimumHeight = style.dp(TakuSize.LIST_ROW_MIN_HEIGHT)
+            setPadding(0, style.dp(TakuSpace.SMALL), 0, style.dp(TakuSpace.SMALL))
         }
+
+    private fun buildDraftRow(draft: JSONObject): View {
+        val rowBox = groupRow(clickable = true)
         val draftId = draft.getString("draftId")
         val draftRev = draft.getInt("draftRevision")
         val title = draft.optString("title", "Draft")
@@ -893,73 +872,50 @@ class ActionRecorderActivity : Activity() {
         val tested = draft.optBoolean("tested", false)
 
         if (activeRec.isNotEmpty()) {
-            rowBox.addView(
-                style.dot(style.brand, 8),
-                LinearLayout.LayoutParams(style.dp(8), style.dp(8)).apply { marginEnd = style.dp(12) },
-            )
+            rowBox.addView(style.dot(style.colors.accentsBrand), style.dotParams(TakuSpace.REGULAR))
         }
 
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        info.addView(style.titleText(title, 15f))
+        info.addView(style.titleText(title))
         info.addView(
             style.metaText(
                 "$appId · rev $draftRev · ${if (tested) "Tested" else "Untested"}" +
                     if (activeRec.isNotEmpty()) " · Live" else "",
             ).apply {
-                setPadding(0, style.dp(2), 0, 0)
+                setPadding(0, style.dp(TakuSpace.EXTRA_TIGHT), 0, 0)
                 setSingleLine(true)
                 ellipsize = TextUtils.TruncateAt.MIDDLE
             },
         )
-        rowBox.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(6) })
+        rowBox.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.COMPACT) })
 
         if (activeRec.isNotEmpty()) {
             rowBox.addView(
-                style.iconButton(RecorderGlyph.STOP, getString(R.string.stop_recording), RecorderStyle.IconTone.DANGER) {
+                style.action(RecorderGlyph.STOP, getString(R.string.stop_recording), TakuButtonHierarchy.DESTRUCTIVE) {
                     endRecordingAndRefresh(activeRec)
                 },
             )
         }
 
-        val moreBtn = style.iconButton(
-            RecorderGlyph.MORE_VERT,
-            "More options for $title",
-            RecorderStyle.IconTone.GHOST,
-        ) {}
+        val moreBtn = style.iconButton(RecorderGlyph.MORE_VERT, "More options for $title")
         moreBtn.setOnClickListener { anchor ->
-            val menu = PopupMenu(this, anchor)
-            menu.menu.add(0, 1, 0, "Review steps")
+            val actions = ArrayList<TakuMenuAction>()
+            actions.add(TakuMenuAction("Review steps", TakuIcon.EDIT, false, Runnable { loadDraftAndOpenReview(draftId) }))
             if (activeRec.isEmpty()) {
-                menu.menu.add(0, 2, 1, "Continue recording")
+                actions.add(TakuMenuAction("Continue recording", TakuIcon.VIDEO, false, Runnable { beginLiveRecordingFlow(draftId, draftRev) }))
             } else {
-                menu.menu.add(0, 3, 1, getString(R.string.stop_recording))
+                actions.add(TakuMenuAction(getString(R.string.stop_recording), TakuIcon.CLOSE, false, Runnable { endRecordingAndRefresh(activeRec) }))
             }
-            val discardLabel = SpannableString("Discard draft").apply {
-                setSpan(ForegroundColorSpan(style.error), 0, length, 0)
-            }
-            menu.menu.add(0, 4, 2, discardLabel)
-            menu.setOnMenuItemClickListener { item ->
-                when (item.itemId) {
-                    1 -> loadDraftAndOpenReview(draftId)
-                    2 -> beginLiveRecordingFlow(draftId, draftRev)
-                    3 -> endRecordingAndRefresh(activeRec)
-                    4 -> discardDraft(draftId, draftRev)
-                }
-                true
-            }
-            menu.show()
+            actions.add(TakuMenuAction("Discard draft", TakuIcon.TRASH, true, Runnable { discardDraft(draftId, draftRev) }))
+            TakuPopupMenu.show(anchor, actions)
         }
-        rowBox.addView(moreBtn)
+        rowBox.addView(style.slot(moreBtn))
         rowBox.setOnClickListener { loadDraftAndOpenReview(draftId) }
         return rowBox
     }
 
     private fun buildRecentRunRow(run: JSONObject): View {
-        val rowBox = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(style.dp(16), style.dp(10), style.dp(8), style.dp(10))
-        }
+        val rowBox = groupRow()
         val runId = run.getString("runId")
         val title = run.optString("title")
         val status = run.optString("status")
@@ -967,14 +923,14 @@ class ActionRecorderActivity : Activity() {
         val code = optClean(run, "errorCode")
 
         val dotColor = when (status) {
-            "succeeded" -> style.successStrong
-            "failed" -> style.error
-            else -> style.subtle
+            "succeeded" -> style.colors.accentsGreen
+            "failed" -> style.colors.accentsRed
+            else -> style.colors.labelsTertiary
         }
-        rowBox.addView(style.dot(dotColor, 8), LinearLayout.LayoutParams(style.dp(8), style.dp(8)).apply { marginEnd = style.dp(12) })
+        rowBox.addView(style.dot(dotColor), style.dotParams(TakuSpace.REGULAR))
 
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        info.addView(style.titleText(title, 15f))
+        info.addView(style.titleText(title))
         val finishedAt = run.optLong("finishedAtMs", run.optLong("createdAtMs", 0L))
         val whenStr = if (finishedAt > 0) DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(finishedAt)) else ""
         val detail = if (code.isNotEmpty()) {
@@ -992,25 +948,25 @@ class ActionRecorderActivity : Activity() {
             }
             listOfNotNull(statusWord, whenStr.takeIf { it.isNotEmpty() }, outputHint).joinToString(" · ")
         }
-        info.addView(style.metaText(detail, if (code.isNotEmpty()) style.error else style.muted))
-        rowBox.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(6) })
+        info.addView(style.metaText(detail, if (code.isNotEmpty()) style.colors.labelsDestructive else style.colors.labelsSecondary))
+        rowBox.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.COMPACT) })
 
         if (status == "failed" && optClean(run, "shortcutId").isNotEmpty()) {
             rowBox.addView(
-                style.iconButton(
+                style.action(
                     RecorderGlyph.TUNE,
                     getString(R.string.repair_shortcut),
-                    RecorderStyle.IconTone.BRAND,
+                    TakuButtonHierarchy.ATTENTION,
                 ) {
                     startRepairFromRun(run.getString("shortcutId"), run.getInt("revision"), failedStep)
                 },
             )
         } else {
             rowBox.addView(
-                style.iconButton(
+                style.action(
                     RecorderGlyph.CHEVRON_RIGHT,
                     "View run $title",
-                    RecorderStyle.IconTone.GHOST,
+                    TakuButtonHierarchy.TERTIARY,
                 ) {
                     activeRunId = runId
                     pollActiveRun()
@@ -1021,42 +977,34 @@ class ActionRecorderActivity : Activity() {
     }
 
     private fun openNewShortcutChooser() {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(style.dp(18), style.dp(12), style.dp(18), style.dp(14))
-        }
-        lateinit var dialog: AlertDialog
+        val sheet = TakuBottomSheet(this, true)
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         fun optionRow(
             glyph: RecorderGlyph,
-            tone: RecorderStyle.IconTone,
+            hierarchy: TakuButtonHierarchy,
             title: String,
             subtitle: String,
             onChoose: () -> Unit,
         ): View {
-            val rowBox = LinearLayout(this).apply {
+            val rowBox = PressableLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = style.ripple(style.control, 14)
-                setPadding(style.dp(12), style.dp(12), style.dp(14), style.dp(12))
+                setPadding(style.dp(TakuSpace.SMALL), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.SMALL))
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
-                    dialog.dismiss()
+                    sheet.dismiss()
                     onChoose()
                 }
             }
-            val icon = style.iconButton(glyph, title, tone) {
-                dialog.dismiss()
-                onChoose()
-            }.apply {
-                isClickable = false
-                isFocusable = false
-            }
-            rowBox.addView(icon, LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginEnd = style.dp(10) })
+            rowBox.addView(
+                style.iconBadge(glyph, title, hierarchy),
+                LinearLayout.LayoutParams(-2, -2).apply { marginEnd = style.dp(TakuSpace.REGULAR) },
+            )
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(style.titleText(title, 16f))
-            col.addView(style.metaText(subtitle).apply { setPadding(0, style.dp(2), 0, 0) })
+            col.addView(style.titleText(title))
+            col.addView(style.metaText(subtitle).apply { setPadding(0, style.dp(TakuSpace.EXTRA_TIGHT), 0, 0) })
             rowBox.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
             return rowBox
         }
@@ -1064,51 +1012,51 @@ class ActionRecorderActivity : Activity() {
         container.addView(
             optionRow(
                 RecorderGlyph.HAND,
-                RecorderStyle.IconTone.PRIMARY_INK,
+                TakuButtonHierarchy.PRIMARY,
                 "Record manually",
                 "3-2-1 countdown, return to Home, and record your taps automatically.",
             ) {
                 beginLiveRecordingFlow(draftId = null, draftRevision = null)
             },
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(10) },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.TIGHT) },
         )
         container.addView(
             optionRow(
                 RecorderGlyph.AI,
-                RecorderStyle.IconTone.BRAND,
+                TakuButtonHierarchy.ATTENTION,
                 "AI Flow Studio",
                 "Describe a multi-app, AI, or system automation and compile it instantly.",
             ) {
                 promptCompileGoalStudio()
             },
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(10) },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.TIGHT) },
         )
         container.addView(
             optionRow(
                 RecorderGlyph.STEPS,
-                RecorderStyle.IconTone.SUBTLE,
+                TakuButtonHierarchy.SECONDARY,
                 "Start from template",
                 "Battery Guard, Memory AI Briefing, Focus Mode, Wallet Alert, Surf Digest.",
             ) {
                 openTemplateGallery()
             },
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(10) },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.TIGHT) },
         )
         container.addView(
             optionRow(
                 RecorderGlyph.COPY,
-                RecorderStyle.IconTone.SUBTLE,
+                TakuButtonHierarchy.SECONDARY,
                 "Import JSON",
                 "Paste a portable taku.shortcut/1 workflow or bundle.",
             ) {
                 promptImportJson()
             },
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(10) },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.TIGHT) },
         )
         container.addView(
             optionRow(
                 RecorderGlyph.SEND,
-                RecorderStyle.IconTone.GHOST,
+                TakuButtonHierarchy.TERTIARY,
                 "Delegate to Taku Agent",
                 "Send a complex multi-step task for Taku Agent to inspect and test.",
             ) {
@@ -1122,66 +1070,59 @@ class ActionRecorderActivity : Activity() {
             LinearLayout.LayoutParams(-1, -2),
         )
 
-        dialog = AlertDialog.Builder(this)
-            .setTitle("Create new shortcut")
-            .setView(container)
-            .setNegativeButton("Cancel", null)
-            .create()
-        dialog.show()
+        sheet.setContent("Create new shortcut", boundedScroll(container), "Cancel")
+        sheet.show()
+    }
+
+    /** The library's top bar: glass Back control and centered title; the outer page supplies the side padding. */
+    private fun headerBar(title: String, onBack: () -> Unit): TakuHeader = TakuHeader(this).apply {
+        setTitle(title)
+        setAction(false, TakuIcon.ARROW_LEFT, "Back") { onBack() }
+        leading.tooltipText = "Back"
+        setPadding(0, 0, 0, style.dp(TakuSpace.SMALL))
     }
 
     private fun renderDelegate() {
         stopPreviewStream()
         stopRunPreviewStream()
 
-        val topBar = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        topBar.addView(
-            style.iconButton(RecorderGlyph.BACK, "Back", RecorderStyle.IconTone.GHOST) {
-                screen = Screen.LIBRARY
-                refreshLibrary()
-            },
-            LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginEnd = style.dp(4) },
-        )
-        topBar.addView(
-            style.displayTitle("Delegate to Taku Agent", 22f).apply {
-                setSingleLine(true)
-                ellipsize = TextUtils.TruncateAt.END
-            },
-            LinearLayout.LayoutParams(0, -2, 1f),
-        )
-        rootContainer.addView(topBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(16) })
+        val topBar = headerBar("Delegate to Taku Agent") {
+            screen = Screen.LIBRARY
+            refreshLibrary()
+        }
+        rootContainer.addView(topBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.SMALL) })
 
         val sent = delegateSentPrompt
         if (sent != null) {
             val statusCard = style.card()
             val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
-            head.addView(style.dot(style.brand, 8), LinearLayout.LayoutParams(style.dp(8), style.dp(8)).apply { marginEnd = style.dp(8) })
-            head.addView(style.titleText("Sent to Taku Agent", 17f), LinearLayout.LayoutParams(0, -2, 1f))
-            head.addView(style.pillBadge("Delegated", style.peach, style.ink))
+            head.addView(style.dot(style.colors.accentsBrand), style.dotParams(TakuSpace.SMALL))
+            head.addView(style.titleText("Sent to Taku Agent", TakuText.LABEL_18), LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(style.tag("Delegated", RecorderStyle.Tone.BRAND))
             statusCard.addView(head)
 
             statusCard.addView(
-                style.bodyText("\"$sent\"", 15f, style.ink)
-                    .apply { setPadding(0, style.dp(10), 0, style.dp(6)) },
+                style.bodyText("\"$sent\"")
+                    .apply { setPadding(0, style.dp(TakuSpace.INTERMEDIATE), 0, style.dp(TakuSpace.COMPACT)) },
             )
             statusCard.addView(
                 style.metaText("Taku Agent is building and testing your shortcut on a background screen. It will appear in your Shortcuts library once saved.")
-                    .apply { setPadding(0, 0, 0, style.dp(12)) },
+                    .apply { setPadding(0, 0, 0, style.dp(TakuSpace.REGULAR)) },
             )
-            statusCard.addView(style.hairline(), LinearLayout.LayoutParams(-1, style.dp(1)))
+            statusCard.addView(style.divider(), style.dividerParams())
 
             val actions = row().apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, style.dp(6), 0, 0)
+                setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0)
             }
             actions.addView(
-                style.iconButton(RecorderGlyph.REFRESH, "Check library", RecorderStyle.IconTone.SUBTLE) {
+                style.action(RecorderGlyph.REFRESH, "Check library", TakuButtonHierarchy.SECONDARY) {
                     refreshLibrary()
                     showBanner("Checked library (${shortcuts.size} shortcuts, ${drafts.size} drafts).")
                 },
             )
             actions.addView(
-                style.iconButton(RecorderGlyph.ADD, "New agent request", RecorderStyle.IconTone.GHOST) {
+                style.action(RecorderGlyph.ADD, "New agent request") {
                     delegateSentPrompt = null
                     delegateSubmitting = false
                     render()
@@ -1189,7 +1130,7 @@ class ActionRecorderActivity : Activity() {
             )
             actions.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
             actions.addView(
-                style.iconButton(RecorderGlyph.EXTERNAL, "Open Taku Agent", RecorderStyle.IconTone.PRIMARY_INK) {
+                style.action(RecorderGlyph.EXTERNAL, "Open Taku Agent", TakuButtonHierarchy.PRIMARY) {
                     openTakuAgentConversation()
                 },
             )
@@ -1201,78 +1142,56 @@ class ActionRecorderActivity : Activity() {
         val card = style.card()
         val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
         head.addView(
-            style.iconButton(RecorderGlyph.AI, "Taku Agent", RecorderStyle.IconTone.BRAND) {}.apply {
-                isClickable = false
-                isFocusable = false
-            },
-            LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginEnd = style.dp(8) },
+            style.iconBadge(RecorderGlyph.AI, "Taku Agent", TakuButtonHierarchy.ATTENTION),
+            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = style.dp(TakuSpace.REGULAR) },
         )
         val headCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        headCol.addView(style.titleText("Describe your shortcut", 17f))
+        headCol.addView(style.titleText("Describe your shortcut", TakuText.LABEL_18))
         headCol.addView(style.metaText("Taku Agent will handle opening the app, recording, testing, and saving."))
         head.addView(headCol, LinearLayout.LayoutParams(0, -2, 1f))
         card.addView(head)
 
-        val promptInput = EditText(this).apply {
-            hint = "e.g., Search weather in WebView Browser, or check Storage usage in Settings"
-            textSize = 15f
-            typeface = style.body
-            setTextColor(style.ink)
-            setHintTextColor(style.subtle)
-            minLines = 3
-            maxLines = 6
-            gravity = Gravity.TOP or Gravity.START
-            background = style.shape(style.wall, 12, style.border)
-            val p = style.dp(12)
-            setPadding(p, p, p, p)
-        }
+        val promptInput = style.multilineField(
+            "e.g., Search weather in WebView Browser, or check Storage usage in Settings",
+            minLines = 3,
+            maxLines = 6,
+        )
         card.addView(
             promptInput,
             LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = style.dp(14)
-                bottomMargin = style.dp(12)
+                topMargin = style.dp(TakuSpace.STANDARD)
+                bottomMargin = style.dp(TakuSpace.REGULAR)
             },
         )
 
-        card.addView(style.metaText("Try an example", style.subtle).apply { setPadding(0, 0, 0, style.dp(6)) })
+        card.addView(style.metaText("Try an example", style.colors.labelsTertiary).apply { setPadding(0, 0, 0, style.dp(TakuSpace.COMPACT)) })
         val examples = listOf(
             "Search weather in WebView Browser",
             "Check Storage usage in Settings",
             "Check Battery percentage in Settings",
         )
         for (ex in examples) {
-            val chip = TextView(this).apply {
-                text = ex
-                textSize = 13f
-                typeface = style.medium
-                setTextColor(style.ink)
-                background = style.ripple(style.control, 999)
-                setPadding(style.dp(12), style.dp(8), style.dp(12), style.dp(8))
-                setOnClickListener {
-                    promptInput.setText(ex)
-                    promptInput.setSelection(ex.length)
-                }
+            val chip = style.button(ex, TakuButtonHierarchy.SECONDARY) {
+                promptInput.setText(ex)
+                promptInput.setSelection(ex.length)
             }
-            card.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = style.dp(6) })
+            card.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = style.dp(TakuSpace.COMPACT) })
         }
 
-        card.addView(
-            style.hairline(),
-            LinearLayout.LayoutParams(-1, style.dp(1)).apply { topMargin = style.dp(8) },
-        )
+        card.addView(style.divider(), style.dividerParams(top = TakuSpace.SMALL))
         val submitRow = row().apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, style.dp(6), 0, 0)
+            setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0)
         }
         submitRow.addView(
             style.metaText(if (delegateSubmitting) "Sending to Taku Agent…" else "Runs via Taku Agent"),
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         submitRow.addView(
-            style.iconButton(
+            style.action(
                 RecorderGlyph.SEND,
                 "Send to Taku Agent",
-                RecorderStyle.IconTone.PRIMARY_INK,
+                TakuButtonHierarchy.PRIMARY,
             ) {
                 val goal = promptInput.text.toString().trim()
                 if (goal.isEmpty()) {
@@ -1328,19 +1247,18 @@ class ActionRecorderActivity : Activity() {
 
     private fun beginLiveRecordingFlow(draftId: String?, draftRevision: Int?) {
         if (!Settings.canDrawOverlays(this)) {
-            AlertDialog.Builder(this)
-                .setTitle("Allow recording overlay")
-                .setMessage("Allow Action Recorder to display over other apps so the blue edge glow and floating menu stay visible while you record.")
-                .setPositiveButton("Open settings") { _, _ ->
-                    startActivity(
-                        Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName"),
-                        ),
-                    )
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            showConfirm(
+                title = "Allow recording overlay",
+                message = "Allow Action Recorder to display over other apps so the blue edge glow and floating menu stay visible while you record.",
+                confirm = "Open settings",
+            ) {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            }
             return
         }
 
@@ -1452,41 +1370,33 @@ class ActionRecorderActivity : Activity() {
         val wrapper = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(style.dp(24), style.dp(48), style.dp(24), style.dp(48))
+            setPadding(style.dp(TakuSpace.SECTION), style.dp(TakuSize.TOUCH_TARGET), style.dp(TakuSpace.SECTION), style.dp(TakuSize.TOUCH_TARGET))
         }
 
         val ringSize = style.dp(180)
-        val blueRing = android.graphics.drawable.GradientDrawable().apply {
-            shape = android.graphics.drawable.GradientDrawable.OVAL
-            setColor(0x143B82F6)
-            setStroke(style.dp(3), 0xCC3B82F6.toInt())
-        }
-        val digit = TextView(this).apply {
-            text = "$countdownValue"
-            textSize = 72f
-            typeface = style.heading
-            setTextColor(0xFF2563EB.toInt())
+        val ring = TakuShapes.fill(this, style.colors.fillsControlBackground, TakuRadius.FULL, style.colors.accentsBrand, 2 * TakuSize.DIVIDER)
+        val digit = style.text("$countdownValue", TakuText.EMPHASIS_48, style.colors.accentsBrand).apply {
             gravity = Gravity.CENTER
-            background = blueRing
+            background = ring
         }
         countdownDigitView = digit
-        wrapper.addView(digit, LinearLayout.LayoutParams(ringSize, ringSize).apply { bottomMargin = style.dp(28) })
+        wrapper.addView(digit, LinearLayout.LayoutParams(ringSize, ringSize).apply { bottomMargin = style.dp(TakuSpace.SECTION) })
         animateCountdownDigit(digit)
 
         wrapper.addView(
-            style.displayTitle("Recording starts in…", 22f).apply {
+            style.displayTitle("Recording starts in…").apply {
                 gravity = Gravity.CENTER
             },
-            LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = style.dp(8) },
+            LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = style.dp(TakuSpace.SMALL) },
         )
         wrapper.addView(
             style.metaText("Returning to Home screen. Use any app as usual — every action is recorded automatically.").apply {
                 gravity = Gravity.CENTER
             },
-            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(36) },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.LARGE) },
         )
         wrapper.addView(
-            style.iconButton(RecorderGlyph.CLOSE, "Cancel recording", RecorderStyle.IconTone.SUBTLE) {
+            style.action(RecorderGlyph.CLOSE, "Cancel recording", TakuButtonHierarchy.SECONDARY) {
                 cancelLiveCountdown()
             },
         )
@@ -1508,8 +1418,8 @@ class ActionRecorderActivity : Activity() {
 
     private fun renderRecord() {
         val header = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        val statusDotColor = if (recordMode == RecordMode.RECORD) style.brand else style.ink
-        header.addView(style.dot(statusDotColor, 10), LinearLayout.LayoutParams(style.dp(10), style.dp(10)).apply { marginEnd = style.dp(10) })
+        val statusDotColor = if (recordMode == RecordMode.RECORD) style.colors.accentsBrand else style.colors.labelsPrimary
+        header.addView(style.dot(statusDotColor), style.dotParams(TakuSpace.INTERMEDIATE))
         val statusTitle = if (reselectTargetStepId != null) {
             "Reselect · $reselectTargetStepId"
         } else if (recordMode == RecordMode.RECORD) {
@@ -1518,32 +1428,28 @@ class ActionRecorderActivity : Activity() {
             "Explore · $recordingAppName"
         }
         header.addView(
-            style.displayTitle(statusTitle, 20f).apply {
+            style.displayTitle(statusTitle, TakuText.TITLE_20_COMPACT).apply {
                 setSingleLine(true)
                 ellipsize = TextUtils.TruncateAt.END
             },
-            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) },
         )
         header.addView(
-            style.iconButton(
+            style.action(
                 RecorderGlyph.STOP,
                 getString(R.string.stop_recording),
-                RecorderStyle.IconTone.DANGER,
+                TakuButtonHierarchy.DESTRUCTIVE,
             ) {
                 stopRecordingToReview()
             },
         )
-        rootContainer.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(10) })
+        rootContainer.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.INTERMEDIATE) })
 
         // Segmented Record / Explore pill + refined Refresh icon
         val modeBar = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        val segmentTrack = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = style.shape(style.control, 24)
-            setPadding(style.dp(4), style.dp(4), style.dp(4), style.dp(4))
-        }
+        val segmentTrack = style.segmentTrack()
         segmentTrack.addView(
-            segmentButton(getString(R.string.mode_record), recordMode == RecordMode.RECORD) {
+            style.segment(getString(R.string.mode_record), recordMode == RecordMode.RECORD) {
                 recordMode = RecordMode.RECORD
                 render()
                 inspectNow()
@@ -1551,34 +1457,34 @@ class ActionRecorderActivity : Activity() {
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         segmentTrack.addView(
-            segmentButton(getString(R.string.mode_explore), recordMode == RecordMode.EXPLORE) {
+            style.segment(getString(R.string.mode_explore), recordMode == RecordMode.EXPLORE) {
                 recordMode = RecordMode.EXPLORE
                 render()
             },
             LinearLayout.LayoutParams(0, -2, 1f),
         )
-        modeBar.addView(segmentTrack, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) })
+        modeBar.addView(segmentTrack, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) })
         modeBar.addView(
-            style.iconButton(RecorderGlyph.REFRESH, "Refresh preview controls", RecorderStyle.IconTone.SUBTLE) {
+            style.action(RecorderGlyph.REFRESH, "Refresh preview controls", TakuButtonHierarchy.SECONDARY) {
                 inspectNow()
             },
         )
-        rootContainer.addView(modeBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(12) })
+        rootContainer.addView(modeBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.REGULAR) })
 
         if (recordMode == RecordMode.EXPLORE) {
-            val exploreCard = style.card(paddingDp = 12).apply {
+            val exploreCard = style.card(TakuSpace.REGULAR).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             exploreCard.addView(
                 style.metaText(getString(R.string.explore_notice)),
-                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) },
             )
             exploreCard.addView(
-                style.iconButton(
+                style.action(
                     RecorderGlyph.EXTERNAL,
                     getString(R.string.open_main_display),
-                    RecorderStyle.IconTone.SUBTLE,
+                    TakuButtonHierarchy.SECONDARY,
                 ) {
                     openCurrentAppOnMainDisplay()
                 },
@@ -1586,9 +1492,9 @@ class ActionRecorderActivity : Activity() {
             rootContainer.addView(exploreCard, cardParams())
         }
 
-        val noticeView = style.bodyText(inspectSurfaceMessage ?: "", 14f, style.error).apply {
-            setPadding(style.dp(14), style.dp(10), style.dp(14), style.dp(10))
-            background = style.shape(style.errorSurface, 12, style.error)
+        val noticeView = style.bodyText(inspectSurfaceMessage ?: "", TakuText.BODY_14_COMPACT, style.colors.labelsDestructive).apply {
+            setPadding(style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.STANDARD), style.dp(TakuSpace.INTERMEDIATE))
+            background = style.cardBackground(highlighted = true)
             visibility = if (inspectSurfaceMessage != null) View.VISIBLE else View.GONE
         }
         inspectNoticeView = noticeView
@@ -1626,44 +1532,44 @@ class ActionRecorderActivity : Activity() {
         }
         previewView = preview
         updatePreviewHighlights()
-        rootContainer.addView(preview, LinearLayout.LayoutParams(-1, style.dp(460)).apply { bottomMargin = style.dp(12) })
+        rootContainer.addView(preview, LinearLayout.LayoutParams(-1, style.dp(460)).apply { bottomMargin = style.dp(TakuSpace.REGULAR) })
         startPreviewStream()
 
         // Sleek single-row Taku icon toolbar dock
-        val dock = style.card(paddingDp = 10)
+        val dock = style.card(TakuSpace.INTERMEDIATE)
         val toolRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
         toolRow.addView(
-            style.dockTool(RecorderGlyph.EYE, "Output", getString(R.string.capture_output), RecorderStyle.IconTone.PRIMARY_INK) {
+            style.dockTool(RecorderGlyph.EYE, "Output", getString(R.string.capture_output), TakuButtonHierarchy.PRIMARY) {
                 openOutputPicker()
             },
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         toolRow.addView(
-            style.dockTool(RecorderGlyph.HAND, "Pick", getString(R.string.pick_control), RecorderStyle.IconTone.SUBTLE) {
+            style.dockTool(RecorderGlyph.HAND, "Pick", getString(R.string.pick_control), TakuButtonHierarchy.SECONDARY) {
                 openControlPicker()
             },
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         toolRow.addView(
-            style.dockTool(RecorderGlyph.PAGE_CHECK, "Check", getString(R.string.add_page_check), RecorderStyle.IconTone.SUBTLE) {
+            style.dockTool(RecorderGlyph.PAGE_CHECK, "Check", getString(R.string.add_page_check), TakuButtonHierarchy.SECONDARY) {
                 openPageCheckPicker(isStopIf = false)
             },
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         toolRow.addView(
-            style.dockTool(RecorderGlyph.GUARD, "Guard", getString(R.string.stop_if_visible), RecorderStyle.IconTone.SUBTLE) {
+            style.dockTool(RecorderGlyph.GUARD, "Guard", getString(R.string.stop_if_visible), TakuButtonHierarchy.SECONDARY) {
                 openPageCheckPicker(isStopIf = true)
             },
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         toolRow.addView(
-            style.dockTool(RecorderGlyph.UNDO, "Undo", getString(R.string.undo_step), RecorderStyle.IconTone.SUBTLE) {
+            style.dockTool(RecorderGlyph.UNDO, "Undo", getString(R.string.undo_step), TakuButtonHierarchy.SECONDARY) {
                 undoLastStep()
             },
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         toolRow.addView(
-            style.dockTool(RecorderGlyph.CHECK, "Review", getString(R.string.review_steps), RecorderStyle.IconTone.BRAND) {
+            style.dockTool(RecorderGlyph.CHECK, "Review", getString(R.string.review_steps), TakuButtonHierarchy.ATTENTION) {
                 screen = Screen.REVIEW
                 render()
             },
@@ -1674,26 +1580,11 @@ class ActionRecorderActivity : Activity() {
         val stepCount = currentDraftDefinition?.optJSONArray("steps")?.length() ?: 0
         val countLabel = style.metaText("Recorded steps: $stepCount · Selectable controls: ${inspectedTokens.size}").apply {
             gravity = Gravity.CENTER
-            setPadding(0, style.dp(6), 0, style.dp(2))
+            setPadding(0, style.dp(TakuSpace.COMPACT), 0, style.dp(TakuSpace.EXTRA_TIGHT))
         }
         recordCountView = countLabel
         dock.addView(countLabel)
         rootContainer.addView(dock, cardParams())
-    }
-
-    private fun segmentButton(label: String, active: Boolean, onClick: () -> Unit): Button = Button(this).apply {
-        text = label
-        textSize = 14f
-        typeface = style.medium
-        isAllCaps = false
-        letterSpacing = 0f
-        stateListAnimator = null
-        minHeight = style.dp(40)
-        minimumHeight = style.dp(40)
-        setTextColor(if (active) style.ink else style.muted)
-        background = if (active) style.shape(style.surface, 20, style.border) else null
-        setPadding(style.dp(12), style.dp(6), style.dp(12), style.dp(6))
-        setOnClickListener { onClick() }
     }
 
     private fun renderReview() {
@@ -1744,46 +1635,34 @@ class ActionRecorderActivity : Activity() {
         }
         scanStepMeta(steps)
 
-        val topBar = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val topBar = headerBar("Flow Studio") {
+            screen = if (recordingId != null) Screen.RECORD else Screen.LIBRARY
+            render()
+        }
+        topBar.setAction(true, TakuIcon.CHECK, getString(R.string.save_shortcut)) { saveCurrentDraft() }
+        topBar.trailing.tooltipText = getString(R.string.save_shortcut)
+        // The header holds one control per side: Test run (an app glyph, so the library's icon
+        // button style) sits before Save, balanced by an empty slot after Back to keep the title centered.
+        val sideGap = style.dp(TakuSpace.SMALL)
+        topBar.addView(View(this), 1, LinearLayout.LayoutParams(style.dp(TakuSize.HEADER_CONTROL) + sideGap, 1))
         topBar.addView(
-            style.iconButton(RecorderGlyph.BACK, "Back", RecorderStyle.IconTone.GHOST) {
-                screen = if (recordingId != null) Screen.RECORD else Screen.LIBRARY
-                render()
-            },
-            LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginEnd = style.dp(4) },
-        )
-        topBar.addView(
-            style.displayTitle("Flow Studio", 22f).apply {
-                setSingleLine(true)
-                ellipsize = TextUtils.TruncateAt.END
-            },
-            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) },
-        )
-        topBar.addView(
-            style.iconButton(RecorderGlyph.PLAY, getString(R.string.test_run), RecorderStyle.IconTone.SUBTLE) {
+            style.iconButton(RecorderGlyph.PLAY, getString(R.string.test_run), TakuButtonHierarchy.SECONDARY) {
                 startTestRun(isAppInput)
             },
-            LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginEnd = style.dp(2) },
+            topBar.childCount - 1,
+            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = sideGap },
         )
-        topBar.addView(
-            style.iconButton(RecorderGlyph.CHECK, getString(R.string.save_shortcut), RecorderStyle.IconTone.PRIMARY_INK) {
-                saveCurrentDraft()
-            },
-        )
-        rootContainer.addView(topBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(16) })
+        rootContainer.addView(topBar, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.SMALL) })
 
         val metaCard = style.card()
         val titleRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        titleRow.addView(style.titleText(def.optString("title"), 19f), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) })
+        titleRow.addView(style.titleText(def.optString("title"), TakuText.LABEL_18), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) })
         titleRow.addView(
-            style.pillBadge(
-                if (isAppInput) "App input" else "Read only",
-                if (isAppInput) style.peach else style.sage,
-                style.ink,
-            ),
+            if (isAppInput) style.tag("App input", RecorderStyle.Tone.BRAND)
+            else style.tag("Read only", RecorderStyle.Tone.POSITIVE),
         )
         titleRow.addView(
-            style.iconButton(RecorderGlyph.EDIT, "Rename shortcut", RecorderStyle.IconTone.GHOST) {
+            style.action(RecorderGlyph.EDIT, "Rename shortcut", TakuButtonHierarchy.TERTIARY) {
                 promptRenameTitle()
             },
         )
@@ -1791,7 +1670,7 @@ class ActionRecorderActivity : Activity() {
         val appIdStr = def.optString("appId")
         metaCard.addView(
             style.metaText(if (appIdStr.isBlank()) "System, AI & State flow · taku.shortcut/1" else "App: $appIdStr · taku.shortcut/1")
-                .apply { setPadding(0, style.dp(4), 0, style.dp(2)) },
+                .apply { setPadding(0, style.dp(TakuSpace.TIGHT), 0, style.dp(TakuSpace.EXTRA_TIGHT)) },
         )
 
         val inputRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
@@ -1800,7 +1679,7 @@ class ActionRecorderActivity : Activity() {
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         inputRow.addView(
-            style.iconButton(RecorderGlyph.ADD, "Add input", RecorderStyle.IconTone.GHOST) {
+            style.action(RecorderGlyph.ADD, "Add input", TakuButtonHierarchy.TERTIARY) {
                 promptAddInput()
             },
         )
@@ -1808,21 +1687,13 @@ class ActionRecorderActivity : Activity() {
         metaCard.addView(style.metaText("Outputs: ${if (outputs.isEmpty()) "None" else outputs.joinToString(", ")}"))
         metaCard.addView(
             style.metaText("Draft revision $currentDraftRevision · ${if (currentDraftTested) "Tested" else "Untested"}")
-                .apply { setPadding(0, style.dp(2), 0, 0) },
+                .apply { setPadding(0, style.dp(TakuSpace.EXTRA_TIGHT), 0, 0) },
         )
         rootContainer.addView(metaCard, cardParams())
 
         val stepCountHeader = row().apply { gravity = Gravity.CENTER_VERTICAL }
         stepCountHeader.addView(style.sectionLabel("Flow steps · ${steps.length()}"), LinearLayout.LayoutParams(0, -2, 1f))
-        val addSmartBtn = TextView(this).apply {
-            text = "+ Smart step"
-            textSize = 13f
-            typeface = style.medium
-            setTextColor(style.surface)
-            background = style.ripple(style.brand, 999)
-            setPadding(style.dp(12), style.dp(6), style.dp(12), style.dp(6))
-            setOnClickListener { promptAddSmartStep() }
-        }
+        val addSmartBtn = style.button("+ Smart step", TakuButtonHierarchy.ATTENTION) { promptAddSmartStep() }
         stepCountHeader.addView(addSmartBtn)
         rootContainer.addView(stepCountHeader, sectionParams())
 
@@ -1844,41 +1715,44 @@ class ActionRecorderActivity : Activity() {
             val displayName = if (label.isNotEmpty()) label else stepId
 
             val stepCard = style.card().apply {
-                if (highlighted) background = style.shape(style.errorSurface, 16, style.error)
+                if (highlighted) background = style.cardBackground(highlighted = true)
             }
             val headRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
-            val numBadge = TextView(this).apply {
-                text = "${i + 1}"
-                textSize = 12f
-                typeface = style.medium
+            val numBadge = style.text(
+                "${i + 1}",
+                TakuText.LABEL_12,
+                if (highlighted) style.colors.labelsOnDestructive else style.colors.labelsPrimary,
+            ).apply {
                 gravity = Gravity.CENTER
-                setTextColor(if (highlighted) style.surface else style.ink)
-                background = style.shape(if (highlighted) style.error else style.control, 999)
+                background = TakuShapes.fill(
+                    this@ActionRecorderActivity,
+                    if (highlighted) style.colors.accentsRed else style.colors.fillsControlBackground,
+                    TakuRadius.FULL,
+                )
             }
-            headRow.addView(numBadge, LinearLayout.LayoutParams(style.dp(26), style.dp(26)).apply { marginEnd = style.dp(10) })
+            headRow.addView(numBadge, LinearLayout.LayoutParams(style.dp(TakuSize.ICON), style.dp(TakuSize.ICON)).apply { marginEnd = style.dp(TakuSpace.INTERMEDIATE) })
             headRow.addView(
-                style.titleText(displayName, 16f),
-                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) },
+                style.titleText(displayName, TakuText.LABEL_16),
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.SMALL) },
             )
-            val (opBg, opFg) = opBadgeColors(op)
-            headRow.addView(style.pillBadge(op, opBg, opFg))
+            headRow.addView(style.tag(op, opTone(op)))
             if (step.optBoolean("heal", false)) {
                 headRow.addView(
-                    style.pillBadge("Heal", style.successSurface, style.successStrong),
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = style.dp(4) },
+                    style.tag("Heal", RecorderStyle.Tone.POSITIVE),
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = style.dp(TakuSpace.TIGHT) },
                 )
             }
             if (step.has("retry")) {
                 val att = step.optJSONObject("retry")?.optInt("maxAttempts", 2) ?: 2
                 headRow.addView(
-                    style.pillBadge("${att}×", style.control, style.ink),
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = style.dp(4) },
+                    style.tag("${att}×"),
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = style.dp(TakuSpace.TIGHT) },
                 )
             }
             if (step.optString("onError") == "continue") {
                 headRow.addView(
-                    style.pillBadge("soft", style.control, style.subtle),
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = style.dp(4) },
+                    style.tag("soft", RecorderStyle.Tone.MUTED),
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = style.dp(TakuSpace.TIGHT) },
                 )
             }
 
@@ -1886,7 +1760,7 @@ class ActionRecorderActivity : Activity() {
                 val dragHandle = style.iconButton(
                     RecorderGlyph.DRAG_HANDLE,
                     "Reorder step ${i + 1}: $displayName. Drag or tap to move.",
-                    RecorderStyle.IconTone.GHOST,
+                    TakuButtonHierarchy.TERTIARY,
                 ) {
                     promptReorderStep(i, steps.length(), displayName)
                 }
@@ -1900,20 +1774,17 @@ class ActionRecorderActivity : Activity() {
                     stepCards = stepCards,
                     touchSlop = touchSlop,
                 )
-                headRow.addView(
-                    dragHandle,
-                    LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginStart = style.dp(2) },
-                )
+                headRow.addView(style.slot(dragHandle), touchSlotParams(marginStart = TakuSpace.EXTRA_TIGHT))
             }
             stepCard.addView(headRow)
 
             step.optJSONObject("selector")?.let { sel ->
                 stepCard.addView(
                     style.metaText("Target: ${formatSelector(sel)}")
-                        .apply { setPadding(0, style.dp(6), 0, style.dp(2)) },
+                        .apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, style.dp(TakuSpace.EXTRA_TIGHT)) },
                 )
                 if (sel.has("text") || sel.has("contentDescription")) {
-                    stepCard.addView(style.metaText("Stores visible text or description in definition", style.brand))
+                    stepCard.addView(style.metaText("Stores visible text or description in definition", style.colors.accentsBrand))
                 }
             }
             if (op == "setText") {
@@ -1922,7 +1793,7 @@ class ActionRecorderActivity : Activity() {
                 val submits = step.optBoolean("submit", false)
                 val valDesc = if (tmpl.isNotEmpty()) "Template: $tmpl" else "Input: $inputKey"
                 val detail = if (submits) "$valDesc · Presses Enter" else valDesc
-                stepCard.addView(style.metaText(detail, style.subtle))
+                stepCard.addView(style.metaText(detail, style.colors.labelsTertiary))
             }
             renderFlowStepDetails(stepCard, step)
             step.optJSONArray("stopIf")?.let { guards ->
@@ -1936,29 +1807,26 @@ class ActionRecorderActivity : Activity() {
             }
             if (highlighted) {
                 stepCard.addView(
-                    style.bodyText("Failing step — reselect its control to repair.", 14f, style.error)
-                        .apply { setPadding(0, style.dp(4), 0, 0) },
+                    style.bodyText("Failing step — reselect its control to repair.", TakuText.BODY_14_COMPACT, style.colors.labelsDestructive)
+                        .apply { setPadding(0, style.dp(TakuSpace.TIGHT), 0, 0) },
                 )
             }
 
             val isUiStep = op in setOf("waitFor", "read", "click", "scroll", "setText")
             if (op != "launch") {
-                stepCard.addView(
-                    style.hairline(),
-                    LinearLayout.LayoutParams(-1, style.dp(1)).apply { topMargin = style.dp(10) },
-                )
+                stepCard.addView(style.divider(), style.dividerParams(top = TakuSpace.INTERMEDIATE))
                 val stepActions = row().apply {
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(0, style.dp(4), 0, 0)
+                    setPadding(0, style.dp(TakuSpace.TIGHT), 0, 0)
                 }
                 stepActions.addView(
-                    style.iconButton(RecorderGlyph.EDIT, "Rename step", RecorderStyle.IconTone.GHOST) {
+                    style.action(RecorderGlyph.EDIT, "Rename step", TakuButtonHierarchy.TERTIARY) {
                         promptRenameStep(i)
                     },
                 )
                 if (steps.length() > 1) {
                     stepActions.addView(
-                        style.iconButton(RecorderGlyph.TRASH, "Remove step", RecorderStyle.IconTone.DANGER_GHOST) {
+                        style.action(RecorderGlyph.TRASH, "Remove step", TakuButtonHierarchy.TERTIARY, destructiveGlyph = true) {
                             removeStep(i)
                         },
                     )
@@ -1966,21 +1834,16 @@ class ActionRecorderActivity : Activity() {
                 stepActions.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
                 if (isUiStep) {
                     val healOn = step.optBoolean("heal", false)
-                    val healBtn = TextView(this).apply {
-                        text = if (healOn) "Self-heal ON" else "Self-heal"
-                        textSize = 12f
-                        typeface = style.medium
-                        setTextColor(if (healOn) style.successStrong else style.muted)
-                        background = style.ripple(if (healOn) style.successSurface else style.control, 999)
-                        setPadding(style.dp(10), style.dp(6), style.dp(10), style.dp(6))
-                        setOnClickListener { toggleStepHeal(i) }
-                    }
-                    stepActions.addView(healBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = style.dp(6) })
+                    val healBtn = style.button(
+                        if (healOn) "Self-heal ON" else "Self-heal",
+                        if (healOn) TakuButtonHierarchy.PRIMARY else TakuButtonHierarchy.SECONDARY,
+                    ) { toggleStepHeal(i) }
+                    stepActions.addView(healBtn, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = style.dp(TakuSpace.COMPACT) })
                     stepActions.addView(
-                        style.iconButton(
+                        style.action(
                             RecorderGlyph.TUNE,
                             getString(R.string.reselect_control),
-                            if (highlighted) RecorderStyle.IconTone.BRAND else RecorderStyle.IconTone.SUBTLE,
+                            if (highlighted) TakuButtonHierarchy.ATTENTION else TakuButtonHierarchy.SECONDARY,
                         ) {
                             startReselectForStep(stepId)
                         },
@@ -2014,11 +1877,7 @@ class ActionRecorderActivity : Activity() {
         fun resetVisuals(animate: Boolean) {
             stepCard.translationZ = 0f
             stepCard.elevation = 0f
-            stepCard.background = if (highlighted) {
-                style.shape(style.errorSurface, 16, style.error)
-            } else {
-                style.shape(style.surface, 16, style.border)
-            }
+            stepCard.background = style.cardBackground(highlighted)
             if (animate) {
                 stepCard.animate().translationY(0f).scaleX(1f).scaleY(1f).alpha(1f).setDuration(140).start()
                 for (j in 1 until stepCards.size) {
@@ -2048,7 +1907,7 @@ class ActionRecorderActivity : Activity() {
                     dragging = false
                     restTops = IntArray(stepCards.size) { idx -> stepCards[idx].top }
                     restMidY = FloatArray(stepCards.size) { idx -> stepCards[idx].top + stepCards[idx].height / 2f }
-                    dragShift = (stepCard.height + style.dp(12)).toFloat()
+                    dragShift = (stepCard.height + style.dp(TakuSpace.REGULAR)).toFloat()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -2056,21 +1915,16 @@ class ActionRecorderActivity : Activity() {
                     if (!dragging && kotlin.math.abs(rawDy) > touchSlop) {
                         dragging = true
                         stepCard.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        stepCard.translationZ = style.dp(12).toFloat()
-                        stepCard.elevation = style.dp(10).toFloat()
-                        stepCard.background = style.shape(
-                            if (highlighted) style.errorSurface else style.surface,
-                            16,
-                            if (highlighted) style.error else style.ink,
-                            strokeDp = 2,
-                        )
+                        stepCard.translationZ = style.dp(TakuSpace.REGULAR).toFloat()
+                        stepCard.elevation = style.dp(TakuSpace.INTERMEDIATE).toFloat()
+                        stepCard.background = style.liftedCardBackground(highlighted)
                         stepCard.animate().scaleX(1.02f).scaleY(1.02f).alpha(0.96f).setDuration(100).start()
                     }
                     if (!dragging) return@setOnTouchListener true
 
-                    val minDy = (restTops[1] - restTops[fromIndex] - style.dp(12)).toFloat()
+                    val minDy = (restTops[1] - restTops[fromIndex] - style.dp(TakuSpace.REGULAR)).toFloat()
                     val last = stepCards.lastIndex
-                    val maxDy = (restTops[last] + stepCards[last].height - (restTops[fromIndex] + stepCard.height) + style.dp(12)).toFloat()
+                    val maxDy = (restTops[last] + stepCards[last].height - (restTops[fromIndex] + stepCard.height) + style.dp(TakuSpace.REGULAR)).toFloat()
                     val dy = rawDy.coerceIn(minDy, maxDy)
                     stepCard.translationY = dy
 
@@ -2136,13 +1990,9 @@ class ActionRecorderActivity : Activity() {
             targets.add(index + 1)
         }
         if (options.isEmpty()) return
-        AlertDialog.Builder(this)
-            .setTitle("Reorder \"$label\"")
-            .setItems(options.toTypedArray()) { _, which ->
-                moveStep(index, targets[which])
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showChoices("Reorder \"$label\"", options.toTypedArray()) { which ->
+            moveStep(index, targets[which])
+        }
     }
 
     // ---- Broker operations ----
@@ -2194,13 +2044,9 @@ class ActionRecorderActivity : Activity() {
                     showBanner("No launchable apps available.", true)
                     return@post
                 }
-                AlertDialog.Builder(this)
-                    .setTitle("Select an app")
-                    .setItems(labels.toTypedArray()) { _, which ->
-                        startNewRecording(appIds[which], labels[which])
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                showChoices("Select an app", labels.toTypedArray()) { which ->
+                    startNewRecording(appIds[which], labels[which])
+                }
             }
         }
     }
@@ -2396,11 +2242,7 @@ class ActionRecorderActivity : Activity() {
             onControlChosen(innermost[0])
         } else {
             val labels = innermost.map { it.displayLabel() }.toTypedArray()
-            AlertDialog.Builder(this)
-                .setTitle("Choose control")
-                .setItems(labels) { _, idx -> onControlChosen(innermost[idx]) }
-                .setNegativeButton("Cancel", null)
-                .show()
+            showChoices("Choose control", labels) { idx -> onControlChosen(innermost[idx]) }
         }
     }
 
@@ -2421,20 +2263,16 @@ class ActionRecorderActivity : Activity() {
             )
         } else {
             val labels = matches.map { it.displayLabel() }.toTypedArray()
-            AlertDialog.Builder(this)
-                .setTitle("Choose scroll container")
-                .setItems(labels) { _, idx ->
-                    submitRecordedStep(
-                        JSONObject()
-                            .put("op", "scroll")
-                            .put("id", nextStepId("scroll"))
-                            .put("targetToken", matches[idx].token)
-                            .put("direction", direction)
-                            .put("timeoutMs", 5000),
-                    )
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+            showChoices("Choose scroll container", labels) { idx ->
+                submitRecordedStep(
+                    JSONObject()
+                        .put("op", "scroll")
+                        .put("id", nextStepId("scroll"))
+                        .put("targetToken", matches[idx].token)
+                        .put("direction", direction)
+                        .put("timeoutMs", 5000),
+                )
+            }
         }
     }
 
@@ -2473,11 +2311,7 @@ class ActionRecorderActivity : Activity() {
     private fun openControlPicker() {
         ensureControlsLoaded {
             val labels = inspectedTokens.map { "${it.displayLabel()} [${it.eligibleOps.joinToString(",")}]" }.toTypedArray()
-            AlertDialog.Builder(this)
-                .setTitle(getString(R.string.pick_control))
-                .setItems(labels) { _, idx -> onControlChosen(inspectedTokens[idx]) }
-                .setNegativeButton("Cancel", null)
-                .show()
+            showChoices(getString(R.string.pick_control), labels) { idx -> onControlChosen(inspectedTokens[idx]) }
         }
     }
 
@@ -2493,11 +2327,7 @@ class ActionRecorderActivity : Activity() {
                 val preview = tok.previewValues.opt(field)?.toString() ?: ""
                 "${tok.displayLabel()} -> $field: $preview"
             }.toTypedArray()
-            AlertDialog.Builder(this)
-                .setTitle(getString(R.string.capture_output))
-                .setItems(labels) { _, idx -> openOutputNameDialog(readable[idx]) }
-                .setNegativeButton("Cancel", null)
-                .show()
+            showChoices(getString(R.string.capture_output), labels) { idx -> openOutputNameDialog(readable[idx]) }
         }
     }
 
@@ -2542,72 +2372,55 @@ class ActionRecorderActivity : Activity() {
         val field = token.readFields.firstOrNull() ?: return
         val preview = token.previewValues.opt(field)?.toString() ?: ""
         val suggested = suggestOutputName(token, field)
-        val input = EditText(this).apply {
-            hint = "Output name (e.g. balance)"
-            setText(suggested)
+        val input = style.textField("Output name (e.g. balance)", suggested)
+        showConfirm(title = "Capture output (${token.roleTag()})", message = "Current value: $preview (not saved in shortcut)\nChoose a lowercase identifier:", confirm = "Capture", body = input) {
+            val outName = input.text.toString().trim().lowercase()
+            val label = "Read ${humanIdentifier(outName.ifEmpty { suggested })}".take(60)
+            submitRecordedStep(
+                JSONObject()
+                    .put("op", "read")
+                    .put("id", nextStepId(outName.ifEmpty { "read" }))
+                    .put("label", label)
+                    .put("targetToken", token.token)
+                    .put("field", field)
+                    .put("output", outName)
+                    .put("timeoutMs", 5000),
+            )
         }
-        AlertDialog.Builder(this)
-            .setTitle("Capture output (${token.roleTag()})")
-            .setMessage("Current value: $preview (not saved in shortcut)\nChoose a lowercase identifier:")
-            .setView(input)
-            .setPositiveButton("Capture") { _, _ ->
-                val outName = input.text.toString().trim().lowercase()
-                val label = "Read ${humanIdentifier(outName.ifEmpty { suggested })}".take(60)
-                submitRecordedStep(
-                    JSONObject()
-                        .put("op", "read")
-                        .put("id", nextStepId(outName.ifEmpty { "read" }))
-                        .put("label", label)
-                        .put("targetToken", token.token)
-                        .put("field", field)
-                        .put("output", outName)
-                        .put("timeoutMs", 5000),
-                )
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun openPageCheckPicker(isStopIf: Boolean) {
         ensureControlsLoaded {
             val labels = inspectedTokens.map { it.displayLabel() }.toTypedArray()
-            AlertDialog.Builder(this)
-                .setTitle(if (isStopIf) getString(R.string.stop_if_visible) else getString(R.string.add_page_check))
-                .setItems(labels) { _, idx ->
-                    val tok = inspectedTokens[idx]
-                    if (!isStopIf) {
+            showChoices(if (isStopIf) getString(R.string.stop_if_visible) else getString(R.string.add_page_check), labels) { idx ->
+                val tok = inspectedTokens[idx]
+                if (!isStopIf) {
+                    submitRecordedStep(
+                        JSONObject()
+                            .put("op", "waitFor")
+                            .put("id", nextStepId("wait"))
+                            .put("targetToken", tok.token)
+                            .put("timeoutMs", 10000),
+                    )
+                } else {
+                    val steps = currentDraftDefinition?.optJSONArray("steps") ?: return@showChoices
+                    if (steps.length() < 2) {
+                        showBanner("Add at least one step after launch before adding a stop condition.", true)
+                        return@showChoices
+                    }
+                    val targetStepId = steps.getJSONObject(steps.length() - 1).getString("id")
+                    val codes = arrayOf("SIGN_IN_REQUIRED", "UNEXPECTED_PAGE")
+                    showChoices("Stop reason", codes) { codeIdx ->
                         submitRecordedStep(
                             JSONObject()
-                                .put("op", "waitFor")
-                                .put("id", nextStepId("wait"))
+                                .put("op", "addStopIf")
+                                .put("id", targetStepId)
                                 .put("targetToken", tok.token)
-                                .put("timeoutMs", 10000),
+                                .put("code", codes[codeIdx]),
                         )
-                    } else {
-                        val steps = currentDraftDefinition?.optJSONArray("steps") ?: return@setItems
-                        if (steps.length() < 2) {
-                            showBanner("Add at least one step after launch before adding a stop condition.", true)
-                            return@setItems
-                        }
-                        val targetStepId = steps.getJSONObject(steps.length() - 1).getString("id")
-                        val codes = arrayOf("SIGN_IN_REQUIRED", "UNEXPECTED_PAGE")
-                        AlertDialog.Builder(this)
-                            .setTitle("Stop reason")
-                            .setItems(codes) { _, codeIdx ->
-                                submitRecordedStep(
-                                    JSONObject()
-                                        .put("op", "addStopIf")
-                                        .put("id", targetStepId)
-                                        .put("targetToken", tok.token)
-                                        .put("code", codes[codeIdx]),
-                                )
-                            }
-                            .setNegativeButton("Cancel", null)
-                            .show()
                     }
                 }
-                .setNegativeButton("Cancel", null)
-                .show()
+            }
         }
     }
 
@@ -2619,24 +2432,18 @@ class ActionRecorderActivity : Activity() {
             showBanner("Declare a string input in Review -> Add input before recording setText.", true)
             return
         }
-        val sampleField = EditText(this).apply { hint = "Sample text for preview (not saved)" }
-        AlertDialog.Builder(this)
-            .setTitle("Set text using input '${inputNames[0]}'")
-            .setMessage("Sample text is sent once to the live preview and never saved in the Shortcut.")
-            .setView(sampleField)
-            .setPositiveButton("Send") { _, _ ->
-                submitRecordedStep(
-                    JSONObject()
-                        .put("op", "setText")
-                        .put("id", nextStepId("input"))
-                        .put("targetToken", token.token)
-                        .put("input", inputNames[0])
-                        .put("sampleInput", sampleField.text.toString())
-                        .put("timeoutMs", 5000),
-                )
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        val sampleField = style.textField("Sample text for preview (not saved)")
+        showConfirm(title = "Set text using input '${inputNames[0]}'", message = "Sample text is sent once to the live preview and never saved in the Shortcut.", confirm = "Send", body = sampleField) {
+            submitRecordedStep(
+                JSONObject()
+                    .put("op", "setText")
+                    .put("id", nextStepId("input"))
+                    .put("targetToken", token.token)
+                    .put("input", inputNames[0])
+                    .put("sampleInput", sampleField.text.toString())
+                    .put("timeoutMs", 5000),
+            )
+        }
     }
 
     private fun submitRecordedStep(step: JSONObject, onDone: (() -> Unit)? = null) {
@@ -2686,16 +2493,12 @@ class ActionRecorderActivity : Activity() {
 
     private fun promptSelectorDisambiguation(step: JSONObject, candidates: JSONArray, onDone: (() -> Unit)?) {
         val labels = (0 until candidates.length()).map { formatSelector(candidates.getJSONObject(it)) }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Confirm exact selector")
-            .setItems(labels) { _, idx ->
-                val confirmed = JSONObject(step.toString())
-                confirmed.remove("targetToken")
-                confirmed.put("selector", candidates.getJSONObject(idx))
-                submitRecordedStep(confirmed, onDone)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showChoices("Confirm exact selector", labels) { idx ->
+            val confirmed = JSONObject(step.toString())
+            confirmed.remove("targetToken")
+            confirmed.put("selector", candidates.getJSONObject(idx))
+            submitRecordedStep(confirmed, onDone)
+        }
     }
 
     private fun sendExploreGesture(gesture: JSONObject) {
@@ -2782,69 +2585,51 @@ class ActionRecorderActivity : Activity() {
 
     private fun promptRenameTitle() {
         val def = currentDraftDefinition ?: return
-        val input = EditText(this).apply { setText(def.optString("title")) }
-        AlertDialog.Builder(this)
-            .setTitle("Shortcut title")
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                val next = JSONObject(def.toString()).put("title", input.text.toString().trim())
-                updateCurrentDraft(next)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        val input = style.textField("", def.optString("title"))
+        showConfirm(title = "Shortcut title", confirm = "Save", body = input) {
+            val next = JSONObject(def.toString()).put("title", input.text.toString().trim())
+            updateCurrentDraft(next)
+        }
     }
 
     private fun promptAddInput() {
         val def = currentDraftDefinition ?: return
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8))
-        }
-        val nameField = EditText(this).apply { hint = "Identifier (e.g. threshold)" }
-        val labelField = EditText(this).apply { hint = "Display label (e.g. Battery threshold %)" }
-        val typeField = EditText(this).apply { hint = "Type: string, number, boolean, choice"; setText("string") }
-        val defaultField = EditText(this).apply { hint = "Optional default value (for 1-tap runs)" }
-        val choicesField = EditText(this).apply { hint = "Choices (comma-separated, only for type=choice)" }
+        val layout = fieldBox()
+        val nameField = style.textField("Identifier (e.g. threshold)")
+        val labelField = style.textField("Display label (e.g. Battery threshold %)")
+        val typeField = style.textField("Type: string, number, boolean, choice", "string")
+        val defaultField = style.textField("Optional default value (for 1-tap runs)")
+        val choicesField = style.textField("Choices (comma-separated, only for type=choice)")
         layout.addView(nameField); layout.addView(labelField); layout.addView(typeField)
         layout.addView(defaultField); layout.addView(choicesField)
-        AlertDialog.Builder(this)
-            .setTitle("Declare typed input")
-            .setView(layout)
-            .setPositiveButton("Add") { _, _ ->
-                val next = JSONObject(def.toString())
-                val inputs = next.optJSONObject("inputs") ?: JSONObject().also { next.put("inputs", it) }
-                val type = typeField.text.toString().trim().lowercase().ifEmpty { "string" }
-                val spec = JSONObject().put("type", type).put("label", labelField.text.toString().trim())
-                val defVal = defaultField.text.toString().trim()
-                if (defVal.isNotEmpty()) spec.put("default", defVal)
-                if (type == "choice") {
-                    val arr = JSONArray()
-                    choicesField.text.toString().split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
-                    spec.put("choices", arr)
-                }
-                inputs.put(nameField.text.toString().trim(), spec)
-                updateCurrentDraft(next)
+        showConfirm(title = "Declare typed input", confirm = "Add", body = layout) {
+            val next = JSONObject(def.toString())
+            val inputs = next.optJSONObject("inputs") ?: JSONObject().also { next.put("inputs", it) }
+            val type = typeField.text.toString().trim().lowercase().ifEmpty { "string" }
+            val spec = JSONObject().put("type", type).put("label", labelField.text.toString().trim())
+            val defVal = defaultField.text.toString().trim()
+            if (defVal.isNotEmpty()) spec.put("default", defVal)
+            if (type == "choice") {
+                val arr = JSONArray()
+                choicesField.text.toString().split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { arr.put(it) }
+                spec.put("choices", arr)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            inputs.put(nameField.text.toString().trim(), spec)
+            updateCurrentDraft(next)
+        }
     }
 
     private fun promptRenameStep(index: Int) {
         val def = currentDraftDefinition ?: return
         val step = def.getJSONArray("steps").getJSONObject(index)
-        val input = EditText(this).apply { setText(step.optString("label")) }
-        AlertDialog.Builder(this)
-            .setTitle("Step display label")
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                val next = JSONObject(def.toString())
-                val target = next.getJSONArray("steps").getJSONObject(index)
-                val value = input.text.toString().trim()
-                if (value.isEmpty()) target.remove("label") else target.put("label", value)
-                updateCurrentDraft(next)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        val input = style.textField("", step.optString("label"))
+        showConfirm(title = "Step display label", confirm = "Save", body = input) {
+            val next = JSONObject(def.toString())
+            val target = next.getJSONArray("steps").getJSONObject(index)
+            val value = input.text.toString().trim()
+            if (value.isEmpty()) target.remove("label") else target.put("label", value)
+            updateCurrentDraft(next)
+        }
     }
 
     private fun moveStep(from: Int, to: Int) {
@@ -2973,38 +2758,39 @@ class ActionRecorderActivity : Activity() {
 
             val fieldBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(0, style.dp(6), 0, style.dp(6))
+                setPadding(0, style.dp(TakuSpace.COMPACT), 0, style.dp(TakuSpace.COMPACT))
             }
             val headerSuffix = when {
                 defVal.isNotEmpty() -> " · default: $defVal"
                 required -> " · required"
                 else -> " · optional"
             }
-            fieldBox.addView(style.metaText("$label$headerSuffix", style.subtle))
+            // The text field's caption style (Caption/12, Labels/Secondary), above every input type.
+            fieldBox.addView(
+                style.text("$label$headerSuffix", TakuText.CAPTION_12_COMPACT, style.colors.labelsSecondary),
+                LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = style.dp(TakuSpace.SMALL) },
+            )
 
             when (type) {
                 "choice" -> {
                     val choicesArr = spec.optJSONArray("choices") ?: JSONArray()
-                    val group = android.widget.RadioGroup(this).apply {
-                        orientation = android.widget.RadioGroup.VERTICAL
-                        setPadding(0, style.dp(4), 0, 0)
-                    }
+                    // A selection list: one select row per choice, the picked one checked.
+                    val group = TakuListGroup(this)
+                    val rows = ArrayList<TakuListRow>()
                     var selectedChoice: String? = defVal.takeIf { it.isNotEmpty() }
                     for (i in 0 until choicesArr.length()) {
                         val choice = choicesArr.getString(i)
-                        val rb = android.widget.RadioButton(this).apply {
-                            id = View.generateViewId()
-                            text = choice
-                            textSize = 15f
-                            typeface = style.body
-                            setTextColor(style.ink)
-                            isChecked = (choice == selectedChoice)
+                        val rowView = TakuListRow(this).apply {
+                            this.type = TakuListRowType.SELECT
+                            setLabel(choice)
+                            checked = (choice == selectedChoice)
                         }
-                        group.addView(rb)
-                    }
-                    group.setOnCheckedChangeListener { g, checkedId ->
-                        val btn = g.findViewById<android.widget.RadioButton>(checkedId)
-                        selectedChoice = btn?.text?.toString()
+                        rowView.setOnClickListener {
+                            selectedChoice = choice
+                            for (r in rows) r.checked = r === rowView
+                        }
+                        rows.add(rowView)
+                        group.addRow(rowView)
                     }
                     fieldBox.addView(group)
                     readers[k] = {
@@ -3017,29 +2803,22 @@ class ActionRecorderActivity : Activity() {
                     }
                 }
                 "boolean" -> {
-                    val swRow = row().apply {
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(0, style.dp(4), 0, 0)
+                    val sw = TakuListRow(this).apply {
+                        this.type = TakuListRowType.TOGGLE
+                        setLabel(label)
+                        checked = defVal.equals("true", ignoreCase = true)
                     }
-                    val sw = Switch(this).apply {
-                        text = label
-                        textSize = 15f
-                        typeface = style.body
-                        setTextColor(style.ink)
-                        isChecked = defVal.equals("true", ignoreCase = true)
-                    }
-                    swRow.addView(sw)
-                    fieldBox.addView(swRow)
-                    readers[k] = { sw.isChecked.toString() to null }
+                    fieldBox.addView(sw)
+                    readers[k] = { sw.checked.toString() to null }
                 }
                 else -> {
-                    val edit = EditText(this).apply {
-                        hint = label
-                        inputType = if (type == "number") {
+                    val edit = style.textField(
+                        label,
+                        defVal.takeIf { it.isNotEmpty() },
+                        if (type == "number") {
                             InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
-                        } else InputType.TYPE_CLASS_TEXT
-                        if (defVal.isNotEmpty()) setText(defVal)
-                    }
+                        } else InputType.TYPE_CLASS_TEXT,
+                    )
                     fieldBox.addView(edit)
                     readers[k] = {
                         val raw = edit.text.toString().trim()
@@ -3089,46 +2868,40 @@ class ActionRecorderActivity : Activity() {
             onProceed(JSONObject(), false)
             return
         }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(style.dp(18), style.dp(8), style.dp(18), style.dp(8))
-        }
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (isAppInput) {
             val steps = definition.optJSONArray("steps") ?: JSONArray()
             val inputSteps = (0 until steps.length())
                 .map { steps.getJSONObject(it) }
                 .filter { it.optString("op") in setOf("click", "scroll", "setText", "settingSet", "clipboardSet", "mediaControl", "httpFetch") }
                 .joinToString("\n") { "• ${it.optString("op")} (${it.optString("label").ifEmpty { it.optString("id") }})" }
-            container.addView(style.bodyText("${getString(R.string.app_input_warning)}\n\n$inputSteps", 14f).apply {
-                setPadding(0, 0, 0, style.dp(10))
+            container.addView(style.bodyText("${getString(R.string.app_input_warning)}\n\n$inputSteps", TakuText.BODY_14_COMPACT, style.colors.labelsSecondary).apply {
+                setPadding(0, 0, 0, style.dp(TakuSpace.INTERMEDIATE))
             })
         }
-        val errorView = style.metaText("", style.error).apply {
+        val errorView = style.metaText("", style.colors.labelsDestructive).apply {
             visibility = View.GONE
-            setPadding(0, style.dp(4), 0, 0)
+            setPadding(0, style.dp(TakuSpace.TIGHT), 0, 0)
         }
         val collect = buildTypedInputForm(inputs, container)
         container.addView(errorView)
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(if (isAppInput) "Confirm shortcut action" else "Run with inputs")
-            .setView(container)
-            .setPositiveButton("Run", null)
-            .setNegativeButton("Cancel", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val (values, err) = collect()
-                if (err != null || values == null) {
-                    errorView.text = err ?: "Invalid input"
-                    errorView.visibility = View.VISIBLE
-                } else {
-                    dialog.dismiss()
-                    onProceed(values, isAppInput)
-                }
+        lateinit var dialog: TakuDialog
+        dialog = showConfirm(
+            title = if (isAppInput) "Confirm shortcut action" else "Run with inputs",
+            confirm = "Run",
+            body = container,
+            dismissOnConfirm = false,
+        ) {
+            val (values, err) = collect()
+            if (err != null || values == null) {
+                errorView.text = err ?: "Invalid input"
+                errorView.visibility = View.VISIBLE
+            } else {
+                dialog.dismiss()
+                onProceed(values, isAppInput)
             }
         }
-        dialog.show()
     }
 
     private fun formatRunningStepSummary(receipt: JSONObject): String {
@@ -3235,20 +3008,15 @@ class ActionRecorderActivity : Activity() {
     }
 
     private fun confirmDeleteShortcut(shortcutId: String, revision: Int, title: String) {
-        AlertDialog.Builder(this)
-            .setTitle("Delete '$title'?")
-            .setMessage("Active model runs will be cancelled and their cached outputs cleared.")
-            .setPositiveButton("Delete") { _, _ ->
-                io.execute {
-                    val res = client.deleteShortcut(shortcutId, revision)
-                    main.post {
-                        if (res is ShortcutClient.Result.Error) showBanner("Delete failed: ${res.code}", true)
-                        refreshLibrary()
-                    }
+        showConfirm(title = "Delete '$title'?", message = "Active model runs will be cancelled and their cached outputs cleared.", confirm = "Delete", destructive = true) {
+            io.execute {
+                val res = client.deleteShortcut(shortcutId, revision)
+                main.post {
+                    if (res is ShortcutClient.Result.Error) showBanner("Delete failed: ${res.code}", true)
+                    refreshLibrary()
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun startRepairFromRun(shortcutId: String, revision: Int, failedStepId: String?) {
@@ -3289,12 +3057,7 @@ class ActionRecorderActivity : Activity() {
         val hasActive = snapshot.any { optClean(it, "recordingId").isNotEmpty() }
         val countWord = if (snapshot.size == 1) "1 draft" else "all ${snapshot.size} drafts"
         val activeSuffix = if (hasActive) " Any active recording will also be stopped." else ""
-        AlertDialog.Builder(this)
-            .setTitle("Clear all drafts?")
-            .setMessage("This permanently discards $countWord. Saved shortcuts are not affected.$activeSuffix")
-            .setPositiveButton("Clear all") { _, _ -> clearAllDrafts(snapshot) }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showConfirm(title = "Clear all drafts?", message = "This permanently discards $countWord. Saved shortcuts are not affected.$activeSuffix", confirm = "Clear all", destructive = true) { clearAllDrafts(snapshot) }
     }
 
     private fun clearAllDrafts(snapshot: List<JSONObject>) {
@@ -3443,20 +3206,14 @@ class ActionRecorderActivity : Activity() {
 
     private fun renderTraceSection(card: LinearLayout, trace: JSONArray?) {
         if (trace == null || trace.length() == 0) return
-        card.addView(
-            style.hairline(),
-            LinearLayout.LayoutParams(-1, style.dp(1)).apply {
-                topMargin = style.dp(10)
-                bottomMargin = style.dp(8)
-            },
-        )
-        card.addView(style.metaText("Execution trace · ${trace.length()} step(s)", style.subtle).apply {
-            setPadding(0, 0, 0, style.dp(4))
+        card.addView(style.divider(), style.dividerParams(top = TakuSpace.INTERMEDIATE, bottom = TakuSpace.SMALL))
+        card.addView(style.metaText("Execution trace · ${trace.length()} step(s)", style.colors.labelsTertiary).apply {
+            setPadding(0, 0, 0, style.dp(TakuSpace.TIGHT))
         })
         val traceBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = style.shape(style.wall, 12, style.border)
-            setPadding(style.dp(10), style.dp(6), style.dp(10), style.dp(6))
+            background = style.insetBackground()
+            setPadding(style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.COMPACT), style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.COMPACT))
         }
         val limit = minOf(trace.length(), 10)
         for (i in 0 until limit) {
@@ -3467,15 +3224,15 @@ class ActionRecorderActivity : Activity() {
             val err = optClean(t, "errorCode")
             val line = row().apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, style.dp(3), 0, style.dp(3))
+                setPadding(0, style.dp(TakuSpace.TIGHT), 0, style.dp(TakuSpace.TIGHT))
             }
             val dotColor = when (st) {
-                "ok", "returned" -> style.successStrong
-                "healed", "continued" -> style.brand
-                "failed" -> style.error
-                else -> style.subtle
+                "ok", "returned" -> style.colors.accentsGreen
+                "healed", "continued" -> style.colors.accentsBrand
+                "failed" -> style.colors.accentsRed
+                else -> style.colors.labelsTertiary
             }
-            line.addView(style.dot(dotColor, 6), LinearLayout.LayoutParams(style.dp(6), style.dp(6)).apply { marginEnd = style.dp(8) })
+            line.addView(style.dot(dotColor), style.dotParams(TakuSpace.SMALL))
             val summary = buildString {
                 append(t.optString("stepId"))
                 append(" · ")
@@ -3484,93 +3241,94 @@ class ActionRecorderActivity : Activity() {
                 if (err.isNotEmpty()) append(" [$err]")
             }
             line.addView(
-                style.metaText(summary, style.ink).apply {
+                style.metaText(summary, style.colors.labelsPrimary).apply {
                     setSingleLine(true)
                     ellipsize = TextUtils.TruncateAt.END
                 },
-                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(6) },
+                LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.COMPACT) },
             )
-            line.addView(style.metaText("${dur}ms", style.subtle))
+            line.addView(style.metaText("${dur}ms", style.colors.labelsTertiary))
             traceBox.addView(line)
         }
         if (trace.length() > limit) {
-            traceBox.addView(style.metaText("+ ${trace.length() - limit} more steps", style.subtle))
+            traceBox.addView(style.metaText("+ ${trace.length() - limit} more steps", style.colors.labelsTertiary))
         }
         card.addView(traceBox)
     }
 
-    private fun opBadgeColors(op: String): Pair<Int, Int> = when (op) {
-        "if", "repeat", "tryCatch", "parallel" -> style.peach to style.ink
-        "aiTransform", "memorySearch", "httpFetch" -> style.sage to style.ink
-        "switchApp", "callShortcut", "return" -> style.ink to style.surface
-        "notify", "deviceEnv", "settingGet", "settingSet", "setVar", "kvGet", "kvSet", "clipboardGet", "clipboardSet", "mediaControl", "delay" -> style.control to style.ink
-        else -> style.wall to style.muted
+    /** Tag tone per step kind: control flow brand, AI and data green, app chaining yellow, the rest plain. */
+    private fun opTone(op: String): RecorderStyle.Tone = when (op) {
+        "if", "repeat", "tryCatch", "parallel" -> RecorderStyle.Tone.BRAND
+        "aiTransform", "memorySearch", "httpFetch" -> RecorderStyle.Tone.POSITIVE
+        "switchApp", "callShortcut", "return" -> RecorderStyle.Tone.WARNING
+        "notify", "deviceEnv", "settingGet", "settingSet", "setVar", "kvGet", "kvSet", "clipboardGet", "clipboardSet", "mediaControl", "delay" -> RecorderStyle.Tone.NEUTRAL
+        else -> RecorderStyle.Tone.MUTED
     }
 
     private fun renderFlowStepDetails(stepCard: LinearLayout, step: JSONObject) {
         when (step.optString("op")) {
             "switchApp" -> {
-                stepCard.addView(style.metaText("Switch to ${step.optString("appId")}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Switch to ${step.optString("appId")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "setVar" -> {
                 val tx = step.optString("transform", "template")
                 val expr = step.optString("template").ifBlank { step.optString("source") }
-                stepCard.addView(style.metaText("$tx -> ${step.optString("output")}: $expr").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("$tx -> ${step.optString("output")}: $expr").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "kvGet" -> {
                 val sc = step.optString("scope", "shortcut")
                 val def = optClean(step, "default")
                 val defPart = if (def.isNotEmpty()) " (default $def)" else ""
-                stepCard.addView(style.metaText("Load $sc:${step.optString("key")}$defPart -> ${step.optString("output")}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Load $sc:${step.optString("key")}$defPart -> ${step.optString("output")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "kvSet" -> {
                 val sc = step.optString("scope", "shortcut")
-                stepCard.addView(style.metaText("Save $sc:${step.optString("key")} = ${step.optString("value")}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Save $sc:${step.optString("key")} = ${step.optString("value")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "httpFetch" -> {
-                stepCard.addView(style.metaText("${step.optString("method", "GET")} ${step.optString("url")} -> ${step.optString("output")}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("${step.optString("method", "GET")} ${step.optString("url")} -> ${step.optString("output")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "clipboardGet" -> {
-                stepCard.addView(style.metaText("Read system clipboard -> ${step.optString("output", "clipboard")}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Read system clipboard -> ${step.optString("output", "clipboard")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "clipboardSet" -> {
-                stepCard.addView(style.metaText("Copy to clipboard: ${step.optString("value").take(100)}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Copy to clipboard: ${step.optString("value").take(100)}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "mediaControl" -> {
-                stepCard.addView(style.metaText("Media action: ${step.optString("action")}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Media action: ${step.optString("action")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "delay" -> {
-                stepCard.addView(style.metaText("Wait ${step.optInt("ms")}ms").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Wait ${step.optInt("ms")}ms").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "return" -> {
                 val outs = step.optJSONObject("outputs")
                 val summary = if (outs != null && outs.length() > 0) "Return outputs: ${outs.keys().asSequence().joinToString(", ")}" else "Return immediately"
-                stepCard.addView(style.metaText(summary).apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText(summary).apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "deviceEnv" -> {
-                stepCard.addView(style.metaText("Reads battery, charging, Wi-Fi & clock -> ${step.optString("output", "env")}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Reads battery, charging, Wi-Fi & clock -> ${step.optString("output", "env")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "settingGet" -> {
-                stepCard.addView(style.metaText("Read ${step.optString("namespace")}/${step.optString("key")} -> ${step.optString("output")}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Read ${step.optString("namespace")}/${step.optString("key")} -> ${step.optString("output")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "settingSet" -> {
-                stepCard.addView(style.metaText("Set ${step.optString("namespace")}/${step.optString("key")} = ${step.optString("value")}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Set ${step.optString("namespace")}/${step.optString("key")} = ${step.optString("value")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "memorySearch" -> {
-                stepCard.addView(style.metaText("Query \"${step.optString("query")}\" (top ${step.optInt("limit", 5)}) -> ${step.optString("output")}").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Query \"${step.optString("query")}\" (top ${step.optInt("limit", 5)}) -> ${step.optString("output")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "aiTransform" -> {
                 val mode = step.optString("mode")
                 val out = step.optString("output")
-                stepCard.addView(style.metaText("System AI ($mode) -> $out").apply { setPadding(0, style.dp(6), 0, 2) })
-                stepCard.addView(style.metaText(step.optString("prompt").take(110), style.subtle))
+                stepCard.addView(style.metaText("System AI ($mode) -> $out").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 2) })
+                stepCard.addView(style.metaText(step.optString("prompt").take(110), style.colors.labelsTertiary))
             }
             "notify" -> {
-                stepCard.addView(style.metaText("Title: ${step.optString("title")}").apply { setPadding(0, style.dp(6), 0, 2) })
-                stepCard.addView(style.metaText(step.optString("body").take(120), style.subtle))
+                stepCard.addView(style.metaText("Title: ${step.optString("title")}").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 2) })
+                stepCard.addView(style.metaText(step.optString("body").take(120), style.colors.labelsTertiary))
             }
             "callShortcut" -> {
-                stepCard.addView(style.metaText("Calls shortcut ${step.optString("shortcutId").take(8)}…").apply { setPadding(0, style.dp(6), 0, 0) })
+                stepCard.addView(style.metaText("Calls shortcut ${step.optString("shortcutId").take(8)}…").apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, 0) })
             }
             "if" -> {
                 val cond = step.optJSONObject("condition")
@@ -3579,29 +3337,29 @@ class ActionRecorderActivity : Activity() {
                     if (cop == "uiExists") "UI exists (${formatSelector(cond.optJSONObject("selector") ?: JSONObject())})"
                     else "${cond.optString("left")} $cop ${cond.optString("right")}".trim()
                 } else ""
-                stepCard.addView(style.metaText("Condition: $condDesc", style.ink).apply { setPadding(0, style.dp(6), 0, style.dp(6)) })
-                renderNestedFlowBlock(stepCard, "THEN", step.optJSONArray("then"), style.successSurface, style.successStrong)
+                stepCard.addView(style.metaText("Condition: $condDesc", style.colors.labelsPrimary).apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, style.dp(TakuSpace.COMPACT)) })
+                renderNestedFlowBlock(stepCard, "THEN", step.optJSONArray("then"), RecorderStyle.Tone.POSITIVE)
                 val elseArr = step.optJSONArray("else")
                 if (elseArr != null && elseArr.length() > 0) {
-                    renderNestedFlowBlock(stepCard, "ELSE", elseArr, style.control, style.muted)
+                    renderNestedFlowBlock(stepCard, "ELSE", elseArr, RecorderStyle.Tone.MUTED)
                 }
             }
             "repeat" -> {
                 val loopDesc = if (step.has("count")) "Repeat ${step.optInt("count")}×" else "For each ${step.optString("itemVar", "item")} in ${step.optString("over")}"
-                stepCard.addView(style.metaText(loopDesc, style.ink).apply { setPadding(0, style.dp(6), 0, style.dp(6)) })
-                renderNestedFlowBlock(stepCard, "DO", step.optJSONArray("steps"), style.control, style.ink)
+                stepCard.addView(style.metaText(loopDesc, style.colors.labelsPrimary).apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, style.dp(TakuSpace.COMPACT)) })
+                renderNestedFlowBlock(stepCard, "DO", step.optJSONArray("steps"), RecorderStyle.Tone.NEUTRAL)
             }
             "tryCatch" -> {
-                stepCard.addView(style.metaText("Error recovery (var: ${step.optString("errorVar", "error")})", style.ink).apply { setPadding(0, style.dp(6), 0, style.dp(6)) })
-                renderNestedFlowBlock(stepCard, "TRY", step.optJSONArray("try"), style.successSurface, style.successStrong)
-                renderNestedFlowBlock(stepCard, "CATCH", step.optJSONArray("catch"), style.errorSurface, style.error)
+                stepCard.addView(style.metaText("Error recovery (var: ${step.optString("errorVar", "error")})", style.colors.labelsPrimary).apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, style.dp(TakuSpace.COMPACT)) })
+                renderNestedFlowBlock(stepCard, "TRY", step.optJSONArray("try"), RecorderStyle.Tone.POSITIVE)
+                renderNestedFlowBlock(stepCard, "CATCH", step.optJSONArray("catch"), RecorderStyle.Tone.CRITICAL)
             }
             "parallel" -> {
                 val branches = step.optJSONArray("branches")
-                stepCard.addView(style.metaText("Runs ${branches?.length() ?: 0} branches concurrently", style.ink).apply { setPadding(0, style.dp(6), 0, style.dp(6)) })
+                stepCard.addView(style.metaText("Runs ${branches?.length() ?: 0} branches concurrently", style.colors.labelsPrimary).apply { setPadding(0, style.dp(TakuSpace.COMPACT), 0, style.dp(TakuSpace.COMPACT)) })
                 if (branches != null) {
                     for (b in 0 until branches.length()) {
-                        renderNestedFlowBlock(stepCard, "BRANCH ${b + 1}", branches.optJSONArray(b), style.sage, style.ink)
+                        renderNestedFlowBlock(stepCard, "BRANCH ${b + 1}", branches.optJSONArray(b), RecorderStyle.Tone.POSITIVE)
                     }
                 }
             }
@@ -3612,29 +3370,28 @@ class ActionRecorderActivity : Activity() {
         parent: LinearLayout,
         tag: String,
         subSteps: JSONArray?,
-        badgeBg: Int,
-        badgeFg: Int,
+        tone: RecorderStyle.Tone,
     ) {
         if (subSteps == null || subSteps.length() == 0) return
         val block = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = style.shape(style.wall, 12, style.border)
-            setPadding(style.dp(10), style.dp(8), style.dp(10), style.dp(8))
+            background = style.insetBackground()
+            setPadding(style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.SMALL), style.dp(TakuSpace.INTERMEDIATE), style.dp(TakuSpace.SMALL))
         }
-        block.addView(style.pillBadge(tag, badgeBg, badgeFg), LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = style.dp(6) })
+        block.addView(style.tag(tag, tone), LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = style.dp(TakuSpace.COMPACT) })
         for (j in 0 until subSteps.length()) {
             val sub = subSteps.optJSONObject(j) ?: continue
             val subOp = sub.optString("op")
             val subLabel = sub.optString("label").ifBlank { sub.optString("id") }
             val line = row().apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, style.dp(3), 0, style.dp(3))
+                setPadding(0, style.dp(TakuSpace.TIGHT), 0, style.dp(TakuSpace.TIGHT))
             }
-            line.addView(style.metaText("• $subLabel", style.ink), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(6) })
-            line.addView(style.pillBadge(subOp, style.surface, style.muted))
+            line.addView(style.metaText("• $subLabel", style.colors.labelsPrimary), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.COMPACT) })
+            line.addView(style.tag(subOp, RecorderStyle.Tone.MUTED))
             block.addView(line)
         }
-        parent.addView(block, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(6) })
+        parent.addView(block, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.COMPACT) })
     }
 
     private fun toggleStepHeal(index: Int) {
@@ -3669,43 +3426,39 @@ class ActionRecorderActivity : Activity() {
             "Switch App (multi-app chain)",
             "Call Another Shortcut",
         )
-        AlertDialog.Builder(this)
-            .setTitle("Add smart step")
-            .setItems(kinds) { _, which ->
-                when (which) {
-                    0 -> appendFlowStep(JSONObject().put("id", nextStepId("env")).put("op", "deviceEnv").put("label", "Read device signals").put("output", "env"))
-                    1 -> promptAddSetVarStep()
-                    2 -> promptAddIfStep()
-                    3 -> promptAddRepeatStep()
-                    4 -> promptAddTryCatchStep()
-                    5 -> appendFlowStep(
-                        JSONObject()
-                            .put("id", nextStepId("par"))
-                            .put("op", "parallel")
-                            .put("label", "Fetch signals in parallel")
-                            .put(
-                                "branches",
-                                JSONArray()
-                                    .put(JSONArray().put(JSONObject().put("id", nextStepId("env")).put("op", "deviceEnv").put("output", "env")))
-                                    .put(JSONArray().put(JSONObject().put("id", nextStepId("clip")).put("op", "clipboardGet").put("output", "clip").put("onError", "continue"))),
-                            ),
-                    )
-                    6 -> promptAddKvStep()
-                    7 -> promptAddHttpStep()
-                    8 -> promptAddClipboardStep()
-                    9 -> promptAddMediaStep()
-                    10 -> promptAddAiStep()
-                    11 -> promptAddMemoryStep()
-                    12 -> promptAddSettingSetStep()
-                    13 -> promptAddNotifyStep()
-                    14 -> appendFlowStep(JSONObject().put("id", nextStepId("wait")).put("op", "delay").put("label", "Pause 500ms").put("ms", 500))
-                    15 -> appendFlowStep(JSONObject().put("id", nextStepId("ret")).put("op", "return").put("label", "Return early"))
-                    16 -> promptAddSwitchAppStep()
-                    17 -> promptAddCallShortcutStep()
-                }
+        showChoices("Add smart step", kinds) { which ->
+            when (which) {
+                0 -> appendFlowStep(JSONObject().put("id", nextStepId("env")).put("op", "deviceEnv").put("label", "Read device signals").put("output", "env"))
+                1 -> promptAddSetVarStep()
+                2 -> promptAddIfStep()
+                3 -> promptAddRepeatStep()
+                4 -> promptAddTryCatchStep()
+                5 -> appendFlowStep(
+                    JSONObject()
+                        .put("id", nextStepId("par"))
+                        .put("op", "parallel")
+                        .put("label", "Fetch signals in parallel")
+                        .put(
+                            "branches",
+                            JSONArray()
+                                .put(JSONArray().put(JSONObject().put("id", nextStepId("env")).put("op", "deviceEnv").put("output", "env")))
+                                .put(JSONArray().put(JSONObject().put("id", nextStepId("clip")).put("op", "clipboardGet").put("output", "clip").put("onError", "continue"))),
+                        ),
+                )
+                6 -> promptAddKvStep()
+                7 -> promptAddHttpStep()
+                8 -> promptAddClipboardStep()
+                9 -> promptAddMediaStep()
+                10 -> promptAddAiStep()
+                11 -> promptAddMemoryStep()
+                12 -> promptAddSettingSetStep()
+                13 -> promptAddNotifyStep()
+                14 -> appendFlowStep(JSONObject().put("id", nextStepId("wait")).put("op", "delay").put("label", "Pause 500ms").put("ms", 500))
+                15 -> appendFlowStep(JSONObject().put("id", nextStepId("ret")).put("op", "return").put("label", "Return early"))
+                16 -> promptAddSwitchAppStep()
+                17 -> promptAddCallShortcutStep()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun promptAddTryCatchStep() {
@@ -3732,95 +3485,68 @@ class ActionRecorderActivity : Activity() {
 
     private fun promptAddKvStep() {
         val modes = arrayOf("Load saved value (kvGet)", "Save persistent value (kvSet)")
-        AlertDialog.Builder(this)
-            .setTitle("Persistent State (KV)")
-            .setItems(modes) { _, which ->
-                val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8)) }
-                val keyField = EditText(this).apply { hint = "Key (e.g. last_balance)"; setText("last_value") }
-                val valField = EditText(this).apply { hint = if (which == 0) "Default if unset (e.g. 0)" else "Value template (e.g. {{balance}})" }
-                box.addView(keyField); box.addView(valField)
-                AlertDialog.Builder(this)
-                    .setTitle(if (which == 0) "Load persistent state" else "Save persistent state")
-                    .setView(box)
-                    .setPositiveButton("Add") { _, _ ->
-                        val key = keyField.text.toString().trim().ifEmpty { "last_value" }
-                        if (which == 0) {
-                            appendFlowStep(
-                                JSONObject().put("id", nextStepId("kv_get")).put("op", "kvGet")
-                                    .put("label", "Load $key").put("key", key)
-                                    .put("default", valField.text.toString().ifBlank { "0" })
-                                    .put("output", "prev_$key".replace(Regex("[^a-z0-9_]"), "_").take(28)),
-                            )
-                        } else {
-                            appendFlowStep(
-                                JSONObject().put("id", nextStepId("kv_set")).put("op", "kvSet")
-                                    .put("label", "Save $key").put("key", key)
-                                    .put("value", valField.text.toString()),
-                            )
-                        }
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+        showChoices("Persistent State (KV)", modes) { which ->
+            val box = fieldBox()
+            val keyField = style.textField("Key (e.g. last_balance)", "last_value")
+            val valField = style.textField(if (which == 0) "Default if unset (e.g. 0)" else "Value template (e.g. {{balance}})")
+            box.addView(keyField); box.addView(valField)
+            showConfirm(title = if (which == 0) "Load persistent state" else "Save persistent state", confirm = "Add", body = box) {
+                val key = keyField.text.toString().trim().ifEmpty { "last_value" }
+                if (which == 0) {
+                    appendFlowStep(
+                        JSONObject().put("id", nextStepId("kv_get")).put("op", "kvGet")
+                            .put("label", "Load $key").put("key", key)
+                            .put("default", valField.text.toString().ifBlank { "0" })
+                            .put("output", "prev_$key".replace(Regex("[^a-z0-9_]"), "_").take(28)),
+                    )
+                } else {
+                    appendFlowStep(
+                        JSONObject().put("id", nextStepId("kv_set")).put("op", "kvSet")
+                            .put("label", "Save $key").put("key", key)
+                            .put("value", valField.text.toString()),
+                    )
+                }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun promptAddHttpStep() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8)) }
-        val urlField = EditText(this).apply { hint = "HTTPS or localhost URL"; setText("https://api.github.com/zen") }
-        val outField = EditText(this).apply { hint = "Output variable"; setText("http_resp") }
+        val box = fieldBox()
+        val urlField = style.textField("HTTPS or localhost URL", "https://api.github.com/zen")
+        val outField = style.textField("Output variable", "http_resp")
         box.addView(urlField); box.addView(outField)
-        AlertDialog.Builder(this)
-            .setTitle("HTTP JSON Fetch")
-            .setView(box)
-            .setPositiveButton("Add") { _, _ ->
-                appendFlowStep(
-                    JSONObject().put("id", nextStepId("http")).put("op", "httpFetch")
-                        .put("label", "Fetch URL")
-                        .put("method", "GET")
-                        .put("url", urlField.text.toString().trim())
-                        .put("timeoutMs", 8000)
-                        .put("output", outField.text.toString().trim().lowercase().ifEmpty { "http_resp" }),
-                )
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showConfirm(title = "HTTP JSON Fetch", confirm = "Add", body = box) {
+            appendFlowStep(
+                JSONObject().put("id", nextStepId("http")).put("op", "httpFetch")
+                    .put("label", "Fetch URL")
+                    .put("method", "GET")
+                    .put("url", urlField.text.toString().trim())
+                    .put("timeoutMs", 8000)
+                    .put("output", outField.text.toString().trim().lowercase().ifEmpty { "http_resp" }),
+            )
+        }
     }
 
     private fun promptAddClipboardStep() {
         val modes = arrayOf("Read clipboard (clipboardGet)", "Write to clipboard (clipboardSet)")
-        AlertDialog.Builder(this)
-            .setTitle("Clipboard")
-            .setItems(modes) { _, which ->
-                if (which == 0) {
-                    appendFlowStep(JSONObject().put("id", nextStepId("clip_in")).put("op", "clipboardGet").put("label", "Read clipboard").put("output", "clip"))
-                } else {
-                    val input = EditText(this).apply { hint = "Text or {{template}} to copy" }
-                    AlertDialog.Builder(this)
-                        .setTitle("Copy to clipboard")
-                        .setView(input)
-                        .setPositiveButton("Add") { _, _ ->
-                            appendFlowStep(JSONObject().put("id", nextStepId("clip_out")).put("op", "clipboardSet").put("label", "Copy to clipboard").put("value", input.text.toString()))
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+        showChoices("Clipboard", modes) { which ->
+            if (which == 0) {
+                appendFlowStep(JSONObject().put("id", nextStepId("clip_in")).put("op", "clipboardGet").put("label", "Read clipboard").put("output", "clip"))
+            } else {
+                val input = style.textField("Text or {{template}} to copy")
+                showConfirm(title = "Copy to clipboard", confirm = "Add", body = input) {
+                    appendFlowStep(JSONObject().put("id", nextStepId("clip_out")).put("op", "clipboardSet").put("label", "Copy to clipboard").put("value", input.text.toString()))
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun promptAddMediaStep() {
         val actions = arrayOf("playPause", "next", "previous", "volumeUp", "volumeDown", "mute")
-        AlertDialog.Builder(this)
-            .setTitle("Media Control")
-            .setItems(actions) { _, which ->
-                val act = actions[which]
-                appendFlowStep(JSONObject().put("id", nextStepId("media")).put("op", "mediaControl").put("label", "Media: $act").put("action", act))
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showChoices("Media Control", actions) { which ->
+            val act = actions[which]
+            appendFlowStep(JSONObject().put("id", nextStepId("media")).put("op", "mediaControl").put("label", "Media: $act").put("action", act))
+        }
     }
 
     private fun appendFlowStep(stepObj: JSONObject) {
@@ -3833,151 +3559,126 @@ class ActionRecorderActivity : Activity() {
     }
 
     private fun promptAddSetVarStep() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8)) }
-        val outField = EditText(this).apply { hint = "Output variable name (e.g. summary)"; setText("summary") }
-        val txField = EditText(this).apply { hint = "Transform (template, extractNumber, uppercase, math)"; setText("template") }
-        val exprField = EditText(this).apply { hint = "Template or source (e.g. Battery: {{env.batteryLevel}}%)" }
+        val box = fieldBox()
+        val outField = style.textField("Output variable name (e.g. summary)", "summary")
+        val txField = style.textField("Transform (template, extractNumber, uppercase, math)", "template")
+        val exprField = style.textField("Template or source (e.g. Battery: {{env.batteryLevel}}%)")
         box.addView(outField); box.addView(txField); box.addView(exprField)
-        AlertDialog.Builder(this)
-            .setTitle("Variable / Transform")
-            .setView(box)
-            .setPositiveButton("Add") { _, _ ->
-                val out = outField.text.toString().trim().lowercase().ifEmpty { "result" }
-                val tx = txField.text.toString().trim().ifEmpty { "template" }
-                val expr = exprField.text.toString()
-                val step = JSONObject().put("id", nextStepId(out)).put("op", "setVar").put("label", "Set $out").put("output", out)
-                if (tx == "template") {
-                    step.put("template", expr)
-                } else {
-                    step.put("transform", tx).put("source", expr)
-                }
-                appendFlowStep(step)
+        showConfirm(title = "Variable / Transform", confirm = "Add", body = box) {
+            val out = outField.text.toString().trim().lowercase().ifEmpty { "result" }
+            val tx = txField.text.toString().trim().ifEmpty { "template" }
+            val expr = exprField.text.toString()
+            val step = JSONObject().put("id", nextStepId(out)).put("op", "setVar").put("label", "Set $out").put("output", out)
+            if (tx == "template") {
+                step.put("template", expr)
+            } else {
+                step.put("transform", tx).put("source", expr)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            appendFlowStep(step)
+        }
     }
 
     private fun promptAddIfStep() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8)) }
-        val leftField = EditText(this).apply { hint = "Left value (e.g. {{env.batteryLevel}})"; setText("{{env.batteryLevel}}") }
-        val opField = EditText(this).apply { hint = "Operator (eq, neq, contains, lt, lte, gt, gte)"; setText("lt") }
-        val rightField = EditText(this).apply { hint = "Right value (e.g. 25)"; setText("25") }
-        val msgField = EditText(this).apply { hint = "Then notification message"; setText("Condition matched!") }
+        val box = fieldBox()
+        val leftField = style.textField("Left value (e.g. {{env.batteryLevel}})", "{{env.batteryLevel}}")
+        val opField = style.textField("Operator (eq, neq, contains, lt, lte, gt, gte)", "lt")
+        val rightField = style.textField("Right value (e.g. 25)", "25")
+        val msgField = style.textField("Then notification message", "Condition matched!")
         box.addView(leftField); box.addView(opField); box.addView(rightField); box.addView(msgField)
-        AlertDialog.Builder(this)
-            .setTitle("If / Else Branch")
-            .setView(box)
-            .setPositiveButton("Add") { _, _ ->
-                val step = JSONObject()
-                    .put("id", nextStepId("branch"))
-                    .put("op", "if")
-                    .put("label", "If ${leftField.text} ${opField.text} ${rightField.text}".take(58))
-                    .put(
-                        "condition",
+        showConfirm(title = "If / Else Branch", confirm = "Add", body = box) {
+            val step = JSONObject()
+                .put("id", nextStepId("branch"))
+                .put("op", "if")
+                .put("label", "If ${leftField.text} ${opField.text} ${rightField.text}".take(58))
+                .put(
+                    "condition",
+                    JSONObject()
+                        .put("op", opField.text.toString().trim().ifEmpty { "eq" })
+                        .put("left", leftField.text.toString().trim())
+                        .put("right", rightField.text.toString().trim()),
+                )
+                .put(
+                    "then",
+                    JSONArray().put(
                         JSONObject()
-                            .put("op", opField.text.toString().trim().ifEmpty { "eq" })
-                            .put("left", leftField.text.toString().trim())
-                            .put("right", rightField.text.toString().trim()),
-                    )
-                    .put(
-                        "then",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("id", nextStepId("then_notify"))
-                                .put("op", "notify")
-                                .put("label", "Notify match")
-                                .put("title", "Shortcut Branch")
-                                .put("body", msgField.text.toString().ifBlank { "Branch triggered" })
-                                .put("channel", "island"),
-                        ),
-                    )
-                appendFlowStep(step)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+                            .put("id", nextStepId("then_notify"))
+                            .put("op", "notify")
+                            .put("label", "Notify match")
+                            .put("title", "Shortcut Branch")
+                            .put("body", msgField.text.toString().ifBlank { "Branch triggered" })
+                            .put("channel", "island"),
+                    ),
+                )
+            appendFlowStep(step)
+        }
     }
 
     private fun promptAddRepeatStep() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8)) }
-        val countField = EditText(this).apply { hint = "Repeat count (1-20)"; inputType = InputType.TYPE_CLASS_NUMBER; setText("3") }
-        val bodyField = EditText(this).apply { hint = "Step template inside loop"; setText("Iteration {{loop_index}}") }
+        val box = fieldBox()
+        val countField = style.textField("Repeat count (1-20)", "3", InputType.TYPE_CLASS_NUMBER)
+        val bodyField = style.textField("Step template inside loop", "Iteration {{loop_index}}")
         box.addView(countField); box.addView(bodyField)
-        AlertDialog.Builder(this)
-            .setTitle("Repeat Loop")
-            .setView(box)
-            .setPositiveButton("Add") { _, _ ->
-                val count = (countField.text.toString().trim().toIntOrNull() ?: 3).coerceIn(1, 20)
-                val step = JSONObject()
-                    .put("id", nextStepId("loop"))
-                    .put("op", "repeat")
-                    .put("label", "Repeat ${count}x")
-                    .put("count", count)
-                    .put(
-                        "steps",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("id", nextStepId("loop_var"))
-                                .put("op", "setVar")
-                                .put("label", "Record iteration")
-                                .put("output", "last_iter")
-                                .put("template", bodyField.text.toString().ifBlank { "Step {{loop_index}}" }),
-                        ),
-                    )
-                appendFlowStep(step)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showConfirm(title = "Repeat Loop", confirm = "Add", body = box) {
+            val count = (countField.text.toString().trim().toIntOrNull() ?: 3).coerceIn(1, 20)
+            val step = JSONObject()
+                .put("id", nextStepId("loop"))
+                .put("op", "repeat")
+                .put("label", "Repeat ${count}x")
+                .put("count", count)
+                .put(
+                    "steps",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", nextStepId("loop_var"))
+                            .put("op", "setVar")
+                            .put("label", "Record iteration")
+                            .put("output", "last_iter")
+                            .put("template", bodyField.text.toString().ifBlank { "Step {{loop_index}}" }),
+                    ),
+                )
+            appendFlowStep(step)
+        }
     }
 
     private fun promptAddAiStep() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8)) }
-        val modeField = EditText(this).apply { hint = "Mode (summarize, extract, classify, decide, generate)"; setText("summarize") }
-        val promptField = EditText(this).apply { hint = "Prompt (can use {{vars}})"; setText("Summarize this concisely: {{env}}") }
-        val outField = EditText(this).apply { hint = "Output variable name"; setText("ai_result") }
+        val box = fieldBox()
+        val modeField = style.textField("Mode (summarize, extract, classify, decide, generate)", "summarize")
+        val promptField = style.textField("Prompt (can use {{vars}})", "Summarize this concisely: {{env}}")
+        val outField = style.textField("Output variable name", "ai_result")
         box.addView(modeField); box.addView(promptField); box.addView(outField)
-        AlertDialog.Builder(this)
-            .setTitle("On-Device System AI Step")
-            .setView(box)
-            .setPositiveButton("Add") { _, _ ->
-                val mode = modeField.text.toString().trim().ifEmpty { "summarize" }
-                val out = outField.text.toString().trim().lowercase().ifEmpty { "ai_result" }
-                val step = JSONObject()
-                    .put("id", nextStepId("ai"))
-                    .put("op", "aiTransform")
-                    .put("label", "AI $mode")
-                    .put("mode", mode)
-                    .put("prompt", promptField.text.toString().ifBlank { "Summarize." })
-                    .put("fallbackTemplate", "AI unavailable (offline fallback)")
-                    .put("output", out)
-                    .put("timeoutMs", 15000)
-                appendFlowStep(step)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showConfirm(title = "On-Device System AI Step", confirm = "Add", body = box) {
+            val mode = modeField.text.toString().trim().ifEmpty { "summarize" }
+            val out = outField.text.toString().trim().lowercase().ifEmpty { "ai_result" }
+            val step = JSONObject()
+                .put("id", nextStepId("ai"))
+                .put("op", "aiTransform")
+                .put("label", "AI $mode")
+                .put("mode", mode)
+                .put("prompt", promptField.text.toString().ifBlank { "Summarize." })
+                .put("fallbackTemplate", "AI unavailable (offline fallback)")
+                .put("output", out)
+                .put("timeoutMs", 15000)
+            appendFlowStep(step)
+        }
     }
 
     private fun promptAddMemoryStep() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8)) }
-        val qField = EditText(this).apply { hint = "Memory search query (can use {{vars}})"; setText("tasks") }
-        val outField = EditText(this).apply { hint = "Output variable name"; setText("memories") }
+        val box = fieldBox()
+        val qField = style.textField("Memory search query (can use {{vars}})", "tasks")
+        val outField = style.textField("Output variable name", "memories")
         box.addView(qField); box.addView(outField)
-        AlertDialog.Builder(this)
-            .setTitle("Search Taku Memory")
-            .setView(box)
-            .setPositiveButton("Add") { _, _ ->
-                val out = outField.text.toString().trim().lowercase().ifEmpty { "memories" }
-                appendFlowStep(
-                    JSONObject()
-                        .put("id", nextStepId("mem"))
-                        .put("op", "memorySearch")
-                        .put("label", "Search Memory")
-                        .put("query", qField.text.toString().trim().ifEmpty { "recent" })
-                        .put("limit", 5)
-                        .put("output", out),
-                )
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showConfirm(title = "Search Taku Memory", confirm = "Add", body = box) {
+            val out = outField.text.toString().trim().lowercase().ifEmpty { "memories" }
+            appendFlowStep(
+                JSONObject()
+                    .put("id", nextStepId("mem"))
+                    .put("op", "memorySearch")
+                    .put("label", "Search Memory")
+                    .put("query", qField.text.toString().trim().ifEmpty { "recent" })
+                    .put("limit", 5)
+                    .put("output", out),
+            )
+        }
     }
 
     private fun promptAddSettingSetStep() {
@@ -3988,51 +3689,42 @@ class ActionRecorderActivity : Activity() {
             "Disable Focus / DND (global/zen_mode = 0)",
             "Enable Battery Saver (global/low_power = 1)",
         )
-        AlertDialog.Builder(this)
-            .setTitle("Choose system setting")
-            .setItems(presets) { _, which ->
-                val (ns, key, value, label) = when (which) {
-                    0 -> listOf("system", "screen_brightness", "64", "Dim screen brightness")
-                    1 -> listOf("system", "screen_brightness", "220", "Raise screen brightness")
-                    2 -> listOf("global", "zen_mode", "1", "Enable Focus Mode")
-                    3 -> listOf("global", "zen_mode", "0", "Disable Focus Mode")
-                    else -> listOf("global", "low_power", "1", "Enable Battery Saver")
-                }
-                appendFlowStep(
-                    JSONObject()
-                        .put("id", nextStepId("set"))
-                        .put("op", "settingSet")
-                        .put("label", label)
-                        .put("namespace", ns)
-                        .put("key", key)
-                        .put("value", value),
-                )
+        showChoices("Choose system setting", presets) { which ->
+            val (ns, key, value, label) = when (which) {
+                0 -> listOf("system", "screen_brightness", "64", "Dim screen brightness")
+                1 -> listOf("system", "screen_brightness", "220", "Raise screen brightness")
+                2 -> listOf("global", "zen_mode", "1", "Enable Focus Mode")
+                3 -> listOf("global", "zen_mode", "0", "Disable Focus Mode")
+                else -> listOf("global", "low_power", "1", "Enable Battery Saver")
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            appendFlowStep(
+                JSONObject()
+                    .put("id", nextStepId("set"))
+                    .put("op", "settingSet")
+                    .put("label", label)
+                    .put("namespace", ns)
+                    .put("key", key)
+                    .put("value", value),
+            )
+        }
     }
 
     private fun promptAddNotifyStep() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(style.dp(16), style.dp(8), style.dp(16), style.dp(8)) }
-        val titleField = EditText(this).apply { hint = "Notification title"; setText("Taku Shortcut") }
-        val bodyField = EditText(this).apply { hint = "Body (supports {{vars}})"; setText("Completed successfully!") }
+        val box = fieldBox()
+        val titleField = style.textField("Notification title", "Taku Shortcut")
+        val bodyField = style.textField("Body (supports {{vars}})", "Completed successfully!")
         box.addView(titleField); box.addView(bodyField)
-        AlertDialog.Builder(this)
-            .setTitle("Send Notification / Island Card")
-            .setView(box)
-            .setPositiveButton("Add") { _, _ ->
-                appendFlowStep(
-                    JSONObject()
-                        .put("id", nextStepId("notify"))
-                        .put("op", "notify")
-                        .put("label", "Notify user")
-                        .put("title", titleField.text.toString().trim().ifEmpty { "Taku Shortcut" })
-                        .put("body", bodyField.text.toString().trim().ifEmpty { "Done" })
-                        .put("channel", "island"),
-                )
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showConfirm(title = "Send Notification / Island Card", confirm = "Add", body = box) {
+            appendFlowStep(
+                JSONObject()
+                    .put("id", nextStepId("notify"))
+                    .put("op", "notify")
+                    .put("label", "Notify user")
+                    .put("title", titleField.text.toString().trim().ifEmpty { "Taku Shortcut" })
+                    .put("body", bodyField.text.toString().trim().ifEmpty { "Done" })
+                    .put("channel", "island"),
+            )
+        }
     }
 
     private fun promptAddSwitchAppStep() {
@@ -4054,20 +3746,16 @@ class ActionRecorderActivity : Activity() {
                     appIds.add(ids.getString(0))
                 }
                 if (labels.isEmpty()) return@post
-                AlertDialog.Builder(this)
-                    .setTitle("Switch to app")
-                    .setItems(labels.toTypedArray()) { _, which ->
-                        appendFlowStep(
-                            JSONObject()
-                                .put("id", nextStepId("switch"))
-                                .put("op", "switchApp")
-                                .put("label", "Switch to ${labels[which]}".take(58))
-                                .put("appId", appIds[which])
-                                .put("timeoutMs", 5000),
-                        )
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                showChoices("Switch to app", labels.toTypedArray()) { which ->
+                    appendFlowStep(
+                        JSONObject()
+                            .put("id", nextStepId("switch"))
+                            .put("op", "switchApp")
+                            .put("label", "Switch to ${labels[which]}".take(58))
+                            .put("appId", appIds[which])
+                            .put("timeoutMs", 5000),
+                    )
+                }
             }
         }
     }
@@ -4078,63 +3766,46 @@ class ActionRecorderActivity : Activity() {
             return
         }
         val labels = shortcuts.map { it.optString("title") }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Call saved shortcut")
-            .setItems(labels) { _, which ->
-                val target = shortcuts[which]
-                appendFlowStep(
-                    JSONObject()
-                        .put("id", nextStepId("call"))
-                        .put("op", "callShortcut")
-                        .put("label", "Call ${target.optString("title")}".take(58))
-                        .put("shortcutId", target.getString("shortcutId")),
-                )
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        showChoices("Call saved shortcut", labels) { which ->
+            val target = shortcuts[which]
+            appendFlowStep(
+                JSONObject()
+                    .put("id", nextStepId("call"))
+                    .put("op", "callShortcut")
+                    .put("label", "Call ${target.optString("title")}".take(58))
+                    .put("shortcutId", target.getString("shortcutId")),
+            )
+        }
     }
 
     private fun promptCompileGoalStudio() {
-        val input = EditText(this).apply {
-            hint = "e.g. If battery drops below 25%, dim brightness and alert me"
-            minLines = 2
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(style.dp(18), style.dp(10), style.dp(18), style.dp(6))
-            addView(input)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("AI Flow Studio")
-            .setMessage("Describe the workflow you want. It will compile into an editable taku.shortcut/1 flow.")
-            .setView(box)
-            .setPositiveButton("Compile") { _, _ ->
-                val goal = input.text.toString().trim()
-                if (goal.isEmpty()) return@setPositiveButton
-                showBanner("Compiling workflow…", autoDismiss = false)
-                io.execute {
-                    val res = client.compileGoal(goal, createDraft = true)
-                    main.post {
-                        when (res) {
-                            // No draft is created on failure; the service's message says what to fix.
-                            is ShortcutClient.Result.Error -> showBanner(
-                                if (res.reason != null) "Couldn't compile: ${res.message}" else "Compile failed: ${res.code}",
-                                true,
-                            )
-                            is ShortcutClient.Result.Ok -> {
-                                val draft = res.data.optJSONObject("draft")
-                                val by = res.data.optString("compiledBy", "studio")
-                                if (draft != null) {
-                                    showBanner("Compiled flow ($by)")
-                                    loadDraftAndOpenReview(draft.getString("draftId"))
-                                }
+        val input = style.multilineField("e.g. If battery drops below 25%, dim brightness and alert me", minLines = 2, maxLines = 6)
+        val box = input
+        showConfirm(title = "AI Flow Studio", message = "Describe the workflow you want. It will compile into an editable taku.shortcut/1 flow.", confirm = "Compile", body = box) {
+            val goal = input.text.toString().trim()
+            if (goal.isEmpty()) return@showConfirm
+            showBanner("Compiling workflow…", autoDismiss = false)
+            io.execute {
+                val res = client.compileGoal(goal, createDraft = true)
+                main.post {
+                    when (res) {
+                        // No draft is created on failure; the service's message says what to fix.
+                        is ShortcutClient.Result.Error -> showBanner(
+                            if (res.reason != null) "Couldn't compile: ${res.message}" else "Compile failed: ${res.code}",
+                            true,
+                        )
+                        is ShortcutClient.Result.Ok -> {
+                            val draft = res.data.optJSONObject("draft")
+                            val by = res.data.optString("compiledBy", "studio")
+                            if (draft != null) {
+                                showBanner("Compiled flow ($by)")
+                                loadDraftAndOpenReview(draft.getString("draftId"))
                             }
                         }
                     }
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     private fun openTemplateGallery() {
@@ -4150,72 +3821,56 @@ class ActionRecorderActivity : Activity() {
                 val list = jsonArrayToList(res.data.optJSONArray("templates"))
                 if (list.isEmpty()) return@post
                 val labels = list.map { "${it.optString("title")} — ${it.optString("category")}" }.toTypedArray()
-                AlertDialog.Builder(this)
-                    .setTitle("Starter templates")
-                    .setItems(labels) { _, which ->
-                        val tpl = list[which]
-                        val def = tpl.getJSONObject("definition")
-                        io.execute {
-                            val imp = client.importShortcut(definition = def, save = false)
-                            main.post {
-                                when (imp) {
-                                    is ShortcutClient.Result.Error -> showBanner("Import failed: ${imp.code}", true)
-                                    is ShortcutClient.Result.Ok -> {
-                                        val draft = imp.data.getJSONObject("draft")
-                                        showBanner("Loaded template: ${tpl.optString("title")}")
-                                        loadDraftAndOpenReview(draft.getString("draftId"))
-                                    }
+                showChoices("Starter templates", labels) { which ->
+                    val tpl = list[which]
+                    val def = tpl.getJSONObject("definition")
+                    io.execute {
+                        val imp = client.importShortcut(definition = def, save = false)
+                        main.post {
+                            when (imp) {
+                                is ShortcutClient.Result.Error -> showBanner("Import failed: ${imp.code}", true)
+                                is ShortcutClient.Result.Ok -> {
+                                    val draft = imp.data.getJSONObject("draft")
+                                    showBanner("Loaded template: ${tpl.optString("title")}")
+                                    loadDraftAndOpenReview(draft.getString("draftId"))
                                 }
-                            }
-                        }
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
-        }
-    }
-
-    private fun promptImportJson() {
-        val input = EditText(this).apply {
-            hint = "Paste taku.shortcut/1 JSON here"
-            minLines = 4
-        }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(style.dp(18), style.dp(10), style.dp(18), style.dp(6))
-            addView(input)
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Import Shortcut JSON")
-            .setView(box)
-            .setPositiveButton("Import") { _, _ ->
-                val raw = input.text.toString().trim()
-                if (raw.isEmpty()) return@setPositiveButton
-                io.execute {
-                    val res = try {
-                        val parsed = JSONObject(raw)
-                        if (parsed.has("definition")) {
-                            client.importShortcut(bundle = parsed, save = false)
-                        } else {
-                            client.importShortcut(definition = parsed, save = false)
-                        }
-                    } catch (e: Exception) {
-                        ShortcutClient.Result.Error("INVALID_ARGUMENT", e.message ?: "Invalid JSON")
-                    }
-                    main.post {
-                        when (res) {
-                            is ShortcutClient.Result.Error -> showBanner("Import failed: ${res.code}", true)
-                            is ShortcutClient.Result.Ok -> {
-                                val draft = res.data.getJSONObject("draft")
-                                showBanner("Imported shortcut into Flow Studio")
-                                loadDraftAndOpenReview(draft.getString("draftId"))
                             }
                         }
                     }
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
+    }
+
+    private fun promptImportJson() {
+        val input = style.multilineField("Paste taku.shortcut/1 JSON here", minLines = 4, maxLines = 10)
+        val box = input
+        showConfirm(title = "Import Shortcut JSON", confirm = "Import", body = box) {
+            val raw = input.text.toString().trim()
+            if (raw.isEmpty()) return@showConfirm
+            io.execute {
+                val res = try {
+                    val parsed = JSONObject(raw)
+                    if (parsed.has("definition")) {
+                        client.importShortcut(bundle = parsed, save = false)
+                    } else {
+                        client.importShortcut(definition = parsed, save = false)
+                    }
+                } catch (e: Exception) {
+                    ShortcutClient.Result.Error("INVALID_ARGUMENT", e.message ?: "Invalid JSON")
+                }
+                main.post {
+                    when (res) {
+                        is ShortcutClient.Result.Error -> showBanner("Import failed: ${res.code}", true)
+                        is ShortcutClient.Result.Ok -> {
+                            val draft = res.data.getJSONObject("draft")
+                            showBanner("Imported shortcut into Flow Studio")
+                            loadDraftAndOpenReview(draft.getString("draftId"))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun exportShortcutToClipboard(shortcutId: String, title: String) {
@@ -4251,37 +3906,32 @@ class ActionRecorderActivity : Activity() {
     }
 
     private fun buildTriggerRow(trig: JSONObject): View {
-        val rowBox = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(style.dp(16), style.dp(10), style.dp(8), style.dp(10))
-        }
+        val rowBox = groupRow()
         val trigId = trig.getString("triggerId")
         val title = trig.optString("shortcutTitle").ifBlank { "Shortcut" }
         val enabled = trig.optBoolean("enabled", true)
 
         rowBox.addView(
-            style.dot(if (enabled) style.successStrong else style.disabled, 8),
-            LinearLayout.LayoutParams(style.dp(8), style.dp(8)).apply { marginEnd = style.dp(12) },
+            style.dot(if (enabled) style.colors.accentsGreen else style.colors.labelsPlaceholder), style.dotParams(TakuSpace.REGULAR),
         )
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        info.addView(style.titleText(title, 15f))
+        info.addView(style.titleText(title))
         info.addView(style.metaText(humanTriggerSummary(trig)))
-        rowBox.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(6) })
+        rowBox.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(TakuSpace.COMPACT) })
 
-        val sw = Switch(this).apply {
+        val sw = TakuToggle(this).apply {
             isChecked = enabled
-            setOnCheckedChangeListener { _, checked ->
-                if (checked == enabled) return@setOnCheckedChangeListener
+            onCheckedChangeListener = TakuToggle.OnCheckedChangeListener { _, checked ->
+                if (checked == enabled) return@OnCheckedChangeListener
                 io.execute {
                     client.toggleTrigger(trigId, checked)
                     main.post { refreshLibrary() }
                 }
             }
         }
-        rowBox.addView(sw)
+        rowBox.addView(style.slot(sw))
         rowBox.addView(
-            style.iconButton(RecorderGlyph.TRASH, "Delete trigger", RecorderStyle.IconTone.DANGER_GHOST) {
+            style.action(RecorderGlyph.TRASH, "Delete trigger", TakuButtonHierarchy.TERTIARY, destructiveGlyph = true) {
                 io.execute {
                     client.deleteTrigger(trigId)
                     main.post { refreshLibrary() }
@@ -4330,65 +3980,55 @@ class ActionRecorderActivity : Activity() {
                     "When charging starts",
                     "When Wi-Fi connects",
                 )
-                AlertDialog.Builder(this)
-                    .setTitle("Automate \"$title\"")
-                    .setItems(presets) { _, which ->
-                        val args = JSONObject()
-                            .put("shortcutId", shortcutId)
-                            .put("enabled", true)
-                            .put("allowAutonomousAppInput", isAppInput)
-                        when (which) {
-                            0 -> args.put("kind", "interval").put("everyMinutes", 30)
-                            1 -> args.put("kind", "interval").put("everyMinutes", 60)
-                            2 -> args.put("kind", "daily").put("hour", 8).put("minute", 30)
-                            3 -> args.put("kind", "environment").put("signal", "battery_below").put("threshold", 25)
-                            4 -> args.put("kind", "environment").put("signal", "charging_started")
-                            else -> args.put("kind", "environment").put("signal", "wifi_connected")
-                        }
-                        if (inputs.length() > 0) {
-                            promptTriggerInputsAndSave(title, inputs, args)
-                        } else {
-                            submitTriggerSave(title, args)
-                        }
+                showChoices("Automate \"$title\"", presets) { which ->
+                    val args = JSONObject()
+                        .put("shortcutId", shortcutId)
+                        .put("enabled", true)
+                        .put("allowAutonomousAppInput", isAppInput)
+                    when (which) {
+                        0 -> args.put("kind", "interval").put("everyMinutes", 30)
+                        1 -> args.put("kind", "interval").put("everyMinutes", 60)
+                        2 -> args.put("kind", "daily").put("hour", 8).put("minute", 30)
+                        3 -> args.put("kind", "environment").put("signal", "battery_below").put("threshold", 25)
+                        4 -> args.put("kind", "environment").put("signal", "charging_started")
+                        else -> args.put("kind", "environment").put("signal", "wifi_connected")
                     }
-                    .setNegativeButton("Cancel", null)
-                    .show()
+                    if (inputs.length() > 0) {
+                        promptTriggerInputsAndSave(title, inputs, args)
+                    } else {
+                        submitTriggerSave(title, args)
+                    }
+                }
             }
         }
     }
 
     private fun promptTriggerInputsAndSave(title: String, inputs: JSONObject, args: JSONObject) {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(style.dp(18), style.dp(8), style.dp(18), style.dp(8))
-        }
-        val errorView = style.metaText("", style.error).apply {
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val errorView = style.metaText("", style.colors.labelsDestructive).apply {
             visibility = View.GONE
-            setPadding(0, style.dp(4), 0, 0)
+            setPadding(0, style.dp(TakuSpace.TIGHT), 0, 0)
         }
         val collect = buildTypedInputForm(inputs, container)
         container.addView(errorView)
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Inputs for \"$title\"")
-            .setView(container)
-            .setPositiveButton("Save automation", null)
-            .setNegativeButton("Cancel", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val (values, err) = collect()
-                if (err != null || values == null) {
-                    errorView.text = err ?: "Invalid input"
-                    errorView.visibility = View.VISIBLE
-                } else {
-                    dialog.dismiss()
-                    args.put("inputs", values)
-                    submitTriggerSave(title, args)
-                }
+        lateinit var dialog: TakuDialog
+        dialog = showConfirm(
+            title = "Inputs for \"$title\"",
+            confirm = "Save automation",
+            body = container,
+            dismissOnConfirm = false,
+        ) {
+            val (values, err) = collect()
+            if (err != null || values == null) {
+                errorView.text = err ?: "Invalid input"
+                errorView.visibility = View.VISIBLE
+            } else {
+                dialog.dismiss()
+                args.put("inputs", values)
+                submitTriggerSave(title, args)
             }
         }
-        dialog.show()
     }
 
     private fun submitTriggerSave(title: String, args: JSONObject) {
@@ -4423,6 +4063,85 @@ class ActionRecorderActivity : Activity() {
         }
     }
 
+    // ---- Design-system dialogs and sheets ----
+
+    /**
+     * A list chooser (the item lists of the former alert dialogs): an action bottom sheet of menu
+     * items with a Cancel button. Picking an item runs [onPick] with its index and closes the sheet.
+     */
+    private fun showChoices(title: String, items: Array<out CharSequence>, onPick: (Int) -> Unit) {
+        val sheet = TakuBottomSheet(this, true)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        items.forEachIndexed { index, label ->
+            list.addView(
+                TakuMenuItem(this).apply {
+                    setText(label)
+                    setOnClickListener {
+                        onPick(index)
+                        sheet.dismiss()
+                    }
+                },
+                LinearLayout.LayoutParams(-1, -2),
+            )
+        }
+        sheet.setContent(title, boundedScroll(list), "Cancel")
+        sheet.show()
+    }
+
+    /**
+     * A confirmation or input dialog ([TakuDialog]): [title], optional [message] and [body], Cancel
+     * and [confirm]. Confirm closes the dialog and runs [onConfirm], unless [dismissOnConfirm] is
+     * false (forms that validate first close it themselves). Cancel, Back and a tap outside run [onCancel].
+     */
+    private fun showConfirm(
+        title: String,
+        message: String? = null,
+        confirm: String,
+        destructive: Boolean = false,
+        body: View? = null,
+        onCancel: (() -> Unit)? = null,
+        dismissOnConfirm: Boolean = true,
+        onConfirm: () -> Unit,
+    ): TakuDialog {
+        val dialog = TakuDialog(this)
+        dialog.setContent(
+            title,
+            message,
+            "Cancel",
+            confirm,
+            Runnable {
+                if (dismissOnConfirm) dialog.dismiss()
+                onConfirm()
+            },
+            destructive,
+            body?.let { boundedScroll(it) },
+        )
+        if (onCancel != null) dialog.setOnCancelListener { onCancel() }
+        dialog.show()
+        return dialog
+    }
+
+    /** Scrolls [content] once it is taller than about half the screen, so dialog buttons stay visible. */
+    private fun boundedScroll(content: View): ScrollView = object : ScrollView(this) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val max = (resources.displayMetrics.heightPixels * 0.5f).toInt()
+            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(max, MeasureSpec.AT_MOST))
+        }
+    }.apply {
+        isVerticalScrollBarEnabled = false
+        addView(content, android.widget.FrameLayout.LayoutParams(-1, -2))
+    }
+
+    /** A column of dialog fields separated by the field gap (Spacing/8). */
+    private fun fieldBox(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        dividerDrawable = android.graphics.drawable.ShapeDrawable().apply {
+            intrinsicHeight = style.dp(TakuSpace.SMALL)
+            paint.color = 0
+        }
+        showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+    }
+
     private fun optClean(obj: JSONObject, key: String): String =
         if (!obj.has(key) || obj.isNull(key)) "" else obj.optString(key, "")
 
@@ -4432,6 +4151,15 @@ class ActionRecorderActivity : Activity() {
     }
 
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-    private fun cardParams() = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(12) }
-    private fun sectionParams() = LinearLayout.LayoutParams(-1, -2).apply { topMargin = style.dp(10); bottomMargin = style.dp(8) }
+    private fun cardParams() = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(TakuSpace.REGULAR) }
+    private fun touchSlotParams(marginStart: Float = 0f, marginEnd: Float = 0f) =
+        LinearLayout.LayoutParams(style.dp(TakuSize.TOUCH_TARGET), style.dp(TakuSize.TOUCH_TARGET)).apply {
+            this.marginStart = style.dp(marginStart)
+            this.marginEnd = style.dp(marginEnd)
+        }
+    private fun groupHeaderParams() = LinearLayout.LayoutParams(-1, -2).apply {
+        topMargin = style.dp(TakuSpace.TIGHT)
+        bottomMargin = style.dp(TakuSpace.TIGHT)
+    }
+    private fun sectionParams() = LinearLayout.LayoutParams(-1, -2).apply { topMargin = style.dp(TakuSpace.INTERMEDIATE); bottomMargin = style.dp(TakuSpace.SMALL) }
 }

@@ -3,7 +3,6 @@ package org.taku.actionrecorder
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Rect
@@ -11,11 +10,14 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
+import org.agentos.design.TakuColors
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuTheme
 
 /**
- * Embedded BScreen preview view styled with Taku OS's `#1B1B1B` viewer stage and restrained
- * Taku Signal Orange (`#FF5A1F`) semantic control outlines, using identical display geometry
- * mapping to `MirrorActivity`.
+ * Embedded BScreen preview view: a dark viewer stage (design-system Backgrounds/Primary of the dark
+ * appearance in both appearances, like a video surface) with Accents/Brand semantic control
+ * outlines, using identical display geometry mapping to `MirrorActivity`.
  */
 internal class PreviewSurfaceView(context: Context) : View(context) {
     data class HighlightBox(
@@ -36,23 +38,28 @@ internal class PreviewSurfaceView(context: Context) : View(context) {
     private var frameHeight = 1280
     private var boxes: List<HighlightBox> = emptyList()
 
-    private val cornerPx = 16f * context.resources.displayMetrics.density
+    private val cornerPx = TakuTheme.dp(context, TakuRadius.MEDIUM_ELEMENTS)
+    private val brand = TakuTheme.colors(context).accentsBrand
     private val framePaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val bgPaint = Paint().apply { color = context.getColor(R.color.taku_ink) }
+    private val bgPaint = Paint().apply { color = TakuColors.DARK.backgroundsPrimary }
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f
-        color = Color.parseColor("#66FF5A1F")
+        color = withAlpha(brand, 0x66)
     }
     private val selectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 5f
-        color = context.getColor(R.color.taku_brand)
+        color = brand
     }
     private val selectedFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#24FF5A1F")
+        color = withAlpha(brand, 0x24)
     }
+
+    /** The brand accent at the outlines' own opacity (40% outline, 14% selected fill). */
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        android.graphics.Color.argb(alpha, android.graphics.Color.red(color), android.graphics.Color.green(color), android.graphics.Color.blue(color))
 
     private var tracking = false
     private var downX = 0f

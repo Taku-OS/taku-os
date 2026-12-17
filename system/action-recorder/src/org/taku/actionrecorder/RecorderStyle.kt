@@ -1,261 +1,421 @@
 package org.taku.actionrecorder
 
 import android.content.Context
-import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
-import android.graphics.drawable.RippleDrawable
-import android.text.TextUtils
+import android.content.res.Configuration
+import android.graphics.PorterDuff
+import android.graphics.drawable.Drawable
+import android.text.Editable
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import kotlin.math.roundToInt
+import org.agentos.design.TakuButton
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuButtonPaint
+import org.agentos.design.TakuButtonSize
+import org.agentos.design.TakuColor
+import org.agentos.design.TakuColors
+import org.agentos.design.TakuDivider
+import org.agentos.design.TakuIcon
+import org.agentos.design.TakuIconButton
+import org.agentos.design.TakuIcons
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuShapes
+import org.agentos.design.TakuSize
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuText
+import org.agentos.design.TakuTextField
+import org.agentos.design.TakuTextStyle
+import org.agentos.design.TakuTheme
+import org.agentos.design.TakuViews
 
-/** Official Taku OS 24dp vector glyphs used by Action Recorder. */
-internal enum class RecorderGlyph(val resource: Int) {
-    ADD(R.drawable.ic_taku_plus),
-    PLAY(R.drawable.ic_taku_play),
-    PAUSE(R.drawable.ic_taku_pause),
-    STOP(R.drawable.ic_taku_stop),
-    CHEVRON_UP(R.drawable.ic_taku_chevron_up),
-    CHEVRON_DOWN(R.drawable.ic_taku_chevron_down),
-    EDIT(R.drawable.ic_taku_edit),
-    TRASH(R.drawable.ic_taku_trash),
-    REFRESH(R.drawable.ic_taku_refresh),
-    COPY(R.drawable.ic_taku_copy),
-    CLOSE(R.drawable.ic_taku_close),
-    BACK(R.drawable.ic_taku_arrow_left),
-    DRAG_HANDLE(R.drawable.ic_taku_drag_handle),
-    UNDO(R.drawable.ic_taku_undo),
-    CHECK(R.drawable.ic_taku_check),
-    PAGE_CHECK(R.drawable.ic_taku_check_circle),
-    EYE(R.drawable.ic_taku_eye),
-    HAND(R.drawable.ic_taku_hand),
-    GUARD(R.drawable.ic_taku_error),
-    TUNE(R.drawable.ic_taku_tune),
-    CHEVRON_RIGHT(R.drawable.ic_taku_chevron_right),
-    MORE_VERT(R.drawable.ic_taku_more_vert),
-    STEPS(R.drawable.ic_taku_list_number),
-    EXTERNAL(R.drawable.ic_taku_arrow_up_right_from_square),
-    AI(R.drawable.ic_taku_ai_edit),
-    SEND(R.drawable.ic_taku_send),
+/**
+ * Action Recorder's glyphs: the design system's [TakuIcon] wherever one fits. The library has no
+ * play, stop, refresh, undo, check-circle, hand, warning, tune, numbered-list or drag-grip glyph,
+ * so those keep the app's own Material Symbols vectors (`res/drawable/ic_taku_*`).
+ */
+internal enum class RecorderGlyph(val icon: TakuIcon?, val resource: Int = 0) {
+    ADD(TakuIcon.PLUS),
+    PLAY(null, R.drawable.ic_taku_play),
+    PAUSE(TakuIcon.PAUSE),
+    STOP(null, R.drawable.ic_taku_stop),
+    CHEVRON_UP(TakuIcon.CHEVRON_UP),
+    CHEVRON_DOWN(TakuIcon.CHEVRON_DOWN),
+    EDIT(TakuIcon.EDIT),
+    TRASH(TakuIcon.TRASH),
+    REFRESH(null, R.drawable.ic_taku_refresh),
+    COPY(TakuIcon.COPY),
+    CLOSE(TakuIcon.CLOSE),
+    BACK(TakuIcon.ARROW_LEFT),
+    DRAG_HANDLE(null, R.drawable.ic_taku_drag_handle),
+    UNDO(null, R.drawable.ic_taku_undo),
+    CHECK(TakuIcon.CHECK),
+    PAGE_CHECK(null, R.drawable.ic_taku_check_circle),
+    EYE(TakuIcon.EYE_ON),
+    HAND(null, R.drawable.ic_taku_hand),
+    GUARD(null, R.drawable.ic_taku_error),
+    TUNE(null, R.drawable.ic_taku_tune),
+    CHEVRON_RIGHT(TakuIcon.CHEVRON_RIGHT),
+    MORE_VERT(TakuIcon.MORE),
+    STEPS(null, R.drawable.ic_taku_list_number),
+    EXTERNAL(TakuIcon.ARROW_TOP_RIGHT),
+    AI(TakuIcon.AI),
+    SEND(TakuIcon.ARROW_UP),
+    ;
+
+    /** The glyph tinted [color] at [sizeDp]: the library's drawable, else the app's vector. */
+    fun drawable(context: Context, color: Int, sizeDp: Float): Drawable? {
+        icon?.let { return TakuIcons.drawable(context, it, color, sizeDp) }
+        val drawable = context.getDrawable(resource)?.mutate() ?: return null
+        drawable.setTint(color)
+        val size = TakuTheme.dpInt(context, sizeDp)
+        drawable.setBounds(0, 0, size, size)
+        return drawable
+    }
+}
+
+/** Icon-button extent and glyph size per [TakuButtonSize] (Figma Icon Button 32 / 40 / 48). */
+private fun TakuButtonSize.extentDp(): Float = when (this) {
+    TakuButtonSize.COMPACT -> TakuSize.ICON_BUTTON_COMPACT
+    TakuButtonSize.DEFAULT -> TakuSize.ICON_BUTTON_DEFAULT
+    TakuButtonSize.COMFORTABLE -> TakuSize.ICON_BUTTON_COMFORTABLE
+}
+
+private fun TakuButtonSize.glyphDp(): Float = when (this) {
+    TakuButtonSize.COMPACT -> TakuSize.ICON_BUTTON_ICON_COMPACT
+    TakuButtonSize.DEFAULT -> TakuSize.ICON_BUTTON_ICON_DEFAULT
+    TakuButtonSize.COMFORTABLE -> TakuSize.ICON_BUTTON_ICON_COMFORTABLE
 }
 
 /**
- * Taku OS design tokens (`taku_colors.xml` + Space Grotesk / Hanken Grotesk) and refined
- * icon-button primitives for Action Recorder.
+ * The library's icon button for any [RecorderGlyph]. [TakuIconButton] only draws [TakuIcon]
+ * glyphs, so app glyphs (and a button that switches between both, such as pause and resume) use
+ * this: the same [TakuButtonPaint] hierarchy colors, smoothed circle, sizes and pressed opacity.
+ */
+internal class RecorderIconButton(context: Context) : ImageButton(context) {
+    var hierarchy = TakuButtonHierarchy.SECONDARY
+        set(value) { field = value; refresh() }
+    var size = TakuButtonSize.DEFAULT
+        set(value) { field = value; refresh() }
+    var glyph = RecorderGlyph.PLAY
+        set(value) { field = value; refresh() }
+
+    init { refresh() }
+
+    fun refresh() {
+        val paint = TakuButtonPaint.of(TakuTheme.colors(this), hierarchy, isEnabled, true)
+        background = TakuShapes.fill(context, paint.fill, TakuRadius.FULL)
+        setImageDrawable(glyph.drawable(context, paint.icon, size.glyphDp()))
+        scaleType = ImageView.ScaleType.CENTER
+        setPadding(0, 0, 0, 0)
+        requestLayout()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val extent = MeasureSpec.makeMeasureSpec(TakuTheme.dpInt(context, size.extentDp()), MeasureSpec.EXACTLY)
+        super.onMeasure(extent, extent)
+    }
+
+    override fun setEnabled(enabled: Boolean) { super.setEnabled(enabled); refresh() }
+    override fun drawableStateChanged() { super.drawableStateChanged(); TakuViews.stateAlpha(this, 1f) }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); refresh(); TakuViews.expandTouchTarget(this) }
+    override fun onConfigurationChanged(newConfig: Configuration?) { super.onConfigurationChanged(newConfig); refresh() }
+}
+
+/** A tappable row or tile with the design system's pressed feedback (whole-control 0.8 opacity). */
+internal open class PressableLayout(context: Context) : LinearLayout(context) {
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        TakuViews.stateAlpha(this)
+    }
+}
+
+/** Reads a [TakuTextField] like the plain EditText it replaced. */
+internal val TakuTextField.text: Editable get() = editText.text
+
+/**
+ * Action Recorder's view helpers over the Taku design system (`org.agentos.design`): semantic
+ * colors for the current appearance, text styles, spacing, radii, icon buttons and fields come
+ * from the library. The few pieces it has no component for (status tags, the segmented mode
+ * switch, multi-line fields, the dock tools) are composed here from its tokens.
  */
 internal class RecorderStyle(private val context: Context) {
-    val ink = context.getColor(R.color.taku_text_primary)
-    val muted = context.getColor(R.color.taku_text_secondary)
-    val subtle = context.getColor(R.color.taku_content_600)
-    val disabled = context.getColor(R.color.taku_content_400)
-    val wall = context.getColor(R.color.taku_surface_page)
-    val surface = context.getColor(R.color.taku_surface_card)
-    val control = context.getColor(R.color.taku_surface_control)
-    val controlHover = context.getColor(R.color.taku_surface_control_hover)
-    val border = context.getColor(R.color.taku_border)
-    val brand = context.getColor(R.color.taku_brand)
-    val brandPressed = context.getColor(R.color.taku_brand_pressed)
-    val success = context.getColor(R.color.taku_status_success)
-    val successStrong = context.getColor(R.color.taku_status_success_strong)
-    val successSurface = context.getColor(R.color.taku_status_success_surface)
-    val sage = context.getColor(R.color.taku_sage)
-    val peach = context.getColor(R.color.taku_peach)
-    val error = context.getColor(R.color.taku_status_error)
-    val errorSurface = context.getColor(R.color.taku_status_error_surface)
+    /** Colors for the context's appearance; rebuild the style when night mode changes. */
+    val colors: TakuColors = TakuTheme.colors(context)
+    val dark: Boolean = TakuTheme.isDark(context)
 
-    val heading: Typeface = context.resources.getFont(R.font.space_grotesk_regular)
-    val body: Typeface = context.resources.getFont(R.font.hanken_grotesk_regular)
-    val medium: Typeface = context.resources.getFont(R.font.hanken_grotesk_medium)
+    /** The live screen viewer stage stays dark in both appearances, like a video surface. */
+    val stage: TakuColors = TakuColors.DARK
 
-    enum class IconTone { GHOST, SUBTLE, PRIMARY_INK, BRAND, DANGER, DANGER_GHOST }
+    enum class Tone { NEUTRAL, MUTED, BRAND, POSITIVE, CRITICAL, WARNING }
 
-    fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
+    fun dp(value: Float): Int = TakuTheme.dpInt(context, value)
 
-    fun shape(color: Int, radiusDp: Int, strokeColor: Int? = null, strokeDp: Int = 1): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radiusDp).toFloat()
-            if (strokeColor != null) setStroke(dp(strokeDp), strokeColor)
-        }
+    fun dp(value: Int): Int = dp(value.toFloat())
 
-    fun ripple(fill: Int, radiusDp: Int, strokeColor: Int? = null): RippleDrawable {
-        val highlight = when (fill) {
-            ink, brand -> 0x33FFFFFF
-            else -> border
-        }
-        return RippleDrawable(
-            ColorStateList.valueOf(highlight),
-            shape(fill, radiusDp, strokeColor),
-            shape(Color.WHITE, radiusDp),
-        )
+    fun text(value: CharSequence, style: TakuTextStyle, color: Int) = TextView(context).apply {
+        text = value
+        TakuTheme.text(this, style, color)
     }
 
-    fun displayTitle(value: CharSequence, sizeSp: Float = 26f) = TextView(context).apply {
-        text = value
-        textSize = sizeSp
-        typeface = heading
-        letterSpacing = -0.01f
-        setTextColor(ink)
-    }
+    /** The launcher page title (Labels/Solid). */
+    fun pageTitle(value: CharSequence) = text(value, TakuText.TITLE_28, colors.labelsSolid)
 
-    fun sectionLabel(value: CharSequence) = TextView(context).apply {
-        text = value
-        textSize = 13f
-        typeface = medium
-        setTextColor(subtle)
+    /** Space Grotesk display text for recording and countdown states; no title-casing of dynamic text. */
+    fun displayTitle(value: CharSequence, style: TakuTextStyle = TakuText.TITLE_24_COMPACT) =
+        text(value, style, colors.labelsSolid)
+
+    /** A section header, as a settings group title (Label/16, Labels/Primary). */
+    fun sectionLabel(value: CharSequence) = text(value, TakuText.LABEL_16, colors.labelsPrimary).apply {
         isAccessibilityHeading = true
     }
 
-    fun titleText(value: CharSequence, sizeSp: Float = 17f) = TextView(context).apply {
-        text = value
-        textSize = sizeSp
-        typeface = medium
-        setTextColor(ink)
+    fun titleText(value: CharSequence, style: TakuTextStyle = TakuText.LABEL_16) =
+        text(value, style, colors.labelsPrimary)
+
+    fun bodyText(value: CharSequence, style: TakuTextStyle = TakuText.BODY_16_24, color: Int = colors.labelsPrimary) =
+        text(value, style, color)
+
+    fun metaText(value: CharSequence, color: Int = colors.labelsSecondary) =
+        text(value, TakuText.BODY_14_COMPACT, color)
+
+    /**
+     * Structured values (JSON) in the bundled JetBrains Mono at Body/12: the library ships the face
+     * but has no monospaced text style.
+     */
+    fun monoText(value: CharSequence, color: Int = colors.labelsPrimary) = text(value, TakuText.BODY_12, color).apply {
+        typeface = context.resources.getFont(R.font.jetbrains_mono_regular)
     }
 
-    fun bodyText(value: CharSequence, sizeSp: Float = 15f, color: Int = ink) = TextView(context).apply {
-        text = value
-        textSize = sizeSp
-        typeface = body
-        setTextColor(color)
-    }
-
-    fun metaText(value: CharSequence, color: Int = muted) = TextView(context).apply {
-        text = value
-        textSize = 13f
-        typeface = body
-        setTextColor(color)
-    }
-
-    fun card(paddingDp: Int = 16): LinearLayout = LinearLayout(context).apply {
+    /** A content card: the settings-group card (Fills/Tag Background, radius 24, no border). */
+    fun card(padding: Float = TakuSpace.STANDARD): LinearLayout = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = shape(surface, 16, border)
-        val p = dp(paddingDp)
+        background = cardBackground()
+        val p = dp(padding)
         setPadding(p, p, p, p)
     }
 
-    fun hairline(): View = View(context).apply {
-        setBackgroundColor(border)
+    /** The card fill; a failing step is outlined in Labels/Destructive. */
+    fun cardBackground(highlighted: Boolean = false): Drawable = TakuShapes.fill(
+        context,
+        colors.fillsTagBackground,
+        TakuRadius.CARDS_AND_MENUS,
+        if (highlighted) colors.labelsDestructive else 0,
+        if (highlighted) TakuSize.DIVIDER else 0f,
+    )
+
+    /** A card lifted while it is dragged: the same fill made opaque over the page, outlined. */
+    fun liftedCardBackground(highlighted: Boolean): Drawable = TakuShapes.fill(
+        context,
+        TakuColor.over(colors.fillsTagBackground, colors.backgroundsPrimary),
+        TakuRadius.CARDS_AND_MENUS,
+        if (highlighted) colors.labelsDestructive else colors.labelsPrimary,
+        2 * TakuSize.DIVIDER,
+    )
+
+    /** Inset content inside a card (traces, nested flow blocks, structured values). */
+    fun insetBackground(): Drawable =
+        TakuShapes.fill(context, colors.fillsInsetContentBackground, TakuRadius.MEDIUM_ELEMENTS)
+
+    fun divider(): View = TakuDivider(context)
+
+    fun dividerParams(top: Float = 0f, bottom: Float = 0f) = LinearLayout.LayoutParams(-1, -2).apply {
+        topMargin = dp(top)
+        bottomMargin = dp(bottom)
     }
 
-    fun dot(color: Int, sizeDp: Int = 8): View = View(context).apply {
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(color)
-        }
-        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+    /** A status dot (Status Indicator dot: 6dp, accent colors). */
+    fun dot(color: Int): View = View(context).apply {
+        background = TakuShapes.fill(context, color, TakuRadius.FULL)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
-    fun pillBadge(label: CharSequence, fill: Int, fg: Int): TextView = TextView(context).apply {
-        text = label
-        textSize = 12f
-        typeface = medium
-        setTextColor(fg)
-        background = shape(fill, 999)
-        setPadding(dp(10), dp(4), dp(10), dp(4))
+    fun dotParams(marginEnd: Float = TakuSpace.SMALL) =
+        LinearLayout.LayoutParams(dp(TakuSize.STATUS_DOT), dp(TakuSize.STATUS_DOT)).apply { this.marginEnd = dp(marginEnd) }
+
+    fun toneColor(tone: Tone): Int? = when (tone) {
+        Tone.BRAND -> colors.accentsBrand
+        Tone.POSITIVE -> colors.accentsGreen
+        Tone.CRITICAL -> colors.accentsRed
+        Tone.WARNING -> colors.accentsYellow
+        Tone.NEUTRAL, Tone.MUTED -> null
     }
 
     /**
-     * Refined minimalist Taku OS icon button: 48dp accessible touch target with a visually
-     * delicate 36dp circular/squircle surface (via 6dp inset) and a centered 18dp tinted glyph.
+     * A small status or kind tag: control-fill pill, optional tone dot and Label/12. The library has
+     * no tag or badge component, so it is composed from the Status Indicator dot and tokens.
+     */
+    fun tag(label: CharSequence, tone: Tone = Tone.NEUTRAL): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = TakuShapes.fill(context, colors.fillsControlBackground, TakuRadius.FULL)
+        setPadding(dp(TakuSpace.SMALL), dp(TakuSpace.TIGHT), dp(TakuSpace.SMALL), dp(TakuSpace.TIGHT))
+        toneColor(tone)?.let { addView(dot(it), dotParams(TakuSpace.COMPACT)) }
+        val fg = when (tone) {
+            Tone.CRITICAL -> colors.labelsDestructive
+            Tone.MUTED -> colors.labelsTertiary
+            else -> colors.labelsPrimary
+        }
+        addView(text(label, TakuText.LABEL_12, fg))
+    }
+
+    /**
+     * The library's icon button ([TakuIconButton], or [RecorderIconButton] for app glyphs). With
+     * [destructiveGlyph] a tertiary button draws its glyph in Icons/Destructive (the same in both
+     * appearances): the library has no destructive tertiary icon button.
      */
     fun iconButton(
         glyph: RecorderGlyph,
         label: CharSequence,
-        tone: IconTone = IconTone.GHOST,
-        onClick: () -> Unit,
+        hierarchy: TakuButtonHierarchy = TakuButtonHierarchy.TERTIARY,
+        destructiveGlyph: Boolean = false,
+        size: TakuButtonSize = TakuButtonSize.DEFAULT,
+        onClick: (() -> Unit)? = null,
     ): ImageButton {
-        val (bg, fg, stroke) = when (tone) {
-            IconTone.GHOST -> Triple(Color.TRANSPARENT, muted, null)
-            IconTone.SUBTLE -> Triple(control, ink, border)
-            IconTone.PRIMARY_INK -> Triple(ink, surface, null)
-            IconTone.BRAND -> Triple(brand, surface, null)
-            IconTone.DANGER -> Triple(errorSurface, error, null)
-            IconTone.DANGER_GHOST -> Triple(Color.TRANSPARENT, error, null)
+        val icon = glyph.icon
+        val button: ImageButton = if (icon != null) {
+            TakuIconButton(context).apply {
+                this.hierarchy = hierarchy
+                this.size = size
+                this.icon = icon
+            }
+        } else {
+            RecorderIconButton(context).apply {
+                this.hierarchy = hierarchy
+                this.size = size
+                this.glyph = glyph
+            }
         }
-        val radiusDp = when (tone) {
-            IconTone.GHOST, IconTone.DANGER_GHOST -> 12
-            else -> 18
-        }
-        val inset = dp(6)
-        return ImageButton(context).apply {
-            setImageResource(glyph.resource)
-            imageTintList = ColorStateList(
-                arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
-                intArrayOf(disabled, fg),
-            )
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            minimumWidth = dp(48)
-            minimumHeight = dp(48)
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-            background = InsetDrawable(ripple(bg, radiusDp, stroke), inset)
-            // Must be set AFTER background so InsetDrawable padding does not override icon inset.
-            val pad = dp(15)
-            setPadding(pad, pad, pad, pad)
-            contentDescription = label
-            tooltipText = label
-            setOnClickListener { onClick() }
-        }
+        if (destructiveGlyph) button.setColorFilter(colors.iconsDestructive, PorterDuff.Mode.SRC_IN)
+        button.contentDescription = label
+        button.tooltipText = label
+        if (onClick != null) button.setOnClickListener { onClick() }
+        return button
     }
 
     /**
-     * Compact icon + caption toolbar item for the Record screen's bottom dock.
+     * Holds [view] centered in a [sizeDp] square that forwards its touches to it: the library
+     * extends a control's touch target through its parent, so each control gets its own parent
+     * and keeps the touch area it had (48dp in the app, the overlay's own sizes there).
+     */
+    fun slot(view: View, sizeDp: Float = TakuSize.TOUCH_TARGET): FrameLayout = FrameLayout(context).apply {
+        addView(view, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+    }
+
+    /** An icon button in its 48dp touch slot. */
+    fun action(
+        glyph: RecorderGlyph,
+        label: CharSequence,
+        hierarchy: TakuButtonHierarchy = TakuButtonHierarchy.TERTIARY,
+        destructiveGlyph: Boolean = false,
+        onClick: () -> Unit,
+    ): FrameLayout = slot(iconButton(glyph, label, hierarchy, destructiveGlyph, onClick = onClick))
+
+    /** A decorative icon in the icon-button style, inside a row that takes the tap itself. */
+    fun iconBadge(glyph: RecorderGlyph, label: CharSequence?, hierarchy: TakuButtonHierarchy): ImageButton =
+        iconButton(glyph, label ?: "", hierarchy).apply {
+            isClickable = false
+            isFocusable = false
+            tooltipText = null
+            if (label == null) {
+                contentDescription = null
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+        }
+
+    /** A pill text button ([TakuButton]). */
+    fun button(
+        label: CharSequence,
+        hierarchy: TakuButtonHierarchy,
+        size: TakuButtonSize = TakuButtonSize.COMPACT,
+        onClick: () -> Unit,
+    ): TakuButton = TakuButton(context).apply {
+        text = label
+        this.hierarchy = hierarchy
+        this.size = size
+        setOnClickListener { onClick() }
+    }
+
+    /**
+     * Compact icon + caption tool for the Record screen's dock: the library's icon button with a
+     * Label/12 caption; the library has no toolbar item.
      */
     fun dockTool(
         glyph: RecorderGlyph,
         shortLabel: CharSequence,
         accessibilityLabel: CharSequence,
-        tone: IconTone = IconTone.GHOST,
+        hierarchy: TakuButtonHierarchy = TakuButtonHierarchy.SECONDARY,
         onClick: () -> Unit,
-    ): LinearLayout {
-        val (circleFill, iconTint, labelColor) = when (tone) {
-            IconTone.PRIMARY_INK -> Triple(ink, surface, ink)
-            IconTone.BRAND -> Triple(brand, surface, brand)
-            IconTone.DANGER -> Triple(errorSurface, error, error)
-            IconTone.SUBTLE -> Triple(control, ink, muted)
-            else -> Triple(control, ink, muted)
-        }
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            isClickable = true
-            isFocusable = true
-            minimumWidth = dp(48)
-            minimumHeight = dp(56)
-            background = ripple(Color.TRANSPARENT, 12)
-            setPadding(dp(2), dp(6), dp(2), dp(6))
-            contentDescription = accessibilityLabel
-            tooltipText = accessibilityLabel
-
-            val iconBox = ImageView(context).apply {
-                setImageResource(glyph.resource)
-                imageTintList = ColorStateList.valueOf(iconTint)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                background = shape(circleFill, 18)
-                val p = dp(9)
-                setPadding(p, p, p, p)
-            }
-            addView(iconBox, LinearLayout.LayoutParams(dp(36), dp(36)))
-
-            val caption = TextView(context).apply {
-                text = shortLabel
-                textSize = 11f
-                typeface = medium
-                setTextColor(labelColor)
+    ): LinearLayout = PressableLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        isClickable = true
+        isFocusable = true
+        minimumWidth = dp(TakuSize.TOUCH_TARGET)
+        setPadding(dp(TakuSpace.EXTRA_TIGHT), dp(TakuSpace.COMPACT), dp(TakuSpace.EXTRA_TIGHT), dp(TakuSpace.COMPACT))
+        contentDescription = accessibilityLabel
+        tooltipText = accessibilityLabel
+        addView(iconBadge(glyph, null, hierarchy), LinearLayout.LayoutParams(-2, -2))
+        val emphasized = hierarchy == TakuButtonHierarchy.PRIMARY || hierarchy == TakuButtonHierarchy.ATTENTION
+        addView(
+            text(shortLabel, TakuText.LABEL_12, if (emphasized) colors.labelsPrimary else colors.labelsSecondary).apply {
                 gravity = Gravity.CENTER
                 setSingleLine(true)
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, dp(4), 0, 0)
-            }
-            addView(caption, LinearLayout.LayoutParams(-2, -2))
-            setOnClickListener { onClick() }
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, dp(TakuSpace.TIGHT), 0, 0)
+            },
+            LinearLayout.LayoutParams(-2, -2),
+        )
+        setOnClickListener { onClick() }
+    }
+
+    /**
+     * The Record / Explore switch: the library has no segmented control, so its track is the
+     * control fill and the selected segment a Primary button, the other Tertiary.
+     */
+    fun segmentTrack(): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        background = TakuShapes.fill(context, colors.fillsControlBackground, TakuRadius.FULL)
+        val p = dp(TakuSpace.TIGHT)
+        setPadding(p, p, p, p)
+    }
+
+    fun segment(label: String, active: Boolean, onClick: () -> Unit): TakuButton =
+        button(label, if (active) TakuButtonHierarchy.PRIMARY else TakuButtonHierarchy.TERTIARY, TakuButtonSize.DEFAULT, onClick).apply {
+            isSelected = active
         }
+
+    /**
+     * A single-line [TakuTextField]. Without an [inputType] the field keeps a plain EditText's
+     * multi-line typing (Enter inserts a newline), as the dialogs' fields did.
+     */
+    fun textField(hint: CharSequence, value: CharSequence? = null, inputType: Int? = null): TakuTextField =
+        TakuTextField(context).apply {
+            if (inputType != null) editText.inputType = inputType else editText.setSingleLine(false)
+            editText.hint = hint
+            if (value != null) editText.setText(value)
+        }
+
+    /**
+     * A multi-line text area for prompts and pasted JSON. The library's text field is single-line;
+     * this uses its fill, type and colors with the multiline composer radius.
+     */
+    fun multilineField(hint: CharSequence, minLines: Int, maxLines: Int): EditText = EditText(context).apply {
+        this.hint = hint
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        this.minLines = minLines
+        this.maxLines = maxLines
+        gravity = Gravity.TOP or Gravity.START
+        TakuTheme.text(this, TakuText.BODY_16_24, colors.labelsPrimary)
+        setHintTextColor(colors.labelsPlaceholder)
+        background = TakuShapes.fill(context, colors.fillsControlBackground, TakuRadius.MULTILINE_COMPOSER)
+        val p = dp(TakuSpace.STANDARD)
+        setPadding(p, dp(TakuSpace.REGULAR), p, dp(TakuSpace.REGULAR))
     }
 }

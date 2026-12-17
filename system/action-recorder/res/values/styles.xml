@@ -1,19 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Colors and font come from the Taku design system (@color/taku_ds_*, @font/*), linked from
+         system/design-system; values-night swaps the parent and the system bar icons for dark. -->
     <style name="RecorderTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@color/taku_surface_page</item>
-        <item name="android:windowSplashScreenBackground">@color/taku_surface_page</item>
+        <item name="android:windowBackground">@color/taku_ds_backgrounds_primary</item>
+        <item name="android:windowSplashScreenBackground">@color/taku_ds_backgrounds_primary</item>
         <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
         <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
         <item name="android:windowSplashScreenAnimationDuration">0</item>
-        <item name="android:colorBackground">@color/taku_surface_page</item>
+        <item name="android:colorBackground">@color/taku_ds_backgrounds_primary</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:colorAccent">@color/taku_action_neutral</item>
-        <item name="android:textColorPrimary">@color/taku_text_primary</item>
-        <item name="android:textColorSecondary">@color/taku_text_secondary</item>
+        <item name="android:colorAccent">@color/taku_ds_labels_solid</item>
+        <item name="android:textColorPrimary">@color/taku_ds_labels_primary</item>
+        <item name="android:textColorSecondary">@color/taku_ds_labels_secondary</item>
+        <item name="android:textColorHint">@color/taku_ds_labels_placeholder</item>
         <item name="android:fontFamily">@font/hanken_grotesk_regular</item>
         <item name="android:forceDarkAllowed">false</item>
     </style>

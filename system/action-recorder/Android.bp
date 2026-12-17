@@ -5,6 +5,8 @@ android_app {
     resource_dirs: ["res"],
     asset_dirs: ["assets"],
     static_kotlin_stdlib: true,
+    // Taku design system: components, tokens, fonts and icons (system/design-system).
+    static_libs: ["taku-design-system"],
     sdk_version: "current",
     certificate: "platform",
     system_ext_specific: true,

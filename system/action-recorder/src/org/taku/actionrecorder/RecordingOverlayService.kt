@@ -7,12 +7,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.content.res.ColorStateList
-import android.graphics.Color
+import android.content.res.Configuration
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.InsetDrawable
-import android.graphics.drawable.RippleDrawable
 import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.os.IBinder
@@ -24,20 +20,35 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import org.agentos.design.TakuButtonHierarchy
+import org.agentos.design.TakuButtonSize
+import org.agentos.design.TakuIcon
+import org.agentos.design.TakuIconButton
+import org.agentos.design.TakuMenuItem
+import org.agentos.design.TakuPopupMenu
+import org.agentos.design.TakuRadius
+import org.agentos.design.TakuShapes
+import org.agentos.design.TakuSize
+import org.agentos.design.TakuSpace
+import org.agentos.design.TakuStatusIndicator
+import org.agentos.design.TakuStatusTone
+import org.agentos.design.TakuText
+import org.agentos.design.TakuTextField
+import org.agentos.design.TakuToast
+import org.agentos.design.TakuToastTone
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -45,6 +56,10 @@ import org.json.JSONObject
  * Foreground service hosting the live recording overlays:
  * 1. Full-screen non-touchable thin semi-transparent blue edge glow ([EdgeGlowView]).
  * 2. Small global floating control menu anchored at the bottom-right edge of the screen.
+ *
+ * The menu follows the system appearance with Taku design-system components. Overlay windows have
+ * no backdrop to frost, so its surfaces use the popup menu's opaque surface
+ * ([TakuPopupMenu.opaqueSurface]), as the library does where glass cannot frost.
  */
 class RecordingOverlayService : Service() {
     companion object {
@@ -54,6 +69,11 @@ class RecordingOverlayService : Service() {
         const val EXTRA_DRAFT_ID = "draftId"
         private const val CHANNEL_ID = "taku_live_recording"
         private const val NOTIFICATION_ID = 4107
+
+        /** The overlay buttons' touch areas, unchanged: drawer 44dp, pill 40dp, picker header 34dp. */
+        private const val DRAWER_SLOT_DP = 44f
+        private const val PILL_SLOT_DP = 40f
+        private const val HEADER_SLOT_DP = 34f
 
         @Volatile
         var activeRecordingId: String? = null
@@ -99,11 +119,11 @@ class RecordingOverlayService : Service() {
     private var menuParams: WindowManager.LayoutParams? = null
     private var drawerView: LinearLayout? = null
     private var pickerCard: LinearLayout? = null
-    private var noticeChip: TextView? = null
-    private var countText: TextView? = null
-    private var statusDot: View? = null
-    private var expandBtn: ImageButton? = null
-    private var pauseBtn: ImageButton? = null
+    private var pillView: LinearLayout? = null
+    private var noticeChip: FrameLayout? = null
+    private var statusIndicator: TakuStatusIndicator? = null
+    private var expandBtn: TakuIconButton? = null
+    private var pauseBtn: RecorderIconButton? = null
     private var hideNoticeRunnable: Runnable? = null
 
     private val pollRunnable = object : Runnable {
@@ -121,7 +141,7 @@ class RecordingOverlayService : Service() {
         val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
         overlayContext = createWindowContext(display, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
         wm = overlayContext.getSystemService(WindowManager::class.java)
-        style = RecorderStyle(this)
+        style = RecorderStyle(overlayContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -262,7 +282,9 @@ class RecordingOverlayService : Service() {
         menuParams = null
         drawerView = null
         pickerCard = null
+        pillView = null
         noticeChip = null
+        statusIndicator = null
     }
 
     private fun setMenuFocusable(focusable: Boolean) {
@@ -287,49 +309,89 @@ class RecordingOverlayService : Service() {
         setMenuFocusable(false)
     }
 
-    private fun showNotice(message: String, isWarning: Boolean) {
+    private fun showNotice(message: String, isWarning: Boolean, tone: TakuToastTone = if (isWarning) TakuToastTone.ERROR else TakuToastTone.INFO) {
         val chip = noticeChip ?: return
         hideNoticeRunnable?.let { main.removeCallbacks(it) }
-        chip.text = message
-        chip.background = darkSurface(
-            14,
-            if (isWarning) 0xF23B1D1D.toInt() else 0xF01B1B1B.toInt(),
-            if (isWarning) 0xCCFF6B6B.toInt() else 0x5560A5FA,
-        )
-        chip.setTextColor(if (isWarning) 0xFFFFD6D6.toInt() else 0xEBFFFFFF.toInt())
+        chip.removeAllViews()
+        chip.addView(noticeToast(message, tone), FrameLayout.LayoutParams(-1, -2))
         chip.visibility = View.VISIBLE
         val hide = Runnable { chip.visibility = View.GONE }
         hideNoticeRunnable = hide
         main.postDelayed(hide, if (isWarning) 4500L else 2500L)
     }
 
+    /**
+     * The library's toast (tone dot and message) on the opaque popup surface, its text allowed to
+     * wrap within the notice width: the library toast is one line, and skip reasons can be longer.
+     */
+    private fun noticeToast(message: String, tone: TakuToastTone): View {
+        val toast = TakuToast.view(overlayContext, tone, message, style.colors)
+        toast.background = TakuShapes.fill(
+            overlayContext,
+            TakuPopupMenu.opaqueSurface(style.colors),
+            TakuRadius.CARDS_AND_MENUS,
+            style.colors.separatorsDefault,
+            TakuSize.DIVIDER,
+        )
+        val group = toast as? ViewGroup
+        if (group != null) {
+            for (i in 0 until group.childCount) {
+                (group.getChildAt(i) as? TextView)?.let {
+                    it.isSingleLine = false
+                    it.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                }
+            }
+        }
+        return toast
+    }
+
+    /** An opaque overlay surface: the popup surface over the primary background, with a hairline edge. */
+    private fun overlaySurface(radiusDp: Float) = TakuShapes.fill(
+        overlayContext,
+        TakuPopupMenu.opaqueSurface(style.colors),
+        radiusDp,
+        style.colors.separatorsDefault,
+        TakuSize.DIVIDER,
+    )
+
+    /** Restyles the menu's own surfaces after a light/dark switch; library controls restyle themselves. */
+    private fun restyleOverlay() {
+        val next = RecorderStyle(overlayContext)
+        if (next.dark == style.dark) return
+        style = next
+        pillView?.background = overlaySurface(TakuRadius.FULL)
+        drawerView?.background = overlaySurface(TakuRadius.FULL)
+        pickerCard?.background = overlaySurface(TakuRadius.CARDS_AND_MENUS)
+        noticeChip?.visibility = View.GONE
+    }
+
     private fun buildFloatingMenu(): LinearLayout {
-        val wrapper = LinearLayout(overlayContext).apply {
+        val wrapper = object : LinearLayout(overlayContext) {
+            override fun onConfigurationChanged(newConfig: Configuration?) {
+                super.onConfigurationChanged(newConfig)
+                restyleOverlay()
+            }
+        }.apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
         }
 
-        // Transient notice chip for skipped taps / recording feedback.
-        val notice = TextView(overlayContext).apply {
-            textSize = 12f
-            typeface = style.medium
-            setTextColor(0xFFFFD6D6.toInt())
-            background = darkSurface(14, 0xF23B1D1D.toInt(), 0xCCFF6B6B.toInt())
-            setPadding(dp(10), dp(7), dp(10), dp(7))
+        // Transient notice for skipped taps / recording feedback (the library's toast).
+        val notice = FrameLayout(overlayContext).apply {
             elevation = dp(10).toFloat()
             visibility = View.GONE
         }
         noticeChip = notice
         wrapper.addView(
             notice,
-            LinearLayout.LayoutParams(dp(248), -2).apply { bottomMargin = dp(8) },
+            LinearLayout.LayoutParams(dp(248), -2).apply { bottomMargin = dp(TakuSpace.SMALL) },
         )
 
         // Optional inline picker card (for Capture output / Page check) right above the menu.
         val picker = LinearLayout(overlayContext).apply {
             orientation = LinearLayout.VERTICAL
-            background = darkSurface(16, 0xF21B1B1B.toInt(), 0x5560A5FA)
-            val p = dp(10)
+            background = overlaySurface(TakuRadius.CARDS_AND_MENUS)
+            val p = dp(TakuSpace.INTERMEDIATE)
             setPadding(p, p, p, p)
             elevation = dp(12).toFloat()
             visibility = View.GONE
@@ -337,90 +399,92 @@ class RecordingOverlayService : Service() {
         pickerCard = picker
         wrapper.addView(
             picker,
-            LinearLayout.LayoutParams(dp(268), -2).apply { bottomMargin = dp(8) },
+            LinearLayout.LayoutParams(dp(268), -2).apply { bottomMargin = dp(TakuSpace.SMALL) },
         )
 
         // Expandable compact vertical icon stack above the pill.
         val drawer = LinearLayout(overlayContext).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = darkSurface(22, 0xEA1B1B1B.toInt(), 0x4460A5FA)
-            val p = dp(4)
+            background = overlaySurface(TakuRadius.FULL)
+            val p = dp(TakuSpace.TIGHT)
             setPadding(p, p, p, p)
             elevation = dp(10).toFloat()
             visibility = View.GONE
         }
         drawer.addView(
-            overlayIconBtn(RecorderGlyph.EYE, "Capture output", Color.WHITE, Color.TRANSPARENT) {
-                openLivePicker(forOutput = true)
-            },
+            overlaySlot(
+                overlayIconBtn(RecorderGlyph.EYE, "Capture output") {
+                    openLivePicker(forOutput = true)
+                },
+                DRAWER_SLOT_DP,
+            ),
         )
         drawer.addView(
-            overlayIconBtn(RecorderGlyph.PAGE_CHECK, "Add page check", Color.WHITE, Color.TRANSPARENT) {
-                openLivePicker(forOutput = false)
-            },
+            overlaySlot(
+                overlayIconBtn(RecorderGlyph.PAGE_CHECK, "Add page check") {
+                    openLivePicker(forOutput = false)
+                },
+                DRAWER_SLOT_DP,
+            ),
         )
         drawer.addView(
-            overlayIconBtn(RecorderGlyph.UNDO, "Undo last step", Color.WHITE, Color.TRANSPARENT) {
-                undoLastLiveStep()
-            },
+            overlaySlot(
+                overlayIconBtn(RecorderGlyph.UNDO, "Undo last step") {
+                    undoLastLiveStep()
+                },
+                DRAWER_SLOT_DP,
+            ),
         )
-        val pBtn = overlayIconBtn(RecorderGlyph.PAUSE, "Pause recording", Color.WHITE, Color.TRANSPARENT) {
-            togglePause()
+        // Pause shows a library glyph and resume an app glyph, so it uses the app's icon button.
+        val pBtn = RecorderIconButton(overlayContext).apply {
+            hierarchy = TakuButtonHierarchy.TERTIARY
+            glyph = RecorderGlyph.PAUSE
+            contentDescription = "Pause recording"
+            tooltipText = "Pause recording"
+            setOnClickListener { togglePause() }
         }
         pauseBtn = pBtn
-        drawer.addView(pBtn)
+        drawer.addView(overlaySlot(pBtn, DRAWER_SLOT_DP))
         drawerView = drawer
         wrapper.addView(
             drawer,
-            LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(8) },
+            LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(TakuSpace.SMALL) },
         )
 
-        // Compact bottom-right capsule pill: [blue dot] [count] [expand ^] [Stop ■]
+        // Compact bottom-right capsule pill: [status dot + count] [expand ^] [Stop ■]
         val pill = LinearLayout(overlayContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = darkSurface(24, 0xEC1B1B1B.toInt(), 0x7760A5FA)
-            setPadding(dp(12), dp(3), dp(4), dp(3))
+            background = overlaySurface(TakuRadius.FULL)
+            setPadding(dp(TakuSpace.REGULAR), dp(3), dp(TakuSpace.TIGHT), dp(3))
             elevation = dp(10).toFloat()
         }
+        pillView = pill
 
-        val dot = View(overlayContext).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#60A5FA"))
-            }
+        // Recording status: active while recording, idle while paused, with the recorded-step count.
+        val status = TakuStatusIndicator(overlayContext).apply {
+            tone = TakuStatusTone.ACTIVE
+            setText("0")
+            minimumWidth = dp(18)
         }
-        statusDot = dot
-        pill.addView(dot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(7) })
+        statusIndicator = status
+        pill.addView(status, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(TakuSpace.TIGHT) })
 
-        val count = TextView(overlayContext).apply {
-            text = "0"
-            textSize = 13f
-            typeface = style.medium
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            minWidth = dp(18)
-        }
-        countText = count
-        pill.addView(count, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(2) })
-
-        val exp = overlayIconBtn(RecorderGlyph.CHEVRON_UP, "Expand recorder tools", 0xCCFFFFFF.toInt(), Color.TRANSPARENT, sizeDp = 40) {
+        val exp = overlayIconBtn(RecorderGlyph.CHEVRON_UP, "Expand recorder tools") {
             toggleExpanded()
-        }
+        } as TakuIconButton
         expandBtn = exp
-        pill.addView(exp)
+        pill.addView(overlaySlot(exp, PILL_SLOT_DP))
 
         val stopBtn = overlayIconBtn(
             RecorderGlyph.STOP,
             "Stop recording",
-            Color.parseColor("#FF6B6B"),
-            0x33EF4444,
-            sizeDp = 40,
+            TakuButtonHierarchy.DESTRUCTIVE,
         ) {
             stopAndCleanup(openReview = true)
         }
-        pill.addView(stopBtn)
+        pill.addView(overlaySlot(stopBtn, PILL_SLOT_DP))
 
         attachVerticalDrag(pill)
         wrapper.addView(pill, LinearLayout.LayoutParams(-2, -2))
@@ -472,9 +536,7 @@ class RecordingOverlayService : Service() {
             closePicker()
         }
         drawerView?.visibility = if (expanded) View.VISIBLE else View.GONE
-        expandBtn?.setImageResource(
-            if (expanded) RecorderGlyph.CHEVRON_DOWN.resource else RecorderGlyph.CHEVRON_UP.resource,
-        )
+        expandBtn?.icon = if (expanded) TakuIcon.CHEVRON_DOWN else TakuIcon.CHEVRON_UP
         expandBtn?.contentDescription = if (expanded) "Collapse recorder tools" else "Expand recorder tools"
     }
 
@@ -487,17 +549,10 @@ class RecordingOverlayService : Service() {
                 if (res is ShortcutClient.Result.Ok) {
                     paused = res.data.optBoolean("paused", nextPaused)
                     glowView?.setPaused(paused)
-                    pauseBtn?.setImageResource(if (paused) RecorderGlyph.PLAY.resource else RecorderGlyph.PAUSE.resource)
+                    pauseBtn?.glyph = if (paused) RecorderGlyph.PLAY else RecorderGlyph.PAUSE
                     pauseBtn?.contentDescription = if (paused) "Resume recording" else "Pause recording"
-                    statusDot?.background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(if (paused) 0x88FFFFFF.toInt() else Color.parseColor("#60A5FA"))
-                    }
-                    Toast.makeText(
-                        this,
-                        if (paused) "Recording paused" else "Recording resumed",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                    statusIndicator?.tone = if (paused) TakuStatusTone.IDLE else TakuStatusTone.ACTIVE
+                    showNotice(if (paused) "Recording paused" else "Recording resumed", isWarning = false)
                 }
             }
         }
@@ -512,7 +567,7 @@ class RecordingOverlayService : Service() {
             val def = getRes.data.getJSONObject("definition")
             val steps = def.optJSONArray("steps") ?: JSONArray()
             if (steps.length() <= 1) {
-                main.post { Toast.makeText(this, "No recorded steps to undo", Toast.LENGTH_SHORT).show() }
+                main.post { showNotice("No recorded steps to undo", isWarning = false) }
                 return@execute
             }
             val nextSteps = JSONArray()
@@ -521,7 +576,7 @@ class RecordingOverlayService : Service() {
             val updRes = client.updateDraft(dId, rev, nextDef)
             main.post {
                 if (updRes is ShortcutClient.Result.Ok) {
-                    Toast.makeText(this, "Undid last step", Toast.LENGTH_SHORT).show()
+                    showNotice("Undid last step", isWarning = false, tone = TakuToastTone.SUCCESS)
                     pollStatus()
                 }
             }
@@ -556,7 +611,7 @@ class RecordingOverlayService : Service() {
             }
             main.post {
                 if (res !is ShortcutClient.Result.Ok) {
-                    Toast.makeText(this, "Open an app first to pick controls", Toast.LENGTH_SHORT).show()
+                    showNotice("Open an app first to pick controls", isWarning = false)
                     return@post
                 }
                 val snap = res.data.getJSONObject("snapshot")
@@ -602,11 +657,10 @@ class RecordingOverlayService : Service() {
                     )
                 }
                 if (choices.isEmpty()) {
-                    Toast.makeText(
-                        this,
+                    showNotice(
                         if (forOutput) "No readable text found on this screen" else "No controls detected on this screen",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                        isWarning = false,
+                    )
                     return@post
                 }
                 populatePickerCard(card, forOutput, choices, existingOutputs)
@@ -717,29 +771,23 @@ class RecordingOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         head.addView(
-            TextView(overlayContext).apply {
-                text = if (forOutput) "Capture output" else "Add page check"
-                textSize = 13f
-                typeface = style.medium
-                setTextColor(Color.WHITE)
-            },
+            style.text(if (forOutput) "Capture output" else "Add page check", TakuText.LABEL_14, style.colors.labelsPrimary),
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         head.addView(
-            overlayIconBtn(RecorderGlyph.CLOSE, "Close", 0xAAFFFFFF.toInt(), Color.TRANSPARENT, sizeDp = 34) {
-                closePicker()
-            },
+            overlaySlot(
+                overlayIconBtn(RecorderGlyph.CLOSE, "Close", size = TakuButtonSize.COMPACT) {
+                    closePicker()
+                },
+                HEADER_SLOT_DP,
+            ),
         )
         card.addView(head)
 
         if (!errorBanner.isNullOrBlank()) {
             card.addView(
-                TextView(overlayContext).apply {
-                    text = errorBanner
-                    textSize = 11.5f
-                    typeface = style.body
-                    setTextColor(0xFFFFB4B4.toInt())
-                    setPadding(dp(4), dp(4), dp(4), dp(6))
+                style.text(errorBanner, TakuText.CAPTION_12_COMPACT, style.colors.labelsDestructive).apply {
+                    setPadding(dp(TakuSpace.TIGHT), dp(TakuSpace.TIGHT), dp(TakuSpace.TIGHT), dp(TakuSpace.COMPACT))
                 },
             )
         }
@@ -750,17 +798,11 @@ class RecordingOverlayService : Service() {
             val kindTag = describeChoiceKindTag(choice)
             val sample = choice.previewValue.trim().take(42)
 
-            val item = LinearLayout(overlayContext).apply {
+            // A two-line menu row (role and kind); the library's menu item holds one label.
+            val item = PressableLayout(overlayContext).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                background = RippleDrawable(
-                    ColorStateList.valueOf(0x33FFFFFF),
-                    null,
-                    GradientDrawable().apply {
-                        setColor(Color.WHITE)
-                        cornerRadius = dp(8).toFloat()
-                    },
-                )
+                val p = dp(TakuSpace.SMALL)
+                setPadding(p, p, p, p)
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
@@ -782,11 +824,7 @@ class RecordingOverlayService : Service() {
                 }
             }
             item.addView(
-                TextView(overlayContext).apply {
-                    text = if (forOutput) roleTitle else sample.ifBlank { roleTitle }
-                    textSize = 13f
-                    typeface = style.medium
-                    setTextColor(0xF5FFFFFF.toInt())
+                style.text(if (forOutput) roleTitle else sample.ifBlank { roleTitle }, TakuText.LABEL_14, style.colors.labelsPrimary).apply {
                     setSingleLine(true)
                     ellipsize = TextUtils.TruncateAt.END
                 },
@@ -797,14 +835,10 @@ class RecordingOverlayService : Service() {
                 kindTag
             }
             item.addView(
-                TextView(overlayContext).apply {
-                    text = subText
-                    textSize = 11f
-                    typeface = style.body
-                    setTextColor(0x99FFFFFF.toInt())
+                style.text(subText, TakuText.CAPTION_12_COMPACT, style.colors.labelsSecondary).apply {
                     setSingleLine(true)
                     ellipsize = TextUtils.TruncateAt.END
-                    setPadding(0, dp(2), 0, 0)
+                    setPadding(0, dp(TakuSpace.EXTRA_TIGHT), 0, 0)
                 },
             )
             listBox.addView(item, LinearLayout.LayoutParams(-1, -2))
@@ -831,24 +865,26 @@ class RecordingOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         head.addView(
-            overlayIconBtn(RecorderGlyph.BACK, "Back to controls", 0xCCFFFFFF.toInt(), Color.TRANSPARENT, sizeDp = 34) {
-                populatePickerCard(card, forOutput = true, allChoices, existingOutputs)
-            },
+            overlaySlot(
+                overlayIconBtn(RecorderGlyph.BACK, "Back to controls", size = TakuButtonSize.COMPACT) {
+                    populatePickerCard(card, forOutput = true, allChoices, existingOutputs)
+                },
+                HEADER_SLOT_DP,
+            ),
         )
         head.addView(
-            TextView(overlayContext).apply {
-                text = "Name output"
-                textSize = 13f
-                typeface = style.medium
-                setTextColor(Color.WHITE)
-                setPadding(dp(4), 0, 0, 0)
+            style.text("Name output", TakuText.LABEL_14, style.colors.labelsPrimary).apply {
+                setPadding(dp(TakuSpace.TIGHT), 0, 0, 0)
             },
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         head.addView(
-            overlayIconBtn(RecorderGlyph.CLOSE, "Close", 0xAAFFFFFF.toInt(), Color.TRANSPARENT, sizeDp = 34) {
-                closePicker()
-            },
+            overlaySlot(
+                overlayIconBtn(RecorderGlyph.CLOSE, "Close", size = TakuButtonSize.COMPACT) {
+                    closePicker()
+                },
+                HEADER_SLOT_DP,
+            ),
         )
         card.addView(head)
 
@@ -856,61 +892,39 @@ class RecordingOverlayService : Service() {
         val kindTag = describeChoiceKindTag(choice)
         val preview = choice.previewValue.trim().take(60)
         card.addView(
-            TextView(overlayContext).apply {
-                text = "$role ($kindTag)"
-                textSize = 12f
-                typeface = style.medium
-                setTextColor(0xE0FFFFFF.toInt())
-                setPadding(dp(4), dp(6), dp(4), dp(2))
+            style.text("$role ($kindTag)", TakuText.LABEL_12, style.colors.labelsSecondary).apply {
+                setPadding(dp(TakuSpace.TIGHT), dp(TakuSpace.COMPACT), dp(TakuSpace.TIGHT), dp(TakuSpace.EXTRA_TIGHT))
             },
         )
         if (preview.isNotEmpty()) {
             card.addView(
-                TextView(overlayContext).apply {
-                    text = "Current value: $preview (not saved)"
-                    textSize = 11f
-                    typeface = style.body
-                    setTextColor(0x99FFFFFF.toInt())
-                    setPadding(dp(4), 0, dp(4), dp(8))
+                style.text("Current value: $preview (not saved)", TakuText.CAPTION_12_COMPACT, style.colors.labelsTertiary).apply {
+                    setPadding(dp(TakuSpace.TIGHT), 0, dp(TakuSpace.TIGHT), dp(TakuSpace.SMALL))
                 },
             )
         }
 
         val suggested = initialName ?: suggestOutputName(choice, existingOutputs)
-        val errorView = TextView(overlayContext).apply {
-            text = errorMessage.orEmpty()
-            textSize = 11f
-            typeface = style.body
-            setTextColor(0xFFFFB4B4.toInt())
-            setPadding(dp(4), 0, dp(4), dp(4))
-            visibility = if (errorMessage.isNullOrBlank()) View.GONE else View.VISIBLE
+        // The library's text field; its error text shows the naming problems.
+        val field = TakuTextField(overlayContext).apply {
+            setError(errorMessage?.takeIf { it.isNotBlank() })
         }
-        card.addView(errorView)
-
-        val input = EditText(overlayContext).apply {
+        val input = field.editText.apply {
             setText(suggested)
             hint = "e.g. balance"
-            setHintTextColor(0x77FFFFFF)
-            setTextColor(Color.WHITE)
-            textSize = 13.5f
-            typeface = style.body
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_DONE
-            background = darkSurface(10, 0xFF2A2A2E.toInt(), 0x6660A5FA)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
         }
-        card.addView(input, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        card.addView(field, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(TakuSpace.SMALL) })
 
         val saveAction = {
             val typed = input.text.toString().trim().lowercase()
             val valid = Regex("^[a-z][a-z0-9_]{0,31}$").matches(typed)
             if (!valid) {
-                errorView.text = "Use lowercase letters, digits, or _ (starting with a letter)."
-                errorView.visibility = View.VISIBLE
+                field.setError("Use lowercase letters, digits, or _ (starting with a letter).")
             } else if (typed in existingOutputs) {
-                errorView.text = "\"$typed\" is already used by another output."
-                errorView.visibility = View.VISIBLE
+                field.setError("\"$typed\" is already used by another output.")
             } else {
                 val imm = getSystemService(InputMethodManager::class.java)
                 imm?.hideSoftInputFromWindow(input.windowToken, 0)
@@ -935,23 +949,7 @@ class RecordingOverlayService : Service() {
             } else false
         }
 
-        val saveBtn = TextView(overlayContext).apply {
-            text = "Save output"
-            textSize = 13f
-            typeface = style.medium
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            background = RippleDrawable(
-                ColorStateList.valueOf(0x33FFFFFF),
-                GradientDrawable().apply {
-                    setColor(Color.parseColor("#FF5A1F"))
-                    cornerRadius = dp(10).toFloat()
-                },
-                null,
-            )
-            setPadding(dp(12), dp(9), dp(12), dp(9))
-            setOnClickListener { saveAction() }
-        }
+        val saveBtn = style.button("Save output", TakuButtonHierarchy.ATTENTION, TakuButtonSize.DEFAULT) { saveAction() }
         card.addView(saveBtn, LinearLayout.LayoutParams(-1, -2))
         input.requestFocus()
         input.setSelection(input.text.length)
@@ -974,54 +972,44 @@ class RecordingOverlayService : Service() {
             gravity = Gravity.CENTER_VERTICAL
         }
         head.addView(
-            overlayIconBtn(RecorderGlyph.BACK, "Back", 0xCCFFFFFF.toInt(), Color.TRANSPARENT, sizeDp = 34) {
-                populatePickerCard(card, forOutput, allChoices, existingOutputs)
-            },
+            overlaySlot(
+                overlayIconBtn(RecorderGlyph.BACK, "Back", size = TakuButtonSize.COMPACT) {
+                    populatePickerCard(card, forOutput, allChoices, existingOutputs)
+                },
+                HEADER_SLOT_DP,
+            ),
         )
         head.addView(
-            TextView(overlayContext).apply {
-                text = "Choose specific match"
-                textSize = 13f
-                typeface = style.medium
-                setTextColor(Color.WHITE)
-                setPadding(dp(4), 0, 0, 0)
+            style.text("Choose specific match", TakuText.LABEL_14, style.colors.labelsPrimary).apply {
+                setPadding(dp(TakuSpace.TIGHT), 0, 0, 0)
             },
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         head.addView(
-            overlayIconBtn(RecorderGlyph.CLOSE, "Close", 0xAAFFFFFF.toInt(), Color.TRANSPARENT, sizeDp = 34) {
-                closePicker()
-            },
+            overlaySlot(
+                overlayIconBtn(RecorderGlyph.CLOSE, "Close", size = TakuButtonSize.COMPACT) {
+                    closePicker()
+                },
+                HEADER_SLOT_DP,
+            ),
         )
         card.addView(head)
 
         card.addView(
-            TextView(overlayContext).apply {
-                text = "Multiple controls matched. Pick a discriminator or go back to pick another element."
-                textSize = 11.5f
-                typeface = style.body
-                setTextColor(0xFFFFD6D6.toInt())
-                setPadding(dp(4), dp(4), dp(4), dp(6))
+            style.text(
+                "Multiple controls matched. Pick a discriminator or go back to pick another element.",
+                TakuText.CAPTION_12_COMPACT,
+                style.colors.labelsDestructive,
+            ).apply {
+                setPadding(dp(TakuSpace.TIGHT), dp(TakuSpace.TIGHT), dp(TakuSpace.TIGHT), dp(TakuSpace.COMPACT))
             },
         )
 
         val listBox = LinearLayout(overlayContext).apply { orientation = LinearLayout.VERTICAL }
         for (i in 0 until candidates.length()) {
             val sel = candidates.getJSONObject(i)
-            val row = TextView(overlayContext).apply {
-                text = formatSelectorShort(sel)
-                textSize = 12f
-                typeface = style.body
-                setTextColor(0xEBFFFFFF.toInt())
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                background = RippleDrawable(
-                    ColorStateList.valueOf(0x33FFFFFF),
-                    null,
-                    GradientDrawable().apply {
-                        setColor(Color.WHITE)
-                        cornerRadius = dp(8).toFloat()
-                    },
-                )
+            val row = TakuMenuItem(overlayContext).apply {
+                setText(formatSelectorShort(sel))
                 setOnClickListener {
                     recordPickedStep(
                         card = card,
@@ -1087,7 +1075,7 @@ class RecordingOverlayService : Service() {
                     closePicker()
                     glowView?.pulseCapture()
                     val toastText = if (forOutput) "Captured output: ${outputName ?: stepLabel}" else "Added page check"
-                    Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
+                    showNotice(toastText, isWarning = false, tone = TakuToastTone.SUCCESS)
                     pollStatus()
                 } else if (res is ShortcutClient.Result.Error) {
                     if (res.code == "TARGET_AMBIGUOUS") {
@@ -1149,7 +1137,7 @@ class RecordingOverlayService : Service() {
                         val steps = res.data.optInt("stepCount", 0)
                         val recordedActions = (steps - 1).coerceAtLeast(0)
                         stepCount = recordedActions
-                        countText?.text = "$recordedActions"
+                        statusIndicator?.setText("$recordedActions")
                         if (lastObservedSteps >= 0 && steps > lastObservedSteps) {
                             glowView?.pulseCapture()
                         }
@@ -1207,43 +1195,20 @@ class RecordingOverlayService : Service() {
         }
     }
 
+    /** A tertiary (or [hierarchy]) design-system icon button for the overlay. */
     private fun overlayIconBtn(
         glyph: RecorderGlyph,
         label: CharSequence,
-        tint: Int,
-        fill: Int,
-        sizeDp: Int = 44,
+        hierarchy: TakuButtonHierarchy = TakuButtonHierarchy.TERTIARY,
+        size: TakuButtonSize = TakuButtonSize.DEFAULT,
         onClick: () -> Unit,
-    ): ImageButton {
-        val inset = dp(4)
-        val pad = dp((sizeDp - 18) / 2)
-        return ImageButton(overlayContext).apply {
-            setImageResource(glyph.resource)
-            imageTintList = ColorStateList.valueOf(tint)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            minimumWidth = dp(sizeDp)
-            minimumHeight = dp(sizeDp)
-            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
-            background = InsetDrawable(
-                RippleDrawable(
-                    ColorStateList.valueOf(0x33FFFFFF),
-                    GradientDrawable().apply {
-                        setColor(fill)
-                        cornerRadius = dp(sizeDp / 2).toFloat()
-                    },
-                    GradientDrawable().apply {
-                        setColor(Color.WHITE)
-                        cornerRadius = dp(sizeDp / 2).toFloat()
-                    },
-                ),
-                inset,
-            )
-            setPadding(pad, pad, pad, pad)
-            contentDescription = label
-            tooltipText = label
-            setOnClickListener { onClick() }
-        }
-    }
+    ): ImageButton = style.iconButton(glyph, label, hierarchy, size = size, onClick = onClick)
+
+    /**
+     * Gives an overlay control its own [sizeDp] parent, the touch area the overlay's buttons always
+     * had: the library would otherwise widen it through the shared parent, over the draggable pill.
+     */
+    private fun overlaySlot(button: View, sizeDp: Float): FrameLayout = style.slot(button, sizeDp)
 
     private fun markSystemOverlay(params: WindowManager.LayoutParams) {
         try {
@@ -1254,12 +1219,7 @@ class RecordingOverlayService : Service() {
         }
     }
 
-    private fun darkSurface(radiusDp: Int, fill: Int, stroke: Int): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(fill)
-            cornerRadius = dp(radiusDp).toFloat()
-            setStroke(dp(1), stroke)
-        }
-
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun dp(value: Float): Int = style.dp(value)
 }
