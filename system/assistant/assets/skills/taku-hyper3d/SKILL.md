@@ -97,6 +97,7 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
 6. **Verify and report**:
    - Inspect the saved `preview.webp` with `view_image` to check the shape and subject before replying. It does not show the model's colors or textures: never judge or describe them from it.
    - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and the credits actually charged as the service's response or receipt states them. The 108-credit estimate is only for the confirmation step: if neither states a charge, say the call was billed in Taku credits without quoting a number.
+7. **Make it a figurine app (optional)**: to package the GLB as a standalone viewer with height, base and STL export, follow [figurine apps](../taku-app-development/references/figurine.md).
 
 ## Error handling and safety
 
