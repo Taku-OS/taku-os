@@ -153,18 +153,29 @@ final class BackgroundQuestion {
     private record Published(List<SurfaceSpec.Action> actions,List<SurfaceSpec.Block> blocks) {}
 
     /**
-     * The card as every surface shows it. A cut confirmation card does not show everything that
-     * confirming would authorize, so it offers no Confirm: the user confirms on the full card in the app.
+     * The card as every surface shows it. A cut card does not show everything approving it would
+     * authorize, so it offers no action that approves: the user approves on the full card in the app.
      */
     private static Published published(String method,String title,String summary,List<SurfaceSpec.Action> actions,
             List<SurfaceSpec.Block> blocks,boolean chinese) {
         List<SurfaceSpec.Block> fitted=fitted(bare(WIDEST_ID,LARGEST_REVISION,title,summary,actions),blocks,
             chinese?"…（已截断）":"… (truncated)");
-        List<SurfaceSpec.Action> offered=actions;
-        if(method.equals("phone/confirmAction") && !fitted.equals(blocks))
-            offered=actions.stream().filter(action->!action.id().equals("answer-0")).toList();
+        List<SurfaceSpec.Action> offered=fitted.equals(blocks)?actions:actions.stream()
+            .filter(action->!APPROVALS.contains(decision(method,index(action.id())))).toList();
         return new Published(List.copyOf(offered),List.copyOf(fitted));
     }
+
+    /** Decisions that let the agent carry out the action the card describes. */
+    private static final Set<String> APPROVALS=Set.of("confirm","accept","accept_always");
+
+    /** What an action decides; null for an ask_user option, which only answers a question. */
+    private static String decision(String method,int index) {
+        if(method.equals("phone/askUser"))return null;
+        if(method.equals("phone/confirmAction"))return List.of("confirm","modify","cancel").get(index);
+        return index==2?"accept_always":index==0?"accept":"decline";
+    }
+
+    private static int index(String actionId) { return actionId.charAt(7)-'0'; }
 
     /**
      * The blocks as published. A surface payload holds at most SurfaceCodec.MAX_CHARS once encoded,
@@ -217,11 +228,9 @@ final class BackgroundQuestion {
     JSONObject response(String actionId,long eventRevision,long shownRevision) throws Exception {
         if(eventRevision!=shownRevision || actionId==null || !actionId.matches("answer-[0-2]"))return null;
         if(actions.stream().noneMatch(action->action.id().equals(actionId)))return null;
-        int index=actionId.charAt(7)-'0';
-        if(method.equals("phone/askUser"))return new JSONObject().put("optionIndex",index);
-        if(method.equals("phone/confirmAction"))return new JSONObject().put("decision",List.of("confirm","modify","cancel").get(index));
-        if(index==2)return new JSONObject().put("decision","accept_always");
-        return new JSONObject().put("decision",index==0?"accept":"decline");
+        int index=index(actionId);
+        String decision=decision(method,index);
+        return decision==null?new JSONObject().put("optionIndex",index):new JSONObject().put("decision",decision);
     }
 
     private static String text(JSONObject object,String key,int maximum) throws Exception {
