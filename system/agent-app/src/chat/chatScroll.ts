@@ -30,11 +30,6 @@ export interface ChatScrollState {
   pendingSend: boolean;
   anchor: PinnedAnchor | null;
   showToBottom: boolean;
-  /**
-   * A card is changing its height and moves the list with it in the same frames (the taku_service
-   * card's Details). Until it rests, layout changes and the list's own movement are the card's.
-   */
-  cardMotion: boolean;
 }
 
 /**
@@ -51,11 +46,8 @@ export type ChatScrollEvent =
   | {type: 'scrolled'; distance: number; byUser: boolean; spacerActive: boolean}
   | {type: 'contentResized'; withinPinSettle: boolean; distance?: number; spacerActive?: boolean}
   | {type: 'tappedToBottom'}
-  | {type: 'cardMotion'; moving: true}
-  /** The card rests; [distance] is how far the list then is from its end. */
-  | {type: 'cardMotion'; moving: false; distance: number}
-  /** The moving card left the list before it rested (answered, cancelled, another conversation). */
-  | {type: 'cardLeft'};
+  /** The list moved once to show a card that grew in place; [distance] is how far it now is from its end. */
+  | {type: 'cardRevealed'; distance: number};
 
 export function createChatScrollState(browsing = false): ChatScrollState {
   return {
@@ -63,7 +55,6 @@ export function createChatScrollState(browsing = false): ChatScrollState {
     pendingSend: false,
     anchor: null,
     showToBottom: false,
-    cardMotion: false,
   };
 }
 
@@ -72,7 +63,6 @@ export function sameChatScrollState(a: ChatScrollState, b: ChatScrollState): boo
     a.mode === b.mode &&
     a.pendingSend === b.pendingSend &&
     a.showToBottom === b.showToBottom &&
-    a.cardMotion === b.cardMotion &&
     a.anchor?.userId === b.anchor?.userId &&
     a.anchor?.turnId === b.anchor?.turnId
   );
@@ -106,6 +96,24 @@ export interface PinnedTurnMatch {
   userIndex: number;
   userId: string;
   assistantId: string | null;
+}
+
+/** A card that just grew in place and the row that grew it, in the list's coordinates (0 is the list's top). */
+export interface GrownCardGeometry {
+  cardBottom: number;
+  rowTop: number;
+  /** The band where rows read: under the title row, above the composer. */
+  visibleTop: number;
+  visibleBottom: number;
+}
+
+/**
+ * How far the list moves to show a card that grew in place: until its bottom clears the composer,
+ * but never lifting the row that grew it under the title row (the rest is read by scrolling on).
+ * The list never moves back for it.
+ */
+export function grownCardShift({cardBottom, rowTop, visibleTop, visibleBottom}: GrownCardGeometry): number {
+  return Math.max(0, Math.min(cardBottom - visibleBottom, rowTop - visibleTop));
 }
 
 /**
@@ -142,7 +150,7 @@ export function reduceChatScroll(
 
     case 'sent':
       return {
-        state: {mode: 'pinned', pendingSend: true, anchor: null, showToBottom: false, cardMotion: state.cardMotion},
+        state: {mode: 'pinned', pendingSend: true, anchor: null, showToBottom: false},
         effect: 'none',
       };
 
@@ -153,14 +161,11 @@ export function reduceChatScroll(
           pendingSend: false,
           anchor: {userId: event.userId, turnId: event.turnId},
           showToBottom: false,
-          cardMotion: state.cardMotion,
         },
         effect: 'toPinAnimated',
       };
 
     case 'scrolled': {
-      // The moving card scrolls the list itself; only a finger takes it back.
-      if (state.cardMotion && !event.byUser) return {state, effect: 'none'};
       const dist = Math.max(0, event.distance);
       const showToBottom = dist > SCROLL_LEAVE_DISTANCE;
       if (!event.byUser) {
@@ -197,7 +202,6 @@ export function reduceChatScroll(
     }
 
     case 'contentResized': {
-      if (state.cardMotion) return {state, effect: 'none'};
       if (state.mode === 'following') {
         return {state: state.showToBottom ? {...state, showToBottom: false} : state, effect: 'toBottomInstant'};
       }
@@ -233,23 +237,19 @@ export function reduceChatScroll(
         effect: 'toBottomAnimated',
       };
 
-    case 'cardMotion': {
-      if (event.moving) return {state: {...state, cardMotion: true}, effect: 'none'};
+    case 'cardRevealed': {
+      // A pinned turn keeps its pin. Otherwise the list follows again only from its end, so later
+      // layout never jumps to the end and lifts the card's top under the title row.
       const dist = Math.max(0, event.distance);
       const showToBottom = dist > SCROLL_LEAVE_DISTANCE;
-      // A pinned turn keeps its pin; otherwise the list stays where the card left it, following
-      // again only when that is the end.
-      if (state.mode === 'pinned') return {state: {...state, cardMotion: false, showToBottom}, effect: 'none'};
-      if (dist <= SCROLL_REJOIN_DISTANCE) {
-        return {state: {...state, cardMotion: false, mode: 'following', pendingSend: false, showToBottom: false}, effect: 'none'};
+      if (state.mode === 'pinned') {
+        return {state: state.showToBottom === showToBottom ? state : {...state, showToBottom}, effect: 'none'};
       }
-      return {state: {...state, cardMotion: false, mode: 'browsing', pendingSend: false, showToBottom}, effect: 'none'};
+      if (dist <= SCROLL_REJOIN_DISTANCE) {
+        return {state: {...state, mode: 'following', pendingSend: false, showToBottom: false}, effect: 'none'};
+      }
+      return {state: {...state, mode: 'browsing', pendingSend: false, showToBottom}, effect: 'none'};
     }
-
-    case 'cardLeft':
-      // Where the list was mid-motion says nothing about the list without the card: the mode stays
-      // the one the user had (or took mid-motion), and the resize of the card leaving applies it.
-      return {state: state.cardMotion ? {...state, cardMotion: false} : state, effect: 'none'};
   }
 }
 

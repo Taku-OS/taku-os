@@ -6,6 +6,7 @@ import {
   nextScrollIntent,
   findPinnedTurn,
   findSentUser,
+  grownCardShift,
   knownUsers,
   pinnedSpacerHeight,
   reduceChatScroll,
@@ -122,62 +123,52 @@ test('pinned: while the spacer is open late layout re-pins and never shows the t
   assert.equal(state.showToBottom, true);
 });
 
-test('a card moving its height owns the list until it rests, then the list follows only from the end', () => {
-  const moving = reduceChatScroll(createChatScrollState(), {type: 'cardMotion', moving: true}).state;
-  assert.equal(moving.cardMotion, true);
-  // The card scrolls the list and resizes the content itself: no jump to the end in between.
-  let step = reduceChatScroll(moving, {type: 'contentResized', withinPinSettle: false, distance: 260});
-  assert.equal(step.effect, 'none');
-  assert.equal(step.state, moving);
-  step = reduceChatScroll(moving, {type: 'scrolled', distance: 260, byUser: false, spacerActive: false});
-  assert.equal(step.state, moving);
-  // Resting at the end: following again.
-  step = reduceChatScroll(moving, {type: 'cardMotion', moving: false, distance: SCROLL_REJOIN_DISTANCE});
-  assert.deepEqual([step.state.mode, step.state.cardMotion, step.state.showToBottom, step.effect], ['following', false, false, 'none']);
-  // Resting with the opened card's top in view and more below: the list stays and offers the button.
-  step = reduceChatScroll(moving, {type: 'cardMotion', moving: false, distance: SCROLL_LEAVE_DISTANCE + 1});
+test('a card that grew is shown in one move: its bottom clears the composer, its Details row never goes under the title row', () => {
+  const band = {visibleTop: 96, visibleBottom: 700};
+  // It still fits open: the list stays.
+  assert.equal(grownCardShift({...band, cardBottom: 640, rowTop: 400}), 0);
+  // It sat on the composer and grew by its details: the list moves by exactly that, so Confirm shows.
+  assert.equal(grownCardShift({...band, cardBottom: 700 + 260, rowTop: 520}), 260);
+  // Taller than the band: the Details row stops under the title row, the rest is read by scrolling on.
+  assert.equal(grownCardShift({...band, cardBottom: 1500, rowTop: 500}), 500 - 96);
+  // The Details row is already under the title row: the list never moves back for it.
+  assert.equal(grownCardShift({...band, cardBottom: 900, rowTop: 60}), 0);
+});
+
+test('after showing a grown card the list follows only from its end, and a pinned turn keeps its pin', () => {
+  // Following, the card at the end: shown with the list at its end, still following.
+  let step = reduceChatScroll(createChatScrollState(), {type: 'cardRevealed', distance: 0});
+  assert.deepEqual([step.state.mode, step.state.showToBottom, step.effect], ['following', false, 'none']);
+  // Following, the Details row stopped under the title row: browsing, so later layout never jumps to
+  // the end and lifts it under the title row; the button offers the rest.
+  step = reduceChatScroll(createChatScrollState(), {type: 'cardRevealed', distance: 400});
   assert.deepEqual([step.state.mode, step.state.showToBottom, step.effect], ['browsing', true, 'none']);
-  // A finger mid-motion is the user, as always.
-  step = reduceChatScroll(moving, {type: 'scrolled', distance: SCROLL_LEAVE_DISTANCE + 1, byUser: true, spacerActive: false});
-  assert.deepEqual([step.state.mode, step.state.cardMotion], ['browsing', true]);
+  assert.equal(reduceChatScroll(step.state, {type: 'contentResized', withinPinSettle: false, distance: 400}).effect, 'none');
+  // Browsing, the move landed at the end: following again.
+  step = reduceChatScroll(createChatScrollState(true), {type: 'cardRevealed', distance: SCROLL_REJOIN_DISTANCE});
+  assert.equal(step.state.mode, 'following');
+  // A pinned turn keeps its pin, and once the spacer closes the list stays put.
+  const pinned = reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state;
+  step = reduceChatScroll(pinned, {type: 'cardRevealed', distance: 120});
+  assert.deepEqual([step.state.mode, step.state.anchor, step.effect], ['pinned', pinned.anchor, 'none']);
+  assert.equal(reduceChatScroll(step.state, {type: 'contentResized', withinPinSettle: false, distance: 0, spacerActive: false}).effect, 'none');
 });
 
-test('a pinned turn keeps its pin through a card motion', () => {
-  const pinned = reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state;
-  const moving = reduceChatScroll(pinned, {type: 'cardMotion', moving: true}).state;
-  // Late layout would re-pin; the card owns the frame until it rests.
-  assert.equal(reduceChatScroll(moving, {type: 'contentResized', withinPinSettle: false, spacerActive: true}).effect, 'none');
-  const rested = reduceChatScroll(moving, {type: 'cardMotion', moving: false, distance: 0}).state;
-  assert.deepEqual([rested.mode, rested.cardMotion, rested.anchor], ['pinned', false, pinned.anchor]);
-  assert.equal(reduceChatScroll(rested, {type: 'contentResized', withinPinSettle: false, spacerActive: true}).effect, 'toPinAnimated');
-});
-
-test('a card that leaves mid-motion hands the list back in its mode, and the list without it follows the reply', () => {
-  const moving = reduceChatScroll(createChatScrollState(), {type: 'cardMotion', moving: true}).state;
-  // Mid-motion the card scrolls the list and holds room under it: the list is 180 from that end.
-  let state = reduceChatScroll(moving, {type: 'scrolled', distance: 180, byUser: false, spacerActive: false}).state;
-  // Resting there would leave following (the card's top kept in view, the button offered)...
-  assert.equal(reduceChatScroll(state, {type: 'cardMotion', moving: false, distance: 180}).state.mode, 'browsing');
-  // ...but the card is answered mid-motion and leaves with its room.
-  state = reduceChatScroll(state, {type: 'cardLeft'}).state;
-  assert.deepEqual([state.mode, state.cardMotion, state.showToBottom], ['following', false, false]);
-  // The content shrinks to the list without the card, and the reply streaming after it is followed.
-  let step = reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 0});
+test('folding a card, or a card leaving mid-fade, is a plain resize: the list keeps its mode and holds nothing for the card', () => {
+  // The list's state has no field a card could leave behind.
+  assert.deepEqual(Object.keys(createChatScrollState()).sort(), ['anchor', 'mode', 'pendingSend', 'showToBottom']);
+  const shown = reduceChatScroll(createChatScrollState(), {type: 'cardRevealed', distance: 0}).state;
+  // Following: the list keeps its end as the card shrinks or goes.
+  let step = reduceChatScroll(shown, {type: 'contentResized', withinPinSettle: false, distance: 0});
   assert.deepEqual([step.state.mode, step.effect], ['following', 'toBottomInstant']);
-  step = reduceChatScroll(step.state, {type: 'contentResized', withinPinSettle: false, distance: 40});
-  assert.deepEqual([step.state.mode, step.effect], ['following', 'toBottomInstant']);
-
-  // A finger that took the list mid-motion keeps it; a pinned turn keeps its pin.
-  const dragged = reduceChatScroll(moving, {type: 'scrolled', distance: SCROLL_LEAVE_DISTANCE + 1, byUser: true, spacerActive: false}).state;
-  const draggedLeft = reduceChatScroll(dragged, {type: 'cardLeft'}).state;
-  assert.deepEqual([draggedLeft.mode, draggedLeft.showToBottom], ['browsing', true]);
+  // Browsing: the list stays where the user is.
+  const browsing = reduceChatScroll(createChatScrollState(), {type: 'cardRevealed', distance: 400}).state;
+  step = reduceChatScroll(browsing, {type: 'contentResized', withinPinSettle: false, distance: 140});
+  assert.deepEqual([step.state.mode, step.state.showToBottom, step.effect], ['browsing', true, 'none']);
+  // Pinned: once the folded turn fits again its spacer opens and the turn re-pins.
   const pinned = reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state;
-  const left = reduceChatScroll(reduceChatScroll(pinned, {type: 'cardMotion', moving: true}).state, {type: 'cardLeft'}).state;
-  assert.deepEqual([left.mode, left.anchor, left.cardMotion], ['pinned', pinned.anchor, false]);
-  assert.equal(reduceChatScroll(left, {type: 'contentResized', withinPinSettle: false, spacerActive: true}).effect, 'toPinAnimated');
-  // Another conversation was reset before the card's leaving arrived: nothing changes.
-  const reset = reduceChatScroll(moving, {type: 'reset', browsing: true}).state;
-  assert.equal(reduceChatScroll(reset, {type: 'cardLeft'}).state, reset);
+  step = reduceChatScroll(pinned, {type: 'contentResized', withinPinSettle: false, distance: 0, spacerActive: true});
+  assert.deepEqual([step.state.mode, step.effect], ['pinned', 'toPinAnimated']);
 });
 
 test('scroll intent: Android momentum from a programmatic smooth scroll is not the user', () => {
