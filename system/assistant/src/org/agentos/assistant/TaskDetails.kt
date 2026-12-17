@@ -31,7 +31,10 @@ internal object TaskDetails {
     @JvmStatic
     @Throws(IOException::class)
     fun notificationState(filesDir: File, taskId: String): JSONObject =
-        readState(taskDirectory(filesDir, taskId), taskId)
+        readState(taskDirectory(filesDir, taskId), taskId).also { state ->
+            val request = readRecord(File(taskDirectory(filesDir, taskId), "request.json"), taskId)
+            state.put("eventProposal", request.optJSONObject("eventWake")?.optString("kind") == "proposal")
+        }
 
     /**
      * The task page and Live Talk's history: the public fields plus, when recorded, the task's

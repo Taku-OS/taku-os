@@ -33,50 +33,28 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                 )
                 return
             }
-            val id = intent.getStringExtra(EXTRA_TASK_ID) ?: return
-            if (!TaskDetails.validTaskId(id)) return
+            val id = intent.getStringExtra(EXTRA_TASK_ID)
+            if (intent.action != TaskNotifications.RECONCILE && !TaskDetails.validTaskId(id)) return
             val pending = goAsync()
             PANEL_COMPLETIONS.execute {
                 try {
-                    MatterRuntime.get(context).taskChanged(id)
+                    if (id != null && BackgroundScreenTasks.ownsTask(context, id)) {
+                        BackgroundScreenTasks.restore(context)
+                    } else {
+                        // Broker notifyUser waits for this broadcast while holding the bus lock.
+                        // Never call back into that bus before finishing a task-update broadcast.
+                        TaskNotifications.reconcile(context, id, refreshBus = id == null)
+                    }
+                    if (id != null) {
+                        try { MatterRuntime.get(context).taskChanged(id) }
+                        catch (failure: Exception) {
+                            Log.w("PanelCompletion", "Durable completion will retry during recovery", failure)
+                        }
+                    }
                 } catch (failure: Exception) {
-                    Log.w("PanelCompletion", "Durable completion will retry during recovery", failure)
-                } finally {
-                    pending.finish()
-                }
+                    Log.e("AgentOSNotify", "Cannot update task notification", failure)
+                } finally { pending.finish() }
             }
-            if (BackgroundScreenTasks.ownsTask(context, id)) {
-                BackgroundScreenTasks.restore(context)
-                return // Progress, questions and results are owned by the system surface.
-            }
-            val state = TaskDetails.notificationState(context.filesDir, id)
-            val running = state.optString("state") == "running"
-            val manager = taskNotifications(context)
-            // Keep the Activity target for old notifications. Data distinguishes each task's PendingIntent.
-            val open = Intent(context, PanelActivity::class.java)
-                .setData(Uri.fromParts("taku-task", id, null))
-                .putExtra(EXTRA_TASK_ID, id)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val link = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE)
-            val title = when (state.optString("state")) {
-                "cancelled" -> "Taku stopped"
-                "needs_user" -> "Taku needs your attention"
-                "running" -> "Taku is running in the background"
-                "failed" -> "Taku execution failed"
-                else -> "Taku completed"
-            }
-            val message = if (running) state.optString("prompt") else state.optString("message")
-            val notice = Notification.Builder(context, "codex_tasks")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle(title)
-                .setContentText(message)
-                .setStyle(Notification.BigTextStyle().bigText(message))
-                .setContentIntent(link)
-                .setOnlyAlertOnce(true)
-                .setOngoing(running)
-                .setAutoCancel(!running)
-                .build()
-            manager.notify(42, notice)
         } catch (failure: Exception) {
             Log.e("AgentOSNotify", "Cannot update task notification", failure)
         }
@@ -101,7 +79,7 @@ class TaskNotificationReceiver : BroadcastReceiver() {
             return true
         }
 
-        private fun taskNotifications(context: Context): NotificationManager {
+        internal fun taskNotifications(context: Context): NotificationManager {
             val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
             manager.createNotificationChannel(NotificationChannel(
                 "codex_tasks", "Taku phone task", NotificationManager.IMPORTANCE_DEFAULT))

@@ -24,6 +24,20 @@ public final class TaskDetailsTest {
             if (!thread.equals(TaskDetails.notificationThread(root.toFile(), id)))
                 throw new AssertionError("Notification lost its original thread");
 
+            if (TaskDetails.notificationState(root.toFile(), id).getBoolean("eventProposal"))
+                throw new AssertionError("Ordinary approvals must not depend on the event bus");
+            Files.writeString(request, original.put("eventWake", new JSONObject().put("kind", "proposal")).toString());
+            Files.writeString(state, receipt.put("snoozeUntil", 1771234667000L).toString());
+            JSONObject notification = TaskDetails.notificationState(root.toFile(), id);
+            if (!notification.getBoolean("eventProposal") || notification.getLong("snoozeUntil") != 1771234667000L)
+                throw new AssertionError("Proposal notifications must retain broker identity and snooze time");
+            if (new JSONObject(Files.readString(state)).has("eventProposal"))
+                throw new AssertionError("Notification projection must not rewrite the task state");
+            original.remove("eventWake");
+            receipt.remove("snoozeUntil");
+            Files.writeString(request, original.toString());
+            Files.writeString(state, receipt.toString());
+
             original.remove("conversationId");
             Files.writeString(request, original.toString());
             Files.writeString(task.resolve("runtime-info.json"), new JSONObject().put("threadId", thread).toString());

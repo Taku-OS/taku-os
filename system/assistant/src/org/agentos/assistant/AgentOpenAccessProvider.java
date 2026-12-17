@@ -227,7 +227,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
-                result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "proactiveEvents").put("action", method.substring(7)));
+                result = TaskNotifications.events(context, method.substring(7), input);
             }
             else if (method.startsWith("card-view/")) result = PanelRegistry.get(getContext()).cardView(method.substring(10), input);
             // The Connector page's source of truth. Trusted callers only (AgentOpenAccessPolicy.denial).
