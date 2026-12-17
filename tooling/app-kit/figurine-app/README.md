@@ -50,8 +50,9 @@ shared monochrome layer.
 Each build gets a new package, `org.agentos.localapp.figurine.f` followed by 32 lowercase
 hexadecimal digits. The builder packages the GLB, reference and viewer into an unsigned, aligned
 APK and keeps it as `/data/local/agentos/light-app-lab/figurine/<package>.apk`. It does not install
-or open anything, so the user can keep using the current app. A package nobody installed within a
-day is removed by the next build.
+or open anything, so the user can keep using the current app. The next build removes a staged APK
+over a day old whose package `pm list packages` does not list; an installed figurine keeps its
+staged copy, and while the installed packages cannot be read no staged APK is removed.
 
 On success, stdout contains one line `taku-figurine-app:<package>`. Validation and packaging
 failures exit nonzero with diagnostics on stderr and leave no package behind.

@@ -76,18 +76,32 @@ if [ "$TARGET_SDK" -lt 36 ]; then
   exit 1
 fi
 
+PACKAGE_PREFIX=org.agentos.localapp.figurine.f
+# A figurine ID is 32 lowercase hexadecimal digits: 128 random bits.
+figurine_id() {
+  case "$1" in ''|*[!0-9a-f]*) return 1;; esac
+  [ "${#1}" -eq 32 ]
+}
+
 ID=$(od -An -N16 -v -tx1 /dev/urandom | tr -d '[:space:]')
-case "$ID" in ''|*[!0-9a-f]*) echo 'Could not generate a valid figurine ID' >&2; exit 1;; esac
-if [ "${#ID}" -ne 32 ]; then
+if ! figurine_id "$ID"; then
   echo 'Could not generate a 128-bit figurine ID' >&2
   exit 1
 fi
-PACKAGE="org.agentos.localapp.figurine.f$ID"
+PACKAGE="$PACKAGE_PREFIX$ID"
 umask 077
 READY="$root/light-app-lab/figurine"
 mkdir -p "$root/light-app-lab/generated" "$READY"
-# A package nobody installed within a day goes.
-find "$READY" -name 'org.agentos.localapp.figurine.f*' -mtime +0 -delete
+# A staged APK nobody installed within a day goes; an installed figurine keeps its copy. While the
+# installed packages cannot be read, every staged APK stays.
+if INSTALLED=$(pm list packages "$PACKAGE_PREFIX" 2>/dev/null); then
+  find "$READY" -maxdepth 1 -type f -name "$PACKAGE_PREFIX*.apk" -mtime +0 | while IFS= read -r staged; do
+    name=${staged##*/}
+    name=${name%.apk}
+    [ "$staged" = "$READY/$name.apk" ] && figurine_id "${name#"$PACKAGE_PREFIX"}" || continue
+    printf '%s\n' "$INSTALLED" | grep -qxF "package:$name" || rm -f "$staged"
+  done
+fi
 PROJECT="$root/light-app-lab/generated/$PACKAGE"
 mkdir "$PROJECT"
 trap 'rm -rf "$PROJECT"' EXIT

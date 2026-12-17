@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, posix} from 'node:path';
 import test from 'node:test';
@@ -58,6 +58,10 @@ echo "package: name='$(basename "$project")'"
 `);
   const commands = `
 getprop() { echo 36; }
+pm() {
+  [ "$*" = 'list packages org.agentos.localapp.figurine.f' ] && [ ! -e "$TMPDIR/pm-unavailable" ] || return 1
+  cat "$TMPDIR/installed" 2>/dev/null || true
+}
 dalvikvm() {
   while [ "$#" -gt 0 ]; do
     if [ "$1" = --output ]; then touch "$2/classes.dex"; break; fi
@@ -110,6 +114,42 @@ test('packages one uninstalled APK per figurine', t => {
     assert.ok(apk.includes('\n' + file + '\n'), file);
   }
   assert.deepEqual(readdirSync(join(root, 'light-app-lab/generated')), []);
+});
+
+// Staged APKs a day old or more, one fresh, and files only resembling the builder's APK names.
+function stage(root) {
+  const ready = join(root, 'light-app-lab/figurine');
+  mkdirSync(ready, {recursive: true});
+  const pkg = digit => 'org.agentos.localapp.figurine.f' + digit.repeat(32);
+  const staged = {installed: pkg('1') + '.apk', uninstalled: pkg('2') + '.apk', fresh: pkg('3') + '.apk',
+    short: 'org.agentos.localapp.figurine.f1234.apk', upper: pkg('A') + '.apk', other: pkg('4') + '.apk.part'};
+  const dayOld = new Date(Date.now() - 2 * 24 * 3600 * 1000);
+  for (const [kind, name] of Object.entries(staged)) {
+    writeFileSync(join(ready, name), 'apk');
+    if (kind !== 'fresh') utimesSync(join(ready, name), dayOld, dayOld);
+  }
+  writeFileSync(join(root, 'installed'), `package:${pkg('1')}\npackage:com.example.other\n`);
+  return {ready, staged};
+}
+
+test('a build removes only day-old staged APKs of figurines nobody installed', t => {
+  const root = fixture(t);
+  const {ready, staged} = stage(root);
+  const result = build(root, ['--title', 'Nailong', '--model', 'model.glb']);
+  assert.equal(result.status, 0, result.stderr);
+  const [, pkg] = result.stdout.match(receipt);
+  const kept = Object.values(staged).filter(name => name !== staged.uninstalled);
+  assert.deepEqual(readdirSync(ready).sort(), [...kept, pkg + '.apk'].sort());
+});
+
+test('a build removes no staged APK while the installed packages cannot be read', t => {
+  const root = fixture(t);
+  const {ready, staged} = stage(root);
+  writeFileSync(join(root, 'pm-unavailable'), '');
+  const result = build(root, ['--title', 'Nailong', '--model', 'model.glb']);
+  assert.equal(result.status, 0, result.stderr);
+  const [, pkg] = result.stdout.match(receipt);
+  assert.deepEqual(readdirSync(ready).sort(), [...Object.values(staged), pkg + '.apk'].sort());
 });
 
 test('builds without a reference keep the layered icon', t => {
