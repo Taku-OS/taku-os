@@ -39,9 +39,10 @@ internal class WakeStore private constructor(private val context: Context) {
     /** Turning listening on again ends a Stop and a Pause. */
     @Synchronized fun enable() { prefs.edit().remove(STOPPED).remove(PAUSED).commit() }
 
+    /** A hint for the next `ENSURE_WAKE` only (the broker holds the setting), so it is written asynchronously. */
     @Synchronized fun seen(enabled: Boolean, allowWhenLocked: Boolean, voiceEnabled: Boolean) {
         if (enabled == this.enabled && allowWhenLocked == this.allowWhenLocked && voiceEnabled == this.voiceEnabled) return
-        prefs.edit().putBoolean("enabled", enabled).putBoolean("allowWhenLocked", allowWhenLocked).putBoolean("voiceEnabled", voiceEnabled).commit()
+        prefs.edit().putBoolean("enabled", enabled).putBoolean("allowWhenLocked", allowWhenLocked).putBoolean("voiceEnabled", voiceEnabled).apply()
     }
 
     private fun detectForceStop() {
@@ -98,6 +99,8 @@ internal class WakeController(private val context: Context, private val host: Ho
     private var listener: WakeListener? = null
     private var retryAt = 0L
     private var ended = false
+    /** [arm] has read the platform's yields; no decision is made before that. Wake thread only. */
+    private var armed = false
     @Volatile var status = WakeStatus(WakeStatus.OFF, null)
         private set
 
@@ -112,8 +115,13 @@ internal class WakeController(private val context: Context, private val host: Ho
     }
     private var lockReceiverRegistered = false
 
+    /**
+     * Reads every yield, then decides for the first time. Until then nothing starts a listener: a
+     * setting or session change that arrives earlier only updates its field.
+     */
     fun arm() = handler.post {
-        models = ModelResources.root(context).let { ModelResources.vadReady(it) && ModelResources.kwsReady(it) }
+        if (ended) return@post
+        models = WakeRuntime.modelsReady(context)
         runCatching { audio.addOnModeChangedListener({ handler.post(it) }, modeListener) }
         runCatching { audio.registerAudioRecordingCallback(recordingCallback, handler) }
         if (runCatching { keyguard.addKeyguardLockedStateListener({ handler.post(it) }, keyguardListener) }.isFailure) {
@@ -126,6 +134,7 @@ internal class WakeController(private val context: Context, private val host: Ho
         call = WakeYield.call(audio.mode)
         locked = keyguard.isKeyguardLocked
         readRecording(audio.activeRecordingConfigurations)
+        armed = true
         reconcile()
     }
 
@@ -159,7 +168,7 @@ internal class WakeController(private val context: Context, private val host: Ho
     }
 
     private fun reconcile() {
-        if (ended) return
+        if (ended || !armed) return
         val c = conditions()
         val next = WakePolicy.status(c)
         if (!WakePolicy.keep(c)) {
@@ -273,9 +282,22 @@ internal object WakeRuntime {
         val store = store(context)
         store.seen(setting.enabled, setting.allowWhenLocked, setting.voiceEnabled)
         controller?.let { return WakePolicy.status(it.conditions(setting)) }
-        val root = ModelResources.root(context)
+        // Off needs no model or permission check: the answer is off either way.
+        if (!setting.enabled) return WakeStatus(WakeStatus.OFF, null)
         return WakePolicy.status(WakeConditions(setting.enabled, setting.allowWhenLocked, store.stopped, store.paused,
-            permitted(context), ModelResources.vadReady(root) && ModelResources.kwsReady(root), setting.voiceEnabled))
+            permitted(context), modelsReady(context), setting.voiceEnabled))
+    }
+
+    @Volatile private var modelsPresent = false
+
+    /**
+     * The VAD and keyword models, checked against their manifest. They ship read-only with the ROM, so
+     * a positive check holds for the process; a missing model is checked again next time.
+     */
+    fun modelsReady(context: Context): Boolean {
+        if (modelsPresent) return true
+        val root = ModelResources.root(context)
+        return (ModelResources.vadReady(root) && ModelResources.kwsReady(root)).also { if (it) modelsPresent = true }
     }
 
     /** `wakeControl`: the same operation as the notification's buttons. */

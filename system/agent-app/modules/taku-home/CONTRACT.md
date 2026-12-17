@@ -238,17 +238,20 @@ that already failed or disconnected is replaced. `TIMEOUT` means the call never 
 
 On success (`{"sessionId", "lockScreenMode"}`) the Agent opened a normal Live Talk session
 (`audio.session.open`, purpose `LIVE_TALK`, no `profileId`, so Taku Audio uses the user's Live
-provider) with `wake: <wakeId>` on its first open only, in a new conversation that `assistant/live-get`
-shows as `threadId` once it exists. The chat does not open. Unlocked, the Live card opens expanded at
+provider) with `wake: <wakeId>` on its first open only. Its conversation is new and is created at the user's
+first final words in the call, so a false wake or a call that never opens leaves none behind;
+`assistant/live-get` shows it as `threadId` once it exists. The chat does not open. Unlocked, the Live card opens expanded at
 the top of the screen over the current app, with the edge glow and the bottom voice light field;
 tapping the card's blank area or Open chat opens the chat in Live Talk, and the glow fades when
 the card folds or the call ends. Locked, it is a locked Live call with the locked card and nothing
 drawn over the keyguard. `assistant/live-get`, `assistant/live-stop` and the other `assistant/live-*`
 methods act on the wake call as on any Live call.
 
-Whenever Home resumes it sends `org.agentos.audio.action.ENSURE_WAKE` to
-`org.agentos.audio/.AudioEngineService` with `startForegroundService` (Taku Agent holds
-`org.agentos.audio.USE_AUDIO`), so listening resumes after the first unlock after boot. A failure
+When Home resumes it reads Taku Audio's settings off the main thread and, only when `wake.enabled`
+is true and `wake.state` is `off` (on, not started in this boot) or the read fails, sends
+`org.agentos.audio.action.ENSURE_WAKE` to `org.agentos.audio/.AudioEngineService` with
+`startForegroundService` while still resumed (Taku Agent holds `org.agentos.audio.USE_AUDIO`), so
+listening resumes after the first unlock after boot. With Hey Taku off nothing is started. A failure
 is only logged. The setting itself (`configureWake`, `wakeControl`) belongs to Taku Audio.
 
 ## Yelp candidates and WhatsApp polls

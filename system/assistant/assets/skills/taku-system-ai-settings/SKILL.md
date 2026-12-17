@@ -316,9 +316,11 @@ and `resume`. An ordinary app with the `taku.control` grant may only send
 `"enabled":false`, `"allowWhenLocked":false`, `pause` or `stop`; anything else is
 `PERMISSION_DENIED`, and nothing is saved. Turning it on needs microphone and
 notification permission (otherwise `state` is `blocked` with `permission`).
-After a hit the engine plays its start cue and Taku Agent opens a Live call in a
-new conversation: the words said after "Hey Taku" are its first input, otherwise
-the assistant greets first. After a reboot, listening resumes when Taku Agent's
+After a hit the engine plays its start cue and Taku Agent opens a Live call; its
+new conversation is created at the user's first words. The words said after
+"Hey Taku" are its first input, otherwise the assistant greets first. Pausing the
+microphone before the call connects discards them, and the assistant greets after
+resuming. After a reboot, listening resumes when Taku Agent's
 home screen is first shown after unlocking.
 
 `dictation.assistant-entry` contains the saved desktop recognition preference and

@@ -131,8 +131,10 @@ claim or release another caller's session.
 ## ENSURE_WAKE and the Hey Taku notification
 
 "Hey Taku" adds three more actions to the same signature-gated service and no new exported component.
-`org.agentos.audio.action.ENSURE_WAKE` is sent by Taku Agent with `startForegroundService` whenever its
-home screen resumes (and by the Taku Audio page while it is shown); it carries no extras. It works like
+`org.agentos.audio.action.ENSURE_WAKE` is sent by Taku Agent with `startForegroundService` when its home
+screen resumes and Taku Audio's settings read reports Hey Taku on but not started in this boot
+(`wake.enabled:true`, `wake.state:"off"`) or cannot be read, and by the Taku Audio page while it is shown;
+it carries no extras. With Hey Taku off (the default) Home starts nothing. It works like
 `ACTION_PROMOTE_LIVE`: the start comes from a visible process, so Android grants the microphone
 foreground service its while-in-use access, and `USE_AUDIO` rejects every other caller before dispatch.
 The engine arms the listener only when the saved setting is on, listening is not paused or stopped
@@ -142,7 +144,9 @@ and it is not already armed. Otherwise it calls `startForeground` with an action
 type microphone (media playback if that is refused) and removes it at once, so a repeated ENSURE_WAKE
 leaves no notification, no started state and no `ForegroundServiceDidNotStartInTimeException`.
 Creating the service for a bind or a promotion never arms listening, and the service is not sticky, so a
-force stop is never overridden by a restart.
+force stop is never overridden by a restart. While listening is armed every foreground the service shows
+(reading, translation, Live) keeps the microphone type, so going back to the listening notification
+never adds a while-in-use type from the background.
 
 `WAKE_PAUSE`, `WAKE_RESUME` and `WAKE_STOP` are the listening notification's buttons. Their
 PendingIntents are explicit (`AudioEngineService`) and immutable; the content intent opens
@@ -154,7 +158,10 @@ Nothing reaches Taku Agent through an activity: a hit is reported only through i
 Device acceptance for this part: (1) with Hey Taku on, reboot, unlock and open Taku Agent's home
 screen; `dumpsys activity services org.agentos.audio` must show the engine foreground with types
 microphone and media playback, and the listening notification. (2) With Hey Taku off, resume Home
-repeatedly: no notification appears and logcat has no foreground-service timeout or crash. (3) Tap Stop
+repeatedly: no notification appears, `dumpsys activity services org.agentos.audio` shows no started
+service, and logcat has no foreground-service timeout or crash. (2a) With Hey Taku on, read a reply aloud
+from Taku Agent and switch to another app before it ends; the snapshot's `wake.state` returns to
+`listening`. Do the same after a wake call ends from another app. (3) Tap Stop
 in the notification, resume Home: listening stays off until reboot or switching it on again. (4)
 `adb shell am force-stop org.agentos.audio`, resume Home: same as (3). (5) From the ordinary test app,
 ENSURE_WAKE and the three wake actions fail with `SecurityException` like PROMOTE_LIVE.

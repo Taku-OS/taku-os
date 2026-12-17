@@ -105,6 +105,9 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
         if(stopped.get()) throw AudioFailure("INPUT_CLOSED", "The live session has closed")
         if(command is LiveAudioCommand.Mute) {
             if(muted.getAndSet(command.muted) == command.muted) return
+            // A mute before the first ready drops the wake capture now: the wake microphone closes, and
+            // nothing recorded while muted is ever sent. The call greets once unmuted.
+            if(command.muted) opening.cancel()
             generation.incrementAndGet()
             socket?.cancel()
             io.stopNow()
@@ -383,15 +386,16 @@ internal class GrokLiveDriver(context: Context, request: AudioRequest) : AudioDr
 
     private fun ready() {
         if(!captureAllowed()) return
-        // Ends the wake capture right before this call's own microphone starts, so the user's words continue across.
-        val first = opening.take()
+        // Ends the wake capture right before this call's own microphone starts, so the user's words continue
+        // across; its audio waits in [opening] until this connection is ready.
+        opening.endCapture()
         io.start()
         if(!captureAllowed()) return
         connected = true; connectDeadline = 0
         if(!announced) { announced = true; sink.ready() }
         sink.live(LiveAudioEvent.Mic(false))
         sink.live(io.duplex.event())
-        when(first) {
+        when(val first = opening.take()) {
             is LiveOpening.Action.Preroll -> io.preroll(first.pcm)
             LiveOpening.Action.Greet -> if(send(LiveGreeting.grok())) responseRequested = true
             LiveOpening.Action.None -> Unit

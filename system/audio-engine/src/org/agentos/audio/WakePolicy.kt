@@ -156,15 +156,18 @@ internal class WakeAudio(val pcm: ByteArray, val speech: Boolean)
 /**
  * The audio after one keyword hit: PCM16 16 kHz mono, at most [capacity] bytes (8 s). The listener
  * keeps filling it on its own microphone until the Live driver that claimed it calls [finish] (right
- * before that driver starts its own microphone) or it is dropped. [release] stops the listener's
- * microphone; it is set by the listener and runs outside this object's lock.
+ * before that driver starts its own microphone) or it is dropped. [release] asks the listener to stop
+ * its microphone without waiting; it is set by the listener and runs outside this object's lock.
  */
 internal class WakeCapture(val id: String, val hitAt: Long, private val capacity: Int = MAX_BYTES) {
     enum class State { Collecting, Claimed, Finished, Dropped }
     private val data = ByteArray(capacity)
     private var size = 0
     private var speechMs = 0
-    @Volatile var release: () -> Unit = {}
+    /** The listener appended everything it read after [release]; [finish] waits for this, bounded. */
+    private var drained = false
+    /** Set by the listener that fills this capture; without one there is nothing to stop or wait for. */
+    @Volatile var release: (() -> Unit)? = null
     var state = State.Collecting
         @Synchronized get
         private set
@@ -180,6 +183,9 @@ internal class WakeCapture(val id: String, val hitAt: Long, private val capacity
         return true
     }
 
+    /** The listener's microphone has stopped and every window it read is appended. */
+    @Synchronized fun drained() { drained = true; (this as Object).notifyAll() }
+
     /** The listener keeps its microphone for this capture while it is collecting or claimed. */
     @Synchronized fun live(): Boolean = state == State.Collecting || state == State.Claimed
     @Synchronized fun claimed(): Boolean = state == State.Claimed
@@ -192,13 +198,23 @@ internal class WakeCapture(val id: String, val hitAt: Long, private val capacity
     }
 
     /**
-     * Used once by the claiming driver: stops the listener's microphone (what it still had queued is
-     * appended first) and returns the audio, or null when the capture was dropped meanwhile.
+     * Used once by the claiming driver: stops the listener's microphone, waits at most [waitMs] for
+     * what it still had queued to be appended, and returns the audio, or null when the capture was
+     * dropped meanwhile. It never waits for the listener's threads to end, so the driver's worker
+     * stalls for [waitMs] at most.
      */
-    fun finish(): WakeAudio? {
+    fun finish(waitMs: Long = DRAIN_WAIT_MS): WakeAudio? {
         if (!claimed()) return null
-        runCatching { release() }
+        val stop = release
+        runCatching { stop?.invoke() }
         synchronized(this) {
+            if (stop == null) drained = true
+            val deadline = System.nanoTime() + waitMs * 1_000_000L
+            while (!drained && state == State.Claimed) {
+                val left = (deadline - System.nanoTime()) / 1_000_000L
+                if (left <= 0L) break
+                try { (this as Object).wait(left) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+            }
             if (state != State.Claimed) return null
             state = State.Finished
             val audio = WakeAudio(data.copyOf(size), speechMs >= SPEECH_MS)
@@ -212,6 +228,14 @@ internal class WakeCapture(val id: String, val hitAt: Long, private val capacity
         if (state == State.Finished || state == State.Dropped) return
         state = State.Dropped
         data.fill(0, 0, size); size = 0
+        (this as Object).notifyAll()
+    }
+
+    /** Discards the audio and stops the listener's microphone at once (the user muted the call that claimed it). */
+    fun cancel() {
+        val wasLive = live()
+        drop()
+        if (wasLive) runCatching { release?.invoke() }
     }
 
     companion object {
@@ -220,6 +244,8 @@ internal class WakeCapture(val id: String, val hitAt: Long, private val capacity
         /** At least this much speech after the keyword means the user kept talking ("Hey Taku, what's the weather"). */
         const val SPEECH_MS = 300
         const val CLAIM_LIMIT_MS = 30_000L
+        /** How long [finish] waits for the listener to append its queued windows (VAD only, no keyword decoding). */
+        const val DRAIN_WAIT_MS = 300L
     }
 }
 

@@ -103,6 +103,9 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
         if(stopped.get()) throw AudioFailure("INPUT_CLOSED", "The live session has closed")
         if(command is LiveAudioCommand.Mute) {
             if(muted.getAndSet(command.muted) == command.muted) return
+            // A mute before the first ready drops the wake capture now: the wake microphone closes, and
+            // nothing recorded while muted is ever sent. The call greets once unmuted.
+            if(command.muted) opening.cancel()
             generation.incrementAndGet()
             contextEpoch.incrementAndGet()
             socket?.cancel()
@@ -325,15 +328,16 @@ internal class GeminiLiveDriver(context: Context, request: AudioRequest) : Audio
                     val text = if(turn.role == CONTEXT_ROLE) MossWireProtocol.untrusted("task_progress", turn.text) else turn.text
                     put(JSONObject().put("role", if(turn.role == "model") "model" else "user").put("parts", JSONArray().put(JSONObject().put("text", text))))
                 } })))
-            // The first setup ends the wake capture right before this call's own microphone starts.
-            val first = opening.take()
+            // The first setup ends the wake capture right before this call's own microphone starts; its
+            // audio waits in [opening] until this connection is ready.
+            opening.endCapture()
             if(!io.active) io.start()
             if(!captureAllowed()) return
             connected = true; connectDeadline = 0
             io.resumeClock()
             if(!announced) { announced = true; sink.ready() }
             if(resuming) resuming = false else { sink.live(LiveAudioEvent.Mic(false)); sink.live(io.duplex.event()) }
-            when(first) {
+            when(val first = opening.take()) {
                 is LiveOpening.Action.Preroll -> io.preroll(first.pcm)
                 LiveOpening.Action.Greet -> send(LiveGreeting.gemini())
                 LiveOpening.Action.None -> Unit

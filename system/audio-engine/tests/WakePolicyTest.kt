@@ -50,7 +50,7 @@ fun main() {
     val window = ByteArray(1024) { 1 }
     var released = 0
     val capture = WakeCapture("a", hitAt = 1_000L, capacity = 4096)
-    capture.release = { released++ }
+    capture.release = { released++; capture.drained() }
     repeat(4) { check(capture.append(window, window.size, speech = it < 2, windowMs = 200), "window $it kept") }
     check(!capture.append(window, window.size, speech = true), "nothing beyond the capacity is kept")
     check(capture.finish() == null && released == 0, "an unclaimed capture cannot be finished")
@@ -95,6 +95,33 @@ fun main() {
     val first = spoken.take()
     check(first is LiveOpening.Action.Preroll && first.pcm.size == 20 * 1024 && !spoken.waitingForWake, "speech becomes the first user audio")
     check(spoken.take() == LiveOpening.Action.None, "never again on a reconnect or rotation")
+    // The capture ends before the driver's microphone starts; a ready that gives up afterwards keeps its audio for the next one.
+    val kept = captured("k", 20)
+    val retried = LiveOpening.of(AudioRequest("LIVE_TALK", wake = "k"), 5L)
+    retried.endCapture()
+    check(kept.state == WakeCapture.State.Finished && !retried.waitingForWake, "the listener's microphone stops before the driver's starts")
+    retried.endCapture()
+    check((retried.take() as? LiveOpening.Action.Preroll)?.pcm?.size == 20 * 1024, "a ready that gave up after ending the capture loses nothing")
+    // A mute before the first ready drops the capture and stops its microphone now; the unmuted call greets and sends nothing recorded meanwhile.
+    var stopped = 0
+    val muted = captured("m", 20).also { it.release = { stopped++ } }
+    val mutedOpening = LiveOpening.of(AudioRequest("LIVE_TALK", wake = "m"), 5L)
+    mutedOpening.cancel()
+    check(muted.state == WakeCapture.State.Dropped && stopped == 1 && !mutedOpening.waitingForWake, "mute drops the capture and releases the wake microphone at once")
+    check(!muted.append(window, window.size, speech = true), "nothing more is kept after the mute")
+    check(mutedOpening.take() == LiveOpening.Action.Greet, "the unmuted call greets instead of replaying")
+    val afterEnd = captured("l", 20)
+    val lateOpening = LiveOpening.of(AudioRequest("LIVE_TALK", wake = "l"), 5L)
+    lateOpening.endCapture(); lateOpening.cancel()
+    check(afterEnd.state == WakeCapture.State.Finished && lateOpening.take() == LiveOpening.Action.Greet, "a mute after the capture ended still sends none of it")
+    val openedMuted = captured("om", 20)
+    check(LiveOpening.of(AudioRequest("LIVE_TALK", muted = true, wake = "om"), 5L).take() == LiveOpening.Action.Greet &&
+        openedMuted.state == WakeCapture.State.Dropped, "a call opened muted gives the capture up")
+    // finish waits for the listener's queued windows, but never for long.
+    val slow = captured("slow", 20).also { it.release = {} }
+    WakeCaptures.claim("slow", 1L)
+    val started = System.nanoTime()
+    check(slow.finish(waitMs = 50L)!!.pcm.size == 20 * 1024 && (System.nanoTime() - started) / 1_000_000L < 1_000L, "a slow listener stalls finish only briefly")
     captured("n", 0)
     check(LiveOpening.of(AudioRequest("LIVE_TALK", wake = "n"), 5L).take() == LiveOpening.Action.Greet, "only the keyword: greet")
     check(LiveOpening.of(AudioRequest("LIVE_TALK", wake = "unknown"), 5L).take() == LiveOpening.Action.Greet, "unknown or expired wakeId: still opens, with a greeting")

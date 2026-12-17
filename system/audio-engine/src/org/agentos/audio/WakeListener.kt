@@ -65,6 +65,16 @@ internal class WakeListener(
         thread = Thread({ listen() }, "audio-wake-capture").also { it.start() }
     }
 
+    /**
+     * Stops the microphone without waiting, from any thread (a claimed capture's [WakeCapture.finish]
+     * or [WakeCapture.cancel] on a Live driver's worker). The reader leaves its loop at once; inference
+     * appends what was queued to the capture, marks it drained and ends by itself.
+     */
+    fun halt() {
+        running.set(false)
+        runCatching { recorder?.stop() }
+    }
+
     /** Stops the microphone and waits for both threads. Returns whether they ended. */
     fun stop(): Boolean {
         running.set(false)
@@ -201,10 +211,16 @@ internal class WakeListener(
                     KeywordWindow.Feed.Reset -> kws.accept(samples).also { kws.reset() }
                 }
                 if (matched && running.get()) {
-                    gate.reset(); kws.reset(); ring.clear()
                     val hit = WakeCapture(UUID.randomUUID().toString(), SystemClock.elapsedRealtime())
-                    // The claiming driver stops this microphone right before it starts its own.
-                    hit.release = { stop() }
+                    // The spotter reports the keyword a few hundred ms after it ends: what was said meanwhile
+                    // ("Hey Taku, what's…") is the end of the ring, so the capture starts with it. It may hold the
+                    // keyword's tail too, which the model hears as its name. It does not count as speech after
+                    // the keyword, so the keyword alone still greets.
+                    val recent = ring.snapshot()
+                    hit.append(recent.copyOfRange(maxOf(0, recent.size - HIT_TAIL_BYTES), recent.size), minOf(recent.size, HIT_TAIL_BYTES), speech = false)
+                    gate.reset(); kws.reset(); ring.clear()
+                    // The claiming driver stops this microphone right before it starts its own, without waiting for these threads.
+                    hit.release = { halt() }
                     capture = hit
                     Log.i("AudioWake", "keyword hit")
                     onHit(hit)
@@ -216,6 +232,8 @@ internal class WakeListener(
             running.set(false)
         } finally {
             ready.countDown()
+            // Every window the reader queued is in the capture now (or it was dropped): finish need not wait.
+            capture?.drained()
             runCatching { kws?.close() }
             runCatching { vad.release() }
         }
@@ -242,6 +260,8 @@ internal class WakeListener(
         const val QUEUE_WINDOWS = 64
         /** Audio fed to the keyword spotter when speech starts (640 ms before the first speech window). */
         const val KEYWORD_PREROLL_BYTES = 20_480
+        /** The end of the ring a hit's capture starts with: 640 ms, about the spotter's reporting delay. */
+        const val HIT_TAIL_BYTES = 20_480
         const val TAKE_WAIT_MS = 100L
         const val MODEL_LOAD_MS = 15_000L
         /** The reader waits this long for inference to drain; [stop] waits a little longer for the reader. */

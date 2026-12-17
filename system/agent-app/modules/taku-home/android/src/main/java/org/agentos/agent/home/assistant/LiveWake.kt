@@ -53,4 +53,15 @@ internal object LiveWake {
    * and the expanded Live card ([overApp]); on the lock screen only the locked Live card.
    */
   fun overApp(locked: Boolean, screenUsable: Boolean): Boolean = !locked && screenUsable
+
+  /**
+   * Whether Home sends [ACTION_ENSURE_WAKE], from Taku Audio's settings read: only when listening is
+   * on (`wake.enabled`) and not armed in this boot yet (`wake.state` `off`). Paused, stopped, blocked
+   * and listening need no start; with Hey Taku off nothing is started. An unreadable settings read
+   * still sends it, so a slow engine after boot cannot leave listening off.
+   */
+  fun ensureNeeded(settings: JSONObject?): Boolean {
+    val wake = settings?.optJSONObject("wake") ?: return settings == null
+    return wake.opt("enabled") == true && wake.opt("state") == "off"
+  }
 }

@@ -79,7 +79,8 @@ class AudioEngineService : Service(), LiveVideoHost {
         val next=if(updatePolicy)snapshot else JSONObject().apply{snapshot.keys().forEach{key->put(key,snapshot.get(key))}}
         val current=config
         if(current!=null && current.optLong("audioRevision")>next.optLong("audioRevision")) {
-            for(key in listOf("audioRevision","reading","dictation","fal","live"))next.put(key,current.opt(key) ?: JSONObject.NULL)
+            // Every audio-settings.json value the newer snapshot carries, so an older read never brings one back.
+            for(key in listOf("audioRevision","reading","dictation","fal","live","wake"))next.put(key,current.opt(key) ?: JSONObject.NULL)
         }
         if(!updatePolicy && current!=null) {
             for(key in listOf("systemRevision","enabled","audioEnabled","apps","textTranslationConfigured"))next.put(key,current.opt(key) ?: JSONObject.NULL)
@@ -145,9 +146,10 @@ class AudioEngineService : Service(), LiveVideoHost {
         if(wake!=null) { satisfyForegroundStart(); return }
         val store=WakeRuntime.store(this)
         val setting=WakeSetting.from(config) ?: WakeSetting(store.enabled,store.allowWhenLocked,store.voiceEnabled)
-        val root=ModelResources.root(this)
+        // Off (the default) decides without reading permissions or model files.
+        if(!setting.enabled) { satisfyForegroundStart(); return }
         val conditions=WakeConditions(setting.enabled,setting.allowWhenLocked,store.stopped,store.paused,WakeRuntime.permitted(this),
-            ModelResources.vadReady(root) && ModelResources.kwsReady(root),setting.voiceEnabled)
+            WakeRuntime.modelsReady(this),setting.voiceEnabled)
         if(!WakePolicy.arm(conditions)) { satisfyForegroundStart(); return }
         val controller=WakeController(this,wakeHost)
         wake=controller;WakeRuntime.controller=controller
@@ -158,6 +160,7 @@ class AudioEngineService : Service(), LiveVideoHost {
             satisfyForegroundStart()
             return
         }
+        // Fields first; arm() reads the platform's yields and makes the first decision (nothing listens before it).
         controller.settings(setting)
         controller.sessionsChanged(openSessions.isNotEmpty())
         controller.arm()
@@ -536,8 +539,13 @@ class AudioEngineService : Service(), LiveVideoHost {
     private var foregroundMicrophone=false
     private var foregroundProjection=false
     private var liveVideoText: String?=null
+    /**
+     * While wake listening is armed the microphone type stays, also during a reading or translation that
+     * needs none: dropping it would make [endForeground] add it back, often from the background, where
+     * Android refuses it and listening would stop.
+     */
     private fun foregroundTypes()=android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
-        (if(foregroundMicrophone)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
+        (if(foregroundMicrophone || wake!=null)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0) or
         (if(foregroundProjection)android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
     /**
      * Leaves the foreground; afterwards no late video callback can bring the notification back. While

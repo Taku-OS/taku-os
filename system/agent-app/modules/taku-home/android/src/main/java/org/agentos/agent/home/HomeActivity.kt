@@ -31,9 +31,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.unit.IntSize
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.facebook.react.modules.core.DefaultHardwareBackBtnHandler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.agentos.agent.home.apps.HomePanelAnchor
 import org.agentos.agent.home.panels.PanelDirectory
@@ -350,16 +352,22 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
 
   /**
    * Hey Taku resumes from here after boot: Android 15 lets no boot receiver start a microphone
-   * foreground service, and Home is in front after the first unlock. Taku Audio listens only when
-   * its setting is on and listening was not paused or stopped; otherwise it stops at once.
+   * foreground service, and Home is in front after the first unlock. Taku Audio's settings read (off
+   * the main thread) says whether listening is on but not running yet ([LiveWake.ensureNeeded]); only
+   * then, and while Home is still in front, is the engine started as a foreground service. With
+   * Hey Taku off (the default) nothing is started.
    */
   private fun ensureWakeListening() {
-    try {
-      val intent = Intent(org.agentos.agent.home.assistant.LiveWake.ACTION_ENSURE_WAKE)
-        .setClassName(org.agentos.agent.home.assistant.LiveWake.ENGINE_PACKAGE, org.agentos.agent.home.assistant.LiveWake.ENGINE_SERVICE)
-      if (startForegroundService(intent) == null) Log.i("TakuWake", "Taku Audio is not installed")
-    } catch (e: Exception) {
-      Log.w("TakuWake", "Hey Taku listener not resumed (${e.javaClass.simpleName})")
+    val wake = org.agentos.agent.home.assistant.LiveWake
+    lifecycleScope.launch {
+      val settings = withContext(Dispatchers.IO) { org.agentos.agent.home.assistant.LiveTalkSetup.readAudioSettings(applicationContext) }
+      if (!wake.ensureNeeded(settings) || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+      try {
+        val intent = Intent(wake.ACTION_ENSURE_WAKE).setClassName(wake.ENGINE_PACKAGE, wake.ENGINE_SERVICE)
+        if (startForegroundService(intent) == null) Log.i("TakuWake", "Taku Audio is not installed")
+      } catch (e: Exception) {
+        Log.w("TakuWake", "Hey Taku listener not resumed (${e.javaClass.simpleName})")
+      }
     }
   }
 

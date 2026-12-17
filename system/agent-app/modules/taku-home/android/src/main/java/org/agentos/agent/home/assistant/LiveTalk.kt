@@ -226,7 +226,9 @@ internal class LiveTalk(
      * only: the engine uses a capture once, and a reconnect must neither replay it nor greet again.
      */
     var wake: String? = null
-    /** The new conversation a wake call creates beside its connection; requests wait for it instead of creating another. */
+    /** A Hey Taku call: Taku Audio already runs the microphone foreground service, so a refused promotion is no failure. */
+    var wakeCall = false
+    /** The new conversation a wake call creates at the user's first words; requests wait for it instead of creating another. */
     var pendingThread: kotlinx.coroutines.Deferred<String>? = null
     var timing = ConnectTiming("chat")
     var client: AudioClient? = null
@@ -352,10 +354,11 @@ internal class LiveTalk(
   }
 
   /**
-   * Starts the Live call of a Hey Taku wake [wakeId] in a new conversation, without a chat: the
-   * conversation is created beside the connection and bound once it exists. Taku Audio already
-   * played its start cue, so none is played here. Returns the session id, or null while another Live
-   * call is connecting or running (that one is left alone). The caller connects it.
+   * Starts the Live call of a Hey Taku wake [wakeId], without a chat. Its conversation is created
+   * only once the user says something ([createWakeThread]): a false wake, or one whose call never
+   * opens, leaves no empty conversation behind. Taku Audio already played its start cue, so none is
+   * played here. Returns the session id, or null while another Live call is connecting or running
+   * (that one is left alone). The caller connects it.
    */
   fun beginWake(wakeId: String): String? {
     val prior = session
@@ -363,25 +366,31 @@ internal class LiveTalk(
     close()
     val next = Session(null, handoff = false)
     next.wake = wakeId
+    next.wakeCall = true
     next.timing = ConnectTiming("wake")
     session = next
     refreshLockedRead()
     update(next) { it }
+    return next.view.sessionId
+  }
+
+  /** A wake call's conversation, created beside the call at the user's first final words and bound once it exists. */
+  private fun createWakeThread(s: Session) {
+    if (!s.wakeCall || s.view.threadId != null || s.pendingThread != null) return
     val started = android.os.SystemClock.elapsedRealtime()
     val thread = scope.async { delivery.createThread() }
-    next.pendingThread = thread
+    s.pendingThread = thread
     scope.launch {
       // A failed creation leaves the call talking; its first request then creates the conversation.
       val id = try { thread.await() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-      if (next.pendingThread === thread) next.pendingThread = null
-      if (id == null || session !== next || !next.view.open || next.view.threadId != null) return@launch
-      noteConnectStage(next.view.sessionId, "createThreadMs", android.os.SystemClock.elapsedRealtime() - started)
-      next.threads.add(id)
+      if (s.pendingThread === thread) s.pendingThread = null
+      if (id == null || session !== s || !s.view.open || s.view.threadId != null) return@launch
+      noteConnectStage(s.view.sessionId, "createThreadMs", android.os.SystemClock.elapsedRealtime() - started)
+      s.threads.add(id)
       // A conversation created just now has no earlier turns to restore.
-      next.preloadThread = id
-      update(next) { it.copy(threadId = id) }
+      s.preloadThread = id
+      update(s) { it.copy(threadId = id) }
     }
-    return next.view.sessionId
   }
 
   fun bindHandoff(threadId: String) {
@@ -471,7 +480,7 @@ internal class LiveTalk(
       // re-promotion must not prevent the normal bind/open path from rechecking admission.
       // A wake call may start while Home is in the background or the phone is locked: Taku Audio
       // already runs its microphone foreground service for the listener, so a refused promotion is no failure.
-      if (!client.promoteForeground() && generation == 1L && s.timing.entry != "wake") {
+      if (!client.promoteForeground() && generation == 1L && !s.wakeCall) {
         disconnect(s, "FOREGROUND_REQUIRED")
         return
       }
@@ -962,6 +971,7 @@ internal class LiveTalk(
           s.seenInputs.add(key)
           s.input = LiveInput(key, caption.text)
           remember(s, "user", caption.text)
+          createWakeThread(s)
         }
       }
       "Output" -> {

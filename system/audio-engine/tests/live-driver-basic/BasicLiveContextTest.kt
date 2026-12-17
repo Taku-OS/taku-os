@@ -208,4 +208,51 @@ fun main() {
     driver.close()
   }
   println("PASS Grok silent stop: delivered while local speech is active (Speech(true) precedes the Tool event)")
+
+  // Hey Taku at the driver: the capture ends before the call's microphone starts and its words go out
+  // only once the connection is ready; a mute before then drops it and frees the wake microphone at once.
+  fun wake(id: String, released: () -> Unit = {}) = WakeCapture(id, android.os.SystemClock.elapsedRealtime()).also { c ->
+    repeat(20) { c.append(ByteArray(1024) { 1 }, 1024, speech = true) }
+    c.release = released
+    WakeCaptures.offer(c)
+  }
+  fun GrokLiveDriver.reopen() {
+    // The connection the driver would open after the unmute, without a network.
+    set("socket", WebSocket()); set("connectionGeneration", (get("generation") as java.util.concurrent.atomic.AtomicLong).get())
+  }
+  fun GrokLiveDriver.appends() = sent().count { it.optString("type") == "input_audio_buffer.append" }
+  fun GrokLiveDriver.greetings() = sent().count { it.optString("type") == "response.create" && it.getJSONObject("response").has("instructions") }
+  run {
+    var stopped = 0
+    val capture = wake(java.util.UUID.randomUUID().toString()) { stopped++ }
+    val events = mutableListOf<LiveAudioEvent>()
+    val driver = GrokLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", wake = capture.id))
+    driver.set("sink", sink(events))
+    check(capture.claimed()) { "the open claims the capture" }
+    driver.live(LiveAudioCommand.Mute(true)); driver.drain()
+    check(capture.state == WakeCapture.State.Dropped && stopped == 1) { "mute drops the capture and stops the wake microphone: ${capture.state} $stopped" }
+    check(!capture.append(ByteArray(1024), 1024, speech = true)) { "nothing recorded during the mute is kept" }
+    (driver.get("muted") as java.util.concurrent.atomic.AtomicBoolean).set(false)
+    driver.reopen(); driver.invoke("ready")
+    check(driver.get("connected") == true && driver.io().prerolls.isEmpty() && driver.appends() == 0) { "the unmuted call uploads none of the capture" }
+    check(driver.greetings() == 1) { "the unmuted call greets instead: ${driver.sent()}" }
+    driver.close()
+  }
+  run {
+    val capture = wake(java.util.UUID.randomUUID().toString())
+    val driver = GrokLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", wake = capture.id))
+    driver.set("sink", sink(mutableListOf()))
+    // The connection is replaced while the microphone starts: this ready gives up after ending the capture.
+    driver.set("socket", WebSocket()); driver.set("connectionGeneration", -1L)
+    val opening = driver.get("opening") as LiveOpening
+    opening.endCapture()
+    driver.invoke("ready")
+    check(capture.state == WakeCapture.State.Finished && driver.get("connected") != true) { "the capture ended, the connection did not get ready" }
+    driver.reopen(); driver.invoke("ready")
+    check(driver.io().prerolls.singleOrNull()?.size == 20 * 1024 && driver.greetings() == 0) { "the next ready sends the words once: ${driver.io().prerolls.size}" }
+    driver.reopen(); driver.invoke("ready")
+    check(driver.io().prerolls.size == 1) { "never again on a reconnect" }
+    driver.close()
+  }
+  println("PASS Grok wake: a mute before ready drops the capture and greets after the unmute; a ready that gives up keeps the words for the next one")
 }

@@ -251,6 +251,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         if(stopped.get()) throw AudioFailure("INPUT_CLOSED", "The live session has closed")
         if(command is LiveAudioCommand.Mute) {
             if(muted.getAndSet(command.muted) == command.muted) return
+            // A mute before the first ready drops the wake capture now: the wake microphone closes, and
+            // nothing recorded while muted is ever sent. The call greets once unmuted.
+            if(command.muted) opening.cancel()
             pauseEpoch.incrementAndGet()
             generation.incrementAndGet()
             socket?.cancel()
@@ -773,8 +776,9 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         // The track was prepared at 48 kHz while the network connected; only a 24 kHz answer rebuilds it.
         audio.reconfigureOutputRate(outputRate)
         val captureStart = SystemClock.elapsedRealtime()
-        // The first ready ends the wake capture right before this call's own microphone starts.
-        val first = opening.take()
+        // The first ready ends the wake capture right before this call's own microphone starts; its
+        // audio waits in [opening] until this connection is really ready, so a ready that gives up below keeps it.
+        opening.endCapture()
         // A reconnect keeps the recorder running; what it buffered while the pulse played is dropped.
         if(audio.capturing) { if(cuePolicy.beats > 0) Log.i("AudioLive", "provider=moss-live connectCue discardBuffered bytes=${audio.discardBuffered()}") }
         else audio.startCapture()
@@ -831,7 +835,7 @@ internal class MossLiveDriver(private val context: Context, request: AudioReques
         }
         emitConnection("connected", tracker?.snapshot())
         cue(cuePolicy.connected())
-        when(first) {
+        when(val first = opening.take()) {
             is LiveOpening.Action.Preroll -> audio.preroll(first.pcm)
             LiveOpening.Action.Greet -> send(LiveGreeting.moss())
             LiveOpening.Action.None -> Unit

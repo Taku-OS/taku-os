@@ -66,6 +66,15 @@ fun main() {
   check(!LiveWake.overApp(locked = false, screenUsable = false)) { "no overlay once the phone locked" }
   println("PASS live-wake admission: a running Live call keeps the microphone; overlay only over an unlocked app")
 
+  fun settings(enabled: Boolean, state: String) = JSONObject().put("wake", JSONObject().put("enabled", enabled).put("state", state))
+  check(LiveWake.ensureNeeded(settings(true, "off"))) { "on but not armed in this boot: Home starts listening" }
+  check(!LiveWake.ensureNeeded(settings(false, "off"))) { "Hey Taku off (the default): Home starts nothing" }
+  for (state in listOf("listening", "paused", "stopped", "blocked"))
+    check(!LiveWake.ensureNeeded(settings(true, state))) { "$state needs no start" }
+  check(!LiveWake.ensureNeeded(JSONObject())) { "an engine without wake settings is not started" }
+  check(LiveWake.ensureNeeded(null)) { "an unreadable settings read still lets listening resume after boot" }
+  println("PASS ensure wake: Home starts Taku Audio only when listening is on and not armed")
+
   val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
   val cues = mutableListOf<String>()
   val delivery = LiveTalkDelivery()
@@ -75,8 +84,7 @@ fun main() {
     ScreenState.isUsable = true
     val session = talk.beginWake(wakeId)!!
     check(cues.isEmpty()) { "Taku Audio already cued the wake: $cues" }
-    check(delivery.threadsCreated == 1 && talk.snapshot!!.threadId == "thread-1") { "a new conversation: ${talk.snapshot}" }
-    check(delivery.gatewayReads.none { it.first == "readSession" }) { "a new conversation has no history to read" }
+    check(delivery.threadsCreated == 0 && talk.snapshot!!.threadId == null) { "no conversation before the user speaks: ${talk.snapshot}" }
     talk.connect(session)
     val client = AudioClient.latest
     check(client.promotions == 1 && client.connects == 1)
@@ -91,7 +99,16 @@ fun main() {
     respond(client, open.id, "fal-grok")
     live(client, JSONObject().put("kind", "Mic").put("muted", false))
     check(talk.snapshot!!.lifecycle == "active" && talk.snapshot!!.provider == "fal-grok" && !talk.snapshot!!.lockScreenMode)
-    println("PASS wake call: new conversation, LIVE_TALK open with wake=<wakeId> and no provider/greet, no own start cue")
+    check(delivery.threadsCreated == 0) { "a greeting alone creates no conversation" }
+    // The user's first words create the call's one conversation.
+    live(client, JSONObject().put("kind", "Input").put("itemId", "w1").put("text", "What's the weather").put("final", false))
+    check(delivery.threadsCreated == 0) { "a partial caption creates no conversation" }
+    live(client, JSONObject().put("kind", "Input").put("itemId", "w1").put("text", "What's the weather").put("final", true))
+    check(delivery.threadsCreated == 1 && talk.snapshot!!.threadId == "thread-1") { "a new conversation: ${talk.snapshot}" }
+    check(delivery.gatewayReads.none { it.first == "readSession" }) { "a new conversation has no history to read" }
+    live(client, JSONObject().put("kind", "Input").put("itemId", "w2").put("text", "And tomorrow").put("final", true))
+    check(delivery.threadsCreated == 1) { "one conversation per wake call" }
+    println("PASS wake call: LIVE_TALK open with wake=<wakeId> and no provider/greet, no own start cue; conversation at the first words")
 
     // A wake while the call runs is ignored; the running call is untouched.
     val created = AudioClient.created
@@ -130,6 +147,7 @@ fun main() {
     val replacing = talk.beginWake(UUID.randomUUID().toString())
     check(replacing != null && talk.snapshot!!.sessionId == replacing && talk.snapshot!!.lifecycle == "connecting")
     talk.close()
+    check(delivery.threadsCreated == 1) { "wake calls nobody spoke in leave no conversation: ${delivery.threadsCreated}" }
     println("PASS wake from the background: refused promotion still opens; a failed call is replaced")
 
     // Locked: the locked Live call, audio only, with the capture.
