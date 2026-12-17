@@ -46,7 +46,7 @@ final class TakuServiceTools {
         tools.put(tool("call",
                 "Call an endpoint on https://worker.taku.ai/service/<service><path> using the phone owner's Taku account. "
                         + "Read docs first. Free read endpoints (hyper3d /status) run immediately; hyper3d /download requires save_dir and downloads artifacts directly to disk without exposing signed URLs; "
-                        + "billable endpoints (such as hyper3d /rodin: 108 credits for tier Gen-2.5-High without addons or query; other tiers and addons cost more) show a native confirmation card with every executed argument in full and run only after the user taps Confirm. "
+                        + "billable endpoints (such as hyper3d /rodin, estimated at 108 credits for tier Gen-2.5-High without addons or query; other tiers and addons have no estimate) show a native confirmation card with the estimate and every executed argument in full and run only after the user taps Confirm; report the charge the response or receipt states, not the estimate. "
                         + "Pass either json_body (max 32 KiB UTF-8) OR fields_json/files_json (for multipart/form-data uploads from allowed phone paths). "
                         + "Pass save_dir to save artifact manifests or raw binary responses directly into an allowed workspace directory. "
                         + "Never retry a billable call after OUTCOME_UNKNOWN or PAID_SAVE_FAILED without checking status/receipts first.",
