@@ -775,11 +775,15 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       dispatchScroll({type: 'cardMotion', moving: true});
       return reach;
     },
-    end: distance => {
+    rest: distance => {
       const {contentHeight, viewportHeight, offsetY} = scrollMetrics.current;
       setCardHold(null);
       dispatchScroll({type: 'cardMotion', moving: false,
         distance: distance ?? distanceFromBottom(contentHeight - (cardHold?.room ?? 0), viewportHeight, offsetY)});
+    },
+    leave: () => {
+      setCardHold(null);
+      dispatchScroll({type: 'cardLeft'});
     },
   };
   useEffect(() => {

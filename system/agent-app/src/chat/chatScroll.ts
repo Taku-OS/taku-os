@@ -53,7 +53,9 @@ export type ChatScrollEvent =
   | {type: 'tappedToBottom'}
   | {type: 'cardMotion'; moving: true}
   /** The card rests; [distance] is how far the list then is from its end. */
-  | {type: 'cardMotion'; moving: false; distance: number};
+  | {type: 'cardMotion'; moving: false; distance: number}
+  /** The moving card left the list before it rested (answered, cancelled, another conversation). */
+  | {type: 'cardLeft'};
 
 export function createChatScrollState(browsing = false): ChatScrollState {
   return {
@@ -243,6 +245,11 @@ export function reduceChatScroll(
       }
       return {state: {...state, cardMotion: false, mode: 'browsing', pendingSend: false, showToBottom}, effect: 'none'};
     }
+
+    case 'cardLeft':
+      // Where the list was mid-motion says nothing about the list without the card: the mode stays
+      // the one the user had (or took mid-motion), and the resize of the card leaving applies it.
+      return {state: state.cardMotion ? {...state, cardMotion: false} : state, effect: 'none'};
   }
 }
 

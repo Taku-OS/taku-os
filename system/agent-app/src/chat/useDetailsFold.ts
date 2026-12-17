@@ -27,8 +27,10 @@ export interface ChatListFollow {
    * the content so no frame clamps the list, and say how far the content reaches once it rests.
    */
   begin(detailsHeight: number, open: boolean): RestingReach;
-  /** The card rests with the list [distance] from its end; without one, the card left mid-motion. */
-  end(distance?: number): void;
+  /** The card rests with the list [distance] from its end; measured from the list when the UI thread never said. */
+  rest(distance?: number): void;
+  /** The card left before it rested: its room goes, and the list is the conversation's again. */
+  leave(): void;
 }
 
 const CURVE = Easing.bezier(...FOLD.ease);
@@ -79,7 +81,7 @@ export function useDetailsFold(follow: ChatListFollow) {
       if (inFlight.current !== motion) return;
       inFlight.current = null;
       clearTimeout(watchdog.current);
-      live.current.follow.end(distance);
+      live.current.follow.rest(distance);
       dispatch({type: 'settled', motion});
     };
     clearTimeout(watchdog.current);
@@ -123,12 +125,14 @@ export function useDetailsFold(follow: ChatListFollow) {
     });
   }, [state.motion, card, trigger, list, offset, following, path, reach, progress, fade, height]);
 
-  // A card answered or removed mid-motion gives the list back.
+  // A card answered, cancelled or switched away mid-motion: its animations stop with it (useSharedValue),
+  // so it never rests, and it stops moving the list here.
   useEffect(() => () => {
     if (inFlight.current === null) return;
     inFlight.current = null;
     clearTimeout(watchdog.current);
-    live.current.follow.end();
+    live.current.follow.following.set(false);
+    live.current.follow.leave();
   }, []);
 
   const clip = useAnimatedStyle(() => ({height: height.value * progress.value}));
