@@ -148,7 +148,13 @@ final class MemoryStore extends SQLiteOpenHelper {
     return switch (method) {
         case "explicitRevokeAll" -> new JSONObject().put("revoked", explicit.revokeAll());
         case "remember" -> explicit.fromTurn(p);
-        case "explicitSave" -> explicit.manual(p.getString("operationId"), p.getString("text"), p.getBoolean("allowUse"));
+        case "explicitSave" -> {
+            // Trusted management callers may save privately. A new grant requires
+            // the local editor or the separate Broker-confirmed conversation path.
+            boolean allow = p.getBoolean("allowUse");
+            if (allow && !local) throw new SecurityException("MEMORY_USER_CONFIRMATION_REQUIRED");
+            yield explicit.manual(p.getString("operationId"), p.getString("text"), allow);
+        }
         case "manageExplicit" -> explicit.manageTurn(p);
         case "explicitManage" -> explicit.manage(p, local);
         default -> throw new IllegalArgumentException("Unknown memory action");

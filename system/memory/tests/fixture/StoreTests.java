@@ -196,7 +196,15 @@ public final class StoreTests extends Instrumentation {
   check(s.agentQuery("search",q).getJSONArray("items").length()==1,"selected read while automatic queries disabled");
   testsRejectOtherReads(s,get);
   JSONObject local=new JSONObject().put("text","Keep this only on my device").put("allowUse",false).put("operationId","local-1");
-  String privateId=s.explicitAction("explicitSave",local,true).getString("id");
+  JSONObject requestGrant=new JSONObject(local.toString()).put("allowUse",true).put("local",true);
+  try {
+   s.explicitAction("explicitSave",requestGrant,false);
+   throw new AssertionError("a management call cannot grant model access");
+  } catch(SecurityException denied) {
+   check("MEMORY_USER_CONFIRMATION_REQUIRED".equals(denied.getMessage()),"new grants require confirmation");
+  }
+  check(s.explicitPage(10).length()==1,"refused grant leaves no entry or consumed operation");
+  String privateId=s.explicitAction("explicitSave",local,false).getString("id");
   check(s.explicitPage(10).length()==2 && s.agentQuery("explicitList",new JSONObject()).getJSONArray("items").length()==1,
           "the local library includes unshared entries, the agent list excludes them");
   fails(()->s.agentQuery("get",new JSONObject().put("id",privateId)),"private read denied");

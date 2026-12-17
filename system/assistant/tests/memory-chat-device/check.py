@@ -119,8 +119,9 @@ def verify_bulk():
         before = switches()
         assert before["queryEnabled"] == history
         for i in range(2):
-            call("explicitSave", text="Synthetic preference " + str(i), allowUse=True,
-                 operationId="bulk-" + str(history) + "-" + str(i))
+            tag = "bulk-" + str(history) + "-" + str(i)
+            receipt = tap_choice(tag, "Save and allow use", "Synthetic preference " + tag)
+            assert receipt["created"] and receipt["allowUse"] and receipt["revision"] == 1
         prior = {row["id"]: row for row in library()}
         granted = len(call("explicitList")["items"])
         assert granted == (2 if history else 3)
