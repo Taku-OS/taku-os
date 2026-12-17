@@ -21,8 +21,11 @@ arguments. Execution requires Android API 36+.
 - `--title` names the launcher icon and the viewer: 1 to 40 visible characters.
 - `--model` is a self-contained glTF 2 binary of at most 56 MiB: one embedded buffer, embedded
   textures and no required extensions. The local app installer accepts APKs up to 64 MiB, and the
-  viewer and reference use the rest. Its default scene must show a mesh, its nodes must form a
-  tree, and every primitive must be a triangle surface with a float VEC3 `POSITION`.
+  viewer and reference use the rest. Its default scene must show a mesh, its nodes must form a tree
+  that draws each mesh once, and every primitive must be a triangle surface with a float VEC3
+  `POSITION`. Every accessor the scenes use needs bytes of its own in the buffer (no sparse or
+  view-less accessors), aligned and inside its buffer view; together they may decode to at most
+  56 MiB, so views that alias the same bytes cannot make the viewer hold more than the file.
 - `--reference` is optional: the picture the figurine was made from, up to 24 MiB and 40
   megapixels. The builder re-encodes it for the compare card in the viewer.
 

@@ -155,7 +155,7 @@ public class FigurineInputTest {
         return scene.getJSONArray(array).getJSONObject(index);
     }
 
-    // Each is the valid triangle with one thing the viewer could not draw.
+    // Each is the valid triangle with one thing the viewer could not draw, or would allocate unbacked.
     @Test public void rejectsModelsWithoutAShowableSurface() throws Exception {
         java.util.Map<String, Change> changes = new java.util.LinkedHashMap<>();
         changes.put("no scenes", scene -> scene.remove("scenes"));
@@ -164,11 +164,22 @@ public class FigurineInputTest {
         changes.put("missing default scene", scene -> scene.put("scene", 1));
         changes.put("missing node", scene -> at(scene, "scenes", 0).put("nodes", new JSONArray().put(5)));
         changes.put("node cycle", scene -> at(scene, "nodes", 1).put("children", new JSONArray().put(0)));
+        changes.put("mesh drawn twice", scene -> {
+            scene.getJSONArray("nodes").put(new JSONObject().put("mesh", 0));
+            at(scene, "scenes", 0).getJSONArray("nodes").put(2);
+        });
         changes.put("mesh without primitives", scene -> at(scene, "meshes", 0).put("primitives", new JSONArray()));
         changes.put("lines", scene -> at(scene, "meshes", 0).getJSONArray("primitives").getJSONObject(0).put("mode", 1));
         changes.put("no POSITION", scene -> at(scene, "meshes", 0).getJSONArray("primitives").getJSONObject(0)
                 .getJSONObject("attributes").remove("POSITION"));
         changes.put("two-component POSITION", scene -> at(scene, "accessors", 0).put("type", "VEC2"));
+        changes.put("missing accessor", scene -> at(scene, "meshes", 0).getJSONArray("primitives").getJSONObject(0)
+                .getJSONObject("attributes").put("NORMAL", 7));
+        changes.put("accessor without a view", scene -> at(scene, "accessors", 1).remove("bufferView"));
+        changes.put("sparse accessor", scene -> at(scene, "accessors", 1).put("sparse", new JSONObject().put("count", 1)));
+        changes.put("accessor past its view", scene -> at(scene, "accessors", 0).put("count", 4));
+        changes.put("view past the buffer", scene -> at(scene, "bufferViews", 1).put("byteLength", 200));
+        changes.put("misaligned indices", scene -> at(scene, "bufferViews", 1).put("byteOffset", 73));
         changes.put("signed indices", scene -> at(scene, "accessors", 2).put("componentType", 5122));
         for (var change : changes.entrySet()) {
             JSONObject invalid = scene();
@@ -176,6 +187,29 @@ public class FigurineInputTest {
             Files.write(model, model(invalid));
             assertThrows(change.getKey(), IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
         }
+    }
+
+    // Views may alias the same bytes, but the loader keeps one attribute per accessor: their sum is bounded.
+    @Test public void boundsTheGeometryTheLoaderDecodes() throws Exception {
+        int binary = 20 << 20, vertices = binary / 12;
+        JSONObject scene = new JSONObject()
+                .put("asset", new JSONObject().put("version", "2.0"))
+                .put("buffers", new JSONArray().put(new JSONObject().put("byteLength", binary)))
+                .put("bufferViews", new JSONArray().put(new JSONObject().put("buffer", 0).put("byteLength", binary)))
+                .put("scenes", new JSONArray().put(new JSONObject().put("nodes", new JSONArray().put(0))))
+                .put("nodes", new JSONArray().put(new JSONObject().put("mesh", 0)));
+        JSONArray accessors = new JSONArray();
+        for (int i = 0; i < 3; i++)
+            accessors.put(new JSONObject().put("bufferView", 0).put("componentType", 5126).put("type", "VEC3").put("count", vertices));
+        scene.put("accessors", accessors);
+        JSONObject attributes = new JSONObject().put("POSITION", 0).put("NORMAL", 1);
+        scene.put("meshes", new JSONArray().put(new JSONObject().put("primitives",
+                new JSONArray().put(new JSONObject().put("attributes", attributes)))));
+        Files.write(model, glb(scene, binary));
+        FigurineInput.checkModel(model);
+        attributes.put("COLOR_0", 2);
+        Files.write(model, glb(scene, binary));
+        assertThrows(IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
     }
 
     @Test public void titlesNeedOneToFortyVisibleCharacters() {

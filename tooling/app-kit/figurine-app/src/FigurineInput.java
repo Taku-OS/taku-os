@@ -10,6 +10,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -90,6 +93,7 @@ public final class FigurineInput {
             for (int i = 0; images != null && i < images.length(); i++) {
                 JSONObject image = images.getJSONObject(i);
                 require(!image.has("uri") && image.has("bufferView"), "The model needs embedded textures");
+                bufferView(scene, image.getInt("bufferView"));
             }
             checkGeometry(scene);
         } catch (JSONException invalid) {
@@ -98,18 +102,21 @@ public final class FigurineInput {
     }
 
     /**
-     * What the viewer's GLTFLoader builds from the description: every scene's node tree, with a mesh
-     * in the default scene, and every primitive a triangle surface with a float VEC3 POSITION.
+     * What the viewer's GLTFLoader builds from the description: every scene's node tree, each mesh
+     * drawn once, every primitive a triangle surface with a float VEC3 POSITION, and accessors that
+     * lie inside the one buffer. The loader keeps one attribute per accessor, so the accessors'
+     * decoded bytes must also fit the model budget: aliasing views cannot multiply what the file holds.
      */
     private static void checkGeometry(JSONObject gltf) throws JSONException {
         JSONArray scenes = gltf.getJSONArray("scenes"), nodes = gltf.getJSONArray("nodes");
         JSONArray meshes = gltf.getJSONArray("meshes");
         int shown = gltf.optInt("scene", 0);
         require(shown >= 0 && shown < scenes.length(), "The model has no scene to show");
+        Set<Integer> accessors = new HashSet<>();
         boolean shownHasMesh = false;
-        // A scene may reuse another scene's nodes; within one scene each node appears once.
+        // A scene may reuse another scene's nodes; within one scene each node and mesh appears once.
         for (int s = 0; s < scenes.length(); s++) {
-            boolean[] visited = new boolean[nodes.length()];
+            boolean[] visited = new boolean[nodes.length()], drawn = new boolean[meshes.length()];
             JSONArray roots = scenes.getJSONObject(s).getJSONArray("nodes");
             ArrayDeque<Integer> pending = new ArrayDeque<>();
             for (int i = 0; i < roots.length(); i++) pending.push(roots.getInt(i));
@@ -121,7 +128,9 @@ public final class FigurineInput {
                 if (node.has("mesh")) {
                     int mesh = node.getInt("mesh");
                     require(mesh >= 0 && mesh < meshes.length(), "A node names a missing mesh");
-                    checkMesh(gltf, meshes.getJSONObject(mesh));
+                    require(!drawn[mesh], "Each mesh must be drawn by one node");
+                    drawn[mesh] = true;
+                    checkMesh(gltf, meshes.getJSONObject(mesh), accessors);
                     shownHasMesh |= s == shown;
                 }
                 JSONArray children = node.optJSONArray("children");
@@ -129,9 +138,12 @@ public final class FigurineInput {
             }
         }
         require(shownHasMesh, "The model's scene has no mesh to show");
+        long decoded = 0;
+        for (int accessor : accessors) decoded += accessorBytes(gltf, accessor);
+        require(decoded <= MODEL_LIMIT, "The model's geometry decodes to more than 56 MiB");
     }
 
-    private static void checkMesh(JSONObject gltf, JSONObject mesh) throws JSONException {
+    private static void checkMesh(JSONObject gltf, JSONObject mesh, Set<Integer> accessors) throws JSONException {
         JSONArray primitives = mesh.getJSONArray("primitives");
         require(primitives.length() > 0, "A mesh has no primitives");
         for (int p = 0; p < primitives.length(); p++) {
@@ -143,11 +155,19 @@ public final class FigurineInput {
             JSONObject position = accessor(gltf, attributes.getInt("POSITION"));
             require("VEC3".equals(position.getString("type")) && position.getInt("componentType") == FLOAT,
                     "A primitive's POSITION is not float VEC3");
+            for (Iterator<String> names = attributes.keys(); names.hasNext(); )
+                accessors.add(attributes.getInt(names.next()));
             if (primitive.has("indices")) {
                 JSONObject indices = accessor(gltf, primitive.getInt("indices"));
                 int type = indices.getInt("componentType");
                 require("SCALAR".equals(indices.getString("type")) && (type == 5121 || type == 5123 || type == 5125),
                         "A primitive's indices are not unsigned scalars");
+                accessors.add(primitive.getInt("indices"));
+            }
+            JSONArray targets = primitive.optJSONArray("targets");
+            for (int t = 0; targets != null && t < targets.length(); t++) {
+                JSONObject target = targets.getJSONObject(t);
+                for (Iterator<String> names = target.keys(); names.hasNext(); ) accessors.add(target.getInt(names.next()));
             }
         }
     }
@@ -158,6 +178,53 @@ public final class FigurineInput {
         JSONArray accessors = gltf.getJSONArray("accessors");
         require(index >= 0 && index < accessors.length(), "A primitive names a missing accessor");
         return accessors.getJSONObject(index);
+    }
+
+    /**
+     * The bytes one accessor decodes to, after checking it lies inside its buffer view. An accessor
+     * without a view, or a sparse one, would be allocated by the loader with no bytes in the file.
+     */
+    private static long accessorBytes(JSONObject gltf, int index) throws JSONException {
+        JSONObject accessor = accessor(gltf, index);
+        require(accessor.has("bufferView") && !accessor.has("sparse"), "An accessor has no data in the model");
+        int componentBytes = switch (accessor.getInt("componentType")) {
+            case 5120, 5121 -> 1;
+            case 5122, 5123 -> 2;
+            case 5125, FLOAT -> 4;
+            default -> 0;
+        };
+        int components = switch (accessor.getString("type")) {
+            case "SCALAR" -> 1;
+            case "VEC2" -> 2;
+            case "VEC3" -> 3;
+            case "VEC4", "MAT2" -> 4;
+            case "MAT3" -> 9;
+            case "MAT4" -> 16;
+            default -> 0;
+        };
+        long count = accessor.getLong("count"), offset = accessor.optLong("byteOffset", 0);
+        require(componentBytes > 0 && components > 0 && count > 0 && count <= MODEL_LIMIT && offset >= 0,
+                "An accessor is malformed");
+        JSONObject view = bufferView(gltf, accessor.getInt("bufferView"));
+        long element = (long) componentBytes * components, stride = view.optLong("byteStride", element);
+        // The loader views the bytes as a typed array, which needs offsets aligned to the component size.
+        require((view.optLong("byteOffset", 0) + offset) % componentBytes == 0, "An accessor is not aligned to its components");
+        require(stride >= element && offset + stride * (count - 1) + element <= view.getLong("byteLength"),
+                "An accessor reaches past its buffer view");
+        return count * element;
+    }
+
+    private static JSONObject bufferView(JSONObject gltf, int index) throws JSONException {
+        JSONArray views = gltf.getJSONArray("bufferViews");
+        require(index >= 0 && index < views.length(), "The model names a missing buffer view");
+        JSONObject view = views.getJSONObject(index);
+        long offset = view.optLong("byteOffset", 0), length = view.getLong("byteLength");
+        long stride = view.optLong("byteStride", 0);
+        require(view.optInt("buffer", -1) == 0 && offset >= 0 && length > 0
+                && offset + length <= gltf.getJSONArray("buffers").getJSONObject(0).getLong("byteLength")
+                && (!view.has("byteStride") || stride >= 4 && stride <= 252 && stride % 4 == 0),
+                "A buffer view reaches past the model's buffer");
+        return view;
     }
 
     private static Bitmap decode(Path file) throws IOException {
