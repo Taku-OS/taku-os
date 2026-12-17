@@ -52,4 +52,14 @@ class LauncherPresentationTest {
     assertEquals("camera", LauncherPresentation.iconAsset("com.example.camera", "camera"))
     assertEquals("settings", LauncherPresentation.iconAsset("com.android.settings", "settings"))
   }
+
+  @Test fun surfKeepsItsBrandIconAndBrowserPlacementAsDefaultBrowser() {
+    val pkg = "org.taku.surf"
+    val surf = app(pkg).copy(iconAsset = LauncherPresentation.iconAsset(pkg, "browser"), coreRole = "browser")
+    val dialer = app("com.android.dialer")
+    val unrelated = app("example.social")
+    assertNull(surf.iconAsset)
+    assertEquals(listOf(Slot.App(dialer.key), Slot.App(surf.key), Slot.App(unrelated.key)),
+      LauncherPresentation.grid(listOf(unrelated, surf, dialer)))
+  }
 }

@@ -399,6 +399,38 @@ fun main() = runBlocking {
     println("PASS video: the model cannot turn sharing on; it can turn the user's sharing off")
   } finally { video.close() }
 
+  // Spec B 2.1: call-style mute keeps the connection alive (does NOT retire pending video close call).
+  val mutedVideo = AsyncFixture()
+  try {
+    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
+    mutedVideo.talk.setMuted(true)
+    event(JSONObject().put("kind", "Mic").put("muted", true))
+    check(mutedVideo.talk.snapshot!!.lifecycle == "active" && mutedVideo.talk.snapshot!!.muted && mutedVideo.talk.snapshot!!.video.active)
+    mutedVideo.talk.setMuted(false)
+    event(JSONObject().put("kind", "Mic").put("muted", false))
+    check(mutedVideo.talk.snapshot!!.lifecycle == "active" && !mutedVideo.talk.snapshot!!.muted)
+    println("PASS Spec B 2.1: mute/unmute keeps the call connection and screen share alive")
+  } finally { mutedVideo.close() }
+  val rebuilt = AsyncFixture()
+  try {
+    event(JSONObject().put("kind", "Connection").put("phase", "connected"))
+    event(JSONObject().put("kind", "Video").put("source", "screen").put("active", true).put("masked", false).put("reason", "").put("phase", "active"))
+    val old = AudioClient.latest
+    old.listener.event(JSONObject().put("type", "event").put("data", JSONObject()
+      .put("sessionId", "engine").put("kind", "Closed").put("reason", "NETWORK_FAILED")).toString())
+    check(rebuilt.talk.snapshot!!.lifecycle == "closed") { "engine close: ${rebuilt.talk.snapshot!!.lifecycle}" }
+    // Starting a new call creates a fresh engine session; late events do not answer old calls.
+    rebuilt.talk.begin(null)
+    rebuilt.talk.connect(rebuilt.talk.snapshot!!.sessionId)
+    AudioClient.latest.listener.connected()
+    AudioClient.latest.listener.event(JSONObject().put("type", "response").put("id", AudioClient.latest.calls.last { it.method == "audio.session.open" }.id)
+      .put("ok", true).put("result", JSONObject().put("sessionId", "engine").put("profileId", "moss-live")).toString())
+    event(JSONObject().put("kind", "Mic").put("muted", false))
+    check(AudioClient.latest !== old && rebuilt.talk.snapshot!!.lifecycle == "active") { "not rebuilt: same=${AudioClient.latest === old} ${rebuilt.talk.snapshot}" }
+    println("PASS R10-m1: after the engine closed the call, a new call opens a fresh engine session")
+  } finally { rebuilt.close() }
+
   // R10-m2: the provider cancels an async call while the Agent gateway is still taking it. The task runs,
   // but the cancelled call is never bound and gets nothing; the outcome is announced the ordinary way.
   val cancelledEarly = AsyncFixture()

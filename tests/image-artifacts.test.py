@@ -92,6 +92,11 @@ class ArtifactBoundary(unittest.TestCase):
                         nested.writestr('classes.dex',b'fixture strings only\n'+b'\n'.join(('Lorg/agentos/lab/'+c+';').encode() for c in ['TurnProcesses','HarnessContext','SkillCommunity','NativeBridge','PhoneNativeTools','ModelConnection']))
                     content=memory.getvalue()
                 z.writestr('SYSTEM_EXT/'+name,content)
+            for name in ('bin/claude', 'bin/claude-acp', 'bin/dsh', 'bin/dsh-acp', 'bin/taku-claude',
+                         'bin/taku-node', 'bin/ld-musl', 'bin/taku-prepare-acp', 'etc/taku-acp/modules.tar.gz',
+                         'etc/taku-acp/modules.sha256', 'etc/taku-acp/lib/libgcc_s.so.1',
+                         'etc/taku-acp/lib/libstdc++.so.6'):
+                z.writestr('SYSTEM_EXT/'+name,b'contract fixture only')
             for entry_path,entry_data in (extra_entries or {}).items():
                 z.writestr(entry_path,entry_data)
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'

@@ -1,0 +1,10 @@
+#!/system/bin/sh
+export HOME=/data/local/agentos/home
+export TMPDIR=/data/local/agentos/tmp
+export SSL_CERT_FILE=/system_ext/etc/codex/cacert.pem
+export NODE_EXTRA_CA_CERTS=/system_ext/etc/codex/cacert.pem
+export SHELL=/system/bin/sh
+export PATH=/data/local/agentos/bin:/system_ext/bin:/system/bin:/vendor/bin
+mkdir -p "$HOME" "$TMPDIR"
+exec /data/local/agentos/bin/bun \
+  /data/local/agentos/runtimes/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js "$@"

@@ -23,9 +23,11 @@ class AudioEngineService : Service(), LiveVideoHost {
     private val runtime = AudioRuntime(clock={SystemClock.elapsedRealtime()}) { request ->
         when (request.purpose) {
             "LIVE_TALK" -> when (request.profileId) {
-                AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request)
-                AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request)
                 // Read from the subscribed audio settings on every check: no I/O, and a change applies at once.
+                AudioProfiles.LIVE_GEMINI -> GeminiLiveDriver(this, request, liveHttp, LiveConnectCue(this),
+                    allowLockedRead = { AudioSettings.allowLockedReads(config) })
+                AudioProfiles.LIVE_GROK -> GrokLiveDriver(this, request, liveHttp, LiveConnectCue(this),
+                    allowLockedRead = { AudioSettings.allowLockedReads(config) })
                 AudioProfiles.LIVE_MOSS -> MossLiveDriver(this, request, liveHttp, LiveConnectCue(this),
                     allowLockedRead = { AudioSettings.allowLockedReads(config) },
                     screenshotsAllowed = { screenshotsAllowed() },

@@ -100,7 +100,7 @@ taku_call "$D" workspaces/inspectUi '{"threadId":"THREAD_ID","screenKey":"SCREEN
 taku_call "$D" workspaces/frame '{"threadId":"THREAD_ID","screenKey":"SCREEN_KEY","generation":"GENERATION","allocationId":"ALLOCATION_ID"}'
 ```
 
-`workspaces/frame` returns the workspace's current picture as `{width,height,displayId,frameSequence,frameBase64}` (JPEG; empty when no frame is ready), the same frame the conversation's mirror shows. Regions where Taku Vault filled a credential on that screen are covered with the same masks `observe_background` applies. `allocationId` is optional. Lease errors such as `SCREEN_CHANGED` follow the other workspace methods.
+`workspaces/frame` returns the workspace's current picture as `{width,height,displayId,frameSequence,frameBase64}` (JPEG; empty when no frame is ready), the same frame the conversation's mirror shows. Regions where Taku Vault filled a credential on that screen are covered with the same masks `observe_background` applies; a frame that cannot be masked is never returned, and the call fails with `VAULT_REDACTION_FAILED`. `allocationId` is optional. Lease errors such as `SCREEN_CHANGED` follow the other workspace methods.
 
 Copy all four identifiers from the same `workspaces/list` row. Use an unlocked owner's device. ADB shell, system, root, and platform-signed components can use both commands. Other Apps receive `WORKSPACE_PERMISSION_DENIED` even with a `taku.root` grant: the list names every conversation's screen and apps, and leases are not bound to third-party UIDs. The workspace must be live and under Agent control. The command also works on a ready workspace between turns.
 

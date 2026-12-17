@@ -110,6 +110,35 @@ public final class SessionRemovalsTest {
                     "only the latest target is retried after upgrade");
         }
     }
+    static void callCleanupAfterDelete() throws Exception {
+        Path path = Files.createTempDirectory("call-removal");
+        AtomicLong clock = new AtomicLong(1_000);
+        List<String> calls = new CopyOnWriteArrayList<>();
+        Fake fake = new Fake() {
+            public void deleteCalls(String thread) throws IOException {
+                calls.add(thread);
+                if (calls.size() == 1) throw new IOException("retry");
+            }
+        };
+        try (SessionRemovals store = store(path, fake, clock)) {
+            try { store.submit(id(4), "invalid"); throw new AssertionError(); }
+            catch (Exception expected) { check(calls.isEmpty(), "failed submission preserves calls"); }
+            store.submit(id(4), "archive"); cycle(store);
+            check(calls.isEmpty(), "archive preserves calls");
+            store.submit(id(5), "delete");
+            check(calls.isEmpty(), "acceptance alone preserves calls");
+            fake.queryFails = true; cycle(store);
+            check(calls.isEmpty(), "unconfirmed deletion preserves calls");
+            fake.queryFails = false; clock.addAndGet(30_000); cycle(store);
+            check(calls.equals(List.of(id(5))) && store.pending(id(5)), "failed call cleanup remains pending");
+        }
+        clock.addAndGet(30_000);
+        try (SessionRemovals store = store(path, fake, clock)) {
+            cycle(store);
+            check(calls.equals(List.of(id(5), id(5))) && store.query(id(5), "").getBoolean("completed"),
+                    "cleanup retries after restart");
+        }
+    }
     static void partialCleanupAndRestart() throws Exception {
         Path path = Files.createTempDirectory("removal-restart"); Fake fake = new Fake(); AtomicLong clock = new AtomicLong(1_000);
         fake.badCancel = id(2);
@@ -386,7 +415,7 @@ public final class SessionRemovalsTest {
         if (arguments.length > 0 && arguments[0].equals("empty-sessions")) {
             emptySessions(); System.out.println("Empty session removals: " + checks + " checks passed"); return;
         }
-        durableDedupAndUpgrade(); inFlightUpgrade(false); inFlightUpgrade(true); partialCleanupAndRestart();
+        callCleanupAfterDelete(); durableDedupAndUpgrade(); inFlightUpgrade(false); inFlightUpgrade(true); partialCleanupAndRestart();
         failedEnumerationAndQueries(); boundedWorkers(); locksAndCommands(); completedRetention(); abruptProcessRecovery();
         commandTimeoutInsideWorker(); overlappingFamilies(); corruptAndFailedPersistence();
         archivedGoalRevalidation();

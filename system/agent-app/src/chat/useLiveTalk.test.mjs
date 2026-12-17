@@ -71,6 +71,16 @@ function environment(t, threadId = '') {
   };
 }
 
+test('a late conversation binding after hangup still selects the hosted chat', async t => {
+  const env = environment(t);
+  await env.host.result.start();
+  env.emit(snapshot(null)); await env.settle();
+  env.emit(snapshot(null, false)); await env.settle();
+  env.emit(snapshot('saved-chat', false)); await env.settle();
+  assert.deepEqual(env.selected, ['saved-chat']);
+  assert.equal(env.host.result.active, false);
+});
+
 test('empty chat survives null thread and adopts its first lazily created conversation without stopping', async t => {
   const env = environment(t);
   await env.host.result.start();
@@ -139,10 +149,9 @@ test('an empty chat never adopts the conversation of a detached Live session', a
   // A later snapshot of the same session (new sequence) still does not pull the empty chat into it.
   env.emit({liveTalk: {...snapshot('island-thread').liveTalk, generation: 1, muted: true}}); await env.settle();
   assert.deepEqual(env.selected, []);
-  // Nor does the empty chat show or control it: its mic, video and stop act only on its own session.
+  // Nor does the empty chat show it full screen: the call stays the floating card.
   assert.equal(env.host.result.active, false);
-  env.host.result.stop(); await env.host.result.toggleMic(); await env.host.result.setVideo('screen'); await env.settle();
-  assert.deepEqual(env.actions, []);
+  assert.equal(env.host.result.floating, true);
 });
 
 test('a new empty chat does not take over the session an earlier empty chat adopted', async t => {
@@ -158,18 +167,28 @@ test('a new empty chat does not take over the session an earlier empty chat adop
   assert.deepEqual(env.selected, ['first-thread']);
 });
 
-test('switching conversations keeps Live Talk running for its own thread', async t => {
+test('switching conversations shows floating card and keeps Live controls usable across threads', async t => {
   const env = environment(t, 'current');
   env.emit(snapshot('current')); await env.settle();
+  assert.equal(env.host.result.fullscreen, true);
+  assert.equal(env.host.result.floating, false);
+  env.host.result.minimize(); await env.settle();
+  assert.equal(env.host.result.fullscreen, false);
+  assert.equal(env.host.result.floating, true);
   await env.host.result.toggleMic();
   env.host.threadId = 'next'; env.host.render(); await env.settle();
   assert.equal(env.host.result.active, false);
-  // Another conversation cannot stop or mute a session it does not own.
-  env.host.result.stop(); await env.host.result.toggleMic(); await env.settle();
-  assert.deepEqual(env.actions, [['assistant/live-set-mic', {sessionId: 'live-1', muted: true}]]);
-  env.host.threadId = 'current'; env.host.render(); await env.settle();
-  assert.equal(env.host.result.active, true);
-  assert.equal(env.host.result.state.sessionId, 'live-1');
+  assert.equal(env.host.result.open, true);
+  assert.equal(env.host.result.floating, true);
+  // Floating card controls act on the open call even while viewing another thread.
+  env.host.result.expand(); await env.settle();
+  assert.deepEqual(env.selected, ['current']);
+  assert.equal(env.host.result.fullscreen, true);
+  env.host.result.stop(); await env.settle();
+  assert.deepEqual(env.actions, [
+    ['assistant/live-set-mic', {sessionId: 'live-1', muted: true}],
+    ['assistant/live-stop', {sessionId: 'live-1'}],
+  ]);
 });
 
 test('a late closed snapshot cannot overwrite a newer session', async t => {

@@ -206,6 +206,33 @@ test('a snapshot carries a stored reaction onto the user message; none shows no 
   assert.deepEqual(users.map(block => block.reaction), ['👋', undefined]);
 });
 
+test('out-of-band session/liveCall upserts call record and updates title in place without breaking sequence', () => {
+  let state = reduceSessionBatch(initial(), [delta(1, 'Hello')]);
+  const call = {
+    callId: 'c-1', threadId: 'thread', title: '语音通话', startedAt: 1000, endedAt: 179000,
+    durationSec: 178, provider: 'grok-live', endReason: 'user_hangup',
+    transcript: [{role: 'assistant', text: '你好', at: 1000}, {role: 'user', text: '查天气', at: 2000}],
+  };
+  state = reduceSessionEvent(state, event(1, 'session/liveCall', {call}));
+  assert.equal(state.seq, 1);
+  assert.equal(state.needsResync, false);
+  const view1 = view(state);
+  const block1 = view1.blocks.find(b => b.liveCall?.callId === 'c-1');
+  assert.equal(block1?.liveCall?.title, '语音通话');
+  assert.equal(block1?.liveCall?.durationSec, 178);
+  assert.equal(block1?.liveCall?.transcript.length, 2);
+  // Replaying the identical call on stream reconnect (session/ready) does not bump revision.
+  const revBeforeReplay = state.revision;
+  state = reduceSessionEvent(state, event(1, 'session/liveCall', {call}));
+  assert.equal(state.revision, revBeforeReplay);
+  // Title update arrives asynchronously and replaces title in place (even across retainSessionBlocks).
+  state = reduceSessionEvent(state, event(1, 'session/liveCall', {call: {...call, title: '天气查询'}}));
+  const view2 = retainSessionBlocks(view(state), view1);
+  const block2 = view2.blocks.find(b => b.liveCall?.callId === 'c-1');
+  assert.equal(block2?.liveCall?.title, '天气查询');
+  assert.equal(view2.blocks.filter(b => b.liveCall?.callId === 'c-1').length, 1);
+});
+
 test('a reasoning summary streams by part into its own record and never into the answer', () => {
   let state = reduceSessionBatch(initial(), [
     event(1, 'item/started', {turnId: 'turn', item: reasoning([], {startedAtMs: 1000})}),
@@ -285,4 +312,20 @@ test('retained blocks notice a changed thinking and keep an unchanged one', () =
   const more = retainSessionBlocks(view(state), answering);
   assert.notEqual(more.blocks[0], answering.blocks[0]);
   assert.equal(more.blocks[0].thinking, answering.blocks[0].thinking);
+});
+
+test('reopening and replaying calls preserves message order and the native retry card', () => {
+  const failure = {id: 'failed', startedAt: 1700000100, status: 'failed', items: []};
+  const sideband = {task: {id: 'task', state: 'failed'}, runtime: {turnId: 'failed'}, request: {prompt: 'retry'}};
+  const before = {callId: 'old', startedAt: 1700000000000};
+  const after = {callId: 'new', startedAt: 1700000200000};
+  let state = reduceSessionEvent(initial(), snapshot(1, [failure]));
+  for (const call of [after, before, {...before, title: 'updated'}])
+    state = reduceSessionEvent(state, event(1, 'session/liveCall', {call}));
+  const turns = streamSessionRoot(state, sideband).thread.turns;
+  const reopened = reduceSessionEvent(initial(), snapshot(2, [turns[1], turns[2], turns[0]]));
+  for (const current of [state, reopened]) {
+    assert.deepEqual(current.turnIds, ['live-call:old', 'failed', 'live-call:new']);
+    assert.equal(projectSession(streamSessionRoot(current, sideband)).taskFailure?.prompt, 'retry');
+  }
 });

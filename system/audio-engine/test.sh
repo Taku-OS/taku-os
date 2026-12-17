@@ -41,7 +41,7 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # MossLiveDriver control flow against Android/socket/media fakes (CON-373 R1 regressions).
 "$KOTLINC" system/audio-engine/tests/live-driver/fakes/*.kt system/audio-engine/tests/live-driver/MossLiveDriverTest.kt system/audio-engine/tests/live-driver/MossLiveConnectTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
-  system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt \
+  system/audio-engine/src/org/agentos/audio/MossLiveDriver.kt system/audio-engine/src/org/agentos/audio/LiveDevicePrivacy.kt \
   system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/live-driver/MossLiveReconnectTest.kt \
   system/audio-engine/src/org/agentos/audio/LiveConnectTiming.kt system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
   system/audio-engine/src/org/agentos/audio/AudioParameters.kt \
@@ -56,7 +56,8 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
   system/audio-engine/tests/live-driver-basic/BasicLiveContextTest.kt \
   system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt \
   system/audio-engine/src/org/agentos/audio/GeminiLiveDriver.kt system/audio-engine/src/org/agentos/audio/GrokLiveDriver.kt \
-  system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
+  system/audio-engine/src/org/agentos/audio/LiveDevicePrivacy.kt system/audio-engine/src/org/agentos/audio/LiveLink.kt \
+  system/audio-engine/src/org/agentos/audio/LiveConnectCuePolicy.kt system/audio-engine/src/org/agentos/audio/LiveDuplex.kt \
   -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d $TESTS/basic-driver.jar
 "$JDK/bin/java" -cp $TESTS/basic-driver.jar:"$JSON_JAR" org.agentos.audio.BasicLiveContextTestKt
 # Live connect feedback: start cue once per session, dialing pulse rhythm, silence before capture (pure policy).

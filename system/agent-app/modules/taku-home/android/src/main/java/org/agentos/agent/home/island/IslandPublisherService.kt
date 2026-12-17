@@ -6,6 +6,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Binder
@@ -130,50 +134,113 @@ class IslandPublisherService : Service() {
   }
 
   private var liveFingerprint: String? = null
+  private var botAvatarIcon: Icon? = null
 
-  /** The Live capsule: its own notification, posted only while Live Talk runs without its chat. */
+  /**
+   * Renders the Taku Bot face (Figma 1725:3040, identical to `TakuBotAvatar.tsx`) so the compact
+   * island capsule, expanded island call card, and lock-screen call card share the exact same Bot
+   * avatar as the in-chat floating call card instead of the app launcher logo.
+   */
+  private fun liveBotAvatarIcon(): Icon = botAvatarIcon ?: run {
+    val size = 192
+    val scale = size / 80f
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val facePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = 0xFFF1F1F3.toInt()
+      style = Paint.Style.FILL
+    }
+    val faceRadius = 24f * scale
+    canvas.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), faceRadius, faceRadius, facePaint)
+    val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = 0xFF1B1B1B.toInt()
+      style = Paint.Style.FILL
+    }
+    // Looking up-right gaze (+11, -8) with two 10x24 pill eyes separated by 8 dp on an 80x80 face.
+    val cx = (40f + 11f) * scale
+    val cy = (40f - 8f) * scale
+    val eyeW = 10f * scale
+    val eyeH = 24f * scale
+    val gap = 8f * scale
+    val radius = 5f * scale
+    val left = RectF(cx - gap / 2f - eyeW, cy - eyeH / 2f, cx - gap / 2f, cy + eyeH / 2f)
+    val right = RectF(cx + gap / 2f, cy - eyeH / 2f, cx + gap / 2f + eyeW, cy + eyeH / 2f)
+    canvas.drawRoundRect(left, radius, radius, eyePaint)
+    canvas.drawRoundRect(right, radius, radius, eyePaint)
+    Icon.createWithBitmap(bitmap).also { botAvatarIcon = it }
+  }
+
+  /** The Live call card: its own notification, posted while Live Talk runs outside chat or locked (Spec B 2.4/2.5). */
   private fun publishLive(live: org.agentos.agent.home.assistant.LiveTalkSnapshot?) {
     if (live == null || !live.open) {
       if (liveFingerprint != null) runCatching { manager.cancel(LiveIslandCard.TAG, ID) }
       liveFingerprint = null
       return
     }
-    val view = LiveIslandCard.View(live.lifecycle, live.muted, live.speech, live.playback,
-      live.input?.text, live.output?.text, live.task?.state, live.video.source, live.video.active,
+    val labels = LiveIslandCard.Labels(
+      title = getString(org.agentos.agent.home.R.string.live_island_title),
+      open = getString(org.agentos.agent.home.R.string.live_island_open),
+      share = getString(org.agentos.agent.home.R.string.live_island_share),
+      stopShare = getString(org.agentos.agent.home.R.string.live_island_stop_share),
+      mute = getString(org.agentos.agent.home.R.string.live_island_mute),
+      unmute = getString(org.agentos.agent.home.R.string.live_island_unmute),
+      stop = getString(org.agentos.agent.home.R.string.live_island_stop),
+    )
+    val level = (live.levels.lastOrNull() ?: 0f).coerceIn(0f, 1f)
+    val view = LiveIslandCard.View(
+      sessionId = live.sessionId,
+      lifecycle = live.lifecycle,
+      connectedAt = live.connectedAt,
+      muted = live.muted,
+      speech = live.speech,
+      playback = live.playback,
+      level = level,
+      videoSource = live.video.source,
+      videoActive = live.video.active || live.video.phase == "switching",
+      screenShareSupported = live.capabilities.screenShare,
       // The lock as the system reports it now: Live Talk's own flag follows it only on its next check, and
-      // a capsule posted in between must not carry the transcript onto the lock screen.
-      live.video.masked, live.video.reason, live.connection.phase, live.error,
-      live.lockScreenMode || !org.agentos.agent.home.ScreenState.usable(this),
-      canOpen = live.threadId != null, zh = resources.configuration.locales[0].language == "zh")
+      // a card posted in between must not offer screen sharing on the lock screen.
+      locked = live.lockScreenMode || !org.agentos.agent.home.ScreenState.usable(this),
+      canOpen = live.threadId != null,
+      labels = labels,
+    )
     val payload = LiveIslandCard.payload(view)
     val actionIds = LiveIslandCard.actions(view)
-    val value = payload.toString() + LiveIslandCard.muteLabel(view) + live.threadId + live.sessionId
+    val value = payload.toString() + "|" + live.sessionId + "|" + live.threadId
     if (value == liveFingerprint) return
     val open = PendingIntent.getActivity(this, ID + 10, Intent().setClassName(packageName, "org.agentos.agent.MainActivity")
-      .putExtra("threadId", live.threadId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+      .putExtra("threadId", live.threadId)
+      .putExtra("openLive", true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     // Bound to this session; Mute carries the state its label offers, so a tap never toggles a newer state.
     fun broadcast(kind: String, code: Int) = PendingIntent.getBroadcast(this, ID + code,
-      Intent(this, IslandActionReceiver::class.java).setAction(kind).setData(Uri.parse("taku-island://$kind/live"))
+      Intent(this, IslandActionReceiver::class.java)
+        .setAction(kind)
         .putExtra(LiveIslandCard.EXTRA_SESSION, live.sessionId)
-        .apply { if (kind == LiveIslandCard.MUTE) putExtra(LiveIslandCard.EXTRA_MUTED, !live.muted) },
+        .apply {
+          // Mute and Share carry the state their button shows the user, so a late tap never toggles a newer state.
+          if (kind == LiveIslandCard.MUTE) putExtra(LiveIslandCard.EXTRA_MUTED, !live.muted)
+          if (kind == LiveIslandCard.SHARE) putExtra(LiveIslandCard.EXTRA_SHARING, !view.sharing)
+        }
+        .setData(Uri.parse("taku-island://$kind/${live.sessionId}")),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    val intents = mapOf(LiveIslandCard.OPEN to (LiveIslandCard.actionLabel(view, LiveIslandCard.OPEN) to open),
+    val intents = mapOf(
+      LiveIslandCard.OPEN to (LiveIslandCard.actionLabel(view, LiveIslandCard.OPEN) to open),
+      LiveIslandCard.SHARE to (LiveIslandCard.actionLabel(view, LiveIslandCard.SHARE) to broadcast(LiveIslandCard.SHARE, 13)),
       LiveIslandCard.MUTE to (LiveIslandCard.actionLabel(view, LiveIslandCard.MUTE) to broadcast(LiveIslandCard.MUTE, 11)),
-      LiveIslandCard.STOP to (LiveIslandCard.actionLabel(view, LiveIslandCard.STOP) to broadcast(LiveIslandCard.STOP, 12)))
+      LiveIslandCard.STOP to (LiveIslandCard.actionLabel(view, LiveIslandCard.STOP) to broadcast(LiveIslandCard.STOP, 12)),
+    )
     val actions = Bundle()
-    val icon = Icon.createWithResource(this, applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
-    val notification = Notification.Builder(this, CHANNEL).setSmallIcon(icon)
-      .setContentTitle(LiveIslandCard.title(view)).setContentText(LiveIslandCard.body(view).take(200))
-      // Until a Live session has its conversation there is nothing to open; an empty intent could
-      // reopen an unrelated chat. The capsule is re-posted once the conversation exists.
+    val smallIcon = Icon.createWithResource(this, applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
+    val avatarIcon = liveBotAvatarIcon()
+    val notification = Notification.Builder(this, CHANNEL).setSmallIcon(smallIcon)
+      .setContentTitle(labels.title)
       .apply { if (LiveIslandCard.canOpen(view)) setContentIntent(open) }
-      .setVisibility(if (view.locked) Notification.VISIBILITY_PUBLIC else Notification.VISIBILITY_PRIVATE)
-      .setPublicVersion(Notification.Builder(this, CHANNEL).setSmallIcon(icon).setContentTitle(if (view.zh) "Taku 实时语音" else "Taku Live")
-        .setContentText(if (view.zh) "解锁后可查看对话。" else "Unlock to view the conversation.").build())
-      .setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_SERVICE).setOngoing(true)
-      .setShortCriticalText(LiveIslandCard.status(view)).setRequestPromotedOngoing(true)
-    // Exactly the keys the payload declares: one missing action makes SystemUI reject the capsule.
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_CALL).setOngoing(true)
+      .setRequestPromotedOngoing(true)
+    // Exactly the keys the payload declares: one missing action makes SystemUI reject the card.
     for (id in actionIds) intents.getValue(id).let { (label, intent) ->
       val action = Notification.Action.Builder(null as Icon?, label, intent).build()
       actions.putParcelable(id, action)
@@ -181,7 +248,7 @@ class IslandPublisherService : Service() {
     }
     notification.addExtras(Bundle().apply {
       putString("taku.island.v2", payload.toString())
-      putBundle("taku.island.pics", Bundle().apply { putParcelable("taku", icon) })
+      putBundle("taku.island.pics", Bundle().apply { putParcelable("taku", avatarIcon) })
       putBundle("taku.island.actions", actions)
     })
     runCatching { manager.notify(LiveIslandCard.TAG, ID, notification.build()) }

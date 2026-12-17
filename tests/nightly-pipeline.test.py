@@ -2,6 +2,7 @@
 """Unit tests for scripts/nightly_pipeline.py and .github/workflows/taku-nightly.yml."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import http.server
 import importlib.util
@@ -873,6 +874,163 @@ class NightlyPipelineTests(unittest.TestCase):
                 ("GET", NP.PUBLIC_USER_AGENT, "no-cache"),
             ],
         )
+
+    def test_build_gsi_target_collects_four_dsu_files_and_cleans_upper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            base_dir = root / "base"
+            work_dir = root / "work"
+            build_number = "20261217090000"
+            dsu_dir = work_dir / "gsi_arm64/results/dsu"
+
+            @contextmanager
+            def fake_overlay(bdir: Path, name: str):
+                upper = bdir / name / "upper"
+                work = bdir / name / "work"
+                upper.mkdir(parents=True, exist_ok=True)
+                work.mkdir(parents=True, exist_ok=True)
+                (upper / "stale.txt").write_text("dirty", encoding="utf-8")
+                merged = bdir / name / "merged"
+                merged.mkdir(parents=True, exist_ok=True)
+                yield merged
+
+            def fake_docker(*, container_name, image, mounts, env, cmd, log_path, network="none", **kw):
+                self.assertEqual(env["GOMEMLIMIT"], "80GiB")
+                self.assertEqual(env["GOMAXPROCS"], "24")
+                self.assertEqual(env["GODEBUG"], "asyncpreemptoff=1")
+                self.assertEqual(env["TAKU_GSI_BUILD_NUMBER"], build_number)
+                dsu_dir.mkdir(parents=True, exist_ok=True)
+                stem = f"taku-gsi-arm64-{build_number}"
+                (dsu_dir / f"{stem}-dsu.zip").write_bytes(b"zip-data")
+                (dsu_dir / f"{stem}.system.img.gz").write_bytes(b"gz-data")
+                (dsu_dir / "dsu-manifest.json").write_text("{}", encoding="utf-8")
+                (dsu_dir / "SHA256SUMS").write_text("abcd  file\n", encoding="utf-8")
+
+            with mock.patch.object(NP, "_seal_emulator_input", return_value=root / "emu-input"), \
+                 mock.patch.object(NP, "overlay_mount", side_effect=fake_overlay), \
+                 mock.patch.object(NP, "_reset_patched_aosp_repos"), \
+                 mock.patch.object(NP, "docker_run_checked", side_effect=fake_docker):
+                out = NP.build_gsi_target(
+                    repo=repo,
+                    base_dir=base_dir,
+                    work_dir=work_dir,
+                    build_number=build_number,
+                    builder_image="img:1",
+                    asset_cache=root / "cache",
+                    appkit_archive="",
+                    sub_env={},
+                    status_cb=lambda *_a, **_k: None,
+                )
+
+            files = out["files"]
+            self.assertEqual(set(files.keys()), {"dsuZip", "systemImgGz", "dsuManifest", "dsuSha256Sums"})
+            self.assertEqual(files["dsuSha256Sums"]["r2RelKey"], "gsi_arm64/SHA256SUMS")
+            self.assertFalse((base_dir / "gsi_arm64/upper").exists())
+            self.assertFalse((base_dir / "gsi_arm64/work").exists())
+
+    def test_merge_latest_targets_and_per_target_dedup(self):
+        old_bid = "20261216180700-aaaaaaa"
+        new_bid = "20261217090000-bbbbbbb"
+        pruned_bid = "20261210000000-0000000"
+        existing_latest = {
+            "buildId": old_bid,
+            "sourceCommit": COMMIT_A,
+            "targets": {
+                "tokay": {
+                    "target": "tokay",
+                    "fullOta": {
+                        "filename": "TakuOS-nightly-tokay-20261216180700-full.zip",
+                        "url": f"https://nightly.taku.ai/builds/{old_bid}/tokay/full.zip",
+                        "bytes": 2992721727,
+                        "sha256": "5" * 64,
+                    },
+                    "recovery": {
+                        "filename": "TakuOS-nightly-tokay-20261216180700-recovery.zip",
+                        "url": f"https://nightly.taku.ai/builds/{old_bid}/tokay/recovery.zip",
+                        "bytes": 42023717,
+                        "sha256": "6" * 64,
+                    },
+                },
+                "emu64x": {
+                    "target": "emu64x",
+                    "imagesTarGz": {"url": f"https://nightly.taku.ai/builds/{pruned_bid}/emu64x/images.tar.gz"},
+                },
+            },
+        }
+        manifest_doc = {
+            "schema": "taku.nightly-latest/1",
+            "buildId": new_bid,
+            "buildNumber": "20261217090000",
+            "publishedAt": "2026-12-17T09:00:00Z",
+            "sourceCommit": COMMIT_B,
+            "manifestUrl": f"https://nightly.taku.ai/builds/{new_bid}/manifest.json",
+            "sha256SumsUrl": f"https://nightly.taku.ai/builds/{new_bid}/SHA256SUMS.txt",
+            "logUrl": f"https://nightly.taku.ai/logs/{new_bid}.log",
+            "targets": {
+                "gsi_arm64": {
+                    "target": "gsi_arm64",
+                    "sourceCommit": COMMIT_B,
+                    "dsuZip": {
+                        "filename": "taku-gsi-arm64-20261217090000-dsu.zip",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/taku-gsi-arm64-20261217090000-dsu.zip",
+                        "bytes": 10485760,
+                        "sha256": "1" * 64,
+                    },
+                    "systemImgGz": {
+                        "filename": "taku-gsi-arm64-20261217090000.system.img.gz",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/taku-gsi-arm64-20261217090000.system.img.gz",
+                        "bytes": 5242880,
+                        "sha256": "2" * 64,
+                    },
+                    "dsuManifest": {
+                        "filename": "dsu-manifest.json",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/dsu-manifest.json",
+                        "bytes": 512,
+                        "sha256": "3" * 64,
+                    },
+                    "dsuSha256Sums": {
+                        "filename": "SHA256SUMS",
+                        "url": f"https://nightly.taku.ai/builds/{new_bid}/gsi_arm64/SHA256SUMS",
+                        "bytes": 128,
+                        "sha256": "4" * 64,
+                    },
+                },
+            },
+        }
+        merged = NP._merge_latest_targets(manifest_doc, existing_latest, {old_bid, new_bid})
+        self.assertIn("tokay", merged["targets"])
+        self.assertEqual(merged["targets"]["tokay"]["sourceCommit"], COMMIT_A)
+        self.assertNotIn("emu64x", merged["targets"])
+        self.assertIn("gsi_arm64", merged["targets"])
+
+        notes = NP.render_nightly_release_notes(merged, "Taku-OS/taku-os")
+        self.assertIn("taku-gsi-arm64-20261217090000-dsu.zip", notes)
+        self.assertIn("taku-gsi-arm64-20261217090000.system.img.gz", notes)
+        self.assertIn("dsu-manifest.json", notes)
+        self.assertIn("SHA256SUMS", notes)
+
+        srv = MockR2Server()
+        try:
+            r2 = srv.client()
+            r2.put_bytes("latest.json", json.dumps(merged).encode("utf-8"))
+            skip_gsi = NP.trigger_build(
+                commit=COMMIT_B, ref="main", targets=["gsi_arm64"], force=False,
+                run_id="200-1", triggered_by="schedule", public_url="https://nightly.taku.ai",
+                r2=r2, token="tok",
+            )
+            self.assertEqual(skip_gsi["action"], "skipped-unchanged")
+
+            res_tokay = NP.trigger_build(
+                commit=COMMIT_B, ref="main", targets=["tokay"], force=False,
+                run_id="201-1", triggered_by="schedule", public_url="https://nightly.taku.ai",
+                r2=r2, token="tok",
+                api_call=lambda *_a, **_k: {"id": NP.INSTANCE_ID, "name": NP.INSTANCE, "status": "RUNNING"},
+            )
+            self.assertEqual(res_tokay["action"], "skipped-busy")
+        finally:
+            srv.close()
 
 
 if __name__ == "__main__":

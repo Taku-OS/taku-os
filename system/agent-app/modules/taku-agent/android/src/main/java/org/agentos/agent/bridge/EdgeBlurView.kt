@@ -25,9 +25,9 @@ import expo.modules.kotlin.views.ExpoView
  * (below it). A negative sharp edge turns that zone off. Android 13+ (RuntimeShader); older
  * versions draw the children unchanged.
  *
- * [glass] is the backdrop of a floating glass card (the composer's "+" menu, Figma GLASS frost):
- * inside that rounded rect the children are replaced by their Gaussian blur, sampled from beyond
- * the card's edge as a real backdrop would be; outside it nothing changes.
+ * [glass] is the backdrop of floating glass cards (the composer and its "+" menu, the Live call card;
+ * Figma GLASS frost): inside each rounded rect the children are replaced by their Gaussian blur,
+ * sampled from beyond the card's edge as a real backdrop would be; outside them nothing changes.
  *
  * [refraction] bends the children at the left and right edges, the Home feed's pinned-row lens
  * (taku-home `Shaders.edgeRefraction`, Figma "Taku · Edge Refraction": flare 0.25, dispersion 0.4,
@@ -43,7 +43,7 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
   var fade = true
   /** A uniform blur (σ dp) everywhere on top of the edge zones, e.g. under a long-press menu. */
   var uniformSigma = 0f
-  /** The glass card's backdrop: x, y, width, height, corner radius, σ, all dp; null for none. */
+  /** The glass cards' backdrops, six values each: x, y, width, height, corner radius, σ, all dp; null for none. */
   var glass: List<Float>? = null
   /** The Home pinned row's edge lens on both sides. */
   var refraction = false
@@ -93,12 +93,9 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
   @RequiresApi(Build.VERSION_CODES.TIRAMISU)
   private fun contentEffect(d: Float): RenderEffect? {
     val edges = edgeEffect(d)
-    val card = glass?.takeIf { it.size == 6 && it[2] > 0f && it[3] > 0f && it[5] > 0f } ?: return edges
-    // RenderEffect's blur takes a radius, σ = 0.57735 r + 0.5 (as the window backdrop converts it).
-    val radius = ((card[5] * d - 0.5f) / 0.57735f).coerceAtLeast(0f)
-    val blurred = if (edges == null) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
-      else RenderEffect.createBlurEffect(radius, radius, edges, Shader.TileMode.CLAMP)
-    fun mask(inside: Boolean, input: RenderEffect?): RenderEffect {
+    val cards = glass.orEmpty().chunked(6).filter { it.size == 6 && it[2] > 0f && it[3] > 0f && it[5] > 0f }
+    if (cards.isEmpty()) return edges
+    fun mask(card: List<Float>, inside: Boolean, input: RenderEffect?): RenderEffect {
       val masked = RenderEffect.createRuntimeShaderEffect(RuntimeShader(GLASS_MASK).apply {
         setFloatUniform("rect", card[0] * d, card[1] * d, card[2] * d, card[3] * d)
         setFloatUniform("radius", minOf(card[4], card[2] / 2f, card[3] / 2f) * d)
@@ -106,8 +103,15 @@ class EdgeBlurView(context: Context, appContext: AppContext) : ExpoView(context,
       }, "content")
       return input?.let { RenderEffect.createChainEffect(masked, it) } ?: masked
     }
-    // Premultiplied colours under complementary masks: their sum is the blur inside, the rest outside.
-    return RenderEffect.createBlendModeEffect(mask(false, edges), mask(true, blurred), BlendMode.PLUS)
+    // Premultiplied colours under complementary masks: each card's sum is the blur inside it and what
+    // the earlier cards left outside it. The cards never overlap, so each blurs the plain content.
+    return cards.fold(edges) { outside, card ->
+      // RenderEffect's blur takes a radius, σ = 0.57735 r + 0.5 (as the window backdrop converts it).
+      val radius = ((card[5] * d - 0.5f) / 0.57735f).coerceAtLeast(0f)
+      val blurred = if (edges == null) RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+        else RenderEffect.createBlurEffect(radius, radius, edges, Shader.TileMode.CLAMP)
+      RenderEffect.createBlendModeEffect(mask(card, false, outside), mask(card, true, blurred), BlendMode.PLUS)
+    }
   }
 
   @RequiresApi(Build.VERSION_CODES.TIRAMISU)
