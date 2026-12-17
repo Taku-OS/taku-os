@@ -183,7 +183,8 @@ export function parseConnectorDetail(value: unknown): ConnectorDetail {
  * new email, a direct message. One that `needsSetup` asks for settings the sheet has no fields
  * for; an Agent can still switch it on through the open-access interface.
  */
-export type ConnectorTrigger = {trigger: string; name: string; recommended: boolean; enabled: boolean; needsSetup: boolean};
+/** [feed]: the trigger's events become cards on the Home Feed; the others reach Taku through a subscription. */
+export type ConnectorTrigger = {trigger: string; name: string; recommended: boolean; enabled: boolean; needsSetup: boolean; feed: boolean};
 
 /** Reads the broker's trigger list for one app; malformed entries are dropped. */
 export function parseConnectorTriggers(value: unknown): ConnectorTrigger[] {
@@ -192,7 +193,8 @@ export function parseConnectorTriggers(value: unknown): ConnectorTrigger[] {
     const item = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
     if (typeof item.trigger !== 'string' || !item.trigger) return [];
     return [{trigger: item.trigger, name: typeof item.name === 'string' && item.name ? item.name : connectorToolLabel(item.trigger),
-      recommended: item.recommended === true, enabled: item.enabled === true, needsSetup: Array.isArray(item.requires) && item.requires.length > 0}];
+      recommended: item.recommended === true, enabled: item.enabled === true, needsSetup: Array.isArray(item.requires) && item.requires.length > 0,
+      feed: item.feed === true}];
   });
 }
 
@@ -205,6 +207,15 @@ export function connectorTriggerRows(triggers: readonly ConnectorTrigger[]): {ma
   const offered = triggers.filter(item => item.enabled || !item.needsSetup);
   const main = offered.filter(item => item.recommended), more = offered.filter(item => !item.recommended);
   return main.length ? {main, more, open: more.some(item => item.enabled)} : {main: more, more: [], open: false};
+}
+
+/**
+ * The note under an app's events: what switching one on leads to. Events that become Home Feed
+ * cards say so; the others reach Taku's conversation, which asks first; an app with both says both.
+ */
+export function connectorEventsNoteKey(triggers: readonly ConnectorTrigger[]): 'connectorEventsFeedNote' | 'connectorEventsNote' | 'connectorEventsMixedNote' {
+  const feed = triggers.some(item => item.feed), other = triggers.some(item => !item.feed);
+  return feed && other ? 'connectorEventsMixedNote' : feed ? 'connectorEventsFeedNote' : 'connectorEventsNote';
 }
 
 /** The message key for a trigger whose switch did not take. */

@@ -163,12 +163,32 @@ flowchart LR
 ```
 
 - **Triggers.** Nothing is reported until the user switches a trigger on (the app's sheet on the Connector page, or `connectors/trigger`); the gateway then queues that app's events for the account. See the [open-access skill](../system/assistant/assets/skills/taku-open-access/SKILL.md#connectors).
-- **Reading.** Nothing pushes to the phone. [`ConnectorEvents`](../system/assistant/broker/org/agentos/lab/ConnectorEvents.java) reads the queue on its own thread, only while a switched-on binding listens to `connector`: every three minutes when the account has a trigger on as far as the device knows, hourly otherwise (which is how a trigger switched on from another device is noticed). A failed read is retried further apart each time, up to 30 minutes. At most 200 events are read at a time.
+- **Reading.** Nothing pushes to the phone. [`ConnectorEvents`](../system/assistant/broker/org/agentos/lab/ConnectorEvents.java) reads the queue on its own thread: every three minutes while the account has a trigger on as far as the device knows; while none is known to be on, hourly and only if a switched-on binding listens to `connector` (which is how a trigger switched on from another device is noticed). A failed read is retried further apart each time, up to 30 minutes. At most 200 events are read at a time.
 - **Position.** How far the device has read is kept per Taku account (`connectors/events.json`, owner-only), stored after each page and then acknowledged to the gateway. An event is offered again only if the bus refused it (rate limit, full store) or the device stopped in between; the dedupe key `conn:<eventId>` makes a repeat a no-op. Another account signing in starts from the beginning of its own queue.
 - **What is dropped.** Events of an app outside the catalog or of a connection that is no longer the app's present one; events older than 24 hours when they are read (`stale`: the phone was off or nothing listened); events with a one-time code or credential in any text field (`one_time_code`, the same filter as text messages).
 - **Payload.** `matchKey` is the app id. The app's own data has no schema Taku controls, so it is copied within fixed bounds instead: text clipped to 600 characters, at most 24 keys and 8 list items a level, 4 levels, about 5,000 bytes, with `dataTruncated` when anything was left out. As with every source, the bus never reads it to decide anything.
 
-Publishing a Feed card from such an event is not part of this: a woken conversation works with the tools it has.
+- **Not an app's report.** The queue also carries notices about the triggers themselves (`composio.trigger.disabled`). They are never published; the account's triggers are listed again instead.
+- **Cut by the gateway.** The gateway keeps at most 12 KB of an event and sends a larger one as the first 8,000 characters of its JSON text. The reader takes the plain fields that can still be read from it (IDs, subject, sender, labels) and the event says `dataTruncated`.
+
+### Home Feed cards
+
+The same reader hands each event to [`ConnectorFeed`](../system/assistant/broker/org/agentos/lab/ConnectorFeed.java) before the bus, so cards need no binding and no conversation is woken for them. The bus is unchanged: it still routes by binding and never reads a payload.
+
+```mermaid
+flowchart LR
+    Reader["ConnectorEvents → Connectors.pull"] --> Cards["ConnectorFeed<br/>fixed rules, no model"]
+    Reader --> Sources["ProactiveEventSources.publish(broker, connector)"]
+    Cards -->|"feed/publish · feed/retract"| Feed["Home Feed<br/>content://org.agentos.agent.home-feed"]
+```
+
+- **Which events.** The four triggers the gateway recommends for the Feed: a new Gmail message, a Slack direct message, a Google Calendar event starting soon, a Notion page created. Not Gmail mail outside the inbox or filed as promotions, social or forums; not an event carrying a one-time code; not a calendar event already over when it is read.
+- **One item, one card.** The card's ID comes from the app and the ID of the thread, conversation, event or page (`rec.connector.<app id>.<20 hex>`), so a later event about the same one replaces its card through `feed/publish`. The same event offered twice publishes once.
+- **Leaving.** A card is withdrawn (`feed/retract`) when it expires (a day after a message or page arrived; when a calendar event ends, or 30 minutes after its start), when its trigger is switched off, when its app is disconnected, when another account signs in, and when its app already has three newer cards.
+- **Out of reach.** A card the Home Feed could not take is kept (`connectors/feed.json`, owner-only) and published at the next look, within three minutes; one it refuses as invalid is dropped.
+- **Reading it.** `connectors/feed` lists what each card is about; the cards themselves are read with `feed/list` and `feed/get`.
+
+Whether an event deserves a card is decided by these fixed rules. A model's judgment, follow-up items and learning from what the user does with a card are not part of this.
 
 ## Sender selectors
 
@@ -241,7 +261,7 @@ Taku Agent (`system/agent-app`) reaches the bus through the Assistant gateway's 
 | **Quiet hours** | `set {id, doNotDisturb}` on every standing binding, `doNotDisturb:null` to switch them off. The bus keeps one window per binding: the page shows one window only while all of them carry the same one, and otherwise says how many differ |
 | **New schedule** | `set {threadId, cron:{expr}, label?, instructions}` for every day, weekdays or chosen weekdays at a time |
 | **Delete subscription** | `delete {id}` |
-| An event's switch in an app's sheet on the **Connector** page | The `connectors` action's `trigger {id, trigger, enabled}`; switching one on first makes sure a `connector` binding covers the app, creating `set {threadId: TAKU's conversation, source:"connector", matchKey: app id, cadence:"batch"` of 5 minutes or 1 minute of silence`, authorization:"proposal", permissionMode:"readOnly"}` when none does. The binding shows on this page under other subscriptions |
+| An event's switch in an app's sheet on the **Connector** page | The `connectors` action's `trigger {id, trigger, enabled}`; for a trigger that makes no Home Feed card, switching it on first makes sure a `connector` binding covers the app, creating `set {threadId: TAKU's conversation, source:"connector", matchKey: app id, cadence:"batch"` of 5 minutes or 1 minute of silence`, authorization:"proposal", permissionMode:"readOnly"}` when none does. The binding shows on this page under other subscriptions |
 | A proposal card's **Confirm** / **Dismiss** (in the chat and under "Waiting for you") | `confirm {taskId}` / `decline {taskId}`; after a confirm the card follows the queued job with `readTaskDetail` until it ends |
 | A proposal card's **Later** | Nothing: the card folds on that device for up to an hour and unfolds again. The proposal stays `proposed`, keeps its 24-hour expiry and is still listed by `proposals` |
 

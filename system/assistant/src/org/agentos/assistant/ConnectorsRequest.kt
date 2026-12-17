@@ -14,11 +14,12 @@ internal object ConnectorsRequest {
      */
     @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit", "triggers", "trigger")
     /**
-     * What an Agent can also do: find a connected app's tools and run one. A caller cannot say the
-     * user confirmed: a tool whose permission is `ask` runs only from a conversation, where the
-     * broker shows the confirmation card itself.
+     * What an Agent can also do: find a connected app's tools and run one, and read which Home Feed
+     * cards were made from the apps' events (`feed`; the cards themselves are the Home Feed's). A
+     * caller cannot say the user confirmed: a tool whose permission is `ask` runs only from a
+     * conversation, where the broker shows the confirmation card itself.
      */
-    @JvmField val OPERATIONS: Set<String> = PAGE_OPERATIONS + setOf("tools", "execute")
+    @JvmField val OPERATIONS: Set<String> = PAGE_OPERATIONS + setOf("tools", "execute", "feed")
     private val ID = Regex("[a-z][a-z0-9-]{1,39}")
     private val TOOL = Regex("[A-Za-z0-9_]{2,160}")
     private val RISKS = setOf("read", "write", "high_risk")
@@ -30,7 +31,7 @@ internal object ConnectorsRequest {
     fun request(operation: String, input: JSONObject): JSONObject {
         if (operation !in OPERATIONS) throw IOException("UNSUPPORTED_CONNECTOR_ACTION")
         val allowed = when (operation) {
-            "list" -> emptySet()
+            "list", "feed" -> emptySet()
             "connect", "disconnect", "detail", "triggers" -> setOf("id")
             "trigger" -> setOf("id", "trigger", "enabled", "config")
             "permit" -> setOf("id", "risk", "policy")
@@ -39,7 +40,7 @@ internal object ConnectorsRequest {
         }
         for (key in input.keys()) if (key !in allowed) throw IOException("UNSUPPORTED_PARAMETER")
         val request = JSONObject().put("op", "connectors").put("action", operation)
-        if (operation == "list") return request
+        if (operation == "list" || operation == "feed") return request
         val id = input.opt("id") as? String ?: throw IOException("INVALID_ARGUMENT")
         if (!ID.matches(id)) throw IOException("INVALID_ARGUMENT")
         request.put("id", id)

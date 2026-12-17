@@ -62,6 +62,7 @@ public final class ProactiveEventSourcesTest {
             calendar(new File(root, "calendar"));
             subagent(new File(root, "subagent"));
             memoryNudge(new File(root, "nudge"));
+            connector(new File(root, "connector"));
             unauthorized(new File(root, "unauthorized"));
             endToEndWake(new File(root, "e2e"));
         } finally {
@@ -83,6 +84,32 @@ public final class ProactiveEventSourcesTest {
             check(ProactiveEventSources.takuPackage(pkg), pkg + " is Taku itself");
         for (String pkg : new String[]{"com.tencent.mm", "org.agentosx.app", "org.takuya.app"})
             check(!ProactiveEventSources.takuPackage(pkg), pkg + " is not Taku");
+    }
+
+    /** What a connected app reported, as the queue's reader hands it on (Connectors.pull). */
+    static void connector(File root) throws Exception {
+        ProactiveEvents events = open(root);
+        bind(events, A, "connector", "gmail");
+        check(events.bound("connector") && !events.bound("sms"), "A binding on connector is what has the queue read for the bus");
+        JSONObject report = new JSONObject().put("app", "gmail").put("appName", "Gmail").put("trigger", "GMAIL_NEW_GMAIL_MESSAGE").put("eventId", "wh_1")
+                .put("eventType", "composio.trigger.message").put("occurredAt", now() - 1000).put("receivedAt", now())
+                .put("payload", new JSONObject().put("subject", "Quarterly report").put("message_text", "x".repeat(2000)).put("nested", new JSONObject().put("deep", "kept")));
+        JSONObject first = events.connectorEvent(report);
+        check(!first.getBoolean("duplicate") && first.getInt("deliveries") == 1 && events.connectorEvent(report).getBoolean("duplicate"), "The event ID makes a repeat a no-op");
+        JSONObject stored = payload(events, first.getString("eventId"));
+        check(stored.getString("app").equals("gmail") && stored.getString("trigger").equals("GMAIL_NEW_GMAIL_MESSAGE") && stored.getJSONObject("data").getString("subject").equals("Quarterly report")
+                && stored.getJSONObject("data").getString("message_text").length() <= ProactiveEventSources.CONNECTOR_TEXT && stored.getBoolean("dataTruncated")
+                && stored.getJSONObject("data").getJSONObject("nested").getString("deep").equals("kept"), "The app's data is copied within bounds, and says when text was cut");
+        JSONObject cut = events.connectorEvent(new JSONObject(report.toString()).put("eventId", "wh_2").put("payloadTruncated", true).put("payload", new JSONObject().put("subject", "Big letter")));
+        check(payload(events, cut.getString("eventId")).getBoolean("dataTruncated"), "A payload the gateway cut says data was left out");
+        check(!payload(events, events.connectorEvent(new JSONObject(report.toString()).put("eventId", "wh_3").put("payload", new JSONObject().put("subject", "Short"))).getString("eventId")).has("dataTruncated"),
+                "A small payload is whole");
+        check(events.connectorEvent(new JSONObject(report.toString()).put("eventId", "wh_4").put("receivedAt", now() - ProactiveEventSources.CONNECTOR_MAX_AGE_MS - 1)).getString("reason").equals("stale"),
+                "An event read more than a day late is not announced");
+        check(events.connectorEvent(new JSONObject(report.toString()).put("eventId", "wh_5").put("payload", new JSONObject().put("subject", "Your verification code is 482913")))
+                .getString("reason").equals("one_time_code"), "An event carrying a one-time code is dropped");
+        rejects("EVENT_FIELD_INVALID", () -> events.connectorEvent(new JSONObject(report.toString()).put("app", "Not An App")));
+        rejects("EVENT_PRODUCER_NOT_AUTHORIZED", () -> produce(events, MEMORY, "connector", report));
     }
 
     static JSONObject notice(String pkg, String key, String title, String text) throws Exception {

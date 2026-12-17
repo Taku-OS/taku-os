@@ -1,0 +1,550 @@
+[
+  {
+    "schema": "taku.feed-card/1",
+    "layout": {
+      "surface": "card",
+      "span": "full"
+    },
+    "summary": "Ada Lovelace: Quarterly report",
+    "createdAt": 1797494400000,
+    "pinned": false,
+    "pin": {
+      "icon": {
+        "glyph": "chat",
+        "kind": "pixel"
+      },
+      "label": "Gmail",
+      "detail": "Quarterly report"
+    },
+    "ui": {
+      "catalog": "taku-feed-1",
+      "state": {},
+      "spec": {
+        "root": "card",
+        "elements": {
+          "quoted": {
+            "children": [
+              "from",
+              "incoming"
+            ],
+            "type": "Column",
+            "props": {
+              "padding": 12,
+              "gap": 4
+            }
+          },
+          "incoming": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "secondary",
+              "variant": "body-md",
+              "text": "Numbers attached. Please review by Friday.",
+              "lines": 4
+            }
+          },
+          "quote": {
+            "children": ["quoted"],
+            "type": "Inset",
+            "props": {}
+          },
+          "buttons": {
+            "children": [
+              "open",
+              "go"
+            ],
+            "type": "Row",
+            "props": {"gap": 8}
+          },
+          "go": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "flex": 1,
+              "variant": "primary",
+              "icon": "sparkle",
+              "label": "Ask Taku"
+            },
+            "on": {"press": {
+              "action": "dispatch",
+              "params": {"actionId": "go"}
+            }}
+          },
+          "header": {
+            "children": [],
+            "type": "AppHeader",
+            "props": {
+              "trailing": "Ada Lovelace",
+              "icon": "asset:feed/icons/sparkle-8.svg",
+              "title": "Gmail"
+            }
+          },
+          "from": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "tertiary",
+              "variant": "body-sm-medium",
+              "text": "From Ada Lovelace"
+            }
+          },
+          "title": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "primary",
+              "variant": "body-lg-medium",
+              "text": "Quarterly report",
+              "lines": 2
+            }
+          },
+          "open": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "flex": 1,
+              "variant": "secondary",
+              "label": "Open"
+            },
+            "on": {"press": {
+              "action": "dispatch",
+              "params": {"actionId": "open"}
+            }}
+          },
+          "card": {
+            "children": [
+              "header",
+              "title",
+              "quote",
+              "buttons"
+            ],
+            "type": "Column",
+            "props": {"gap": 12}
+          }
+        }
+      }
+    },
+    "rank": 1.167974944,
+    "id": "rec.connector.gmail.14385705ad235a9e55db",
+    "source": {
+      "app": "Gmail",
+      "icon": "asset:feed/icons/sparkle-8.svg",
+      "id": "agent"
+    },
+    "actions": {
+      "go": {
+        "label": "Ask Taku",
+        "intent": {
+          "type": "ask-taku",
+          "prompt": "Read the latest message in this Gmail thread (thread ID 18f0a1b2c3d4e5f6) with the Gmail connector, then tell me what it needs from me and draft a reply if one is needed. Subject: Quarterly report. From: Ada Lovelace."
+        }
+      },
+      "open": {
+        "label": "Open",
+        "intent": {
+          "type": "open-url",
+          "url": "https://mail.google.com/mail/#all/18f0a1b2c3d4e5f6"
+        }
+      }
+    },
+    "expiresAt": 1797580800000
+  },
+  {
+    "schema": "taku.feed-card/1",
+    "layout": {
+      "surface": "card",
+      "span": "full"
+    },
+    "summary": "Direct message from Grace",
+    "createdAt": 1797494400000,
+    "pinned": false,
+    "pin": {
+      "icon": {
+        "glyph": "chat",
+        "kind": "pixel"
+      },
+      "label": "Slack",
+      "detail": "Direct message from Grace"
+    },
+    "ui": {
+      "catalog": "taku-feed-1",
+      "state": {},
+      "spec": {
+        "root": "card",
+        "elements": {
+          "quoted": {
+            "children": [
+              "from",
+              "incoming"
+            ],
+            "type": "Column",
+            "props": {
+              "padding": 12,
+              "gap": 4
+            }
+          },
+          "incoming": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "secondary",
+              "variant": "body-md",
+              "text": "Can you look at the deploy?",
+              "lines": 4
+            }
+          },
+          "quote": {
+            "children": ["quoted"],
+            "type": "Inset",
+            "props": {}
+          },
+          "buttons": {
+            "children": [
+              "open",
+              "go"
+            ],
+            "type": "Row",
+            "props": {"gap": 8}
+          },
+          "go": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "flex": 1,
+              "variant": "primary",
+              "icon": "sparkle",
+              "label": "Ask Taku"
+            },
+            "on": {"press": {
+              "action": "dispatch",
+              "params": {"actionId": "go"}
+            }}
+          },
+          "header": {
+            "children": [],
+            "type": "AppHeader",
+            "props": {
+              "icon": "asset:feed/icons/sparkle-8.svg",
+              "title": "Slack"
+            }
+          },
+          "from": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "tertiary",
+              "variant": "body-sm-medium",
+              "text": "Grace"
+            }
+          },
+          "title": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "primary",
+              "variant": "body-lg-medium",
+              "text": "Direct message from Grace",
+              "lines": 2
+            }
+          },
+          "open": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "flex": 1,
+              "variant": "secondary",
+              "label": "Open"
+            },
+            "on": {"press": {
+              "action": "dispatch",
+              "params": {"actionId": "open"}
+            }}
+          },
+          "card": {
+            "children": [
+              "header",
+              "title",
+              "quote",
+              "buttons"
+            ],
+            "type": "Column",
+            "props": {"gap": 12}
+          }
+        }
+      }
+    },
+    "rank": 1.167974944,
+    "id": "rec.connector.slack.fe70b701ad71686ee3f5",
+    "source": {
+      "app": "Slack",
+      "icon": "asset:feed/icons/sparkle-8.svg",
+      "id": "agent"
+    },
+    "actions": {
+      "go": {
+        "label": "Ask Taku",
+        "intent": {
+          "type": "ask-taku",
+          "prompt": "Read my recent direct messages with Grace in Slack (channel D024BE91L) with the Slack connector, then tell me what needs an answer and draft one."
+        }
+      },
+      "open": {
+        "label": "Open",
+        "intent": {
+          "type": "open-url",
+          "url": "https://slack.com/app_redirect?channel=D024BE91L"
+        }
+      }
+    },
+    "expiresAt": 1797580800000
+  },
+  {
+    "schema": "taku.feed-card/1",
+    "layout": {
+      "surface": "card",
+      "span": "full"
+    },
+    "summary": "Design review · Starts at 08:10 · Room 4",
+    "createdAt": 1797494400000,
+    "pinned": false,
+    "pin": {
+      "icon": {
+        "glyph": "pin",
+        "kind": "pixel"
+      },
+      "label": "Google Calendar",
+      "detail": "Design review"
+    },
+    "ui": {
+      "catalog": "taku-feed-1",
+      "state": {},
+      "spec": {
+        "root": "card",
+        "elements": {
+          "buttons": {
+            "children": [
+              "open",
+              "go"
+            ],
+            "type": "Row",
+            "props": {"gap": 8}
+          },
+          "go": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "flex": 1,
+              "variant": "primary",
+              "icon": "sparkle",
+              "label": "Help me prepare"
+            },
+            "on": {"press": {
+              "action": "dispatch",
+              "params": {"actionId": "go"}
+            }}
+          },
+          "header": {
+            "children": [],
+            "type": "AppHeader",
+            "props": {
+              "trailing": "08:10",
+              "icon": "asset:feed/icons/sparkle-8.svg",
+              "title": "Google Calendar"
+            }
+          },
+          "detail": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "tertiary",
+              "variant": "body-md",
+              "text": "Starts at 08:10 · Room 4",
+              "lines": 2
+            }
+          },
+          "title": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "primary",
+              "variant": "body-lg-medium",
+              "text": "Design review",
+              "lines": 2
+            }
+          },
+          "open": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "flex": 1,
+              "variant": "secondary",
+              "label": "Open"
+            },
+            "on": {"press": {
+              "action": "dispatch",
+              "params": {"actionId": "open"}
+            }}
+          },
+          "card": {
+            "children": [
+              "header",
+              "title",
+              "detail",
+              "buttons"
+            ],
+            "type": "Column",
+            "props": {"gap": 12}
+          }
+        }
+      }
+    },
+    "rank": 1.267974944,
+    "id": "rec.connector.google-calendar.94091c3f385015188911",
+    "source": {
+      "app": "Google Calendar",
+      "icon": "asset:feed/icons/sparkle-8.svg",
+      "id": "agent"
+    },
+    "actions": {
+      "go": {
+        "label": "Help me prepare",
+        "intent": {
+          "type": "ask-taku",
+          "prompt": "Help me prepare for this event: Design review, starting at 08:10, at Room 4. Read its details with the Google Calendar connector first (event ID evt_1), then tell me what I should have ready."
+        }
+      },
+      "open": {
+        "label": "Open",
+        "intent": {
+          "type": "open-url",
+          "url": "https://calendar.google.com/calendar/event?eid=abc"
+        }
+      }
+    },
+    "expiresAt": 1797496800000
+  },
+  {
+    "schema": "taku.feed-card/1",
+    "layout": {
+      "surface": "card",
+      "span": "full"
+    },
+    "summary": "Launch plan · New page in Notion",
+    "createdAt": 1797494400000,
+    "pinned": false,
+    "pin": {
+      "icon": {
+        "glyph": "list",
+        "kind": "pixel"
+      },
+      "label": "Notion",
+      "detail": "Launch plan"
+    },
+    "ui": {
+      "catalog": "taku-feed-1",
+      "state": {},
+      "spec": {
+        "root": "card",
+        "elements": {
+          "buttons": {
+            "children": [
+              "open",
+              "go"
+            ],
+            "type": "Row",
+            "props": {"gap": 8}
+          },
+          "go": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "flex": 1,
+              "variant": "primary",
+              "icon": "sparkle",
+              "label": "Summarize it"
+            },
+            "on": {"press": {
+              "action": "dispatch",
+              "params": {"actionId": "go"}
+            }}
+          },
+          "header": {
+            "children": [],
+            "type": "AppHeader",
+            "props": {
+              "icon": "asset:feed/icons/sparkle-8.svg",
+              "title": "Notion"
+            }
+          },
+          "detail": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "tertiary",
+              "variant": "body-md",
+              "text": "New page in Notion",
+              "lines": 2
+            }
+          },
+          "title": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "primary",
+              "variant": "body-lg-medium",
+              "text": "Launch plan",
+              "lines": 2
+            }
+          },
+          "open": {
+            "children": [],
+            "type": "Button",
+            "props": {
+              "flex": 1,
+              "variant": "secondary",
+              "label": "Open"
+            },
+            "on": {"press": {
+              "action": "dispatch",
+              "params": {"actionId": "open"}
+            }}
+          },
+          "card": {
+            "children": [
+              "header",
+              "title",
+              "detail",
+              "buttons"
+            ],
+            "type": "Column",
+            "props": {"gap": 12}
+          }
+        }
+      }
+    },
+    "rank": 1.1379749440000002,
+    "id": "rec.connector.notion.10eb09b5f1b795705935",
+    "source": {
+      "app": "Notion",
+      "icon": "asset:feed/icons/sparkle-8.svg",
+      "id": "agent"
+    },
+    "actions": {
+      "go": {
+        "label": "Summarize it",
+        "intent": {
+          "type": "ask-taku",
+          "prompt": "Read this new Notion page with the Notion connector and summarize it for me: Launch plan (page ID 3f1c2b6a-0000-4000-8000-000000000001)."
+        }
+      },
+      "open": {
+        "label": "Open",
+        "intent": {
+          "type": "open-url",
+          "url": "https://www.notion.so/Launch-plan-3f1c"
+        }
+      }
+    },
+    "expiresAt": 1797580800000
+  }
+]

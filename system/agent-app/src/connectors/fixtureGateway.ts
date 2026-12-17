@@ -84,7 +84,7 @@ export function createFixtureConnectorGateway(variant: FixtureConnectorVariant =
     },
     async triggers(id): Promise<ConnectorTrigger[]> {
       if (find(id)?.state !== 'connected') throw new Error('NOT_CONNECTED');
-      return triggers.map(([name, label, recommended, needsSetup]) => ({trigger: slug(id, name), name: label, recommended, enabled: switchedOn.has(slug(id, name)), needsSetup}));
+      return triggers.map(([name, label, recommended, needsSetup]) => ({trigger: slug(id, name), name: label, recommended, enabled: switchedOn.has(slug(id, name)), needsSetup, feed: recommended}));
     },
     async setTrigger(_id, trigger, enabled) {
       if (faults.trigger) throw faults.trigger();

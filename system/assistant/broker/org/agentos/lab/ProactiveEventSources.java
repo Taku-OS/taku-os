@@ -306,8 +306,8 @@ final class ProactiveEventSources {
     /**
      * An event of an app the user connected. The app's own data is whatever that service sends, so
      * it is copied within fixed bounds rather than by a schema: text clipped, lists and objects cut
-     * short, nesting limited, {@code dataTruncated} when anything was left out. An agent that needs
-     * the whole item reads it with the app's connector tools.
+     * short, nesting limited, {@code dataTruncated} when anything was left out, here or by the
+     * gateway's own size limit. An agent that needs the whole item reads it with the app's connector tools.
      *
      * Like text messages, an event that carries a one-time code or a credential is dropped whole.
      */
@@ -320,6 +320,8 @@ final class ProactiveEventSources {
         boolean[] flags = new boolean[2];
         Object data = bounded(in.opt("payload"), 0, room, flags);
         if (flags[1]) return Normalized.skip("one_time_code");
+        // The gateway cut the payload for its size before the phone read it: what is here is only what could still be read.
+        if (in.optBoolean("payloadTruncated")) flags[0] = true;
         JSONObject payload = new JSONObject().put("app", app).put("appName", clip(in.optString("appName"), MAX_NAME, false))
                 .put("trigger", clip(in.optString("trigger"), MAX_NAME, false)).put("eventType", clip(in.optString("eventType"), MAX_NAME, false))
                 .put("occurredAt", in.optLong("occurredAt")).put("receivedAt", received)

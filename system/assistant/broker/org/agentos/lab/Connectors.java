@@ -33,7 +33,8 @@ import org.json.JSONObject;
  * the user started but has not finished, and the permissions the user chose for an app's tools.
  * It belongs to one Taku account: another account signing in starts from nothing. Beside it,
  * {@code threads.json} lists the conversations that ran a connected app's tool ({@link #recordUse}),
- * and {@code events.json} holds how far this device has read the account's event queue ({@link #pull}).
+ * {@code events.json} holds how far this device has read the account's event queue ({@link #pull}),
+ * and {@code feed.json} what the Home Feed cards made from those events show ({@link ConnectorFeed}).
  *
  * Gateway contract (Taku Workers, Composio gateway v1):
  * <ul>
@@ -52,6 +53,8 @@ import org.json.JSONObject;
  *     Disconnecting an app removes its triggers at the gateway.</li>
  * <li>{@code GET v1/events?after=<seq>&limit=}: {@code data.events[]} of {@code seq, eventId, connectionRef, toolkit, triggerSlug,
  *     eventType, payload, occurredAt, receivedAt}, oldest first, with {@code data.hasMore}; kept seven days.
+ *     What an app reported has {@code eventType composio.trigger.message}. A payload above 12 KB arrives as
+ *     {@code {truncated, originalBytes, preview}} instead: {@code preview} is the first 8,000 characters of its JSON text.
  *     {@code POST v1/events/ack {upToSeq}} marks them read.</li>
  * </ul>
  * Answers other than the projection are enveloped: {@code {ok, kind, data}} or {@code {ok: false, kind, error: {message, hint}}}.
@@ -166,6 +169,8 @@ final class Connectors {
     /** Guards {@code state.json}; never held across a network request, so a slow tool does not block the page. */
     private final Object stateLock = new Object();
     private volatile Checked checked;
+    /** Where events also become Home Feed cards; none until {@link #attach} (and in tests that do not look at cards). */
+    private volatile ConnectorFeed feed;
 
     Connectors(String workerBase, TakuProxyRelay.TokenSupplier tokens, File directory, Clock clock) {
         this.base = workerBase.replaceAll("/+$", "") + GATEWAY_PATH;
@@ -193,8 +198,8 @@ final class Connectors {
 
     /**
      * {@code list [refresh]}, {@code connect id}, {@code disconnect id}, {@code tools id [query] [limit]},
-     * {@code execute id tool arguments [confirmed] [target]}, {@code triggers id}, {@code trigger id trigger enabled [config]}.
-     * Failures are {@link Failure} with a code.
+     * {@code execute id tool arguments [confirmed] [target]}, {@code triggers id}, {@code trigger id trigger enabled [config]},
+     * {@code feed}. Failures are {@link Failure} with a code.
      */
     JSONObject control(JSONObject input) throws Exception {
         String action = input.optString("action", "list");
@@ -207,6 +212,7 @@ final class Connectors {
             case "tools": return tools(find(input), input.optString("query"), input.optInt("limit", 20));
             case "triggers": return triggers(find(input));
             case "trigger": return trigger(find(input), text(input, "trigger", 160), input.optBoolean("enabled"), input.optJSONObject("config"));
+            case "feed": return feedCards();
             case "execute": {
                 JSONObject arguments = input.optJSONObject("arguments");
                 return execute(find(input), text(input, "tool", 160), arguments == null ? new JSONObject() : arguments,
@@ -413,6 +419,8 @@ final class Connectors {
             if (attempt >= 8) throw new Failure("GATEWAY_ERROR", "The connection could not be removed");
         }
         checked = null;
+        ConnectorFeed cards = feed;
+        if (cards != null) cards.forget(account, app.id, null);
         return new JSONObject().put("id", app.id).put("state", "available");
     }
 
@@ -591,7 +599,8 @@ final class Connectors {
      * What a connected app can report to Taku when it happens there (a new email, a direct message):
      * each trigger with its name, whether it is switched on for the app's connection, and
      * {@code recommended} for the few the gateway suggests. {@code requires} names the settings a
-     * trigger cannot be switched on without; {@code config} is what a switched-on one was given.
+     * trigger cannot be switched on without; {@code config} is what a switched-on one was given;
+     * {@code feed} marks the triggers whose events become Home Feed cards ({@link ConnectorFeed}).
      * {@code enabledTotal} counts the account's switched-on triggers across apps, out of {@code limit}.
      */
     private JSONObject triggers(App app) throws Exception {
@@ -603,7 +612,8 @@ final class Connectors {
             JSONObject type = types.getJSONObject(index);
             String slug = type.optString("slug");
             JSONObject row = new JSONObject().put("trigger", slug).put("name", clipped(type.optString("name", slug), 120))
-                    .put("description", clipped(type.optString("description"), 400)).put("recommended", type.optBoolean("recommended"));
+                    .put("description", clipped(type.optString("description"), 400)).put("recommended", type.optBoolean("recommended"))
+                    .put("feed", ConnectorFeed.TRIGGERS.contains(slug.toUpperCase(Locale.ROOT)));
             JSONObject on = null;
             for (int at = 0; at < active.length() && on == null; at++) if (matches(active.getJSONObject(at), connection, slug)) on = active.getJSONObject(at);
             row.put("enabled", on != null);
@@ -653,6 +663,8 @@ final class Connectors {
                 left--;
             }
             expect(account, left);
+            ConnectorFeed cards = feed;
+            if (cards != null) cards.forget(account, app.id, trigger);
         }
         return new JSONObject().put("id", app.id).put("trigger", trigger).put("enabled", enabled);
     }
@@ -715,7 +727,13 @@ final class Connectors {
      * the device has read is stored after every page, then acknowledged to the gateway, so an event
      * is handed on again only when the sink refused it or the device stopped in between; the sink
      * tells repeats apart by {@code eventId}. An event of an app that is no longer connected, or of
-     * a connection other than the app's present one, is passed over.
+     * a connection other than the app's present one, is passed over, and so is anything that is not
+     * an app's report ({@code composio.trigger.message}), such as the notice that a trigger was
+     * disabled, after which the account's triggers are listed again. A payload the gateway cut for
+     * its size is handed on as the few plain fields still readable in what is left of it
+     * ({@link #recovered}), with {@code payloadTruncated}.
+     *
+     * Each event also goes to the Home Feed's cards first, when they are attached ({@link ConnectorFeed}).
      *
      * At most {@value #EVENT_PAGES} pages are read at a time; the rest waits for the next call.
      *
@@ -733,6 +751,8 @@ final class Connectors {
         Map<String, String> connections = null;
         Exception refused = null;
         int handed = 0;
+        boolean triggersChanged = false;
+        ConnectorFeed cards = feed;
         for (int page = 0; page < EVENT_PAGES && refused == null; page++) {
             JSONObject data = data(request("GET", "/v1/events?after=" + cursor + "&limit=" + EVENT_PAGE, null, READ_TIMEOUT_MS));
             // The answer is for whoever is signed in now; a position is never carried from one account to another.
@@ -744,14 +764,22 @@ final class Connectors {
                 long seq = event == null ? 0 : event.optLong("seq");
                 if (seq <= reached) continue;
                 App app = byToolkit(event.optString("toolkit"));
-                if (app != null && !event.optString("eventId").isEmpty()) {
+                String type = event.optString("eventType");
+                if (!type.isEmpty() && !type.equals(EVENT_MESSAGE)) {
+                    if (type.contains("trigger")) triggersChanged = true;
+                } else if (app != null && !event.optString("eventId").isEmpty()) {
                     if (connections == null) connections = connections();
                     if (event.optString("connectionRef").equals(connections.get(app.id))) try {
-                        sink.accept(new JSONObject().put("app", app.id).put("appName", app.name)
+                        JSONObject report = new JSONObject().put("app", app.id).put("appName", app.name)
                                 .put("trigger", bounded(event.optString("triggerSlug"))).put("eventId", event.optString("eventId"))
-                                .put("eventType", bounded(event.optString("eventType")))
-                                .put("occurredAt", millis(event.optString("occurredAt"))).put("receivedAt", millis(event.optString("receivedAt")))
-                                .put("payload", event.opt("payload")));
+                                .put("eventType", bounded(type))
+                                .put("occurredAt", millis(event.optString("occurredAt"))).put("receivedAt", millis(event.optString("receivedAt")));
+                        Object payload = event.opt("payload");
+                        if (payload instanceof JSONObject cut && cut.optBoolean("truncated") && cut.length() <= 3 && (cut.has("preview") || cut.has("reason")))
+                            report.put("payload", recovered(cut.optString("preview"))).put("payloadTruncated", true);
+                        else report.put("payload", payload);
+                        if (cards != null) cards.accept(account, report);
+                        sink.accept(report);
                         handed++;
                     } catch (Exception later) {
                         refused = later;
@@ -766,12 +794,76 @@ final class Connectors {
             if (!data.optBoolean("hasMore")) break;
         }
         if (handed > 0) expect(account, 1);
+        if (triggersChanged) try {
+            activeTriggers(account);
+        } catch (Exception unknown) {
+            // The count only sets how often the queue is read; the next list corrects it.
+        }
         if (cursor > acked) {
             request("POST", "/v1/events/ack", new JSONObject().put("upToSeq", cursor), READ_TIMEOUT_MS);
             storeEvents(account, cursor, cursor);
         }
         if (refused != null) throw refused;
         return handed;
+    }
+
+    /** What an app reported; the queue also carries notices about the triggers themselves. */
+    private static final String EVENT_MESSAGE = "composio.trigger.message";
+    /** Plain fields worth reading out of a cut payload: the IDs and the few lines a card or a digest shows. Names that also occur nested are left out. */
+    private static final String[] RECOVERABLE = {"thread_id", "threadId", "message_id", "messageId", "subject", "sender", "snippet",
+            "channel", "channel_id", "user_name", "event_id", "summary", "start_time", "end_time", "html_link", "htmlLink"};
+
+    /**
+     * The plain fields still readable at the start of a payload the gateway cut for its size
+     * ({@code preview}: the first 8,000 characters of the payload's JSON text). Only complete
+     * string values of the names in {@link #RECOVERABLE} and Gmail's {@code label_ids} are taken,
+     * each from its first occurrence; whatever was cut off is simply absent.
+     */
+    static JSONObject recovered(String preview) {
+        JSONObject found = new JSONObject();
+        for (String name : RECOVERABLE) {
+            java.util.regex.Matcher match = java.util.regex.Pattern.compile("\"" + name + "\"\\s*:\\s*(\"(?:[^\"\\\\]|\\\\.)*\")").matcher(preview);
+            if (!match.find()) continue;
+            try {
+                Object value = new org.json.JSONTokener(match.group(1)).nextValue();
+                if (value instanceof String text && !text.isEmpty()) found.put(name, text);
+            } catch (Exception malformed) {
+                // Not a string after all.
+            }
+        }
+        java.util.regex.Matcher labels = java.util.regex.Pattern.compile("\"label_ids\"\\s*:\\s*(\\[[^\\[\\]{}]*\\])").matcher(preview);
+        if (labels.find()) try {
+            found.put("label_ids", new JSONArray(labels.group(1)));
+        } catch (Exception malformed) {
+            // Left out.
+        }
+        return found;
+    }
+
+    /** Has the events {@link #pull} reads, the trigger switches and disconnecting also keep the Home Feed's cards. */
+    void attach(ConnectorFeed cards) {
+        feed = cards;
+    }
+
+    /** Lets the cards expire and retries what could not reach the Home Feed; called now and again by the queue's reader. */
+    void tendFeed() {
+        ConnectorFeed cards = feed;
+        if (cards == null) return;
+        String account = null;
+        try {
+            account = account();
+        } catch (Exception unknown) {
+            // Expiry needs no account.
+        }
+        cards.tend(account);
+    }
+
+    /** The Home Feed cards made from the account's events: {@code cards[]} of what each is about, and the most an app keeps. */
+    private JSONObject feedCards() throws Exception {
+        String account = requireAccount();
+        ConnectorFeed cards = feed;
+        return new JSONObject().put("cards", cards == null ? new JSONArray() : cards.list(account)).put("perApp", ConnectorFeed.PER_APP)
+                .put("triggers", new JSONArray(new java.util.TreeSet<>(ConnectorFeed.TRIGGERS)));
     }
 
     /**

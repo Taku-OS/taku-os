@@ -21,7 +21,7 @@ import {chatText} from '../chat/chatText';
 import {containsChinese} from '../theme';
 import {ConnectorLogo} from './ConnectorLogo';
 import {Spinner} from './Spinner';
-import {connectorDescription, connectorErrorKey, connectorRisks, connectorSheetButton, connectorTileColor, connectorToolLabel, connectorTriggerErrorKey, connectorTriggerRows,
+import {connectorDescription, connectorErrorKey, connectorEventsNoteKey, connectorRisks, connectorSheetButton, connectorTileColor, connectorToolLabel, connectorTriggerErrorKey, connectorTriggerRows,
   type ConnectorApp, type ConnectorPolicy, type ConnectorRisk, type ConnectorTrigger} from './model';
 import {useConnectorDetail, useConnectorTriggers, type ConnectorGateway} from './repository';
 
@@ -207,20 +207,20 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
               <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.label]}>{t('connectorEvents')}</Text>
               <View style={styles.card}>
                 {eventRows.main.map((item, index) => <EventRow key={item.trigger} item={item} first={index === 0} busy={events.saving !== ''}
-                  onToggle={() => { void events.toggle(item.trigger, !item.enabled); }}/>)}
+                  onToggle={() => { void events.toggle(item, !item.enabled); }}/>)}
                 {eventRows.more.length > 0 && <Pressable testID="connector-events-toggle" accessibilityRole="button" accessibilityState={{expanded: eventsOpen}} onPress={() => setEventsOpened(!eventsOpen)}
                   style={({pressed}) => [styles.cardRow, styles.between, styles.rule, pressed && styles.pressed]}>
                   <Text style={[chatType.bodyLg(language === 'zh'), styles.secondary]}>{eventsOpen ? t('connectorHideEvents') : t('connectorShowEvents').replace('{n}', String(eventRows.more.length))}</Text>
                   <View style={{transform: [{rotate: eventsOpen ? '-90deg' : '90deg'}]}}><ChromeIcon name="chevronRight" size={18} color={chatColors.textTertiary}/></View>
                 </Pressable>}
                 {eventsOpen && eventRows.more.map(item => <EventRow key={item.trigger} item={item} first={false} busy={events.saving !== ''}
-                  onToggle={() => { void events.toggle(item.trigger, !item.enabled); }}/>)}
+                  onToggle={() => { void events.toggle(item, !item.enabled); }}/>)}
                 {!!events.error && <Text style={[chatType.bodyMd(language === 'zh'), styles.tertiary, styles.cardRow, eventRows.main.length > 0 && styles.rule]}>{t('connectorEventsUnavailable')}</Text>}
               </View>
               {!!events.saveError && <Text testID="connector-event-error" accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.label]}>
                 {t(connectorTriggerErrorKey(events.saveError))}
               </Text>}
-              <Text style={[chatType.bodySm(language === 'zh'), styles.tertiary, styles.label]}>{t('connectorEventsNote')}</Text>
+              <Text testID="connector-events-note" style={[chatType.bodySm(language === 'zh'), styles.tertiary, styles.label]}>{t(connectorEventsNoteKey([...eventRows.main, ...eventRows.more]))}</Text>
             </View>}
           </>}
           {!!error && <Text accessibilityLiveRegion="polite" style={[chatType.bodyMd(language === 'zh'), styles.error, styles.center]}>{t(connectorErrorKey(error))}</Text>}

@@ -22,8 +22,11 @@ export type ConnectorGateway = {
   permit(id: string, risk: ConnectorRisk, policy: ConnectorPolicy): Promise<void>;
   /** What a connected app can report to Taku, and which of it is switched on. */
   triggers(id: string): Promise<ConnectorTrigger[]>;
-  /** Switches one of them on or off. On, Taku's own conversation is also set to hear the app's events. */
-  setTrigger(id: string, trigger: string, enabled: boolean): Promise<void>;
+  /**
+   * Switches one of them on or off. A trigger whose events become Home Feed cards ([feed]) needs
+   * nothing more; for any other, switching on also sets Taku's own conversation to hear the app's events.
+   */
+  setTrigger(id: string, trigger: string, enabled: boolean, feed: boolean): Promise<void>;
 };
 
 /**
@@ -54,9 +57,10 @@ export const connectorGateway: ConnectorGateway = {
   detail: async id => parseConnectorDetail(await callAgent('connectors', {operation: 'detail', id})),
   permit: async (id, risk, policy) => { await callAgent('connectors', {operation: 'permit', id, risk, policy}); },
   triggers: async id => parseConnectorTriggers(await callAgent('connectors', {operation: 'triggers', id})),
-  setTrigger: async (id, trigger, enabled) => {
+  setTrigger: async (id, trigger, enabled, feed) => {
     // Listening first: a subscription with nothing switched on yet hears nothing, while a trigger nobody hears is queued for no one.
-    if (enabled) await listenTo(id);
+    // A trigger that makes Feed cards is shown there, so the conversation is not also asked about every one of its events.
+    if (enabled && !feed) await listenTo(id);
     await callAgent('connectors', {operation: 'trigger', id, trigger, enabled});
   },
 };
@@ -147,7 +151,7 @@ export type ConnectorTriggersState = {
   error: string; saveError: string;
   /** The trigger whose switch is being saved. */
   saving: string;
-  toggle: (trigger: string, enabled: boolean) => Promise<void>;
+  toggle: (item: ConnectorTrigger, enabled: boolean) => Promise<void>;
 };
 
 /**
@@ -171,11 +175,12 @@ export function useConnectorTriggers(gateway: ConnectorGateway, id: string, conn
   }, [gateway, id, connected]);
   // Loads from the broker (external system) when the sheet opens and when the app connects or disconnects.
   useEffect(() => { void load(); }, [load]);
-  const toggle = useCallback(async (trigger: string, enabled: boolean) => {
+  const toggle = useCallback(async (item: ConnectorTrigger, enabled: boolean) => {
+    const trigger = item.trigger;
     const place = (value: boolean) => (current: typeof state) => ({...current, triggers: current.triggers.map(item => item.trigger === trigger ? {...item, enabled: value} : item)});
     setState(current => ({...place(enabled)(current), saveError: '', saving: trigger}));
     try {
-      await gateway.setTrigger(id, trigger, enabled);
+      await gateway.setTrigger(id, trigger, enabled, item.feed);
       setState(current => ({...current, saving: ''}));
     } catch (error) {
       // Not saved: the switch shows the earlier position again even if the read below fails too.

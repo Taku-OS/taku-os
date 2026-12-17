@@ -34,7 +34,11 @@ fi
   system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java \
   system/assistant/broker/org/agentos/lab/TakuProxyRelay.java \
   system/assistant/broker/org/agentos/lab/Connectors.java \
+  system/assistant/broker/org/agentos/lab/ConnectorFeed.java \
+  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
   system/assistant/broker/org/agentos/lab/ConnectorTools.java \
   system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
-  system/assistant/tests/org/agentos/lab/ConnectorsTest.java
+  system/assistant/tests/org/agentos/lab/ConnectorsTest.java \
+  system/assistant/tests/org/agentos/lab/ConnectorFeedTest.java
 "$JDK/bin/java" --add-modules jdk.httpserver -cp "$OUTPUT/classes:$JSON_JAR:$ANDROID_JAR" org.agentos.lab.ConnectorsTest | tee "$OUTPUT/result.txt"
+"$JDK/bin/java" --add-modules jdk.httpserver -cp "$OUTPUT/classes:$JSON_JAR:$ANDROID_JAR" org.agentos.lab.ConnectorFeedTest | tee -a "$OUTPUT/result.txt"

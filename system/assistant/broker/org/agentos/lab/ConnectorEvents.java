@@ -12,11 +12,15 @@ import java.util.function.LongSupplier;
  * publishes each event through {@link ProactiveEventSources}, which bounds it and applies the bus's
  * rules. Which conversation hears of an event, and whether it wakes, is the bus's and its bindings'.
  *
- * The queue is read only while a switched-on binding listens to {@code connector}: every
- * {@link #POLL_MS} when the account has a trigger on as far as this device knows, and every
- * {@link #IDLE_POLL_MS} otherwise, which is how a trigger switched on from another device is
- * noticed. A failed read is tried again later, further apart each time up to {@link #MAX_RETRY_MS}.
- * It has its own thread: the requests must hold up neither the task loop nor the bus timer.
+ * The same events make the Home Feed's cards ({@link ConnectorFeed}), which need no binding: a
+ * switched-on trigger is what the user asked to see.
+ *
+ * So the queue is read every {@link #POLL_MS} while the account has a trigger on as far as this
+ * device knows. While none is known to be on it is read only if a switched-on binding listens to
+ * {@code connector}, every {@link #IDLE_POLL_MS}, which is how a trigger switched on from another
+ * device is noticed. A failed read is tried again later, further apart each time up to
+ * {@link #MAX_RETRY_MS}. It has its own thread: the requests must hold up neither the task loop
+ * nor the bus timer.
  */
 final class ConnectorEvents {
     static final long POLL_MS = 3 * 60_000L, IDLE_POLL_MS = 60 * 60_000L, MAX_RETRY_MS = 30 * 60_000L;
@@ -42,7 +46,9 @@ final class ConnectorEvents {
         if (installed) return;
         ConnectorEvents reader;
         try {
-            reader = new ConnectorEvents(Connectors.shared(), ProactiveEvents.shared(), System::currentTimeMillis);
+            Connectors connectors = Connectors.shared();
+            connectors.attach(ConnectorFeedOnDevice.create());
+            reader = new ConnectorEvents(connectors, ProactiveEvents.shared(), System::currentTimeMillis);
         } catch (Exception unavailable) {
             System.err.println("Connector events unavailable: " + unavailable.getMessage());
             return;
@@ -59,12 +65,18 @@ final class ConnectorEvents {
     /** Timer hook: reads the queue when it is time. Never throws, so the timer keeps running. */
     void run() {
         try {
-            if (!events.bound(ProactiveEventSources.CONNECTOR)) {
-                // The next binding is served at once rather than a whole interval later.
-                polledAt = lookedAt = 0;
+            long now = clock.getAsLong();
+            // Whether a trigger is on asks the account's token and a file: once per short interval is enough.
+            if (lookedAt == 0 || now < lookedAt || now - lookedAt >= POLL_MS) {
+                lookedAt = now;
+                expecting = connectors.expectsEvents();
+                connectors.tendFeed();
+            }
+            if (!expecting && !events.bound(ProactiveEventSources.CONNECTOR)) {
+                // The next binding is served at once rather than a whole interval later; a trigger at the next look.
+                polledAt = 0;
                 return;
             }
-            long now = clock.getAsLong();
             if (!due(now)) return;
             polledAt = now;
             connectors.pull(event -> {
@@ -85,11 +97,6 @@ final class ConnectorEvents {
     private boolean due(long now) {
         // A clock set back counts as time passed.
         if (polledAt == 0 || now < polledAt) return true;
-        // Whether a trigger is on asks the account's token and a file: once per short interval is enough.
-        if (lookedAt == 0 || now < lookedAt || now - lookedAt >= POLL_MS) {
-            lookedAt = now;
-            expecting = connectors.expectsEvents();
-        }
         long wait = expecting ? POLL_MS : IDLE_POLL_MS;
         if (failures > 0) wait = Math.max(wait, Math.min(MAX_RETRY_MS, POLL_MS << Math.min(failures, 4)));
         return now - polledAt >= wait;
