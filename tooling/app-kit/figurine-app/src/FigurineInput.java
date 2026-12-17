@@ -72,10 +72,9 @@ public final class FigurineInput {
     }
 
     /**
-     * The viewer shows one static triangle mesh, so only that is accepted, whatever else glTF allows:
-     * a self-contained glTF 2 binary (one embedded buffer, embedded textures, no required extensions)
-     * without animations, skins, morph targets or sparse accessors, with one scene whose node tree
-     * reaches a mesh, and with every primitive a list of whole triangles.
+     * Only the form Hyper3D produces and the viewer shows is accepted, whatever else glTF allows: a
+     * self-contained glTF 2 binary (one embedded buffer, embedded textures) holding one static,
+     * untransformed triangle mesh, tightly packed, with integer fields and no extensions.
      */
     static void checkModel(Path file) throws IOException {
         require(Files.isRegularFile(file), "The model is not a regular file");
@@ -92,23 +91,37 @@ public final class FigurineInput {
             require(binary > 0 && binary % 4 == 0 && f.readInt() == 0x42494e00 && f.length() == size + 28L + binary,
                     "Incomplete GLB");
             JSONObject gltf = new JSONObject(new String(json, StandardCharsets.UTF_8));
+            checkNoExtensions(gltf);
             JSONArray buffers = gltf.getJSONArray("buffers");
             JSONObject buffer = buffers.getJSONObject(0);
-            long bufferLength = buffer.getLong("byteLength");
+            long bufferLength = integer(buffer, "byteLength");
             require("2.0".equals(gltf.getJSONObject("asset").getString("version")) && buffers.length() == 1
                     && !buffer.has("uri") && bufferLength <= binary && bufferLength >= binary - 3,
                     "The model needs a self-contained glTF 2 scene");
-            JSONArray required = gltf.optJSONArray("extensionsRequired");
-            require(required == null || required.length() == 0, "The model uses an unsupported required extension");
             require(!gltf.has("animations") && !gltf.has("skins"), "The model must be a static mesh");
             ByteBuffer data = f.getChannel().map(FileChannel.MapMode.READ_ONLY, size + 28L, bufferLength)
                     .order(ByteOrder.LITTLE_ENDIAN);
             checkViews(gltf, data);
-            checkScene(gltf);
+            Set<Integer> shown = checkScene(gltf);
             JSONArray meshes = gltf.getJSONArray("meshes");
             for (int m = 0; m < meshes.length(); m++) checkMesh(gltf, meshes.getJSONObject(m), data);
+            checkBounds(gltf, shown, data);
         } catch (JSONException invalid) {
             throw new IllegalArgumentException("Invalid GLB description", invalid);
+        }
+    }
+
+    // The viewer's loader supports only some extensions, and a figurine needs none.
+    private static void checkNoExtensions(Object value) throws JSONException {
+        if (value instanceof JSONObject object) {
+            for (Iterator<String> keys = object.keys(); keys.hasNext(); ) {
+                String key = keys.next();
+                require(!Set.of("extensions", "extensionsUsed", "extensionsRequired").contains(key),
+                        "The model uses a glTF extension");
+                checkNoExtensions(object.get(key));
+            }
+        } else if (value instanceof JSONArray array) {
+            for (int i = 0; i < array.length(); i++) checkNoExtensions(array.get(i));
         }
     }
 
@@ -124,38 +137,39 @@ public final class FigurineInput {
         for (int i = 0; i < accessors.length(); i++) {
             JSONObject accessor = accessors.getJSONObject(i);
             require(!accessor.has("sparse"), "The model must be a static mesh");
+            require(!accessor.has("normalized"), "An accessor is normalized");
             JSONObject view = ownView(views, named, accessor, data.capacity());
             checkAccessor(accessor, view);
-            held += view.getLong("byteLength");
+            held += integer(view, "byteLength");
         }
         for (int i = 0; images != null && i < images.length(); i++) {
             JSONObject image = images.getJSONObject(i);
             require(!image.has("uri"), "The model needs embedded textures");
             JSONObject view = ownView(views, named, image, data.capacity());
-            checkTexture(data.slice(view.optInt("byteOffset", 0), view.getInt("byteLength")));
-            held += view.getLong("byteLength");
+            checkTexture(data.slice((int) integer(view, "byteOffset", 0), (int) integer(view, "byteLength")));
+            held += integer(view, "byteLength");
         }
         require(held <= MODEL_LIMIT, "The model's buffer views hold more than 56 MiB");
     }
 
-    /** The buffer view [user] names, which no other accessor or image may name. */
+    /** The tightly packed buffer view [user] names, which no other accessor or image may name. */
     private static JSONObject ownView(JSONArray views, Set<Integer> named, JSONObject user, long bufferLength)
             throws JSONException {
-        int index = user.optInt("bufferView", -1);
+        require(user.has("bufferView"), "An accessor or image has no data in the model");
+        int index = index(user, "bufferView");
         require(index >= 0 && index < views.length(), "An accessor or image has no data in the model");
         require(named.add(index), "Each accessor and image needs a buffer view of its own");
         JSONObject view = views.getJSONObject(index);
-        long offset = view.optLong("byteOffset", 0), length = view.getLong("byteLength");
-        long stride = view.optLong("byteStride", 0);
-        require(view.optInt("buffer", -1) == 0 && offset >= 0 && length > 0 && offset + length <= bufferLength
-                && (!view.has("byteStride") || stride >= 4 && stride <= 252 && stride % 4 == 0),
+        require(!view.has("byteStride"), "A buffer view is interleaved");
+        long offset = integer(view, "byteOffset", 0), length = integer(view, "byteLength");
+        require(index(view, "buffer") == 0 && offset >= 0 && length > 0 && offset + length <= bufferLength,
                 "A buffer view reaches past the model's buffer");
         return view;
     }
 
     /** An accessor of a known layout, aligned and inside its buffer view, as the loader's typed arrays need. */
     private static void checkAccessor(JSONObject accessor, JSONObject view) throws JSONException {
-        int componentBytes = componentBytes(accessor.getInt("componentType"));
+        int componentBytes = componentBytes(index(accessor, "componentType"));
         int components = switch (accessor.getString("type")) {
             case "SCALAR" -> 1;
             case "VEC2" -> 2;
@@ -165,12 +179,12 @@ public final class FigurineInput {
             case "MAT4" -> 16;
             default -> 0;
         };
-        long count = accessor.getLong("count"), offset = accessor.optLong("byteOffset", 0);
+        long count = integer(accessor, "count"), offset = integer(accessor, "byteOffset", 0);
         require(componentBytes > 0 && components > 0 && count > 0 && count <= MODEL_LIMIT && offset >= 0,
                 "An accessor is malformed");
-        long element = (long) componentBytes * components, stride = view.optLong("byteStride", element);
-        require((view.optLong("byteOffset", 0) + offset) % componentBytes == 0, "An accessor is not aligned to its components");
-        require(stride >= element && offset + stride * (count - 1) + element <= view.getLong("byteLength"),
+        require(offset % componentBytes == 0 && integer(view, "byteOffset", 0) % componentBytes == 0,
+                "An accessor is not aligned to its components");
+        require(offset + count * componentBytes * components <= integer(view, "byteLength"),
                 "An accessor reaches past its buffer view");
     }
 
@@ -183,29 +197,38 @@ public final class FigurineInput {
         };
     }
 
-    /** One scene, whose nodes form a tree that reaches a mesh. */
-    private static void checkScene(JSONObject gltf) throws JSONException {
+    /** Where an accessor's first value lies in the buffer. */
+    private static int start(JSONObject gltf, JSONObject accessor) throws JSONException {
+        JSONObject view = gltf.getJSONArray("bufferViews").getJSONObject(index(accessor, "bufferView"));
+        return (int) (integer(view, "byteOffset", 0) + integer(accessor, "byteOffset", 0));
+    }
+
+    /** One scene, whose untransformed nodes form a tree that reaches a mesh; the meshes it shows. */
+    private static Set<Integer> checkScene(JSONObject gltf) throws JSONException {
         JSONArray scenes = gltf.getJSONArray("scenes"), nodes = gltf.getJSONArray("nodes");
-        require(scenes.length() == 1 && gltf.optInt("scene", 0) == 0, "The model needs exactly one scene");
+        require(scenes.length() == 1 && integer(gltf, "scene", 0) == 0, "The model needs exactly one scene");
         boolean[] visited = new boolean[nodes.length()];
-        boolean hasMesh = false;
+        Set<Integer> shown = new HashSet<>();
         JSONArray roots = scenes.getJSONObject(0).getJSONArray("nodes");
         ArrayDeque<Integer> pending = new ArrayDeque<>();
-        for (int i = 0; i < roots.length(); i++) pending.push(roots.getInt(i));
+        for (int i = 0; i < roots.length(); i++) pending.push(index(roots, i));
         while (!pending.isEmpty()) {
             int index = pending.pop();
             require(index >= 0 && index < nodes.length() && !visited[index], "The model's nodes do not form a tree");
             visited[index] = true;
             JSONObject node = nodes.getJSONObject(index);
+            require(!node.has("matrix") && !node.has("translation") && !node.has("rotation") && !node.has("scale"),
+                    "The model's nodes must not be transformed");
             if (node.has("mesh")) {
-                int mesh = node.getInt("mesh");
+                int mesh = index(node, "mesh");
                 require(mesh >= 0 && mesh < gltf.getJSONArray("meshes").length(), "A node names a missing mesh");
-                hasMesh = true;
+                shown.add(mesh);
             }
             JSONArray children = node.optJSONArray("children");
-            for (int i = 0; children != null && i < children.length(); i++) pending.push(children.getInt(i));
+            for (int i = 0; children != null && i < children.length(); i++) pending.push(index(children, i));
         }
-        require(hasMesh, "The model's scene has no mesh to show");
+        require(!shown.isEmpty(), "The model's scene has no mesh to show");
+        return shown;
     }
 
     /** Every primitive is a list of whole triangles over a float VEC3 POSITION, indexed within it. */
@@ -214,31 +237,29 @@ public final class FigurineInput {
         require(primitives.length() > 0, "A mesh has no primitives");
         for (int p = 0; p < primitives.length(); p++) {
             JSONObject primitive = primitives.getJSONObject(p);
-            require(primitive.optInt("mode", TRIANGLES) == TRIANGLES, "A primitive is not a triangle list");
+            require(integer(primitive, "mode", TRIANGLES) == TRIANGLES, "A primitive is not a triangle list");
             require(!primitive.has("targets"), "The model must be a static mesh");
             JSONObject attributes = primitive.getJSONObject("attributes");
-            for (Iterator<String> names = attributes.keys(); names.hasNext(); ) accessor(gltf, attributes.getInt(names.next()));
+            for (Iterator<String> names = attributes.keys(); names.hasNext(); ) accessor(gltf, index(attributes, names.next()));
             require(attributes.has("POSITION"), "A primitive has no POSITION");
-            JSONObject position = accessor(gltf, attributes.getInt("POSITION"));
-            require("VEC3".equals(position.getString("type")) && position.getInt("componentType") == FLOAT,
+            JSONObject position = accessor(gltf, index(attributes, "POSITION"));
+            require("VEC3".equals(position.getString("type")) && index(position, "componentType") == FLOAT,
                     "A primitive's POSITION is not float VEC3");
-            long vertices = position.getLong("count");
+            long vertices = integer(position, "count");
             if (!primitive.has("indices")) {
                 require(vertices >= 3 && vertices % 3 == 0, "A primitive does not hold whole triangles");
                 continue;
             }
-            JSONObject indices = accessor(gltf, primitive.getInt("indices"));
-            int type = indices.getInt("componentType");
-            long count = indices.getLong("count");
+            JSONObject indices = accessor(gltf, index(primitive, "indices"));
+            int type = index(indices, "componentType");
+            long count = integer(indices, "count");
             require("SCALAR".equals(indices.getString("type")) && (type == 5121 || type == 5123 || type == 5125),
                     "A primitive's indices are not unsigned scalars");
             require(count >= 3 && count % 3 == 0, "A primitive does not hold whole triangles");
             // checkViews has placed every index inside the buffer.
-            JSONObject view = gltf.getJSONArray("bufferViews").getJSONObject(indices.getInt("bufferView"));
-            int bytes = componentBytes(type), stride = view.optInt("byteStride", bytes);
-            int start = view.optInt("byteOffset", 0) + indices.optInt("byteOffset", 0);
+            int bytes = componentBytes(type), start = start(gltf, indices);
             for (int i = 0; i < count; i++) {
-                int at = start + i * stride;
+                int at = start + i * bytes;
                 long index = switch (bytes) {
                     case 1 -> data.get(at) & 0xff;
                     case 2 -> data.getShort(at) & 0xffff;
@@ -249,12 +270,59 @@ public final class FigurineInput {
         }
     }
 
+    /** The shown vertices span a finite box with size on every axis: the viewer and the STL scale by it. */
+    private static void checkBounds(JSONObject gltf, Set<Integer> shown, ByteBuffer data) throws JSONException {
+        float[] low = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY};
+        float[] high = {Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
+        for (int mesh : shown) {
+            JSONArray primitives = gltf.getJSONArray("meshes").getJSONObject(mesh).getJSONArray("primitives");
+            for (int p = 0; p < primitives.length(); p++) {
+                JSONObject position = accessor(gltf, index(primitives.getJSONObject(p).getJSONObject("attributes"), "POSITION"));
+                int start = start(gltf, position);
+                for (long i = 0, count = integer(position, "count"); i < count; i++) {
+                    for (int axis = 0; axis < 3; axis++) {
+                        float value = data.getFloat(start + (int) i * 12 + axis * 4);
+                        require(Float.isFinite(value), "The model has a vertex that is not finite");
+                        low[axis] = Math.min(low[axis], value);
+                        high[axis] = Math.max(high[axis], value);
+                    }
+                }
+            }
+        }
+        for (int axis = 0; axis < 3; axis++) require(high[axis] > low[axis], "The model is flat along an axis");
+    }
+
     private static final int FLOAT = 5126, TRIANGLES = 4;
 
     private static JSONObject accessor(JSONObject gltf, int index) throws JSONException {
         JSONArray accessors = gltf.getJSONArray("accessors");
         require(index >= 0 && index < accessors.length(), "A primitive names a missing accessor");
         return accessors.getJSONObject(index);
+    }
+
+    /** A JSON integer, never a numeric string or a fraction: the loader would read those differently. */
+    private static long integer(JSONObject object, String key) throws JSONException {
+        Object value = object.get(key);
+        require(value instanceof Integer || value instanceof Long, "The model's " + key + " is not an integer");
+        return ((Number) value).longValue();
+    }
+
+    private static long integer(JSONObject object, String key, long absent) throws JSONException {
+        return object.has(key) ? integer(object, key) : absent;
+    }
+
+    /** An index or an enumerated value: a JSON integer in int range. */
+    private static int index(JSONObject object, String key) throws JSONException {
+        return index(object.get(key), key);
+    }
+
+    private static int index(JSONArray array, int position) throws JSONException {
+        return index(array.get(position), "node");
+    }
+
+    private static int index(Object value, String name) {
+        require(value instanceof Integer, "The model's " + name + " is not an integer");
+        return (Integer) value;
     }
 
     /** Reads only the texture's header, never its pixels, to bound what the viewer decodes. */
