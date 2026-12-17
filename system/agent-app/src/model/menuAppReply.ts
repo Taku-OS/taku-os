@@ -31,12 +31,15 @@ export const endsWithMenuReceipt = (text: string) => receiptStart(text) >= 0;
 /**
  * A reply without its trailing menu app receipt, and the package the receipt names once the reply
  * is complete. The receipt is the reply's last line on its own, whatever block the Markdown above
- * it ends with. While the reply streams, the line still being written is hidden as long as it
- * could become a receipt; a newline or space after it shows it as written. A finished or
- * interrupted reply hides only a complete receipt, so no ordinary text is ever taken for one.
+ * it ends with. While the reply streams, a complete receipt stays hidden until other text follows
+ * it, and an incomplete line stays hidden only while it could still become one: a newline or space
+ * after it shows it as written. A finished or interrupted reply hides only a complete receipt, so
+ * no ordinary text is ever taken for one.
  */
 export function menuAppReply(text: string, active: boolean, interrupted: boolean): {text: string; menuAppPackage?: string} {
   if (active) {
+    const start = receiptStart(text);
+    if (start >= 0) return {text: text.slice(0, start)};
     const lineStart = text.lastIndexOf('\n') + 1;
     if (!isReceiptInProgress(text.slice(lineStart)) || lastLineIsVerbatim(text)) return {text};
     return {text: text.slice(0, lineStart)};

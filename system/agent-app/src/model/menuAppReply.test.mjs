@@ -22,8 +22,19 @@ test('only the line still being written hides while streaming, and only while it
   for (let length = 1; length <= receipt.length; length++) {
     assert.deepEqual(menuAppReply(`Ready.\n${receipt.slice(0, length)}`, true, false), {text: 'Ready.\n'}, 'streaming at ' + length);
   }
-  for (const text of ['Ready.\ntaku-\n', 'Ready.\nt\n', 'Ready.\ntaku- ', 'Ready.\ntaku-menu-app: ', `Ready.\n${receipt}\n`, 'Ready.\ntask']) {
+  for (const text of ['Ready.\ntaku-\n', 'Ready.\nt\n', 'Ready.\ntaku- ', 'Ready.\ntaku-menu-app: ', 'Ready.\ntask']) {
     assert.deepEqual(menuAppReply(text, true, false), {text}, JSON.stringify(text));
+  }
+});
+
+test('a complete receipt stays hidden while streaming until other text follows it', () => {
+  for (const text of [`Ready.\n${receipt}\n`, `Ready.\n${receipt} `, `Ready.\n${receipt}\r\n\n`]) {
+    assert.deepEqual(menuAppReply(text, true, false), {text: 'Ready.\n'}, JSON.stringify(text));
+  }
+  assert.deepEqual(menuAppReply(`Ready.\n${receipt}\n`, false, false), {text: 'Ready.', menuAppPackage: menu});
+  for (const text of [`Ready.\n${receipt}\nMore.`, `Ready.\n${receipt} more`, `Ready.\n${receipt}\n\n- More`]) {
+    assert.deepEqual(menuAppReply(text, true, false), {text}, JSON.stringify(text));
+    assert.deepEqual(menuAppReply(text, false, false), {text}, JSON.stringify(text));
   }
 });
 
