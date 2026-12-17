@@ -11,7 +11,7 @@
  * sheet's content under them.
  */
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions} from 'react-native';
+import {ActivityIndicator, Animated, BackHandler, Easing, Modal, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions, type ScrollViewInstance} from 'react-native';
 import {GlassRim} from '../chat/ChatSurfaces';
 import {ChromeIcon} from '../chat/ChromeIcon';
 import {GlassMenu, RoundButton, type MenuItem} from '../chat/ChatOverlays';
@@ -52,6 +52,9 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
   const [toolsOpen, setToolsOpen] = useState(false);
   const reminders = useConnectorReminders(gateway, app.id, app.reminders);
   const [aboutReminders, setAboutReminders] = useState(false);
+  // Opening the explanation scrolls it, the sheet's last section, clear of the buttons once its height is known.
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const revealAbout = useRef(false);
   const followed = app.remindersSource !== 'none';
   const half = Math.round(height * 0.5), full = Math.max(half, height - topInset - 8);
   // A connected app has an account, permissions and tools to show: it opens tall.
@@ -158,7 +161,8 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
           </View>}
         </View>
         <SheetBody foot={footer}>
-        <ScrollView keyboardShouldPersistTaps="handled" style={styles.scroll} contentContainerStyle={[styles.body, {paddingBottom: footer + 40 + 24}]}>
+        <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" style={styles.scroll}
+          onContentSizeChange={() => { if (revealAbout.current) { revealAbout.current = false; scrollRef.current?.scrollToEnd({animated: true}); } }} contentContainerStyle={[styles.body, {paddingBottom: footer + 40 + 24}]}>
           <View style={styles.hero}>
             <View style={[styles.tile, {backgroundColor: ground}]}>
               <ConnectorLogo app={app} size={44}/>
@@ -207,7 +211,7 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
                   <View style={[styles.inline, styles.grow]}>
                     <Text style={[chatType.bodyLg(language === 'zh'), styles.primary]}>{t('connectorReminders')}</Text>
                     <Pressable testID="connector-reminders-about" accessibilityRole="button" accessibilityLabel={t('connectorRemindersAboutLabel')}
-                      accessibilityState={{expanded: aboutReminders}} hitSlop={12} onPress={() => setAboutReminders(!aboutReminders)}
+                      accessibilityState={{expanded: aboutReminders}} hitSlop={12} onPress={() => { revealAbout.current = !aboutReminders; setAboutReminders(!aboutReminders); }}
                       style={({pressed}) => [styles.question, pressed && styles.pressed]}>
                       <Text style={[chatType.bodySm(false), styles.questionMark]}>?</Text>
                     </Pressable>

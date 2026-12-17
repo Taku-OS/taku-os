@@ -16,7 +16,10 @@ import org.json.JSONObject;
  * <p>The rules name the thing itself ("verification code", "password reset", "lab results") rather
  * than single words, so ordinary mail that mentions a code, a password field or a test run still
  * passes. Bills, orders, deliveries and ordinary bank notices are not filtered; a card number in
- * them is.
+ * them is: any Luhn-valid 13 to 19 digit number starting with 2 to 6.
+ *
+ * <p>Android's regular expressions read a character class that opens with a colon ({@code [:})
+ * as a POSIX property and fail to compile, so no class here starts with one.
  */
 final class ConnectorSafety {
     static final String ONE_TIME_CODE = "one_time_code", ACCOUNT_SECURITY = "account_security", CREDENTIALS = "credentials",
@@ -42,8 +45,8 @@ final class ConnectorSafety {
                     + "|密码重置|重置密码|修改密码|密码已修改|密码已更改|新设备登录|新設備登入|异地登录|異地登錄|登录提醒|登录通知|登入通知|安全提醒|安全警报|安全警報|安全中心"
                     + "|账号安全|账户安全|帐号安全|帳號安全|异常登录|可疑登录|两步验证|兩步驗證|二次验证|双重验证|账号找回|找回密码|身份验证|身份驗證|账号被冻结|账户被锁定", FLAGS);
     private static final Pattern CREDENTIAL = Pattern.compile(
-            "your (?:temporary |new )?password is|password\\s*[:：]\\s*\\S|密码[是为：:]\\s*\\S|密碼[是為：:]\\s*\\S|初始密码|临时密码"
-                    + "|api[ _-]?key\\s*[:：=]|secret[ _-]?key|access[ _-]?token\\s*[:：=]|private key|-----BEGIN"
+            "your (?:temporary |new )?password is|password\\s*[：:]\\s*\\S|密码[是为：:]\\s*\\S|密碼[是為：:]\\s*\\S|初始密码|临时密码"
+                    + "|api[ _-]?key\\s*[=：:]|secret[ _-]?key|access[ _-]?token\\s*[=：:]|private key|-----BEGIN"
                     + "|\\bAKIA[0-9A-Z]{16}\\b|\\bgh[pousr]_[A-Za-z0-9]{30,}|\\bxox[abposr]-[A-Za-z0-9-]{10,}|\\bsk-[A-Za-z0-9_-]{20,}|bearer [A-Za-z0-9._-]{20,}", FLAGS);
     private static final Pattern IDENTITY_WORDS = Pattern.compile(
             "passport (?:number|no\\.?)|social security (?:number|no\\.?|card)|\\bssn\\b|driver'?s licen[cs]e (?:number|no\\.?)|national id (?:number|no\\.?)"
@@ -51,10 +54,12 @@ final class ConnectorSafety {
     /** A mainland identity number: 6-digit area, a birth date, 3 digits and a check character. */
     private static final Pattern CN_ID = Pattern.compile("(?<![0-9])[1-9]\\d{5}(?:19|20)\\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{3}[0-9Xx](?![0-9A-Za-z])");
     private static final Pattern SSN = Pattern.compile("(?<![0-9-])(?!000|666|9\\d\\d)\\d{3}-(?!00)\\d{2}-(?!0000)\\d{4}(?![0-9-])");
-    /** 13 to 19 digits, possibly grouped by spaces or dashes. */
-    private static final Pattern CARD_DIGITS = Pattern.compile("(?<![0-9])\\d(?:[ -]?\\d){12,18}(?![0-9])");
-    private static final Pattern GROUPED_CARD = Pattern.compile("(?<![0-9])\\d{4}([ -])\\d{4}\\1\\d{4}\\1\\d{1,7}(?![0-9])");
-    private static final Pattern CARD_WORDS = Pattern.compile("card|visa|mastercard|amex|american express|unionpay|卡号|卡號|信用卡|银行卡|銀行卡|借记卡|储蓄卡", FLAGS);
+    /**
+     * 13 to 19 digits, possibly grouped by spaces or dashes, starting with 2 to 6 as card networks'
+     * numbers do (so a millisecond timestamp, which starts with 1, is not one), and not part of a longer
+     * token such as an ID.
+     */
+    private static final Pattern CARD_DIGITS = Pattern.compile("(?<![0-9A-Za-z_])[2-6](?:[ -]?\\d){12,18}(?![0-9A-Za-z_])");
     private static final Pattern HEALTH = Pattern.compile(
             "lab (?:test )?results?|blood (?:test|work|panel)|medical (?:record|report|test|result)|health (?:record|summary)|test results? (?:are|is) (?:ready|available) in your"
                     + "|prescription|patient portal|diagnos(?:is|ed|tic report)|biopsy|pathology|radiology report|imaging results?|after visit summary|mychart"
@@ -85,14 +90,12 @@ final class ConnectorSafety {
         return null;
     }
 
-    /** A Luhn-valid 13 to 19 digit number written like a card (grouped by fours) or near a card word. */
+    /** Any Luhn-valid card-shaped number of 13 to 19 digits, grouped or not, with or without a card word nearby. */
     private static boolean cardNumber(String text) {
-        boolean cardWords = CARD_WORDS.matcher(text).find();
         Matcher digits = CARD_DIGITS.matcher(text);
         while (digits.find()) {
-            String raw = digits.group(), plain = raw.replaceAll("[ -]", "");
-            if (plain.length() < 13 || plain.length() > 19 || !luhn(plain)) continue;
-            if (cardWords || GROUPED_CARD.matcher(raw).matches()) return true;
+            String plain = digits.group().replaceAll("[ -]", "");
+            if (plain.length() >= 13 && plain.length() <= 19 && luhn(plain)) return true;
         }
         return false;
     }

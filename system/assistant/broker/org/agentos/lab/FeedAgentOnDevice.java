@@ -39,6 +39,30 @@ final class FeedAgentOnDevice {
                 if (!NativeBridge.inbox.offer(start)) throw new IOException("Agent is busy");
                 return start.result.get(35, TimeUnit.SECONDS).getJSONObject("thread").getString("id");
             }
+
+            @Override public boolean usable(String thread) throws Exception {
+                if (!RuntimeManager.isCodexThread(thread)) {
+                    try {
+                        RuntimeManager.readAcpThread(thread);
+                        return true;
+                    } catch (Exception gone) {
+                        // RuntimeManager.readAcpThread throws IOException("THREAD_UNAVAILABLE"), undeclared to Java.
+                        if ("THREAD_UNAVAILABLE".equals(gone.getMessage())) return false;
+                        throw gone;
+                    }
+                }
+                NativeBridge.Call read = new NativeBridge.Call("thread/read", new JSONObject().put("threadId", thread).put("includeTurns", false));
+                if (!NativeBridge.enqueue(read)) throw new IOException("Agent is busy");
+                try {
+                    read.result.get(35, TimeUnit.SECONDS);
+                    return true;
+                } catch (java.util.concurrent.ExecutionException failed) {
+                    String message = failed.getCause() == null ? "" : String.valueOf(failed.getCause().getMessage());
+                    // The app server's answer for a conversation it never wrote down.
+                    if (message.startsWith("no rollout found for thread id")) return false;
+                    throw failed;
+                }
+            }
         }, () -> {
             try {
                 return ProactiveEvents.shared().bus;

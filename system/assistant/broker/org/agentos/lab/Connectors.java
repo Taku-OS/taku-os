@@ -966,6 +966,8 @@ final class Connectors {
             if (!enabled) state.getJSONObject("polls").remove(app.id);
             writeReminders(state);
         }
+        // The reader's view of which apps are on (polling, the Feed subscriptions) follows at its next look, not in a quarter hour.
+        reconcileSoon = true;
         String connection = connections().get(app.id);
         JSONObject result = new JSONObject().put("id", app.id).put("reminders", enabled).put("connected", connection != null);
         if (connection != null) {
@@ -1077,7 +1079,8 @@ final class Connectors {
         for (Map.Entry<String, Poll> entry : POLLS.entrySet()) {
             String id = entry.getKey();
             App app = find(id);
-            if (app == null || !apps.contains(id)) continue;
+            // The set is the reader's last reconcile; the switch itself is what counts.
+            if (app == null || !apps.contains(id) || !remindersOn(account, id)) continue;
             long now = clock.now();
             JSONObject seen;
             synchronized (stateLock) {
@@ -1121,9 +1124,11 @@ final class Connectors {
         return handed;
     }
 
+    /** Keeps {@code app}'s last read, unless its reminders were switched off while it was read. */
     private void storePoll(String account, String app, JSONObject seen) throws Exception {
         synchronized (stateLock) {
             JSONObject state = readReminders(account);
+            if (contains(state.getJSONArray("off"), app)) return;
             state.getJSONObject("polls").put(app, seen);
             writeReminders(state);
         }
@@ -1333,11 +1338,23 @@ final class Connectors {
         return null;
     }
 
-    private static long millis(String instant) {
+    /**
+     * A gateway time in milliseconds, or 0. The queue gives Postgres's text form
+     * ({@code 2026-12-17 12:20:00.123+00}); ISO-8601 and epoch milliseconds are read too.
+     */
+    static long millis(String instant) {
+        if (instant == null || instant.isBlank()) return 0;
+        String text = instant.trim();
+        if (text.matches("\\d{12,14}")) return Long.parseLong(text);
+        text = text.replaceFirst("^(\\d{4}-\\d{2}-\\d{2}) ", "$1T").replaceFirst("([+-]\\d{2})$", "$1:00").replaceFirst("([+-]\\d{2})(\\d{2})$", "$1:$2");
         try {
-            return java.time.Instant.parse(instant).toEpochMilli();
-        } catch (Exception unreadable) {
-            return 0;
+            return java.time.OffsetDateTime.parse(text).toInstant().toEpochMilli();
+        } catch (Exception notOffset) {
+            try {
+                return java.time.Instant.parse(text).toEpochMilli();
+            } catch (Exception unreadable) {
+                return 0;
+            }
         }
     }
 

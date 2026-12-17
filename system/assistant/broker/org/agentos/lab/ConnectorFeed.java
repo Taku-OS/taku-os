@@ -334,7 +334,8 @@ final class ConnectorFeed {
                 break;
             case SCHEDULE_CHANGE:
                 show = now;
-                expires = start > 0 ? Math.max(start + HOUR, now + HOUR) : now + DAY;
+                // An hour after the original start, however soon that is; a start over an hour ago is over.
+                expires = start > 0 ? start + HOUR : now + DAY;
                 expires = Math.min(expires, now + DAY);
                 break;
             case REPLY_NEEDED:

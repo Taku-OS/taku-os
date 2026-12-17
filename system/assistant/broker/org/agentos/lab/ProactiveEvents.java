@@ -351,6 +351,8 @@ final class ProactiveEvents {
     JSONObject context(JSONObject request) throws Exception {
         String thread = request.optString("conversationId");
         if (!thread.matches("[a-f0-9-]{36}")) return null;
+        // A Feed turn reads its events with the feed tool on every runtime; here they would leave the buffer unseen by it.
+        if (request.optBoolean("feedAgent")) return null;
         JSONObject wake = null;
         JSONObject marker = request.optJSONObject("eventWake");
         if (marker != null) {

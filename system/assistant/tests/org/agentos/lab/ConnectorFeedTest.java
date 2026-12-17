@@ -93,7 +93,7 @@ public final class ConnectorFeedTest {
             seq += 3;   // The queue's numbers are shared by every account, so one account's have gaps.
             events.put(new JSONObject().put("seq", seq).put("eventId", "wh_" + seq).put("connectionRef", ref).put("toolkit", toolkit)
                     .put("triggerSlug", trigger).put("eventType", type).put("payload", payload)
-                    .put("occurredAt", Instant.ofEpochMilli(at).toString()).put("receivedAt", Instant.ofEpochMilli(at).toString()));
+                    .put("occurredAt", postgres(at)).put("receivedAt", postgres(at)));
             return seq;
         }
 
@@ -283,6 +283,11 @@ public final class ConnectorFeedTest {
                 .put("message_text", body).put("label_ids", new JSONArray().put("INBOX").put("UNREAD"));
     }
 
+    /** A time as the gateway's queue gives it: Postgres's {@code timestamptz::text}. */
+    private static String postgres(long at) {
+        return Instant.ofEpochMilli(at).toString().replace('T', ' ').replace("Z", "+00");
+    }
+
     /** A small card in the Feed agent's own form. */
     private static JSONObject card(String item, String kind, double score, String title) throws Exception {
         JSONObject elements = new JSONObject()
@@ -329,6 +334,12 @@ public final class ConnectorFeedTest {
                 {"身份证号 110101199003074514 已登记", ConnectorSafety.IDENTITY},
                 {"SSN on file: 123-45-6789", ConnectorSafety.IDENTITY},
                 {"Card ending: 4111 1111 1111 1111 was charged", ConnectorSafety.CARD_NUMBER},
+                {"Charged to 4111111111111111 today", ConnectorSafety.CARD_NUMBER},
+                {"Ref 5500-0000-0000-0004", ConnectorSafety.CARD_NUMBER},
+                {"password: hunter2", ConnectorSafety.CREDENTIALS},
+                {"密码：abc123", ConnectorSafety.CREDENTIALS},
+                {"api_key=sk_live_x", ConnectorSafety.CREDENTIALS},
+                {"access_token：abc", ConnectorSafety.CREDENTIALS},
                 {"Your lab results are ready", ConnectorSafety.MEDICAL},
                 {"您的体检报告已出", ConnectorSafety.MEDICAL},
                 {"Your 2026 tax return was accepted", ConnectorSafety.GOVERNMENT},
@@ -345,11 +356,25 @@ public final class ConnectorFeedTest {
                 "The design review moved to 3pm",
                 "Your new device order has shipped",
                 "Order number 1234567812345670 confirmed",
+                "internalDate 1797518464000 sent 1797518464005",
+                "file id 1aB4111111111111111xYz shared",
                 "周五前请确认报价",
         };
         for (String text : kept) check(ConnectorSafety.classify(text) == null, "ordinary text passes: " + text + " (" + ConnectorSafety.classify(text) + ")");
         check(ConnectorSafety.ONE_TIME_CODE.equals(ConnectorSafety.category(new JSONObject().put("subject", "Weekly update")
                 .put("preview", new JSONObject().put("body", "<p>Your <b>verification</b> code is 552211</p>")))), "every field is read, markup as text");
+        // Android's regular expressions fail on a class that opens with a colon ("[:"), where the JDK's accept it.
+        for (java.lang.reflect.Field field : ConnectorSafety.class.getDeclaredFields()) {
+            if (field.getType() != java.util.regex.Pattern.class) continue;
+            field.setAccessible(true);
+            String pattern = ((java.util.regex.Pattern) field.get(null)).pattern();
+            check(!pattern.contains("[:") && !pattern.contains("[^:"), field.getName() + " has no class opening with a colon");
+        }
+        check(Connectors.millis("2026-12-17 12:20:00.123+00") == Instant.parse("2026-12-17T12:20:00.123Z").toEpochMilli()
+                && Connectors.millis("2026-12-17 20:20:00+08") == Instant.parse("2026-12-17T12:20:00Z").toEpochMilli()
+                && Connectors.millis("2026-12-17T12:20:00Z") == Instant.parse("2026-12-17T12:20:00Z").toEpochMilli()
+                && Connectors.millis("1797518464000") == 1797518464000L && Connectors.millis("soon") == 0 && Connectors.millis("") == 0,
+                "the queue's times are read in Postgres's text form, ISO-8601 and milliseconds");
         check(ConnectorSafety.luhn("4111111111111111") && !ConnectorSafety.luhn("4111111111111112") && !ConnectorSafety.luhn("0000000000000"), "Luhn check");
     }
 
@@ -437,6 +462,7 @@ public final class ConnectorFeedTest {
             check(connectors.pull(heard::add) == 2 && heard.size() == 2, "two of seven queue entries are handed on");
             check(heard.get(0).getJSONObject("payload").getString("subject").equals("Quarterly report") && heard.get(1).getBoolean("payloadTruncated")
                     && heard.get(1).getJSONObject("payload").getString("thread_id").equals("18f0ffffffffffff"), "the plain one, and the cut one with what can still be read");
+            check(heard.get(0).getLong("occurredAt") == now[0] && heard.get(0).getLong("receivedAt") == now[0], "the queue's times are kept: " + heard.get(0).opt("occurredAt"));
             check(gateway.acked == last, "everything read is acknowledged, filtered or not");
             for (JSONObject event : heard) check(!event.toString().contains("448812") && !event.toString().contains("lab results"), "no filtered text reaches the sink");
             JSONObject status = connectors.control(new JSONObject().put("action", "feed"));
@@ -464,6 +490,15 @@ public final class ConnectorFeedTest {
             check(connectors.poll(Set.of("google-docs"), heard::add) == 1 && heard.get(1).getJSONObject("payload").getString("id").equals("doc-1"), "a changed document is an event again");
             now[0] += Connectors.POLL_MS;
             check(connectors.poll(Set.of("google-docs"), heard::add) == 0, "unchanged documents are not");
+
+            // Switched off: nothing is read, even by a reader still holding the earlier set of apps that are on.
+            connectors.takeReconcileSoon();
+            int reads = gateway.exact("POST /v1/tools/execute");
+            connectors.control(new JSONObject().put("action", "reminders").put("id", "google-docs").put("enabled", false));
+            check(connectors.takeReconcileSoon(), "switching asks the reader to reconcile at its next look");
+            now[0] += Connectors.POLL_MS;
+            check(connectors.poll(Set.of("google-docs"), heard::add) == 0 && gateway.exact("POST /v1/tools/execute") == reads, "an app switched off is not polled");
+            connectors.control(new JSONObject().put("action", "reminders").put("id", "google-docs").put("enabled", true));
             check(Connectors.pollItems("{\"data\":{\"children\":[]}}").isEmpty() && Connectors.pollItems("not json") == null
                     && Connectors.pollIdentity(new JSONObject().put("kind", "t4").put("data", new JSONObject().put("name", "t4_1").put("created_utc", 1.7e9)))[0].equals("t4_1"),
                     "an empty list is no items; Reddit's listing items are read inside data");
@@ -482,7 +517,9 @@ public final class ConnectorFeedTest {
         AtomicLong clock = new AtomicLong(Instant.parse("2026-12-17T02:00:00Z").toEpochMilli());   // 10:00 in Shanghai
         String account = "sub:user-1";
         String[] runtime = {"codex"}, user = {account};
-        List<String> started = new ArrayList<>();
+        List<String> started = new ArrayList<>(), looked = new ArrayList<>();
+        Set<String> gone = new java.util.HashSet<>();
+        boolean[] unsure = {false};
         Feed feed = new Feed();
         ProactiveEventBus bus = new ProactiveEventBus(new ProactiveEventStore(new File(directory, "events")), clock::get, ZONE);
         ProactiveEvents events = new ProactiveEvents(bus, new ProactiveEventJobs(new File(directory, "tasks"), id -> {}), clock::get);
@@ -493,6 +530,11 @@ public final class ConnectorFeedTest {
                 String id = UUID.randomUUID().toString();
                 started.add(id);
                 return id;
+            }
+            @Override public boolean usable(String id) throws Exception {
+                looked.add(id);
+                if (unsure[0]) throw new java.io.IOException("Agent is busy");
+                return !gone.contains(id);
             }
         }, () -> bus, () -> user[0], () -> "en", clock::get, () -> ZONE);
         FeedAgent.install(agent);
@@ -598,6 +640,10 @@ public final class ConnectorFeedTest {
                 && deadline.getString("expiresAt").equals(Instant.ofEpochMilli(t + 32 * ConnectorFeed.HOUR).toString()), "a deadline shows a day ahead and goes two hours after");
         JSONObject change = agent.tool(thread, card("google-calendar:evt_3", "schedule_change", 0.9, "Standup cancelled").put("startsAt", t + 2 * ConnectorFeed.HOUR));
         check(change.getBoolean("shown") && change.getString("expiresAt").equals(Instant.ofEpochMilli(t + 3 * ConnectorFeed.HOUR).toString()), "a change shows now until an hour after the original start");
+        long[] started30 = cards.window("schedule_change", new JSONObject().put("startsAt", t - 30 * ConnectorFeed.MINUTE), t);
+        check(started30[0] == t && started30[1] == t + 30 * ConnectorFeed.MINUTE, "a change to an event that began half an hour ago lasts half an hour more");
+        check(code(() -> cards.window("schedule_change", new JSONObject().put("startsAt", t - 2 * ConnectorFeed.HOUR), t)).equals("ALREADY_OVER")
+                && cards.window("schedule_change", new JSONObject(), t)[1] == t + ConnectorFeed.DAY, "over an hour after the start it is over; without a start it lasts a day");
         JSONObject update = agent.tool(thread, card("google-drive:file_1", "update", 0.4, "Grace commented on Q3 plan"));
         check(update.getString("expiresAt").equals(Instant.ofEpochMilli(t + ConnectorFeed.DAY).toString()), "an update lasts a day");
         check(code(() -> cards.window("meeting", new JSONObject(), t)).equals("MISSING_TIME") && code(() -> cards.window("deadline", new JSONObject(), t)).equals("MISSING_TIME"),
@@ -687,6 +733,26 @@ public final class ConnectorFeedTest {
         for (int index = 0; index < FeedAgent.DAILY_TURNS; index++) agent.turnStarted(new JSONObject().put("feedAgent", true));
         agent.turnStarted(new JSONObject().put("feedAgent", false));
         check(Support.subscription(bus, thread).getString("cadence").equals("silent_buffer"), "today's turns are used up: the subscription buffers");
+        // 55 events wait. Each context answer carries what fits; only those leave the buffer, so none is lost.
+        String filler = "x".repeat(900);
+        for (int index = 0; index < 55; index++)
+            events.connectorEvent(new JSONObject().put("app", "gmail").put("appName", "Gmail").put("trigger", "GMAIL_NEW_GMAIL_MESSAGE").put("eventId", "wh_buf_" + index)
+                    .put("eventType", MESSAGE).put("occurredAt", clock.get()).put("receivedAt", clock.get())
+                    .put("payload", gmail("19a0000000" + String.format("%06d", index), "Newsletter " + index, "News <news@example.com>", filler)));
+        events.tick();
+        check(bus.bufferedCount(thread) == 55, "the events wait in the buffer: " + bus.bufferedCount(thread));
+        Set<String> read = new java.util.HashSet<>();
+        int reads = 0, total = 0;
+        JSONObject buffer;
+        do {
+            buffer = agent.tool(thread, new JSONObject().put("action", "context")).getJSONObject("buffered");
+            JSONArray carried = buffer.getJSONArray("events");
+            for (int index = 0; index < carried.length(); index++) read.add(carried.getJSONObject(index).getString("eventId"));
+            total += carried.length();
+            reads++;
+            check(carried.length() > 0 && buffer.getInt("remaining") == bus.bufferedCount(thread), "each read carries some and says how many wait: " + buffer.getInt("remaining"));
+        } while (buffer.getInt("remaining") > 0 && reads < 10);
+        check(reads > 1 && total == 55 && read.size() == 55 && bus.bufferedCount(thread) == 0, "every buffered event is read once, over " + reads + " reads");
         JSONObject status = agent.status(account);
         check(status.getJSONObject("agent").getInt("turnsToday") == 100 && status.getJSONObject("counts").getInt("cardsShown") >= 2, "status: turns today and the cards");
         clock.set(Instant.parse("2026-12-18T02:00:00Z").toEpochMilli());
@@ -717,6 +783,26 @@ public final class ConnectorFeedTest {
         check(started.size() == 2 && bus.listBindings(ProactiveEventBus.Caller.user(), thread).length() == 0
                 && bus.listBindings(ProactiveEventBus.Caller.user(), second).length() == 2 && FeedAgent.hidden(thread) && FeedAgent.hidden(second),
                 "the subscriptions follow the selected runtime");
+
+        // A conversation that never had a turn is gone after a restart: a new one takes the subscriptions.
+        looked.clear();
+        agent.ensure(true);
+        check(looked.contains(second) && started.size() == 2, "a conversation without a turn is looked at again, and kept while it is there");
+        unsure[0] = true;
+        agent.ensure(true);
+        check(started.size() == 2 && bus.listBindings(ProactiveEventBus.Caller.user(), second).length() == 2, "when it cannot be told, the conversation is kept");
+        unsure[0] = false;
+        gone.add(second);
+        agent.ensure(true);
+        String third = started.get(2);
+        check(started.size() == 3 && bus.listBindings(ProactiveEventBus.Caller.user(), second).length() == 0
+                && bus.listBindings(ProactiveEventBus.Caller.user(), third).length() == 2 && FeedAgent.hidden(third), "a gone conversation is replaced and the subscriptions move");
+        agent.turnStarted(new JSONObject().put("feedAgent", true).put("conversationId", third));
+        looked.clear();
+        agent.ensure(true);
+        agent.ensure(true);
+        check(looked.size() <= 1, "once it has had a turn and was confirmed, it is not looked at every time: " + looked);
+        second = third;
 
         // No app on: the subscriptions go. Another account: every card goes.
         agent.ensure(false);
