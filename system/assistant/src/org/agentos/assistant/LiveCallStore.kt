@@ -16,7 +16,7 @@ internal object LiveCallStore {
     @Volatile var listener: ((threadId: String, call: JSONObject) -> Unit)? = null
 
     private fun repo(context: Context): LiveCallRepository =
-        LiveCallRepository(File(context.filesDir, "live-calls"))
+        LiveCallRepository.open(File(context.filesDir, "live-calls"))
 
     fun list(context: Context, threadId: String): JSONObject =
         JSONObject().put("threadId", threadId).put("liveCalls", repo(context).list(threadId))
@@ -44,16 +44,17 @@ internal object LiveCallStore {
                 if (needsTitle) {
                     val generated = generateTitle(current)
                     if (!generated.isNullOrBlank()) {
-                        repo(app).updateTitle(threadId, callId, generated)?.let { updated ->
-                            current = updated
-                            listener?.invoke(threadId, updated)
-                        }
+                        val updated = repo(app).updateTitle(threadId, callId, generated) ?: return@execute
+                        current = updated
+                        listener?.invoke(threadId, updated)
                     }
                 }
                 injectContext(threadId, current)
             }
         }
-        return JSONObject().put("call", saved).put("inserted", inserted)
+        // The transcript may exceed the gateway response limit. Acknowledge the durable key only.
+        return JSONObject().put("threadId", saved.getString("threadId"))
+            .put("callId", saved.getString("callId")).put("inserted", inserted)
     }
 
     private fun generateTitle(call: JSONObject): String? {

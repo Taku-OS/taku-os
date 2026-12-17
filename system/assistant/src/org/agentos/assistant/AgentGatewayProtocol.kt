@@ -19,6 +19,8 @@ internal class AgentGatewayProtocol private constructor() {
         const val PERMISSION = "org.agentos.permission.AGENT_CLIENT"
         const val CLIENT_PACKAGE = "org.agentos.agent"
         const val MAX_REQUEST = 48_000
+        // 400 entries of 12k UTF-16 units, even if every unit needs a six-byte JSON escape.
+        const val MAX_CALL_REQUEST = 30_000_000
         const val COMPOSER_READ = "composer/read"
         const val COMPOSER_WRITE = "composer/write"
         const val COMPOSER_IMPORT = "composer/import"
@@ -246,6 +248,14 @@ internal class AgentGatewayProtocol private constructor() {
                 PanelProtocol.exact(input, setOf("callId", "threadId", "title", "startedAt", "endedAt", "durationSec", "provider", "endReason", "transcript"))
                 requireId(input, "threadId")
                 text(input, "callId", 128)
+                if (input.has("transcript")) {
+                    val entries = input.getJSONArray("transcript")
+                    if (entries.length() > 400) throw IOException("REQUEST_TOO_LARGE")
+                    for (i in 0 until entries.length()) {
+                        val item = entries.getJSONObject(i)
+                        if (item.getString("text").length > 12_000) throw IOException("REQUEST_TOO_LARGE")
+                    }
+                }
                 return input
             }
             if (action == LIVE_CALLS) {
@@ -573,9 +583,10 @@ internal class AgentGatewayProtocol private constructor() {
         fun replyReadError(code: String): JSONObject = JSONObject().put("ok", false)
             .put("error", JSONObject().put("code", code).put("message", code))
 
-        // A catalog prompt and a saved layout exceed ordinary chat requests; everything else keeps the 48k fence.
+        // Larger requests are opt-in for specific methods.
         @JvmStatic
         fun limit(action: String): Int = when (action) {
+            LIVE_SAVE_CALL -> MAX_CALL_REQUEST
             "analyzeCameraFrame" -> 360_000
             "generateUi" -> 96_000
             else -> MAX_REQUEST

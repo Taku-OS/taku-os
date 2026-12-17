@@ -72,6 +72,21 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     ? "UI_INSPECT_UNAVAILABLE" : "SOURCE_UNAVAILABLE").toString());
             return out;
         }
+        if ("live/cleanupDeletedThread".equals(method)) {
+            // Private acknowledgement to the root Broker's durable removal worker.
+            if (caller != 0) {
+                out.putString("result", error("PERMISSION_DENIED").toString());
+                return out;
+            }
+            try {
+                JSONObject input = AgentGatewayProtocol.request("live/calls", arg);
+                LiveCallStore.INSTANCE.deleteThread(ctx, input.getString("threadId"));
+                out.putString("result", "{\"ok\":true}");
+            } catch (Exception failed) {
+                out.putString("result", error("LIVE_CALL_CLEANUP_FAILED").toString());
+            }
+            return out;
+        }
         boolean diningPoll = method.startsWith("dining/poll/");
         boolean diningCallback = method.equals("dining/poll/send-native-v1");
         if (diningCallback && caller != 0 && caller != android.os.Process.SYSTEM_UID) {
@@ -254,10 +269,6 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.equals("jev/enable")) { only(input); result = AiConnections.enableJev(getContext()); }
             else if (method.equals("jev/connect")) { only(input, "key"); result = AiConnections.connectJev(getContext(), input.getString("key")); }
             else if (method.equals("sessions/removals")) {
-                if ("submit".equals(input.optString("action")) && "delete".equals(input.optString("target"))) {
-                    String removedThread = input.optString("threadId", "");
-                    if (!removedThread.isEmpty()) LiveCallStore.INSTANCE.deleteThread(context, removedThread);
-                }
                 result = NativeClient.exchange(input.put("op", "sessionRemovals"));
             }
             else if (method.startsWith("workspaces/")) result = WorkspaceCommands.call(context, method, input, caller);

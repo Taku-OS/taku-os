@@ -313,3 +313,19 @@ test('retained blocks notice a changed thinking and keep an unchanged one', () =
   assert.notEqual(more.blocks[0], answering.blocks[0]);
   assert.equal(more.blocks[0].thinking, answering.blocks[0].thinking);
 });
+
+test('reopening and replaying calls preserves message order and the native retry card', () => {
+  const failure = {id: 'failed', startedAt: 1700000100, status: 'failed', items: []};
+  const sideband = {task: {id: 'task', state: 'failed'}, runtime: {turnId: 'failed'}, request: {prompt: 'retry'}};
+  const before = {callId: 'old', startedAt: 1700000000000};
+  const after = {callId: 'new', startedAt: 1700000200000};
+  let state = reduceSessionEvent(initial(), snapshot(1, [failure]));
+  for (const call of [after, before, {...before, title: 'updated'}])
+    state = reduceSessionEvent(state, event(1, 'session/liveCall', {call}));
+  const turns = streamSessionRoot(state, sideband).thread.turns;
+  const reopened = reduceSessionEvent(initial(), snapshot(2, [turns[1], turns[2], turns[0]]));
+  for (const current of [state, reopened]) {
+    assert.deepEqual(current.turnIds, ['live-call:old', 'failed', 'live-call:new']);
+    assert.equal(projectSession(streamSessionRoot(current, sideband)).taskFailure?.prompt, 'retry');
+  }
+});

@@ -18,7 +18,7 @@ import java.util.Locale
 fun main() {
     val root = Files.createTempDirectory("live-call-repo-test").toFile()
     try {
-        val repo = LiveCallRepository(root)
+        val repo = LiveCallRepository.open(root)
         check(LiveCallRepository.defaultTitle(Locale.SIMPLIFIED_CHINESE) == "语音通话")
         check(LiveCallRepository.defaultTitle(Locale.US) == "Voice call")
         check(LiveCallRepository.sanitizeTitle("  “周末聚餐安排。”\n", "Voice call") == "周末聚餐安排")
@@ -67,6 +67,38 @@ fun main() {
         check(!note.contains("msg-1-")) { "contextNote must drop oldest entries past 8,000 chars" }
         check(note.length <= LiveCallRepository.MAX_CONTEXT_CHARS + 300) { "note too long: ${note.length}" }
 
+        val later = JSONObject().put("id", "failed").put("status", "failed").put("startedAt", 1_700_000_200L)
+        thread.getJSONArray("turns").put(later)
+        repo.decorate(thread)
+        check(thread.getJSONArray("turns").getJSONObject(1).getString("id") == "failed")
+
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val other = LiveCallRepository.open(File(root, "."))
+            check(other === repo)
+            val ready = java.util.concurrent.CountDownLatch(1)
+            val release = java.util.concurrent.CountDownLatch(1)
+            val title = worker.submit<Boolean> {
+                ready.countDown()
+                release.await()
+                other.updateTitle("thread-abc", "call-1", "Updated") != null
+            }
+            check(ready.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            repo.saveOnce(JSONObject(input.toString()).put("callId", "call-2"))
+            release.countDown()
+            check(title.get(2, java.util.concurrent.TimeUnit.SECONDS))
+            val saved = repo.list("thread-abc")
+            check(saved.length() == 2 && saved.getJSONObject(0).getString("title") == "Updated")
+            synchronized(repo) {
+                val late = worker.submit<Boolean> { other.updateTitle("thread-abc", "call-1", "Late") == null }
+                repo.deleteThread("thread-abc")
+                check(!late.isDone)
+            }
+            check(worker.submit<Boolean> { other.list("thread-abc").length() == 0 }.get())
+            check(runCatching { other.saveOnce(input) }.exceptionOrNull()?.message == "THREAD_DELETED")
+        } finally {
+            worker.shutdownNow()
+        }
         repo.deleteThread("thread-abc")
         check(repo.list("thread-abc").length() == 0)
         println("PASS LiveCallRepositoryTest: idempotency, title fallback/sanitize, 8000-char context, decorate, delete")

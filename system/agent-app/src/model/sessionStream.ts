@@ -68,6 +68,26 @@ function upsertItem(turn: StreamTurn, item: Json): StreamTurn {
   return {...turn, itemIds: turn.items[id] ? turn.itemIds : [...turn.itemIds, id], items: {...turn.items, [id]: item}};
 }
 
+// Match LiveCallRepository.decorate. Native turn order is authoritative, including ties.
+function placeCalls(ids: string[], turns: SessionStream['turns']): string[] {
+  const calls = ids.filter(id => id.startsWith('live-call:'));
+  if (!calls.length) return ids;
+  const started = (id: string) => Number(turns[id].items[id]?.startedAt || turns[id].data.startedAtMs || 0);
+  calls.sort((a, b) => started(a) - started(b));
+  const ordered: string[] = [];
+  let index = 0;
+  for (const id of ids) {
+    if (id.startsWith('live-call:')) continue;
+    const data = turns[id].data;
+    const time = [data.startedAtMs, data.startedAt, data.createdAt, data.timestamp, data.completedAt]
+      .map(Number).find(n => n > 0) || 0;
+    const ms = time < 100_000_000_000 ? time * 1000 : time;
+    while (index < calls.length && started(calls[index]) < ms) ordered.push(calls[index++]);
+    ordered.push(id);
+  }
+  return ordered.concat(calls.slice(index));
+}
+
 /** A snapshot replaces the generation, including historical IDs; never merge live and rollout IDs. */
 export function reduceSessionEvent(state: SessionStream, value: unknown): SessionStream {
   const event = record(value), method = string(event.method), params = record(event.params);
@@ -96,7 +116,8 @@ export function reduceSessionEvent(state: SessionStream, value: unknown): Sessio
     if (state.turns[turnId] && JSON.stringify(existing.items[turnId]) === JSON.stringify(nextItem)) return state;
     const updated = upsertItem(existing, nextItem);
     const turnIds = state.turns[turnId] ? state.turnIds : [...state.turnIds, turnId];
-    return {...state, turnIds, turns: {...state.turns, [turnId]: updated}, revision: state.revision + 1};
+    const turns = {...state.turns, [turnId]: updated};
+    return {...state, turnIds: placeCalls(turnIds, turns), turns, revision: state.revision + 1};
   }
   if (method === 'session/resync') return {...state, ready: false, needsResync: true};
   if (method === 'session/snapshot') {
@@ -110,7 +131,7 @@ export function reduceSessionEvent(state: SessionStream, value: unknown): Sessio
       if (!turns[id]) turnIds.push(id);
       turns[id] = turn;
     });
-    return {...state, brokerEpoch, seq, thread, turnIds, turns, ready: true, needsResync: false, revision: state.revision + 1};
+    return {...state, brokerEpoch, seq, thread, turnIds: placeCalls(turnIds, turns), turns, ready: true, needsResync: false, revision: state.revision + 1};
   }
   if (state.needsResync) return state;
   if (method === 'session/ready') {
@@ -183,8 +204,10 @@ export function reduceSessionEvent(state: SessionStream, value: unknown): Sessio
       turn = {...turn, items: Object.fromEntries(turn.itemIds.map(id => [id, {...turn.items[id], _streamCompleted: true}]))};
     }
   } else return next;
-  next = {...next, revision: state.revision + 1, turnIds: existing ? state.turnIds : [...state.turnIds, turnId],
-    turns: {...state.turns, [turnId]: turn}};
+  const turns = {...state.turns, [turnId]: turn};
+  const ids = existing ? state.turnIds : [...state.turnIds, turnId];
+  next = {...next, revision: state.revision + 1, turns,
+    turnIds: !existing || method.startsWith('turn/') ? placeCalls(ids, turns) : ids};
   return next;
 }
 

@@ -123,8 +123,8 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
     setHosted(sessionId);
   }
   useEffect(() => {
-    if (!loading && !threadId && open && sessionThread && hosted === sessionId) selectThread(sessionThread);
-  }, [loading, open, sessionId, sessionThread, threadId, hosted, selectThread]);
+    if (!loading && !threadId && sessionThread && hosted && hosted === sessionId) selectThread(sessionThread);
+  }, [loading, sessionId, sessionThread, threadId, hosted, selectThread]);
   // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
   // An empty chat owns only a session that has no conversation yet or that it started itself, never a
   // detached session running for another conversation. Elsewhere the call shows as the floating card.

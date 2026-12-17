@@ -91,10 +91,6 @@ internal object AssistantManagement {
 
         val result = when (operation) {
             "sessions/removals" -> {
-                if (params.optString("action") == "submit" && params.optString("target") == "delete") {
-                    val removedThread = params.optString("threadId", "")
-                    if (removedThread.isNotEmpty()) LiveCallStore.deleteThread(context, removedThread)
-                }
                 NativeClient.exchange(params.put("op", "sessionRemovals"))
             }
             // The chat sidebar's own list and read mark (ThreadActivity), not a copy.

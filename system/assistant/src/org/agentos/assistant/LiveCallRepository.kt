@@ -18,8 +18,12 @@ import java.util.Locale
  * Kept free of Android runtime classes so host tests verify idempotency, title fallback,
  * context truncation (8,000 chars), readSession decoration, and deletion directly.
  */
-internal class LiveCallRepository(private val root: File) {
+internal class LiveCallRepository private constructor(private val root: File) {
     companion object {
+        private val repositories = mutableMapOf<File, LiveCallRepository>()
+        @Synchronized fun open(directory: File): LiveCallRepository =
+            repositories.getOrPut(directory.canonicalFile) { LiveCallRepository(directory.canonicalFile) }
+
         const val MAX_CALLS_PER_THREAD = 100
         const val MAX_TRANSCRIPT_ENTRIES = 400
         const val MAX_CONTEXT_CHARS = 8_000
@@ -114,6 +118,8 @@ internal class LiveCallRepository(private val root: File) {
         }
     }
 
+    private fun deleted(id: String) = File(root, threadFile(id).name + ".deleted")
+
     private fun threadFile(threadId: String): File {
         val safe = threadId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return File(root, "$safe.json")
@@ -122,11 +128,10 @@ internal class LiveCallRepository(private val root: File) {
     @Synchronized
     fun list(threadId: String): JSONArray {
         val file = threadFile(threadId)
-        if (!file.isFile) return JSONArray()
-        return runCatching {
-            val raw = JSONObject(file.readText(StandardCharsets.UTF_8))
-            raw.optJSONArray("calls") ?: JSONArray()
-        }.getOrElse { JSONArray() }
+        if (deleted(threadId).exists() || !file.isFile) return JSONArray()
+        val raw = JSONObject(file.readText(StandardCharsets.UTF_8))
+        if (raw.getString("threadId") != threadId) throw IOException("INVALID_THREAD_ID")
+        return raw.getJSONArray("calls")
     }
 
     /**
@@ -137,6 +142,7 @@ internal class LiveCallRepository(private val root: File) {
         val record = normalizeRecord(input, fallbackTitle)
         val threadId = record.getString("threadId")
         val callId = record.getString("callId")
+        if (deleted(threadId).exists()) throw IOException("THREAD_DELETED")
         val existing = list(threadId)
         for (i in 0 until existing.length()) {
             val cur = existing.optJSONObject(i) ?: continue
@@ -169,43 +175,50 @@ internal class LiveCallRepository(private val root: File) {
 
     @Synchronized
     fun deleteThread(threadId: String) {
-        threadFile(threadId).delete()
+        root.mkdirs()
+        // A delayed retry must not recreate the deleted transcript.
+        val marker = deleted(threadId)
+        if (!marker.createNewFile() && !marker.isFile) throw IOException("CALL_DELETE_FAILED")
+        val file = threadFile(threadId)
+        for (entry in listOf(file, File(root, file.name + ".tmp"))) {
+            if (entry.exists() && !entry.delete()) throw IOException("CALL_DELETE_FAILED")
+        }
     }
 
-    /**
-     * Decorates a projected `readSession` thread JSON with `liveCalls` and appends synthetic
-     * `liveCall` turns so chat UI renders call records inline and agents read them via readSession.
-     */
+    private fun turnTime(turn: JSONObject): Long {
+        for (key in listOf("startedAtMs", "startedAt", "createdAt", "timestamp", "completedAt")) {
+            val n = turn.optLong(key)
+            if (n > 0) return if (n < 100_000_000_000L) n * 1000 else n
+        }
+        return Long.MIN_VALUE
+    }
+
+    /** Merge without changing the order of native turns. Re-decoration replaces older titles. */
+    @Synchronized
     fun decorate(thread: JSONObject) {
         val threadId = thread.optString("id").ifEmpty { return }
         val calls = list(threadId)
-        if (calls.length() == 0) return
-        val copy = JSONArray()
-        val turns = thread.optJSONArray("turns") ?: JSONArray().also { thread.put("turns", it) }
-        val seenIds = HashSet<String>()
-        for (i in 0 until turns.length()) {
-            val turn = turns.optJSONObject(i) ?: continue
-            val items = turn.optJSONArray("items") ?: continue
-            for (j in 0 until items.length()) {
-                val item = items.optJSONObject(j) ?: continue
-                if (item.optString("type") == "liveCall") seenIds.add(item.optString("callId"))
-            }
+        val turns = thread.optJSONArray("turns") ?: JSONArray()
+        val native = (0 until turns.length()).mapNotNull { turns.optJSONObject(it) }
+            .filterNot { it.optString("id").startsWith("live-call:") }
+        if (calls.length() == 0 && native.size == turns.length()) return
+        val history = (0 until calls.length()).map { calls.getJSONObject(it) }
+            .sortedBy { it.optLong("startedAt") }
+        val result = JSONArray()
+        var index = 0
+        fun appendCall(call: JSONObject) {
+            val id = "live-call:" + call.getString("callId")
+            val item = JSONObject(call.toString()).put("type", "liveCall").put("id", id)
+            result.put(JSONObject().put("id", id).put("status", "completed")
+                .put("startedAtMs", call.optLong("startedAt")).put("items", JSONArray().put(item)))
         }
-        for (i in 0 until calls.length()) {
-            val call = calls.optJSONObject(i) ?: continue
-            val callId = call.optString("callId")
-            copy.put(JSONObject(call.toString()))
-            if (callId.isNotEmpty() && seenIds.add(callId)) {
-                val item = JSONObject(call.toString())
-                    .put("type", "liveCall")
-                    .put("id", "live-call:$callId")
-                turns.put(JSONObject()
-                    .put("id", "live-call:$callId")
-                    .put("status", "completed")
-                    .put("items", JSONArray().put(item)))
-            }
+        for (turn in native) {
+            val time = turnTime(turn)
+            while (index < history.size && history[index].optLong("startedAt") < time) appendCall(history[index++])
+            result.put(turn)
         }
-        thread.put("liveCalls", copy)
+        while (index < history.size) appendCall(history[index++])
+        thread.put("turns", result).put("liveCalls", JSONArray(history))
     }
 
     private fun write(threadId: String, calls: JSONArray) {
@@ -215,8 +228,8 @@ internal class LiveCallRepository(private val root: File) {
         val doc = JSONObject().put("version", 1).put("threadId", threadId).put("calls", calls)
         tmp.writeText(doc.toString(), StandardCharsets.UTF_8)
         if (!tmp.renameTo(target)) {
-            target.writeText(doc.toString(), StandardCharsets.UTF_8)
             tmp.delete()
+            throw IOException("LIVE_CALL_WRITE_FAILED")
         }
     }
 }

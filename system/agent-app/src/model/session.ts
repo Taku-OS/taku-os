@@ -482,9 +482,10 @@ export function projectSession(value: unknown): SessionView {
   const running = Boolean(activeTurnId) || blocks.some(b => b.active) || queued;
   // The failure card is for a conversation that is idle on that failure. A running turn (e.g. after
   // Continue) or a newer native turn that completed after the failed one supersedes it.
-  const failedTurnId = label(record(root.runtime).turnId), lastTurn = record(turns[turns.length - 1]);
-  const failedTurnIndex = turns.findIndex(turn => label(record(turn).id) === failedTurnId);
-  const superseded = failedTurnIndex >= 0 && failedTurnIndex < turns.length - 1
+  const nativeTurns = turns.filter(turn => !string(record(turn).id).startsWith('live-call:'));
+  const failedTurnId = label(record(root.runtime).turnId), lastTurn = record(nativeTurns[nativeTurns.length - 1]);
+  const failedTurnIndex = nativeTurns.findIndex(turn => label(record(turn).id) === failedTurnId);
+  const superseded = failedTurnIndex >= 0 && failedTurnIndex < nativeTurns.length - 1
     && itemStatus(lastTurn) === 'completed';
   const taskFailure: TaskFailure | null = !running && !superseded && id && label(task.id) && ['failed', 'needs_user'].includes(string(task.state)) ? {
     taskId: string(task.id), message: string(task.message), messageCode: string(task.messageCode),

@@ -5,6 +5,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -274,6 +276,8 @@ internal class LiveTalk(
     var connectedAt = 0L
     /** Set once the connected call's record has been persisted to assistant storage (Spec B 2.8). */
     var callSaved = false
+    var savePending = false
+    var historyThread: Deferred<String>? = null
     /** Pending end reason before [close] executes (e.g. `model_stop`, `idle_timeout`). */
     var pendingEndReason: String? = null
     /** Live transcript entries for the fullscreen call UI and call record persistence. */
@@ -360,6 +364,7 @@ internal class LiveTalk(
     }
     startCue(entry)
     close()
+    scope.launch { delivery.recoverCalls() }
     val next = Session(threadId, handoff)
     threadId?.let(next.threads::add)
     next.timing = ConnectTiming(entry)
@@ -548,10 +553,20 @@ internal class LiveTalk(
     dropSpare()
   }
 
+  // Call persistence and delegation share one creation, even if hangup races the first task.
+  private suspend fun historyThread(s: Session): String {
+    s.view.threadId?.takeIf(String::isNotBlank)?.let { return it }
+    val creation = s.historyThread ?: scope.async { delivery.createThread() }.also { s.historyThread = it }
+    val id = try { creation.await() } finally {
+      if (creation.isCancelled && s.historyThread === creation) s.historyThread = null
+    }
+    if (s.threads.add(id) && session === s) update(s) { it.copy(threadId = id) }
+    return id
+  }
+
   private fun persistCallOnce(s: Session, endReason: String) {
-    if (s.callSaved || !s.everConnected) return
-    val threadId = s.view.threadId?.takeIf(String::isNotBlank) ?: return
-    s.callSaved = true
+    if (s.callSaved || s.savePending || !s.everConnected) return
+    s.savePending = true
     val startedAt = if (s.connectedWallAt > 0L) s.connectedWallAt else wallClock()
     val endedAt = wallClock().coerceAtLeast(startedAt)
     val durationSec = ((endedAt - startedAt) / 1000L).toInt().coerceAtLeast(0)
@@ -565,7 +580,6 @@ internal class LiveTalk(
     }
     val payload = JSONObject()
       .put("callId", s.view.sessionId)
-      .put("threadId", threadId)
       .put("title", "")
       .put("startedAt", startedAt)
       .put("endedAt", endedAt)
@@ -573,7 +587,29 @@ internal class LiveTalk(
       .put("provider", s.view.provider.orEmpty())
       .put("endReason", endReason)
       .put("transcript", transcriptJson)
-    scope.launch { delivery.saveCall(payload) }
+    scope.launch {
+      try {
+        for (attempt in 0..2) {
+          try {
+            val id = historyThread(s)
+            val receipt = delivery.saveCall(payload.put("threadId", id))
+            if (receipt.optString("callId") == s.view.sessionId && receipt.optString("threadId") == id) {
+              s.callSaved = true
+              return@launch
+            }
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (failure: Exception) {
+            if (failure is GatewayException && failure.code !in setOf("BUSY", "GATEWAY_UNAVAILABLE", "RUNTIME_UNAVAILABLE")) break
+          }
+          if (attempt < 2) delay(250L shl attempt)
+        }
+        android.util.Log.i("LiveTalk", "LIVE_CALL_SAVE_FAILED")
+        if (session === s) update(s) { it.copy(lastError = "LIVE_CALL_SAVE_FAILED") }
+      } finally {
+        s.savePending = false
+      }
+    }
   }
 
   /** Resets the 10-minute idle auto-hangup countdown (Spec B 2.1). */
@@ -591,7 +627,7 @@ internal class LiveTalk(
   }
 
   private fun upsertTranscript(s: Session, id: String, role: String, text: String, final: Boolean) {
-    val clean = text.trim()
+    val clean = text.trim().take(MAX_LIVE_TEXT)
     if (clean.isEmpty()) return
     val now = wallClock()
     val idx = s.transcript.indexOfLast { it.id == id && it.role == role }
@@ -935,6 +971,11 @@ internal class LiveTalk(
           s.everConnected = true
           s.connectedAt = android.os.SystemClock.elapsedRealtime()
           s.connectedWallAt = wallClock()
+          if (s.view.threadId.isNullOrBlank()) scope.launch {
+            try { historyThread(s) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Retry on delegation or hangup. */ }
+          }
         }
         s.connecting?.cancel()
         update(s) { it.copy(lifecycle = "active", connectedAt = s.connectedWallAt, capturing = !muted, error = null,
@@ -1253,10 +1294,9 @@ internal class LiveTalk(
     // finished in its own conversation while an older one still runs in the session's.
     val parallel = command.action == "submit" && s.view.threadId != null &&
       (listOfNotNull(s.task) + s.background).any { !it.terminal && it.request.threadId == s.view.threadId }
-    val id = thread ?: if (parallel) delivery.createThread() else s.view.threadId ?: delivery.createThread()
+    val id = thread ?: if (parallel) delivery.createThread() else historyThread(s)
     s.threads.add(id)
     if (!current(s, command)) return
-    if (thread == null && !parallel && s.view.threadId == null) update(s) { it.copy(threadId = id) }
     if (s.view.speech || s.awaitingResponse) return
     val next = Task(LiveRequest(s.view.sessionId, id, command.callId, command.version, inputs))
     next.providerTask = (command.args.opt("asyncTask") as? String)?.takeIf(String::isNotBlank) ?: command.target?.providerTask

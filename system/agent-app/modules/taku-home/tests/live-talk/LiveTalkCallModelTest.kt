@@ -12,7 +12,7 @@ private fun sendLive(client: AudioClient, value: JSONObject) {
     .put("kind", "Live").put("live", value)).toString())
 }
 
-private fun openCall(talk: LiveTalk, threadId: String = "thread-call-1", provider: String = "moss-live") {
+private fun openCall(talk: LiveTalk, threadId: String? = "thread-call-1", provider: String = "moss-live") {
   talk.begin(threadId)
   talk.connect(talk.snapshot!!.sessionId)
   val client = AudioClient.latest
@@ -50,6 +50,7 @@ fun main() = runBlocking {
     fakeWall += 65_000L
     withTimeout(1_500L) { while (talk.snapshot!!.open) delay(15) }
     check(talk.snapshot!!.lifecycle == "closed" && talk.snapshot!!.endReason == "idle_timeout") { "${talk.snapshot}" }
+    delivery.awaitSave()
     check(delivery.savedCalls.size == 1) { "expected 1 saved call, got ${delivery.savedCalls.size}" }
     val saved = delivery.savedCalls.single()
     check(saved.getString("threadId") == "t-idle")
@@ -87,12 +88,13 @@ fun main() = runBlocking {
     taskState = JSONObject().put("taskId", "tk-1").put("turnId", "turn-1").put("state", "completed")
       .put("terminal", true).put("needsUser", false).put("reply", "约30分钟")
     talk.close("user_hangup")
+    delivery.awaitSave()
     check(delivery.savedCalls.size == 1 && delivery.savedCalls.single().getString("endReason") == "user_hangup")
     println("PASS Spec B 2.1: running task & muted AI playback stay alive; user hangup saves call record")
 
     // 3. Pre-connect failure does NOT save any call record.
     delivery.savedCalls.clear()
-    talk.begin("t-fail")
+    talk.begin(null)
     talk.connect(talk.snapshot!!.sessionId)
     val failing = AudioClient.latest
     failing.listener.connected()
@@ -101,8 +103,26 @@ fun main() = runBlocking {
       .put("error", JSONObject().put("code", "MIC_PERMISSION_DENIED")).toString())
     check(talk.snapshot!!.lifecycle == "closed" && talk.snapshot!!.error == "MIC_PERMISSION_DENIED" &&
       talk.snapshot!!.endReason == "connect_failed")
+    check(talk.snapshot!!.threadId == null)
     check(delivery.savedCalls.isEmpty()) { "pre-connect failure must not write a call record" }
     println("PASS Spec B 2.1: pre-connect failure closes cleanly without writing a call record")
+
+    val attempts = mutableListOf<String>()
+    delivery.onSaveCall = { record ->
+      attempts.add(record.getString("callId"))
+      if (attempts.size == 1) null else record
+    }
+    openCall(talk, null)
+    sendLive(AudioClient.latest, JSONObject().put("kind", "Input").put("itemId", "u")
+      .put("text", "hello").put("final", true))
+    talk.close()
+    delivery.awaitSave()
+    talk.close()
+    check(attempts == List(2) { talk.snapshot!!.sessionId })
+    check(delivery.savedCalls.single().getString("threadId") == talk.snapshot!!.threadId)
+    check(delivery.savedCalls.single().getJSONArray("transcript").getJSONObject(0).getString("text") == "hello")
+    delivery.onSaveCall = { it }
+    delivery.savedCalls.clear()
 
     // 4. LiveHistoryContext includes `liveCall` transcripts in history (same flat shape as LiveCallRepository.decorate).
     val sessionJson = JSONObject().put("thread", JSONObject().put("turns", JSONArray()
@@ -135,6 +155,7 @@ fun main() = runBlocking {
     talk.setVideo("screen")
     check(talk.snapshot!!.video.source == "screen") { "expected video.source=screen once enabled, got ${talk.snapshot!!.video}" }
     talk.close("user_hangup")
+    delivery.awaitSave()
     println("PASS Spec B 2.2: assist_screenshot_enabled=0 rejects screen share with SCREENSHOTS_OFF")
 
     // 6. Spec B 2.8: unfinalized (final=false) transcript entries must not be persisted on hangup.
@@ -147,6 +168,7 @@ fun main() = runBlocking {
     sendLive(AudioClient.latest, JSONObject().put("kind", "Output").put("responseId", "r-draft").put("itemId", "a-draft")
       .put("text", "partial assistant reply").put("final", false))
     talk.close("user_hangup")
+    delivery.awaitSave()
     check(delivery.savedCalls.size == 1) { "expected 1 saved call, got ${delivery.savedCalls.size}" }
     val partialSaved = delivery.savedCalls.single().getJSONArray("transcript")
     check(partialSaved.length() == 1 && partialSaved.getJSONObject(0).getString("text") == "Hello there!") {
@@ -162,6 +184,7 @@ fun main() = runBlocking {
     sendLive(AudioClient.latest, JSONObject().put("kind", "Output").put("responseId", "r-2").put("itemId", "a-2")
       .put("text", "final assistant reply").put("final", true))
     talk.close("user_hangup")
+    delivery.awaitSave()
     val allSaved = delivery.savedCalls.single().getJSONArray("transcript")
     check(allSaved.length() == 3) { "expected 3 finalized entries, got $allSaved" }
     println("PASS Spec B 2.8: only finalized transcript entries are persisted on hangup")

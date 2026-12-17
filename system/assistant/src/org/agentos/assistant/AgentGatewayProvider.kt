@@ -167,6 +167,16 @@ class AgentGatewayProvider : ContentProvider() {
             if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
                 if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("REQUEST_TOO_LARGE")
                 request = JSONObject(arg)
+            } else if (method == AgentGatewayProtocol.LIVE_SAVE_CALL && extras?.containsKey("liveCallFile") == true) {
+                val file = extras.getParcelable("liveCallFile", ParcelFileDescriptor::class.java)
+                    ?: throw IOException("INVALID_CALL_FILE")
+                request = ParcelFileDescriptor.AutoCloseInputStream(file).use { stream ->
+                    val size = file.statSize
+                    if (size <= 0 || size > AgentGatewayProtocol.MAX_CALL_REQUEST) throw IOException("INVALID_CALL_FILE")
+                    val bytes = stream.readNBytes(size.toInt() + 1)
+                    if (bytes.size.toLong() != size) throw IOException("INVALID_CALL_FILE")
+                    AgentGatewayProtocol.request(method, String(bytes, StandardCharsets.UTF_8))
+                }
             } else request = AgentGatewayProtocol.request(method, arg)
             val result = when {
                 method == AgentGatewayProtocol.COMPOSER_ATTACH -> ComposerAttachments.attach(context!!, request, extras, callerUid, callerPid)
