@@ -219,16 +219,15 @@ fun main() {
 
   // R17-m1: the deadline is checked at the instant readiness is committed, after the mic-state send. A send
   // that starts before the deadline (or the 60 s budget's end) and returns at it is a CONNECT_TIMEOUT for
-  // both the driver and the link; neither accepts a handshake the other refuses. A send revoked meanwhile
-  // (pause / newer connection) publishes nothing.
-  for(edge in listOf("deadline", "budget end", "revoked")) {
+  // both the driver and the link; neither accepts a handshake the other refuses.
+  for(edge in listOf("deadline", "budget end")) {
     val (d, s) = reconnectingToUpdate()
     val budgetEnd = (d.field("link") as LiveLink.State.Reconnecting).budgetEnd
     if(edge == "budget end") d.set("connectDeadline", budgetEnd)
     val deadline = d.field("connectDeadline") as Long
     tick(deadline - 1 - SystemClock.now)
     val ws = d.field("socket") as okhttp3.WebSocket
-    ws.onSend = { text -> if(text.contains("\"mic_state\"")) { if(edge == "revoked") { d.live(LiveAudioCommand.Mute(true)); false } else { tick(1); true } } else true }
+    ws.onSend = { text -> if(text.contains("\"mic_state\"")) { tick(1); true } else true }
     queueUpdated(d)
     val ended = runCatching { d.call("iterate") }.exceptionOrNull() as? AudioFailure
     ws.onSend = null
@@ -236,48 +235,33 @@ fun main() {
     when(edge) {
       "deadline" -> check(ended == null && d.field("connected") == false && (link as? LiveLink.State.Retrying)?.attempt == 2 && s.failures.isEmpty()) { "$edge: connected=${d.field("connected")} link=$link" }
       "budget end" -> check(d.field("connected") == false && ended?.code == "NETWORK_FAILED" && link == LiveLink.State.Ended("NETWORK_FAILED")) { "$edge: connected=${d.field("connected")} link=$link" }
-      "revoked" -> {
-        check(ended == null && d.field("connected") == false && link is LiveLink.State.Reconnecting && s.phases().last() != "connected" && s.failures.isEmpty()) { "$edge: connected=${d.field("connected")} link=$link" }
-        d.call("iterate")
-        check(d.field("connected") == false && d.field("link") == LiveLink.State.Paused) { "$edge: the pause was not applied: ${d.field("link")}" }
-      }
     }
-    println("PASS R17-m1 ($edge): ${if(edge == "revoked") "a revoked mic-state send publishes no readiness" else "a mic-state send that returns at the $edge times out in the driver and the link alike"}")
+    println("PASS R17-m1 ($edge): a mic-state send that returns at the $edge times out in the driver and the link alike")
   }
 
-  // R16-m2: a pause and a resume both queued before the worker handles either. The old link state (connected,
-  // retrying or rotating) is retired; only the resume's new connection opens, and once it is
-  // ready nothing from the old link (retry timer, rotation, outage budget) acts on it.
-  for(path in listOf("connected", "retrying", "rotating")) {
-    val (d, _) = driver()
-    when(path) {
-      "retrying" -> { d.drop(); d.call("iterate"); check(d.field("link") is LiveLink.State.Retrying) }
-      "rotating" -> { d.call("handleEvent", MossWireProtocol.Event.Closing("session_rotation", true)); check(d.field("link") is LiveLink.State.Rotating) }
-    }
-    val requests = http.requests.size
-    d.live(LiveAudioCommand.Mute(true)); d.live(LiveAudioCommand.Mute(false))
-    d.call("iterate")
-    check(d.field("link") == LiveLink.State.Connecting(true) && http.requests.size == requests + 1) { "$path: ${d.field("link")}" }
-    d.call("iterate")
-    check(d.field("link") == LiveLink.State.Connecting(true) && http.requests.size == requests + 1) { "$path: the second queued change reopened the connection" }
-    d.connect()
-    check(d.field("connected") == true && d.field("link") == LiveLink.State.Connected) { "$path: ${d.field("link")}" }
-    // Past the old retry time (1 s) and rotation grace (5 s).
-    tick(LiveLink.ROTATE_GRACE_MS + 1_000); d.call("iterate")
-    check(d.field("connected") == true && d.field("link") == LiveLink.State.Connected && http.requests.size == requests + 1) { "$path: old link acted on the new connection: ${d.field("link")}" }
-    println("PASS R16-m2 ($path): a queued pause+resume retires the old link; the new connection is not reopened or reconnected by it")
-  }
-  // Handled one at a time, the same pair still pauses and then reconnects once.
+  // Spec B 2.1: in-call mute keeps the connection and playback alive, sends mic_state(false/true),
+  // never tears down the socket, and opening greeting fires once on first connect (not on reconnect).
   run {
-    val (d, _) = driver()
-    d.drop(); d.call("iterate")
+    val (d, s) = driver()
+    val ws = d.field("socket") as okhttp3.WebSocket
+    val initialGreetings = ws.messages.count { it.contains("\"response.create\"") && it.contains("greet") }
+    check(initialGreetings == 1) { "expected 1 opening greeting on first connect, got $initialGreetings: ${ws.messages}" }
     val requests = http.requests.size
     d.live(LiveAudioCommand.Mute(true)); d.call("iterate")
-    check(d.field("link") == LiveLink.State.Paused && http.requests.size == requests)
+    check(d.field("connected") == true && d.field("link") == LiveLink.State.Connected && http.requests.size == requests) {
+      "mute must keep connection alive: connected=${d.field("connected")} link=${d.field("link")}"
+    }
+    check(ws.messages.any { it.contains("\"mic_state\"") && it.contains("false") }) { "mute must send mic_state(false)" }
+    check(s.events.lastOrNull() == LiveAudioEvent.Mic(true)) { "mute must emit Mic(true)" }
     d.live(LiveAudioCommand.Mute(false)); d.call("iterate")
-    check(d.field("link") == LiveLink.State.Connecting(true) && http.requests.size == requests + 1)
-    d.connect(); check(d.field("link") == LiveLink.State.Connected)
-    println("PASS R16-m2 (sequential): pause then resume handled separately reconnects once")
+    check(d.field("connected") == true && http.requests.size == requests) { "unmute must reuse existing connection" }
+    check(ws.messages.last().contains("\"mic_state\"") && ws.messages.last().contains("true")) { "unmute must send mic_state(true)" }
+    // Reconnect must NOT send a second opening greeting.
+    d.drop(); d.call("iterate"); tick(1_000); d.call("iterate"); d.connect()
+    val newWs = d.field("socket") as okhttp3.WebSocket
+    val reconnectGreetings = newWs.messages.count { it.contains("\"response.create\"") && it.contains("greet") }
+    check(reconnectGreetings == 0) { "reconnect must not repeat opening greeting: ${newWs.messages}" }
+    println("PASS Spec B 2.1 (MOSS): in-call mute keeps connection alive, sends mic_state, and opening greeting fires once")
   }
 
   EngineConfig.credential = null

@@ -31,8 +31,9 @@ select_toolchain() {
   fi
 }
 
-# Bind the installed files to the ROM inventory, including the complete tree and
-# executable bits. Check node types before opening any path through a symlink.
+# Bind the installed files to the ROM inventory, including the complete tree. Check node
+# types before opening any path through a symlink. The slot's native copies are only hashed:
+# builders run the ROM's copies, and the worker domain may not execute files under $root.
 verify_tree() (
   [ -d "$1" ] && [ ! -L "$1" ] && cd "$1" || exit 1
   invalid=$(find . ! \( -type f -links 1 \) ! \( -type d \( -path . -o -path ./native \
@@ -42,7 +43,6 @@ verify_tree() (
   actual=$(printf '%s\n' "$names" | sed 's,^\./,,' | sort)
   expected=$(awk 'NR > 1 {print $2}' "$lock")
   [ "$actual" = "$expected" ] || exit 1
-  for exe in native/aapt native/aapt2 native/zipalign; do [ -x "$exe" ] || exit 1; done
   sed '1d' "$lock" | sha256sum -c - >/dev/null
 )
 

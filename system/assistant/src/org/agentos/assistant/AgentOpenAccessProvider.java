@@ -74,6 +74,21 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     ? "UI_INSPECT_UNAVAILABLE" : "SOURCE_UNAVAILABLE").toString());
             return out;
         }
+        if ("live/cleanupDeletedThread".equals(method)) {
+            // Private acknowledgement to the root Broker's durable removal worker.
+            if (caller != 0) {
+                out.putString("result", error("PERMISSION_DENIED").toString());
+                return out;
+            }
+            try {
+                JSONObject input = AgentGatewayProtocol.request("live/calls", arg);
+                LiveCallStore.INSTANCE.deleteThread(ctx, input.getString("threadId"));
+                out.putString("result", "{\"ok\":true}");
+            } catch (Exception failed) {
+                out.putString("result", error("LIVE_CALL_CLEANUP_FAILED").toString());
+            }
+            return out;
+        }
         boolean diningPoll = method.startsWith("dining/poll/");
         boolean diningCallback = method.equals("dining/poll/send-native-v1");
         if (diningCallback && caller != 0 && caller != android.os.Process.SYSTEM_UID) {
@@ -224,6 +239,10 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 String thread = input.getString("threadId");
                 result = MessageReactions.INSTANCE.list(getContext(), thread)
                         .put("messages", MessageReactions.INSTANCE.messages(getContext(), thread, 20));
+            } else if (method.equals("live/calls")) {
+                only(input, "threadId");
+                AgentGatewayProtocol.requireId(input, "threadId");
+                result = LiveCallStore.INSTANCE.list(getContext(), input.getString("threadId"));
             } else if (method.equals("reactions/set")) {
                 only(input, "threadId", "turnId", "itemId", "reaction");
                 if (!input.has("reaction") || !input.isNull("reaction") && !(input.get("reaction") instanceof String)) throw new IOException("INVALID_ARGUMENT");
@@ -258,7 +277,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.equals("jev/status")) { only(input); result = AiConnections.jevStatus(getContext()); }
             else if (method.equals("jev/enable")) { only(input); result = AiConnections.enableJev(getContext()); }
             else if (method.equals("jev/connect")) { only(input, "key"); result = AiConnections.connectJev(getContext(), input.getString("key")); }
-            else if (method.equals("sessions/removals")) result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+            else if (method.equals("sessions/removals")) {
+                result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+            }
             else if (method.startsWith("workspaces/")) result = WorkspaceCommands.call(context, method, input, caller);
             else if (method.startsWith("capture/")) result = AssistantCaptureBackend.execute(context, method, input);
             else if (method.startsWith("accounts/")) {

@@ -73,11 +73,22 @@ internal class WorkingGlowView(
     if (visibility == VISIBLE) schedule() else stop()
   }
 
+  private fun cornerRadius(position: Int): Float =
+    (rootWindowInsets?.getRoundedCorner(position)?.radius
+      ?: display?.getRoundedCorner(position)?.radius
+      ?: 0).toFloat()
+
   override fun onDraw(canvas: Canvas) {
     if (clock.level <= .0005f || width == 0 || height == 0) return
     val density = resources.displayMetrics.density
-    val radius = rootWindowInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius?.toFloat() ?: (48f * density)
-    glow.update(width.toFloat(), height.toFloat(), radius, density, clock.timeSeconds, clock.level,
+    // Spec B 2.6: read per-corner display radii with 0f fallback (never hardcoded 48dp) to avoid corner gaps.
+    val radii = floatArrayOf(
+      cornerRadius(RoundedCorner.POSITION_TOP_LEFT),
+      cornerRadius(RoundedCorner.POSITION_TOP_RIGHT),
+      cornerRadius(RoundedCorner.POSITION_BOTTOM_RIGHT),
+      cornerRadius(RoundedCorner.POSITION_BOTTOM_LEFT),
+    )
+    glow.update(width.toFloat(), height.toFloat(), radii, density, clock.timeSeconds, clock.level,
       still = !ValueAnimator.areAnimatorsEnabled(), windowAlpha = windowAlpha)
     paint.shader = glow.shader
     canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)

@@ -53,6 +53,10 @@ data class IslandActivity(
     val cardPosition: String get() = payload.optString("cardPosition", "cover")
     /** Taku Agent's native conversation card (the parser reserves the template to Taku Agent). */
     val nativeAssistant: Boolean get() = template == "assistant"
+    /** Taku Agent's Live Talk call card (Spec B 2.4/2.5; reserved to platform-signed Taku Agent). */
+    val nativeLiveCall: Boolean get() = template == "call" && takuPublisher
+    /** Live Talk call cards stay expanded by default until the user manually collapses them. */
+    val stayExpanded: Boolean get() = nativeLiveCall
     /** Transitional: Taku onboarding's progress chrome until it becomes the public basic template. */
     val nativeProgressCard: Boolean get() = IslandPayload.isOnboardingProgressCard(packageName, payload, notificationTag)
     /** A host-rendered clock in the capsule needs a tick every second. */

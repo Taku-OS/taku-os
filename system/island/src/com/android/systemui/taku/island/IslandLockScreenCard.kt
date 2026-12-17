@@ -12,7 +12,8 @@ import org.json.JSONObject
 /**
  * The island's expanded card as an ordinary view, for the lock screen's card column. It draws the
  * same native cards as [IslandCardWindow] ([IslandAssistantCard], [IslandProgressCard],
- * [IslandTemplateCard]) with the same fill and corners, but it is part of the page: no window, no
+ * [IslandTemplateCard]) with the same fill and corners (a Live call instead looks like the lock
+ * screen's notification cards, [IslandLiveCallCard]), but it is part of the page: no window, no
  * backdrop blur, never over the camera, and no remote surface from the publisher (an app's live
  * surface stays off the keyguard, so the native template always shows).
  *
@@ -26,16 +27,19 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
     private var activity: IslandActivity? = null
     private var kind = ""
     private var assistant: IslandAssistantCard? = null
+    private var liveCall: IslandLiveCallCard? = null
     private var progress: IslandProgressCard? = null
     private var template: IslandTemplateCard? = null
-    private val fill = GradientDrawable().apply { cornerRadius = IslandStyle.CORNER_DP * density }
+    /** The card's corners: the island's, or the lock screen notification card's for a Live call. */
+    private var corner = IslandStyle.CORNER_DP * density
+    private val fill = GradientDrawable().apply { cornerRadius = corner }
 
     init {
         background = fill
         clipToOutline = true
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, IslandStyle.CORNER_DP * density)
+                outline.setRoundRect(0, 0, view.width, view.height, corner)
             }
         }
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -61,6 +65,7 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
         kind = ""
         removeAllViews()
         assistant = null
+        liveCall = null
         progress = null
         template = null
         visibility = View.GONE
@@ -74,23 +79,31 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
             visibility = View.GONE
             return
         }
-        val wanted = (if (next.nativeAssistant) "assistant" else if (next.nativeProgressCard) "progress" else "template") + "|" + next.key
+        val wanted = (if (next.nativeAssistant) "assistant" else if (next.nativeLiveCall) "call" else if (next.nativeProgressCard) "progress" else "template") + "|" + next.key
         if (wanted != kind) {
             kind = wanted
             removeAllViews()
             assistant = null
+            liveCall = null
             progress = null
             template = null
             val collapse: (String) -> Unit = { fold() }
             val content: View = when {
                 next.nativeAssistant -> IslandAssistantCard(context, command, collapse).also { assistant = it }
+                next.nativeLiveCall -> IslandLiveCallCard(context, command, collapse, lockScreen = true).also { liveCall = it }
                 next.nativeProgressCard -> IslandProgressCard(context, command, collapse).also { progress = it }
                 else -> IslandTemplateCard(context, command, collapse).also { template = it }
             }
             addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         }
-        fill.setColor(IslandStyle.cardFill(next))
+        // A Live call sits among the lock screen's notifications and is drawn as one of them (Figma
+        // 979:835): white at 64 % with 24 dp corners, instead of the island's black card.
+        corner = (if (next.nativeLiveCall) IslandLiveCallCard.LOCK_CORNER_DP else IslandStyle.CORNER_DP) * density
+        fill.cornerRadius = corner
+        invalidateOutline()
+        fill.setColor(if (next.nativeLiveCall) IslandLiveCallCard.LOCK_FILL else IslandStyle.cardFill(next))
         assistant?.update(next)
+        liveCall?.update(next)
         progress?.update(next)
         template?.update(next)
         failedKey = null
@@ -106,6 +119,7 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
             when {
                 current == null -> 0
                 assistant != null -> assistant!!.desiredHeight(current, width)
+                liveCall != null -> liveCall!!.desiredHeight()
                 progress != null -> progress!!.desiredHeight(current, width)
                 else -> template!!.heightFor(width)
             }
@@ -124,6 +138,7 @@ class IslandLockScreenCard(context: Context, private val command: (String, Strin
         .put("layout", kind.substringBefore('|')).put("renderer", "systemui-native")
         .put("width", width).put("height", height)
         .put("assistant", assistant?.state() ?: JSONObject.NULL)
+        .put("call", liveCall?.state() ?: JSONObject.NULL)
         .put("template", template?.state() ?: JSONObject.NULL)
         .put("progress", progress?.state() ?: JSONObject.NULL)
 
