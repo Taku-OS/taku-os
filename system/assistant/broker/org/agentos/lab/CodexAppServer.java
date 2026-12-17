@@ -75,7 +75,7 @@ public final class CodexAppServer implements AutoCloseable {
                     || value.has("threadId") && !threadId.equals(value.getString("threadId"))
                     || value.has("turnId") && !turn.equals(value.getString("turnId"))) throw new IOException("SOURCE_CHANGED");
             TaskBroker.write(file, value.put("taskId", taskId).put("threadId", threadId).put("turnId", turn).toString());
-            NativeBridge.taskImages(threadId, turn, input);
+            NativeBridge.imagesSubmitted(threadId, turn, input);
             return turn;
         }
     }

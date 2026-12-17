@@ -97,7 +97,7 @@ public final class NativeBridgeRoutingTest {
         String thread = "images", turn = "capture";
         JSONObject params = call(0, thread, turn, "crop_subject_image", new JSONObject()).getJSONObject("params");
         String screen = "/data/local/agentos/runtime/tasks/123/context.png";
-        NativeBridge.taskImages(thread, turn, new JSONArray().put(new JSONObject().put("type","localImage").put("path",screen)));
+        NativeBridge.imagesSubmitted(thread, turn, new JSONArray().put(new JSONObject().put("type","localImage").put("path",screen)));
         start(thread, turn);
         check(NativeBridge.media(params).images().equals(java.util.List.of(screen)), "Bound before turn started");
         for (int i = 0; i < 3; i++) {

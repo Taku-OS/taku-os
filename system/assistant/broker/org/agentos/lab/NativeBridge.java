@@ -108,8 +108,11 @@ final class NativeBridge {
  static final Map<String,JSONObject> requests=new LinkedHashMap<>();
  static final Map<String,JSONObject> state=new LinkedHashMap<>();
  private static final Map<String,TurnMedia> turnMedia=new ConcurrentHashMap<>();
- // Bind the same localImage items the server accepted before it can dispatch a deferred tool.
- static void taskImages(String thread,String turn,JSONArray input){
+ /**
+  * The one place a turn's pictures are recorded: the input a turn started with, bound before the
+  * runtime can dispatch a deferred tool, and the input of a steer it accepted.
+  */
+ static void imagesSubmitted(String thread,String turn,JSONArray input){
   turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia()).submitted(input);
  }
  static TurnMedia media(JSONObject params)throws IOException {
@@ -463,10 +466,8 @@ final class NativeBridge {
   if(!c.cleanup){
    if(c.method.equals("thread/list"))SessionRemovalRuntime.filter(result);
    observe(c.method,c.params,result);
-   if(c.userWords && "turn/steer".equals(c.method)){
-    TurnMedia media=turnMedia.get(c.params.optString("threadId")+"\n"+c.params.optString("expectedTurnId"));
-    if(media!=null)media.submitted(c.params.optJSONArray("input"));
-   }
+   if(c.userWords && "turn/steer".equals(c.method))
+    imagesSubmitted(c.params.optString("threadId"),c.params.optString("expectedTurnId"),c.params.optJSONArray("input"));
   }
   c.result.complete(result);return true;
  }
