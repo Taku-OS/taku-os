@@ -132,7 +132,7 @@ class AgentGatewayProvider : ContentProvider() {
             method == "relayControl" || method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
-        if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
+        if (method in NATIVE_METHODS) {
             val uid = Binder.getCallingUid()
             if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID)
                 throw SecurityException("Native runtime only")
@@ -150,7 +150,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return output
             }
             val request: JSONObject
-            if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
+            if (method in NATIVE_METHODS) {
                 if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("REQUEST_TOO_LARGE")
                 request = JSONObject(arg)
             } else request = AgentGatewayProtocol.request(method, arg)
@@ -200,6 +200,7 @@ class AgentGatewayProvider : ContentProvider() {
         when (action) {
             "diningPoll" -> return DiningPollAccess.execute(context!!, "dining/poll/send-${input.getString("action")}", input.getJSONObject("args"))
             "nativeMatter" -> return matters.nativeAction(input)
+            "nativeFigurineReady" -> return FigurineReadyIsland.offer(context!!, input)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
             // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
@@ -905,6 +906,8 @@ class AgentGatewayProvider : ContentProvider() {
     override fun delete(u: Uri, s: String?, a: Array<out String>?): Int = throw UnsupportedOperationException()
 
     companion object {
+        /** Called by the on-device runtime (root, system or shell) with a plain JSON request. */
+        private val NATIVE_METHODS = setOf("nativeMatter", "nativeAudio", "nativeSpotifyLaunch", "nativeFoodLaunch", "nativeFigurineReady")
         private const val INLINE_BYTES = 256 * 1024
         private const val APP_ICON_PX = 96
         private const val MAX_RESULT_BYTES = 8 * 1024 * 1024

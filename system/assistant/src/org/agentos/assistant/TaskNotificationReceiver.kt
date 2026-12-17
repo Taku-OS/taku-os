@@ -19,6 +19,7 @@ class TaskNotificationReceiver : BroadcastReceiver() {
         if (DiningBookingCalendarIsland.receive(this, context, intent)) return
         if (DiningBookingRideIsland.receive(this, context, intent)) return
         try {
+            if (FigurineReadyIsland.receive(context, intent)) return
             if (intent.action == "org.agentos.assistant.WORKSPACE_REVOKED") {
                 showRevocation(context, JSONObject(intent.getStringExtra("revocation")))
                 return
