@@ -156,6 +156,39 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);awaitCleanup();PhoneNativeTools.executions.set(initial);
     }
 
+    private static void turnImages(CodexAppServer server) throws Exception {
+        String thread = "images", turn = "capture";
+        JSONObject params = call(0, thread, turn, "crop_subject_image", new JSONObject()).getJSONObject("params");
+        String screen = "/data/local/agentos/runtime/tasks/123/context.png";
+        NativeBridge.taskImages(thread, turn, new JSONArray().put(new JSONObject().put("type","localImage").put("path",screen)));
+        start(thread, turn);
+        check(NativeBridge.media(params).images().equals(java.util.List.of(screen)), "Bound before turn started");
+        for (int i = 0; i < 3; i++) {
+            JSONObject steer = new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
+                    .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path","attached")));
+            NativeBridge.Call call = new NativeBridge.Call("turn/steer", steer);
+            call.userWords = i != 0;
+            NativeBridge.calls.put(6010+i,call);
+            NativeBridge.complete(new JSONObject().put("id",6010+i).put(i == 1 ? "error" : "result", new JSONObject()));
+            check(NativeBridge.media(params).images().equals(java.util.List.of(i == 2 ? "attached" : screen)),
+                    "Only an accepted steer from the user can replace inputs");
+        }
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        int id = 6020;
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.get(id).getBoolean("success"), "crop_subject_image blocked in read-only mode");
+        NativeBridge.setPhonePermission(thread,"ask");
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.containsKey(id), "Saving a crop requires approval in ask mode");
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,id);
+        check(!server.replies.get(id).getBoolean("success"), "An old approval cannot override a downgrade");
+        awaitCleanup();
+        complete(thread, turn);
+        try { NativeBridge.media(params); throw new AssertionError("Completed turn retained its images"); }
+        catch (IOException expected) { check("TURN_NOT_ACTIVE".equals(expected.getMessage()),"Images released"); }
+    }
     private static void steerRejectionClassification() throws Exception {
         String[] methods={"turn/steer","turn/steer","turn/start","turn/steer"};
         int[] codes={-32600,-32603,-32600,-32600};
@@ -1605,6 +1638,7 @@ public final class NativeBridgeRoutingTest {
             takuServiceConfirmationBoundary(server);
             acpApprovalRouting();
             explicitMemory(server);
+            turnImages(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }
