@@ -2,17 +2,24 @@ package org.agentos.lab;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
@@ -57,11 +64,10 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -72,6 +78,7 @@ import java.util.regex.Pattern;
 import javax.net.SocketFactory;
 import org.agentos.assistant.ClawJobs;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -84,14 +91,29 @@ import org.json.JSONObject;
  * transmitted bytes. Artifact writes stage downloads inside broker-exclusive storage first, then
  * publish via stable-anchor {@link SecureDirectoryStream} traversal with inode pinning and
  * non-overwriting {@code CREATE_NEW | NOFOLLOW_LINKS} writes (zero temporary files or unlinks
- * inside shared {@code saveDir}), using DNS-pinned HTTPS downloads.
+ * inside shared {@code saveDir}). Every HTTPS download hop uses only public addresses the broker
+ * validated: it connects to them directly, or asks the trusted loopback HTTP proxy to tunnel to them
+ * (a proxy configured to rewrite destinations decides the final address itself).
  */
 final class TakuServices {
     static final int RODIN_CREDITS = 108;
     static final int MAX_JSON_BODY_BYTES = 32 * 1024;
+    // A Rodin key must fit in the /status body even at six JSON bytes per escaped character.
+    private static final int MAX_SUBSCRIPTION_KEY_CHARS = 4096;
     static final long DEFAULT_CALL_DEADLINE_MS = 180_000L;
     private static final long MIN_CALL_DEADLINE_MS = 1_000L;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
+    // The turn's cancel flag offers no callback, so a download lease samples it at this interval.
+    private static final long LEASE_WATCH_MS = 100L;
+    // Behind the proxy, artifact hosts resolve over DNS-over-HTTPS. An IP-literal resolver needs no
+    // lookup of its own, and its certificate covers that address.
+    private static final String DOH_RESOLVER = "https://1.1.1.1/dns-query";
+    private static final byte[] DOH_RESOLVER_ADDRESS = {1, 1, 1, 1};
+    private static final Pattern DOH_IPV4 = Pattern.compile(
+            "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
+    private static final int MAX_DOH_ANSWER_BYTES = 64 * 1024;
+    private static final int DNS_NXDOMAIN = 3;
+    private static final int DNS_TYPE_A = 1;
     private static final int READ_TIMEOUT_MS = 150_000;
     private static final int DOCS_TIMEOUT_MS = 30_000;
     private static final int DOWNLOAD_TIMEOUT_MS = 120_000;
@@ -111,12 +133,10 @@ final class TakuServices {
     private static final Set<PosixFilePermission> DIR_0700 = PosixFilePermissions.fromString("rwx------");
     private static final Set<PosixFilePermission> FILE_0600 = PosixFilePermissions.fromString("rw-------");
 
-    private static final ScheduledExecutorService DEADLINE_WATCHER =
-            Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "taku-service-deadline");
-                t.setDaemon(true);
-                return t;
-            });
+    static final ScheduledThreadPoolExecutor DEADLINE_WATCHER = singleThreadTimer("taku-service-deadline");
+    // Separate from DEADLINE_WATCHER: sampling a cancel flag may wait on a lock, and must never
+    // delay any deadline abort.
+    static final ScheduledThreadPoolExecutor LEASE_WATCHER = singleThreadTimer("taku-service-lease");
 
     private static final ExecutorService DNS_EXECUTOR = new ThreadPoolExecutor(
             0, 4, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(16),
@@ -146,8 +166,9 @@ final class TakuServices {
         InetAddress[] resolve(String host) throws UnknownHostException;
     }
 
+    /** Opens {@code uri} to one of {@code addresses}, creating its TCP sockets with {@code sockets}. */
     interface DownloadConnector {
-        HttpURLConnection open(URI uri, List<InetAddress> addresses) throws Exception;
+        HttpURLConnection open(URI uri, List<InetAddress> addresses, SocketFactory sockets) throws Exception;
     }
 
     interface DirectorySyncer {
@@ -226,13 +247,13 @@ final class TakuServices {
         String key = (String) raw;
         if (key.isEmpty()) return RodinPollShape.KEY_EMPTY;
         // Do not trim. Check even an oversized token before considering UUID-only recovery.
-        if (!isValidCredentialToken(key, MAX_JSON_RESPONSE_BYTES)) return RodinPollShape.KEY_INVALID;
+        if (key.length() > MAX_JSON_RESPONSE_BYTES) return RodinPollShape.KEY_INVALID;
         for (int i = 0; i < key.length(); i++) {
             char c = key.charAt(i);
-            if (Character.isISOControl(c) || Character.isSpaceChar(c)
+            if (Character.isISOControl(c) || Character.isWhitespace(c) || Character.isSpaceChar(c)
                     || Character.getType(c) == Character.FORMAT) return RodinPollShape.KEY_INVALID;
         }
-        return key.length() > 256 ? RodinPollShape.KEY_OVERSIZED : RodinPollShape.KEY_VALID;
+        return key.length() > MAX_SUBSCRIPTION_KEY_CHARS ? RodinPollShape.KEY_OVERSIZED : RodinPollShape.KEY_VALID;
     }
 
     private static boolean rodinError(JSONObject obj) {
@@ -516,6 +537,7 @@ final class TakuServices {
     private final boolean allowLoopbackDownloads;
     private final DnsResolver dnsResolver;
     private final DownloadConnector downloadConnector;
+    private final PhoneNetwork network;
     private final long stageTtlNanos;
     private final Map<String, StagedSession> activeStages = new ConcurrentHashMap<>();
     private final LinkedHashMap<String, JSONObject> recentReceipts = new LinkedHashMap<>();
@@ -541,8 +563,7 @@ final class TakuServices {
                             defaultStagingRoot(),
                             false,
                             InetAddress::getAllByName,
-                            null,
-                            DEFAULT_STAGE_TTL_NANOS);
+                            null);
                 }
             }
         }
@@ -573,7 +594,8 @@ final class TakuServices {
             boolean allowLoopbackDownloads,
             DnsResolver dnsResolver,
             DownloadConnector downloadConnector) {
-        this(workerBase, tokens, allowedRoots, stagingRoot, allowLoopbackDownloads, dnsResolver, downloadConnector, DEFAULT_STAGE_TTL_NANOS);
+        this(workerBase, tokens, allowedRoots, stagingRoot, allowLoopbackDownloads, dnsResolver,
+                downloadConnector, DEFAULT_STAGE_TTL_NANOS, PhoneNetwork.SYSTEM);
     }
 
     TakuServices(
@@ -584,7 +606,9 @@ final class TakuServices {
             boolean allowLoopbackDownloads,
             DnsResolver dnsResolver,
             DownloadConnector downloadConnector,
-            long stageTtlNanos) {
+            long stageTtlNanos,
+            PhoneNetwork network) {
+        this.network = network;
         this.workerBase = workerBase.replaceAll("/+$", "");
         this.tokens = tokens;
         this.allowedRoots = new ArrayList<>();
@@ -1252,14 +1276,21 @@ final class TakuServices {
                 if (saveDir != null) {
                     throw new Failure("INVALID_ARGUMENT", "/service/hyper3d/status does not accept saveDir");
                 }
-                String subKey = requireSingleStringField(obj, "subscription_key", false);
+                String subKey = requireSubscriptionKey(
+                        requireOnlyField(obj, "subscription_key"), "INVALID_ARGUMENT", "'subscription_key'");
                 return new JSONObject().put("subscription_key", subKey).toString();
             }
             if ("hyper3d".equals(service) && "/download".equals(path)) {
                 if (saveDir == null) {
                     throw new Failure("INVALID_ARGUMENT", "saveDir is required for /service/hyper3d/download");
                 }
-                String taskUuid = requireSingleStringField(obj, "task_uuid", true);
+                Object taskUuid = requireOnlyField(obj, "task_uuid");
+                if (!(taskUuid instanceof String)) {
+                    throw new Failure("INVALID_ARGUMENT", "'task_uuid' must be a non-empty string");
+                }
+                if (!TASK_UUID.matcher((String) taskUuid).matches()) {
+                    throw new Failure("INVALID_ARGUMENT", "'task_uuid' must be a valid task UUID (1..160 safe characters)");
+                }
                 return new JSONObject().put("task_uuid", taskUuid).toString();
             }
         } catch (Failure f) {
@@ -1270,23 +1301,11 @@ final class TakuServices {
         throw new Failure("INVALID_ARGUMENT", "Unsupported free endpoint contract");
     }
 
-    private static String requireSingleStringField(JSONObject obj, String key, boolean requireTaskUuid) throws Failure {
+    private static Object requireOnlyField(JSONObject obj, String key) throws Failure {
         if (obj.length() != 1 || !obj.has(key)) {
             throw new Failure("INVALID_ARGUMENT", "Body must contain only '" + key + "'");
         }
-        Object val = obj.opt(key);
-        if (!(val instanceof String)) {
-            throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be a non-empty string");
-        }
-        String str = (String) val;
-        if (requireTaskUuid) {
-            if (!TASK_UUID.matcher(str).matches()) {
-                throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be a valid task UUID (1..160 safe characters)");
-            }
-        } else if (!isValidCredentialToken(str, 256)) {
-            throw new Failure("INVALID_ARGUMENT", "'" + key + "' must be 1..256 non-whitespace printable characters");
-        }
-        return str;
+        return obj.opt(key);
     }
 
     JSONObject catalog(String rawQuery, int rawLimit) throws Exception {
@@ -2133,6 +2152,17 @@ final class TakuServices {
         return tok;
     }
 
+    /** A daemon timer whose cancelled tasks leave its queue at once instead of at their due time. */
+    private static ScheduledThreadPoolExecutor singleThreadTimer(String name) {
+        ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(true);
+            return t;
+        });
+        timer.setRemoveOnCancelPolicy(true);
+        return timer;
+    }
+
     private static ScheduledFuture<?> armDeadlineAbort(
             HttpURLConnection conn, long deadlineNanos, AtomicBoolean expiredFlag) {
         long delayNs = Math.max(1L, deadlineNanos - System.nanoTime());
@@ -2259,7 +2289,7 @@ final class TakuServices {
                         try {
                             JSONObject ok = handleSuccessResponse(
                                     call, conn, status, contentType, deadlineNanos, cancelled,
-                                    partialSaved, incompletePaths, capturedTaskUuid, vinyl, clawSubject);
+                                    partialSaved, incompletePaths, capturedTaskUuid, delivery, clawSubject);
                             String taskUuid = capturedTaskUuid[0];
                             if (taskUuid.isEmpty()) {
                                 JSONObject dataObj = ok.optJSONObject("data");
@@ -2515,7 +2545,8 @@ final class TakuServices {
             BooleanSupplier cancelled,
             List<SavedFile> partialSaved,
             List<String> incompletePaths,
-            String[] capturedTaskUuid, boolean vinyl, String clawSubject) throws Exception {
+            String[] capturedTaskUuid, Delivery delivery, String clawSubject) throws Exception {
+        boolean vinyl = delivery == Delivery.VINYL;
         boolean artifactEndpoint = isArtifactDownloadEndpoint(call.service, call.method, call.path);
         boolean isRodinEndpoint = "hyper3d".equals(call.service) && "POST".equals(call.method) && "/rodin".equals(call.path);
         boolean isStatusEndpoint = "hyper3d".equals(call.service) && "POST".equals(call.method) && "/status".equals(call.path);
@@ -2582,10 +2613,9 @@ final class TakuServices {
         Object strictAny = jsonCt || distinctKeys
                 ? parseStrictJsonAny(strictUtf8, distinctKeys) : parseStrictJsonContainer(strictUtf8);
         Object parsed = strictAny != null ? strictAny : (trimmedText.isEmpty() ? new JSONObject() : trimmedText);
-        if (strictAny instanceof JSONObject) {
-            String uuid = sanitizeReceiptUuid(((JSONObject) strictAny).opt("uuid"));
-            if (!uuid.isEmpty()) capturedTaskUuid[0] = uuid;
-        }
+        String taskUuid = strictAny instanceof JSONObject
+                ? sanitizeReceiptUuid(((JSONObject) strictAny).opt("uuid")) : "";
+        if (!taskUuid.isEmpty()) capturedTaskUuid[0] = taskUuid;
 
         if (vinyl) {
             if (!jsonCt || body.truncated) throw new Failure("UPSTREAM_ERROR", "Invalid figure response");
@@ -2644,23 +2674,28 @@ final class TakuServices {
                 throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin returned truncated or malformed JSON response");
             }
             JSONObject rodin = (JSONObject) strictAny;
-            String validatedUuid = sanitizeReceiptUuid(rodin.opt("uuid"));
+            if (taskUuid.isEmpty()) {
+                throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin response uuid is "
+                        + (rodin.isNull("uuid") ? "missing" : "invalid"));
+            }
             JSONObject jobs = rodin.optJSONObject("jobs");
             RodinPollShape shape = rodinPollShape(rodin);
             boolean error = rodinError(rodin) || rodinError(jobs);
-            if (error || validatedUuid.isEmpty() || shape != RodinPollShape.KEY_VALID) {
+            if (error || (delivery == Delivery.RODIN && shape != RodinPollShape.KEY_VALID)) {
                 // Preserve paid-save failure classification. Only a verified, settled batch
                 // member can convert this marker into instructions for a free download.
                 boolean message = rodin.has("message") || (jobs != null && jobs.has("message"));
-                if (status == 201 && call.saveDir == null && jsonCt && !error
+                if (delivery == Delivery.RODIN && status == 201 && call.saveDir == null && jsonCt && !error
                         && (!message || rodinSubmittedNotice(rodin, jobs, shape))
                         && shape.downloadOnlyCandidate()
-                        && RODIN_UUID.matcher(validatedUuid).matches()) {
+                        && RODIN_UUID.matcher(taskUuid).matches()) {
                     throw new RodinPollKeyUnavailable(shape);
                 }
                 throw new Failure("UPSTREAM_ERROR", "Hyper3D /rodin rejected, poll_key_shape=" + shape.name()
                         + ", error=" + error + ", message=" + message);
             }
+            requireSubscriptionKey(jobs == null ? null : jobs.opt("subscription_key"),
+                    "UPSTREAM_ERROR", "Hyper3D /rodin response jobs.subscription_key");
         } else if (isStatusEndpoint) {
             if (body.truncated || !(strictAny instanceof JSONObject)) {
                 throw new Failure("UPSTREAM_ERROR", "Hyper3D /status returned truncated or malformed JSON response");
@@ -2927,7 +2962,9 @@ final class TakuServices {
             if (name.endsWith(".glb") || path.endsWith(".glb")) {
                 models.add(spec);
             } else if (preview(name) || preview(path)) {
-                validateExternalDownloadUri(spec.url, deadline, cancelled);
+                try (DownloadLease lease = new DownloadLease(deadline, cancelled)) {
+                    resolveDownloadTarget(artifactUri(spec.url), lease, deadline);
+                }
             } else {
                 // Opaque links and labels are only candidates. The staged bytes must pass
                 // exactly the same size and GLB checks as a named model.
@@ -3056,106 +3093,110 @@ final class TakuServices {
     private StagedCopy downloadExternalUrlToFile(
             String initialUrl, File destFile, long deadlineNanos, BooleanSupplier cancelled,
             String clawSubject) throws Exception {
-        String current = initialUrl;
-        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
-            ValidatedTarget target = validateExternalDownloadUri(current, deadlineNanos, cancelled);
-            checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
-            int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
-            HttpURLConnection conn = downloadConnector.open(target.uri, target.addresses);
-            conn.setConnectTimeout(Math.min(CONNECT_TIMEOUT_MS, remainingMs));
-            conn.setReadTimeout(Math.min(DOWNLOAD_TIMEOUT_MS, remainingMs));
-            conn.setInstanceFollowRedirects(false);
-            AtomicBoolean deadlineExpired = new AtomicBoolean(false);
-            ScheduledFuture<?> abortTask = armDeadlineAbort(conn, deadlineNanos, deadlineExpired);
-            try {
-                conn.setRequestMethod("GET");
-                conn.setRequestProperty("User-Agent", "taku-os-service/1");
-                int status = conn.getResponseCode();
-                checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
-                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                    String location = conn.getHeaderField("Location");
-                    if (location == null || location.isEmpty() || hop == MAX_REDIRECTS) {
-                        throw new Failure("DOWNLOAD_FAILED", "Artifact redirect failed");
+        URI current = artifactUri(initialUrl);
+        try (DownloadLease lease = new DownloadLease(deadlineNanos, cancelled)) {
+            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact download timed out");
+                HttpURLConnection conn = null;
+                try {
+                    InputStream body;
+                    long expectedBytes;
+                    try {
+                        conn = openDownloadConnection(current, lease, deadlineNanos);
+                        checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
+                        int remainingMs = requireRemainingMs(deadlineNanos, "Artifact download timed out");
+                        conn.setConnectTimeout(Math.min(CONNECT_TIMEOUT_MS, remainingMs));
+                        conn.setReadTimeout(Math.min(DOWNLOAD_TIMEOUT_MS, remainingMs));
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setRequestMethod("GET");
+                        conn.setRequestProperty("User-Agent", "taku-os-service/1");
+                        int status = conn.getResponseCode();
+                        checkDownloadOwner(clawSubject, deadlineNanos, cancelled);
+                        if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                            String location = conn.getHeaderField("Location");
+                            if (location == null || location.isEmpty() || hop == MAX_REDIRECTS) {
+                                throw new Failure("DOWNLOAD_FAILED", "Artifact redirect failed");
+                            }
+                            current = current.resolve(artifactUri(location));
+                            continue;
+                        }
+                        if (status != 200 || conn.getHeaderField("Content-Range") != null) {
+                            Failure failure = new Failure("DOWNLOAD_FAILED",
+                                    status == 206 || conn.getHeaderField("Content-Range") != null
+                                            ? "Unexpected partial content response (HTTP " + status + ") downloading artifact"
+                                            : "Artifact download returned HTTP " + status);
+                            if (clawSubject != null) failure.status = status;
+                            throw failure;
+                        }
+                        expectedBytes = expectedIdentityLength(conn);
+                        if (expectedBytes > MAX_DOWNLOAD_FILE_BYTES) {
+                            throw new Failure("FILE_TOO_LARGE", "Downloaded file exceeds 128 MiB limit");
+                        }
+                        body = lease.network(conn.getInputStream());
+                    } catch (IOException network) {
+                        throw lease.classify(network, "Artifact download failed");
                     }
-                    current = target.uri.resolve(location).toString();
-                    continue;
+                    // Outside the network classification: staging errors keep their storage meaning.
+                    return stageStreamToFile(body, destFile, expectedBytes, deadlineNanos, cancelled);
+                } finally {
+                    if (conn != null) conn.disconnect();
                 }
-                if (status != 200 || conn.getHeaderField("Content-Range") != null) {
-                    Failure failure = new Failure("DOWNLOAD_FAILED",
-                            status == 206 || conn.getHeaderField("Content-Range") != null
-                                    ? "Unexpected partial content response (HTTP " + status + ") downloading artifact"
-                                    : "Artifact download returned HTTP " + status);
-                    if (clawSubject != null) failure.status = status;
-                    throw failure;
-                }
-                long expectedBytes = expectedIdentityLength(conn);
-                if (expectedBytes > MAX_DOWNLOAD_FILE_BYTES) {
-                    throw new Failure("FILE_TOO_LARGE", "Downloaded file exceeds 128 MiB limit");
-                }
-                return stageStreamToFile(conn.getInputStream(), destFile, expectedBytes, deadlineNanos, cancelled);
-            } catch (SocketTimeoutException timeout) {
-                throw new Failure("TIMEOUT", "Artifact download timed out");
-            } catch (Failure failure) {
-                if (deadlineExpired.get() && !"TURN_NOT_ACTIVE".equals(failure.code)) {
-                    throw new Failure("TIMEOUT", "Artifact download timed out");
-                }
-                throw failure;
-            } catch (IOException io) {
-                if (deadlineExpired.get()) {
-                    throw new Failure("TIMEOUT", "Artifact download timed out");
-                }
-                throw io;
-            } finally {
-                abortTask.cancel(false);
-                conn.disconnect();
             }
         }
         throw new Failure("DOWNLOAD_FAILED", "Too many redirects downloading artifact");
     }
 
-    private ValidatedTarget validateExternalDownloadUri(
-            String rawUrl, long deadlineNanos, BooleanSupplier cancelled) throws Exception {
-        checkDeadlineAndCancelled(deadlineNanos, cancelled, "Artifact DNS lookup timed out");
-        URI uri;
+    private static URI artifactUri(String rawUrl) throws Failure {
         try {
-            uri = URI.create(rawUrl);
-        } catch (Exception bad) {
+            return URI.create(rawUrl);
+        } catch (IllegalArgumentException bad) {
             throw new Failure("DOWNLOAD_BLOCKED", "Malformed artifact URL");
         }
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "[::1]".equals(host);
+    }
+
+    private record DownloadTarget(List<InetAddress> addresses, LeasedSockets sockets) {}
+
+    private HttpURLConnection openDownloadConnection(
+            URI uri, DownloadLease lease, long deadlineNanos) throws Exception {
+        DownloadTarget target = resolveDownloadTarget(uri, lease, deadlineNanos);
+        HttpURLConnection conn = downloadConnector.open(uri, target.addresses(), target.sockets());
+        lease.register(conn::disconnect, 0);
+        return conn;
+    }
+
+    private DownloadTarget resolveDownloadTarget(
+            URI uri, DownloadLease lease, long deadlineNanos) throws Exception {
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         if (host.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Missing artifact host");
         if (uri.getRawUserInfo() != null) {
             throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must not contain userinfo");
         }
-        boolean loopbackHost = "127.0.0.1".equals(host) || "localhost".equals(host);
+        boolean loopbackTest = allowLoopbackDownloads && isLoopbackHost(host);
         if (!"https".equals(scheme)) {
-            if (!(allowLoopbackDownloads && "http".equals(scheme) && loopbackHost)) {
+            if (!(loopbackTest && "http".equals(scheme))) {
                 throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must use https");
             }
         } else if (uri.getPort() != -1 && uri.getPort() != 443) {
             throw new Failure("DOWNLOAD_BLOCKED", "Artifact URL must use standard HTTPS port 443");
         }
-        int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
-        InetAddress[] resolved;
-        Future<InetAddress[]> dnsFuture = DNS_EXECUTOR.submit(() -> dnsResolver.resolve(host));
+        Proxy proxy;
         try {
-            resolved = dnsFuture.get(remainingMs, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException timeout) {
-            dnsFuture.cancel(true);
-            throw new Failure("TIMEOUT", "Artifact DNS lookup timed out");
-        } catch (InterruptedException interrupted) {
-            dnsFuture.cancel(true);
-            Thread.currentThread().interrupt();
-            throw new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped during DNS lookup");
-        } catch (ExecutionException exec) {
-            Throwable cause = exec.getCause();
-            if (cause instanceof UnknownHostException) {
-                throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
-            }
-            throw new Failure("DOWNLOAD_BLOCKED", "Artifact DNS resolution failed");
+            proxy = loopbackTest ? null : network.proxy();
+        } catch (IOException invalid) {
+            throw new Failure("DOWNLOAD_BLOCKED", safeMessage(invalid));
         }
+        LeasedSockets sockets = new LeasedSockets(
+                lease, proxy == null ? null : (InetSocketAddress) proxy.address());
+        // Behind FlClash, local DNS answers are synthetic 198.18.0.0/15 addresses. The broker then
+        // resolves through the proxy itself and asks the proxy to tunnel to the address it validated.
+        InetAddress[] resolved = proxy == null
+                ? lookupSystemDns(host, deadlineNanos)
+                : lookupThroughProxy(host, sockets, lease, deadlineNanos);
         if (resolved == null || resolved.length == 0) {
             throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
         }
@@ -3169,10 +3210,87 @@ final class TakuServices {
             }
             addresses.add(addr);
         }
-        return new ValidatedTarget(uri, addresses);
+        return new DownloadTarget(addresses, sockets);
     }
 
-    private static HttpURLConnection openPinnedHttps(URI uri, List<InetAddress> addresses) throws Exception {
+    /**
+     * Looks up IPv4 addresses over DNS-over-HTTPS on the calling thread, through the download's own
+     * leased sockets, so the lookup shares its lease and deadline.
+     */
+    private InetAddress[] lookupThroughProxy(
+            String host, LeasedSockets sockets, DownloadLease lease, long deadlineNanos) throws Exception {
+        URI query = URI.create(DOH_RESOLVER + "?type=A&name=" + URLEncoder.encode(host, "UTF-8"));
+        HttpURLConnection conn = downloadConnector.open(
+                query, List.of(InetAddress.getByAddress("1.1.1.1", DOH_RESOLVER_ADDRESS)), sockets);
+        try {
+            lease.register(conn::disconnect, 0);
+            int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
+            conn.setConnectTimeout(remainingMs);
+            conn.setReadTimeout(remainingMs);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Accept", "application/dns-json");
+            int status = conn.getResponseCode();
+            if (status != 200) throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS lookup returned HTTP " + status);
+            byte[] body;
+            try (InputStream in = conn.getInputStream()) {
+                body = in.readNBytes(MAX_DOH_ANSWER_BYTES + 1);
+            }
+            if (body.length > MAX_DOH_ANSWER_BYTES) {
+                throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS answer is too large");
+            }
+            JSONObject answer;
+            try {
+                answer = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            } catch (JSONException malformed) {
+                throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS answer is malformed");
+            }
+            int rcode = answer.optInt("Status", -1);
+            if (rcode == DNS_NXDOMAIN) throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
+            if (rcode != 0) throw new Failure("DOWNLOAD_FAILED", "DNS-over-HTTPS lookup failed with DNS status " + rcode);
+            List<InetAddress> addresses = new ArrayList<>();
+            JSONArray records = answer.optJSONArray("Answer");
+            for (int i = 0; records != null && i < records.length(); i++) {
+                JSONObject record = records.optJSONObject(i);
+                String data = record == null ? "" : record.optString("data");
+                if (record != null && record.optInt("type") == DNS_TYPE_A && DOH_IPV4.matcher(data).matches()) {
+                    String[] octets = data.split("\\.");
+                    byte[] raw = new byte[4];
+                    for (int b = 0; b < 4; b++) raw[b] = (byte) Integer.parseInt(octets[b]);
+                    addresses.add(InetAddress.getByAddress(host, raw));
+                }
+            }
+            if (addresses.isEmpty()) throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
+            return addresses.toArray(new InetAddress[0]);
+        } catch (IOException error) {
+            throw lease.classify(error, "Artifact DNS-over-HTTPS lookup failed");
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /** System DNS cannot be interrupted, so it runs on a helper thread bounded by the deadline. */
+    private InetAddress[] lookupSystemDns(String host, long deadlineNanos) throws Failure {
+        int remainingMs = requireRemainingMs(deadlineNanos, "Artifact DNS lookup timed out");
+        Future<InetAddress[]> dnsFuture = DNS_EXECUTOR.submit(() -> dnsResolver.resolve(host));
+        try {
+            return dnsFuture.get(remainingMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timeout) {
+            dnsFuture.cancel(true);
+            throw new Failure("TIMEOUT", "Artifact DNS lookup timed out");
+        } catch (InterruptedException interrupted) {
+            dnsFuture.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped during DNS lookup");
+        } catch (ExecutionException exec) {
+            if (exec.getCause() instanceof UnknownHostException) {
+                throw new Failure("DOWNLOAD_BLOCKED", "Unresolvable artifact host");
+            }
+            throw new Failure("DOWNLOAD_FAILED", "Artifact DNS resolution failed");
+        }
+    }
+
+    private static HttpURLConnection openPinnedHttps(
+            URI uri, List<InetAddress> addresses, SocketFactory sockets) throws Exception {
         try {
             Class<?> factoryClass = Class.forName("libcore.net.http.HttpURLConnectionFactory");
             Class<?> dnsClass = Class.forName("libcore.net.http.Dns");
@@ -3204,13 +3322,14 @@ final class TakuServices {
                     .invoke(factory, 0, 1L, TimeUnit.SECONDS);
             return (HttpURLConnection) factoryClass.getMethod(
                             "openConnection", URL.class, SocketFactory.class, Proxy.class)
-                    .invoke(factory, uri.toURL(), SocketFactory.getDefault(), Proxy.NO_PROXY);
+                    .invoke(factory, uri.toURL(), sockets, Proxy.NO_PROXY);
         } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
             throw new Failure("DOWNLOAD_BLOCKED", "Pinned HTTPS artifact downloader is unavailable on this runtime");
         }
     }
 
-    private static HttpURLConnection openLoopbackDownload(URI uri, List<InetAddress> addresses) throws IOException {
+    private static HttpURLConnection openLoopbackDownload(
+            URI uri, List<InetAddress> addresses, SocketFactory sockets) throws IOException {
         return (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
     }
 
@@ -3341,11 +3460,8 @@ final class TakuServices {
 
     private HttpURLConnection openGatewayConnection(String rawUrl, int connectMs, int readMs) throws IOException {
         URI uri = URI.create(rawUrl);
-        String host = uri.getHost() == null ? "" : uri.getHost();
-        boolean loopback = "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host);
-        HttpURLConnection conn = (HttpURLConnection) (loopback
-                ? uri.toURL().openConnection(Proxy.NO_PROXY)
-                : uri.toURL().openConnection());
+        Proxy proxy = isLoopbackHost(uri.getHost()) ? Proxy.NO_PROXY : network.proxy();
+        HttpURLConnection conn = PhoneNetwork.openConnection(uri.toURL(), proxy);
         conn.setConnectTimeout(connectMs);
         conn.setReadTimeout(readMs);
         conn.setInstanceFollowRedirects(false);
@@ -3667,12 +3783,32 @@ final class TakuServices {
                 deadlineNanos, cancelled, incompletePaths);
     }
 
+    private static SecureDirectoryStream<Path> openChildNoFollow(
+            SecureDirectoryStream<Path> parent, Path name) throws IOException {
+        try {
+            return parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS);
+        } catch (NoSuchFileException missing) {
+            throw missing;
+        } catch (IOException failure) {
+            // Some hosts report a generic ELOOP for a link. Classify it using the held parent.
+            BasicFileAttributes attrs;
+            try {
+                attrs = parent.getFileAttributeView(
+                        name, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS).readAttributes();
+            } catch (IOException unavailable) {
+                throw failure;
+            }
+            if (attrs.isSymbolicLink() || !attrs.isDirectory()) throw new NotDirectoryException(name.toString());
+            throw failure;
+        }
+    }
+
     private static SecureDirectoryStream<Path> openOrCreateChildSecureDir(
             SecureDirectoryStream<Path> parent, Path parentPath, Object parentKey, String seg)
             throws IOException, Failure {
         Path segPath = Paths.get(seg);
         try {
-            return parent.newDirectoryStream(segPath, LinkOption.NOFOLLOW_LINKS);
+            return openChildNoFollow(parent, segPath);
         } catch (NoSuchFileException missing) {
             // Verify held directory identity before & after mkdir; mkdir never follows a final symlink.
             verifyDirIdentity(parentPath, parentKey);
@@ -3681,7 +3817,7 @@ final class TakuServices {
             } catch (FileAlreadyExistsException ignored) {
             }
             verifyDirIdentity(parentPath, parentKey);
-            return parent.newDirectoryStream(segPath, LinkOption.NOFOLLOW_LINKS);
+            return openChildNoFollow(parent, segPath);
         }
     }
 
@@ -4444,13 +4580,23 @@ final class TakuServices {
         return false;
     }
 
-    private static boolean isValidCredentialToken(String token, int maxChars) {
-        if (token == null || token.isEmpty() || token.length() > maxChars) return false;
+    private static String requireSubscriptionKey(Object raw, String code, String field) throws Failure {
+        if (raw == null || raw == JSONObject.NULL) throw new Failure(code, field + " is missing");
+        if (!(raw instanceof String)) throw new Failure(code, field + " must be a string");
+        String token = (String) raw;
+        if (token.isEmpty()) throw new Failure(code, field + " is empty");
+        if (token.length() > MAX_SUBSCRIPTION_KEY_CHARS) {
+            throw new Failure(code, field + " has " + token.length()
+                    + " characters, maximum " + MAX_SUBSCRIPTION_KEY_CHARS);
+        }
         for (int i = 0; i < token.length(); i++) {
             char c = token.charAt(i);
-            if (c <= 0x20 || c == 0x7f || Character.isWhitespace(c)) return false;
+            if (Character.isISOControl(c)) throw new Failure(code, field + " contains a control character");
+            if (Character.isWhitespace(c) || Character.isSpaceChar(c)) {
+                throw new Failure(code, field + " contains whitespace");
+            }
         }
-        return true;
+        return token;
     }
 
     private static byte[] trimTrailingIncompleteUtf8(byte[] bytes) {
@@ -5026,13 +5172,229 @@ final class TakuServices {
         }
     }
 
-    private static final class ValidatedTarget {
-        final URI uri;
-        final List<InetAddress> addresses;
+    /**
+     * The single guard for everything one artifact download opens: its connections and every raw
+     * socket, all closed when the download ends. Each resource registers right before it connects;
+     * registration, like every other step that is about to send, goes through {@link #budgetMs},
+     * which reads the cancel flag and the deadline itself, so a stop between two watcher samples
+     * still refuses the step. A cancellation or the deadline aborts the lease once:
+     * the abort closes every registered resource and refuses later ones, and its reason outranks
+     * whatever I/O error it caused.
+     */
+    private static final class DownloadLease implements AutoCloseable {
+        private final long deadlineNanos;
+        private final BooleanSupplier cancelled;
+        private final List<Closeable> resources = new ArrayList<>();
+        private final ScheduledFuture<?> deadlineAbort;
+        private final ScheduledFuture<?> cancelWatch;
+        private Failure abortedWith;
 
-        ValidatedTarget(URI uri, List<InetAddress> addresses) {
-            this.uri = uri;
-            this.addresses = addresses;
+        DownloadLease(long deadlineNanos, BooleanSupplier cancelled) {
+            this.deadlineNanos = deadlineNanos;
+            this.cancelled = cancelled;
+            deadlineAbort = DEADLINE_WATCHER.schedule(() -> abort(timedOut()),
+                    Math.max(0L, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+            // A blocking cancel flag delays only cancellations, never the deadline abort above. With a
+            // fixed delay, the next sample is queued only after the previous one has returned.
+            cancelWatch = cancelled == null ? null : LEASE_WATCHER.scheduleWithFixedDelay(() -> {
+                if (cancelled.getAsBoolean()) abort(stopped());
+            }, LEASE_WATCH_MS, LEASE_WATCH_MS, TimeUnit.MILLISECONDS);
+        }
+
+        /**
+         * Registers a resource about to connect and returns its time budget (see {@link #budgetMs});
+         * a refused resource is closed.
+         */
+        int register(Closeable resource, int capMs) throws Failure {
+            try {
+                int budget = budgetMs(capMs);
+                synchronized (this) {
+                    refuseIfAborted();
+                    resources.add(resource);
+                }
+                return budget;
+            } catch (Failure refused) {
+                closeQuietly(resource);
+                throw refused;
+            }
+        }
+
+        /**
+         * Reads the cancel flag and the deadline now and refuses once the download is stopped;
+         * otherwise returns the milliseconds left, capped at {@code capMs} when it is positive.
+         */
+        int budgetMs(int capMs) throws Failure {
+            if (cancelled != null && cancelled.getAsBoolean()) abort(stopped());
+            long remainingNs = deadlineNanos - System.nanoTime();
+            if (remainingNs <= 0) abort(timedOut());
+            synchronized (this) {
+                refuseIfAborted();
+            }
+            int remainingMs = (int) Math.max(1L, Math.min(Integer.MAX_VALUE, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
+            return capMs > 0 ? Math.min(capMs, remainingMs) : remainingMs;
+        }
+
+        private void refuseIfAborted() throws Failure {
+            if (abortedWith != null) throw new Failure(abortedWith.code, abortedWith.getMessage());
+        }
+
+        private static Failure stopped() {
+            return new Failure("TURN_NOT_ACTIVE", "The conversation turn stopped before the request completed");
+        }
+
+        private static Failure timedOut() {
+            return new Failure("TIMEOUT", "Artifact download timed out");
+        }
+
+        private synchronized void abort(Failure reason) {
+            if (abortedWith != null) return;
+            abortedWith = reason;
+            for (Closeable resource : resources) closeQuietly(resource);
+        }
+
+        /** Names an artifact network error: abort reason first, then timeout, then network failure. */
+        synchronized Failure classify(IOException error, String context) {
+            if (abortedWith != null) return new Failure(abortedWith.code, abortedWith.getMessage());
+            if (error instanceof Failure) return (Failure) error;
+            if (error instanceof SocketTimeoutException) return timedOut();
+            return new Failure("DOWNLOAD_FAILED", context + ": " + safeMessage(error));
+        }
+
+        /** Classifies read errors of an artifact body as network errors. */
+        InputStream network(InputStream body) {
+            return new FilterInputStream(body) {
+                @Override
+                public int read() throws IOException {
+                    try {
+                        return super.read();
+                    } catch (IOException error) {
+                        throw classify(error, "Artifact download failed");
+                    }
+                }
+
+                @Override
+                public int read(byte[] buffer, int offset, int length) throws IOException {
+                    try {
+                        return super.read(buffer, offset, length);
+                    } catch (IOException error) {
+                        throw classify(error, "Artifact download failed");
+                    }
+                }
+            };
+        }
+
+        private static void closeQuietly(Closeable resource) {
+            try {
+                resource.close();
+            } catch (IOException ignored) {
+            }
+        }
+
+        /** Ends the download: stops both timers and closes whatever is still open, e.g. a failed tunnel. */
+        @Override
+        public synchronized void close() {
+            deadlineAbort.cancel(false);
+            if (cancelWatch != null) cancelWatch.cancel(false);
+            for (Closeable resource : resources) closeQuietly(resource);
+        }
+    }
+
+    /**
+     * Creates every raw socket of an artifact download under its lease. Without a proxy a socket
+     * connects to the validated address itself. Behind the loopback HTTP proxy it sends
+     * {@code CONNECT <IP literal>:443}, never a name, while TLS still sends and verifies the artifact
+     * host name. The proxy is trusted; a proxy configured to rewrite destinations (such as sniffing
+     * with override-destination) decides the final address itself.
+     */
+    private static final class LeasedSockets extends SocketFactory {
+        private static final int MAX_PROXY_REPLY_BYTES = 8 * 1024;
+        private final DownloadLease lease;
+        private final InetSocketAddress proxy;
+
+        LeasedSockets(DownloadLease lease, InetSocketAddress proxy) {
+            this.lease = lease;
+            this.proxy = proxy;
+        }
+
+        @Override
+        public Socket createSocket() {
+            return new LeasedSocket();
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port) throws IOException {
+            Socket socket = createSocket();
+            socket.connect(new InetSocketAddress(address, port));
+            return socket;
+        }
+
+        @Override
+        public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort)
+                throws IOException {
+            Socket socket = createSocket();
+            socket.bind(new InetSocketAddress(localAddress, localPort));
+            socket.connect(new InetSocketAddress(address, port));
+            return socket;
+        }
+
+        @Override
+        public Socket createSocket(String host, int port) throws IOException {
+            throw new SocketException("Artifact sockets accept only validated addresses");
+        }
+
+        @Override
+        public Socket createSocket(String host, int port, InetAddress localAddress, int localPort)
+                throws IOException {
+            throw new SocketException("Artifact sockets accept only validated addresses");
+        }
+
+        private final class LeasedSocket extends Socket {
+            @Override
+            public void connect(SocketAddress endpoint, int timeout) throws IOException {
+                if (!(endpoint instanceof InetSocketAddress) || ((InetSocketAddress) endpoint).isUnresolved()) {
+                    throw new SocketException("Artifact sockets accept only validated addresses");
+                }
+                int connectMs = lease.register(this, timeout);
+                if (proxy == null) {
+                    super.connect(endpoint, connectMs);
+                    return;
+                }
+                InetSocketAddress target = (InetSocketAddress) endpoint;
+                String literal = target.getAddress().getHostAddress();
+                String authority = (target.getAddress() instanceof Inet6Address ? "[" + literal + "]" : literal)
+                        + ":" + target.getPort();
+                super.connect(proxy, connectMs);
+                // The proxy acts on CONNECT at once, so a stop during the TCP connect must not reach it.
+                int replyMs = lease.budgetMs(timeout);
+                int readTimeout = getSoTimeout();
+                setSoTimeout(replyMs);
+                getOutputStream().write(("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+                String statusLine = readProxyReply(getInputStream());
+                if (!statusLine.matches("HTTP/1\\.[01] 200(?: .*)?")) {
+                    close();
+                    throw new Failure("DOWNLOAD_FAILED", "Proxy refused the tunnel to validated artifact address "
+                            + authority + " (" + truncate(statusLine, 80) + ")");
+                }
+                setSoTimeout(readTimeout);
+            }
+        }
+
+        /** Reads the CONNECT reply byte by byte so no tunnelled TLS bytes are consumed. */
+        private static String readProxyReply(InputStream in) throws IOException {
+            ByteArrayOutputStream reply = new ByteArrayOutputStream();
+            int matched = 0;
+            while (matched < 4) {
+                int b = in.read();
+                if (b < 0) throw new Failure("DOWNLOAD_FAILED", "Proxy closed the artifact tunnel before replying");
+                if (reply.size() == MAX_PROXY_REPLY_BYTES) {
+                    throw new Failure("DOWNLOAD_FAILED", "Proxy reply to the artifact tunnel is too large");
+                }
+                reply.write(b);
+                matched = b == (matched % 2 == 0 ? '\r' : '\n') ? matched + 1 : (b == '\r' ? 1 : 0);
+            }
+            String text = new String(reply.toByteArray(), StandardCharsets.ISO_8859_1);
+            return text.substring(0, text.indexOf("\r\n"));
         }
     }
 
