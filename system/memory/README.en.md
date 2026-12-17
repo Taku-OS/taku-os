@@ -18,10 +18,15 @@ Individual consent allows first-party Agent retrieval and may share that entry w
 
 From the repository root, run the following against an isolated emulator. The test uses a separate app data directory.
 
+The explicit suite checks that an ordinary caller cannot write or revoke grants through the installed Memory provider. Install the matching app before the test APK. Set `ANDROID_SERIAL` to the disposable emulator. The default suite also requires the matching Assistant APK for its gateway check.
+
 ```bash
+: "${ANDROID_SERIAL:?Select the isolated emulator}"
+bash system/memory/build.sh
+adb -s "$ANDROID_SERIAL" install -r system/memory/out/TakuMemory.apk
 TAKU_TEST_VECTORS=1 bash system/memory/build-tests.sh
-adb install -r system/memory/out/tests/TakuMemoryTests.apk
-adb shell am instrument -w -e suite explicit org.agentos.memorytests/org.agentos.memory.StoreTests
+adb -s "$ANDROID_SERIAL" install -r system/memory/out/tests/TakuMemoryTests.apk
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e suite explicit org.agentos.memorytests/org.agentos.memory.StoreTests
 ```
 
 ## On-device intent classification (in development)

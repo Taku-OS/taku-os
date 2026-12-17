@@ -16,10 +16,15 @@
 
 在仓库根目录对隔离模拟器运行以下测试。测试使用独立应用的数据目录。
 
+单条记忆测试会向实际安装的 Memory 提供程序发起请求，验证普通应用无法写入或撤销授权。先将 `ANDROID_SERIAL` 设为隔离模拟器的序列号，并在测试包之前安装对应的 Memory 应用。默认测试套件还需要安装配套的 Assistant APK 才能验证网关权限。
+
 ```bash
+: "${ANDROID_SERIAL:?Select the isolated emulator}"
+bash system/memory/build.sh
+adb -s "$ANDROID_SERIAL" install -r system/memory/out/TakuMemory.apk
 TAKU_TEST_VECTORS=1 bash system/memory/build-tests.sh
-adb install -r system/memory/out/tests/TakuMemoryTests.apk
-adb shell am instrument -w -e suite explicit org.agentos.memorytests/org.agentos.memory.StoreTests
+adb -s "$ANDROID_SERIAL" install -r system/memory/out/tests/TakuMemoryTests.apk
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e suite explicit org.agentos.memorytests/org.agentos.memory.StoreTests
 ```
 
 ## 端侧意图判断（开发中）
