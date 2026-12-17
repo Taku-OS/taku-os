@@ -32,6 +32,11 @@ final class PhoneNativeTools {
             return result;
         };
     }
+    // Names the pictures the crop was bound to when it arrived, instead of cropping on the host.
+    static Dispatch subjectCrop(JSONObject call) throws Exception {
+        String pinned = NativeBridge.media(call).pictures().stream().map(GeneratedFiles.Submitted::path).toList().toString();
+        return () -> { executions.incrementAndGet(); return text(pinned); };
+    }
     static void bookingTurnStarted(String thread, String turn) {}
     static void clearBookingTurns() {}
     static final AtomicInteger executions=new AtomicInteger();

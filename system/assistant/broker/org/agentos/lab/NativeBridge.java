@@ -125,6 +125,7 @@ final class NativeBridge {
  static final Map<String,List<CompletableFuture<String>>> phonePolicyChanges=new HashMap<>();
  private static final Map<JSONObject,String> spotifyApprovals=new WeakHashMap<>();
  private static final Map<JSONObject,PhoneSurf.Prepared> surfCalls=new WeakHashMap<>();
+ private static final Map<JSONObject,PhoneNativeTools.Dispatch> subjectCrops=new WeakHashMap<>();
  // Issued under the bridge lock with the permission check. MOVE only reads the grant.
  private static final Map<String,Object> swipeGrants = new ConcurrentHashMap<>();
  static BooleanSupplier swipeGrant(String thread) {
@@ -652,6 +653,10 @@ final class NativeBridge {
   if(method.equals("item/tool/call")&&TakuServiceTools.handles(params)){serviceTool(server,event.get("id"),params);return;}
   if(phoneTool){
    if(!phoneTurnActive(params)){server.nativeReply(event.get("id"),inactivePhoneTool(params,"This execution turn has stopped; the late phone operation was not performed"));return;}
+   if(matchesTool(tool,"crop_subject_image")){
+    try{params=new JSONObject(params.toString());subjectCrops.put(params,PhoneNativeTools.subjectCrop(params));}
+    catch(Exception invalid){server.nativeReply(event.get("id"),PhoneNativeTools.failure(publicError(invalid)));return;}
+   }
    if(phonePolicyChanges.containsKey(params.optString("threadId")+"\n"+params.optString("turnId"))){executePhone(server,event.get("id"),params,false,inspectionDeadline);return;}
    String thread=params.optString("threadId");
    boolean publicDiscussion=matchesTool(tool,"public_discussion");
@@ -765,6 +770,8 @@ final class NativeBridge {
      catch(IOException tooLarge){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,"TOO_LARGE_TO_CONFIRM: the approval card cannot show these arguments in full (at most "+OffDevicePolicy.DETAILS+" parts of "+OffDevicePolicy.DETAIL_CHARS+" characters); nothing was sent. Shorten them"));return;}
     }
     if(surf!=null)surfCalls.put(visible,surf);
+    PhoneNativeTools.Dispatch subjectCrop=subjectCrops.get(params);
+    if(subjectCrop!=null)subjectCrops.put(visible,subjectCrop);
     if(preparedShortcut!=null){
      String boundAllocation=DedicatedScreensOnDevice.shared().describe(params.optString("threadId")).optString("allocationId");
      visible.put("shortcutId",preparedShortcut.getShortcutId()).put("shortcutRevision",preparedShortcut.getRevision()).put("shortcutRequestId",preparedShortcut.getRequestId()).put("shortcutAllocationId",boundAllocation);
@@ -1157,8 +1164,8 @@ final class NativeBridge {
   PhoneVault.PreparedFill preparedVault=vaultCalls.remove(params);
   boolean vaultTool=matchesTool(tool,"vault_fill");
   boolean outbound=outboundWebResource(params);
-  boolean subjectCrop = matchesTool(tool,"crop_subject_image");
-  boolean turnBound = subjectCrop || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
+  PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
+  boolean turnBound = subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff);
   Thread worker=new Thread(()->{
@@ -1175,13 +1182,13 @@ final class NativeBridge {
     }
     if(changes.isEmpty()){
      if(!outboundAllowed)result=PhoneNativeTools.rejected(params,"This conversation does not authorize requesting web resources");
-     else if(subjectCrop){
+     else if(subjectCrop!=null){
       try(CleanupWork.Held held=lock()){
        if(!phoneTurnActive(params)||Thread.currentThread().isInterrupted())return;
        String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
        if("readOnly".equals(mode)||("ask".equals(mode)&&!approved))throw new IOException("PERMISSION_DENIED");
       }
-      result=dispatch.run();
+      result=subjectCrop.run();
      }else if(surf!=null)result=PhoneSurf.execute(surf,approved);
      else if(preparedVault!=null){
       boolean alwaysAllow=params.optBoolean("_vaultAlwaysAllow",false);
@@ -1436,6 +1443,7 @@ final class NativeBridge {
   for(String thread:new ArrayList<>(state.keySet())){PhoneSurf.turnEnded(thread,"");ShortcutEngineOnDevice.shared().cancelTurnRuns(thread,"");}
   spotifyApprovals.clear();
   surfCalls.clear();
+  subjectCrops.clear();
   for(ShortcutEngine.PreparedModelRun prepared:shortcutCalls.values())prepared.clearInputs();
   shortcutCalls.clear();
   pendingServiceCalls.clear();
