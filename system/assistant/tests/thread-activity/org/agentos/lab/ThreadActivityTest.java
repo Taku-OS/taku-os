@@ -72,6 +72,9 @@ public final class ThreadActivityTest {
                 .put("phase", "final_answer").put("text", "## Done\n**The overall layout** is ready for review.\ntaku-menu-app:org.x"));
         ThreadActivity.event("item/completed", reply, true, 10_000);
         check("Done The overall layout is ready for review.".equals(row(A).getString("lastReplyText")), "the final answer, plain: " + row(A).optString("lastReplyText"));
+        String web = "taku-web-app:my-project@" + "d".repeat(64);
+        check(ThreadActivity.readable("Ready.\n" + web + "\n").equals("Ready."), "hide terminal web receipt in the list");
+        check(ThreadActivity.readable(web + "\nMore").startsWith(web), "keep a non-terminal example");
         JSONObject commentary = new JSONObject().put("threadId", A).put("item", new JSONObject().put("type", "agentMessage")
                 .put("phase", "commentary").put("text", "Let me check"));
         ThreadActivity.event("item/completed", commentary, true, 11_000);

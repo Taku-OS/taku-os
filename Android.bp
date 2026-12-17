@@ -74,6 +74,11 @@ android_app {
         "system/assistant/src/**/*.java",
         "system/assistant/src/**/*.kt",
     ],
+    // The broker supplies the shared claw planner and owner lookup to the APK.
+    exclude_srcs: [
+        "system/assistant/src/org/agentos/assistant/ClawJobs.java",
+        "system/assistant/src/org/agentos/assistant/ClawIdentity.java",
+    ],
     static_libs: ["taku-surfaces-client", "agentos-task-broker", "taku-audio-client"],
     static_kotlin_stdlib: true,
     resource_dirs: ["system/assistant/res"],
@@ -117,6 +122,8 @@ java_library {
     srcs: [
         "system/assistant/broker/**/*.java",
         "system/assistant/broker/**/*.kt",
+        "system/assistant/src/org/agentos/assistant/ClawJobs.java",
+        "system/assistant/src/org/agentos/assistant/ClawIdentity.java",
         "system/ai/client/org/agentos/ai/NotebookSocialSource.java",
         "tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java",
     ],

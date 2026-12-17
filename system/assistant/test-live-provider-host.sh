@@ -11,6 +11,7 @@ trap 'rm -rf "$out"' EXIT
 rm -rf "$out/classes"; mkdir -p "$out/classes"
 JSON_JAR=$(python3 "../../scripts/pinned_json_jar.py")
 compile_jvm "$out/classes" "$ANDROID_JAR" broker/org/agentos/lab/*.java broker/org/agentos/lab/*.kt \
+ src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
  ../ai/client/org/agentos/ai/NotebookSocialSource.java ../../tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  tests/live-provider/org/agentos/lab/LiveProviderDefaultsTest.java
 # The pinned org.json jar precedes android.jar so JSON runs for real; Android classes stay unused stubs.

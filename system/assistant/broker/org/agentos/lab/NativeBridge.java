@@ -202,10 +202,16 @@ final class NativeBridge {
   final JSONObject call;
   final String pin;
   final String stageId;
-  PendingServiceCall(JSONObject call, String pin, String stageId) {
+  final TakuServiceTools.ConfirmedBatch batch;
+  PendingServiceCall(JSONObject call, TakuServices.PreparedCall prepared, TakuServiceTools.ConfirmedBatch batch) {
    this.call = call;
-   this.pin = pin;
-   this.stageId = stageId;
+   this.pin = prepared == null ? "" : prepared.pin;
+   this.stageId = prepared == null ? "" : prepared.stageId;
+   this.batch = batch;
+  }
+  void release() {
+   if (batch != null) batch.release();
+   else if (!stageId.isEmpty()) TakuServices.shared().releaseStage(stageId);
   }
  }
  // Broker-private pending taku_service payloads keyed by confirmation key so arbitrarily nested
@@ -1161,9 +1167,7 @@ final class NativeBridge {
   CompletableFuture<JSONObject> reply = acpReplies.get(request.optString("id"));
   if (reply != null) reply.completeExceptionally(new IOException("TURN_NOT_ACTIVE"));
   PendingServiceCall pending = key.isEmpty() ? null : pendingServiceCalls.remove(key);
-  if (pending != null && !pending.stageId.isEmpty()) {
-   TakuServices.shared().releaseStage(pending.stageId);
-  }
+  if (pending != null) pending.release();
  }
 
  static JSONObject handleTakuServiceSocket(int uid, JSONObject input) throws Exception {
@@ -1195,14 +1199,23 @@ final class NativeBridge {
   JSONObject input=params.optJSONObject("arguments")==null?new JSONObject():params.getJSONObject("arguments");
   java.util.function.BooleanSupplier cancelled=()->Thread.currentThread().isInterrupted()||!isTurnActiveNow(params);
   serviceWorker(server,id,params,()->{
+   if("claw_status".equals(name)){
+    return PhoneNativeTools.text(ClawPipeline.status(TakuServices.shared(),
+      java.nio.file.Path.of("/data/local/agentos/work"),input,cancelled).toString());
+   }
    if("readOnly".equals(mode)&&!"list_receipts".equals(name)&&Connectors.shared().usedIn(threadId)){
     return PhoneNativeTools.failure("This read-only conversation has read from a connected app, so it cannot call an external service");
    }
    if("readOnly".equals(mode)&&"read_docs".equals(name)){
     return PhoneNativeTools.failure("This conversation is read-only; taku_service.read_docs sends a service name to an external server and was blocked");
    }
-   if(name.equals("call")){
-    JSONObject callControl=TakuServiceTools.toCallControl(input);
+   boolean vinyl=name.equals("vinyl_batch");
+   boolean asyncClaw=name.equals("claw_start");
+   boolean claw=asyncClaw||name.equals("claw_game");
+   boolean batch=claw||vinyl||name.equals("rodin_batch");
+   if(name.equals("call")||batch){
+    JSONObject callControl=(claw||vinyl)?TakuServiceTools.VinylBatch.intentControl():
+      batch?TakuServiceTools.RodinBatch.intentControl():TakuServiceTools.toCallControl(input);
     TakuServices.CallIntent intent=TakuServices.inspectIntent(callControl);
     String preRefusal=TakuServiceTools.refusal(mode,intent);
     if(preRefusal!=null)return PhoneNativeTools.failure(preRefusal);
@@ -1212,16 +1225,33 @@ final class NativeBridge {
       if(!phoneTurnActive(params))return null;
       if(hasPhoneQuestion(threadId))return PhoneNativeTools.failure("Wait for the user to answer the current question before asking them to confirm this");
      }
-     TakuServices.PreparedCall prepared=TakuServices.shared().prepareCall(callControl,true,cancelled);
+     TakuServiceTools.ConfirmedBatch jobs=asyncClaw?ClawPipeline.prepareAsync(TakuServices.shared(),
+       java.nio.file.Path.of("/data/local/agentos/work"),input,cancelled):
+       claw?ClawPipeline.prepare(TakuServices.shared(),
+       java.nio.file.Path.of("/data/local/agentos/work"),input,cancelled):
+       vinyl?TakuServiceTools.VinylBatch.prepare(TakuServices.shared(),input,cancelled):
+       batch?TakuServiceTools.RodinBatch.prepare(TakuServices.shared(),input,cancelled):null;
+     TakuServices.PreparedCall prepared=batch?null:TakuServices.shared().prepareCall(callControl,true,cancelled);
+     PendingServiceCall pending=new PendingServiceCall(callControl,prepared,jobs);
      boolean handedOffToCard=false;
      try{
-      String refusal=TakuServiceTools.refusal(mode,prepared);
+      String refusal=batch?TakuServiceTools.refusal(mode,intent):TakuServiceTools.refusal(mode,prepared);
       if(refusal!=null)return PhoneNativeTools.failure(refusal);
-      JSONObject card=PhoneConfirmation.validate(TakuServiceTools.card(prepared));
+      if(asyncClaw&&((ClawPipeline)jobs).complete())
+       return PhoneNativeTools.text(jobs.submitOnce(cancelled).toString());
+      if(asyncClaw&&((ClawPipeline)jobs).canResumeWithoutCard(mode)){
+       return PhoneNativeTools.text(jobs.submitOnce(()->{
+        if(cancelled.getAsBoolean())return true;
+        try(CleanupWork.Held held=lock()){
+         return !"full".equals(phonePermissions.getOrDefault(threadId,"full"));
+        }
+       }).toString());
+      }
+      JSONObject card=batch?jobs.card():PhoneConfirmation.validate(TakuServiceTools.card(prepared));
       try(CleanupWork.Held held=lock()){
        if(!phoneTurnActive(params))return null;
        String liveMode=phonePermissions.getOrDefault(threadId,"full");
-       String liveRefusal=TakuServiceTools.refusal(liveMode,prepared);
+       String liveRefusal=batch?TakuServiceTools.refusal(liveMode,intent):TakuServiceTools.refusal(liveMode,prepared);
        if(liveRefusal!=null)return PhoneNativeTools.failure(liveRefusal);
        if(hasPhoneQuestion(threadId))return PhoneNativeTools.failure("Wait for the user to answer the current question before asking them to confirm this");
        JSONObject serviceMarker=new JSONObject().put("confirmedByBroker",true);
@@ -1229,12 +1259,12 @@ final class NativeBridge {
          .put("takuService",serviceMarker);
        DedicatedScreensOnDevice.shared().asked(threadId,card.getString("title"),"");
        String key=queuePhoneCard(id,"phone/confirmAction",snapshot);
-       pendingServiceCalls.put(key,new PendingServiceCall(callControl,prepared.pin,prepared.stageId));
+       pendingServiceCalls.put(key,pending);
        handedOffToCard=true;
       }
       return null;
      }finally{
-      if(!handedOffToCard&&!prepared.stageId.isEmpty())TakuServices.shared().releaseStage(prepared.stageId);
+      if(!handedOffToCard)pending.release();
      }
     }
    }
@@ -1262,10 +1292,16 @@ final class NativeBridge {
        : TakuServiceTools.refusal(liveMode,TakuServices.inspectIntent(call));
     }
     if(liveRefusal!=null)return PhoneNativeTools.failure(TakuServiceTools.handedOver(liveRefusal,note));
-    JSONObject result=TakuServices.shared().control(call,cancelled);
+    JSONObject result=pending.batch==null?TakuServices.shared().control(call,cancelled):
+      pending.batch.submitOnce(()->{
+       if(cancelled.getAsBoolean())return true;
+       try(CleanupWork.Held held=lock()){
+        return "readOnly".equals(phonePermissions.getOrDefault(svcThread,"full"));
+       }
+      });
     return PhoneNativeTools.text((note==null?result:result.put("handedOver",note)).toString());
    }catch(Exception error){return PhoneNativeTools.failure(TakuServiceTools.handedOver(TakuServiceTools.failure(error),note));}
-   finally{if(!stageId.isEmpty())TakuServices.shared().releaseStage(stageId);}
+   finally{pending.release();}
   });
  }
  /** Runs taku_service work off the bridge lock while tracking the thread in phoneWorkers for cancellation. */

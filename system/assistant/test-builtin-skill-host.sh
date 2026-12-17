@@ -9,6 +9,7 @@ if [ ! -f "$task_json" ]; then bash system/assistant/test-confirmation-host.sh; 
 mkdir -p "$task_out/classes"
 compile_jvm "$task_out/classes" "$ANDROID_JAR:$task_json" \
  system/assistant/broker/org/agentos/lab/*.java system/assistant/broker/org/agentos/lab/*.kt \
+ system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
  system/assistant/tests/org/agentos/lab/BuiltinSkillUpdateTest.java
