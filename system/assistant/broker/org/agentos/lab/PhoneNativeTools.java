@@ -303,7 +303,8 @@ final class PhoneNativeTools {
   JSONObject args=call.getJSONObject("arguments");
   GeneratedFiles.FileRef source=GeneratedFiles.DEVICE.source(args.getString("path"),NativeBridge.media(call).pictures());
   JSONArray box=args.optJSONArray("box")==null?null:new JSONArray(args.getJSONArray("box").toString());
-  return () -> text(CardMedia.cropSubject(GeneratedFiles.DEVICE,source,box).toString());
+  java.util.function.BooleanSupplier holder=NativeBridge.turnHolder(call);
+  return () -> text(CardMedia.cropSubject(GeneratedFiles.DEVICE,source,box,holder).toString());
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved) {
   return bindForDispatch(call,approved,null);

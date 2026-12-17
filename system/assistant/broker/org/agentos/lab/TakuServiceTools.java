@@ -126,6 +126,17 @@ final class TakuServiceTools {
                 || "list_receipts".equals(tool) || "call".equals(tool) ? tool : "";
     }
 
+    /** The local paths a {@link #toCallControl} input uploads, as the broker stages them. */
+    static List<String> uploadPaths(JSONObject callControl) {
+        List<String> paths = new ArrayList<>();
+        JSONArray files = callControl.optJSONArray("files");
+        for (int i = 0; files != null && i < files.length(); i++) {
+            JSONObject file = files.optJSONObject(i);
+            if (file != null && file.opt("path") instanceof String path) paths.add(path.trim());
+        }
+        return paths;
+    }
+
     /** Converts flat model tool arguments into the structured broker control input for {@code call}. */
     static JSONObject toCallControl(JSONObject input) throws Exception {
         if (input == null) throw new TakuServices.Failure("INVALID_ARGUMENT", "Arguments required");
