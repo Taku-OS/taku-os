@@ -271,14 +271,14 @@ final class TakuServices {
 
         /**
          * What the confirmation card says this call costs. Only the standard Rodin form (tier
-         * Gen-2.5-High, no add-ons, no query) has a known price; other tiers and add-ons can cost
-         * more, so their estimate is unavailable.
+         * Gen-2.5-High, no add-ons, no query) has a known price; other tiers, add-ons and other
+         * billable endpoints can cost more, so the card names no number for them.
          */
         Estimate estimate() {
             if (free) return new Estimate("0 Credits", "");
             boolean standardRodin = isRodinEndpoint(service, method, path) && query.isEmpty()
                     && "Gen-2.5-High".equals(fields.get("tier")) && !fields.containsKey("addons");
-            return standardRodin ? new Estimate("108 Credits", "~$0.30") : new Estimate("Unavailable", "");
+            return standardRodin ? new Estimate("108 Credits", "~$0.30") : new Estimate("Billed in Taku credits", "");
         }
     }
 
