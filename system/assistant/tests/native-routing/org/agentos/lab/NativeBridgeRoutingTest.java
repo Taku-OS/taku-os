@@ -160,7 +160,7 @@ public final class NativeBridgeRoutingTest {
         String thread = "images", turn = "capture";
         JSONObject params = call(0, thread, turn, "crop_subject_image", new JSONObject()).getJSONObject("params");
         String screen = "/data/local/agentos/runtime/tasks/123/context.png";
-        NativeBridge.taskImages(thread, turn, new JSONArray().put(new JSONObject().put("type","localImage").put("path",screen)));
+        NativeBridge.imagesSubmitted(thread, turn, new JSONArray().put(new JSONObject().put("type","localImage").put("path",screen)));
         start(thread, turn);
         check(NativeBridge.media(params).images().equals(java.util.List.of(screen)), "Bound before turn started");
         for (int i = 0; i < 3; i++) {
@@ -188,6 +188,24 @@ public final class NativeBridgeRoutingTest {
         complete(thread, turn);
         try { NativeBridge.media(params); throw new AssertionError("Completed turn retained its images"); }
         catch (IOException expected) { check("TURN_NOT_ACTIVE".equals(expected.getMessage()),"Images released"); }
+    }
+    // An ACP runtime's steer records the user's pictures through the same entry as Codex.
+    private static void acpTurnImages() throws Exception {
+        String thread = "acp-images", turn = "acp-capture";
+        RuntimeManager.acpThreads.add(thread);
+        try {
+            start(thread, turn);
+            JSONObject params = call(0, thread, turn, "crop_subject_image", new JSONObject()).getJSONObject("params");
+            check(NativeBridge.media(params).images().isEmpty(), "An ACP turn starts with the pictures it was given");
+            NativeBridge.Call steer = new NativeBridge.Call("turn/steer", new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
+                    .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path","acp-attached"))));
+            steer.userWords = true;
+            check(NativeBridge.enqueue(steer), "ACP steer dispatched");
+            steer.result.get(5, TimeUnit.SECONDS);
+            check(NativeBridge.media(params).images().equals(java.util.List.of("acp-attached")),
+                    "An accepted ACP steer from the user records its pictures");
+            complete(thread, turn);
+        } finally { RuntimeManager.acpThreads.remove(thread); }
     }
     private static void steerRejectionClassification() throws Exception {
         String[] methods={"turn/steer","turn/steer","turn/start","turn/steer"};
@@ -1639,6 +1657,7 @@ public final class NativeBridgeRoutingTest {
             acpApprovalRouting();
             explicitMemory(server);
             turnImages(server);
+            acpTurnImages();
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

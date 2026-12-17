@@ -375,6 +375,7 @@ internal object RuntimeManager {
         try {
             if (CodexAppServer.cancelledBeforeTurn(directory, request)) return
             activeAcpTurn = ActiveAcpTurn(runtimeId, threadId, remoteSessionId, turnId)
+            NativeBridge.imagesSubmitted(threadId, turnId, prompt.input)
             TaskBroker.write(
                 File(directory, "runtime-info.json"),
                 JSONObject()
