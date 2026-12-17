@@ -92,7 +92,7 @@ Nightly をインストールする前に：
 
 - Pixel 9 の Nightly は `userdebug` ビルドで、Nightly 専用の鍵で署名されています。安定版は公開 AOSP テストキーで署名されているため、両者の間ではそのままアップデートできません。どちらの方向に切り替える場合も、初回インストールと同じく、そのビルドの Recovery パッケージを書き込んでデータを初期化してください。ブートローダーは再ロックしないでください。
 - 端末の「システム アップデート」には Nightly は配信されないので、新しいビルドは毎回手動でインストールします。古い Nightly の上に新しい Nightly を sideload したときにデータが残るかは未検証です。先にバックアップしてください。
-- 手順は[モバイル導入ガイド](https://docs.taku.ai/quickstart/mobile/)（英語）または[エミュレーターガイド](https://docs.taku.ai/os/install/emulator/)（英語）と同じで、ファイルを Nightly のものに置き換えます。ダウンロードしたファイルは `latest.json` の SHA-256 と照合してください。Nightly のエミュレーターイメージには Google アプリが含まれていません。
+- 手順は[モバイル導入ガイド](https://docs.taku.ai/quickstart/mobile/)（英語）または[エミュレーターガイド](https://docs.taku.ai/os/install/emulator/)（英語）と同じで、ファイルを Nightly のものに置き換えます。ダウンロードしたファイルの SHA-256 は、`latest.json` と、GitHub 上に別に保存されているプレリリースのノートの両方と照合してください。一致しない場合はインストールしないでください。ノートにまだそのビルドが載っていなければ、次の同期を待ってから確認してください。Nightly のエミュレーターイメージには Google アプリが含まれていません。
 - `nightly.taku.ai` には最新 7 ビルドだけが残り、それより古いビルドのリンクは使えなくなります。
 
 ビルドの仕組みは [`.github/workflows/taku-nightly.yml`](.github/workflows/taku-nightly.yml) と [`scripts/nightly_pipeline.py`](scripts/nightly_pipeline.py) で定義されています。

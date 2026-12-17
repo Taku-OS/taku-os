@@ -92,7 +92,7 @@ Nightly 直接从 `main` 构建，新的修复和功能会比稳定版更早出�
 
 - Pixel 9 的 Nightly 是 `userdebug` 构建，使用单独的 Nightly 密钥签名；稳定版使用公开的 AOSP 测试密钥。两者之间不能直接升级。无论从稳定版换到 Nightly 还是反过来，都要像首次安装一样刷入该构建的 Recovery 引导包并清除数据。切勿回锁 Bootloader。
 - 手机上的“系统更新”不会推送 Nightly，每个新构建都要手动安装。在旧 Nightly 上直接 sideload 新 Nightly 能否保留数据尚未验证，请先备份。
-- 安装步骤参照[手机安装指南](https://docs.taku.ai/zh/quickstart/mobile/)或[模拟器指南](https://docs.taku.ai/zh/os/install/emulator/)，把文件换成 Nightly 的即可；每个下载的文件都要对照 `latest.json` 里的 SHA-256 校验。Nightly 模拟器镜像不含 Google 应用。
+- 安装步骤参照[手机安装指南](https://docs.taku.ai/zh/quickstart/mobile/)或[模拟器指南](https://docs.taku.ai/zh/os/install/emulator/)，把文件换成 Nightly 的即可。每个下载的文件都要校验 SHA-256，同时对照 `latest.json` 和预发布页说明（GitHub 上单独保存的一份）里的值。两边不一致就不要安装；如果预发布页还没同步到这个构建，等下次同步后再核对。Nightly 模拟器镜像不含 Google 应用。
 - `nightly.taku.ai` 只保留最近 7 个构建，更早构建的下载链接会失效。
 
 构建流程定义在 [`.github/workflows/taku-nightly.yml`](.github/workflows/taku-nightly.yml) 和 [`scripts/nightly_pipeline.py`](scripts/nightly_pipeline.py)。

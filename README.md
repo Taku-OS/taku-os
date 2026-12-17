@@ -92,7 +92,7 @@ Before you install a Nightly:
 
 - The Pixel 9 Nightly is a `userdebug` build signed with a separate Nightly key, while stable releases use the public AOSP test keys. You can't update between them in place. Switching in either direction means flashing that build's recovery boot stack and formatting data, as in a first install. Never re-lock the bootloader.
 - **System updates** on the phone doesn't offer Nightly builds, so you install each new one by hand. Whether data survives sideloading a newer Nightly over an older one isn't verified yet, so back up first.
-- Follow the [Mobile quickstart](https://docs.taku.ai/quickstart/mobile/) or the [Emulator guide](https://docs.taku.ai/os/install/emulator/) with the Nightly files, and check each download against its SHA-256 in `latest.json`. The Nightly emulator image has no Google apps.
+- Follow the [Mobile quickstart](https://docs.taku.ai/quickstart/mobile/) or the [Emulator guide](https://docs.taku.ai/os/install/emulator/) with the Nightly files. Check each download's SHA-256 against both `latest.json` and the pre-release notes, which keep a separate copy on GitHub. Don't install a file if the two disagree; if the notes don't list that build yet, wait for the next sync and check again. The Nightly emulator image has no Google apps.
 - `nightly.taku.ai` keeps only the seven newest builds. Links to older builds stop working.
 
 The pipeline is defined in [`.github/workflows/taku-nightly.yml`](.github/workflows/taku-nightly.yml) and [`scripts/nightly_pipeline.py`](scripts/nightly_pipeline.py).
