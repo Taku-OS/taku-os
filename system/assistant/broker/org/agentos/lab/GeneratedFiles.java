@@ -17,8 +17,12 @@ import static java.nio.file.StandardOpenOption.*;
 /** Path and file identity checks for the pictures a turn submits or a 3D download saves. */
 final class GeneratedFiles {
     static final GeneratedFiles DEVICE = new GeneratedFiles(Paths.get("/data/local/agentos"));
+    static final int SOURCE_LIMIT = 24 << 20;
     private static final long IMAGE_LIMIT = 16L << 20;
     private final Path root, work, generated, input, attachments;
+
+    /** A published photo library image, read by the broker itself from its MediaStore _id. */
+    interface PhotoLibrary { byte[] read(String id) throws Exception; }
 
     GeneratedFiles(Path root) {
         this.root = root;
@@ -36,7 +40,22 @@ final class GeneratedFiles {
         return path;
     }
 
-    FileRef source(String raw, List<String> submitted) throws IOException {
+    /**
+     * The picture a subject crop reads: only one the user chose for this turn. Files under work/ or
+     * tmp/ may belong to earlier tasks, so a path is accepted only when this turn submitted it.
+     */
+    byte[] subjectImage(String raw, List<String> submitted, PhotoLibrary photos) throws Exception {
+        if (raw.startsWith("photo:")) {
+            String id = raw.substring(6);
+            if (!id.matches("[1-9][0-9]{0,18}")) throw new IOException("PHOTO_NOT_FOUND");
+            byte[] photo = photos.read(id);
+            if (photo.length == 0 || photo.length > SOURCE_LIMIT) throw new IOException("INVALID_FILE_SIZE");
+            return photo;
+        }
+        return image(submitted(raw, submitted));
+    }
+
+    FileRef submitted(String raw, List<String> submitted) throws IOException {
         if (raw.matches("image:[1-9]")) {
             int index = raw.charAt(6) - '1';
             if (index >= submitted.size()) throw new IOException("IMAGE_NOT_ATTACHED");
@@ -46,9 +65,8 @@ final class GeneratedFiles {
         // New tasks freeze the invocation as context.png. Steers use the composer file directly.
         boolean attached = submitted.contains(raw) && (attachments.equals(source.getParent())
                 || root.relativize(source).toString().matches("runtime/tasks/[0-9]{1,20}/context[.]png"));
-        if (!attached && !source.startsWith(work) && !source.startsWith(root.resolve("tmp")))
-            throw new IOException("PATH_NOT_ALLOWED");
-        return inspect(source, 24L << 20);
+        if (!attached) throw new IOException(submitted.isEmpty() ? "IMAGE_NOT_ATTACHED" : "PATH_NOT_ALLOWED");
+        return inspect(source, SOURCE_LIMIT);
     }
 
     /** A PNG, JPEG or WebP saved under work/3d by a 3D download. */
