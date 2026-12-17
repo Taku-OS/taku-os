@@ -146,6 +146,31 @@ public final class NativeBridgeRoutingTest {
         try { NativeBridge.media(params); throw new AssertionError("Completed turn retained its images"); }
         catch (IOException expected) { check("TURN_NOT_ACTIVE".equals(expected.getMessage()),"Images released"); }
     }
+    // A turn's hold on its subject crops ends when the turn completes, stops or the runtime closes.
+    private static void cropHolders() throws Exception {
+        String thread = "crop-holders";
+        start(thread, "completed");
+        java.util.function.BooleanSupplier completed = NativeBridge.turnHolder(call(0, thread, "completed", "crop_subject_image", new JSONObject()).getJSONObject("params"));
+        check(completed.getAsBoolean(), "An active turn holds its crops");
+        complete(thread, "completed");
+        check(!completed.getAsBoolean(), "A completed turn's hold ends");
+        start(thread, "completed");
+        check(!completed.getAsBoolean(), "The same turn id started again is a new holder");
+        complete(thread, "completed");
+        start(thread, "stopped");
+        java.util.function.BooleanSupplier stopped = NativeBridge.turnHolder(call(0, thread, "stopped", "crop_subject_image", new JSONObject()).getJSONObject("params"));
+        check(stopped.getAsBoolean(), "A second turn holds its crops");
+        NativeBridge.stopPhoneTurn(thread, "stopped");
+        check(!stopped.getAsBoolean(), "A stopped turn's hold ends");
+        complete(thread, "stopped");
+        start(thread, "closed");
+        java.util.function.BooleanSupplier closed = NativeBridge.turnHolder(call(0, thread, "closed", "crop_subject_image", new JSONObject()).getJSONObject("params"));
+        check(closed.getAsBoolean(), "A third turn holds its crops");
+        NativeBridge.closed();
+        check(!closed.getAsBoolean(), "Closing the runtime ends every hold");
+        check(!NativeBridge.turnHolder(call(0, thread, "never", "crop_subject_image", new JSONObject()).getJSONObject("params")).getAsBoolean(),
+                "A turn that never started holds nothing");
+    }
     private static void steerRejectionClassification() throws Exception {
         String[] methods={"turn/steer","turn/steer","turn/start","turn/steer"};
         int[] codes={-32600,-32603,-32600,-32600};
@@ -1595,6 +1620,7 @@ public final class NativeBridgeRoutingTest {
             rideHandoffSealsLaterCalls(server);
             takuServiceConfirmationBoundary(server);
             turnImages(server);
+            cropHolders();
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }
