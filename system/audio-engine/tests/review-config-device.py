@@ -400,10 +400,13 @@ try:
     wait_state(lambda state: state['fal']['error'] is None and state['fal']['model'] == 'kotoba')
     reports.append({'corruptKeyGuiRemoval': True, 'corruptModelGuiRepair': True})
     for model in ([] if a.settings_only else ['kotoba', 'grok', 'whisper', 'missing']):
+        # Notify active engine subscribers of the revision, just as the settings page does.
         if model == 'missing':
-            adb('shell', 'rm', base + 'fal.json')
+            removed = public({'action': 'removeFalKey'})
+            assert not removed['fal']['configured']
         else:
-            write('fal-model.json', json.dumps({'model': model}))
+            selected = public({'action': 'selectFalModel', 'model': model})
+            assert selected['fal']['model'] == model
         adb('shell', 'am', 'start', '-W', '-n', 'org.agentos.audio/.AudioHostActivity')
         time.sleep(2)
         env = {**os.environ, 'ADB': a.adb, 'TAKU_OS_SERIAL': a.serial}
