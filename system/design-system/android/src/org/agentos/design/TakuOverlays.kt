@@ -25,12 +25,19 @@ object TakuWindows {
         window.setBackgroundDrawable(ColorDrawable(0))
         window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.setDimAmount(android.graphics.Color.alpha(TakuColors.LIGHT.overlaysScrim) / 255f)
-        val manager = window.context.getSystemService(WindowManager::class.java)
-        if (blurDp > 0f && manager?.isCrossWindowBlurEnabled == true) {
+        if (blurDp > 0f && crossWindowBlur(window.context)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
             window.attributes = window.attributes.apply { blurBehindRadius = TakuTheme.dpInt(window.context, blurDp) }
         }
     }
+
+    /**
+     * Whether windows can blur what is behind them right now: false with battery saver, the
+     * developer option "Allow window-level blurs" off, or hardware without it.
+     */
+    @JvmStatic
+    fun crossWindowBlur(context: Context): Boolean =
+        context.getSystemService(WindowManager::class.java)?.isCrossWindowBlurEnabled == true
 
     /**
      * Frosts what is behind [window]'s background (σ [blurDp]), for glass dialogs and sheets: their

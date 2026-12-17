@@ -112,9 +112,11 @@ Figma's GLASS effect (frost, refraction, depth, dispersion, light) is reproduced
 
 What it cannot do: read another window. Glass in a dialog or sheet window gets its frost from the
 window (`TakuWindows.glass`, `WindowBackdrop`, `<Scrim window />`) and refracts only its own
-window's content. A popup window (`TakuPopupMenu.show`) has no region-limited window blur, so it
-keeps the fill, rim and light. Placing `TakuPopupMenu.content` in the host's window gives the full effect. Views drawn outside the view system (`SurfaceView`, video) show as empty
-behind glass. Before Android 13 and in software drawing, the fill and rim stand in.
+window's content. `TakuPopupMenu.show` opens the menu in its own panel window, frosted the same
+way; where cross-window blur is off (`TakuWindows.crossWindowBlur`: battery saver, the developer
+option, hardware without it) its surface turns opaque so nothing behind shows through the labels.
+Placing `TakuPopupMenu.content` in the host's window also refracts. Views drawn outside the view
+system (`SurfaceView`, video) show as empty behind glass. Before Android 13 and in software drawing, the fill and rim stand in.
 
 ## Corner smoothing
 

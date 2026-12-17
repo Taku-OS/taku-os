@@ -1,5 +1,7 @@
 import {useState, type ReactNode} from 'react';
 import {ScrollView, View} from 'react-native';
+import {StatusBar} from 'expo-status-bar';
+import {SafeAreaView} from 'react-native-safe-area-context';
 import {
   Button, Divider, FloatingControl, GlassSurface, Header, IconButton, ListGroup, ListRow, MenuItem, PopupMenu, SearchField, StatusIndicator,
   TakuIcon, TakuText, TakuThemeProvider, TextField, Toast, Toggle, iconGlyphs, palette, space, useTakuTheme,
@@ -32,13 +34,12 @@ function GlassSample({preset}: {preset: GlassPreset}) {
 }
 
 function Specimens() {
-  const {colors} = useTakuTheme();
   const [on, setOn] = useState(true);
   const [query, setQuery] = useState('Figma');
   const hierarchies: ButtonHierarchy[] = ['attention', 'primary', 'secondary', 'tertiary'];
   const sizes: ButtonSize[] = ['compact', 'default', 'comfortable'];
   return (
-    <ScrollView style={{flex: 1, backgroundColor: colors.backgrounds.canvas}} contentContainerStyle={{padding: space.standard, gap: space.section}}>
+    <ScrollView style={{flex: 1}} contentContainerStyle={{padding: space.standard, gap: space.section}}>
       <Header title="New side task" leading={{icon: 'burger', accessibilityLabel: 'Menu', onPress: () => {}}}
         trailing={{icon: 'collapse', accessibilityLabel: 'Collapse', onPress: () => {}}} />
       <Section title="Glass">
@@ -120,7 +121,18 @@ function Specimens() {
   );
 }
 
+/** The page behind the specimens: the canvas inside the safe area, with system bar icons that read on it. */
+function Page({appearance, children}: {appearance: 'light' | 'dark'; children: ReactNode}) {
+  const {colors} = useTakuTheme();
+  return (
+    <SafeAreaView style={{flex: 1, backgroundColor: colors.backgrounds.canvas}}>
+      <StatusBar style={appearance === 'dark' ? 'light' : 'dark'} />
+      {children}
+    </SafeAreaView>
+  );
+}
+
 /** `?design=light|dark`: every design-system component in one appearance. */
 export function DesignSystemShot({appearance}: {appearance: 'light' | 'dark'}) {
-  return <TakuThemeProvider appearance={appearance}><Specimens /></TakuThemeProvider>;
+  return <TakuThemeProvider appearance={appearance}><Page appearance={appearance}><Specimens /></Page></TakuThemeProvider>;
 }
