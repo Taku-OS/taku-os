@@ -31,14 +31,25 @@ internal class ScreenEdgeGlow {
   /** Geometry is physical pixels; the handoff's CSS px become Android dp. */
   fun update(width: Float, height: Float, radius: Float, density: Float, time: Float, level: Float,
              still: Boolean = false, windowAlpha: Float = 1f) {
+    update(width, height, floatArrayOf(radius, radius, radius, radius), density, time, level, still, windowAlpha)
+  }
+
+  /** Per-corner radii in physical pixels `[TL, TR, BR, BL]` so the glow hugs every screen corner with no gaps (Spec B 2.6). */
+  fun update(width: Float, height: Float, radii: FloatArray, density: Float, time: Float, level: Float,
+             still: Boolean = false, windowAlpha: Float = 1f) {
     val w = width / density; val h = height / density
-    val r = (radius / density).coerceIn(0f, minOf(w, h) / 2f)
-    val next = listOf(w, h, r)
+    val maxR = minOf(w, h) / 2f
+    val rTL = ((radii.getOrNull(0) ?: 0f) / density).coerceIn(0f, maxR)
+    val rTR = ((radii.getOrNull(1) ?: rTL * density) / density).coerceIn(0f, maxR)
+    val rBR = ((radii.getOrNull(2) ?: rTL * density) / density).coerceIn(0f, maxR)
+    val rBL = ((radii.getOrNull(3) ?: rTL * density) / density).coerceIn(0f, maxR)
+    val next = listOf(w, h, rTL, rTR, rBR, rBL)
     if (geometry != next) {
       geometry = next
       shader.setFloatUniform("uSize", w, h)
-      shader.setFloatUniform("uRadius", r)
-      shader.setFloatUniform("uNorm", normaliser(w.toDouble(), h.toDouble(), r.toDouble()))
+      shader.setFloatUniform("uRadii", rTL, rTR, rBR, rBL)
+      val meanR = (rTL + rTR + rBR + rBL) * 0.25
+      shader.setFloatUniform("uNorm", normaliser(w.toDouble(), h.toDouble(), meanR))
     }
     shader.setFloatUniform("uDensity", density)
     shader.setFloatUniform("uPx", density)
@@ -73,7 +84,7 @@ internal class ScreenEdgeGlow {
 
     private const val SOURCE = """
 uniform float2 uSize;      // screen, CSS px
-uniform float uRadius;
+uniform float4 uRadii;     // per-corner radii in CSS px: TL, TR, BR, BL
 uniform float uDensity;
 uniform float uWindowAlpha;
 uniform float uPx;       // device px per CSS px
@@ -96,9 +107,13 @@ uniform float uPkA[7]; // amplitude
 const float PI = 3.14159265;
 float2 H; float2 IN; float R, LX, LY, ARC, PER;
 
+float cornerRadius(float2 p) {
+  return p.x > 0.0 ? (p.y > 0.0 ? uRadii.z : uRadii.y) : (p.y > 0.0 ? uRadii.w : uRadii.x);
+}
 float sdRB(float2 p) {
-  float2 q = abs(p) - H + R;
-  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - R;
+  float r = cornerRadius(p);
+  float2 q = abs(p) - H + r;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 float erf_(float x) {
   float t = 1.0 / (1.0 + 0.3275911 * abs(x));
@@ -130,24 +145,25 @@ float2 normalAt(float s) {
   s = mod(s, PER);
   if (s < LX) return float2(0.0, -1.0);
   s -= LX;
-  if (s < ARC) { float a = -0.5 * PI + s / R; return float2(cos(a), sin(a)); }
+  if (R > 0.001 && s < ARC) { float a = -0.5 * PI + s / R; return float2(cos(a), sin(a)); }
   s -= ARC;
   if (s < LY) return float2(1.0, 0.0);
   s -= LY;
-  if (s < ARC) { float a = s / R; return float2(cos(a), sin(a)); }
+  if (R > 0.001 && s < ARC) { float a = s / R; return float2(cos(a), sin(a)); }
   s -= ARC;
   if (s < LX) return float2(0.0, 1.0);
   s -= LX;
-  if (s < ARC) { float a = 0.5 * PI + s / R; return float2(cos(a), sin(a)); }
+  if (R > 0.001 && s < ARC) { float a = 0.5 * PI + s / R; return float2(cos(a), sin(a)); }
   s -= ARC;
   if (s < LY) return float2(-1.0, 0.0);
   s -= LY;
+  if (R <= 0.001) return float2(-1.0, 0.0);
   float a = PI + s / R;
   return float2(cos(a), sin(a));
 }
 
 half4 main(float2 position) {
-  H = uSize * 0.5; R = uRadius; IN = H - R;
+  H = uSize * 0.5; R = (uRadii.x + uRadii.y + uRadii.z + uRadii.w) * 0.25; IN = H - R;
   LX = 2.0 * IN.x; LY = 2.0 * IN.y; ARC = 0.5 * PI * R; PER = 2.0 * LX + 2.0 * LY + 4.0 * ARC;
   float2 p = position / uDensity - H;
   float sd = sdRB(p);

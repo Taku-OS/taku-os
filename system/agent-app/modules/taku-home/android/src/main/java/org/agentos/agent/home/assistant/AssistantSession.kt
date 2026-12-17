@@ -214,7 +214,8 @@ class AssistantSession private constructor(private val context: Context, private
     // The model's stop takes the close button's path: island hidden, voice and microphone released.
     endRequested = { endLiveTalk() },
     allowLockedRead = { liveLockedReads },
-    refreshLockedRead = { readLiveLockedReads() })
+    refreshLockedRead = { readLiveLockedReads() },
+    assistScreenshotsEnabled = ::assistScreenshotsEnabled)
   private var voiceStartSequence = 0L
   internal var voiceStartPending = false
     private set
@@ -698,9 +699,9 @@ class AssistantSession private constructor(private val context: Context, private
     val current = requireLiveSession(null, sessionId) ?: return
     if (!current.open || current.muted == muted) return
     if (!muted) {
-      if (liveDetached()) {
-        if (voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Wake and unlock the device before resuming Live Talk")
-      } else requireLiveHost(current.threadId)
+      // Spec B 2.1 & 2.5: muting and unmuting an established Live call works directly from
+      // the lock-screen card or Dynamic Island without unlocking or returning to chat.
+      if (!liveDetached()) requireLiveHost(current.threadId)
     }
     live.setMuted(muted)
     if (muted && live.handingOff) {
@@ -713,11 +714,15 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
+  private fun assistScreenshotsEnabled(): Boolean =
+    android.provider.Settings.Secure.getInt(context.contentResolver, "assist_screenshot_enabled", 1) != 0
+
   /** Shares `screen` frames in the open Live Talk session, or stops with `none`. Unlocked devices only. */
   fun setLiveVideo(sessionId: String, source: String) {
     if (source !in LiveTalk.VIDEO_SOURCES) throw AssistantException("INVALID_ARGUMENT", "source must be none or screen")
     val current = requireLiveSession(null, sessionId)?.takeIf { it.open } ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
     if (source != "none" && voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Unlock the device before sharing the screen")
+    if (source != "none" && !assistScreenshotsEnabled()) throw AssistantException("SCREENSHOTS_OFF", "Assistant screenshots are turned off")
     if (source != "none" && current.video.source == source && current.video.active) return
     live.setVideo(source)
   }
@@ -753,18 +758,35 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun refreshLiveIsland() {
     val current = live.snapshot
+    val inChat = startedChats.isNotEmpty() && !voiceDeviceUnavailable()
     liveIslandFlow.value = current != null && current.open && !live.handingOff &&
-      current.generation > 0L &&
-      !chatVisible(current.threadId)
+      current.generation > 0L && !inChat
+    // Spec B 2.6: screen-edge-glow is only for active delegated background tasks outside fullscreen Live.
+    val activeDelegatedTask = current != null && current.open &&
+      (listOfNotNull(current.task) + current.tasks).any { it.state in setOf("queued", "running", "needs_user") }
     org.agentos.agent.home.ui.assistant.WorkingGlowOverlay.get(context).request(this,
-      liveIslandFlow.value && current?.lifecycle in setOf("connecting", "active") && !voiceDeviceUnavailable())
+      liveIslandFlow.value && activeDelegatedTask && !voiceDeviceUnavailable())
   }
 
-  /** The island's Live capsule actions; each acts on the session that is open now. */
-  fun liveIslandAction(action: String, sessionId: String?, muted: Boolean?) {
+  /**
+   * The island's Live card actions. Each acts only on the session the card was posted for, and Mute and
+   * Share set the state their button showed (Spec B 2.4).
+   */
+  fun liveIslandAction(action: String, sessionId: String?, muted: Boolean?, sharing: Boolean? = null) {
     val current = live.snapshot?.takeIf { it.open } ?: return
-    val tap = org.agentos.agent.home.island.LiveIslandCard.tap(action, sessionId, muted, current.sessionId) ?: return
+    val tap = org.agentos.agent.home.island.LiveIslandCard.tap(action, sessionId, muted, current.sessionId, sharing) ?: return
     when (tap.action) {
+      org.agentos.agent.home.island.LiveIslandCard.SHARE -> {
+        val share = tap.sharing ?: return
+        if (share && (!current.capabilities.screenShare || voiceDeviceUnavailable())) return
+        try {
+          setLiveVideo(tap.sessionId, if (share) "screen" else "none")
+        } catch (e: AssistantException) {
+          if (e.code == "SCREENSHOTS_OFF") {
+            Toast.makeText(context, org.agentos.agent.home.R.string.live_screen_share_disabled, Toast.LENGTH_SHORT).show()
+          }
+        }
+      }
       org.agentos.agent.home.island.LiveIslandCard.MUTE -> setLiveMic(tap.sessionId, tap.muted ?: return)
       org.agentos.agent.home.island.LiveIslandCard.STOP -> stopLiveTalk(sessionId = tap.sessionId)
     }

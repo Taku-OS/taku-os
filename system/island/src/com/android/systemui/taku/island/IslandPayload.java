@@ -152,8 +152,8 @@ public final class IslandPayload {
     }
 
     private static void expanded(JSONObject value, Publisher publisher) throws JSONException {
-        keys(value, "template title body pic steps progress highlight actions primaryAction tapAction accentColor backgroundColor assistant content");
-        choice(value, "template", "basic progress highlight assistant", true);
+        keys(value, "template title body pic steps progress highlight actions primaryAction tapAction accentColor backgroundColor assistant call content");
+        choice(value, "template", "basic progress highlight assistant call", true);
         String template = value.getString("template");
         text(value, "title", 1, 80, true);
         text(value, "body", 0, 2000, false);
@@ -202,6 +202,11 @@ public final class IslandPayload {
             require(template.equals("assistant") && value.has("assistant") && !value.has("content"), "native_assistant_only");
             assistant(object(value, "assistant"), actions);
         }
+        if (template.equals("call") || value.has("call")) {
+            require(publisher.taku, "reserved_template");
+            require(template.equals("call") && value.has("call") && !value.has("content"), "native_call_only");
+            call(object(value, "call"));
+        }
         if (value.has("content")) {
             require(publisher.platform, "reserved_content");
             content(object(value, "content"), publisher.packageName);
@@ -243,6 +248,16 @@ public final class IslandPayload {
             text(step, "text", 1, 120, true);
             bool(step, "running");
         }
+    }
+
+    private static void call(JSONObject call) throws JSONException {
+        keys(call, "connectedAt muted sharing screenShareSupported speaking level");
+        integer(call, "connectedAt", 0, 9007199254740991L, false);
+        bool(call, "muted");
+        bool(call, "sharing");
+        bool(call, "screenShareSupported");
+        bool(call, "speaking");
+        number(call, "level", 0, 1);
     }
 
     private static void assistant(JSONObject assistant, Set<String> actions) throws JSONException {

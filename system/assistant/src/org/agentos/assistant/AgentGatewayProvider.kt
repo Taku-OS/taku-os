@@ -91,6 +91,7 @@ class AgentGatewayProvider : ContentProvider() {
         // A reaction decided after its message was shown reaches open chat streams at once. Pushes
         // run on their own thread: a stalled stream must not hold Jev or an Agent's reactions/set.
         MessageReactions.listener = { thread, turn, item, emoji -> reactionPushes.execute { pushReaction(thread, turn, item, emoji) } }
+        LiveCallStore.listener = { thread, call -> reactionPushes.execute { pushLiveCall(thread, call) } }
         return true
     }
 
@@ -98,6 +99,19 @@ class AgentGatewayProvider : ContentProvider() {
      * `session/reaction` on every open stream of [thread]: out of band, it repeats the stream's
      * last epoch and sequence instead of taking a new one, and the chat applies it in place.
      */
+    private fun pushLiveCall(thread: String, call: JSONObject) {
+        val targets = synchronized(this) { streams.values.filter { it.opened && !it.closed && it.request.optString("threadId") == thread } }
+        for (stream in targets) try {
+            synchronized(stream.writeLock) {
+                if (stream.lastSeq < 0 || stream.lastEpoch.isEmpty()) return@synchronized
+                val event = JSONObject().put("schema", "taku.session-events/1").put("threadId", thread)
+                    .put("brokerEpoch", stream.lastEpoch).put("seq", stream.lastSeq).put("method", "session/liveCall")
+                    .put("params", JSONObject().put("call", JSONObject(call.toString())))
+                writeEvent(stream, (event.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
+            }
+        } catch (_: Exception) { }
+    }
+
     private fun pushReaction(thread: String, turn: String, item: String, emoji: String) {
         val targets = synchronized(this) { streams.values.filter { it.opened && !it.closed && it.request.optString("threadId") == thread } }
         for (stream in targets) try {
@@ -163,6 +177,16 @@ class AgentGatewayProvider : ContentProvider() {
             if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
                 if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("REQUEST_TOO_LARGE")
                 request = JSONObject(arg)
+            } else if (method == AgentGatewayProtocol.LIVE_SAVE_CALL && extras?.containsKey("liveCallFile") == true) {
+                val file = extras.getParcelable("liveCallFile", ParcelFileDescriptor::class.java)
+                    ?: throw IOException("INVALID_CALL_FILE")
+                request = ParcelFileDescriptor.AutoCloseInputStream(file).use { stream ->
+                    val size = file.statSize
+                    if (size <= 0 || size > AgentGatewayProtocol.MAX_CALL_REQUEST) throw IOException("INVALID_CALL_FILE")
+                    val bytes = stream.readNBytes(size.toInt() + 1)
+                    if (bytes.size.toLong() != size) throw IOException("INVALID_CALL_FILE")
+                    AgentGatewayProtocol.request(method, String(bytes, StandardCharsets.UTF_8))
+                }
             } else request = AgentGatewayProtocol.request(method, arg)
             val result = when {
                 method == AgentGatewayProtocol.COMPOSER_ATTACH -> ComposerAttachments.attach(context!!, request, extras, callerUid, callerPid)
@@ -370,6 +394,8 @@ class AgentGatewayProvider : ContentProvider() {
                 val result = TaskRequests.liveTask(submissions, input, action)
                 return if (liveReadsAllowed()) result else LiveGateway.stateOnly(result)
             }
+            AgentGatewayProtocol.LIVE_SAVE_CALL -> return LiveCallStore.saveCall(context!!, input)
+            AgentGatewayProtocol.LIVE_CALLS -> return LiveCallStore.list(context!!, thread)
             "answer" -> {
                 val pending = AgentGatewayProtocol.pending(NativeClient.state(thread), thread, input.getString("key"))
                 val key = input.getString("key")
@@ -550,6 +576,11 @@ class AgentGatewayProvider : ContentProvider() {
                 MessageReactions.decorate(context!!, view)
             } catch (failure: Exception) {
                 android.util.Log.w("TakuReactions", "reaction decoration skipped: ${failure.message}")
+            }
+            try {
+                LiveCallStore.decorate(context!!, view)
+            } catch (failure: Exception) {
+                android.util.Log.w("TakuCalls", "call decoration skipped", failure)
             }
             result = JSONObject().put("thread", view)
                 .put("native", AgentGatewayProtocol.nativeView(nativeState, threadId))
@@ -878,7 +909,9 @@ class AgentGatewayProvider : ContentProvider() {
                                 val threadId = stream.request.getString("threadId")
                                 when (event.optString("method")) {
                                     "session/snapshot" -> params.getJSONObject("thread").let {
-                                        MessageReactions.observe(context!!, it); MessageReactions.decorate(context!!, it)
+                                        MessageReactions.observe(context!!, it)
+                                        MessageReactions.decorate(context!!, it)
+                                        LiveCallStore.decorate(context!!, it)
                                     }
                                     "item/started", "item/completed" -> params.getJSONObject("item").let {
                                         MessageReactions.observeItem(context!!, threadId, params.getString("turnId"), it)
@@ -894,6 +927,22 @@ class AgentGatewayProvider : ContentProvider() {
                                 writeEvent(stream, bytes)
                                 stream.lastEpoch = event.optString("brokerEpoch")
                                 stream.lastSeq = event.optLong("seq", -1L)
+                                if ("session/ready" == event.optString("method") && stream.lastSeq >= 0 && stream.lastEpoch.isNotEmpty()) {
+                                    // Replay persisted Live Talk call records on reconnect: calls saved while
+                                    // the chat was backgrounded (e.g. lockscreen/Island hangup) are out-of-band
+                                    // and do not advance the broker's sequence number (Spec B 2.8).
+                                    val threadId = stream.request.getString("threadId")
+                                    val calls = runCatching { LiveCallStore.list(context!!, threadId).optJSONArray("liveCalls") }.getOrNull()
+                                    if (calls != null) {
+                                        for (i in 0 until calls.length()) {
+                                            val call = calls.optJSONObject(i) ?: continue
+                                            val liveEvent = JSONObject().put("schema", "taku.session-events/1").put("threadId", threadId)
+                                                .put("brokerEpoch", stream.lastEpoch).put("seq", stream.lastSeq).put("method", "session/liveCall")
+                                                .put("params", JSONObject().put("call", JSONObject(call.toString())))
+                                            writeEvent(stream, (liveEvent.toString() + "\n").toByteArray(StandardCharsets.UTF_8))
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

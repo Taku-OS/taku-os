@@ -80,7 +80,7 @@ fun main() {
     val failed = talk.snapshot!!.connection.timings!!
     check(!failed.getBoolean("ok") && failed.getString("failure") == "NETWORK_FAILED" && failed.getLong("dnsMs") == 21L && failed.isNull("tlsMs"))
     check(failed.getLong("configRefreshMs") == 18L && !failed.getBoolean("configCacheHit") && failed.getString("entry") == "chat")
-    check(talk.snapshot!!.lifecycle in setOf("disconnected", "failed"))
+    check(talk.snapshot!!.lifecycle == "closed" && talk.snapshot!!.error == "NETWORK_FAILED" && talk.snapshot!!.endReason == "connect_failed")
     talk.close()
     println("PASS B1: failed connect keeps engine stages, refresh cost and failure code in LiveTalkSnapshot")
   } finally { talk.close(); scope.cancel() }
