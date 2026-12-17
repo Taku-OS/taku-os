@@ -4,6 +4,31 @@
 
 0.18.0 能记住与 Taku 的对话，检索一次能取回更多记录。0.17.0 支持中英文，并能跨语言检索。0.16.0 让检索更快，返回结果不变。0.15.1 修复五个 bug（Agent 读不到提醒列表、emoji 让卡片超长被拒、首页 AI 的卡可能一直挂着、同类新卡排在下面、新版 Taku 首页可能被当作记录来源）。0.15.0 按首页 PR #33 的接口说明对齐首页卡片的生命周期和用户反馈：记忆发到首页的卡到期、被用户删掉或关掉开关时都会收回，用户对卡片的操作读回到提醒上。0.14.0 可以把提醒写成描述，交给 Taku 首页的 AI 设计卡片（实验，默认关闭）。0.13.0 让主动提醒也能以卡片出现在 Taku 首页的卡片流里（实验，默认关闭）。0.12.0 针对 0.11.0 的短处做了优化：整理更常写"最晚哪天得办"并标出哪些时间要到场，冲突只拿要到场的事比，消息提醒发出前再复核一次，"今天有变化的事"去掉滚动和一路更新的噪声。0.11.0 让整理写下"最晚哪天得办、错过的代价、要一起想到的"并用进用户卡，主动开口时单独标出可能的冲突、把一天里的状态变化交给睡前提醒，提醒可以一键交给 Agent。0.10.0 新增实验性的"主动开口"（默认关闭）：每晚整理后给睡前提醒，新通知碰到记忆里的事时提醒一句。0.8.2 让用户卡里"接下来两天的安排和截止"更适合主动提醒：本人的预约不再被隐私规则拦下，放不下时按错过的代价取舍，新增"最近一天新出现的待办"。0.8.1 在 0.8.0 之上让整理线程不再带上助手背景（整理开销降到约 1.6 万 token），让助手回消息时用上用户卡里相关的安排和分量，给"接下来两天的安排和截止"去重，并让整理模型列表如实标出"跟随 Taku AI"当前能不能用（见下文）。0.8.0 在 0.7.0 之上补齐英文隐私规则、整理模型可选并大幅降低整理开销、改进助手的主动提醒，删除后通知已开始的对话，并换用量化向量模型（安装包约 37MB）。需配套同一提交构建的 Broker（`agentos-task-broker`：记忆整理 `MemoryGen`、看板和用户卡注入 `HarnessContext`）。只更新记忆 APK 时，夜间整理会因 Broker 不认识整理请求而失败并在 30 分钟后重试，不影响采集、检索和逐条分析。构建前先运行 `python3 scripts/prepare-memory-vectors.py` 取回固定版本的向量依赖（见下文）。批分析协议、助手 v59 的回复语言与 `memoryFocus`、系统展示 v3 / 0.2.1 与消息协议 v2 沿用 0.6.0。
 
+## 我让 Taku 记住的（开发中）
+
+从记忆首页打开「我让 Taku 记住的」，或执行 `adb shell am start -n org.agentos.memory/.MemoryActivity --es page explicit`。手动添加默认只保存在本机。每条可以修改、允许使用、停止使用或忘记。忘记会删除记忆正文，保留防止旧请求重放所需的标识。原始聊天和已发送的回答仍在聊天应用中。记忆的保留期限也适用于这些条目。
+
+在聊天里说「请记住，选餐厅时我喜欢安静的地方」。`memory_remember` 只接受当前用户消息中的连续原文，最多 96 个 UTF-16 单元。Broker 在当前对话展示保存内容，用户可选「保存并允许使用」「只保存」或「暂不保存」。成功回执包含 `id`、`revision`、`source` 和 `allowUse`。重试相同请求会返回原条目。编辑、停止使用和忘记已授权条目可通过 `memory_manage` 再次确认，私有条目和长文本在本机管理。聊天入口需要配套的 Assistant 和 Broker。
+
+同一条消息可以分开确认多段不同的原话，每段都能选择自己的用途。保存和修改都保留确认内容中的连续空格。可信调用方可通过 `explicitRevokeAll` 一次撤销所有单条授权，返回撤销条数，保留本机记录及整库读取设置。
+
+单条授权只允许第一方 Agent 检索这条内容，用于回答时可能发送给所选模型。自动采集、聊天记录和整库读取保持原设置。关闭整库读取会撤销已有的单条授权。重新开启整库读取不会公开私有条目。指定记忆与自动整理分开保存，当前按关键词检索。[预装 Agent 指南](../assistant/assets/skills/taku-open-access/references/assistant.md#memory)列出管理接口、参数和错误。
+
+可信接口 `explicitSave` 只接受 `allowUse:false`。要允许模型使用该条记忆，需要用户在聊天确认卡或本机编辑器中选择授权。
+
+在仓库根目录对隔离模拟器运行以下测试。测试使用独立应用的数据目录。
+
+单条记忆测试会向实际安装的 Memory 提供程序发起请求，验证普通应用无法写入或撤销授权。先将 `ANDROID_SERIAL` 设为隔离模拟器的序列号，并在测试包之前安装对应的 Memory 应用。默认测试套件还需要安装配套的 Assistant APK 才能验证网关权限。
+
+```bash
+: "${ANDROID_SERIAL:?Select the isolated emulator}"
+bash system/memory/build.sh
+adb -s "$ANDROID_SERIAL" install -r system/memory/out/TakuMemory.apk
+TAKU_TEST_VECTORS=1 bash system/memory/build-tests.sh
+adb -s "$ANDROID_SERIAL" install -r system/memory/out/tests/TakuMemoryTests.apk
+adb -s "$ANDROID_SERIAL" shell am instrument -w -e suite explicit org.agentos.memorytests/org.agentos.memory.StoreTests
+```
+
 ## 端侧意图判断（开发中）
 
 短消息、追问助手旧回复、通知是否需要回应，使用同一个端侧模型的三个分类结果。检索复用已有查询向量，调用者传入的 `takuReplies` 始终优先。通知匹配与首页卡片共用判断结果。记录权限、敏感内容过滤、提醒复核和日期解析独立执行。
@@ -302,7 +327,7 @@ Harness 的背景政策说明如何按任务检索和引用记忆，不把整个
 
 Authority：`content://org.agentos.memory`，状态版本 `taku.memory/2`。调用 `ContentResolver.call(uri, method, JSON参数, null)`，返回 Bundle 的 `result` 字符串：`{"ok":true,"result":{...}}` 或明确失败。
 
-这里的权限表描述签名消费者入口。Taku OS 另提供 `content://org.agentos.memory.open-access`，与本应用 UI 共用存储和管理逻辑，供 Agent 和设备上的应用显式调用。`search/get/board/profile/agenda/nudges/graph/browse` 与签名消费者共用读取实现，统一检查 `queryEnabled`；关闭时明确失败，不修改开关。`status/configure` 等管理方法仍与 GUI 同权，调用 `configure` 可以显式、真实地修改这个运行开关。因此它不是恶意 App 隔离或调用方授权边界；接口不会把读取请求自动转换成开启查询。关闭时，显式 `update` 仍可编辑，但只返回 `id/revision`，不附带旧正文或历史；本应用的本地 GUI 仍可浏览。`nudge` 等 Broker 内部方法仍不在 open-access 白名单中。
+这里的权限表描述签名消费者入口。Taku OS 另提供 `content://org.agentos.memory.open-access`，与本应用 UI 共用存储和管理逻辑，供 Agent 和设备上的应用显式调用。读取普通历史、画像、看板等内容需要 `queryEnabled`。第一方 Agent 的 `search/get` 还可读取单独授权的指定记忆，`explicitList` 仅列出这类条目。读取不会改变任何开关。`status/configure` 等管理方法仍与 GUI 同权，调用 `configure` 可以显式、真实地修改这个运行开关。因此它不是恶意 App 隔离或调用方授权边界；接口不会把读取请求自动转换成开启查询。关闭时，显式 `update` 仍可编辑，但只返回 `id/revision`，不附带旧正文或历史；本应用的本地 GUI 仍可浏览。`nudge` 等 Broker 内部方法仍不在 open-access 白名单中。
 
 | 方法 | 参数 | 权限 |
 | --- | --- | --- |

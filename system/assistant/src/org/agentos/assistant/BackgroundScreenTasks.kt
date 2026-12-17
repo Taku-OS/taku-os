@@ -268,6 +268,7 @@ internal class BackgroundScreenTasks private constructor(context: Context) : Sur
                     val request = pending.getJSONObject(i)
                     val params = request.getJSONObject("params")
                     val method = request.optString("method")
+                    if (params.optBoolean("memoryChoice")) continue // Only in the conversation, never over another app.
                     if (!BackgroundQuestion.supports(method) || job.thread != params.optString("threadId")) continue
                     val key = request.getString("key")
                     present.add(key)

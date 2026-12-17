@@ -29,6 +29,15 @@ record ChatTurn(String key, String speaker, String text) {
     boolean user() { return speaker.equals("user"); }
     String page() { return "taku-chat:" + key + ":" + speaker; }
 
+    static boolean sensitive(String text) {
+        return Privacy.SECRET.matcher(text).find() || SECRET.matcher(text).find()
+                || Privacy.CARD_NUMBER.matcher(text).find();
+    }
+
+    String digest() throws Exception {
+        return MemoryStore.digest(SOURCE + "\n" + page() + "\n" + Privacy.mask(text, Privacy.CARD_NUMBER));
+    }
+
     // A rejection for policy reasons also rejects an answer that might quote the input.
     String exclusion(MemoryStore store) {
         if (!store.chatsOn()) return "off";

@@ -49,6 +49,7 @@ final class PhoneNativeTools {
             try { new CountDownLatch(1).await(); }
             catch(InterruptedException stopped) { interrupted.countDown();throw stopped; }
         }
+        if (params.optString("tool").startsWith("memory_")) return text(args.toString());
         return text(NativeBridge.matchesTool(params.optString("tool"), "notebook_save_note")
                 ? args.toString() : "executed");
     }
