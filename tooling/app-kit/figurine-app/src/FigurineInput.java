@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -61,7 +62,7 @@ public final class FigurineInput {
         return title;
     }
 
-    // Only self-contained glTF 2 binaries: one embedded buffer, embedded textures, at least one mesh.
+    // Only self-contained glTF 2 binaries: one embedded buffer, embedded textures, a mesh to show.
     static void checkModel(Path file) throws IOException {
         require(Files.isRegularFile(file), "The model is not a regular file");
         try (RandomAccessFile f = new RandomAccessFile(file.toFile(), "r")) {
@@ -90,9 +91,73 @@ public final class FigurineInput {
                 JSONObject image = images.getJSONObject(i);
                 require(!image.has("uri") && image.has("bufferView"), "The model needs embedded textures");
             }
+            checkGeometry(scene);
         } catch (JSONException invalid) {
             throw new IllegalArgumentException("Invalid GLB description", invalid);
         }
+    }
+
+    /**
+     * What the viewer's GLTFLoader builds from the description: every scene's node tree, with a mesh
+     * in the default scene, and every primitive a triangle surface with a float VEC3 POSITION.
+     */
+    private static void checkGeometry(JSONObject gltf) throws JSONException {
+        JSONArray scenes = gltf.getJSONArray("scenes"), nodes = gltf.getJSONArray("nodes");
+        JSONArray meshes = gltf.getJSONArray("meshes");
+        int shown = gltf.optInt("scene", 0);
+        require(shown >= 0 && shown < scenes.length(), "The model has no scene to show");
+        boolean shownHasMesh = false;
+        // A scene may reuse another scene's nodes; within one scene each node appears once.
+        for (int s = 0; s < scenes.length(); s++) {
+            boolean[] visited = new boolean[nodes.length()];
+            JSONArray roots = scenes.getJSONObject(s).getJSONArray("nodes");
+            ArrayDeque<Integer> pending = new ArrayDeque<>();
+            for (int i = 0; i < roots.length(); i++) pending.push(roots.getInt(i));
+            while (!pending.isEmpty()) {
+                int index = pending.pop();
+                require(index >= 0 && index < nodes.length() && !visited[index], "The model's nodes do not form a tree");
+                visited[index] = true;
+                JSONObject node = nodes.getJSONObject(index);
+                if (node.has("mesh")) {
+                    int mesh = node.getInt("mesh");
+                    require(mesh >= 0 && mesh < meshes.length(), "A node names a missing mesh");
+                    checkMesh(gltf, meshes.getJSONObject(mesh));
+                    shownHasMesh |= s == shown;
+                }
+                JSONArray children = node.optJSONArray("children");
+                for (int i = 0; children != null && i < children.length(); i++) pending.push(children.getInt(i));
+            }
+        }
+        require(shownHasMesh, "The model's scene has no mesh to show");
+    }
+
+    private static void checkMesh(JSONObject gltf, JSONObject mesh) throws JSONException {
+        JSONArray primitives = mesh.getJSONArray("primitives");
+        require(primitives.length() > 0, "A mesh has no primitives");
+        for (int p = 0; p < primitives.length(); p++) {
+            JSONObject primitive = primitives.getJSONObject(p);
+            int mode = primitive.optInt("mode", 4);
+            require(mode >= 4 && mode <= 6, "A primitive is not a triangle surface");
+            JSONObject attributes = primitive.getJSONObject("attributes");
+            require(attributes.has("POSITION"), "A primitive has no POSITION");
+            JSONObject position = accessor(gltf, attributes.getInt("POSITION"));
+            require("VEC3".equals(position.getString("type")) && position.getInt("componentType") == FLOAT,
+                    "A primitive's POSITION is not float VEC3");
+            if (primitive.has("indices")) {
+                JSONObject indices = accessor(gltf, primitive.getInt("indices"));
+                int type = indices.getInt("componentType");
+                require("SCALAR".equals(indices.getString("type")) && (type == 5121 || type == 5123 || type == 5125),
+                        "A primitive's indices are not unsigned scalars");
+            }
+        }
+    }
+
+    private static final int FLOAT = 5126;
+
+    private static JSONObject accessor(JSONObject gltf, int index) throws JSONException {
+        JSONArray accessors = gltf.getJSONArray("accessors");
+        require(index >= 0 && index < accessors.length(), "A primitive names a missing accessor");
+        return accessors.getJSONObject(index);
     }
 
     private static Bitmap decode(Path file) throws IOException {

@@ -48,15 +48,9 @@ public class FigurineInputTest {
         copyTree(template().resolve("res"), project.resolve("res"));
     }
 
-    private static JSONObject scene() throws Exception {
-        return new JSONObject().put("asset", new JSONObject().put("version", "2.0"))
-                .put("buffers", new JSONArray().put(new JSONObject().put("byteLength", 24)))
-                .put("meshes", new JSONArray().put(new JSONObject().put("primitives", new JSONArray())));
-    }
-
     // A self-contained model: one green triangle with interleaved position and normal.
-    private static byte[] triangle() throws Exception {
-        JSONObject scene = new JSONObject("""
+    private static JSONObject scene() throws Exception {
+        return new JSONObject("""
                 {
                   "asset":{"version":"2.0"}, "buffers":[{"byteLength":80}],
                   "scenes":[{"nodes":[0]}],
@@ -70,6 +64,14 @@ public class FigurineInputTest {
                   "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0,1,0,1],"metallicFactor":0}}]
                 }
                 """);
+    }
+
+    private static byte[] triangle() throws Exception {
+        return model(scene());
+    }
+
+    // The triangle's 80 bytes of vertex and index data under the given description.
+    private static byte[] model(JSONObject scene) {
         byte[] bytes = glb(scene, 80);
         ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         data.position(bytes.length - 80);
@@ -132,17 +134,47 @@ public class FigurineInputTest {
     }
 
     @Test public void rejectsModelsTheViewerCannotShowOffline() throws Exception {
+        FigurineInput.checkModel(model);
         JSONObject external = scene();
         external.getJSONArray("buffers").getJSONObject(0).put("uri", "model.bin");
         JSONObject draco = scene().put("extensionsRequired", new JSONArray().put("KHR_draco_mesh_compression"));
         JSONObject linked = scene().put("images", new JSONArray().put(new JSONObject().put("uri", "albedo.png")));
         JSONObject empty = scene().put("meshes", new JSONArray());
-        byte[] truncated = glb(scene(), 24);
+        byte[] truncated = triangle();
         truncated = java.util.Arrays.copyOf(truncated, truncated.length - 4);
-        for (byte[] invalid : new byte[][] {glb(external, 24), glb(draco, 24), glb(linked, 24), glb(empty, 24), truncated,
+        for (byte[] invalid : new byte[][] {model(external), model(draco), model(linked), model(empty), truncated,
                 "not a model".getBytes(StandardCharsets.UTF_8)}) {
             Files.write(model, invalid);
             assertThrows(IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
+        }
+    }
+
+    private interface Change { void apply(JSONObject scene) throws Exception; }
+
+    private static JSONObject at(JSONObject scene, String array, int index) throws Exception {
+        return scene.getJSONArray(array).getJSONObject(index);
+    }
+
+    // Each is the valid triangle with one thing the viewer could not draw.
+    @Test public void rejectsModelsWithoutAShowableSurface() throws Exception {
+        java.util.Map<String, Change> changes = new java.util.LinkedHashMap<>();
+        changes.put("no scenes", scene -> scene.remove("scenes"));
+        changes.put("empty scene", scene -> at(scene, "scenes", 0).put("nodes", new JSONArray()));
+        changes.put("scene without a mesh", scene -> at(scene, "nodes", 1).remove("mesh"));
+        changes.put("missing default scene", scene -> scene.put("scene", 1));
+        changes.put("missing node", scene -> at(scene, "scenes", 0).put("nodes", new JSONArray().put(5)));
+        changes.put("node cycle", scene -> at(scene, "nodes", 1).put("children", new JSONArray().put(0)));
+        changes.put("mesh without primitives", scene -> at(scene, "meshes", 0).put("primitives", new JSONArray()));
+        changes.put("lines", scene -> at(scene, "meshes", 0).getJSONArray("primitives").getJSONObject(0).put("mode", 1));
+        changes.put("no POSITION", scene -> at(scene, "meshes", 0).getJSONArray("primitives").getJSONObject(0)
+                .getJSONObject("attributes").remove("POSITION"));
+        changes.put("two-component POSITION", scene -> at(scene, "accessors", 0).put("type", "VEC2"));
+        changes.put("signed indices", scene -> at(scene, "accessors", 2).put("componentType", 5122));
+        for (var change : changes.entrySet()) {
+            JSONObject invalid = scene();
+            change.getValue().apply(invalid);
+            Files.write(model, model(invalid));
+            assertThrows(change.getKey(), IllegalArgumentException.class, () -> FigurineInput.checkModel(model));
         }
     }
 
