@@ -98,9 +98,9 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
    - In `ask` mode, the broker shows a confirmation card for every `taku_service.call` (including free `/status` and `/download`) with all executed parameters in full; in `readOnly` mode, all `taku_service.call` and `taku_service.read_docs` requests are refused before fetching tokens.
    - The broker downloads all files over HTTPS into `save_dir`, using only public addresses it validated, connected directly or requested from the configured loopback HTTP proxy (never overwriting existing files) and returns `{"status":201,"requestId":"...","saved":[{"name":"base_basic_pbr.glb","path":"...","bytes":...}, ...]}` without exposing signed CDN URLs. If `saved` is empty and `ready:false`, poll `/status` again.
 6. **Verify and report**:
-   - Inspect the saved `preview.webp` with `view_image` to check geometry/texture quality before replying.
+   - Inspect the saved `preview.webp` with `view_image` to check the shape and subject before replying. It does not show the model's colors or textures: never judge or describe them from it.
    - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and the credits actually charged as the service's response or receipt states them. The 108-credit estimate is only for the confirmation step: if neither states a charge, say the call was billed in Taku credits without quoting a number.
-7. **Make it a figurine app (optional)**: to package the GLB as a standalone viewer with height, base and STL export, follow [figurine apps](../taku-app-development/references/figurine.md).
+7. **Make it a figurine app (optional)**: to turn a character from the user's picture into a figurine app end to end, follow the built-in `taku-figurine-3d` skill. To package a GLB you already have as a standalone viewer with height, base and STL export, or to change an installed figurine's settings, follow [figurine apps](../taku-app-development/references/figurine.md).
 
 ## Error handling and safety
 
