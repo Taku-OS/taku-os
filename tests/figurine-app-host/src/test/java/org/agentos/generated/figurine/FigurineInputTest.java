@@ -13,6 +13,8 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipFile;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -33,7 +35,7 @@ public class FigurineInputTest {
     private Path model;
     private Path reference;
     private Path project;
-    private static final String SUBJECT = "res/drawable-nodpi/figurine_icon_subject.png";
+    private static final String SUBJECT = FigurineInput.ICON_SUBJECT;
 
     @Before public void inputs() throws Exception {
         model = temp.getRoot().toPath().resolve("base_basic_pbr.glb");
@@ -105,7 +107,7 @@ public class FigurineInputTest {
         Bitmap shown = BitmapFactory.decodeFile(figurine.resolve("reference.jpg").toString());
         assertEquals(1600, shown.getWidth());
         assertEquals(1067, shown.getHeight());
-        assertBlank();
+        assertRendered();
 
         // Badging escapes the quotes it prints; the label resource holds them as typed.
         String badging = link(project);
@@ -123,13 +125,114 @@ public class FigurineInputTest {
         FigurineInput.prepare("Nailong", model, null, project);
         assertFalse(new JSONObject(text(project.resolve("assets/figurine/figurine.json"))).getBoolean("reference"));
         assertFalse(Files.exists(project.resolve("assets/figurine/reference.jpg")));
-        assertBlank();
+        assertRendered();
         assertTrue(link(project).contains("application-label:'Nailong'"));
+    }
+
+    // The green triangle replaces the blank figure, centred on the dish's transparent canvas.
+    private void assertRendered() throws IOException {
+        Bitmap icon = BitmapFactory.decodeFile(project.resolve(SUBJECT).toString());
+        assertEquals(FigurineIcon.SIZE, icon.getWidth());
+        assertEquals(FigurineIcon.SIZE, icon.getHeight());
+        assertEquals(0, Color.alpha(icon.getPixel(4, 4)));
+        int center = icon.getPixel(216, 216);
+        assertEquals(255, Color.alpha(center));
+        assertTrue(Integer.toHexString(center), Color.green(center) > Color.red(center) + 64);
+        assertFalse(Files.exists(project.resolve("subject.png")));
     }
 
     // The launcher keeps the template's blank figure.
     private void assertBlank() throws IOException {
         assertArrayEquals(Files.readAllBytes(template().resolve(SUBJECT)), Files.readAllBytes(project.resolve(SUBJECT)));
+        assertFalse(Files.exists(project.resolve("subject.png")));
+    }
+
+    // Hyper3D's print base sits under the figure; the icon leaves it out, so it changes neither size nor place.
+    @Test public void leavesThePrintBaseOutOfTheIcon() throws Exception {
+        FigurineInput.prepare("Nailong", model, null, project);
+        byte[] alone = Files.readAllBytes(project.resolve(SUBJECT));
+        Path withBase = temp.newFolder("with base").toPath();
+        copyTree(template().resolve("res"), withBase.resolve("res"));
+        Files.write(model, withPrintBase());
+        FigurineInput.prepare("Nailong", model, null, withBase);
+        assertArrayEquals(alone, Files.readAllBytes(withBase.resolve(SUBJECT)));
+    }
+
+    // The triangle, plus a large print base below it as a second mesh in a root node of its own.
+    private static byte[] withPrintBase() throws Exception {
+        JSONObject scene = scene();
+        at(scene, "buffers", 0).put("byteLength", 160);
+        JSONArray views = scene.getJSONArray("bufferViews"), accessors = scene.getJSONArray("accessors");
+        for (int i = 0; i < 3; i++) {
+            JSONObject view = new JSONObject(views.getJSONObject(i).toString());
+            views.put(view.put("byteOffset", view.optInt("byteOffset") + 80));
+            accessors.put(new JSONObject(accessors.getJSONObject(i).toString()).put("bufferView", i + 3));
+        }
+        scene.getJSONArray("meshes").put(new JSONObject().put("name", "DishBase").put("primitives", new JSONArray()
+                .put(new JSONObject(primitive(scene).toString()).put("attributes",
+                        new JSONObject().put("POSITION", 3).put("NORMAL", 4)).put("indices", 5))));
+        scene.getJSONArray("nodes").put(new JSONObject().put("name", "DishBase_1").put("mesh", 1));
+        at(scene, "scenes", 0).getJSONArray("nodes").put(2);
+        byte[] bytes = glb(scene, 160), figure = triangle();
+        System.arraycopy(figure, figure.length - 80, bytes, bytes.length - 160, 80);
+        ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        data.position(bytes.length - 80);
+        for (int x : new int[]{-30, 30, 0}) data.putFloat(x).putFloat(-5).putFloat(x == 0 ? 30 : -30);
+        for (int i = 0; i < 3; i++) data.putFloat(0).putFloat(1).putFloat(0);
+        data.putShort((short) 0).putShort((short) 1).putShort((short) 2);
+        return bytes;
+    }
+
+    // Each is a model validation accepts but the icon cannot draw: the build keeps the blank figure.
+    @Test public void keepsTheBlankFigureForModelsTheIconCannotDraw() throws Exception {
+        java.util.Map<String, Change> changes = new java.util.LinkedHashMap<>();
+        changes.put("no normals", scene -> primitive(scene).getJSONObject("attributes").remove("NORMAL"));
+        changes.put("transparent material", scene -> at(scene, "materials", 0).put("alphaMode", "BLEND"));
+        changes.put("only a print base", scene -> at(scene, "nodes", 1).put("name", "DishBase"));
+        for (var change : changes.entrySet()) {
+            JSONObject drawn = scene();
+            change.getValue().apply(drawn);
+            Files.write(model, model(drawn));
+            FigurineInput.prepare(change.getKey(), model, reference, project);
+            assertBlank();
+            assertTrue(change.getKey(), link(project).contains("application-label:'" + change.getKey() + "'"));
+            for (String packaged : new String[] {"model.glb", "reference.jpg", "figurine.json"}) {
+                Files.delete(project.resolve("assets/figurine").resolve(packaged));
+            }
+        }
+        byte[] flat = triangle();
+        for (int at = flat.length - 44; at < flat.length - 8; at++) flat[at] = 0;
+        Files.write(model, flat);
+        FigurineInput.prepare("zero normals", model, null, project);
+        assertBlank();
+    }
+
+    @Test public void aFailedRenderKeepsTheBlankFigure() throws Exception {
+        FigurineInput.writeIcon(project, () -> {
+            throw new IllegalStateException("render failed");
+        });
+        assertBlank();
+        FigurineInput.writeIcon(project, () -> {
+            throw new OutOfMemoryError("render ran out of memory");
+        });
+        assertBlank();
+    }
+
+    // The build goes on after five seconds and the late render is interrupted before it can publish.
+    @Test public void aRenderPastTheBudgetCannotPublishLate() throws Exception {
+        CountDownLatch interrupted = new CountDownLatch(1);
+        long start = System.nanoTime();
+        FigurineInput.writeIcon(project, () -> {
+            try {
+                Thread.sleep(60_000);
+            } catch (InterruptedException cancelled) {
+                interrupted.countDown();
+            }
+            return Files.readAllBytes(project.resolve("res/drawable-nodpi/figurine_icon_plinth.png"));
+        });
+        assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(7));
+        assertTrue(interrupted.await(1, TimeUnit.SECONDS));
+        assertBlank();
     }
 
     @Test public void rejectsModelsTheViewerCannotShowOffline() throws Exception {
