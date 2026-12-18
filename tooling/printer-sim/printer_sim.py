@@ -18,6 +18,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 GCODE = ('.gcode', '.gco', '.g')
+# Controls for how the next print start or cancel is answered after the printer applied it (see answer_write).
+WRITE_REPLIES = {'drop_write_reply': 'drop', 'corrupt_write_reply': 'corrupt', 'oversize_write_reply': 'oversize',
+                 'http_5xx_write_reply': 'http_5xx'}
 
 
 class Printer:
@@ -33,9 +36,13 @@ class Printer:
         self.klippy = 'ready'
         self.connected = True
         self.job_origin_hidden = False
-        self.drop_write_reply = False
+        self.write_reply = None
+        self.refuse_write = None
+        self.replace_armed = False
+        self.replace_target = None
         self.job_reply_delay = 0.0
         self.starts = self.cancels = self.uploads = 0
+        self.http_requests = self.upload_requests = self.start_requests = self.cancel_requests = 0
         self.redirect_pending = args.redirect_once
 
     def advance(self):
@@ -76,20 +83,37 @@ class Printer:
     def store(self, name, data):
         if self.args.corrupt_upload and data:
             data = bytes([data[0] ^ 0xFF]) + data[1:]
-        self.files[name] = {
-            'data': data, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
-            'sha1': hashlib.sha1(data).hexdigest(), 'date': int(time.time()),
-        }
+        self.files[name] = stored_file(data)
         self.uploads += 1
         return self.files[name]
+
+    def uploaded(self, name):
+        """A successful upload of `name`: replace_on_next_state now applies to this file."""
+        if self.replace_armed:
+            self.replace_armed, self.replace_target = False, name
+
+    def state_read(self):
+        """A printer state query arrived: the file armed by replace_on_next_state is now replaced at the printer."""
+        name, self.replace_target = self.replace_target, None
+        if name in self.files:
+            date = self.files[name]['date']
+            self.files[name] = stored_file(self.files[name]['data'] + b'G1 X1 ; replaced at the printer\n')
+            self.files[name]['date'] = date
 
     def snapshot(self):
         return {
             'mode': self.args.mode, 'state': self.state, 'klippy': self.klippy, 'connected': self.connected,
             'starts': self.starts, 'cancels': self.cancels, 'uploads': self.uploads,
+            'http_requests': self.http_requests, 'upload_requests': self.upload_requests,
+            'start_requests': self.start_requests, 'cancel_requests': self.cancel_requests,
             'job': None if not self.job else {k: self.job[k] for k in ('job_id', 'filename', 'start_time')},
             'files': {name: {k: f[k] for k in ('size', 'sha256', 'sha1')} for name, f in self.files.items()},
         }
+
+
+def stored_file(data):
+    return {'data': data, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
+            'sha1': hashlib.sha1(data).hexdigest(), 'date': int(time.time())}
 
 
 def multipart(body, content_type):
@@ -139,16 +163,42 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def answer_write(self, status, body=None):
-        """Answers a print start or cancel the printer already applied: after --start-delay, or never once
-        drop_write_reply was set (the connection closes without an HTTP answer)."""
+    def reply_bytes(self, status, data, content_type):
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Connection', 'close')
+        self.close_connection = True
+        self.end_headers()
+        self.wfile.write(data)
+
+    def refused_write(self):
+        """Answers the next print start or cancel with refuse_next_write's status and a text body, without applying it."""
         printer = self.printer
         with printer.lock:
-            drop, printer.drop_write_reply = printer.drop_write_reply, False
-        if drop:
+            status, printer.refuse_write = printer.refuse_write, None
+        if status is None:
+            return False
+        self.body()
+        self.reply_bytes(status, b'Refused by the printer simulator', 'text/plain')
+        return True
+
+    def answer_write(self, status, body=None):
+        """Answers a print start or cancel the printer already applied: after --start-delay, or as the one
+        write_reply control set asks (no HTTP answer, a broken or oversized 200, or a 502 page)."""
+        printer = self.printer
+        with printer.lock:
+            mode, printer.write_reply = printer.write_reply, None
+        if mode == 'drop':
             self.close_connection = True
             return
         time.sleep(printer.args.start_delay)
+        if mode == 'corrupt':
+            return self.reply_bytes(200, b'{"result": "ok"', 'application/json')
+        if mode == 'oversize':
+            return self.reply_bytes(200, json.dumps({'result': 'ok', 'pad': 'x' * (300 * 1024)}).encode('ascii'), 'application/json')
+        if mode == 'http_5xx':
+            return self.reply_bytes(502, b'<html><body><h1>502 Bad Gateway</h1></body></html>', 'text/html')
         self.reply(status, body)
 
     def moonraker_error(self, status, message):
@@ -169,6 +219,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith('/_sim/'):
             return self.control(method, path)
         with printer.lock:
+            printer.http_requests += 1
             redirect, printer.redirect_pending = printer.redirect_pending, False
         if redirect:
             self.send_response(302)
@@ -207,9 +258,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == 'start':
                 name = command.get('file') or 'external.gcode'
                 if name not in printer.files:
-                    data = b'G28\nG1 X10\n'
-                    printer.files[name] = {'data': data, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
-                                           'sha1': hashlib.sha1(data).hexdigest(), 'date': int(time.time())}
+                    printer.files[name] = stored_file(b'G28\nG1 X10\n')
                 printer.start(name, by_api=False)
                 printer.job['printed'] = float(command.get('printed', 0))
             elif action == 'finish':
@@ -220,8 +269,12 @@ class Handler(BaseHTTPRequestHandler):
                 printer.connected = bool(command['value'])
             elif action == 'job_origin':
                 printer.job_origin_hidden = bool(command['hidden'])
-            elif action == 'drop_write_reply':
-                printer.drop_write_reply = True
+            elif action in WRITE_REPLIES:
+                printer.write_reply = WRITE_REPLIES[action]
+            elif action == 'refuse_next_write':
+                printer.refuse_write = int(command['status'])
+            elif action == 'replace_on_next_state':
+                printer.replace_armed = True
             elif action == 'slow_job_reply':
                 printer.job_reply_delay = float(command['seconds'])
             else:
@@ -238,6 +291,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def mr_printer_info(self, query):
         with self.printer.lock:
+            self.printer.state_read()
             self.reply(200, {'result': {'state': self.printer.klippy, 'state_message': 'Printer is ' + self.printer.klippy,
                                         'hostname': 'printer-sim', 'software_version': 'v0.12.0-sim'}})
 
@@ -245,6 +299,7 @@ class Handler(BaseHTTPRequestHandler):
         printer = self.printer
         with printer.lock:
             printer.advance()
+            printer.state_read()
             job = printer.job
             status = {}
             if 'print_stats' in query:
@@ -266,6 +321,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def mr_upload(self, query):
         printer = self.printer
+        with printer.lock:
+            printer.upload_requests += 1
         try:
             fields, files = multipart(self.body(), self.headers.get('Content-Type'))
         except ValueError as error:
@@ -280,11 +337,24 @@ class Handler(BaseHTTPRequestHandler):
             if 'checksum' in fields and fields['checksum'] != stored['sha256']:
                 del printer.files[name]
                 return self.moonraker_error(422, 'File checksum mismatch')
+            printer.uploaded(name)
             self.reply(201, {'result': {'item': {'path': name, 'root': 'gcodes', 'size': stored['size']},
                                         'print_started': False, 'action': 'create_file'}})
 
+    def mr_download(self, query, name):
+        printer = self.printer
+        with printer.lock:
+            stored = printer.files.get(name)
+            if not stored:
+                return self.moonraker_error(404, 'File does not exist')
+            self.reply_bytes(200, stored['data'], 'application/octet-stream')
+
     def mr_start(self, query):
         printer = self.printer
+        with printer.lock:
+            printer.start_requests += 1
+        if self.refused_write():
+            return None
         body = self.json_body()
         name = body.get('filename') or query.get('filename', [''])[0]
         with printer.lock:
@@ -298,6 +368,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def mr_cancel(self, query):
         printer = self.printer
+        with printer.lock:
+            printer.cancel_requests += 1
+        if self.refused_write():
+            return None
         self.body()
         with printer.lock:
             printer.advance()
@@ -325,6 +399,7 @@ class Handler(BaseHTTPRequestHandler):
         printer = self.printer
         with printer.lock:
             printer.advance()
+            printer.state_read()
             if not printer.connected:
                 return self.reply(409, {'error': 'Printer is not operational'})
             self.reply(200, {'state': {'text': self.op_text(), 'flags': self.op_flags()}, 'temperature': {}})
@@ -334,6 +409,7 @@ class Handler(BaseHTTPRequestHandler):
         printer = self.printer
         with printer.lock:
             printer.advance()
+            printer.state_read()
             body = self.op_job_body()
             delay, printer.job_reply_delay = printer.job_reply_delay, 0.0
         time.sleep(delay)
@@ -357,6 +433,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def op_upload(self, query):
         printer = self.printer
+        with printer.lock:
+            printer.upload_requests += 1
         try:
             fields, files = multipart(self.body(), self.headers.get('Content-Type'))
         except ValueError as error:
@@ -372,6 +450,7 @@ class Handler(BaseHTTPRequestHandler):
             if fields.get('print') == 'true' and printer.state in ('printing', 'paused'):
                 return self.reply(409, {'error': 'Printer is busy'})
             printer.store(name, data)
+            printer.uploaded(name)
             self.reply(201, {'done': True, 'files': {'local': {'name': name, 'origin': 'local', 'path': name}}})
 
     def op_file(self, query, name):
@@ -384,8 +463,20 @@ class Handler(BaseHTTPRequestHandler):
                              'hash': stored['sha1'], 'date': stored['date'],
                              'type': 'model' if name.lower().endswith('.stl') else 'machinecode'})
 
+    def op_download(self, query, name):
+        printer = self.printer
+        with printer.lock:
+            stored = printer.files.get(name)
+            if not stored:
+                return self.reply(404, {'error': 'File not found'})
+            self.reply_bytes(200, stored['data'], 'application/octet-stream')
+
     def op_file_command(self, query, name):
         printer = self.printer
+        with printer.lock:
+            printer.start_requests += 1
+        if self.refused_write():
+            return None
         command = self.json_body()
         with printer.lock:
             printer.advance()
@@ -401,6 +492,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def op_job_command(self, query):
         printer = self.printer
+        with printer.lock:
+            printer.cancel_requests += 1
+        if self.refused_write():
+            return None
         command = self.json_body()
         with printer.lock:
             printer.advance()
@@ -419,6 +514,7 @@ MOONRAKER = [
     ('GET', r'/printer/objects/query', Handler.mr_objects),
     ('GET', r'/server/history/list', Handler.mr_history),
     ('POST', r'/server/files/upload', Handler.mr_upload),
+    ('GET', r'/server/files/gcodes/(.+)', Handler.mr_download),
     ('POST', r'/printer/print/start', Handler.mr_start),
     ('POST', r'/printer/print/cancel', Handler.mr_cancel),
 ]
@@ -429,6 +525,7 @@ OCTOPRINT = [
     ('POST', r'/api/files/local', Handler.op_upload),
     ('GET', r'/api/files/local/([^/]+)', Handler.op_file),
     ('POST', r'/api/files/local/([^/]+)', Handler.op_file_command),
+    ('GET', r'/downloads/files/local/([^/]+)', Handler.op_download),
     ('POST', r'/api/job', Handler.op_job_command),
 ]
 

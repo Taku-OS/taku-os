@@ -22,15 +22,30 @@ It prints `LISTENING <port>` once it accepts connections; `--port 0` picks a fre
 | `--print-seconds SECONDS` | How long a print runs before it completes (default 600). |
 | `--verbose` | Log each request to stderr. |
 
-`GET /_sim/state` returns the printer's state, files with their SHA-256 and SHA-1, and how many starts,
-cancels and uploads arrived through the API. `POST /_sim/control` changes the printer as someone
-standing at it would: `{"action":"start","file":"name.gcode"}` (with `"printed":SECONDS` the print
-has already run that long), `{"action":"finish"}`,
-`{"action":"klippy","state":"shutdown"}`, `{"action":"connected","value":false}`,
-`{"action":"drop_write_reply"}` (the next print start or cancel is applied, then the connection closes
-without an HTTP answer) or, for OctoPrint, `{"action":"job_origin","hidden":true}` (the running job is
-reported without its origin and path) and `{"action":"slow_job_reply","seconds":5}` (the next
-`GET /api/job` reports the job as it was when the request arrived, that many seconds later).
+Stored files can be downloaded as the real interfaces serve them: Moonraker
+`GET /server/files/gcodes/<name>`, OctoPrint `GET /downloads/files/local/<name>`.
+
+`GET /_sim/state` returns the printer's state, files with their SHA-256 and SHA-1, how many starts,
+cancels and uploads the printer applied through the API (`starts`, `cancels`, `uploads`), and how many
+requests arrived at all (`http_requests`, every API request; `upload_requests`, `start_requests` and
+`cancel_requests`, every request to those endpoints whether applied, refused or not). `POST /_sim/control`
+changes the printer as someone standing at it would: `{"action":"start","file":"name.gcode"}` (with
+`"printed":SECONDS` the print has already run that long), `{"action":"finish"}`,
+`{"action":"klippy","state":"shutdown"}`, `{"action":"connected","value":false}`, or, for OctoPrint,
+`{"action":"job_origin","hidden":true}` (the running job is reported without its origin and path) and
+`{"action":"slow_job_reply","seconds":5}` (the next `GET /api/job` reports the job as it was when the
+request arrived, that many seconds later).
+
+Other controls change how the next request of a kind is handled:
+
+| Control | Effect |
+| --- | --- |
+| `{"action":"replace_on_next_state"}` | The next successful upload is stored, checked and answered normally; the first state query after it (Moonraker `/printer/info` or `/printer/objects/query`, OctoPrint `/api/printer` or `/api/job`) replaces that file's content at the printer. |
+| `{"action":"drop_write_reply"}` | The next print start or cancel is applied, then the connection closes without an HTTP answer. |
+| `{"action":"corrupt_write_reply"}` | The next start or cancel is applied, then answered 200 with broken JSON (in both modes). |
+| `{"action":"oversize_write_reply"}` | The next start or cancel is applied, then answered 200 with about 300 KiB of JSON. |
+| `{"action":"http_5xx_write_reply"}` | The next start or cancel is applied, then answered 502 with an HTML page. |
+| `{"action":"refuse_next_write","status":409}` | The next start or cancel is not applied and is answered with that status and a plain-text body. |
 
 ## Trying it with a phone
 
