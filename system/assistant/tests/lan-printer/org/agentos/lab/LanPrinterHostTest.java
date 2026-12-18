@@ -58,7 +58,7 @@ public final class LanPrinterHostTest {
 
     private static LanPrinter printer(boolean loopback, Set<String> local, int readTimeoutMs) {
         return new LanPrinter(files, staging, LanPrinter.SESSION_STAGING_BUDGET, LanPrinter.TOTAL_STAGING_BUDGET, loopback,
-                () -> local, 2000, readTimeoutMs, LanPrinter.BOOT_CLOCK);
+                () -> local, 2000, readTimeoutMs, LanPrinter.READBACK_LIMIT_MS, LanPrinter.BOOT_CLOCK);
     }
 
     private static LanPrinter simPrinter() {
@@ -67,7 +67,7 @@ public final class LanPrinterHostTest {
 
     /** A loopback printer whose staged files may hold [session] bytes per conversation and [total] in all. */
     private static LanPrinter budgeted(Path stagingRoot, long session, long total) {
-        return new LanPrinter(files, stagingRoot, session, total, true, Set::of, 2000, 5000, LanPrinter.BOOT_CLOCK);
+        return new LanPrinter(files, stagingRoot, session, total, true, Set::of, 2000, 5000, LanPrinter.READBACK_LIMIT_MS, LanPrinter.BOOT_CLOCK);
     }
 
     /** The value of the card row labelled [label]. */
@@ -138,7 +138,7 @@ public final class LanPrinterHostTest {
             refused("INVALID_TARGET", "refused host " + host, () -> strict.validateTarget(host, 80));
         for (Object port : new Object[]{0, 65536, -1, "80", 80.5, null, 1L << 33})
             refused("INVALID_TARGET", "refused port " + port, () -> strict.validateTarget("192.168.1.50", port));
-        LanPrinter blind = new LanPrinter(files, staging, 1 << 20, 1 << 20, false, () -> null, 1000, 1000, LanPrinter.BOOT_CLOCK);
+        LanPrinter blind = new LanPrinter(files, staging, 1 << 20, 1 << 20, false, () -> null, 1000, 1000, LanPrinter.READBACK_LIMIT_MS, LanPrinter.BOOT_CLOCK);
         refused("INVALID_TARGET", "unreadable phone addresses fail closed", () -> blind.validateTarget("192.168.1.50", 80));
 
         LanPrinter loopback = printer(true, Set.of(), 1000);
@@ -148,7 +148,8 @@ public final class LanPrinterHostTest {
 
         Set<String> own = LanPrinter.interfaceAddresses();
         check(own != null && own.contains("127.0.0.1"), "this host's addresses are readable");
-        LanPrinter real = new LanPrinter(files, staging, 1 << 20, 1 << 20, false, LanPrinter::interfaceAddresses, 1000, 1000, LanPrinter.BOOT_CLOCK);
+        LanPrinter real = new LanPrinter(files, staging, 1 << 20, 1 << 20, false, LanPrinter::interfaceAddresses, 1000, 1000,
+                LanPrinter.READBACK_LIMIT_MS, LanPrinter.BOOT_CLOCK);
         int ownPrivate = 0;
         for (String address : own) {
             String[] parts = address.split("\\.");
@@ -557,7 +558,7 @@ public final class LanPrinterHostTest {
             // the card's 60 s print plus the 2 s a clock that stops in deep sleep would have counted.
             AtomicLong slept = new AtomicLong();
             LanPrinter sleeper = new LanPrinter(files, staging, LanPrinter.SESSION_STAGING_BUDGET, LanPrinter.TOTAL_STAGING_BUDGET, true, Set::of, 2000, 5000,
-                    () -> System.nanoTime() / 1_000_000 + slept.get());
+                    LanPrinter.READBACK_LIMIT_MS, () -> System.nanoTime() / 1_000_000 + slept.get());
             sim.control(new JSONObject().put("action", "finish"));
             sim.control(running);
             LanPrinter.Prepared beforeSleep = sleeper.prepare("cancel", target("127.0.0.1", sim.port), THREAD, SENT, LIVE);
@@ -681,19 +682,77 @@ public final class LanPrinterHostTest {
         }
     }
 
-    /** A file replaced at the printer after its upload check is read back, found changed and never started. */
+    /**
+     * A file replaced at the printer after its upload check is read back, found changed and never started:
+     * content of the same length only by its streamed SHA-256, a longer one as soon as it outgrows the upload.
+     */
     private static void replacedBeforeStart(String mode) throws Exception {
         Path model = write(work.resolve("replaced-" + mode + ".gcode"), GCODE);
-        try (PrinterSim sim = PrinterSim.start(mode)) {
-            LanPrinter.Prepared print = simPrinter().prepare("print", file(sim, model, ""), THREAD, SENT, LIVE);
-            sim.control(control("replace_on_next_state"));
-            refused("PRINTER_FILE_CHANGED", mode + ": a file replaced during the last idle check", () -> print.run(LIVE, ALLOWED));
-            print.release();
-            JSONObject state = sim.state();
-            check(state.getInt("uploads") == 1 && state.getInt("start_requests") == 0 && state.getInt("starts") == 0
-                    && !state.getJSONObject("files").getJSONObject(print.remoteName).getString("sha256").equals(print.staged.sha256),
-                    mode + ": the replaced file was uploaded and checked, then never started");
+        for (boolean grow : new boolean[]{false, true}) {
+            String how = mode + (grow ? ", replaced by a longer file" : ", replaced by a file of the same length");
+            try (PrinterSim sim = PrinterSim.start(mode)) {
+                LanPrinter.Prepared print = simPrinter().prepare("print", file(sim, model, ""), THREAD, SENT, LIVE);
+                sim.control(control("replace_on_next_state").put("grow", grow));
+                LanPrinter.Failure changed = refused("PRINTER_FILE_CHANGED", how + " during the last idle check", () -> print.run(LIVE, ALLOWED));
+                print.release();
+                JSONObject state = sim.state();
+                JSONObject stored = state.getJSONObject("files").getJSONObject(print.remoteName);
+                check(grow ? stored.getLong("size") > print.staged.size && changed.getMessage().contains("larger file")
+                                : stored.getLong("size") == print.staged.size && changed.getMessage().contains("different bytes"),
+                        how + ": " + (grow ? "refused once it outgrew the upload" : "refused by its hash alone") + ": " + changed.getMessage());
+                check(state.getInt("uploads") == 1 && state.getInt("start_requests") == 0 && state.getInt("starts") == 0
+                        && !stored.getString("sha256").equals(print.staged.sha256),
+                        how + ": the replaced file was uploaded and checked, then never started");
+            }
         }
+    }
+
+    /**
+     * A read-back stuck near its deadline, before the printer's headers or inside the file after a first
+     * part, fails when the deadline passes, not when a 15 s read timeout would end it, and never starts.
+     */
+    private static void readBackDeadline(String mode) throws Exception {
+        Path model = write(work.resolve("deadline-" + mode + ".gcode"), GCODE.repeat(20));
+        long limit = 2000;
+        LanPrinter p = new LanPrinter(files, staging, LanPrinter.SESSION_STAGING_BUDGET, LanPrinter.TOTAL_STAGING_BUDGET, true, Set::of,
+                2000, 15000, limit, LanPrinter.BOOT_CLOCK);
+        // The body stall comes 1.2 s in: a read timeout cut to the time left when the connection opened would end it only at 3.2 s.
+        for (JSONObject stall : List.of(control("stall_next_download").put("phase", "headers").put("seconds", 10),
+                control("stall_next_download").put("phase", "body").put("lead", 1.2).put("seconds", 10))) {
+            String how = mode + ", stalled " + (stall.getString("phase").equals("headers") ? "before the headers" : "inside the file");
+            try (PrinterSim sim = PrinterSim.start(mode)) {
+                LanPrinter.Prepared print = p.prepare("print", file(sim, model, ""), THREAD, SENT, LIVE);
+                sim.control(stall);
+                long began = System.nanoTime();
+                refused("PRINTER_UPLOAD_UNVERIFIED", how, () -> print.run(LIVE, ALLOWED));
+                long tookMs = (System.nanoTime() - began) / 1_000_000;
+                print.release();
+                check(tookMs >= limit && tookMs < limit + 700, how + ": the print failed at the read-back's deadline, after " + tookMs + " ms");
+                check(count(sim, "uploads") == 1 && count(sim, "start_requests") == 0 && count(sim, "starts") == 0, how + ": no start was sent");
+            }
+        }
+        check(staged() == 0, "every read-back snapshot was released");
+    }
+
+    /**
+     * Only RFC 8259 objects are printer answers: everything org.json's lenient tokener would also take is
+     * refused, and so is nesting past 64 levels counting the object itself.
+     */
+    private static void strictJson() {
+        for (String valid : List.of("{}", " \t\r\n{ }\n", "{\"result\":\"ok\"}", "{\"a\":[1,-0,0.5,-12.5e+3,1E-2,true,false,null,{},[]]}",
+                "{\"s\":\"\\\" \\\\ \\/ \\b \\f \\n \\r \\t \\u00e9 \\uD83D\\uDE00 é\"}", "{\"\":{\"\":[[]]}}",
+                "{\"deep\":" + "[".repeat(63) + "]".repeat(63) + "}"))
+            check(LanPrinter.StrictJson.object(valid), "an RFC 8259 object is accepted: " + valid);
+        for (String invalid : List.of("", "  ", "[]", "\"ok\"", "1", "null", "{\"result\":bad}", "{result:ok}", "{'result':'ok'}",
+                "{\"result\":'ok'}", "{\"a\":1,}", "{\"a\":[1,]}", "{\"a\":1}x", "{\"a\":1}{}", "{\"a\":1} // done", "/* c */{}",
+                "{\"a\":1 /* c */}", "{\"a\":01}", "{\"a\":+1}", "{\"a\":.5}", "{\"a\":1.}", "{\"a\":1e}", "{\"a\":0x1F}",
+                "{\"a\":NaN}", "{\"a\":Infinity}", "{\"a\":-}", "{\"a\":True}", "{\"a\":nul}", "{\"a\":\"\\x41\"}",
+                "{\"a\":\"\\u00g0\"}", "{\"a\":\"\\u00\"}", "{\"a\":\"tab\there\"}", "{\"a\":\"open}", "{\"a\" 1}",
+                "{\"a\":1;\"b\":2}", "{\"a\":1,,\"b\":2}", "{,}", "\u00a0{}", "{}\u2003", "{\"a\":\"\\",
+                "{\"deep\":" + "[".repeat(64) + "]".repeat(64) + "}", "{\"a\":" + "[".repeat(100_000)))
+            check(!LanPrinter.StrictJson.object(invalid), "not an RFC 8259 object: " + (invalid.length() > 80 ? invalid.substring(0, 80) + "..." : invalid));
+        check(LanPrinter.StrictJson.blank("") && LanPrinter.StrictJson.blank(" \t\r\n") && !LanPrinter.StrictJson.blank("\u00a0"),
+                "only JSON's own whitespace is an empty answer");
     }
 
     /** Permission lost or the turn stopped while the stored copy is read back: the start is never sent. */
@@ -731,7 +790,8 @@ public final class LanPrinterHostTest {
         Path model = write(work.resolve("answers-" + mode + ".gcode"), GCODE);
         String stopped = mode.equals("moonraker") ? "cancelled" : "standby";
         JSONObject running = new JSONObject().put("action", "start").put("file", "external.gcode").put("printed", 60);
-        for (String reply : List.of("corrupt_write_reply", "oversize_write_reply", "http_5xx_write_reply")) {
+        for (String reply : List.of("corrupt_write_reply", "bare_value_write_reply", "bare_key_write_reply", "invalid_utf8_write_reply",
+                "oversize_write_reply", "http_5xx_write_reply")) {
             try (PrinterSim sim = PrinterSim.start(mode)) {
                 LanPrinter p = simPrinter();
                 LanPrinter.Prepared print = p.prepare("print", file(sim, model, ""), THREAD, SENT, LIVE);
@@ -840,19 +900,26 @@ public final class LanPrinterHostTest {
         simPrinter().removeLeftovers();
         check(staged() == 0, "a starting broker removes staged files a previous process left");
 
-        // A leftover that cannot be deleted keeps counting against the total.
+        // Leftovers that cannot be deleted keep counting against the total.
         Path stuckRoot = Files.createDirectories(root.resolve("private/stuck-uploads"));
         Path stuck = write(stuckRoot.resolve("stuck.part"), "y".repeat(1000));
-        // Without the leftover, the model would fit.
-        LanPrinter keeper = budgeted(stuckRoot, LanPrinter.SESSION_STAGING_BUDGET, 999 + size);
+        Path alsoStuck = write(stuckRoot.resolve("also-stuck.part"), "z".repeat(500));
+        // Without the leftovers, the model would fit.
+        LanPrinter keeper = budgeted(stuckRoot, LanPrinter.SESSION_STAGING_BUDGET, 1499 + size);
         Files.setPosixFilePermissions(stuckRoot, java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"));
         try {
             keeper.removeLeftovers();
             if (Files.exists(stuck)) {
-                check(keeper.budget().used() == 1000, "an undeletable leftover's bytes count against the total");
+                check(keeper.budget().used() == 1500, "every undeletable leftover's bytes count against the total");
                 try (PrinterSim sim = PrinterSim.start("moonraker")) {
-                    refused("STORAGE_FULL", "the leftover leaves less room", () -> keeper.prepare("upload", file(sim, model, ""), THREAD, SENT, LIVE));
+                    refused("STORAGE_FULL", "the leftovers leave less room", () -> keeper.prepare("upload", file(sim, model, ""), THREAD, SENT, LIVE));
                 }
+                // A child whose size cannot be read (stat fails with ENOTDIR here) first: the rest are still counted.
+                Path unreadable = stuck.resolve("not-a-directory");
+                check(LanPrinter.undeletable(List.of(unreadable, stuck, alsoStuck)) == LanPrinter.WORK_FILE_LIMIT + 1500
+                                && LanPrinter.undeletable(List.of(stuck, unreadable, alsoStuck)) == LanPrinter.WORK_FILE_LIMIT + 1500,
+                        "an unreadable leftover counts as the largest staged file and never stops the others being counted");
+                check(LanPrinter.undeletable(List.of(stuckRoot.resolve("gone.part"), alsoStuck)) == 500, "a leftover already gone counts nothing");
             } else {
                 System.out.println("LanPrinterHostTest: running with rights to delete in a read-only directory; the undeletable-leftover check is skipped");
             }
@@ -860,7 +927,7 @@ public final class LanPrinterHostTest {
             Files.setPosixFilePermissions(stuckRoot, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
         }
         keeper.removeLeftovers();
-        check(keeper.budget().used() == 0 && !Files.exists(stuck), "once deletable, the leftover is removed and no longer counts");
+        check(keeper.budget().used() == 0 && !Files.exists(stuck) && !Files.exists(alsoStuck), "once deletable, the leftovers are removed and no longer count");
     }
 
     // ------------------------------------------------------------------ tool surface
@@ -935,10 +1002,12 @@ public final class LanPrinterHostTest {
             for (String mode : List.of("moonraker", "octoprint")) {
                 remoteNames(mode);
                 replacedBeforeStart(mode);
+                readBackDeadline(mode);
                 stoppedDuringReadBack(mode);
                 writeAnswers(mode);
             }
             octoprintIdentity();
+            strictJson();
             stagingLifecycle();
             tools();
             System.out.println("LanPrinterHostTest: " + checks + " checks passed (loopback printer simulator)");

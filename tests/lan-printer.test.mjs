@@ -148,6 +148,34 @@ test('API keys: Moonraker answers 401 and OctoPrint 403 without the key', async 
   assert.equal((await octoprint.call('GET', '/api/version', {headers: {'X-Api-Key': 'wrong'}})).status, 403);
 });
 
+test('writes refused for a missing key or by a redirect still count as raw requests, never as applied', async t => {
+  for (const [mode, store, start, cancel, refusal] of [
+    ['moonraker', form => ['/server/files/upload', form], ['/printer/print/start', {filename: 'external.gcode'}],
+      ['/printer/print/cancel', {}], 401],
+    ['octoprint', form => ['/api/files/local', form], ['/api/files/local/external.gcode', {command: 'select', print: true}],
+      ['/api/job', {command: 'cancel'}], 403],
+  ]) {
+    const locked = await printer(t, mode, '--api-key', 'k');
+    await locked.control({action: 'start', file: 'external.gcode'});
+    await locked.control({action: 'finish'});
+    const [path, form] = store(upload('taku-k.gcode', GCODE, mode === 'moonraker' ? {root: 'gcodes'} : {}));
+    assert.equal((await locked.call('POST', path, {form})).status, refusal);
+    assert.equal((await locked.call('POST', start[0], {json: start[1]})).status, refusal);
+    assert.equal((await locked.call('POST', cancel[0], {json: cancel[1]})).status, refusal);
+    let state = await locked.state();
+    assert.deepEqual([state.upload_requests, state.start_requests, state.cancel_requests], [1, 1, 1], mode);
+    assert.deepEqual([state.uploads, state.starts, state.cancels], [0, 0, 0], mode);
+
+    const redirected = await printer(t, mode, '--redirect-once');
+    await redirected.control({action: 'start', file: 'external.gcode'});
+    await redirected.control({action: 'finish'});
+    assert.equal((await redirected.call('POST', start[0], {json: start[1]})).status, 302);
+    state = await redirected.state();
+    assert.equal(state.start_requests, 1, mode);
+    assert.equal(state.starts, 0, mode);
+  }
+});
+
 test('--redirect-once answers the first request with a 302 elsewhere, then serves normally', async t => {
   const sim = await printer(t, 'moonraker', '--redirect-once');
   const first = await sim.call('GET', '/server/info');
@@ -200,20 +228,45 @@ test('stored files download as the real interfaces serve them, and raw request c
 });
 
 test('replace_on_next_state replaces the next uploaded file at the first state query after its upload', async t => {
-  const sim = await printer(t, 'octoprint');
-  await sim.control({action: 'replace_on_next_state'});
-  await sim.call('GET', '/api/printer');
-  await sim.call('POST', '/api/files/local', {form: upload('taku-x.gcode', GCODE)});
-  assert.equal((await sim.call('GET', '/api/files/local/taku-x.gcode')).body.hash, sha1(GCODE));
-  assert.equal((await sim.state()).files['taku-x.gcode'].sha256, sha256(GCODE));
-  await sim.call('GET', '/api/printer');
-  const replaced = (await sim.call('GET', '/downloads/files/local/taku-x.gcode', {raw: true})).body;
-  assert.notEqual(replaced, GCODE);
-  assert.equal((await sim.state()).files['taku-x.gcode'].sha256, sha256(replaced));
-  assert.equal((await sim.state()).uploads, 1);
+  for (const grow of [false, true]) {
+    const sim = await printer(t, 'octoprint');
+    await sim.control({action: 'replace_on_next_state', grow});
+    await sim.call('GET', '/api/printer');
+    await sim.call('POST', '/api/files/local', {form: upload('taku-x.gcode', GCODE)});
+    assert.equal((await sim.call('GET', '/api/files/local/taku-x.gcode')).body.hash, sha1(GCODE));
+    assert.equal((await sim.state()).files['taku-x.gcode'].sha256, sha256(GCODE));
+    await sim.call('GET', '/api/printer');
+    const replaced = (await sim.call('GET', '/downloads/files/local/taku-x.gcode', {raw: true})).body;
+    assert.notEqual(replaced, GCODE);
+    // By default one visible byte changes, so only a hash tells the files apart; grow appends a line.
+    if (grow) assert.ok(replaced.startsWith(GCODE) && replaced.length > GCODE.length);
+    else assert.equal(replaced.length, GCODE.length);
+    assert.equal((await sim.state()).files['taku-x.gcode'].sha256, sha256(replaced));
+    assert.equal((await sim.state()).uploads, 1);
+  }
 });
 
-test('write reply controls apply the next start or cancel, then answer 200 broken, 200 oversized or 502', async t => {
+test('stall_next_download holds the next download back once, before its headers or after its first half', async t => {
+  for (const mode of ['moonraker', 'octoprint']) {
+    const sim = await printer(t, mode);
+    const [path, form, download] = mode === 'moonraker'
+      ? ['/server/files/upload', upload('taku-s.gcode', GCODE, {root: 'gcodes'}), '/server/files/gcodes/taku-s.gcode']
+      : ['/api/files/local', upload('taku-s.gcode', GCODE), '/downloads/files/local/taku-s.gcode'];
+    await sim.call('POST', path, {form});
+    for (const stall of [{phase: 'headers', seconds: 0.4}, {phase: 'body', lead: 0.2, seconds: 0.4}]) {
+      await sim.control({action: 'stall_next_download', ...stall});
+      const began = performance.now();
+      const held = await sim.call('GET', download, {raw: true});
+      assert.ok(performance.now() - began >= 350, `${mode} ${stall.phase}`);
+      assert.equal(held.body, GCODE);
+      const quick = performance.now();
+      assert.equal((await sim.call('GET', download, {raw: true})).body, GCODE);
+      assert.ok(performance.now() - quick < 350, `${mode}: only the next download is held back`);
+    }
+  }
+});
+
+test('write reply controls apply the next start or cancel, then answer 200 garbled, 200 oversized or 502', async t => {
   for (const mode of ['moonraker', 'octoprint']) {
     const sim = await printer(t, mode);
     const start = mode === 'moonraker'
@@ -225,28 +278,34 @@ test('write reply controls apply the next start or cancel, then answer 200 broke
     await sim.control({action: 'start', file: 'external.gcode'});
     await sim.control({action: 'finish'});
     const replies = [];
-    for (const action of ['corrupt_write_reply', 'oversize_write_reply', 'http_5xx_write_reply']) {
+    const actions = ['corrupt_write_reply', 'bare_value_write_reply', 'bare_key_write_reply', 'invalid_utf8_write_reply',
+      'oversize_write_reply', 'http_5xx_write_reply'];
+    for (const action of actions) {
       await sim.control({action});
       replies.push(await start());
       await sim.control({action});
       replies.push(await cancel());
     }
-    assert.deepEqual(replies.map(reply => reply.status), [200, 200, 200, 200, 502, 502]);
+    assert.deepEqual(replies.map(reply => reply.status), [200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 502, 502]);
     assert.throws(() => JSON.parse(replies[0].body));
-    assert.ok(replies[2].body.length > 256 * 1024);
-    assert.match(replies[4].body, /<html>/);
+    assert.equal(replies[2].body, '{"result":bad}');
+    assert.equal(replies[4].body, '{result:ok}');
+    // fetch decodes leniently: the byte 0xFF arrives as U+FFFD.
+    assert.equal(replies[6].body, '{"result":"ok\uFFFD"}');
+    assert.ok(replies[8].body.length > 256 * 1024);
+    assert.match(replies[10].body, /<html>/);
     let state = await sim.state();
-    assert.equal(state.starts, 3);
-    assert.equal(state.cancels, 3);
-    assert.equal(state.start_requests, 3);
-    assert.equal(state.cancel_requests, 3);
+    assert.equal(state.starts, actions.length);
+    assert.equal(state.cancels, actions.length);
+    assert.equal(state.start_requests, actions.length);
+    assert.equal(state.cancel_requests, actions.length);
     await sim.control({action: 'refuse_next_write', status: 409});
     const refused = await start();
     assert.equal(refused.status, 409);
     assert.equal(refused.body, 'Refused by the printer simulator');
     state = await sim.state();
-    assert.equal(state.starts, 3);
-    assert.equal(state.start_requests, 4);
+    assert.equal(state.starts, actions.length);
+    assert.equal(state.start_requests, actions.length + 1);
     assert.equal(state.state, mode === 'moonraker' ? 'cancelled' : 'standby');
     assert.equal((await start()).status, mode === 'moonraker' ? 200 : 204);
   }

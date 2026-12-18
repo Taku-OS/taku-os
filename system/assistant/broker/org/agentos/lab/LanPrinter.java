@@ -13,8 +13,12 @@ import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -22,6 +26,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -37,6 +42,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
@@ -45,7 +56,6 @@ import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
-import org.json.JSONTokener;
 
 /**
  * A 3D printer on the phone's local network, reached through Moonraker (Klipper) or OctoPrint without
@@ -64,9 +74,11 @@ final class LanPrinter {
     static final long ATTACHMENT_LIMIT = 20_000_000L;
     /** What one conversation's staged files may hold, and what all of them together may. */
     static final long SESSION_STAGING_BUDGET = 128L << 20, TOTAL_STAGING_BUDGET = 256L << 20;
-    /** The longest a print's read-back of the stored file may take before the print is refused. */
+    /** The longest a print's read-back of the stored file may take on a phone before the print is refused. */
     static final long READBACK_LIMIT_MS = 120_000;
     private static final int RESPONSE_LIMIT = 256 * 1024;
+    /** The deepest nesting a printer's JSON answer may have, so validating or parsing it cannot exhaust the stack. */
+    private static final int JSON_DEPTH_LIMIT = 64;
     private static final int SNIFF_BYTES = 64 * 1024;
     private static final int CHUNK = 64 * 1024;
     private static final Set<String> GCODE = Set.of("gcode", "gco", "g");
@@ -168,6 +180,24 @@ final class LanPrinter {
 
     private interface Body { void write(OutputStream out) throws IOException; }
 
+    /**
+     * The [clockMs] time by which an exchange must be over, and the failure it ends with once that passed.
+     * {@link #NONE} leaves a request to the fixed connect and read timeouts.
+     */
+    private record Deadline(long atMs, Supplier<Failure> passed) {
+        static final Deadline NONE = new Deadline(Long.MAX_VALUE, () -> null);
+    }
+
+    /**
+     * Runs exchanges that have a deadline, so the calling worker (and the printer's write lock it holds)
+     * waits no longer than the deadline even where closing a connection cannot end a read blocked on it.
+     */
+    private static final ExecutorService DEADLINED = Executors.newCachedThreadPool(task -> {
+        Thread thread = new Thread(task, "lan-printer-deadlined");
+        thread.setDaemon(true);
+        return thread;
+    });
+
     private static volatile LanPrinter shared;
 
     static LanPrinter shared() {
@@ -178,7 +208,7 @@ final class LanPrinter {
                 if (current == null) {
                     shared = current = new LanPrinter(GeneratedFiles.DEVICE,
                             Paths.get("/data/local/agentos/private/printer-uploads"), SESSION_STAGING_BUDGET, TOTAL_STAGING_BUDGET,
-                            false, LanPrinter::interfaceAddresses, 3000, 15000, BOOT_CLOCK);
+                            false, LanPrinter::interfaceAddresses, 3000, 15000, READBACK_LIMIT_MS, BOOT_CLOCK);
                 }
             }
         }
@@ -197,17 +227,20 @@ final class LanPrinter {
     private final boolean allowLoopbackForTest;
     private final Supplier<Set<String>> localAddresses;
     private final int connectTimeoutMs, readTimeoutMs;
+    private final long readBackLimitMs;
     private final LongSupplier clockMs;
     private final Map<String, ReentrantLock> writeLocks = new ConcurrentHashMap<>();
 
     /**
      * [sessionBudget] and [totalBudget] bound the staged bytes of one conversation and of all of them.
      * [allowLoopbackForTest] admits exactly 127.0.0.1 so host tests can reach a local printer
-     * simulator; it is a constructor argument only, never read from the environment. [clockMs] is a
+     * simulator; it is a constructor argument only, never read from the environment. [readBackLimitMs]
+     * bounds a print's whole read-back, {@link #READBACK_LIMIT_MS} outside tests. [clockMs] is a
      * monotonic millisecond clock that keeps counting in deep sleep, {@link #BOOT_CLOCK} outside tests.
      */
     LanPrinter(GeneratedFiles files, Path stagingRoot, long sessionBudget, long totalBudget, boolean allowLoopbackForTest,
-               Supplier<Set<String>> localAddresses, int connectTimeoutMs, int readTimeoutMs, LongSupplier clockMs) {
+               Supplier<Set<String>> localAddresses, int connectTimeoutMs, int readTimeoutMs, long readBackLimitMs,
+               LongSupplier clockMs) {
         this.files = files;
         this.stagingRoot = stagingRoot;
         this.budget = new StagingBudget(sessionBudget, totalBudget);
@@ -215,6 +248,7 @@ final class LanPrinter {
         this.localAddresses = localAddresses;
         this.connectTimeoutMs = connectTimeoutMs;
         this.readTimeoutMs = readTimeoutMs;
+        this.readBackLimitMs = readBackLimitMs;
         this.clockMs = clockMs;
     }
 
@@ -629,13 +663,15 @@ final class LanPrinter {
 
     /**
      * Streams the printer's stored copy of this action's file from the address the card named and hashes
-     * it as it arrives, in chunks and never whole in memory, within {@link #READBACK_LIMIT_MS}. Only a
-     * complete HTTP 200 counts; the print is never started otherwise.
+     * it as it arrives, in chunks and never whole in memory. Connecting, waiting for the answer and every
+     * read share one deadline, [readBackLimitMs] from now: the read-back fails as soon as it passes,
+     * wherever it is waiting. Only a complete HTTP 200 counts; the print is never started otherwise.
      */
     private void readBack(Prepared prepared, BooleanSupplier cancelled) throws Failure {
         Staged staged = prepared.staged;
         String path = (prepared.protocol == Protocol.MOONRAKER ? "/server/files/gcodes/" : "/downloads/files/local/") + segment(prepared.remoteName);
-        long deadline = clockMs.getAsLong() + READBACK_LIMIT_MS;
+        Deadline deadline = new Deadline(clockMs.getAsLong() + readBackLimitMs, () -> new Failure("PRINTER_UPLOAD_UNVERIFIED",
+                "Reading the file back from the printer took longer than " + readBackLimitMs / 1000 + " seconds; the print was not started"));
         Answer<Void> digest = (status, in) -> {
             if (status != 200 || in == null)
                 throw new Failure("PRINTER_UPLOAD_UNVERIFIED", "The printer did not return the uploaded file (HTTP " + status + "); the print was not started");
@@ -644,14 +680,7 @@ final class LanPrinter {
             long total = 0;
             while (true) {
                 stillReading(deadline, cancelled);
-                int n;
-                try {
-                    n = in.read(buffer);
-                } catch (Failure failure) {
-                    throw failure;
-                } catch (IOException lost) {
-                    throw new Failure("PRINTER_UPLOAD_UNVERIFIED", "The printer's copy of the file could not be read back completely; the print was not started");
-                }
+                int n = in.read(buffer);
                 stillReading(deadline, cancelled);
                 if (n == -1) break;
                 total += n;
@@ -664,17 +693,22 @@ final class LanPrinter {
             return null;
         };
         try {
-            send(prepared.target, "GET", path, null, 0, null, "application/octet-stream, */*", digest, cancelled);
+            send(prepared.target, "GET", path, null, 0, null, "application/octet-stream, */*", digest, deadline, cancelled);
         } catch (Unanswered lost) {
             throw new Failure("PRINTER_UPLOAD_UNVERIFIED", "The printer's copy of the file could not be read back; the print was not started");
         }
     }
 
-    private void stillReading(long deadline, BooleanSupplier cancelled) throws Failure {
+    private void stillReading(Deadline deadline, BooleanSupplier cancelled) throws Failure {
         if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped before the print started");
-        if (clockMs.getAsLong() > deadline)
-            throw new Failure("PRINTER_UPLOAD_UNVERIFIED", "Reading the file back from the printer took longer than "
-                    + READBACK_LIMIT_MS / 1000 + " seconds; the print was not started");
+        remaining(deadline);
+    }
+
+    /** The milliseconds left before [deadline]; its failure once none are. */
+    private long remaining(Deadline deadline) throws Failure {
+        long left = deadline.atMs() - clockMs.getAsLong();
+        if (left <= 0) throw deadline.passed().get();
+        return left;
     }
 
     private static MessageDigest sha256() throws Failure {
@@ -708,16 +742,16 @@ final class LanPrinter {
 
     /**
      * Sends a start or cancel. Its answer is classified by status before any body is read: 200 or 204
-     * with no body or exactly one JSON object is done; 401/403, 409 and other 4xx are refusals whose body
-     * is never read; 3xx is refused as everywhere. Anything that cannot tell whether the printer acted (a
-     * 5xx, another 2xx, a 2xx body that is not JSON or is too large, a connection lost after it opened)
-     * is PRINT_OUTCOME_UNKNOWN.
+     * with no body or exactly one JSON object (see {@link #jsonBody}) is done; 401/403, 409 and other 4xx
+     * are refusals whose body is never read; 3xx is refused as everywhere. Anything that cannot tell
+     * whether the printer acted (a 5xx, another 2xx, a 2xx body that is not strict UTF-8, not exactly one
+     * RFC 8259 JSON object or too large, a connection lost after it opened) is PRINT_OUTCOME_UNKNOWN.
      */
     private Reply write(Prepared prepared, String what, String path, JSONObject body, BooleanSupplier cancelled) throws Failure {
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         try {
             return send(prepared.target, "POST", path, "application/json", bytes.length, out -> out.write(bytes),
-                    "application/json", LanPrinter::writeAnswer, cancelled);
+                    "application/json", LanPrinter::writeAnswer, Deadline.NONE, cancelled);
         } catch (Unanswered unconfirmed) {
             throw outcomeUnknown(prepared, what, unconfirmed, cancelled);
         }
@@ -727,17 +761,10 @@ final class LanPrinter {
         if (status >= 500) throw new Unanswered("PRINTER_SERVER_ERROR", "the printer answered HTTP " + status);
         if (status < 200 || status >= 300) return new Reply(status, null);
         if (status != 200 && status != 204) throw new Unanswered("PRINTER_PROTOCOL_ERROR", "the printer answered HTTP " + status);
-        String text;
         try {
-            text = in == null ? "" : bounded(in);
-        } catch (Failure tooLarge) {
-            throw new Unanswered("PRINTER_PROTOCOL_ERROR", "the printer's answer was too large");
-        }
-        if (text.isBlank()) return new Reply(status, null);
-        try {
-            return new Reply(status, strictObject(text));
-        } catch (Failure notJson) {
-            throw new Unanswered("PRINTER_PROTOCOL_ERROR", "the printer's answer was not valid JSON");
+            return new Reply(status, jsonBody(in));
+        } catch (Failure unreadable) {
+            throw new Unanswered("PRINTER_PROTOCOL_ERROR", unreadable.getMessage());
         }
     }
 
@@ -1132,17 +1159,35 @@ final class LanPrinter {
      */
     void removeLeftovers() {
         if (!Files.isDirectory(stagingRoot, LinkOption.NOFOLLOW_LINKS)) return;
-        long kept = 0;
-        try (DirectoryStream<Path> children = Files.newDirectoryStream(stagingRoot)) {
-            for (Path child : children) {
-                if (!Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) continue;
-                long size = Files.size(child);
-                if (!delete(child)) kept += size;
-            }
-        } catch (IOException ignored) {
-            // A later stage still refuses a directory it cannot use.
+        List<Path> children = new ArrayList<>();
+        try (DirectoryStream<Path> listing = Files.newDirectoryStream(stagingRoot)) {
+            listing.forEach(children::add);
+        } catch (IOException | DirectoryIteratorException unlisted) {
+            // What was listed is still removed; a later stage refuses a directory it cannot use.
         }
-        budget.leftovers(kept);
+        budget.leftovers(undeletable(children));
+    }
+
+    /**
+     * Deletes each regular file of [children] and answers the bytes of those that stay. One child that
+     * cannot be read or deleted never keeps the others from being deleted and counted: a child whose type
+     * and size cannot be read is left alone and counts as {@link #WORK_FILE_LIMIT}, more than any staged file holds.
+     */
+    static long undeletable(List<Path> children) {
+        long kept = 0;
+        for (Path child : children) {
+            BasicFileAttributes attributes;
+            try {
+                attributes = Files.readAttributes(child, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            } catch (NoSuchFileException gone) {
+                continue;
+            } catch (IOException unreadable) {
+                kept += WORK_FILE_LIMIT;
+                continue;
+            }
+            if (attributes.isRegularFile() && !delete(child)) kept += attributes.size();
+        }
+        return kept;
     }
 
     // ---------------------------------------------------------------- HTTP
@@ -1208,31 +1253,35 @@ final class LanPrinter {
     }
 
     private Reply send(Target target, String method, String path, Multipart form, BooleanSupplier cancelled) throws Failure {
-        return form == null ? send(target, method, path, null, 0, null, "application/json", LanPrinter::jsonAnswer, cancelled)
-                : send(target, method, path, form.contentType(), form.length(), form::write, "application/json", LanPrinter::jsonAnswer, cancelled);
+        return form == null ? send(target, method, path, null, 0, null, "application/json", LanPrinter::jsonAnswer, Deadline.NONE, cancelled)
+                : send(target, method, path, form.contentType(), form.length(), form::write, "application/json", LanPrinter::jsonAnswer,
+                        Deadline.NONE, cancelled);
     }
 
-    // An answer of at most RESPONSE_LIMIT bytes: a 2xx must be empty or one JSON object; an error body that is not JSON is ignored.
+    // A 2xx must be empty or one JSON object; an error body that is not one is ignored.
     private static Reply jsonAnswer(int status, InputStream in) throws IOException {
-        String text = in == null ? "" : bounded(in);
-        if (text.isBlank()) return new Reply(status, null);
         try {
-            return new Reply(status, strictObject(text));
-        } catch (Failure notJson) {
-            if (status >= 200 && status < 300) throw notJson;
+            return new Reply(status, jsonBody(in));
+        } catch (Failure unreadable) {
+            if (status >= 200 && status < 300) throw unreadable;
             return new Reply(status, null);
         }
     }
 
     /**
      * The one way a request reaches a printer: [target] passes the network guard again, no proxy, no
-     * redirect, fixed timeouts, no API key. [answer] reads the body of any status but 3xx, 401 and 403.
+     * redirect, no API key. [answer] reads the body of any status but 3xx, 401 and 403. Without a
+     * [deadline] the exchange runs here within the fixed timeouts. With one, the timeouts are cut to the
+     * time left, the exchange runs on {@link #DEADLINED}, and this thread waits for it only until the
+     * deadline: then the connection is closed from yet another thread (on Android that ends a read blocked
+     * on it at once; a host JVM's read ends at its own timeout) and the deadline's failure is thrown.
      */
     private <T> T send(Target target, String method, String path, String contentType, long length, Body body,
-                       String accept, Answer<T> answer, BooleanSupplier cancelled) throws Failure {
+                       String accept, Answer<T> answer, Deadline deadline, BooleanSupplier cancelled) throws Failure {
         // Every connection passes the one guard again: no request reaches an address it did not admit.
         Target checked = validateTarget(target.host(), target.port());
         if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped; nothing more was sent to the printer");
+        long remaining = remaining(deadline);
         HttpURLConnection connection;
         try {
             connection = (HttpURLConnection) new URL("http", checked.host(), checked.port(), path).openConnection(Proxy.NO_PROXY);
@@ -1240,11 +1289,36 @@ final class LanPrinter {
         } catch (IOException invalid) {
             throw new Failure("PRINTER_UNREACHABLE", "The printer address cannot be opened");
         }
+        connection.setConnectTimeout((int) Math.min(connectTimeoutMs, remaining));
+        connection.setReadTimeout((int) Math.min(readTimeoutMs, remaining));
+        if (deadline == Deadline.NONE) return exchange(connection, checked, contentType, length, body, accept, answer, deadline);
+        Future<T> running = DEADLINED.submit(() -> exchange(connection, checked, contentType, length, body, accept, answer, deadline));
+        try {
+            return running.get(remaining, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException late) {
+            throw deadline.passed().get();
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw new Failure("CANCELLED", "The turn stopped; nothing more was sent to the printer");
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof Failure failure) throw failure;
+            if (cause instanceof RuntimeException unchecked) throw unchecked;
+            if (cause instanceof Error error) throw error;
+            throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer's answer could not be read");
+        } finally {
+            if (!running.isDone()) {
+                DEADLINED.execute(connection::disconnect);
+                running.cancel(true);
+            }
+        }
+    }
+
+    private <T> T exchange(HttpURLConnection connection, Target checked, String contentType, long length, Body body,
+                           String accept, Answer<T> answer, Deadline deadline) throws Failure {
         try {
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
-            connection.setConnectTimeout(connectTimeoutMs);
-            connection.setReadTimeout(readTimeoutMs);
             connection.setRequestProperty("Accept", accept);
             if (body != null) {
                 connection.setDoOutput(true);
@@ -1259,6 +1333,7 @@ final class LanPrinter {
             int status;
             try {
                 if (body != null) try (OutputStream out = connection.getOutputStream()) { body.write(out); }
+                remaining(deadline);
                 status = connection.getResponseCode();
             } catch (Failure failure) {
                 throw failure;
@@ -1288,21 +1363,162 @@ final class LanPrinter {
                 : new Unanswered("PRINTER_UNREACHABLE", "The connection to the printer at " + target.label() + " was lost");
     }
 
+    /**
+     * A body of at most RESPONSE_LIMIT bytes that is strict UTF-8 and, unless it is empty or only JSON
+     * whitespace, exactly one RFC 8259 JSON object (null for an empty body).
+     */
+    private static JSONObject jsonBody(InputStream in) throws IOException {
+        String text = in == null ? "" : bounded(in);
+        return StrictJson.blank(text) ? null : strictObject(text);
+    }
+
     private static String bounded(InputStream in) throws IOException {
         byte[] data = in.readNBytes(RESPONSE_LIMIT + 1);
         if (data.length > RESPONSE_LIMIT) throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer's answer was too large");
-        return new String(data, StandardCharsets.UTF_8);
+        try {
+            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(data)).toString();
+        } catch (CharacterCodingException malformed) {
+            throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer's answer was not valid UTF-8");
+        }
     }
 
-    // One JSON object and nothing after it.
+    // Parsed only once StrictJson accepted it: org.json's own tokener also takes unquoted, single-quoted and commented text.
     private static JSONObject strictObject(String text) throws Failure {
         try {
-            JSONTokener tokener = new JSONTokener(text);
-            Object value = tokener.nextValue();
-            if (!(value instanceof JSONObject object) || tokener.nextClean() != 0) throw new JSONException("not one object");
-            return object;
+            if (StrictJson.object(text)) return new JSONObject(text);
         } catch (JSONException invalid) {
-            throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer's answer was not valid JSON");
+            // Refused below.
+        }
+        throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer's answer was not one valid JSON object");
+    }
+
+    /**
+     * RFC 8259's grammar, checked without building anything: one JSON object between optional whitespace,
+     * with only double-quoted strings and their escapes, RFC 8259 numbers, true, false and null, nested at
+     * most {@link #JSON_DEPTH_LIMIT} deep. Unquoted names or values, single quotes, comments, trailing
+     * commas and anything after the object are refused.
+     */
+    static final class StrictJson {
+        private final String text;
+        private int at;
+
+        private StrictJson(String text) {
+            this.text = text;
+        }
+
+        static boolean blank(String text) {
+            return text.chars().allMatch(StrictJson::whitespace);
+        }
+
+        static boolean object(String text) {
+            StrictJson json = new StrictJson(text);
+            json.space();
+            if (json.peek() != '{' || !json.value(1)) return false;
+            json.space();
+            return json.at == text.length();
+        }
+
+        private static boolean whitespace(int c) {
+            return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+        }
+
+        private char peek() {
+            return at < text.length() ? text.charAt(at) : 0;
+        }
+
+        private boolean take(char c) {
+            if (peek() != c) return false;
+            at++;
+            return true;
+        }
+
+        private void space() {
+            while (at < text.length() && whitespace(text.charAt(at))) at++;
+        }
+
+        private boolean value(int depth) {
+            switch (peek()) {
+                case '{': return depth <= JSON_DEPTH_LIMIT && members(depth);
+                case '[': return depth <= JSON_DEPTH_LIMIT && elements(depth);
+                case '"': return string();
+                case 't': return literal("true");
+                case 'f': return literal("false");
+                case 'n': return literal("null");
+                default: return number();
+            }
+        }
+
+        private boolean members(int depth) {
+            at++;
+            space();
+            if (take('}')) return true;
+            do {
+                space();
+                if (peek() != '"' || !string()) return false;
+                space();
+                if (!take(':')) return false;
+                space();
+                if (!value(depth + 1)) return false;
+                space();
+            } while (take(','));
+            return take('}');
+        }
+
+        private boolean elements(int depth) {
+            at++;
+            space();
+            if (take(']')) return true;
+            do {
+                space();
+                if (!value(depth + 1)) return false;
+                space();
+            } while (take(','));
+            return take(']');
+        }
+
+        private boolean string() {
+            at++;
+            while (at < text.length()) {
+                char c = text.charAt(at++);
+                if (c == '"') return true;
+                if (c < 0x20) return false;
+                if (c != '\\') continue;
+                if (take('u')) {
+                    for (int i = 0; i < 4; i++, at++) if (!hex(peek())) return false;
+                } else if (at == text.length() || "\"\\/bfnrt".indexOf(text.charAt(at++)) < 0) {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        private static boolean hex(char c) {
+            return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F';
+        }
+
+        private boolean literal(String word) {
+            if (!text.startsWith(word, at)) return false;
+            at += word.length();
+            return true;
+        }
+
+        // -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?
+        private boolean number() {
+            take('-');
+            if (!take('0') && digits() == 0) return false;
+            if (take('.') && digits() == 0) return false;
+            if (take('e') || take('E')) {
+                if (!take('+')) take('-');
+                return digits() > 0;
+            }
+            return true;
+        }
+
+        private int digits() {
+            int start = at;
+            while (at < text.length() && text.charAt(at) >= '0' && text.charAt(at) <= '9') at++;
+            return at - start;
         }
     }
 

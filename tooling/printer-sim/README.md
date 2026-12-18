@@ -28,7 +28,8 @@ Stored files can be downloaded as the real interfaces serve them: Moonraker
 `GET /_sim/state` returns the printer's state, files with their SHA-256 and SHA-1, how many starts,
 cancels and uploads the printer applied through the API (`starts`, `cancels`, `uploads`), and how many
 requests arrived at all (`http_requests`, every API request; `upload_requests`, `start_requests` and
-`cancel_requests`, every request to those endpoints whether applied, refused or not). `POST /_sim/control`
+`cancel_requests`, every request to those endpoints, counted on arrival: whether applied, refused, redirected
+or turned away for a missing key). `POST /_sim/control`
 changes the printer as someone standing at it would: `{"action":"start","file":"name.gcode"}` (with
 `"printed":SECONDS` the print has already run that long), `{"action":"finish"}`,
 `{"action":"klippy","state":"shutdown"}`, `{"action":"connected","value":false}`, or, for OctoPrint,
@@ -40,9 +41,11 @@ Other controls change how the next request of a kind is handled:
 
 | Control | Effect |
 | --- | --- |
-| `{"action":"replace_on_next_state"}` | The next successful upload is stored, checked and answered normally; the first state query after it (Moonraker `/printer/info` or `/printer/objects/query`, OctoPrint `/api/printer` or `/api/job`) replaces that file's content at the printer. |
+| `{"action":"replace_on_next_state"}` | The next successful upload is stored, checked and answered normally; the first state query after it (Moonraker `/printer/info` or `/printer/objects/query`, OctoPrint `/api/printer` or `/api/job`) replaces that file's content at the printer with content of the same length (one visible byte changed), or with `"grow":true` with a longer one. |
+| `{"action":"stall_next_download","phase":"headers","seconds":10}` | The next file download waits that long before its headers; with `"phase":"body"` it sends its headers, waits `"lead"` seconds (default 0), sends the first half of the file, then waits `seconds` before the rest. |
 | `{"action":"drop_write_reply"}` | The next print start or cancel is applied, then the connection closes without an HTTP answer. |
 | `{"action":"corrupt_write_reply"}` | The next start or cancel is applied, then answered 200 with broken JSON (in both modes). |
+| `{"action":"bare_value_write_reply"}`, `{"action":"bare_key_write_reply"}`, `{"action":"invalid_utf8_write_reply"}` | The next start or cancel is applied, then answered 200 with `{"result":bad}`, `{result:ok}` or a JSON object holding the byte 0xFF: what a lenient parser or decoder would still read as an object. |
 | `{"action":"oversize_write_reply"}` | The next start or cancel is applied, then answered 200 with about 300 KiB of JSON. |
 | `{"action":"http_5xx_write_reply"}` | The next start or cancel is applied, then answered 502 with an HTML page. |
 | `{"action":"refuse_next_write","status":409}` | The next start or cancel is not applied and is answered with that status and a plain-text body. |
