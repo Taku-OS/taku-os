@@ -372,4 +372,10 @@
  <string name="explicit_more">Show more</string>
  <string name="explicit_shared_settings">Some saved memories can be used</string>
  <string name="explicit_settings_help">Manage the entries allowed independently of general access.</string>
+ <string name="plan_time">My plan · %1$s – %2$s (%3$s) · Taku only</string>
+ <string name="invitation_title">Compare invitations</string>
+ <string name="invitation_off">Off · Choose one app</string>
+ <string name="invitation_active">Compare with shared plans</string>
+ <string name="invitation_consent">Allow Taku to send new notification text from this app to your selected AI to check for invitations that overlap your shared plans? This uses model quota. Comparison does not turn on capture, save notification text, change your calendar or send replies.</string>
+ <string name="plan_edit_hint">Editing the text clears the confirmed time. To reschedule, confirm the new time in chat.</string>
 </resources>

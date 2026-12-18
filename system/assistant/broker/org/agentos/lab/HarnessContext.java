@@ -140,6 +140,7 @@ final class HarnessContext {
             response.getString("state");
             response.getJSONArray("items");
         } catch (Exception unavailable) {
+            metrics.put("failure", unavailable instanceof java.util.concurrent.TimeoutException ? "timeout" : "provider");
             response = new JSONObject().put("state", "unavailable").put("items", new JSONArray());
         }
         metrics.put("providerMs", (System.nanoTime() - start) / 1_000_000)

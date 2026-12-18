@@ -28,19 +28,21 @@ final class EventSourceClient {
 
     static void publish(Context context, String source, JSONObject fields) { publish(context, source, fields, null); }
 
-    /** {@code done} receives the provider's answer ({@code ok}, {@code result} or {@code code}); never on failure to reach it. */
+    /** Complete a local reservation even if the provider is unreachable (empty receipt). */
     static void publish(Context context, String source, JSONObject fields, Done done) {
         Context app = context.getApplicationContext();
         IO.execute(() -> {
+            JSONObject answer;
             try {
                 Bundle out = app.getContentResolver().call(PROVIDER, "publish",
                         new JSONObject().put("source", source).put("fields", fields).toString(), null);
-                JSONObject answer = new JSONObject(out == null ? "{}" : out.getString("result", "{}"));
+                answer = new JSONObject(out == null ? "{}" : out.getString("result", "{}"));
                 if (!answer.optBoolean("ok")) Log.w("TakuMemory", "Proactive event not published: " + answer.optString("code", "SOURCE_UNAVAILABLE"));
-                if (done != null) done.accept(answer);
             } catch (Exception unavailable) {
+                answer = new JSONObject();
                 Log.w("TakuMemory", "Proactive event provider unavailable: " + unavailable.getMessage());
             }
+            if (done != null) done.accept(answer);
         });
     }
 }
