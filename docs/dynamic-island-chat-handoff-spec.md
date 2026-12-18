@@ -31,7 +31,7 @@ the full chat only gives it a thread when the user presses Collapse. All paths b
 | Back in the chat | `hide()` flushes the draft → `closeAgent()` → `moveTaskToBack(true)`; no handoff | `system/agent-app/src/hooks/useAgentController.ts:300` |
 | Home gesture / Recents | Activity stops; `ConversationVisibility` reports hidden; no handoff | `system/agent-app/modules/taku-agent/.../bridge/ConversationVisibility.kt:49` |
 | Running turn | Lives in the broker, not in the chat; neither Back nor Home interrupts it | `system/assistant/broker/org/agentos/lab/TaskBroker.java` |
-| Taku capsule | Only while an app build is active (`buildingApp`) | `IslandPublisherService.kt:144`, open-access skill `assistant/app-build` |
+| Taku capsule | While an app build is active (`buildingApp`) or a task runs or waits for the user (`island/AssistantCapsule.kt`) | `IslandPublisherService.kt:144`, open-access skill `assistant/app-build` |
 | Island hidden | `island = Hidden` cancels Taku's notification; the session can still stream its thread | `IslandPublisherService.kt:66` |
 | Expansion | Only on explicit requests (`expansionRequest`) through `SystemIslandBridge.request("expand")`, which retries for about 1.5 s and then gives up | `IslandPublisherService.kt:177`, `island/SystemIslandBridge.kt:67` |
 
@@ -191,8 +191,8 @@ if not, the handoff ends and opens nothing.
 
 The reveal sets `island = Expanded` and increments `expansionRequest`, the same explicit
 expansion Home already uses. It does **not** use the protocol's `alert` flag: an alert card
-closes itself after 5 s (`alert_timeout`), and Taku has no capsule to fall back to, so a reply
-would disappear before it could be read.
+closes itself after 5 s (`alert_timeout`), and a reply (no task left running) has no capsule to fall
+back to, so it would disappear before it could be read.
 
 Once revealed, the card follows existing island rules:
 
