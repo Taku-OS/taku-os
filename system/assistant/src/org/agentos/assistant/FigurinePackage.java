@@ -21,5 +21,19 @@ final class FigurinePackage {
         return require(request.opt("package") instanceof String value ? value : null);
     }
 
+    /** figurine/island: the figurine's package and whether Home claims the island. */
+    record IslandRequest(String packageName, boolean claim) {}
+
+    /** A request whose fields are the figurine's package and an optional boolean `claim`. */
+    static IslandRequest island(JSONObject request) throws IOException {
+        for (var keys = request.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            if (!"package".equals(key) && !"claim".equals(key)) throw new IOException("UNSUPPORTED_PARAMETER");
+        }
+        Object claim = request.opt("claim");
+        if (claim != null && !(claim instanceof Boolean)) throw new IOException("INVALID_ARGUMENT");
+        return new IslandRequest(require(request.opt("package") instanceof String value ? value : null), Boolean.TRUE.equals(claim));
+    }
+
     private FigurinePackage() {}
 }

@@ -19,10 +19,12 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.LinkOption;
 import java.nio.file.StandardOpenOption;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import org.agentos.lab.LocalAppUpload;
 import org.json.JSONObject;
 
-/** Android side of figurine apps: the island reminder, app labels and icons, the installer and the launch. */
+/** Android side of figurine apps: island notices, app labels and icons, the installer and the launch. */
 final class FigurineAppHost implements FigurineApp.Host {
     private static final String TAG = "TakuFigurine";
     private static final int ID = 2808;
@@ -45,14 +47,18 @@ final class FigurineAppHost implements FigurineApp.Host {
         return FigurineApp.VIEWS.read(new FigurineAppHost(context), FigurineApp.READY, request);
     }
 
-    /** The chat card's View: {package} once it has started or joined the app's View, else FIGURINE_APP_MISSING. */
+    static JSONObject island(Context context, JSONObject request) throws Exception {
+        return FigurineApp.VIEWS.island(new FigurineAppHost(context), FigurineApp.READY, request);
+    }
+
+    /** The chat card's View: {package} once it has started or joined the app's View, else the failure's code. */
     static JSONObject view(Context context, JSONObject request) throws Exception {
         String packageName = FigurinePackage.of(request);
         FigurineApp.VIEWS.view(new FigurineAppHost(context), FigurineApp.READY, packageName);
         return new JSONObject().put("package", packageName);
     }
 
-    /** The island's View. */
+    /** The island's View (or Retry), handed off the main thread. */
     static void view(Context context, Intent intent) {
         try {
             FigurineApp.VIEWS.viewFromIsland(new FigurineAppHost(context), FigurineApp.READY, FigurinePackage.require(intent.getStringExtra(EXTRA_PACKAGE)));
@@ -61,11 +67,11 @@ final class FigurineAppHost implements FigurineApp.Host {
         }
     }
 
-    /** The island's Dismiss closes the reminder only; the app stays available to View. */
+    /** The island's Dismiss closes its notice for good; the app stays available to View. */
     static boolean receive(Context context, Intent intent) {
         if (!DISMISS.equals(intent.getAction())) return false;
         try {
-            new FigurineAppHost(context).cancel(FigurinePackage.require(intent.getStringExtra(EXTRA_PACKAGE)));
+            FigurineApp.VIEWS.dismiss(new FigurineAppHost(context), FigurineApp.READY, FigurinePackage.require(intent.getStringExtra(EXTRA_PACKAGE)));
         } catch (IOException invalid) {
             Log.w(TAG, "Ignored an invalid figurine dismissal", invalid);
         }
@@ -101,45 +107,47 @@ final class FigurineAppHost implements FigurineApp.Host {
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Taku phone task", NotificationManager.IMPORTANCE_LOW));
     }
 
-    @Override public void remind(String packageName, FigurineApp.Reminder reminder) throws Exception {
+    /** The figurine's one island notification: its reminder, or a View's failure with Retry. Either replaces the other. */
+    @Override public void post(String packageName, FigurineApp.Notice notice, BooleanSupplier current, Consumer<Boolean> expanded) throws Exception {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         ensureChannel(manager);
         // The identifier keeps each package's one-shot actions apart.
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT;
-        PendingIntent view = PendingIntent.getActivity(context, 0, new Intent(context, FigurineViewActivity.class)
-                .setIdentifier(packageName).putExtra(EXTRA_PACKAGE, packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags);
         PendingIntent dismiss = PendingIntent.getBroadcast(context, 0, new Intent(context, TaskNotificationReceiver.class)
                 .setAction(DISMISS).setIdentifier(packageName).putExtra(EXTRA_PACKAGE, packageName), flags);
-        Notification.Action primary = new Notification.Action.Builder((Icon) null, reminder.view(), view).build();
-        Notification.Action secondary = new Notification.Action.Builder((Icon) null, reminder.dismiss(), dismiss).build();
+        Notification.Action secondary = new Notification.Action.Builder((Icon) null, notice.dismiss(), dismiss).build();
         Bundle actions = new Bundle();
-        actions.putParcelable("view", primary);
         actions.putParcelable("dismiss", secondary);
-        JSONObject payload = reminder.payload();
+        JSONObject payload = notice.payload();
         Bundle extras = new Bundle();
         extras.putString(DiningFollowupIsland.EXTRA, payload.toString());
         extras.putBundle("taku.island.actions", actions);
-        Notification notification = new Notification.Builder(context, CHANNEL)
+        Notification.Builder builder = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle(reminder.title()).setContentText(reminder.body())
+                .setContentTitle(notice.title()).setContentText(notice.body())
                 .setCategory(Notification.CATEGORY_SERVICE)
-                .setOngoing(true).setOnlyAlertOnce(true).setTimeoutAfter(payload.getLong("timeoutS") * 1000)
-                .setContentIntent(view)
-                .addAction(primary).addAction(secondary).addExtras(extras).build();
-        manager.notify(packageName, ID, notification);
-        DiningFollowupIsland.expand(context, packageName, ID, () -> true);
+                .setOngoing(true).setOnlyAlertOnce(true).setTimeoutAfter(payload.getLong("timeoutS") * 1000);
+        if (notice.view() != null) {
+            PendingIntent view = PendingIntent.getActivity(context, 0, new Intent(context, FigurineViewActivity.class)
+                    .setIdentifier(packageName).putExtra(EXTRA_PACKAGE, packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags);
+            Notification.Action primary = new Notification.Action.Builder((Icon) null, notice.view(), view).build();
+            actions.putParcelable("view", primary);
+            builder.setContentIntent(view).addAction(primary);
+        }
+        manager.notify(packageName, ID, builder.addAction(secondary).addExtras(extras).build());
+        DiningFollowupIsland.expand(context, packageName, ID, current, expanded);
     }
 
     @Override public void cancel(String packageName) {
         context.getSystemService(NotificationManager.class).cancel(packageName, ID);
     }
 
-    @Override public boolean installed(String packageName) {
+    @Override public String installedVersion(String packageName) {
         try {
-            context.getPackageManager().getPackageInfo(packageName, 0);
-            return true;
+            PackageInfo info = context.getPackageManager().getPackageInfo(packageName, 0);
+            return info.getLongVersionCode() + "/" + info.lastUpdateTime;
         } catch (PackageManager.NameNotFoundException absent) {
-            return false;
+            return null;
         }
     }
 
@@ -150,12 +158,9 @@ final class FigurineAppHost implements FigurineApp.Host {
         }
     }
 
-    @Override public void open(String packageName) {
+    @Override public void open(String packageName) throws IOException {
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(packageName);
-        if (launch == null) {
-            Log.w(TAG, "Installed figurine has no launcher entry: " + packageName);
-            return;
-        }
+        if (launch == null) throw new IOException("Installed figurine has no launcher entry");
         context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 

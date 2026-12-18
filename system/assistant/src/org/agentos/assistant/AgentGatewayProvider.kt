@@ -242,6 +242,7 @@ class AgentGatewayProvider : ContentProvider() {
             "nativeFigurineReady" -> return FigurineAppHost.remind(context!!, input)
             "figurine/read" -> return FigurineAppHost.read(context!!, input)
             "figurine/view" -> return FigurineAppHost.view(context!!, input)
+            "figurine/island" -> return FigurineAppHost.island(context!!, input)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
             // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:

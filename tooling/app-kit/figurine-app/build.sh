@@ -94,8 +94,9 @@ PACKAGE="$PACKAGE_PREFIX$ID"
 umask 077
 READY="$root/light-app-lab/figurine"
 mkdir -p "$root/light-app-lab/generated" "$READY"
-# A staged APK nobody installed within a day goes, with its owner record; an installed figurine keeps
-# its copy. While the installed packages cannot be read, every staged APK stays.
+# A staged APK nobody installed within a day goes, with its owner record and the Assistant's island
+# record; an installed figurine keeps its copy. While the installed packages cannot be read, every
+# staged APK stays.
 if INSTALLED=$(pm list packages "$PACKAGE_PREFIX" 2>/dev/null); then
   find "$READY" -maxdepth 1 -type f -name "$PACKAGE_PREFIX*.apk" -mtime +0 | while IFS= read -r staged; do
     name=${staged##*/}
@@ -104,7 +105,7 @@ if INSTALLED=$(pm list packages "$PACKAGE_PREFIX" 2>/dev/null); then
     # grep exits 1 only when the package is not installed; any other failure keeps the APK.
     status=0
     printf '%s\n' "$INSTALLED" | grep -qxF "package:$name" || status=$?
-    if [ "$status" -eq 1 ]; then rm -f "$staged" "$READY/$name.owner"; fi
+    if [ "$status" -eq 1 ]; then rm -f "$staged" "$READY/$name.owner" "$READY/$name.island" "$READY/$name.island.new"; fi
   done
 fi
 PROJECT="$root/light-app-lab/generated/$PACKAGE"
