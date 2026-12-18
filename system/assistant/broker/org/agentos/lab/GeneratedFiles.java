@@ -30,7 +30,7 @@ import static java.nio.file.StandardOpenOption.*;
 final class GeneratedFiles {
     static final GeneratedFiles DEVICE = new GeneratedFiles(Paths.get("/data/local/agentos"), 32, 64L << 20);
     private static final long IMAGE_LIMIT = 16L << 20, SOURCE_LIMIT = 24L << 20;
-    private final Path root, work, generated, input, attachments;
+    private final Path root, work, tmp, generated, input, attachments;
     private final File ledgerFile;
     private final int cropCount;
     private final long cropBytes;
@@ -38,6 +38,7 @@ final class GeneratedFiles {
     GeneratedFiles(Path root, int cropCount, long cropBytes) {
         this.root = root;
         work = root.resolve("work");
+        tmp = root.resolve("tmp");
         generated = work.resolve("3d");
         input = generated.resolve("input");
         attachments = root.resolve("runtime/composer-attachments");
@@ -99,6 +100,24 @@ final class GeneratedFiles {
 
     record FileRef(Path path, Object key, long size, FileTime modified) {}
 
+    /**
+     * A file the agent names for a broker tool to read: a regular file reached without links under
+     * work/ or tmp/ (at most [workLimit] bytes), or a composer attachment (at most [attachmentLimit]).
+     * Reading it later fails if it is no longer this file.
+     */
+    FileRef agentFile(String raw, long workLimit, long attachmentLimit) throws IOException {
+        Path source = path(raw);
+        if (attachments.equals(source.getParent())) return inspect(source, attachmentLimit);
+        boolean workspace = source.startsWith(work) && !source.equals(work) || source.startsWith(tmp) && !source.equals(tmp);
+        if (!workspace) throw new IOException("PATH_NOT_ALLOWED");
+        return inspect(source, workLimit);
+    }
+
+    /** Whether [ref] is a composer attachment, stored under an opaque name without its original extension. */
+    boolean attached(FileRef ref) {
+        return attachments.equals(ref.path().getParent());
+    }
+
     private FileRef identity(Path file) throws IOException {
         if (!file.startsWith(root) || !file.toRealPath().equals(file)) throw new IOException("PATH_NOT_ALLOWED");
         BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class, NOFOLLOW_LINKS);
@@ -113,7 +132,7 @@ final class GeneratedFiles {
     }
 
     // A file replaced since its identity was taken is reported as changed, whatever its new size.
-    private void unchanged(FileRef ref) throws IOException {
+    void unchanged(FileRef ref) throws IOException {
         if (!ref.equals(identity(ref.path()))) throw new IOException("ARTIFACT_CHANGED");
     }
 
