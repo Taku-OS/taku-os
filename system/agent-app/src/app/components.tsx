@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from 'react';
+import React, {lazy, Suspense, useEffect, useState} from 'react';
 import {ActivityIndicator, Platform, StyleSheet, Text, View} from 'react-native';
 import {Redirect, useLocalSearchParams} from 'expo-router';
 import ComponentGallery from '../gallery/ComponentGallery';
@@ -16,15 +16,23 @@ import {languageFor} from '../i18n';
 import {colors, typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
 
+/**
+ * The touch probe's shot (tests/confirm-touch-device) is in development builds only: Metro folds
+ * __DEV__ to false in a release bundle and drops this import with the branch.
+ */
+const ConfirmTouchShot = __DEV__ ? lazy(() => import('../gallery/ConfirmTouchShot')) : null;
+
 export default function ComponentsPage() {
-  const nativeParams = useLocalSearchParams<{presets?: string; only?: string; panel?: string; design?: string}>();
+  const nativeParams = useLocalSearchParams<{presets?: string; only?: string; panel?: string; design?: string; confirm?: string}>();
   const [fonts, fontError] = useTakuFonts();
   const [assetBase] = useState(() => Platform.OS === 'web' ? window.location.origin : '');
   useEffect(() => {
     if (Platform.OS === 'web') document.title = 'Taku · Component catalog';
   }, []);
-  // On a device only the preset, panel and design-system shots open; anything else goes back to the chat.
-  if (Platform.OS !== 'web' && nativeParams.presets === undefined && nativeParams.panel === undefined && nativeParams.design === undefined) {
+  // On a device only the preset, panel and design-system shots open, and in a development build the
+  // touch probe's; anything else goes back to the chat.
+  if (Platform.OS !== 'web' && nativeParams.presets === undefined && nativeParams.panel === undefined && nativeParams.design === undefined
+    && !(ConfirmTouchShot && nativeParams.confirm !== undefined)) {
     return <Redirect href="/"/>;
   }
   if (fontError) return <View style={styles.loading}><Text style={typography('body', true)}>Component fonts failed to load: {fontError.message}</Text></View>;
@@ -35,6 +43,14 @@ export default function ComponentsPage() {
   // `?design=light|dark`: the shared design system's components in one appearance.
   const design = params.get('design');
   if (design !== null) return <DesignSystemShot appearance={design === 'dark' ? 'dark' : 'light'}/>;
+  // `?confirm=bill|batch` (development builds): a broker card in a real list, for the touch probe.
+  const confirm = params.get('confirm');
+  if (ConfirmTouchShot && confirm !== null) {
+    const variant = confirm === 'batch' ? 'batch' : 'bill';
+    return <Suspense fallback={<View style={styles.loading}><ActivityIndicator color={colors.ink}/></View>}>
+      <ConfirmTouchShot key={variant} variant={variant}/>
+    </Suspense>;
+  }
   const feedShot = params.get('feed');
   if (feedShot) return <FeedShot assetBase={assetBase} cardId={feedShot}/>;
   // `?presets=dark|light` (`&only=<preset>`): every preset card in one theme.

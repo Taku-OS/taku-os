@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
-import {ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
+import {ActivityIndicator, Alert, Animated, AppState, BackHandler, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
 import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useLocales} from 'expo-localization';
@@ -23,6 +23,7 @@ import {serviceConfirm} from '../model/serviceConfirm';
 import {NativeRequestsCard, PendingCard, ServiceConfirmCard} from '../chat/QuestionCards';
 import {chatInk as colors, Label, StatusDot} from '../chat/ChatLabel';
 import {useRowsMoved} from '../chat/useRowsMoved';
+import {slideSidebarIn, slideSidebarOut} from '../chat/sidebarSlide';
 import {turnError, turnErrorKey} from '../model/turnError';
 import {runtimeFailureMessage, taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
@@ -37,7 +38,7 @@ import {presentationRequest} from '../model/genui';
 import {QuoteChip, SentQuote} from '../chat/QuoteViews';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {ChatIcon} from '../chat/ChatIcon';
-import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatMotion, chatTitle, chatType, themedStyles} from '../chat/chatTheme';
+import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatTitle, chatType, themedStyles} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {MenuAppCard} from '../chat/MenuAppCard';
 import {WebAppCard} from '../chat/WebAppCard';
@@ -757,7 +758,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     Keyboard.dismiss();
     setReplyMenu(null);
     setLayer({kind: 'sidebar', opens: externalOpens});
-    Animated.timing(drawer, {toValue: 1, duration: chatMotion.drawerMs, easing: Easing.bezier(...chatMotion.drawerEase), useNativeDriver: true}).start();
+    slideSidebarIn(drawer);
   };
   const closeSidebar = useCallback(() => {
     // The drawer stays mounted during its exit. Its buttons must not accept a second tap then.
@@ -1320,13 +1321,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     </Animated.View>}
     </View>
   </KeyboardAvoidingView>;
-}
-
-/** Slides the sidebar out to the left and the conversation back, then calls [done]. */
-function slideSidebarOut(drawer: Animated.Value, done: () => void) {
-  Keyboard.dismiss();
-  Animated.timing(drawer, {toValue: 0, duration: chatMotion.drawerCloseMs, easing: Easing.bezier(...chatMotion.drawerEase), useNativeDriver: true})
-    .start(({finished}) => { if (finished) done(); });
 }
 
 const styles = themedStyles(() => StyleSheet.create({

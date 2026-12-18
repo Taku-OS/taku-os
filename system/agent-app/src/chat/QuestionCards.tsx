@@ -4,7 +4,7 @@
  * the pending-requests page can show (NativeRequestsCard). Confirm on any broker card, bill or
  * batch, is guarded the same way (useConfirmGuard).
  */
-import React, {useRef, useState, type RefObject} from 'react';
+import React, {createContext, useContext, useRef, useState, type RefObject} from 'react';
 import {Animated, Pressable, StyleSheet, TextInput, View, type GestureResponderEvent} from 'react-native';
 import {Button, Divider, hitSlopFor, size, space, TakuIcon, TakuText, TakuThemeProvider, useTakuTheme} from '../design-system';
 import {textFor, type Language} from '../i18n';
@@ -150,16 +150,42 @@ function AnswerButton({label, primary, busy, onPress}: {label: string; primary?:
  */
 export function useConfirmGuard(movedAt: RefObject<number>) {
   // The fingers' verdict lives from the first finger down to the last one up, or a cancel.
-  const verdict = useRef<ConfirmTouch>(null);
+  const verdict = useRef<ConfirmTouch>(null), log = useContext(ConfirmTouchLog);
   return {
     touch: {
-      onTouchStart: (event: GestureResponderEvent) => { verdict.current = confirmPressedIn(verdict.current, event.nativeEvent.timestamp, movedAt.current); },
-      onTouchEnd: (event: GestureResponderEvent) => { verdict.current = confirmTouchEnded(verdict.current, event.nativeEvent.touches.length); },
-      onTouchCancel: () => { verdict.current = null; },
+      onTouchStart: ({nativeEvent: {timestamp}}: GestureResponderEvent) => {
+        verdict.current = confirmPressedIn(verdict.current, timestamp, movedAt.current);
+        log?.({type: 'touchStart', at: timestamp, movedAt: movedAt.current, verdict: verdict.current});
+      },
+      onTouchEnd: ({nativeEvent: {timestamp, touches}}: GestureResponderEvent) => {
+        verdict.current = confirmTouchEnded(verdict.current, touches.length);
+        log?.({type: 'touchEnd', at: timestamp, fingersLeft: touches.length, verdict: verdict.current});
+      },
+      onTouchCancel: ({nativeEvent: {timestamp}}: GestureResponderEvent) => {
+        verdict.current = null;
+        log?.({type: 'touchCancel', at: timestamp});
+      },
     },
-    press: (confirm: () => void) => { if (confirmPressGoesThrough(verdict.current)) confirm(); },
+    press: (confirm: () => void) => {
+      const goesThrough = confirmPressGoesThrough(verdict.current);
+      log?.({type: 'press', goesThrough});
+      if (goesThrough) confirm();
+    },
   };
 }
+
+/** One of Confirm's events as its guard judged it; [at] is the touch event's own timestamp. */
+export type ConfirmTouchEvent =
+  | {type: 'touchStart'; at: number; movedAt: number; verdict: ConfirmTouch}
+  | {type: 'press'; goesThrough: boolean}
+  | {type: 'touchEnd'; at: number; fingersLeft: number; verdict: ConfirmTouch}
+  | {type: 'touchCancel'; at: number};
+
+/**
+ * Where Confirm's guard reports each event as it judges it. The app provides none; the touch
+ * probe's shot (gallery/ConfirmTouchShot, in development builds only) lists what JS received.
+ */
+export const ConfirmTouchLog = createContext<((event: ConfirmTouchEvent) => void) | null>(null);
 
 /** Requests the cards cannot answer in place: the card opens the pending-requests page. */
 export function NativeRequestsCard({language, onOpen}: {language: Language; onOpen: () => void}) {
