@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Settings tints the entire icon, so use the two launcher marks on a transparent background. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FF46464F"
+        android:pathData="M10.5,4.5 Q11.55,12.45 19.5,13.5 Q11.55,14.55 10.5,22.5 Q9.45,14.55 1.5,13.5 Q9.45,12.45 10.5,4.5 Z" />
+    <path android:fillColor="#FF46464F"
+        android:pathData="M18.5,2 A2.5,2.5 0,1 0,18.5,7 A2.5,2.5 0,1 0,18.5,2 Z" />
+</vector>
