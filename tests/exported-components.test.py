@@ -34,6 +34,12 @@ FAIL_OPEN_PROVIDER_PATTERNS = (
 # Exact reviewed inventory of android:exported="true" components without android:permission.
 # Adding any new permissionless exported component requires an explicit security audit entry here.
 AUDITED_PERMISSIONLESS_EXPORTS = {
+    # This alias opens the panel only. The panel keeps standby behind a separate
+    # confirmation. Neither the panel nor the handoff service accepts external launches.
+    ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'activity-alias', 'org.agentos.live.TakuLiveIcon'): {
+        'kind': 'live_panel_alias',
+        'target': 'org.agentos.live.TakuLivePanelActivity',
+    },
     ('system/localapp-installer/AndroidManifest.xml', 'provider', '.InstallProvider'): {
         'kind': 'provider',
         'source': 'system/localapp-installer/src/org/agentos/localinstaller/InstallProvider.java',
@@ -225,6 +231,28 @@ def collect_permissionless_exports(root: pathlib.Path):
     return found
 
 
+def validate_live_panel_alias(root: pathlib.Path, key, target):
+    app = ET.parse(root / key[0]).getroot().find('application')
+    name = f'{ANDROID_NS}name'
+    aliases = [item for item in app.findall('activity-alias') if item.get(name) == key[2]]
+    if len(aliases) != 1 or aliases[0].get(f'{ANDROID_NS}targetActivity') != target:
+        raise AssertionError('Unexpected Taku Live panel target')
+    if aliases[0].get(f'{ANDROID_NS}enabled') != '@bool/taku_live_supported':
+        raise AssertionError('Taku Live entry must respect device support')
+    # Check the two filters separately. An extra action or URI handler would
+    # expand the entry point even if the original launcher action were present.
+    filters = [sorted((item.tag, item.get(name, '')) for item in group)
+               for group in aliases[0].findall('intent-filter')]
+    expected = [[('action', LAUNCHER_MAIN_ACTION), ('category', LAUNCHER_CATEGORY)],
+                [('action', 'com.android.settings.action.IA_SETTINGS')]]
+    if sorted(filters) != sorted(expected):
+        raise AssertionError('Unexpected Taku Live entry filters')
+    for tag, component in [('activity', target), ('service', 'org.agentos.live.handoff.HandoffConnectionService')]:
+        matches = [item for item in app.findall(tag) if item.get(name) == component]
+        if len(matches) != 1 or matches[0].get(f'{ANDROID_NS}exported') != 'false':
+            raise AssertionError(f'Taku Live component must stay private: {component}')
+
+
 def validate_exported_components(root: pathlib.Path, registry=AUDITED_PERMISSIONLESS_EXPORTS):
     actual = collect_permissionless_exports(root)
     unexpected = sorted(set(actual) - set(registry))
@@ -274,6 +302,8 @@ def validate_exported_components(root: pathlib.Path, registry=AUDITED_PERMISSION
             text = source_path.read_text(encoding='utf-8')
             if not re.search(r'\bdefault\s*:\s*return\s+null\s*;', text):
                 raise AssertionError(f'{source_rel} must ignore non-allowlisted actions by returning null in default branch')
+        elif kind == 'live_panel_alias':
+            validate_live_panel_alias(root, key, spec['target'])
         elif kind == 'launcher_activity_alias':
             if info['target'] != spec['target']:
                 raise AssertionError(f'Launcher activity-alias {key} unexpected targetActivity: {info["target"]!r}')
@@ -294,8 +324,32 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 35)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 36)
         validate_exported_components(ROOT)
+
+    def test_rejects_widened_live_panel_entry(self):
+        for change in ('target', 'filter', 'panel', 'service', 'device_gate'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmpdir:
+                root = pathlib.Path(tmpdir)
+                copy_audited_tree(root)
+                manifest = root / 'system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml'
+                tree = ET.parse(manifest)
+                app = tree.getroot().find('application')
+                alias = app.find(f'activity-alias[@{ANDROID_NS}name="org.agentos.live.TakuLiveIcon"]')
+                if change == 'target':
+                    alias.set(f'{ANDROID_NS}targetActivity', '.OtherActivity')
+                elif change == 'filter':
+                    ET.SubElement(alias.find('intent-filter'), 'data', {f'{ANDROID_NS}scheme': 'https'})
+                elif change == 'device_gate':
+                    alias.set(f'{ANDROID_NS}enabled', 'true')
+                else:
+                    component = (app.find(f'activity[@{ANDROID_NS}name="org.agentos.live.TakuLivePanelActivity"]')
+                                 if change == 'panel' else
+                                 app.find(f'service[@{ANDROID_NS}name="org.agentos.live.handoff.HandoffConnectionService"]'))
+                    component.set(f'{ANDROID_NS}exported', 'true')
+                tree.write(manifest)
+                with self.assertRaisesRegex(AssertionError, 'Taku Live|Unreviewed permissionless'):
+                    validate_exported_components(root)
 
     def test_rejects_new_unreviewed_permissionless_exported_component(self):
         with tempfile.TemporaryDirectory(prefix='taku-exported-test-') as tmpdir:

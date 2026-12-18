@@ -20,4 +20,12 @@ python3 ../../scripts/aosp-test-keys.py "$SIGNING"
 "$TOOLS/zipalign" -P 16 -f 4 android/app/build/outputs/apk/release/app-release.apk out/agent-aligned.apk
 "$TOOLS/apksigner" sign --key "$SIGNING/platform.pk8" --cert "$SIGNING/platform.x509.pem" --out out/TakuAgent.apk out/agent-aligned.apk
 "$TOOLS/apksigner" verify out/TakuAgent.apk
+# Type-specific permissions alone do not let Taku Live call startForeground().
+permissions=$("$TOOLS/aapt2" dump permissions out/TakuAgent.apk)
+for permission in FOREGROUND_SERVICE FOREGROUND_SERVICE_MICROPHONE FOREGROUND_SERVICE_SPECIAL_USE FOREGROUND_SERVICE_MEDIA_PROJECTION; do
+  if ! grep -Fqx "uses-permission: name='android.permission.$permission'" <<< "$permissions"; then
+    echo "TakuAgent.apk is missing android.permission.$permission" >&2
+    exit 1
+  fi
+done
 shasum -a 256 out/TakuAgent.apk

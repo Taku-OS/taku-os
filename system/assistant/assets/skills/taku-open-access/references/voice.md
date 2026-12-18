@@ -353,10 +353,12 @@ conversation, and only the user turns it on. Locking the phone never ends the co
 
 ## Taku Live real-time screen and voice control
 
-All five methods on `$A` require `taku.root`, including status. They share the
-controller and settings used by the **Taku Live** panel in the
-power-button overlay. During a session, long-pressing the power button ends it
-instead of opening the overlay, and so does locking the phone.
+These methods on `$A` require the trusted Taku root caller, including status. They share the
+controller and settings used by the **Taku Live** panel. On Taku OS, open
+**Settings → Taku Live** or use the **Taku Live** launcher icon. Both open the
+panel even when a power-button long press starts Live directly. During a
+session, tapping the Taku Live notification opens the panel, whereas a
+long press of the power button or locking the phone ends the session.
 It runs inside the system assistant and needs no separate app.
 By default it speaks OpenAI's Skydive protocol without an official Android SDK.
 In the panel's settings the user can switch to Alibaba Cloud's Qwen Omni, with
@@ -370,8 +372,9 @@ long press of the power button after the user turned on **长按电源键直接�
 (`longPressStart`, off by default) on the phone. Opening the panel only brings
 it forward. IPC cannot grant access, sign in, start a session or begin audio
 capture, and neither can an assistant launch by an app or a shell command.
-These methods expose no credentials, raw screen frames or input commands and
-cannot submit prompts or issue taps, swipes or text input.
+Status never returns a credential, raw screen frame or input command. Only the
+dedicated handoff invitation operation below returns a temporary pairing code.
+These methods cannot submit prompts or issue taps, swipes or text input.
 
 Use each example independently. For mute or stop, pass the nonempty
 `sessionId` string from a fresh status read of the active session.
@@ -385,6 +388,80 @@ taku_call "$A" assistant/taku-live-configure '{"speechVoice":"HONG_KONG_DUB"}'
 taku_call "$A" assistant/taku-live-set-mic '{"sessionId":"SESSION_ID","muted":true}'
 taku_call "$A" assistant/taku-live-stop '{"sessionId":"SESSION_ID"}'
 ```
+
+### Handoff on the local network
+
+Use Skydive on devices you own. In the Taku Live header or the first row of
+its settings, open **多设备交接**. Keep the devices on the same LAN. Choose
+**显示本机二维码** on a phone or start pairing in Taku Dive on the Mac.
+On a new phone choose **扫描手机或 Mac 的二维码**. A new device scans just
+one member. It joins the whole trusted group and establishes direct connections
+to the current members. Future members are automatically connected too.
+The group supports up to four devices, including at most one Mac. To add a
+device later, use **添加设备** on an existing member. End Live on the phone
+doing the manual pairing first. This keeps the existing links intact.
+
+Read `result.handoff` from `assistant/taku-live-get`. `selfId` and `selfName`
+identify this phone. The `peers` array contains each directly connected device's
+`id` and `name`. `ownerId` identifies the device that can act and is empty while
+paused or waiting. Match it against `selfId` and the peer list. The compact
+`peer` label is for display. Two Pixels have separate four-character suffixes.
+Use an exact `targetId` from a fresh read. When several devices are connected
+the target is mandatory. Never guess from a shared model name.
+
+The same object includes `enabled`, `saved` (encrypted Mac enrollment),
+`connected`, `connecting`, `inviting`, `meshReady`, `waitingForHandoff`,
+`relayRequested`, `relayAllowed`, `role` and `error`. Roles are `off`, `waiting`,
+`host`, `transferring`, `standby` and `paused`. Wait for `meshReady` before
+transferring. Links may still be forming. If `error` is `uncertain`, restore
+the original holder's connection. Do not elect a replacement.
+
+Use each command independently. While Live is active, include the current
+`sessionId` on every action except `panel`. Omit it while idle.
+
+```sh
+taku_call "$A" assistant/taku-live-handoff '{"action":"panel"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"invite","mic":false}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"getInvite"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"cancelInvite"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"pair","code":"ONE_TIME_CODE","mic":false}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"connect"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"standby"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"transfer","targetId":"DEVICE_ID","sessionId":"SESSION_ID"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"reclaim","sessionId":"SESSION_ID"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"stop","sessionId":"SESSION_ID"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"disconnect"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"forget"}'
+```
+
+`invite` starts an invitation. On an unlocked, idle phone, `getInvite` returns
+only `result.inviteCode` while the invitation is ready. `pair` accepts the
+phone or Mac code, at most 128 characters. Keep codes out of logs, history and
+chat. Prefer the secure QR panel. `cancelInvite` leaves other links intact.
+The optional `mic` boolean initially defaults to false. Only the first
+connection sets this consent. `connect` reuses a saved Mac with forwarding off
+when starting a new group. A manual Mac pairing is saved only when supported
+by the authenticated Mac. Temporary phone invitations are never saved.
+
+`standby` asks for local confirmation. Only the user tapping **同意并待命**
+can join Live in standby. The phone waits without recording or screen sharing.
+After it receives control it starts sharing under that consent. A device
+without an approved Live session can switch ownership manually, but cannot
+execute an incoming app or task. The direct phone launch supports the system
+Camera. `HANDOFF` as `pauseReason` means local control is suspended. Only a
+phone that handed control to the Mac can relay audio with both sides' consent.
+`relayRequested` records the initial choice. In standby `relayAllowed` reflects
+the negotiated relay. Check `micMuted` for the effective mute state.
+
+Read again after a transfer or reclaim to verify the role. `stop` freezes the
+group and ends Live. `disconnect` closes local links and keeps the encrypted
+Mac pairing. `forget` also removes that pairing. A stale ID returns
+`SESSION_CHANGED`, an unsupported action or argument returns `INVALID_ARGUMENT`,
+and an unavailable enrollment returns `PAIRING_REQUIRED`. An unavailable
+target, a pending invitation code or an invalid transfer state returns
+`UNAVAILABLE`.
+
+### Interpreting Live status
 
 On success, `result` contains `active`, `sessionId` (null when idle), `panelVisible`,
 `phase`, `paused`, `screenReady`, `micMuted`, `micSignal`, `marks` and `completedActions`.

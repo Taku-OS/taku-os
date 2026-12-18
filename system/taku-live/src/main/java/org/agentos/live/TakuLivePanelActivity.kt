@@ -26,6 +26,12 @@ import org.agentos.live.data.LiveBackend
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.data.ThemeMode
 import org.agentos.live.local.LanPermission
+import org.agentos.live.handoff.Handoff
+import org.agentos.live.handoff.HandoffConnectionService
+import org.agentos.live.handoff.HandoffPairing
+import org.agentos.live.handoff.readyForStandby
+import org.agentos.live.handoff.statusText
+import org.agentos.live.ui.HandoffDialog
 import org.agentos.live.recording.FilmConsent
 import org.agentos.live.service.TakuLiveService
 import org.agentos.live.ui.DictateSpeech
@@ -39,11 +45,13 @@ class TakuLivePanelActivity : ComponentActivity() {
     /** Null [text] starts by voice. */
     private class Start(
         val text: String?,
+        val standbyOwner: String? = null,
     )
 
     private val live by lazy { TakuLiveHost.get(this) }
     private var settingsOpen by mutableStateOf(false)
-    private var pendingPrompt: String? = null
+    private var devicesOpen by mutableStateOf(false)
+    private var pendingStart: Start? = null
     private var awaitingMicPermission = false
     private var dictating = false
     private var resumeOnHide = false
@@ -58,14 +66,14 @@ class TakuLivePanelActivity : ComponentActivity() {
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             val waiting = awaitingMicPermission
-            val prompt = pendingPrompt
+            val start = pendingStart
             awaitingMicPermission = false
-            pendingPrompt = null
-            if (!waiting) return@registerForActivityResult
-            if (!granted && prompt == null) {
+            pendingStart = null
+            if (!waiting || start == null) return@registerForActivityResult
+            if (!granted && start.text == null && start.standbyOwner == null) {
                 toast("请允许麦克风访问，或输入文字指令。")
             } else if (requireSessionNotification()) {
-                live.controller.startOrFollowUp(prompt, ::returnToSharedApp)
+                live.controller.startOrFollowUp(start.text, start.standbyOwner, ::returnToSharedApp)
             }
         }
 
@@ -73,9 +81,9 @@ class TakuLivePanelActivity : ComponentActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (!waitingForNotification) return@registerForActivityResult
             waitingForNotification = false
-            val prompt = pendingPrompt
-            pendingPrompt = null
-            if (granted) beginApproved(prompt) else toast("请允许会话通知，便于随时结束共享。")
+            val start = pendingStart
+            pendingStart = null
+            if (granted && start != null) beginApproved(start) else toast("请允许会话通知，便于随时结束共享。")
         }
 
     /** A refusal does not stop anything: an address in a VPN works without this, and the session says what is missing. */
@@ -106,6 +114,8 @@ class TakuLivePanelActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         if (opensSettings(intent)) settingsOpen = true
+        devicesOpen = intent.getBooleanExtra(EXTRA_DEVICES, false)
+        if (intent.getBooleanExtra(EXTRA_STANDBY, false)) proposeStandby()
         val controller = live.controller
         setContent {
             val settings by controller.settings.state.collectAsState()
@@ -114,6 +124,7 @@ class TakuLivePanelActivity : ComponentActivity() {
             val signIn by controller.signInState.collectAsState()
             val screenReady by controller.screenReady.collectAsState()
             val recording by controller.recording.collectAsState()
+            val handoff by Handoff.state.collectAsState()
             val dark =
                 when (settings.themeMode) {
                     ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -137,12 +148,25 @@ class TakuLivePanelActivity : ComponentActivity() {
                         screenReady = screenReady,
                         settingsOpen = settingsOpen,
                         confirming = confirming != null,
+                        confirmingStandby = confirming?.standbyOwner != null,
                         starting = startPending,
                         previewing = previewing,
                         recording = recording,
+                        handoffLabel = handoff.statusText(),
+                        waitingForHandoff = controller.waitingForHandoff && handoff.role == "standby",
                     ),
                     actions,
                 )
+                if (devicesOpen) {
+                    HandoffDialog(
+                        handoff, session.active,
+                        endSession = actions::end,
+                        connect = { code, mic -> withPairingPermission { HandoffPairing.activate(this, code, mic) } },
+                        invite = { mic -> withPairingPermission { HandoffPairing.invite(this, mic) } },
+                        joinStandby = ::proposeStandby,
+                        dismiss = { devicesOpen = false },
+                    )
+                }
             }
         }
     }
@@ -159,8 +183,8 @@ class TakuLivePanelActivity : ComponentActivity() {
                 afterTaps {
                     confirming = null
                     if (!inFront()) return@afterTaps
-                    if (alwaysOnLongPress) settings.setLongPressStartByUser(true)
-                    beginApproved(start.text)
+                    if (alwaysOnLongPress && start.standbyOwner == null) settings.setLongPressStartByUser(true)
+                    beginApproved(start)
                 }
             }
 
@@ -179,6 +203,8 @@ class TakuLivePanelActivity : ComponentActivity() {
             override fun openSettings() {
                 settingsOpen = true
             }
+
+            override fun openHandoff() { devicesOpen = true }
 
             override fun closeSettings() {
                 settingsOpen = false
@@ -246,18 +272,21 @@ class TakuLivePanelActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_DEVICES, false)) devicesOpen = true
+        if (intent.getBooleanExtra(EXTRA_STANDBY, false)) proposeStandby()
         if (opensSettings(intent)) settingsOpen = true
     }
 
     override fun onStart() {
         super.onStart()
-        live.panelStart = { beginApproved(null) }
+        live.panelStart = { beginApproved(Start(null)) }
         resumeOnHide = false
         SystemTakuLive.pause()
     }
 
     override fun onResume() {
         super.onResume()
+        if (Handoff.state.value.connected) HandoffConnectionService.start(applicationContext)
         if (live.controller.isSessionActive() && requireSessionNotification()) {
             TakuLiveService.retryUpgrade(this)
         }
@@ -268,6 +297,7 @@ class TakuLivePanelActivity : ComponentActivity() {
     override fun onStop() {
         live.panelStart = null
         stopPreview()
+        if (devicesOpen && Handoff.state.value.inviting && !isChangingConfigurations) Handoff.cancelInvite()
         if (resumeOnHide && !dictating && live.controller.isSessionActive()) {
             if (requireSessionNotification()) SystemTakuLive.share()
         } else if (!dictating && !FilmConsent.asking && !isChangingConfigurations && live.controller.isSessionActive()) {
@@ -282,11 +312,12 @@ class TakuLivePanelActivity : ComponentActivity() {
     // local confirmation, or the standing one the user gave for the power button.
     private fun submit(text: String?) {
         if (live.controller.isSessionActive()) {
-            if (requireSessionNotification()) live.controller.startOrFollowUp(text, ::returnToSharedApp)
+            if (requireSessionNotification()) live.controller.startOrFollowUp(text, returnToSharedApp = ::returnToSharedApp)
             return
         }
+        if (text == null && Handoff.state.value.readyForStandby) return proposeStandby()
         // Without the question, a second tap must still land here and not on the app underneath.
-        if (live.settings.current.longPressStart) return afterTaps { if (inFront()) beginApproved(text) }
+        if (live.settings.current.longPressStart) return afterTaps { if (inFront()) beginApproved(Start(text)) }
         confirming = Start(text)
     }
 
@@ -320,7 +351,27 @@ class TakuLivePanelActivity : ComponentActivity() {
     private fun inFront() =
         lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED && org.agentos.agent.home.ScreenState.usable(this)
 
-    private fun beginApproved(text: String?) = withLanPermission { begin(text) }
+    private fun withPairingPermission(operation: () -> Boolean) {
+        val run = {
+            if (!LanPermission.granted(this)) toast("连接设备需要允许访问本地网络。")
+            else if (!operation()) toast("无法配对，请检查当前设备和配对码。")
+            Unit
+        }
+        if (LanPermission.granted(this)) run() else {
+            afterLanPermission = run
+            lanPermission.launch(LanPermission.NAME)
+        }
+    }
+
+    private fun proposeStandby() {
+        val handoff = Handoff.state.value
+        if (!handoff.readyForStandby || live.controller.isSessionActive()) return
+        devicesOpen = false
+        settingsOpen = false
+        confirming = Start(null, standbyOwner = handoff.ownerId)
+    }
+
+    private fun beginApproved(start: Start) = withLanPermission { begin(start) }
 
     private fun withLanPermission(next: () -> Unit) {
         if (live.settings.current.backend != LiveBackend.LOCAL || LanPermission.granted(this)) return next()
@@ -328,12 +379,12 @@ class TakuLivePanelActivity : ComponentActivity() {
         lanPermission.launch(LanPermission.NAME)
     }
 
-    private fun begin(text: String?) {
+    private fun begin(start: Start) {
         val controller = live.controller
         if (!controller.isSessionActive() && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            pendingPrompt = text
+            pendingStart = start
             waitingForNotification = true
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
@@ -344,11 +395,11 @@ class TakuLivePanelActivity : ComponentActivity() {
                 controller.settings.current.liveMic &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
         if (needsMic) {
-            pendingPrompt = text
+            pendingStart = start
             awaitingMicPermission = true
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
         } else {
-            controller.startOrFollowUp(text, ::returnToSharedApp)
+            controller.startOrFollowUp(start.text, start.standbyOwner, ::returnToSharedApp)
         }
     }
 
@@ -390,6 +441,8 @@ class TakuLivePanelActivity : ComponentActivity() {
             (intent.action == Intent.ACTION_MAIN && !intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false))
 
     companion object {
+        const val EXTRA_STANDBY = "org.agentos.live.OFFER_STANDBY"
+        const val EXTRA_DEVICES = "org.agentos.live.OPEN_DEVICES"
         private const val PREVIEW = "你好，我是你的手机助手。会议改到周五下午三点，需要我提醒你吗？"
         private val SECOND_TAP_MS = android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 250L
         const val EXTRA_OPEN_SETTINGS = "org.agentos.live.OPEN_SETTINGS"

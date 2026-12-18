@@ -383,6 +383,43 @@ class SkydiveAgentTest {
         }
 
     @Test
+    fun `the model can inspect ownership and hand an app to the Mac without typing or launching locally`() =
+        runTest {
+            peer.abilities = peer.abilities.copy(handoff = true, devices = "Current host is 8300. Available transfer targets: mac, pixel-1a2b.")
+            peer.batch(ready("devices", """"type":"computer.text","text":"@taku devices""""))
+            peer.batch(ready("handoff", """"type":"computer.text","text":"@taku handoff mac open Codex""""))
+            peer.batch(done)
+            agent.run("在 Mac 上開啟 Codex") {}
+            assertEquals(listOf(peer.abilities.devices), peer.notes)
+            assertEquals(listOf(Triple("mac", "Codex", "")), peer.transfers)
+            assertTrue(peer.opened.isEmpty() && peer.inputs.isEmpty())
+            assertEquals(listOf("succeeded", "succeeded", "succeeded"), peer.statuses())
+        }
+
+    @Test
+    fun `handoff to a named Pixel preserves the selected suffix and remaining step`() =
+        runTest {
+            peer.abilities = peer.abilities.copy(handoff = true, devices = "Current host is 8300. Available transfer targets: pixel-1a2b, pixel-aa98.")
+            peer.batch(ready("handoff", """"type":"computer.text","text":"@taku handoff Pixel-AA98 開啟相機""""))
+            peer.batch(done)
+            agent.run("交給第二部 Pixel") {}
+            assertEquals(listOf(Triple("pixel-aa98", "", "開啟相機")), peer.transfers)
+            assertTrue(peer.opened.isEmpty() && peer.inputs.isEmpty())
+        }
+
+    @Test
+    fun `a paused phone cannot transfer a goal to the Mac`() =
+        runTest {
+            peer.abilities = peer.abilities.copy(handoff = true, devices = "Current host is 8300. Available transfer targets: mac, pixel-1a2b.")
+            peer.sharing = false
+            peer.batch(ready("handoff", """"type":"computer.text","text":"@taku handoff mac 繼續任務""""))
+            peer.batch(done)
+            agent.run("繼續任務") {}
+            assertTrue(peer.transfers.isEmpty() && peer.inputs.isEmpty())
+            assertEquals(listOf("failed", "succeeded"), peer.statuses())
+        }
+
+    @Test
     fun `no app opens while the screen is not shared`() =
         runTest {
             peer.sharing = false
@@ -567,6 +604,7 @@ class SkydiveAgentTest {
         override val notices = Channel<String>(Channel.UNLIMITED)
         val said = mutableListOf<String>()
         val opened = mutableListOf<String>()
+        val transfers = mutableListOf<Triple<String, String, String>>()
         val tasks = mutableListOf<String>()
         val looks = mutableListOf<ScreenPoint>()
         val notes = mutableListOf<String>()
@@ -574,6 +612,10 @@ class SkydiveAgentTest {
         var refusal: String? = null
 
         override suspend fun speak(text: String): String? = speechProblem.also { if (it == null) said += text }
+
+        override suspend fun handoff(target: String, app: String, context: String) {
+            transfers += Triple(target, app, context)
+        }
 
         override suspend fun openApp(name: String) {
             refusal?.let { throw SkydiveRejected(it) }
