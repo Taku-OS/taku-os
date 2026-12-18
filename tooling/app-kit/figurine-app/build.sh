@@ -29,7 +29,8 @@ case "${1:-}" in
     [ -n "$TITLE" ] && [ -n "$MODEL" ] || usage;;
 esac
 
-set -- "$KIT/src/FigurineInput.java"
+# Compiled to run once on the phone: the validator and the icon renderer it calls. The app packages none of them.
+set -- "$KIT/src/FigurineInput.java" "$KIT/src/GlbScene.java" "$KIT/src/FigurineIcon.java" "$KIT/src/IconShader.java"
 for prerequisite in "$@" "$KIT/AndroidManifest.xml" "$KIT/src/MainActivity.java" \
   "$KIT/src/ViewerAssets.java" "$KIT/src/StlSaver.java" "$KIT/src/StlExports.java" \
   "$KIT/src/FigurineSettings.java" "$KIT/src/AgentExports.java" "$KIT/src/AgentProvider.java" \

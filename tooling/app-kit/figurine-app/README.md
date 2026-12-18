@@ -49,8 +49,14 @@ native tool failure and 75 a lock conflict. Execution requires Android API 36+.
 - `--reference` is optional: the picture the figurine was made from, up to 24 MiB and 40
   megapixels. The builder re-encodes it for the compare card in the viewer.
 
-The launcher icon is the template's layered blank figure on its saucer. Themed icons use the
-shared monochrome layer.
+The launcher icon is the template's layered saucer with the figurine on it. The validator renders
+the figure offline from the packaged GLB at its initial orientation, leaving out a print base node
+or mesh named like `DishBase`. Rendering reads at most 600,000 vertices, 3,000,000 indices,
+1,024 primitives and 4 megapixels of textures, each texture scaled to at most 1024 pixels on its
+longer edge. If a validated model has no normals, a transparent material or more than that, or if
+rendering fails or takes over five seconds, the builder logs `Figurine icon fallback` on stderr and
+keeps the template's blank figure; the build goes on either way. Themed icons use the shared
+monochrome layer.
 
 ## Output
 

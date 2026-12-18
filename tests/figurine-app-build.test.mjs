@@ -91,7 +91,7 @@ echo "package: name='$(basename "$project")'"
   const nativeBuilder = join(root, 'native-project.sh');
   writeFileSync(nativeBuilder, `package_native_project() {
   mkdir -p "$1/build"
-  { cat "$1/AndroidManifest.xml" "$1/assets/figurine/inputs"; echo; find "$1/res" "$1/assets" -type f | sed "s|^$1/||" | sort; } \
+  { cat "$1/AndroidManifest.xml" "$1/assets/figurine/inputs"; echo; find "$1/res" "$1/assets" "$1/src" -type f | sed "s|^$1/||" | sort; } \
     > "$1/build/aligned.apk"
 }
 `);
@@ -106,6 +106,7 @@ grep() {
   command grep "$@"
 }
 dalvikvm() {
+  case " $* " in *' -d '*) printf '%s\\n' "$@" | sed -n 's|^.*/src/\\([^/]*\\.java\\)$|\\1|p' > "$TMPDIR/validator-sources";; esac
   while [ "$#" -gt 0 ]; do
     if [ "$1" = --output ]; then touch "$2/classes.dex"; break; fi
     shift
@@ -247,6 +248,11 @@ test('packages one uninstalled APK per figurine', t => {
     'res/mipmap-anydpi-v26/ic_launcher.xml']) {
     assert.ok(apk.includes('\n' + file + '\n'), file);
   }
+  // The validator renders the icon on the phone; neither it nor the renderer ships in the app.
+  const renderer = ['FigurineInput.java', 'GlbScene.java', 'FigurineIcon.java', 'IconShader.java'];
+  assert.deepEqual(readFileSync(join(root, 'validator-sources'), 'utf8').trim().split('\n'), renderer);
+  assert.ok(apk.includes('\nsrc/MainActivity.java\n'));
+  for (const source of renderer) assert.ok(!apk.includes('\nsrc/' + source + '\n'), source);
   assert.deepEqual(readdirSync(join(root, 'light-app-lab/generated')), []);
 });
 
