@@ -15,47 +15,131 @@ import org.json.JSONObject;
 final class TakuCreditsCatalog {
     static final String PROVIDER_ID = "taku-credits";
     static final String PROVIDER_NAME = "Taku Credits";
-    static final String RELAY_CHAT_URL = "http://127.0.0.1:3426/openai/v1";
-    static final String RELAY_ANTHROPIC_URL = "http://127.0.0.1:3426/claude";
+    static final String RELAY_RESPONSES_URL = "http://127.0.0.1:3426/models/v1";
+    static final String RELAY_ANTHROPIC_URL = "http://127.0.0.1:3426/models";
+    static final String RELAY_GEMINI_URL = "http://127.0.0.1:3426/gemini/v1beta";
     static final String RELAY_DECIDE_URL = "http://127.0.0.1:3426/decide";
 
-    static final Set<String> LEGACY_RESPONSES_AND_CHAT_MODELS = unmodifiableSet(
-            "gpt-5.5",
-            "gpt-5.6-luna",
-            "gpt-5.6-terra",
-            "gpt-5.6-sol",
-            "glm-5.2");
-
-    static final Set<String> LEGACY_CHAT_ONLY_MODELS = unmodifiableSet(
+    /** Unified worker.taku.ai Model Catalog models served at POST /models/v1/responses. */
+    static final Set<String> CATALOG_RESPONSES_MODELS = unmodifiableSet(
             "glm-5.3",
+            "doubao-seed-turbo",
+            "doubao-seed-pro",
+            "gpt-5.6-luna",
+            "gpt-5.6-sol",
+            "deepseek-v4-pro",
+            "deepseek-v4-flash",
+            "kimi-k2.7-code",
+            "minimax-m4");
+
+    /** Legacy vendor-prefixed aliases still resolved by worker.taku.ai /models/v1/responses. */
+    static final Set<String> CATALOG_RESPONSES_ALIASES = unmodifiableSet(
             "deepseek/deepseek-v4-pro",
             "deepseek/deepseek-v4-flash",
-            "moonshotai/kimi-k2.7-code");
+            "moonshotai/kimi-k2.7-code",
+            "minimax/minimax-m4");
 
-    static final Set<String> LEGACY_CHAT_AND_MESSAGES_MODELS = unmodifiableSet(
+    /** Unified worker.taku.ai Model Catalog models served at POST /models/v1/messages. */
+    static final Set<String> CATALOG_MESSAGES_MODELS = unmodifiableSet(
+            "claude-opus-5",
+            "claude-sonnet-5");
+
+    /** Legacy models not in the unified Model Catalog, served at POST /openai/v1/responses. */
+    static final Set<String> LEGACY_RESPONSES_MODELS = unmodifiableSet(
+            "gpt-5.5",
+            "gpt-5.6-terra",
+            "glm-5.2");
+
+    /** Legacy Claude models served at POST /claude/v1/messages. */
+    static final Set<String> LEGACY_MESSAGES_MODELS = unmodifiableSet(
             "claude-opus-4-8",
             "claude-opus-4-7",
             "claude-opus-4-6",
             "claude-sonnet-4-6",
-            "claude-opus-4-5",
-            "claude-sonnet-4-5",
+            "claude-opus-4-5-20251101",
+            "claude-sonnet-4-5-20250929",
             "claude-haiku-4-5-20251001");
 
-    static final Set<String> ALL_LEGACY_ALLOWED_MODELS = buildAllAllowed();
+    /** Legacy Gemini models served natively at POST /gemini/v1beta/models/{model}:{action}. */
+    static final Set<String> LEGACY_GEMINI_MODELS = unmodifiableSet(
+            "gemini-3.1-pro-preview",
+            "gemini-3.5-flash");
+
+    /** TypeSafe System One decision models served via /decide -> /typesafe/v1/{models,systemone}. */
+    static final Set<String> DECISION_MODELS = unmodifiableSet(
+            "jev-latest");
+
+    static final Set<String> ALL_REGISTERED_MODELS = buildAllRegistered();
 
     private TakuCreditsCatalog() {}
 
-    static boolean isLegacyAllowedModel(String modelId) {
-        return modelId != null && ALL_LEGACY_ALLOWED_MODELS.contains(modelId);
+    static boolean isRegisteredModel(String modelId) {
+        return modelId != null && ALL_REGISTERED_MODELS.contains(modelId);
+    }
+
+    static boolean isAllowedModel(String modelId) {
+        return modelId != null
+                && (ALL_REGISTERED_MODELS.contains(modelId) || CATALOG_RESPONSES_ALIASES.contains(modelId));
     }
 
     static boolean supportsResponsesProtocol(String modelId) {
-        return modelId != null && LEGACY_RESPONSES_AND_CHAT_MODELS.contains(modelId);
+        return modelId != null
+                && (CATALOG_RESPONSES_MODELS.contains(modelId)
+                        || CATALOG_RESPONSES_ALIASES.contains(modelId)
+                        || LEGACY_RESPONSES_MODELS.contains(modelId));
     }
 
     static boolean supportsMessagesProtocol(String modelId) {
         return modelId != null
-                && ("glm-5.2".equals(modelId) || LEGACY_CHAT_AND_MESSAGES_MODELS.contains(modelId));
+                && (CATALOG_MESSAGES_MODELS.contains(modelId)
+                        || LEGACY_MESSAGES_MODELS.contains(modelId)
+                        || "glm-5.2".equals(modelId));
+    }
+
+    static boolean supportsGeminiProtocol(String modelId) {
+        return modelId != null && LEGACY_GEMINI_MODELS.contains(modelId);
+    }
+
+    static boolean isDecisionModel(String modelId) {
+        return modelId != null && DECISION_MODELS.contains(modelId);
+    }
+
+    /**
+     * Resolves the upstream path on worker.taku.ai for a POST /models/v1/responses request.
+     * Returns {@code null} when {@code modelId} is a known taku-credits model that does not speak
+     * Responses (so the relay can return a local wrong-endpoint 400 and let Magpie switch APIs).
+     */
+    static String resolveResponsesUpstreamPath(String modelId) {
+        if (modelId == null || modelId.isEmpty()) return "/models/v1/responses";
+        if (CATALOG_RESPONSES_MODELS.contains(modelId) || CATALOG_RESPONSES_ALIASES.contains(modelId)) {
+            return "/models/v1/responses";
+        }
+        if (LEGACY_RESPONSES_MODELS.contains(modelId)) {
+            return "/openai/v1/responses";
+        }
+        if (isAllowedModel(modelId)) {
+            return null;
+        }
+        return "/models/v1/responses";
+    }
+
+    /**
+     * Resolves the upstream path on worker.taku.ai for a POST /models/v1/messages request.
+     * Returns {@code null} when {@code modelId} is a known taku-credits model that does not speak
+     * Anthropic Messages (so the relay can return a local wrong-endpoint 400 and let Magpie switch APIs).
+     */
+    static String resolveMessagesUpstreamPath(String modelId) {
+        if (modelId == null || modelId.isEmpty()) return "/models/v1/messages";
+        if (CATALOG_MESSAGES_MODELS.contains(modelId)) {
+            return "/models/v1/messages";
+        }
+        if (LEGACY_MESSAGES_MODELS.contains(modelId) || "glm-5.2".equals(modelId)) {
+            return "/claude/v1/messages";
+        }
+        if (isAllowedModel(modelId)) {
+            return null;
+        }
+        return "/models/v1/messages";
     }
 
     /**
@@ -92,7 +176,7 @@ final class TakuCreditsCatalog {
             updatedProviders.put(buildPublicProviderMetadata());
 
             JSONArray modelArray = new JSONArray();
-            for (String modelId : ALL_LEGACY_ALLOWED_MODELS) {
+            for (String modelId : ALL_REGISTERED_MODELS) {
                 modelArray.put(modelId);
             }
             models.put(PROVIDER_ID, modelArray);
@@ -174,8 +258,9 @@ final class TakuCreditsCatalog {
         return new JSONObject()
                 .put("id", PROVIDER_ID)
                 .put("name", PROVIDER_NAME)
-                .put("chat", RELAY_CHAT_URL)
+                .put("responses", RELAY_RESPONSES_URL)
                 .put("anthropic", RELAY_ANTHROPIC_URL)
+                .put("gemini", RELAY_GEMINI_URL)
                 .put("decide", RELAY_DECIDE_URL)
                 .put("credentialRef", PROVIDER_ID);
     }
@@ -205,11 +290,14 @@ final class TakuCreditsCatalog {
         return Collections.unmodifiableSet(set);
     }
 
-    private static Set<String> buildAllAllowed() {
+    private static Set<String> buildAllRegistered() {
         Set<String> all = new LinkedHashSet<>();
-        all.addAll(LEGACY_RESPONSES_AND_CHAT_MODELS);
-        all.addAll(LEGACY_CHAT_ONLY_MODELS);
-        all.addAll(LEGACY_CHAT_AND_MESSAGES_MODELS);
+        all.addAll(CATALOG_RESPONSES_MODELS);
+        all.addAll(CATALOG_MESSAGES_MODELS);
+        all.addAll(LEGACY_RESPONSES_MODELS);
+        all.addAll(LEGACY_MESSAGES_MODELS);
+        all.addAll(LEGACY_GEMINI_MODELS);
+        all.addAll(DECISION_MODELS);
         return Collections.unmodifiableSet(all);
     }
 }
