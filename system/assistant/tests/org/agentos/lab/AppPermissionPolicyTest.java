@@ -45,7 +45,8 @@ public final class AppPermissionPolicyTest {
                 "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",
                 "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read", "reply/memory",
                 "panels/future", "card-view/future", "matter/future", "workspaces/frame",
-                "interrupt", "cancelQueued", "readTaskDetail"}) {
+                "interrupt", "cancelQueued", "readTaskDetail", "nativeFigurineDelivery", "nativeFigurineReady",
+                "figurine/read", "figurine/view", "figurine/island"}) {
             String denied = method.equals("workspaces/frame") ? "WORKSPACE_PERMISSION_DENIED" : "PERMISSION_DENIED";
             check(denied.equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
                     "all scope grants must not expose the owner's cards, screens or tasks: " + method);

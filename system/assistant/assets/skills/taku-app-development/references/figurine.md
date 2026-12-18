@@ -18,17 +18,45 @@ sh "$kit/figurine-app/build.sh" --title 'Nailong' \
   --reference '/data/local/agentos/work/3d/input/<crop>.jpg'
 ```
 
-Preflight exit codes match the menu builder: 0 prints `APP_KIT_STATUS=ready`, 69 missing build
-files, 78 installer unavailable, 77 execution denied, 70 native tool failure, 75 lock conflict;
-exit 2 is a usage error. The title takes 1 to 40 visible characters; the reference is optional.
+Preflight passes only on exit 0 with both `FIGURINE_VIEW_STATUS=ready` (this system and the chat
+app can show and install figurines through View) and `APP_KIT_STATUS=ready`. Otherwise build
+nothing and promise no View: 76 View unsupported, 69 missing build files, 78 installer
+unavailable, 77 execution denied, 70 native tool failure, 75 lock conflict, 2 usage error; an
+older builder that omits either line counts as unsupported. The title takes 1 to 40 visible
+characters; the reference is optional.
 The model must be Hyper3D's self-contained GLB of at most 56 MiB whose textures are each at most
 4096×4096 and together at most 16 megapixels; anything else exits 1 with the reason on stderr.
 
 Success prints one line `taku-figurine-app:<package>` and leaves the unsigned APK at
 `/data/local/agentos/light-app-lab/figurine/<package>.apk`. Nothing is installed or opened.
-Install it with the shared local app installer and the user's approval card, as in
-[native.md](native.md). The next build removes a staged APK over a day old whose package is not
-installed; an installed figurine keeps its staged copy.
+Do not install it yourself: put the receipt line, exactly as printed, on its own last line of
+your reply. The chat's figurine card and the island's ready reminder offer **View**, which shows
+the local app installer's approval card and opens the app once installed. The staged APK is
+removed once the app is installed; after a declined or failed install it stays for another View
+until a later build removes staged APKs over a day old whose package is not installed.
+
+## Check delivery and open the app
+
+Root, system, ADB shell and trusted platform components can call these methods for the unlocked owner.
+Use the package from the build receipt. Check delivery before any paid step.
+
+```sh
+G=content://org.agentos.assistant.open-access
+content call --user 0 --uri "$G" --method nativeFigurineDelivery --arg '{}'
+# P is the package from taku-figurine-app:<package>.
+args=$(printf '{"package":"%s"}' "$P")
+content call --user 0 --uri "$G" --method figurine/read --arg "$args"
+content call --user 0 --uri "$G" --method figurine/island --arg "$args"
+# Only on an explicit request to view. The user must approve the exact APK before installation.
+content call --user 0 --uri "$G" --method figurine/view --arg "$args"
+```
+
+If delivery reports `ready:false`, stop and report the reason. The builder calls `nativeFigurineReady`
+with the same package argument to request the island reminder. An island query with `"claim":true`
+reserves the completion card for Home. An ordinary read leaves the reminder alone.
+After View, read again for `opening` and any `outcome:failed` with an error such as `INSTALLER_BUSY`
+or `APPROVAL_TIMEOUT`. Report the error and let the user retry. A declined approval is not a failure.
+For `FIGURINE_APP_MISSING`, check the package and stage the app again. Ordinary apps receive `PERMISSION_DENIED`.
 
 ## Read and change the settings
 

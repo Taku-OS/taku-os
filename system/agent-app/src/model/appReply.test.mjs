@@ -100,7 +100,7 @@ test('a failed rich view preserves an installed menu receipt but never promotes 
       assert.equal(part.text, body);
       assert.equal(part.card, undefined);
       assert.equal(part.webApp, undefined);
-      assert.equal(part.menuAppPackage, status === 'completed' && tail !== marker ? packageName : undefined);
+      assert.deepEqual(part.localApp, status === 'completed' && tail !== marker ? {kind: 'menu', packageName} : undefined);
     }
   }
 });
