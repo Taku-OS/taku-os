@@ -118,6 +118,16 @@ final class TakuProxyRelay {
         }
     }
 
+    private static final class DispatchPlan {
+        final String upstreamUrl;
+        final byte[] body;
+
+        DispatchPlan(String upstreamUrl, byte[] body) {
+            this.upstreamUrl = upstreamUrl;
+            this.body = body;
+        }
+    }
+
     private static final class ParsedRequest {
         final String method;
         final String target;
@@ -342,11 +352,11 @@ final class TakuProxyRelay {
                 writeJsonError(out, 401, "Unauthorized");
                 return;
             }
-            String resolvedUpstreamUrl = resolveDispatchUpstreamUrl(request, route, out);
-            if (resolvedUpstreamUrl == null) {
+            DispatchPlan dispatch = resolveDispatch(request, route, out);
+            if (dispatch == null) {
                 return;
             }
-            forwardWithSingleRetry(request, resolvedUpstreamUrl, out);
+            forwardWithSingleRetry(request, dispatch.upstreamUrl, dispatch.body, out);
         } catch (BodyTooLargeException tooLarge) {
             try {
                 writeJsonError(client.getOutputStream(), 413, "Payload Too Large");
@@ -447,29 +457,39 @@ final class TakuProxyRelay {
         return null;
     }
 
-    private String resolveDispatchUpstreamUrl(
+    private DispatchPlan resolveDispatch(
             ParsedRequest request, RouteTarget route, OutputStream clientOut) throws IOException {
         if (route.dispatchKind == DispatchKind.DIRECT || !"POST".equals(request.method)) {
-            return route.upstreamUrl;
+            return new DispatchPlan(route.upstreamUrl, request.body);
         }
         if (route.dispatchKind == DispatchKind.MODEL_RESPONSES) {
-            String model = extractJsonModel(request.body);
+            JSONObject jsonBody = parseJsonObject(request.body);
+            String model = extractModelString(jsonBody);
             String upstreamPath = TakuCreditsCatalog.resolveResponsesUpstreamPath(model);
             if (upstreamPath == null) {
                 writeUnsupportedApiError(clientOut, model, false);
                 return null;
             }
-            return aiProxyBase + upstreamPath + route.querySuffix;
+            byte[] forwardBody = request.body;
+            String canonical = TakuCreditsCatalog.canonicalizeResponsesModel(model);
+            if (jsonBody != null && model != null && canonical != null && !canonical.equals(model)) {
+                try {
+                    jsonBody.put("model", canonical);
+                    forwardBody = jsonBody.toString().getBytes(StandardCharsets.UTF_8);
+                } catch (Exception ignored) {
+                }
+            }
+            return new DispatchPlan(aiProxyBase + upstreamPath + route.querySuffix, forwardBody);
         }
         if (route.dispatchKind == DispatchKind.MODEL_MESSAGES) {
-            String model = extractJsonModel(request.body);
+            String model = extractModelString(parseJsonObject(request.body));
             String upstreamPath = TakuCreditsCatalog.resolveMessagesUpstreamPath(model);
             if (upstreamPath == null) {
                 writeUnsupportedApiError(
                         clientOut, model, TakuCreditsCatalog.supportsResponsesProtocol(model));
                 return null;
             }
-            return aiProxyBase + upstreamPath + route.querySuffix;
+            return new DispatchPlan(aiProxyBase + upstreamPath + route.querySuffix, request.body);
         }
         if (route.dispatchKind == DispatchKind.GEMINI) {
             String model = extractGeminiGenerateModel(route.path);
@@ -480,9 +500,9 @@ final class TakuProxyRelay {
                         clientOut, model, TakuCreditsCatalog.supportsResponsesProtocol(model));
                 return null;
             }
-            return route.upstreamUrl;
+            return new DispatchPlan(route.upstreamUrl, request.body);
         }
-        return route.upstreamUrl;
+        return new DispatchPlan(route.upstreamUrl, request.body);
     }
 
     private boolean verifyInboundToken(ParsedRequest request, AuthMode authMode) {
@@ -545,13 +565,14 @@ final class TakuProxyRelay {
     }
 
     private void forwardWithSingleRetry(
-            ParsedRequest request, String upstreamUrl, OutputStream clientOut) throws IOException {
+            ParsedRequest request, String upstreamUrl, byte[] body, OutputStream clientOut)
+            throws IOException {
         TokenResult first = safeGetToken(false);
         if (first.accessToken == null) {
             writeTokenFailure(clientOut, first.errorCode);
             return;
         }
-        HttpURLConnection conn = openUpstreamConnection(request, upstreamUrl, first.accessToken);
+        HttpURLConnection conn = openUpstreamConnection(request, upstreamUrl, body, first.accessToken);
         try {
             int status = conn.getResponseCode();
             if (status == 401) {
@@ -562,7 +583,7 @@ final class TakuProxyRelay {
                     writeTokenFailure(clientOut, retried.errorCode);
                     return;
                 }
-                conn = openUpstreamConnection(request, upstreamUrl, retried.accessToken);
+                conn = openUpstreamConnection(request, upstreamUrl, body, retried.accessToken);
                 status = conn.getResponseCode();
             }
             streamUpstreamResponse(conn, status, request.method, clientOut);
@@ -592,6 +613,7 @@ final class TakuProxyRelay {
     private static HttpURLConnection openUpstreamConnection(
             ParsedRequest request,
             String upstreamUrl,
+            byte[] body,
             String accessToken) throws IOException {
         URL url = new URL(upstreamUrl);
         String host = url.getHost();
@@ -615,12 +637,12 @@ final class TakuProxyRelay {
         conn.setRequestProperty("Authorization", "Bearer " + accessToken);
         conn.setRequestProperty("User-Agent", "taku-os-relay/1");
 
-        if (request.body.length > 0 || "POST".equals(request.method) || "PUT".equals(request.method)) {
+        if (body.length > 0 || "POST".equals(request.method) || "PUT".equals(request.method)) {
             conn.setDoOutput(true);
-            conn.setFixedLengthStreamingMode(request.body.length);
-            if (request.body.length > 0) {
+            conn.setFixedLengthStreamingMode(body.length);
+            if (body.length > 0) {
                 try (OutputStream out = conn.getOutputStream()) {
-                    out.write(request.body);
+                    out.write(body);
                 }
             }
         }
@@ -735,7 +757,7 @@ final class TakuProxyRelay {
         out.flush();
     }
 
-    private static String extractJsonModel(byte[] body) {
+    private static JSONObject parseJsonObject(byte[] body) {
         if (body == null || body.length == 0) return null;
         int start = 0;
         while (start < body.length && Character.isWhitespace((char) (body[start] & 0xFF))) {
@@ -743,13 +765,18 @@ final class TakuProxyRelay {
         }
         if (start >= body.length || body[start] != '{') return null;
         try {
-            JSONObject obj = new JSONObject(new String(body, StandardCharsets.UTF_8));
-            Object model = obj.opt("model");
-            if (model instanceof String) {
-                String trimmed = ((String) model).trim();
-                return trimmed.isEmpty() ? null : trimmed;
-            }
+            return new JSONObject(new String(body, StandardCharsets.UTF_8));
         } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String extractModelString(JSONObject obj) {
+        if (obj == null) return null;
+        Object model = obj.opt("model");
+        if (model instanceof String) {
+            String trimmed = ((String) model).trim();
+            return trimmed.isEmpty() ? null : trimmed;
         }
         return null;
     }

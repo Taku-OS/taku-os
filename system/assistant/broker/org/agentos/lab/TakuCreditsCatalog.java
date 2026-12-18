@@ -3,9 +3,12 @@ package org.agentos.lab;
 import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -32,12 +35,18 @@ final class TakuCreditsCatalog {
             "kimi-k2.7-code",
             "minimax-m4");
 
-    /** Legacy vendor-prefixed aliases still resolved by worker.taku.ai /models/v1/responses. */
-    static final Set<String> CATALOG_RESPONSES_ALIASES = unmodifiableSet(
-            "deepseek/deepseek-v4-pro",
-            "deepseek/deepseek-v4-flash",
-            "moonshotai/kimi-k2.7-code",
-            "minimax/minimax-m4");
+    /** Legacy vendor-prefixed aliases -> canonical catalog IDs accepted by worker.taku.ai. */
+    static final Map<String, String> CATALOG_RESPONSES_ALIAS_TARGETS = buildCatalogAliasTargets();
+
+    /** Legacy vendor-prefixed aliases still accepted by TakuProxyRelay /models/v1/responses. */
+    static final Set<String> CATALOG_RESPONSES_ALIASES =
+            Collections.unmodifiableSet(CATALOG_RESPONSES_ALIAS_TARGETS.keySet());
+
+    /**
+     * Previously registered taku-credits model IDs migrated to canonical IDs in saved routing
+     * groups and provider fallbacks when registerProvider() runs after an upgrade.
+     */
+    static final Map<String, String> LEGACY_MODEL_MIGRATIONS = buildLegacyModelMigrations();
 
     /** Unified worker.taku.ai Model Catalog models served at POST /models/v1/messages. */
     static final Set<String> CATALOG_MESSAGES_MODELS = unmodifiableSet(
@@ -102,6 +111,32 @@ final class TakuCreditsCatalog {
 
     static boolean isDecisionModel(String modelId) {
         return modelId != null && DECISION_MODELS.contains(modelId);
+    }
+
+    /**
+     * Maps a legacy prefixed catalog alias (e.g. {@code deepseek/deepseek-v4-pro}) to its canonical
+     * catalog ID ({@code deepseek-v4-pro}) so Go proxy execution-plan validation matches the body.
+     */
+    static String canonicalizeResponsesModel(String modelId) {
+        if (modelId == null) return null;
+        String canonical = CATALOG_RESPONSES_ALIAS_TARGETS.get(modelId);
+        return canonical != null ? canonical : modelId;
+    }
+
+    /**
+     * Migrates a Magpie member reference (preserving any {@code :effort} or {@code :low+high}
+     * suffix) if it points at a renamed {@code taku-credits/<legacy-model>} ID.
+     */
+    static String migrateMemberRef(String ref) {
+        if (ref == null) return null;
+        String prefix = PROVIDER_ID + "/";
+        if (!ref.startsWith(prefix)) return ref;
+        String rest = ref.substring(prefix.length());
+        int colon = rest.indexOf(':');
+        String model = colon >= 0 ? rest.substring(0, colon) : rest;
+        String suffix = colon >= 0 ? rest.substring(colon) : "";
+        String migrated = LEGACY_MODEL_MIGRATIONS.get(model);
+        return migrated != null ? prefix + migrated + suffix : ref;
     }
 
     /**
@@ -170,10 +205,14 @@ final class TakuCreditsCatalog {
             for (int i = 0; i < providers.length(); i++) {
                 JSONObject existing = providers.getJSONObject(i);
                 if (!PROVIDER_ID.equals(existing.optString("id"))) {
+                    migrateProviderFallback(existing);
                     updatedProviders.put(existing);
                 }
             }
             updatedProviders.put(buildPublicProviderMetadata());
+
+            JSONArray groups = optArray(config, "groups");
+            migrateGroups(groups);
 
             JSONArray modelArray = new JSONArray();
             for (String modelId : ALL_REGISTERED_MODELS) {
@@ -188,6 +227,7 @@ final class TakuCreditsCatalog {
 
             config.put("providers", updatedProviders)
                     .put("models", models)
+                    .put("groups", groups)
                     .put("updated_at", System.currentTimeMillis())
                     .put("updated_by", "taku");
             if (!snapshot.equals(store.get(SystemAiSettings.CONFIG))) {
@@ -282,6 +322,114 @@ final class TakuCreditsCatalog {
     private static JSONObject optObject(JSONObject obj, String key) {
         JSONObject value = obj.optJSONObject(key);
         return value != null ? value : new JSONObject();
+    }
+
+    private static void migrateProviderFallback(JSONObject provider) throws JSONException {
+        JSONArray fallback = provider.optJSONArray("fallback");
+        if (fallback != null) {
+            provider.put("fallback", migrateMemberArray(fallback));
+        }
+    }
+
+    private static void migrateGroups(JSONArray groups) throws JSONException {
+        for (int i = 0; i < groups.length(); i++) {
+            JSONObject group = groups.optJSONObject(i);
+            if (group == null) continue;
+            if (group.optJSONArray("members") != null) {
+                group.put("members", migrateMemberArray(group.getJSONArray("members")));
+            }
+            if (group.optJSONArray("off") != null) {
+                group.put("off", migrateMemberArray(group.getJSONArray("off")));
+            }
+            if (group.optJSONArray("fast") != null) {
+                group.put("fast", migrateMemberArray(group.getJSONArray("fast")));
+            }
+            if (group.opt("pick") instanceof String) {
+                group.put("pick", migrateMemberRef(group.getString("pick")));
+            }
+            if (group.opt("classifier") instanceof String) {
+                group.put("classifier", migrateMemberRef(group.getString("classifier")));
+            }
+            JSONObject weights = group.optJSONObject("weights");
+            if (weights != null) {
+                group.put("weights", migrateWeightsObject(weights));
+            }
+            JSONArray rules = group.optJSONArray("rules");
+            if (rules != null) {
+                for (int r = 0; r < rules.length(); r++) {
+                    JSONObject rule = rules.optJSONObject(r);
+                    if (rule == null) continue;
+                    if (rule.opt("use") instanceof String) {
+                        rule.put("use", migrateMemberRef(rule.getString("use")));
+                    }
+                    if (rule.optJSONArray("more") != null) {
+                        String useRef = rule.opt("use") instanceof String ? rule.getString("use") : null;
+                        JSONArray migratedMore = migrateMemberArray(rule.getJSONArray("more"));
+                        if (useRef != null) {
+                            JSONArray filtered = new JSONArray();
+                            for (int m = 0; m < migratedMore.length(); m++) {
+                                Object entry = migratedMore.opt(m);
+                                if (!useRef.equals(entry)) {
+                                    filtered.put(entry);
+                                }
+                            }
+                            migratedMore = filtered;
+                        }
+                        rule.put("more", migratedMore);
+                    }
+                }
+            }
+        }
+    }
+
+    private static JSONArray migrateMemberArray(JSONArray input) throws JSONException {
+        JSONArray out = new JSONArray();
+        Set<String> seen = new LinkedHashSet<>();
+        for (int i = 0; i < input.length(); i++) {
+            Object raw = input.opt(i);
+            if (raw instanceof String) {
+                String migrated = migrateMemberRef((String) raw);
+                if (seen.add(migrated)) {
+                    out.put(migrated);
+                }
+            } else {
+                out.put(raw);
+            }
+        }
+        return out;
+    }
+
+    private static JSONObject migrateWeightsObject(JSONObject weights) throws JSONException {
+        JSONObject out = new JSONObject();
+        // Keep explicit canonical keys first so a legacy alias never overwrites them.
+        for (String key : AiPolicy.keys(weights)) {
+            if (key.equals(migrateMemberRef(key))) {
+                out.put(key, weights.get(key));
+            }
+        }
+        for (String key : AiPolicy.keys(weights)) {
+            String migrated = migrateMemberRef(key);
+            if (!migrated.equals(key) && !out.has(migrated)) {
+                out.put(migrated, weights.get(key));
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, String> buildCatalogAliasTargets() {
+        Map<String, String> map = new LinkedHashMap<>();
+        map.put("deepseek/deepseek-v4-pro", "deepseek-v4-pro");
+        map.put("deepseek/deepseek-v4-flash", "deepseek-v4-flash");
+        map.put("moonshotai/kimi-k2.7-code", "kimi-k2.7-code");
+        map.put("minimax/minimax-m4", "minimax-m4");
+        return Collections.unmodifiableMap(map);
+    }
+
+    private static Map<String, String> buildLegacyModelMigrations() {
+        Map<String, String> map = new LinkedHashMap<>(CATALOG_RESPONSES_ALIAS_TARGETS);
+        map.put("claude-opus-4-5", "claude-opus-4-5-20251101");
+        map.put("claude-sonnet-4-5", "claude-sonnet-4-5-20250929");
+        return Collections.unmodifiableMap(map);
     }
 
     private static Set<String> unmodifiableSet(String... values) {

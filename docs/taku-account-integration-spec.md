@@ -62,9 +62,9 @@ flowchart TD
 - **Publishable Key**：见 `TakuAccountClient.DEFAULT_PUBLISHABLE_KEY`（`sb_publishable_*` 公开 Key）
 - **AI Gateway Base URL**：`https://worker.taku.ai/`
   - **Unified Model Catalog（默认 Responses / Messages 入口）**：
-    - `http://127.0.0.1:3426/models/v1/responses` → 统一目录模型转发至 `https://worker.taku.ai/models/v1/responses`，Legacy-only Responses 模型（`gpt-5.5`、`gpt-5.6-terra`、`glm-5.2`）自动分流至 `https://worker.taku.ai/openai/v1/responses`；不兼容协议的已知模型本地立即返回 `400 unsupported_api_for_model`，触发 Magpie 自动切换协议。
+    - `http://127.0.0.1:3426/models/v1/responses` → 统一目录模型转发至 `https://worker.taku.ai/models/v1/responses`（并对旧前缀别名 `deepseek/deepseek-v4-*`、`moonshotai/kimi-k2.7-code`、`minimax/minimax-m4` 在出站前将请求体 `model` 规范化为标准 ID，满足上游 Go Proxy 模型一致性校验），Legacy-only Responses 模型（`gpt-5.5`、`gpt-5.6-terra`、`glm-5.2`）自动分流至 `https://worker.taku.ai/openai/v1/responses`；不兼容协议的已知模型本地立即返回 `400 unsupported_api_for_model`，触发 Magpie 自动切换协议。
     - `http://127.0.0.1:3426/models/v1/messages` → Claude 5 系列转发至 `https://worker.taku.ai/models/v1/messages`，Legacy Claude 4.x 与 `glm-5.2` 自动分流至 `https://worker.taku.ai/claude/v1/messages`；`/models/v1/messages/count_tokens` 与 `/models/v1/models` 映射至 `/claude/v1/*`。
-  - **Legacy Gemini Native**：`http://127.0.0.1:3426/gemini/v1beta/*` → `https://worker.taku.ai/gemini/v1beta/models/{model}:{generateContent,streamGenerateContent,countTokens}`（入站接受 `x-goog-api-key` 或 `Bearer`，出站剥离 `x-goog-api-key` 并注入 `Authorization: Bearer <taku_access_token>`）
+  - **Legacy Gemini Native**：`http://127.0.0.1:3426/gemini/v1beta/*` → `https://worker.taku.ai/gemini/v1beta/models/{model}:{generateContent,streamGenerateContent}`（入站接受 `x-goog-api-key` 或 `Bearer`，出站剥离 `x-goog-api-key` 并注入 `Authorization: Bearer <taku_access_token>`；注：上游 Gemini `:countTokens` 当前固定返回 `503 provider_unavailable`）
   - **Legacy 直连兼容路由**：`http://127.0.0.1:3426/openai/v1/*` → `https://worker.taku.ai/openai/v1/*`；`http://127.0.0.1:3426/claude/v1/*` → `https://worker.taku.ai/claude/v1/*`
 - **Worker Origin（Jev Decision）**：`http://127.0.0.1:3426/decide/*` → `https://worker.taku.ai/typesafe/v1/models`、`https://worker.taku.ai/typesafe/v1/systemone`（注入 `Authorization: Bearer <taku_access_token>` 并透传 `Idempotency-Key` / `X-Request-Id`）
 
@@ -147,7 +147,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 
 | 类别 / 上游路由 | 注册模型 ID | 协议与兼容说明 | 是否可用于 Codex (`wire_api=responses`) |
 | :--- | :--- | :--- | :--- |
-| **Unified Catalog Responses**<br>(`POST /models/v1/responses`) | `glm-5.3`、`doubao-seed-turbo`、`doubao-seed-pro`、`gpt-5.6-luna`、`gpt-5.6-sol`、`deepseek-v4-pro`、`deepseek-v4-flash`、`kimi-k2.7-code`、`minimax-m4` | 全员原生支持 Responses API；`TakuProxyRelay` 同时兼容旧前缀别名 `deepseek/deepseek-v4-pro`、`deepseek/deepseek-v4-flash`、`moonshotai/kimi-k2.7-code`、`minimax/minimax-m4`（不重复展示在模型列表） | **是** |
+| **Unified Catalog Responses**<br>(`POST /models/v1/responses`) | `glm-5.3`、`doubao-seed-turbo`、`doubao-seed-pro`、`gpt-5.6-luna`、`gpt-5.6-sol`、`deepseek-v4-pro`、`deepseek-v4-flash`、`kimi-k2.7-code`、`minimax-m4` | 全员原生支持 Responses API；升级注册时自动迁移已有分组及 Provider fallback 中的旧 `taku-credits/*` 成员引用（保留顺序、`:effort` 后缀、权重与规则），且 `TakuProxyRelay` 在转发前将旧前缀别名的请求体 `model` 改写为标准 ID | **是** |
 | **Unified Catalog Messages**<br>(`POST /models/v1/messages`) | `claude-opus-5`、`claude-sonnet-5` | 必须走 `/models/v1/messages`（统一目录计费，不可回退 `/claude/v1/messages`）；Magpie 对非 Anthropic 客户端自动翻译 | 经 Magpie 翻译可用（原生 Messages） |
 | **Legacy Responses**<br>(`POST /openai/v1/responses`) | `gpt-5.5`、`gpt-5.6-terra`、`glm-5.2` | `TakuProxyRelay` 在 `/models/v1/responses` 自动分流至 `/openai/v1/responses`；`glm-5.2` 在 `/models/v1/messages` 同步分流至 `/claude/v1/messages` | **是** |
 | **Legacy Claude Messages**<br>(`POST /claude/v1/messages`) | `claude-opus-4-8`、`claude-opus-4-7`、`claude-opus-4-6`、`claude-sonnet-4-6`、`claude-opus-4-5-20251101`、`claude-sonnet-4-5-20250929`、`claude-haiku-4-5-20251001` | `TakuProxyRelay` 在 `/models/v1/messages` 自动分流至 `/claude/v1/messages`；Claude 4.5 必须使用带日期的精确 ID | 经 Magpie 翻译可用（原生 Messages） |

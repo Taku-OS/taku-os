@@ -56,6 +56,9 @@ public final class TakuProxyRelayTest {
                                                         .put("id", "byok-openrouter")
                                                         .put("name", "My OpenRouter BYOK")
                                                         .put("preset", "openrouter")
+                                                        .put("fallback", new JSONArray()
+                                                                .put("taku-credits/deepseek/deepseek-v4-pro")
+                                                                .put("byok-openrouter/deepseek/deepseek-v4-pro"))
                                                         .put("credentialRef", "byok-openrouter")))
                         .put("models", new JSONObject().put("byok-openrouter", new JSONArray().put("anthropic/claude-opus")))
                         .put(
@@ -65,7 +68,34 @@ public final class TakuProxyRelayTest {
                                                 new JSONObject()
                                                         .put("id", "route-assistant")
                                                         .put("members", new JSONArray().put("byok-openrouter/anthropic/claude-opus"))
-                                                        .put("routing", "order")))
+                                                        .put("routing", "order"))
+                                        .put(
+                                                new JSONObject()
+                                                        .put("id", "route-legacy-taku")
+                                                        .put("members", new JSONArray()
+                                                                .put("taku-credits/deepseek/deepseek-v4-pro:high")
+                                                                .put("taku-credits/deepseek/deepseek-v4-flash")
+                                                                .put("taku-credits/moonshotai/kimi-k2.7-code:low+high")
+                                                                .put("taku-credits/minimax/minimax-m4")
+                                                                .put("taku-credits/claude-opus-4-5")
+                                                                .put("taku-credits/claude-sonnet-4-5:medium")
+                                                                .put("byok-openrouter/deepseek/deepseek-v4-pro"))
+                                                        .put("routing", "weight")
+                                                        .put("pick", "taku-credits/deepseek/deepseek-v4-pro:high")
+                                                        .put("classifier", "taku-credits/deepseek/deepseek-v4-flash")
+                                                        .put("off", new JSONArray().put("taku-credits/claude-opus-4-5"))
+                                                        .put("fast", new JSONArray().put("taku-credits/moonshotai/kimi-k2.7-code:low+high"))
+                                                        .put("weights", new JSONObject()
+                                                                .put("taku-credits/deepseek/deepseek-v4-pro:high", 3)
+                                                                .put("byok-openrouter/deepseek/deepseek-v4-pro", 1))
+                                                        .put("rules", new JSONArray().put(
+                                                                new JSONObject()
+                                                                        .put("use", "taku-credits/claude-sonnet-4-5:medium")
+                                                                        .put("more", new JSONArray()
+                                                                                .put("taku-credits/deepseek/deepseek-v4-pro:high")
+                                                                                .put("taku-credits/claude-sonnet-4-5:medium"))
+                                                                        .put("useEffort", "high")
+                                                                        .put("images", true)))))
                         .put("scenes", new JSONObject().put("assistant", "group/route-assistant"));
         store.put(SystemAiSettings.CONFIG, initialConfig.toString());
         Files.writeString(
@@ -278,6 +308,62 @@ public final class TakuProxyRelayTest {
                     && registeredSet.contains("claude-sonnet-4-5-20250929"),
                     "registered models missing synced entries: " + registeredSet);
 
+            // Verify legacy taku-credits model references in groups and provider fallbacks were migrated cleanly
+            JSONObject byokProvider = null;
+            for (int i = 0; i < providers.length(); i++) {
+                JSONObject p = providers.getJSONObject(i);
+                if ("byok-openrouter".equals(p.optString("id"))) byokProvider = p;
+            }
+            check(byokProvider != null, "byok-openrouter must still exist");
+            JSONArray byokFallback = byokProvider.getJSONArray("fallback");
+            check("taku-credits/deepseek-v4-pro".equals(byokFallback.getString(0)),
+                    "taku-credits fallback ref must migrate, got " + byokFallback);
+            check("byok-openrouter/deepseek/deepseek-v4-pro".equals(byokFallback.getString(1)),
+                    "non-taku-credits fallback ref must remain untouched, got " + byokFallback);
+
+            JSONArray groupsAfter = configObj.getJSONArray("groups");
+            check(groupsAfter.length() == 2, "both routing groups must survive");
+            JSONObject legacyGroup = groupsAfter.getJSONObject(1);
+            check("route-legacy-taku".equals(legacyGroup.getString("id"))
+                    && "weight".equals(legacyGroup.getString("routing")),
+                    "group id and routing strategy must be preserved");
+            JSONArray migratedMembers = legacyGroup.getJSONArray("members");
+            check(migratedMembers.length() == 7, "member count preserved, got " + migratedMembers);
+            check("taku-credits/deepseek-v4-pro:high".equals(migratedMembers.getString(0))
+                    && "taku-credits/deepseek-v4-flash".equals(migratedMembers.getString(1))
+                    && "taku-credits/kimi-k2.7-code:low+high".equals(migratedMembers.getString(2))
+                    && "taku-credits/minimax-m4".equals(migratedMembers.getString(3))
+                    && "taku-credits/claude-opus-4-5-20251101".equals(migratedMembers.getString(4))
+                    && "taku-credits/claude-sonnet-4-5-20250929:medium".equals(migratedMembers.getString(5))
+                    && "byok-openrouter/deepseek/deepseek-v4-pro".equals(migratedMembers.getString(6)),
+                    "group members must preserve order, effort suffixes, and BYOK refs: " + migratedMembers);
+            check("taku-credits/deepseek-v4-pro:high".equals(legacyGroup.getString("pick")),
+                    "group pick migrated");
+            check("taku-credits/deepseek-v4-flash".equals(legacyGroup.getString("classifier")),
+                    "group classifier migrated");
+            check("taku-credits/claude-opus-4-5-20251101".equals(legacyGroup.getJSONArray("off").getString(0)),
+                    "group off migrated");
+            check("taku-credits/kimi-k2.7-code:low+high".equals(legacyGroup.getJSONArray("fast").getString(0)),
+                    "group fast migrated");
+            JSONObject migratedWeights = legacyGroup.getJSONObject("weights");
+            check(migratedWeights.getInt("taku-credits/deepseek-v4-pro:high") == 3
+                    && !migratedWeights.has("taku-credits/deepseek/deepseek-v4-pro:high")
+                    && migratedWeights.getInt("byok-openrouter/deepseek/deepseek-v4-pro") == 1,
+                    "group weights migrated cleanly: " + migratedWeights);
+            JSONObject migratedRule = legacyGroup.getJSONArray("rules").getJSONObject(0);
+            check("taku-credits/claude-sonnet-4-5-20250929:medium".equals(migratedRule.getString("use"))
+                    && "high".equals(migratedRule.getString("useEffort"))
+                    && migratedRule.getBoolean("images"),
+                    "rule use and metadata preserved: " + migratedRule);
+            JSONArray migratedMore = migratedRule.getJSONArray("more");
+            check(migratedMore.length() == 1
+                    && "taku-credits/deepseek-v4-pro:high".equals(migratedMore.getString(0)),
+                    "rule more migrated and deduplicated against use: " + migratedMore);
+            JSONObject projectedRuntime = new JSONObject(Files.readString(providersFile.toPath()));
+            check(projectedRuntime.toString().contains("taku-credits/deepseek-v4-pro:high")
+                    && !projectedRuntime.toString().contains("taku-credits/deepseek/deepseek-v4-pro"),
+                    "projected providers.json carries migrated group refs");
+
             JSONObject secrets = new JSONObject(Files.readString(secretsFile.toPath()));
             check(relayToken.equals(secrets.getJSONObject("taku-credits").getString("key")),
                     "taku-credentials.json holds relay token");
@@ -338,10 +424,25 @@ public final class TakuProxyRelayTest {
             check("/models/v1/responses".equals(lastUpstreamPath.get()),
                     "catalog responses model must stay on /models/v1/responses, got " + lastUpstreamPath.get());
 
-            HttpRes aliasRes = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
-                    null, "{\"model\":\"deepseek/deepseek-v4-pro\",\"input\":\"hi\"}");
-            check(aliasRes.status == 200 && "/models/v1/responses".equals(lastUpstreamPath.get()),
-                    "legacy prefixed catalog alias must route to /models/v1/responses");
+            // All 4 legacy prefixed catalog aliases must route to /models/v1/responses AND rewrite body.model
+            // to the canonical catalog ID so Go Proxy execution-plan verification accepts the forwarded request.
+            String[][] aliasPairs = new String[][]{
+                    {"deepseek/deepseek-v4-pro", "deepseek-v4-pro"},
+                    {"deepseek/deepseek-v4-flash", "deepseek-v4-flash"},
+                    {"moonshotai/kimi-k2.7-code", "kimi-k2.7-code"},
+                    {"minimax/minimax-m4", "minimax-m4"},
+            };
+            for (String[] pair : aliasPairs) {
+                HttpRes aliasRes = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
+                        null, "{\"model\":\"" + pair[0] + "\",\"input\":\"hi\",\"store\":false}");
+                check(aliasRes.status == 200 && "/models/v1/responses".equals(lastUpstreamPath.get()),
+                        pair[0] + " must route to /models/v1/responses");
+                JSONObject forwarded = new JSONObject(lastUpstreamBody.get());
+                check(pair[1].equals(forwarded.getString("model")),
+                        pair[0] + " must rewrite upstream body.model to " + pair[1] + ", got " + forwarded);
+                check("hi".equals(forwarded.getString("input")) && !forwarded.getBoolean("store"),
+                        pair[0] + " rewrite must preserve other body fields: " + forwarded);
+            }
 
             HttpRes legacyRespRes = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
                     null, "{\"model\":\"gpt-5.5\",\"input\":\"hi\"}");
