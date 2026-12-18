@@ -524,8 +524,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const layer = openedLayer?.opens === externalOpens ? openedLayer : null;
   // The sidebar pushes in from the left while the conversation slides right (0 closed, 1 open).
   const [drawer] = useState(() => new Animated.Value(props.initialSidebar ? 1 : 0));
-  // An outside open dismisses the sidebar at once; the conversation is back in place.
-  useEffect(() => { if (!layer) drawer.setValue(0); }, [layer, drawer]);
   useChatBackdrop();
   // Taku Home lists panels; opening one hands off to the desktop.
   const [inputHeight, setInputHeight] = useState(0);
@@ -556,10 +554,19 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const preSendRef = useRef<KnownUsers>(knownUsers([]));
   const scrollMetrics = useRef({contentHeight: 0, viewportHeight: 0, offsetY: 0});
   // When the rows last moved on screen: any scroll, a resize of the list or of its content, a
-  // confirmation card's own layout or its Details. On performance.now(), the clock a touch's
-  // nativeEvent.timestamp is on (confirmPressedIn).
+  // confirmation card's own layout or its Details, the conversation coming back from an overlay.
+  // On performance.now(), the clock a touch's nativeEvent.timestamp is on (confirmPressedIn).
   const movedAt = useRef(0);
   const markMoved = useCallback(() => { movedAt.current = performance.now(); }, []);
+  // An outside open dismisses the sidebar at once; the conversation is back in place. However the
+  // overlay went (its slide out on the native driver, an outside open, a route away), the rows have
+  // just moved with no scroll or layout of the list's own, and they take touches again from this
+  // commit: Confirm's hold starts here. A layout effect stamps it before any touch handler runs.
+  useLayoutEffect(() => {
+    if (layer) return;
+    drawer.setValue(0);
+    markMoved();
+  }, [layer, drawer, markMoved]);
   const [turnHeights, setTurnHeights] = useState({key: '', user: 0, assistant: 0, footer: 0});
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [demandBand, setDemandBand] = useState<RowBand | null>(null);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createChatScrollState, reduceChatScroll} from '../chat/chatScroll.ts';
+import {chatMotion} from '../chat/chatTheme.ts';
 import {DETAILS_FADE, FOLDED, reduceDetailsFold} from '../chat/detailsFold.ts';
 import {CONFIRM_STILL_MS, confirmPressedIn, confirmPressGoesThrough, confirmTouchAccepted, confirmTouchEnded, serviceConfirm} from './serviceConfirm.ts';
 
@@ -167,6 +168,31 @@ test('a touch is judged by when it began, not by when the busy JS thread runs it
   button.press();
   button.touchEnd(0);
   assert.equal(button.answered, 1);
+});
+
+/**
+ * The sidebar over the card as AgentChatScreen wires it: while it is open or sliding out the chat
+ * takes no touch; the slide runs on the native driver, so the list fires neither onScroll nor
+ * onLayout; the commit that clears the sidebar marks a move. Returns when the chat takes touches again.
+ */
+function sidebarClosed(card, closeAt) {
+  const backAt = closeAt + chatMotion.drawerCloseMs;
+  return {card: {...card, movedAt: backAt}, backAt};
+}
+
+test('the conversation sliding back from the sidebar: Confirm refuses a touch for 500 ms from when the chat takes touches again', () => {
+  // The card has held still since 1000; the sidebar opens at 4000 and slides out at 9000.
+  const before = onScreen(createChatScrollState(), 1000);
+  const {card, backAt} = sidebarClosed(before, 9000);
+  // Judged against the move before the sidebar, the card sliding back under the finger would pay.
+  assert.equal(confirmTouchAccepted(backAt, before.movedAt), true);
+  for (const [touchAt, answered] of [[backAt, 0], [backAt + CONFIRM_STILL_MS - 1, 0], [backAt + CONFIRM_STILL_MS, 1]]) {
+    const button = confirmButton(card.movedAt);
+    button.touchStart(touchAt);
+    button.press();
+    button.touchEnd(0);
+    assert.equal(button.answered, answered, `a touch ${touchAt - backAt} ms after the chat came back`);
+  }
 });
 
 test('two fingers: lifting one keeps the refusal until the other is up, and the second finger is not judged again', () => {
