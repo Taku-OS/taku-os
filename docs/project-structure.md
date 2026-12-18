@@ -33,6 +33,7 @@
 | `tooling/capcut-draft-tool/` | [CapCut draft inspection and timeline editing](../tooling/capcut-draft-tool/README.md) on configured Android evaluation devices |
 | `tooling/diagnostics/` | Codec and GPU development diagnostics |
 | `tooling/emulator-runtime/` | Host helper scripts for monitoring and recovering Agent services on a running development emulator |
+| `tooling/printer-sim/` | [Moonraker and OctoPrint printer simulator](../tooling/printer-sim/README.md) for testing the `lan_printer` tools on a computer or VM |
 | `spec/` | Canonical data for protocol schemas, the capability list and extension declarations |
 | `examples/` | SDK, phone app and plugin examples. Each README states whether an example is research, a fixture or tested |
 | `examples/godmode/` | Plugin examples and the REA provider. JVM JAR and Android DEX outputs are built separately |
