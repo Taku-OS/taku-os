@@ -3,17 +3,23 @@ import assert from 'node:assert/strict';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 import {replaceModules} from '../testing/replaceModules.mjs';
 
-const runtime = {host: null, read: null, open: null, calls: []};
+const runtime = {host: null, read: null, open: null, calls: [], appState: new Set()};
 globalThis[Symbol.for('taku.local-app-card-test')] = runtime;
 const mockModule = source => `data:text/javascript,${encodeURIComponent(`const runtime = globalThis[Symbol.for('taku.local-app-card-test')];\n${source}`)}`;
 await replaceModules(import.meta.url, [
   ['react', mockModule(`
     export const useState = initial => runtime.host.state(initial);
     export const useRef = initial => runtime.host.ref(initial);
+    export const useCallback = (callback, dependencies) => runtime.host.callback(callback, dependencies);
     export const useEffect = (effect, dependencies) => runtime.host.effect(effect, dependencies);
   `), {overlay: true}],
   ['react-native', mockModule(`
     export const View = 'View', Image = 'Image';
+    export const AppState = {addEventListener(event, listener) {
+      if (event !== 'change') throw new Error(event);
+      runtime.appState.add(listener);
+      return {remove: () => runtime.appState.delete(listener)};
+    }};
     export const StyleSheet = {create: styles => styles, hairlineWidth: 1};
   `)],
   ['../design-system', mockModule(`
@@ -41,6 +47,12 @@ function mount(props) {
       return slot;
     },
     ref(initial) { return slots[index++] ??= {current: initial}; },
+    callback(callback, dependencies) {
+      const at = index++, previous = slots[at];
+      if (previous && dependencies.every((value, i) => Object.is(value, previous.dependencies[i]))) return previous.callback;
+      slots[at] = {dependencies, callback};
+      return callback;
+    },
     effect(effect, dependencies) {
       const at = index++, previous = slots[at];
       if (previous && dependencies.every((value, i) => Object.is(value, previous.dependencies[i]))) return;
@@ -63,8 +75,11 @@ function mount(props) {
     for (let i = 0; i < 4; i++) await nextTurn();
     return render();
   };
-  return {render, settle};
+  const unmount = () => { for (const slot of slots) slot?.cleanup?.(); };
+  return {render, settle, unmount};
 }
+/** The chat app moving between background and foreground. */
+const appStateChange = state => { for (const listener of [...runtime.appState]) listener(state); };
 
 function find(node, testID) {
   if (!node || typeof node !== 'object') return null;
@@ -93,7 +108,7 @@ function images(node) {
   return [...(node.type === 'Image' ? [node.props.source.uri] : []), ...images(node.props?.children)];
 }
 
-test.beforeEach(() => { runtime.calls = []; });
+test.beforeEach(() => { runtime.calls = []; runtime.appState.clear(); });
 
 test('a figurine receipt shows the character, its picture and View', async () => {
   runtime.read = async () => ({title: '奶龙', coverUri: 'data:image/png;base64,AA'});
@@ -166,6 +181,60 @@ test('the card stays busy while the View is in progress, wherever it was started
     globalThis.setTimeout = realSetTimeout;
     globalThis.clearTimeout = realClearTimeout;
   }
+});
+
+test('coming back to the chat reads the app again, so a View the island started there keeps it busy', async () => {
+  const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
+  const polls = [];
+  globalThis.setTimeout = run => polls.push(run);
+  globalThis.clearTimeout = () => {};
+  try {
+    let opening = false;
+    runtime.read = async () => ({title: 'Nailong', opening});
+    const card = mount({app: figurine, language: 'en'});
+    let tree = await card.settle();
+    assert.equal(button(tree).props.disabled, false);
+    assert.equal(polls.length, 0, 'nothing to wait for yet');
+
+    appStateChange('background');
+    opening = true;
+    tree = await card.settle();
+    assert.deepEqual(runtime.calls, [['read', figurine]], 'leaving the chat reads nothing');
+    assert.equal(button(tree).props.disabled, false);
+
+    appStateChange('active');
+    tree = await card.settle();
+    assert.equal(button(tree).props.disabled, true, 'busy on the View the island started meanwhile');
+    assert.equal(polls.length, 1, 'and asks again later');
+
+    opening = false;
+    polls.shift()();
+    tree = await card.settle();
+    assert.equal(button(tree).props.disabled, false, 'free again once the View is over');
+    assert.equal(polls.length, 0);
+    assert.deepEqual(runtime.calls, [['read', figurine], ['read', figurine], ['read', figurine]]);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});
+
+test('a read that answers late never replaces a newer one, and an unmounted card stops listening', async () => {
+  const answers = [];
+  runtime.read = () => new Promise(resolve => answers.push(resolve));
+  const card = mount({app: figurine, language: 'en'});
+  card.render();
+  appStateChange('active');
+  answers[1]({title: 'Nailong'});
+  await card.settle();
+  answers[0]({title: 'Nailong', opening: true});
+  const tree = await card.settle();
+  assert.equal(button(tree).props.disabled, false, 'the first read, sent earlier, answers too late to count');
+
+  card.unmount();
+  assert.equal(runtime.appState.size, 0);
+  appStateChange('active');
+  assert.equal(answers.length, 2, 'no read after unmount');
 });
 
 test('a failed View says so while the app is still there', async () => {

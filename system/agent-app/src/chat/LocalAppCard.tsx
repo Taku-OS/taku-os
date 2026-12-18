@@ -1,5 +1,5 @@
-import React, {useEffect, useRef, useState} from 'react';
-import {Image, StyleSheet, View} from 'react-native';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {AppState, Image, StyleSheet, View} from 'react-native';
 import {Button, TakuText, radius, space} from '../design-system';
 import type {Language} from '../i18n';
 import type {LocalAppKind, LocalAppReceipt} from '../model/localAppReply';
@@ -18,7 +18,7 @@ const OPENING_POLL_MS = 1500;
 /**
  * The card's app: 'missing' once it is gone for good, 'unreadable' while it cannot be read right
  * now (the gateway reconnecting, a figurine APK that does not parse yet, a menu app whose
- * certificate cannot be read yet), which the next View or a remount reads again.
+ * certificate cannot be read yet), which the next View, return to the chat or remount reads again.
  */
 type CardApp = LocalAppInfo | 'missing' | 'unreadable';
 const readCardApp = (receipt: LocalAppReceipt): Promise<CardApp> =>
@@ -34,18 +34,31 @@ export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; la
   const {kind, packageName} = receipt;
   const info = typeof app === 'object' ? app : undefined;
 
-  useEffect(() => {
-    let current = true;
-    void readCardApp({kind, packageName}).then(value => {if (current) setApp(value);});
-    return () => {current = false;};
+  // Only the latest read may show: an earlier one that answers late would bring back a state already gone.
+  const latestRead = useRef(0);
+  const dropReads = useCallback(() => {latestRead.current++;}, []);
+  const refresh = useCallback(async () => {
+    const read = ++latestRead.current;
+    const value = await readCardApp({kind, packageName});
+    if (read === latestRead.current) setApp(value);
   }, [kind, packageName]);
+
+  // The chat stays mounted in the background, where the island's View can start or finish, so
+  // coming back to it reads the app again.
+  useEffect(() => {
+    void refresh();
+    const lifecycle = AppState.addEventListener('change', state => {if (state === 'active') void refresh();});
+    return () => {
+      dropReads();
+      lifecycle.remove();
+    };
+  }, [dropReads, refresh]);
 
   useEffect(() => {
     if (!info?.opening) return;
-    let current = true;
-    const poll = setTimeout(() => void readCardApp({kind, packageName}).then(value => {if (current) setApp(value);}), OPENING_POLL_MS);
-    return () => {current = false; clearTimeout(poll);};
-  }, [info, kind, packageName]);
+    const poll = setTimeout(() => void refresh(), OPENING_POLL_MS);
+    return () => clearTimeout(poll);
+  }, [info, refresh]);
 
   async function open() {
     if (opening.current) return;
@@ -53,7 +66,7 @@ export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; la
     setLaunchState('opening');
     const launched = await openLocalApp(receipt).catch(() => false);
     // The app may now be opening, readable again, or gone (a figurine nobody installed goes after a day).
-    setApp(await readCardApp(receipt));
+    await refresh();
     opening.current = false;
     setLaunchState(launched ? 'idle' : 'failed');
   }
