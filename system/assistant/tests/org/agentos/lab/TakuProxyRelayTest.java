@@ -56,6 +56,9 @@ public final class TakuProxyRelayTest {
                                                         .put("id", "byok-openrouter")
                                                         .put("name", "My OpenRouter BYOK")
                                                         .put("preset", "openrouter")
+                                                        .put("fallback", new JSONArray()
+                                                                .put("taku-credits/deepseek/deepseek-v4-pro")
+                                                                .put("byok-openrouter/deepseek/deepseek-v4-pro"))
                                                         .put("credentialRef", "byok-openrouter")))
                         .put("models", new JSONObject().put("byok-openrouter", new JSONArray().put("anthropic/claude-opus")))
                         .put(
@@ -65,7 +68,34 @@ public final class TakuProxyRelayTest {
                                                 new JSONObject()
                                                         .put("id", "route-assistant")
                                                         .put("members", new JSONArray().put("byok-openrouter/anthropic/claude-opus"))
-                                                        .put("routing", "order")))
+                                                        .put("routing", "order"))
+                                        .put(
+                                                new JSONObject()
+                                                        .put("id", "route-legacy-taku")
+                                                        .put("members", new JSONArray()
+                                                                .put("taku-credits/deepseek/deepseek-v4-pro:high")
+                                                                .put("taku-credits/deepseek/deepseek-v4-flash")
+                                                                .put("taku-credits/moonshotai/kimi-k2.7-code:low+high")
+                                                                .put("taku-credits/minimax/minimax-m4")
+                                                                .put("taku-credits/claude-opus-4-5")
+                                                                .put("taku-credits/claude-sonnet-4-5:medium")
+                                                                .put("byok-openrouter/deepseek/deepseek-v4-pro"))
+                                                        .put("routing", "weight")
+                                                        .put("pick", "taku-credits/deepseek/deepseek-v4-pro:high")
+                                                        .put("classifier", "taku-credits/deepseek/deepseek-v4-flash")
+                                                        .put("off", new JSONArray().put("taku-credits/claude-opus-4-5"))
+                                                        .put("fast", new JSONArray().put("taku-credits/moonshotai/kimi-k2.7-code:low+high"))
+                                                        .put("weights", new JSONObject()
+                                                                .put("taku-credits/deepseek/deepseek-v4-pro:high", 3)
+                                                                .put("byok-openrouter/deepseek/deepseek-v4-pro", 1))
+                                                        .put("rules", new JSONArray().put(
+                                                                new JSONObject()
+                                                                        .put("use", "taku-credits/claude-sonnet-4-5:medium")
+                                                                        .put("more", new JSONArray()
+                                                                                .put("taku-credits/deepseek/deepseek-v4-pro:high")
+                                                                                .put("taku-credits/claude-sonnet-4-5:medium"))
+                                                                        .put("useEffort", "high")
+                                                                        .put("images", true)))))
                         .put("scenes", new JSONObject().put("assistant", "group/route-assistant"));
         store.put(SystemAiSettings.CONFIG, initialConfig.toString());
         Files.writeString(
@@ -75,18 +105,22 @@ public final class TakuProxyRelayTest {
         AtomicReference<String> currentJwt = new AtomicReference<>("jwt-v1");
         AtomicInteger forceRefreshCalls = new AtomicInteger();
         AtomicInteger upstreamMode = new AtomicInteger(0); // 0=ok, 1=503, 2=401-once-then-200, 3=401-always
+        AtomicInteger upstreamHits = new AtomicInteger();
         AtomicReference<String> lastUpstreamPath = new AtomicReference<>("");
         AtomicReference<String> lastUpstreamAuth = new AtomicReference<>("");
         AtomicReference<String> lastUpstreamXApiKey = new AtomicReference<>(null);
+        AtomicReference<String> lastUpstreamXGoogApiKey = new AtomicReference<>(null);
         AtomicReference<String> lastUpstreamUserAgent = new AtomicReference<>(null);
         AtomicReference<String> lastUpstreamIdempotency = new AtomicReference<>(null);
         AtomicReference<String> lastUpstreamBody = new AtomicReference<>("");
 
         HttpServer upstream = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         upstream.createContext("/", exchange -> {
+            upstreamHits.incrementAndGet();
             lastUpstreamPath.set(exchange.getRequestURI().toString());
             lastUpstreamAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
             lastUpstreamXApiKey.set(exchange.getRequestHeaders().getFirst("x-api-key"));
+            lastUpstreamXGoogApiKey.set(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
             lastUpstreamUserAgent.set(exchange.getRequestHeaders().getFirst("User-Agent"));
             lastUpstreamIdempotency.set(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
             lastUpstreamBody.set(readBody(exchange.getRequestBody()));
@@ -144,18 +178,85 @@ public final class TakuProxyRelayTest {
         String relayBase = "http://127.0.0.1:" + relay.port();
 
         try {
-            // 1. Default gateway origin & legacy catalog allowlist verification
+            // 1. Default gateway origin & synced model catalog verification
             check("https://worker.taku.ai".equals(TakuProxyRelay.DEFAULT_AI_PROXY_BASE),
                     "DEFAULT_AI_PROXY_BASE must point to https://worker.taku.ai");
-            check(TakuCreditsCatalog.isLegacyAllowedModel("gpt-5.6-luna"), "gpt-5.6-luna must be allowed");
-            check(TakuCreditsCatalog.supportsResponsesProtocol("gpt-5.6-luna"), "gpt-5.6-luna supports responses");
-            check(TakuCreditsCatalog.supportsResponsesProtocol("glm-5.2"), "glm-5.2 supports responses");
-            check(!TakuCreditsCatalog.supportsResponsesProtocol("glm-5.3"), "glm-5.3 must NOT be exposed as responses");
-            check(!TakuCreditsCatalog.supportsMessagesProtocol("deepseek/deepseek-v4-pro"), "deepseek must NOT be messages");
-            check(TakuCreditsCatalog.supportsMessagesProtocol("claude-sonnet-4-6"), "claude-sonnet-4-6 supports messages");
-            check(!TakuCreditsCatalog.isLegacyAllowedModel("glm-latest"), "glm-latest forbidden on legacy");
-            check(!TakuCreditsCatalog.isLegacyAllowedModel("claude-opus-5"), "claude-opus-5 forbidden on legacy");
-            check(!TakuCreditsCatalog.isLegacyAllowedModel("doubao-seed-2.1-pro"), "doubao seed forbidden on legacy");
+            check(TakuCreditsCatalog.ALL_REGISTERED_MODELS.size() == 24,
+                    "expected 24 registered models, got " + TakuCreditsCatalog.ALL_REGISTERED_MODELS.size());
+            // Unified Model Catalog Responses (9)
+            for (String m : new String[]{
+                    "glm-5.3", "doubao-seed-turbo", "doubao-seed-pro", "gpt-5.6-luna", "gpt-5.6-sol",
+                    "deepseek-v4-pro", "deepseek-v4-flash", "kimi-k2.7-code", "minimax-m4"}) {
+                check(TakuCreditsCatalog.isRegisteredModel(m), m + " must be registered");
+                check(TakuCreditsCatalog.supportsResponsesProtocol(m), m + " supports responses");
+                check(!TakuCreditsCatalog.supportsMessagesProtocol(m), m + " must NOT support messages");
+                check("/models/v1/responses".equals(TakuCreditsCatalog.resolveResponsesUpstreamPath(m)),
+                        m + " must dispatch to /models/v1/responses");
+                check(TakuCreditsCatalog.resolveMessagesUpstreamPath(m) == null,
+                        m + " must reject messages locally");
+            }
+            // Legacy prefixed aliases remain routable without duplicating registered picker entries
+            for (String alias : new String[]{
+                    "deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-flash",
+                    "moonshotai/kimi-k2.7-code", "minimax/minimax-m4"}) {
+                check(!TakuCreditsCatalog.isRegisteredModel(alias), alias + " must not duplicate picker list");
+                check(TakuCreditsCatalog.isAllowedModel(alias), alias + " must remain routable");
+                check("/models/v1/responses".equals(TakuCreditsCatalog.resolveResponsesUpstreamPath(alias)),
+                        alias + " must dispatch to /models/v1/responses");
+            }
+            // Unified Model Catalog Messages (2)
+            for (String m : new String[]{"claude-opus-5", "claude-sonnet-5"}) {
+                check(TakuCreditsCatalog.isRegisteredModel(m), m + " must be registered");
+                check(TakuCreditsCatalog.supportsMessagesProtocol(m), m + " supports messages");
+                check(!TakuCreditsCatalog.supportsResponsesProtocol(m), m + " must NOT support responses");
+                check("/models/v1/messages".equals(TakuCreditsCatalog.resolveMessagesUpstreamPath(m)),
+                        m + " must dispatch to /models/v1/messages");
+                check(TakuCreditsCatalog.resolveResponsesUpstreamPath(m) == null,
+                        m + " must reject responses locally");
+            }
+            // Legacy Responses (3)
+            for (String m : new String[]{"gpt-5.5", "gpt-5.6-terra", "glm-5.2"}) {
+                check(TakuCreditsCatalog.isRegisteredModel(m), m + " must be registered");
+                check("/openai/v1/responses".equals(TakuCreditsCatalog.resolveResponsesUpstreamPath(m)),
+                        m + " must dispatch to /openai/v1/responses");
+            }
+            check("/claude/v1/messages".equals(TakuCreditsCatalog.resolveMessagesUpstreamPath("glm-5.2")),
+                    "glm-5.2 also supports /claude/v1/messages");
+            check(TakuCreditsCatalog.resolveMessagesUpstreamPath("gpt-5.5") == null,
+                    "gpt-5.5 must reject messages locally");
+            // Legacy Claude Messages (7, with corrected 4.5 dated IDs)
+            for (String m : new String[]{
+                    "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6",
+                    "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929", "claude-haiku-4-5-20251001"}) {
+                check(TakuCreditsCatalog.isRegisteredModel(m), m + " must be registered");
+                check("/claude/v1/messages".equals(TakuCreditsCatalog.resolveMessagesUpstreamPath(m)),
+                        m + " must dispatch to /claude/v1/messages");
+                check(TakuCreditsCatalog.resolveResponsesUpstreamPath(m) == null,
+                        m + " must reject responses locally");
+            }
+            // Legacy Gemini native (2)
+            for (String m : new String[]{"gemini-3.1-pro-preview", "gemini-3.5-flash"}) {
+                check(TakuCreditsCatalog.isRegisteredModel(m), m + " must be registered");
+                check(TakuCreditsCatalog.supportsGeminiProtocol(m), m + " supports gemini");
+                check(TakuCreditsCatalog.resolveResponsesUpstreamPath(m) == null,
+                        m + " must reject responses locally");
+                check(TakuCreditsCatalog.resolveMessagesUpstreamPath(m) == null,
+                        m + " must reject messages locally");
+            }
+            // Decision model (1)
+            check(TakuCreditsCatalog.isRegisteredModel("jev-latest"), "jev-latest must be registered");
+            check(TakuCreditsCatalog.isDecisionModel("jev-latest"), "jev-latest must be marked decision");
+            check(TakuCreditsCatalog.resolveResponsesUpstreamPath("jev-latest") == null,
+                    "jev-latest must reject responses locally");
+            check(TakuCreditsCatalog.resolveMessagesUpstreamPath("jev-latest") == null,
+                    "jev-latest must reject messages locally");
+            // Pending, retired, or unaccepted IDs must stay unregistered
+            for (String excluded : new String[]{
+                    "gpt-6.1-sol", "glm-latest", "claude-opus-4-5", "claude-sonnet-4-5",
+                    "doubao-seed-2.1-pro"}) {
+                check(!TakuCreditsCatalog.isRegisteredModel(excluded), excluded + " must NOT be registered");
+                check(!TakuCreditsCatalog.isAllowedModel(excluded), excluded + " must NOT be allowed");
+            }
 
             // Before activation: requests must fail closed with 401
             HttpRes beforeActivate = callHttp("POST", relayBase + "/openai/v1/chat/completions", "taku-relay-fake", false, null, "{\"x\":1}");
@@ -174,6 +275,94 @@ public final class TakuProxyRelayTest {
                     "assistant scene binding must remain unchanged");
             JSONArray providers = configObj.getJSONArray("providers");
             check(providers.length() == 2, "must retain BYOK + add taku-credits, got " + providers.length());
+            JSONObject takuProvider = null;
+            for (int i = 0; i < providers.length(); i++) {
+                JSONObject p = providers.getJSONObject(i);
+                if ("taku-credits".equals(p.optString("id"))) takuProvider = p;
+            }
+            check(takuProvider != null, "taku-credits provider must exist");
+            check(!takuProvider.has("chat"), "taku-credits must omit legacy chat base so Magpie uses responses");
+            check("http://127.0.0.1:3426/models/v1".equals(takuProvider.optString("responses")),
+                    "taku-credits responses base must point to /models/v1");
+            check("http://127.0.0.1:3426/models".equals(takuProvider.optString("anthropic")),
+                    "taku-credits anthropic base must point to /models");
+            check("http://127.0.0.1:3426/gemini/v1beta".equals(takuProvider.optString("gemini")),
+                    "taku-credits gemini base must point to /gemini/v1beta");
+            check("http://127.0.0.1:3426/decide".equals(takuProvider.optString("decide")),
+                    "taku-credits decide base must point to /decide");
+
+            JSONArray registeredModels = configObj.getJSONObject("models").getJSONArray("taku-credits");
+            check(registeredModels.length() == 24,
+                    "taku-credits models array must contain 24 models, got " + registeredModels.length());
+            java.util.Set<String> registeredSet = new java.util.HashSet<>();
+            for (int i = 0; i < registeredModels.length(); i++) registeredSet.add(registeredModels.getString(i));
+            check(registeredSet.contains("jev-latest")
+                    && registeredSet.contains("claude-opus-5")
+                    && registeredSet.contains("claude-sonnet-5")
+                    && registeredSet.contains("doubao-seed-turbo")
+                    && registeredSet.contains("doubao-seed-pro")
+                    && registeredSet.contains("minimax-m4")
+                    && registeredSet.contains("gemini-3.1-pro-preview")
+                    && registeredSet.contains("gemini-3.5-flash")
+                    && registeredSet.contains("claude-opus-4-5-20251101")
+                    && registeredSet.contains("claude-sonnet-4-5-20250929"),
+                    "registered models missing synced entries: " + registeredSet);
+
+            // Verify legacy taku-credits model references in groups and provider fallbacks were migrated cleanly
+            JSONObject byokProvider = null;
+            for (int i = 0; i < providers.length(); i++) {
+                JSONObject p = providers.getJSONObject(i);
+                if ("byok-openrouter".equals(p.optString("id"))) byokProvider = p;
+            }
+            check(byokProvider != null, "byok-openrouter must still exist");
+            JSONArray byokFallback = byokProvider.getJSONArray("fallback");
+            check("taku-credits/deepseek-v4-pro".equals(byokFallback.getString(0)),
+                    "taku-credits fallback ref must migrate, got " + byokFallback);
+            check("byok-openrouter/deepseek/deepseek-v4-pro".equals(byokFallback.getString(1)),
+                    "non-taku-credits fallback ref must remain untouched, got " + byokFallback);
+
+            JSONArray groupsAfter = configObj.getJSONArray("groups");
+            check(groupsAfter.length() == 2, "both routing groups must survive");
+            JSONObject legacyGroup = groupsAfter.getJSONObject(1);
+            check("route-legacy-taku".equals(legacyGroup.getString("id"))
+                    && "weight".equals(legacyGroup.getString("routing")),
+                    "group id and routing strategy must be preserved");
+            JSONArray migratedMembers = legacyGroup.getJSONArray("members");
+            check(migratedMembers.length() == 7, "member count preserved, got " + migratedMembers);
+            check("taku-credits/deepseek-v4-pro:high".equals(migratedMembers.getString(0))
+                    && "taku-credits/deepseek-v4-flash".equals(migratedMembers.getString(1))
+                    && "taku-credits/kimi-k2.7-code:low+high".equals(migratedMembers.getString(2))
+                    && "taku-credits/minimax-m4".equals(migratedMembers.getString(3))
+                    && "taku-credits/claude-opus-4-5-20251101".equals(migratedMembers.getString(4))
+                    && "taku-credits/claude-sonnet-4-5-20250929:medium".equals(migratedMembers.getString(5))
+                    && "byok-openrouter/deepseek/deepseek-v4-pro".equals(migratedMembers.getString(6)),
+                    "group members must preserve order, effort suffixes, and BYOK refs: " + migratedMembers);
+            check("taku-credits/deepseek-v4-pro:high".equals(legacyGroup.getString("pick")),
+                    "group pick migrated");
+            check("taku-credits/deepseek-v4-flash".equals(legacyGroup.getString("classifier")),
+                    "group classifier migrated");
+            check("taku-credits/claude-opus-4-5-20251101".equals(legacyGroup.getJSONArray("off").getString(0)),
+                    "group off migrated");
+            check("taku-credits/kimi-k2.7-code:low+high".equals(legacyGroup.getJSONArray("fast").getString(0)),
+                    "group fast migrated");
+            JSONObject migratedWeights = legacyGroup.getJSONObject("weights");
+            check(migratedWeights.getInt("taku-credits/deepseek-v4-pro:high") == 3
+                    && !migratedWeights.has("taku-credits/deepseek/deepseek-v4-pro:high")
+                    && migratedWeights.getInt("byok-openrouter/deepseek/deepseek-v4-pro") == 1,
+                    "group weights migrated cleanly: " + migratedWeights);
+            JSONObject migratedRule = legacyGroup.getJSONArray("rules").getJSONObject(0);
+            check("taku-credits/claude-sonnet-4-5-20250929:medium".equals(migratedRule.getString("use"))
+                    && "high".equals(migratedRule.getString("useEffort"))
+                    && migratedRule.getBoolean("images"),
+                    "rule use and metadata preserved: " + migratedRule);
+            JSONArray migratedMore = migratedRule.getJSONArray("more");
+            check(migratedMore.length() == 1
+                    && "taku-credits/deepseek-v4-pro:high".equals(migratedMore.getString(0)),
+                    "rule more migrated and deduplicated against use: " + migratedMore);
+            JSONObject projectedRuntime = new JSONObject(Files.readString(providersFile.toPath()));
+            check(projectedRuntime.toString().contains("taku-credits/deepseek-v4-pro:high")
+                    && !projectedRuntime.toString().contains("taku-credits/deepseek/deepseek-v4-pro"),
+                    "projected providers.json carries migrated group refs");
 
             JSONObject secrets = new JSONObject(Files.readString(secretsFile.toPath()));
             check(relayToken.equals(secrets.getJSONObject("taku-credits").getString("key")),
@@ -191,9 +380,31 @@ public final class TakuProxyRelayTest {
 
             HttpRes dualConflict = callDualAuth(relayBase + "/claude/v1/messages", relayToken, "taku-relay-other");
             check(dualConflict.status == 401, "mismatched Authorization and x-api-key must return 401");
+            HttpRes xGoogOnOpenAi = callHttpWithHeader("POST", relayBase + "/openai/v1/chat/completions",
+                    "x-goog-api-key", relayToken, null, "{}");
+            check(xGoogOnOpenAi.status == 401, "x-goog-api-key on /openai/v1/* must return 401");
+            HttpRes xGoogOnMessages = callHttpWithHeader("POST", relayBase + "/models/v1/messages",
+                    "x-goog-api-key", relayToken, null, "{\"model\":\"claude-opus-5\"}");
+            check(xGoogOnMessages.status == 401, "x-goog-api-key on /models/v1/messages must return 401");
+            HttpRes xApiKeyOnGemini = callHttp("POST",
+                    relayBase + "/gemini/v1beta/models/gemini-3.5-flash:generateContent",
+                    relayToken, true, null, "{}");
+            check(xApiKeyOnGemini.status == 401, "x-api-key on /gemini/v1beta/* must return 401");
+            HttpRes geminiDualConflict = callDualHeaderAuth(
+                    relayBase + "/gemini/v1beta/models/gemini-3.5-flash:generateContent",
+                    relayToken, "x-goog-api-key", "taku-relay-other");
+            check(geminiDualConflict.status == 401,
+                    "mismatched Authorization and x-goog-api-key on /gemini/v1beta/* must return 401");
+            HttpRes unauthWrongProtocol = callHttp("POST", relayBase + "/models/v1/responses",
+                    null, false, null, "{\"model\":\"claude-opus-5\"}");
+            check(unauthWrongProtocol.status == 401,
+                    "unauthenticated wrong-protocol request must still return 401, not 400");
 
             HttpRes unknownRoute = callHttp("POST", relayBase + "/v1/unknown", relayToken, false, null, "{}");
             check(unknownRoute.status == 404, "unknown path must return 404");
+            HttpRes traversalRoute = callHttp("POST", relayBase + "/gemini/v1beta/../openai/v1/responses",
+                    relayToken, false, null, "{}");
+            check(traversalRoute.status == 404, "dot-dot traversal path must return 404");
 
             // 4. /claude/v1/messages strips x-api-key, sets fixed User-Agent, and injects Bearer JWT
             HttpRes claudeRes = callHttp("POST", relayBase + "/claude/v1/messages", relayToken, true,
@@ -206,11 +417,116 @@ public final class TakuProxyRelayTest {
                     "User-Agent must be normalized to taku-os-relay/1, got " + lastUpstreamUserAgent.get());
             check("Bearer jwt-v1".equals(lastUpstreamAuth.get()), "upstream must receive Supabase JWT");
 
-            // 4b. /models/v1/responses forwards cleanly with Bearer auth
+            // 4b. /models/v1/responses dispatches catalog vs legacy models and rejects incompatible protocols locally
             HttpRes modelsRes = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
-                    null, "{\"model\":\"glm-5.3\",\"input\":\"hi\"}");
+                    null, "{\"model\":\"doubao-seed-turbo\",\"input\":\"hi\"}");
             check(modelsRes.status == 200, "/models/v1/responses expected 200, got " + modelsRes.status);
-            check("/models/v1/responses".equals(lastUpstreamPath.get()), "/models/v1/responses forwarded verbatim");
+            check("/models/v1/responses".equals(lastUpstreamPath.get()),
+                    "catalog responses model must stay on /models/v1/responses, got " + lastUpstreamPath.get());
+
+            // All 4 legacy prefixed catalog aliases must route to /models/v1/responses AND rewrite body.model
+            // to the canonical catalog ID so Go Proxy execution-plan verification accepts the forwarded request.
+            String[][] aliasPairs = new String[][]{
+                    {"deepseek/deepseek-v4-pro", "deepseek-v4-pro"},
+                    {"deepseek/deepseek-v4-flash", "deepseek-v4-flash"},
+                    {"moonshotai/kimi-k2.7-code", "kimi-k2.7-code"},
+                    {"minimax/minimax-m4", "minimax-m4"},
+            };
+            for (String[] pair : aliasPairs) {
+                HttpRes aliasRes = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
+                        null, "{\"model\":\"" + pair[0] + "\",\"input\":\"hi\",\"store\":false}");
+                check(aliasRes.status == 200 && "/models/v1/responses".equals(lastUpstreamPath.get()),
+                        pair[0] + " must route to /models/v1/responses");
+                JSONObject forwarded = new JSONObject(lastUpstreamBody.get());
+                check(pair[1].equals(forwarded.getString("model")),
+                        pair[0] + " must rewrite upstream body.model to " + pair[1] + ", got " + forwarded);
+                check("hi".equals(forwarded.getString("input")) && !forwarded.getBoolean("store"),
+                        pair[0] + " rewrite must preserve other body fields: " + forwarded);
+            }
+
+            HttpRes legacyRespRes = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
+                    null, "{\"model\":\"gpt-5.5\",\"input\":\"hi\"}");
+            check(legacyRespRes.status == 200
+                    && "/openai/v1/responses".equals(lastUpstreamPath.get())
+                    && legacyRespRes.body.contains("response.output_text.delta"),
+                    "legacy-only responses model must dispatch to /openai/v1/responses");
+
+            int hitsBeforeWrongProto = upstreamHits.get();
+            HttpRes claudeOnResponses = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
+                    null, "{\"model\":\"claude-opus-5\",\"input\":\"hi\"}");
+            check(claudeOnResponses.status == 400
+                    && claudeOnResponses.body.contains("unsupported_api_for_model")
+                    && claudeOnResponses.body.contains("does not support this protocol"),
+                    "claude model on /models/v1/responses must return wrong-endpoint 400: " + claudeOnResponses.body);
+            HttpRes geminiOnResponses = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
+                    null, "{\"model\":\"gemini-3.5-flash\",\"input\":\"hi\"}");
+            check(geminiOnResponses.status == 400 && geminiOnResponses.body.contains("unsupported_api_for_model"),
+                    "gemini model on /models/v1/responses must return wrong-endpoint 400");
+            check(upstreamHits.get() == hitsBeforeWrongProto,
+                    "local wrong-endpoint 400 must not hit upstream");
+
+            // 4c. /models/v1/messages dispatches Claude 5 vs legacy Claude 4.x/GLM 5.2 and maps count_tokens
+            HttpRes claude5Res = callHttp("POST", relayBase + "/models/v1/messages", relayToken, true,
+                    Map.of("anthropic-version", "2023-06-01"),
+                    "{\"model\":\"claude-opus-5\"}");
+            check(claude5Res.status == 200 && "/models/v1/messages".equals(lastUpstreamPath.get()),
+                    "claude-opus-5 must dispatch to /models/v1/messages, got " + lastUpstreamPath.get());
+            check(lastUpstreamXApiKey.get() == null && "Bearer jwt-v1".equals(lastUpstreamAuth.get()),
+                    "x-api-key stripped and JWT injected on /models/v1/messages");
+
+            HttpRes claude45Res = callHttp("POST", relayBase + "/models/v1/messages", relayToken, true,
+                    Map.of("anthropic-version", "2023-06-01"),
+                    "{\"model\":\"claude-opus-4-5-20251101\"}");
+            check(claude45Res.status == 200 && "/claude/v1/messages".equals(lastUpstreamPath.get()),
+                    "legacy Claude 4.5 must dispatch to /claude/v1/messages, got " + lastUpstreamPath.get());
+
+            HttpRes glm52MsgRes = callHttp("POST", relayBase + "/models/v1/messages", relayToken, true,
+                    null, "{\"model\":\"glm-5.2\"}");
+            check(glm52MsgRes.status == 200 && "/claude/v1/messages".equals(lastUpstreamPath.get()),
+                    "glm-5.2 on /models/v1/messages must dispatch to /claude/v1/messages");
+
+            HttpRes countTokensRes = callHttp("POST", relayBase + "/models/v1/messages/count_tokens", relayToken, true,
+                    null, "{\"model\":\"claude-sonnet-4-6\"}");
+            check(countTokensRes.status == 200 && "/claude/v1/messages/count_tokens".equals(lastUpstreamPath.get()),
+                    "/models/v1/messages/count_tokens must map to /claude/v1/messages/count_tokens");
+
+            int hitsBeforeWrongMsg = upstreamHits.get();
+            HttpRes doubaoOnMessages = callHttp("POST", relayBase + "/models/v1/messages", relayToken, true,
+                    null, "{\"model\":\"doubao-seed-turbo\"}");
+            check(doubaoOnMessages.status == 400
+                    && doubaoOnMessages.body.contains("unsupported_api_for_model")
+                    && doubaoOnMessages.body.contains("use /v1/responses"),
+                    "responses-only model on /models/v1/messages must hint /v1/responses: " + doubaoOnMessages.body);
+            check(upstreamHits.get() == hitsBeforeWrongMsg,
+                    "wrong-endpoint on /models/v1/messages must not hit upstream");
+
+            // 4d. /gemini/v1beta/* accepts x-goog-api-key, strips it outbound, and rejects non-Gemini models locally
+            HttpRes geminiRes = callHttpWithHeader(
+                    "POST",
+                    relayBase + "/gemini/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse",
+                    "x-goog-api-key",
+                    relayToken,
+                    null,
+                    "{\"contents\":[]}");
+            check(geminiRes.status == 200, "/gemini/v1beta/* expected 200, got " + geminiRes.status);
+            check("/gemini/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse".equals(lastUpstreamPath.get()),
+                    "gemini path and query forwarded verbatim, got " + lastUpstreamPath.get());
+            check(lastUpstreamXGoogApiKey.get() == null, "x-goog-api-key must be stripped before upstream");
+            check("Bearer jwt-v1".equals(lastUpstreamAuth.get()), "gemini upstream must receive Bearer JWT");
+            check("taku-os-relay/1".equals(lastUpstreamUserAgent.get()), "gemini upstream UA normalized");
+
+            int hitsBeforeWrongGemini = upstreamHits.get();
+            HttpRes gptOnGemini = callHttpWithHeader(
+                    "POST",
+                    relayBase + "/gemini/v1beta/models/gpt-5.6-sol:generateContent",
+                    "x-goog-api-key",
+                    relayToken,
+                    null,
+                    "{}");
+            check(gptOnGemini.status == 400 && gptOnGemini.body.contains("unsupported_api_for_model"),
+                    "non-gemini model on /gemini/v1beta/* must return wrong-endpoint 400");
+            check(upstreamHits.get() == hitsBeforeWrongGemini,
+                    "wrong-endpoint on /gemini/v1beta/* must not hit upstream");
 
             // 5. /decide/systemone maps to /typesafe/v1/systemone and preserves Idempotency-Key
             HttpRes decideRes = callHttp("POST", relayBase + "/decide/systemone", relayToken, false,
@@ -327,13 +643,33 @@ public final class TakuProxyRelayTest {
         return new HttpRes(status, respBody);
     }
 
+    private static HttpRes callHttpWithHeader(
+            String method,
+            String urlStr,
+            String authHeaderName,
+            String authHeaderValue,
+            Map<String, String> extraHeaders,
+            String body) throws IOException {
+        Map<String, String> merged = new HashMap<>();
+        if (extraHeaders != null) merged.putAll(extraHeaders);
+        if (authHeaderName != null && authHeaderValue != null) {
+            merged.put(authHeaderName, authHeaderValue);
+        }
+        return callHttp(method, urlStr, null, false, merged, body);
+    }
+
     private static HttpRes callDualAuth(String urlStr, String bearer, String xApiKey) throws IOException {
+        return callDualHeaderAuth(urlStr, bearer, "x-api-key", xApiKey);
+    }
+
+    private static HttpRes callDualHeaderAuth(
+            String urlStr, String bearer, String altHeader, String altValue) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection(Proxy.NO_PROXY);
         conn.setConnectTimeout(5000);
         conn.setReadTimeout(5000);
         conn.setRequestMethod("POST");
         conn.setRequestProperty("Authorization", "Bearer " + bearer);
-        conn.setRequestProperty("x-api-key", xApiKey);
+        conn.setRequestProperty(altHeader, altValue);
         conn.setDoOutput(true);
         conn.setFixedLengthStreamingMode(2);
         try (OutputStream out = conn.getOutputStream()) {
