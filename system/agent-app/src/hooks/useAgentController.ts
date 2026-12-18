@@ -89,6 +89,13 @@ export function useAgentController() {
   // Counts conversations opened from outside the chat (island, Feed, Panels), the current one
   // included, so the screen can leave Taku Home for the conversation it was asked to show.
   const [externalOpens, setExternalOpens] = useState(0);
+  // Told of an outside open as it arrives, before the count renders: a receipt landing in between
+  // must already see the conversation reopened.
+  const [externalOpenListeners] = useState(() => new Set<() => void>());
+  const onExternalOpen = useCallback((listener: () => void) => {
+    externalOpenListeners.add(listener);
+    return () => { externalOpenListeners.delete(listener); };
+  }, [externalOpenListeners]);
   const locale = useLocales()[0]?.languageCode;
   const zh = locale === 'zh';
   const mounted = useRef(true), generation = useRef(0), navigationRevision = useRef(0), actionRunning = useRef<Action | null>(null);
@@ -435,6 +442,7 @@ export function useAgentController() {
     const visibility = watchConversationVisible(started => { conversationStarted = started; updateVisibility(); });
     const openListener = onOpenThread((id, target, problem) => {
       ++navigationRevision.current;
+      for (const listener of externalOpenListeners) listener();
       setExternalOpens(count => count + 1);
       if (problem) {
         pendingTaskCreation.current = null;
@@ -521,7 +529,7 @@ export function useAgentController() {
       listener.remove(); visibility.remove(); openListener.remove();
     };
     // Locale changes do not recreate the session or discard a draft.
-  }, [assignPanelTarget, loadThreads, persistPrimaryThread, select]);
+  }, [assignPanelTarget, externalOpenListeners, loadThreads, persistPrimaryThread, select]);
 
   useEffect(() => {
     if (!selected || !visible) return;
@@ -1083,7 +1091,7 @@ export function useAgentController() {
     draftReady: draftAvailable, error: draftError || error || selectionError || readError, draft,
     historyError, workspaceError, visible,
     primaryThreadId, isMainChat: isMainConversation(selected, primaryThreadId),
-    draftSessionId: selected, pendingSubmission, conversationKey, externalOpens,
+    draftSessionId: selected, pendingSubmission, conversationKey, externalOpens, onExternalOpen,
     optimisticSubmissions: visibleOptimisticSubmissions,
     onRetrySubmission: () => { void retrySubmission(); },
     onContinueWithoutResending: () => { void continueWithoutResending(); },

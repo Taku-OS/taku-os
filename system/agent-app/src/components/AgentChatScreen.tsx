@@ -114,6 +114,8 @@ export interface AgentChatScreenProps {
   conversationKey?: string;
   /** Increments whenever a conversation is opened from outside the chat (e.g. the island card). */
   externalOpens?: number;
+  /** Calls [listener] as each outside open arrives, before [externalOpens] renders; returns its removal. */
+  onExternalOpen?: (listener: () => void) => () => void;
   optimisticSubmissions?: readonly OptimisticSubmission[];
   pendingSubmission?: {threadId: string; text: string; requestId: string; action: 'sendMessage' | 'steer' | 'continue'} | null;
   onRetrySubmission: () => void;
@@ -560,8 +562,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     if (panelLaunch) requestAnimationFrame(() => { if (scrollStateRef.current.mode === 'following') scrollToEnd(false); });
   }, [viewKey, panelLaunch, dispatchScroll, scrollToEnd]);
   // Opened again from outside, the conversation on screen keeps its place; an answer given before
-  // no longer hands the list back to following.
-  useEffect(() => { dispatchScroll({type: 'reopened'}); }, [externalOpens, dispatchScroll]);
+  // no longer hands the list back to following. Taken as the open arrives, not after it renders,
+  // so a receipt landing in between already finds its ticket spent.
+  const {onExternalOpen} = props;
+  useEffect(() => onExternalOpen?.(() => dispatchScroll({type: 'reopened'})), [onExternalOpen, dispatchScroll]);
   const activeTurnHeights = turnHeights.key === viewKey ? turnHeights : {key: viewKey, user: 0, assistant: 0, footer: 0};
   const workspaces = useMemo(() => props.workspaces.filter(w => w.threadId === sessionId), [props.workspaces, sessionId]);
   const blocks = props.session?.blocks || [];

@@ -156,11 +156,17 @@ function browsingCard(view = 'A/chat') {
   return state;
 }
 
-/** Answers with the ticket taken as the user answers; [meanwhile] is what happens before the receipt. */
+/**
+ * Answers with the ticket taken as the user answers. The answer stays in flight while [meanwhile]
+ * happens, as the screen goes on, and its receipt ([taken]) lands only after.
+ */
 async function answered(state, taken, ...meanwhile) {
-  const ticket = followTicket(state);
-  let current = after(state, ...meanwhile);
-  await answerAndFollow(ticket, async () => taken, event => { current = reduceChatScroll(current, event).state; });
+  let current = state, settle;
+  const receipt = new Promise(resolve => { settle = resolve; });
+  const going = answerAndFollow(followTicket(current), () => receipt, event => { current = reduceChatScroll(current, event).state; });
+  for (const event of meanwhile) current = reduceChatScroll(current, event).state;
+  settle(taken);
+  await going;
   return current;
 }
 
@@ -203,6 +209,20 @@ test('a receipt after the user moved on leaves them where they are', async () =>
     // What arrives next resizes the content and never scrolls.
     assert.equal(reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 200}).effect, 'none', move);
   }
+});
+
+test('an answer in flight, the same conversation opened from outside, then its receipt: the list stays put', async () => {
+  let current = browsingCard(), settle;
+  const receipt = new Promise(resolve => { settle = resolve; });
+  const going = answerAndFollow(followTicket(current), () => receipt, event => { current = reduceChatScroll(current, event).state; });
+  // The open arrives while the answer is still waiting for its receipt.
+  current = reduceChatScroll(current, {type: 'reopened'}).state;
+  assert.equal(current.mode, 'browsing');
+  settle(true);
+  await going;
+  assert.deepEqual([current.mode, current.showToBottom], ['browsing', true]);
+  // The reply after it grows the content: the list does not go to the bottom.
+  assert.equal(reduceChatScroll(current, {type: 'contentResized', withinPinSettle: false, distance: 200}).effect, 'none');
 });
 
 test('only the user spends a ticket: streaming, layout and the list\'s own scrolls do not', async () => {
