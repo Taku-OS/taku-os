@@ -11,6 +11,8 @@ Threads retain the dynamic tools they received at creation. If an older resumed 
 
 For sticker claw machines, first follow /data/local/agentos/home/.codex/skills/taku-sticker-claw/SKILL.md for on-device originals and cache checks. Use its claw_start and claw_status workflow, never a parallel manual batch. Never resubmit an accepted or uncertain job.
 
+For a figurine app or desktop figurine viewer, rather than only a `.glb` file, switch to the built-in `taku-figurine-3d` skill before submitting `/rodin`. Generate only after its `--check-env` preflight exits 0 and prints both `FIGURINE_VIEW_STATUS=ready` and `APP_KIT_STATUS=ready`; never skip that check. A request for the `.glb` file itself follows the workflow below.
+
 ## Workflow
 
 1. **Check docs if needed (free)**: Call `taku_service.read_docs` with `{"service":"hyper3d"}` whenever you need to verify optional parameters or current pricing (refused in `readOnly` conversations because the service id leaves the device).
@@ -44,7 +46,7 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
   - `CROP_STORAGE_FULL`: crops held by running turns fill the budget, so nothing was saved and nothing was deleted. Upload or finish with the crops you already have, then try again in a later turn.
   - `TURN_NOT_ACTIVE`: the turn ended before the crop ran. Ask the user to attach the photo again.
 3. **Submit generation (`POST /rodin` — estimated 108 credits, ~$0.30, only for tier `Gen-2.5-High` with no `addons` and an empty query)**:
-   - The estimate applies only when all three hold: `tier` is `Gen-2.5-High`, `fields_json` has no `addons`, and `query_json` is empty. Otherwise the card shows "Billed in Taku credits" with no number; for example, the request below with `"query_json": "{\"mode\":\"fast\"}"` has no estimate. An estimate is not a charge: the credits charged are those the service's response or receipt states.
+   - The estimate applies only when all three hold: `tier` is `Gen-2.5-High`, `fields_json` has no `addons`, and `query_json` is empty. Otherwise the card shows "Billed in Taku credits" with no number; for example, the request below with `"query_json": "{\"mode\":\"fast\"}"` has no estimate. An estimate is never the charge: report credits charged only as the service's response or receipt states them; when neither states an amount, say the call was billed in Taku credits without quoting a number.
    - Call `taku_service.call` with string arguments, e.g.:
      ```json
      {
@@ -98,9 +100,9 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
    - In `ask` mode, the broker shows a confirmation card for every `taku_service.call` (including free `/status` and `/download`) with all executed parameters in full; in `readOnly` mode, all `taku_service.call` and `taku_service.read_docs` requests are refused before fetching tokens.
    - The broker downloads all files over HTTPS into `save_dir`, using only public addresses it validated, connected directly or requested from the configured loopback HTTP proxy (never overwriting existing files) and returns `{"status":201,"requestId":"...","saved":[{"name":"base_basic_pbr.glb","path":"...","bytes":...}, ...]}` without exposing signed CDN URLs. If `saved` is empty and `ready:false`, poll `/status` again.
 6. **Verify and report**:
-   - Inspect the saved `preview.webp` with `view_image` to check geometry/texture quality before replying.
-   - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and the credits actually charged as the service's response or receipt states them. The 108-credit estimate is only for the confirmation step: if neither states a charge, say the call was billed in Taku credits without quoting a number.
-7. **Make it a figurine app (optional)**: to package the GLB as a standalone viewer with height, base and STL export, follow [figurine apps](../taku-app-development/references/figurine.md).
+   - Inspect the saved `preview.webp` with `view_image` to check the shape and subject before replying. It does not show the model's colors or textures: never judge or describe them from it.
+   - When delivering the GLB file itself, report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and the credits actually charged as the service's response or receipt states them. The 108-credit estimate is only for the confirmation card and is never the charge: if neither states one, say the call was billed in Taku credits without quoting a number. A figurine app is delivered by its receipt instead, as `taku-figurine-3d` describes; keep these details out of that reply.
+7. **Figurine apps**: to turn a character from the user's picture into a figurine app end to end, use the built-in `taku-figurine-3d` skill from the start, as above. To package a GLB you already have as a standalone viewer with height, base and STL export, or to change an installed figurine's settings, follow [figurine apps](../taku-app-development/references/figurine.md).
 
 ## Error handling and safety
 

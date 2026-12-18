@@ -18,6 +18,7 @@ public final class NativeTurnSkillsTest {
     private static final String HIGGSFIELD = "taku-higgsfield";
     private static final String CLAW = "taku-sticker-claw";
     private static final String HYPER3D = "taku-hyper3d";
+    private static final String FIGURINE = "taku-figurine-3d";
     private static final String SPOTIFY = "taku-spotify";
     private static final String V1 = "---\nname: taku-open-access\ndescription: Old device access.\n---\nVersion one.\n";
     private static final String V2 = V1.replace("Old device access.", "New device access.") + "New command.\n";
@@ -25,7 +26,7 @@ public final class NativeTurnSkillsTest {
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings", "taku-slack",
             NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar",
-            "taku-tiktok", HYPER3D, CLAW, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
+            "taku-tiktok", HYPER3D, FIGURINE, CLAW, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -61,7 +62,7 @@ public final class NativeTurnSkillsTest {
     }
     private static String document(String name) throws IOException {
         if (!BUILTINS.contains(name) || name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS)
-                || name.equals("taku-calendar") || name.equals(HYPER3D) || name.equals(CLAW) || name.equals(SPOTIFY)) {
+                || name.equals("taku-calendar") || name.equals(HYPER3D) || name.equals(FIGURINE) || name.equals(CLAW) || name.equals(SPOTIFY)) {
             return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
@@ -207,6 +208,19 @@ public final class NativeTurnSkillsTest {
                 check(app.contains("Default to the built-in classic Claw Club")
                                 && !app.contains("Never replace this workflow with a template"),
                         "generic app development agrees with the sticker skill");
+            }
+            if (FIGURINE.equals(name)) {
+                int gate = installed.indexOf("FIGURINE_VIEW_STATUS=ready");
+                check(gate > 0 && installed.indexOf("APP_KIT_STATUS=ready") > 0
+                                && installed.contains("submit no `/rodin` or other\npaid call and promise no View")
+                                && gate < installed.indexOf("POST `/rodin`"),
+                        "figurine charging waits for both View and the app builder to be ready");
+            }
+            if (HYPER3D.equals(name)) {
+                int route = installed.indexOf("switch to the built-in `taku-figurine-3d` skill before submitting `/rodin`");
+                check(route > 0 && route < installed.indexOf("3. **Submit generation")
+                                && installed.contains("When delivering the GLB file itself, report the exact saved file paths"),
+                        "figurine requests route to the View preflight before any paid generation");
             }
             check(installed.equals(document(name)), "the packaged " + name + " skill is installed before the first turn");
             check(skill.getBoolean("enabled") && skill.getString("path").equals(body.getPath()),
@@ -571,6 +585,7 @@ public final class NativeTurnSkillsTest {
             installBuiltinOnNativeTurn(HIGGSFIELD);
             installBuiltinOnNativeTurn(MUSIC_WIDGETS);
             installBuiltinOnNativeTurn(HYPER3D);
+            installBuiltinOnNativeTurn(FIGURINE);
             installBuiltinOnNativeTurn(CLAW);
             installBuiltinOnNativeTurn(SPOTIFY);
             for (String method : List.of("turn/start", "thread/realtime/start")) {
