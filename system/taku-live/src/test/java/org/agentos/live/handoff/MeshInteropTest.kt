@@ -164,7 +164,10 @@ class MeshInteropTest {
             command("mode:silent")
             term = mac().optInt("term")
             assertTrue(a.node.transfer("", "", MAC_ID))
+            // Until the revert reaches it, the silent Mac still believes it holds the turn. It is not listening.
+            split = true
             waitFor("revert after silence") { mac().optInt("term") == term + 2 }
+            split = false
             held(a.id, label = "reverted after silence")
             assertFalse(mac().optBoolean("canAct"))
             command("mode:listening")
@@ -173,8 +176,11 @@ class MeshInteropTest {
             held(MAC_ID)
             b.node.onHost = { _, _ -> }
             val hosts = mac().optInt("hosts")
+            split = true // the same window, the other way round
             command("transfer:${b.id}")
             waitFor("Mac took the turn back from a silent phone") { mac().optInt("hosts") == hosts + 1 && mac().optString("role") == "host" }
+            waitFor("the silent phone heard the revert") { b.state.role == "standby" }
+            split = false
             b.node.onHost = { app, context ->
                 b.arrivals += "$app/$context"
                 if (app.isNotBlank()) b.node.result(true)
