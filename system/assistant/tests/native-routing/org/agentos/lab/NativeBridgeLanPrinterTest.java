@@ -13,7 +13,8 @@ import org.json.JSONObject;
 /**
  * lan_printer through the real NativeBridge: cards are confirmed only with a trusted UI voucher and
  * consumed once, the card marker must match the broker's private table, permission changes are
- * honoured at confirmation, and every end of a card deletes its staged file.
+ * honoured at confirmation, every end of a card deletes its staged file, and a conversation reaches
+ * only its own files.
  */
 public final class NativeBridgeLanPrinterTest {
     private static int checks;
@@ -72,6 +73,10 @@ public final class NativeBridgeLanPrinterTest {
         throw new AssertionError("no confirmation card was queued");
     }
 
+    private static JSONObject file(JSONObject target, Path path, String displayName) throws Exception {
+        return new JSONObject(target.toString()).put("path", path.toString()).put("display_name", displayName);
+    }
+
     private static JSONObject reply(int id) throws Exception {
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (!CodexAppServer.shared.replies.containsKey(id) && System.nanoTime() < end) Thread.sleep(10);
@@ -118,12 +123,15 @@ public final class NativeBridgeLanPrinterTest {
         CodexAppServer server = new CodexAppServer();
         CodexAppServer.shared = server;
         Path root = Files.createTempDirectory("nb-lan-printer").toRealPath();
+        // Every Codex thread runs with this shared cwd; the bridge never takes a caller's cwd as ownership.
         Path work = Files.createDirectories(root.resolve("work"));
+        Path tmp = Files.createDirectories(root.resolve("tmp"));
         staging = root.resolve("private/printer-uploads");
-        Path model = work.resolve("benchy.gcode");
+        GeneratedFiles files = new GeneratedFiles(root, 4, 1 << 20);
+        Path model = Files.createDirectories(files.printerWorkspace(THREAD)).resolve("benchy.gcode");
         Files.writeString(model, "G28\nG1 X10 Y10 F1500\n", StandardCharsets.US_ASCII);
-        LanPrinter.setSharedForTest(new LanPrinter(new GeneratedFiles(root, 4, 1 << 20), staging,
-                LanPrinter.DEFAULT_STAGING_BUDGET, true, Set::of, 2000, 5000, LanPrinter.BOOT_CLOCK));
+        LanPrinter.setSharedForTest(new LanPrinter(files, staging, LanPrinter.SESSION_STAGING_BUDGET, LanPrinter.TOTAL_STAGING_BUDGET,
+                true, Set::of, 2000, 5000, LanPrinter.BOOT_CLOCK));
         NativeBridge.UiVoucherVerifier previous = NativeBridge.uiVoucherVerifier;
         AtomicReference<String> voucher = new AtomicReference<>("");
         NativeBridge.uiVoucherVerifier = (key, thread, turn, decision, supplied) ->
@@ -347,6 +355,29 @@ public final class NativeBridgeLanPrinterTest {
             check(!foreign.getBoolean("success") && foreign.toString().contains("ATTACHMENT_UNKNOWN")
                     && sim.state().getInt("uploads") == uploadsBeforeAttachments + 2,
                     "another conversation cannot use a file this one attached");
+
+            // Both conversations share work/: the other one reaches neither this one's workspace nor the shared
+            // work/ and tmp/, before any request or staging; its own workspace and attachments still work.
+            Path sharedFile = Files.writeString(work.resolve("shared.gcode"), "G28\n");
+            Path tmpFile = Files.writeString(tmp.resolve("cube.gcode"), "G28\n");
+            int requests = sim.state().getInt("http_requests");
+            for (Path elsewhere : new Path[]{model, sharedFile, tmpFile}) {
+                JSONObject refused = reply(call(other, otherTurn, "upload", file(target, elsewhere, "")));
+                check(!refused.getBoolean("success") && refused.toString().contains("PATH_NOT_ALLOWED"),
+                        "the other conversation cannot upload " + elsewhere + ": " + refused);
+            }
+            check(sim.state().getInt("http_requests") == requests && stagedNow() == 0, "a refused path contacts no printer and stages nothing");
+            JSONObject ownWorkspace = reply(call(THREAD, background, "upload", file(target, model, "")));
+            Path otherModel = Files.writeString(Files.createDirectories(files.printerWorkspace(other)).resolve("benchy.gcode"), "G28\nG1 X3\n");
+            JSONObject otherWorkspace = reply(call(other, otherTurn, "upload", file(target, otherModel, "")));
+            Path otherAttachment = Files.writeString(stored.resolve(java.util.UUID.randomUUID().toString()), "G28\nG1 X4\n");
+            steer(other, otherTurn, new JSONArray().put(attachment(otherAttachment, "part.gcode", "text/x-gcode")), true, true);
+            JSONObject otherAttached = reply(call(other, otherTurn, "upload", file(target, otherAttachment, "part.gcode")));
+            check(ownWorkspace.getBoolean("success") && otherWorkspace.getBoolean("success") && otherAttached.getBoolean("success")
+                    && sim.state().getInt("uploads") == uploadsBeforeAttachments + 5,
+                    "each conversation uploads its own workspace files and attachments");
+            JSONObject status = reply(call(other, otherTurn, "status", target));
+            check(status.toString().contains(files.printerWorkspace(other).toString()), "status tells the conversation its own workspace");
             NativeBridge.threadAvailability(THREAD, "archived");
             check(NativeBridge.submittedAttachments(THREAD).isEmpty(), "archiving the conversation forgets its attachments");
             steer(THREAD, background, new JSONArray().put(attachment(benchy, "benchy.gcode", "text/x-gcode")), true, true);

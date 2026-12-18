@@ -16,28 +16,38 @@ conversation does not have `lan_printer`, ask the user to start a new conversati
 - Only plain addresses in 10.x, 172.16–31.x or 192.168.x are accepted. Host names (`octopi.local`),
   IPv6, URLs, this phone's own address and loopback are refused with `INVALID_TARGET`; ask for the
   numeric address instead of guessing.
-- Call `lan_printer.probe` first. It names the interface (Moonraker or OctoPrint) and its version.
+- Call `lan_printer.probe` first. It names the interface (Moonraker or OctoPrint) and its version,
+  and `workspace`: this conversation's own directory for printer files.
 
 ## Tools
 
 | Tool | Arguments | What happens |
 | --- | --- | --- |
-| `probe` | `host`, `port` | Reads which interface answers. Read-only. |
-| `status` | `host`, `port` | Reads the state (standby, printing, paused, complete, cancelled, error, offline) and the running job. Read-only. |
+| `probe` | `host`, `port` | Reads which interface answers, and returns `workspace`. Read-only. |
+| `status` | `host`, `port` | Reads the state (standby, printing, paused, complete, cancelled, error, offline), the running job and `workspace`. Read-only. |
 | `upload` | `host`, `port`, `path`, `display_name` | Uploads G-code (or, to OctoPrint only, an STL) without printing. In an ask-permission conversation the user confirms a card first. |
 | `print` | `host`, `port`, `path`, `display_name` | Uploads G-code and starts it. **Always** shows a native confirmation card. |
 | `cancel` | `host`, `port` | Stops the print running now. **Always** shows a native confirmation card naming that print. |
 
-- `path` is an absolute path under `/data/local/agentos/work/` or `/data/local/agentos/tmp/` (at most
-  100 MB), or the local path of a chat attachment (at most 20 MB).
+- `path` is one of two things:
+  - a chat attachment the user sent in this conversation: pass its local path as it is (at most 20 MB);
+  - a file this conversation made or copied: save it inside the `workspace` directory that `probe`
+    and `status` return (create it with `mkdir -p` first) and pass that path (at most 100 MB).
+  Any other path, including the shared `/data/local/agentos/work/` and `/data/local/agentos/tmp/`
+  and another conversation's workspace, is refused with `PATH_NOT_ALLOWED` before the printer is
+  contacted. Every conversation shares one `work/` directory with full file access, so this rule only
+  keeps conversations from sending each other's files by path; what protects the printer is the
+  confirmation card the user taps and the conversation's permission mode.
 - `display_name` (at most 255 characters) is the attachment's original file name exactly as the
   message names it (the `User-selected attachment:` line, for example `benchy.gcode`); attachments are
   stored without their extension. Pass `""` for workspace files. `ATTACHMENT_NAME_MISMATCH` means the
   name differs from the message; `ATTACHMENT_UNKNOWN` means no message in this conversation sent that
   attachment since Taku restarted: ask the user to attach the file again here.
-- The printer stores the file as `taku-<hash>.gcode` (or `.stl`). The card shows the original name,
-  size, SHA-256 and that remote name. A change to the file after the card appears never reaches the
-  printer: Taku sends the copy the card describes.
+- The printer stores the file under a new name for every upload or print,
+  `taku-<hash>-<random>.gcode` (or `.stl`). The card shows the original name, size, SHA-256 and that
+  remote name. A change to the file after the card appears never reaches the printer: Taku sends the
+  copy the card describes, and before starting a print it reads the printer's stored copy back and
+  checks its SHA-256.
 
 ## Rules
 
@@ -54,16 +64,21 @@ conversation does not have `lan_printer`, ask the user to start a new conversati
 - Never ask for, accept or store an API key. `PRINTER_AUTH_REQUIRED` means the printer needs a key:
   tell the user Taku supports only printers on the local network without a key, and that they must
   not paste a key into the chat.
-- `PRINT_OUTCOME_UNKNOWN`: the start or cancel was sent but its answer never arrived (a timeout or a
-  dropped connection), so it may have happened. Taku did not retry. Call `status` and report what it
-  shows; never send the print again on your own.
+- `PRINT_OUTCOME_UNKNOWN`: the start or cancel was sent, but its answer never arrived or could not be
+  confirmed (a timeout, a dropped connection, a server error or a garbled answer), so it may have
+  happened. Taku already read the printer's state once and put it in the error, and did not retry.
+  Report that to the user as it is; do not call `status` again on your own and never send the print
+  or cancel again on your own.
 - `STALE_TARGET` on cancel: a different print is running now than the card showed, or the printer
   cannot name the running print reliably (an OctoPrint print that is paused or reported without its
   file), so nothing was stopped. Read `status` and ask the user again, or have them stop it at the printer.
   Taku cannot stop an OctoPrint print in its first 5 seconds plus the printer's answer time: try again
   a few seconds later.
 - `PRINTER_BUSY`: wait until the printer is idle; `PRINTER_STATE_UNKNOWN`: the printer is offline,
-  in error or not ready; `PRINTER_CHECKSUM_MISMATCH` or `PRINTER_UPLOAD_UNVERIFIED`: the printer did
-  not hold the exact file, so nothing was printed.
+  in error or not ready; `PRINTER_CHECKSUM_MISMATCH`, `PRINTER_UPLOAD_UNVERIFIED` or
+  `PRINTER_FILE_CHANGED` (the printer's copy changed before the start): the printer did not hold the
+  exact file, so nothing was printed.
+- `STORAGE_FULL`: files waiting on cards fill the staging space (128 MiB per conversation, 256 MiB in
+  all); answer or cancel those cards first.
 - Report the printer's state in plain words. Keep remote paths, hashes and job ids out of the reply
   unless the user asks.

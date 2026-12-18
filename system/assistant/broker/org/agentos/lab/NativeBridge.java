@@ -1448,7 +1448,7 @@ final class NativeBridge {
    if(refusal!=null)return PhoneNativeTools.failure(refusal);
    if(!LanPrinterTools.changesPrinter(name)){
     try(CleanupWork.Held held=lock()){if(!phoneTurnActive(params))return null;}
-    return PhoneNativeTools.text(LanPrinterTools.read(LanPrinter.shared(),name,input,cancelled).toString());
+    return PhoneNativeTools.text(LanPrinterTools.read(LanPrinter.shared(),name,input,threadId,cancelled).toString());
    }
    if(LanPrinterTools.requiresConfirmation(mode,name)){
     try(CleanupWork.Held held=lock()){
@@ -1456,7 +1456,7 @@ final class NativeBridge {
      if(hasPhoneQuestion(threadId))return PhoneNativeTools.failure("Wait for the user to answer the current question before asking them to confirm this");
     }
    }
-   LanPrinter.Prepared prepared=LanPrinter.shared().prepare(name,input,attachments,cancelled);
+   LanPrinter.Prepared prepared=LanPrinter.shared().prepare(name,input,threadId,attachments,cancelled);
    boolean handedOffToCard=false;
    try{
     try(CleanupWork.Held held=lock()){

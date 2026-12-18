@@ -12,6 +12,7 @@ import java.net.NetworkInterface;
 import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.channels.Channels;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
@@ -27,6 +28,7 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -35,7 +37,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
@@ -51,17 +52,23 @@ import org.json.JSONTokener;
  * an API key. Every connection goes to an address that passed {@link #validateTarget}: a private
  * RFC 1918 IPv4 address the user gave, never this phone, never a host name, never a redirect.
  *
- * <p>A file is read from the agent's workspace or a composer attachment through {@link GeneratedFiles}
- * and streamed into broker-private staging, hashed as it is copied. The printer always receives that
- * snapshot under a name Taku chose, so a later change to the original never reaches the printer.
- * Writes (upload, print, cancel) to one printer run one at a time.
+ * <p>A file is read from this conversation's attachments or its own printer workspace through
+ * {@link GeneratedFiles} and streamed into broker-private staging, hashed as it is copied and counted
+ * against a {@link StagingBudget}. The printer always receives that snapshot under a fresh name Taku
+ * chose for this one action, so a later change to the original never reaches the printer, and a print
+ * starts only after the printer's stored copy was read back and hashed. Writes (upload, print, cancel)
+ * to one printer run one at a time.
  */
 final class LanPrinter {
     static final long WORK_FILE_LIMIT = 100_000_000L;
     static final long ATTACHMENT_LIMIT = 20_000_000L;
-    static final long DEFAULT_STAGING_BUDGET = 256L << 20;
+    /** What one conversation's staged files may hold, and what all of them together may. */
+    static final long SESSION_STAGING_BUDGET = 128L << 20, TOTAL_STAGING_BUDGET = 256L << 20;
+    /** The longest a print's read-back of the stored file may take before the print is refused. */
+    static final long READBACK_LIMIT_MS = 120_000;
     private static final int RESPONSE_LIMIT = 256 * 1024;
     private static final int SNIFF_BYTES = 64 * 1024;
+    private static final int CHUNK = 64 * 1024;
     private static final Set<String> GCODE = Set.of("gcode", "gco", "g");
     private static final Pattern DOTTED_DECIMAL =
             Pattern.compile("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})");
@@ -80,7 +87,8 @@ final class LanPrinter {
 
     /**
      * A request sent over an open connection whose answer never came (a timeout, a reset, an early
-     * end of stream): the printer may have received it and acted on it.
+     * end of stream) or, for a start or cancel, whose answer cannot be read as a definite outcome (a
+     * 5xx, a 2xx that is not exactly one JSON object or is too large): the printer may have acted on it.
      */
     static final class Unanswered extends Failure {
         Unanswered(String code, String message) {
@@ -149,6 +157,12 @@ final class LanPrinter {
 
     private record Reply(int status, JSONObject json) {}
 
+    /**
+     * Reads a non-redirect answer of [status]: [in] is the response body, or the error body for 4xx/5xx,
+     * and may be null. Every request runs through one {@link #send} and only its answer differs.
+     */
+    private interface Answer<T> { T read(int status, InputStream in) throws IOException; }
+
     /** A state read, between [sentMs] (before its first request) and [answeredMs] (after its last answer). */
     private record Reading(State state, long sentMs, long answeredMs) {}
 
@@ -163,7 +177,7 @@ final class LanPrinter {
                 current = shared;
                 if (current == null) {
                     shared = current = new LanPrinter(GeneratedFiles.DEVICE,
-                            Paths.get("/data/local/agentos/private/printer-uploads"), DEFAULT_STAGING_BUDGET,
+                            Paths.get("/data/local/agentos/private/printer-uploads"), SESSION_STAGING_BUDGET, TOTAL_STAGING_BUDGET,
                             false, LanPrinter::interfaceAddresses, 3000, 15000, BOOT_CLOCK);
                 }
             }
@@ -179,25 +193,24 @@ final class LanPrinter {
 
     private final GeneratedFiles files;
     private final Path stagingRoot;
-    private final long stagingBudget;
+    private final StagingBudget budget;
     private final boolean allowLoopbackForTest;
     private final Supplier<Set<String>> localAddresses;
     private final int connectTimeoutMs, readTimeoutMs;
     private final LongSupplier clockMs;
-    private final AtomicLong stagedBytes = new AtomicLong();
-    private final Set<Staged> live = ConcurrentHashMap.newKeySet();
     private final Map<String, ReentrantLock> writeLocks = new ConcurrentHashMap<>();
 
     /**
+     * [sessionBudget] and [totalBudget] bound the staged bytes of one conversation and of all of them.
      * [allowLoopbackForTest] admits exactly 127.0.0.1 so host tests can reach a local printer
      * simulator; it is a constructor argument only, never read from the environment. [clockMs] is a
      * monotonic millisecond clock that keeps counting in deep sleep, {@link #BOOT_CLOCK} outside tests.
      */
-    LanPrinter(GeneratedFiles files, Path stagingRoot, long stagingBudget, boolean allowLoopbackForTest,
+    LanPrinter(GeneratedFiles files, Path stagingRoot, long sessionBudget, long totalBudget, boolean allowLoopbackForTest,
                Supplier<Set<String>> localAddresses, int connectTimeoutMs, int readTimeoutMs, LongSupplier clockMs) {
         this.files = files;
         this.stagingRoot = stagingRoot;
-        this.stagingBudget = stagingBudget;
+        this.budget = new StagingBudget(sessionBudget, totalBudget);
         this.allowLoopbackForTest = allowLoopbackForTest;
         this.localAddresses = localAddresses;
         this.connectTimeoutMs = connectTimeoutMs;
@@ -271,31 +284,43 @@ final class LanPrinter {
 
     // org.json on Android throws the checked JSONException from put(); a printer's reply is read only
     // through opt* so a malformed answer is a protocol failure, never an exception from a getter.
-    JSONObject probe(JSONObject args, BooleanSupplier cancelled) throws Failure, JSONException {
+    // Both reads name [thread]'s printer workspace: where this conversation saves files it makes for a printer.
+    JSONObject probe(JSONObject args, String thread, BooleanSupplier cancelled) throws Failure, JSONException {
         exact(args, Set.of("host", "port"));
         Target target = validateTarget(args.opt("host"), args.opt("port"));
+        String workspace = workspace(thread).toString();
         Reply moonraker = send(target, "GET", "/server/info", null, cancelled);
         JSONObject server = moonraker.status() == 200 ? result(moonraker.json()) : null;
         if (server != null && server.has("klippy_state")) {
             return describe(target, Protocol.MOONRAKER).put("version", plain(server.optString("moonraker_version"), 60))
-                    .put("klippyState", plain(server.optString("klippy_state"), 30));
+                    .put("klippyState", plain(server.optString("klippy_state"), 30)).put("workspace", workspace);
         }
         Reply octoprint = send(target, "GET", "/api/version", null, cancelled);
         JSONObject version = octoprint.status() == 200 ? octoprint.json() : null;
         if (version != null && version.has("api") && version.has("server")) {
-            return describe(target, Protocol.OCTOPRINT).put("version", plain(version.optString("server"), 60));
+            return describe(target, Protocol.OCTOPRINT).put("version", plain(version.optString("server"), 60)).put("workspace", workspace);
         }
         throw new Failure("PRINTER_UNSUPPORTED", "No Moonraker or OctoPrint interface answered at " + target.label());
     }
 
-    JSONObject status(JSONObject args, BooleanSupplier cancelled) throws Failure, JSONException {
+    JSONObject status(JSONObject args, String thread, BooleanSupplier cancelled) throws Failure, JSONException {
         exact(args, Set.of("host", "port"));
         Target target = validateTarget(args.opt("host"), args.opt("port"));
+        String workspace = workspace(thread).toString();
         Protocol protocol = detect(target, cancelled);
         State state = state(target, protocol, cancelled);
         JSONObject out = describe(target, protocol).put("state", state.state()).put("stateText", state.text());
         if (state.job() != null) out.put("job", state.job().json());
-        return out;
+        return out.put("workspace", workspace);
+    }
+
+    /** The directory [thread]'s own files for a printer must be in; a blank thread has none. */
+    Path workspace(String thread) throws Failure {
+        try {
+            return files.printerWorkspace(thread);
+        } catch (IOException none) {
+            throw new Failure("PATH_NOT_ALLOWED", "This call has no conversation, so it has no printer workspace");
+        }
     }
 
     private Protocol detect(Target target, BooleanSupplier cancelled) throws Failure {
@@ -397,6 +422,11 @@ final class LanPrinter {
         final Target target;
         final Protocol protocol;
         final Staged staged;
+        /**
+         * The one name this action's file has on the printer, empty for cancel. The card, the upload, its
+         * check, the read-back, the start and the receipt all use it, so no other action's file is touched.
+         */
+        final String remoteName;
         final State observed;
         private final long observedSentMs, observedAnsweredMs;
         private boolean ran;
@@ -406,6 +436,7 @@ final class LanPrinter {
             this.target = target;
             this.protocol = protocol;
             this.staged = staged;
+            this.remoteName = staged == null ? "" : remoteName(staged);
             this.observed = observed.state();
             this.observedSentMs = observed.sentMs();
             this.observedAnsweredMs = observed.answeredMs();
@@ -414,7 +445,7 @@ final class LanPrinter {
         /** The printer's own path for the uploaded file, as its interface names it. */
         String remotePath() {
             if (staged == null) return observed.job() == null ? "" : observed.job().file();
-            return (protocol == Protocol.MOONRAKER ? "gcodes/" : "local/") + staged.remoteName();
+            return (protocol == Protocol.MOONRAKER ? "gcodes/" : "local/") + remoteName;
         }
 
         /**
@@ -435,6 +466,8 @@ final class LanPrinter {
             }
             try {
                 permit.check();
+                if (staged != null && !staged.live())
+                    throw new Failure("CANCELLED", "Taku released this file before it ran; nothing was sent to the printer");
                 switch (action) {
                     case "upload": return upload(this, cancelled);
                     case "print": return print(this, cancelled, permit);
@@ -465,16 +498,18 @@ final class LanPrinter {
     }
 
     /**
-     * Checks and stages a write. [attachments] are the files the user's own messages in this conversation
-     * attached, by canonical path, with the name each message gave: an attachment's type comes only from there.
+     * Checks and stages a write for conversation [thread]. [attachments] are the files the user's own
+     * messages in this conversation attached, by canonical path, with the name each message gave: an
+     * attachment's type comes only from there. The file's ownership is settled before any request reaches
+     * the printer and before anything is staged.
      */
-    Prepared prepare(String action, JSONObject args, Map<String, String> attachments, BooleanSupplier cancelled) throws Failure {
+    Prepared prepare(String action, JSONObject args, String thread, Map<String, String> attachments, BooleanSupplier cancelled) throws Failure {
         switch (action) {
             case "upload":
             case "print": {
                 exact(args, Set.of("host", "port", "path", "display_name"));
                 Target target = validateTarget(args.opt("host"), args.opt("port"));
-                Source source = source(args.opt("path"), args.opt("display_name"), attachments);
+                Source source = source(args.opt("path"), args.opt("display_name"), workspace(thread), attachments);
                 if (action.equals("print") && source.kind() != Kind.GCODE)
                     throw new Failure("PRINTER_NEEDS_GCODE", "Only sliced G-code (.gcode, .gco, .g) can be printed; slice the STL first");
                 Protocol protocol = detect(target, cancelled);
@@ -482,7 +517,7 @@ final class LanPrinter {
                     throw new Failure("PRINTER_NEEDS_GCODE", "Moonraker printers accept sliced G-code only; slice the STL first");
                 Reading reading = read(target, protocol, cancelled);
                 if (action.equals("print")) requireIdle(protocol, reading.state());
-                return new Prepared(action, target, protocol, stage(source, cancelled), reading);
+                return new Prepared(action, target, protocol, stage(source, thread, cancelled), reading);
             }
             case "cancel": {
                 exact(args, Set.of("host", "port"));
@@ -561,6 +596,13 @@ final class LanPrinter {
         return receipt(prepared).put("uploaded", true).put("verified", verified.equals("verified"));
     }
 
+    /**
+     * Uploads and checks the file, then reads the stored copy back and hashes it, and starts it only if
+     * those are still the bytes on the card. Permission and the turn are checked again on each side of
+     * the read-back, which can take long. Neither Moonraker nor OctoPrint can start a print on the
+     * condition that the file is unchanged, so a change during the read-back, or between it and the start
+     * request, can still go unseen: the protocols leave that race open.
+     */
     private JSONObject print(Prepared prepared, BooleanSupplier cancelled, Permit permit) throws Exception {
         requireIdle(prepared.protocol, state(prepared.target, prepared.protocol, cancelled));
         permit.check();
@@ -572,18 +614,80 @@ final class LanPrinter {
         requireIdle(prepared.protocol, state(prepared.target, prepared.protocol, cancelled));
         permit.check();
         if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped before the print started");
-        String name = prepared.staged.remoteName();
-        Reply reply;
-        try {
-            reply = prepared.protocol == Protocol.MOONRAKER
-                    ? sendJson(prepared.target, "/printer/print/start", new JSONObject().put("filename", name), cancelled)
-                    : sendJson(prepared.target, "/api/files/local/" + name, new JSONObject().put("command", "select").put("print", true), cancelled);
-        } catch (Unanswered unanswered) {
-            throw outcomeUnknown(prepared, "Starting the print", cancelled);
-        }
+        readBack(prepared, cancelled);
+        permit.check();
+        if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped before the print started");
+        String name = prepared.remoteName;
+        Reply reply = prepared.protocol == Protocol.MOONRAKER
+                ? write(prepared, "Starting the print", "/printer/print/start", new JSONObject().put("filename", name), cancelled)
+                : write(prepared, "Starting the print", "/api/files/local/" + segment(name),
+                        new JSONObject().put("command", "select").put("print", true), cancelled);
         if (reply.status() == 409) throw new Failure("PRINTER_BUSY", "The printer refused to start because it is busy");
         if (reply.status() != 200 && reply.status() != 204) throw unexpected(reply.status(), "start the print");
         return receipt(prepared).put("started", true);
+    }
+
+    /**
+     * Streams the printer's stored copy of this action's file from the address the card named and hashes
+     * it as it arrives, in chunks and never whole in memory, within {@link #READBACK_LIMIT_MS}. Only a
+     * complete HTTP 200 counts; the print is never started otherwise.
+     */
+    private void readBack(Prepared prepared, BooleanSupplier cancelled) throws Failure {
+        Staged staged = prepared.staged;
+        String path = (prepared.protocol == Protocol.MOONRAKER ? "/server/files/gcodes/" : "/downloads/files/local/") + segment(prepared.remoteName);
+        long deadline = clockMs.getAsLong() + READBACK_LIMIT_MS;
+        Answer<Void> digest = (status, in) -> {
+            if (status != 200 || in == null)
+                throw new Failure("PRINTER_UPLOAD_UNVERIFIED", "The printer did not return the uploaded file (HTTP " + status + "); the print was not started");
+            MessageDigest sha256 = sha256();
+            byte[] buffer = new byte[CHUNK];
+            long total = 0;
+            while (true) {
+                stillReading(deadline, cancelled);
+                int n;
+                try {
+                    n = in.read(buffer);
+                } catch (Failure failure) {
+                    throw failure;
+                } catch (IOException lost) {
+                    throw new Failure("PRINTER_UPLOAD_UNVERIFIED", "The printer's copy of the file could not be read back completely; the print was not started");
+                }
+                stillReading(deadline, cancelled);
+                if (n == -1) break;
+                total += n;
+                if (total > staged.size)
+                    throw new Failure("PRINTER_FILE_CHANGED", "The printer now holds a larger file under this name than Taku sent; the print was not started");
+                sha256.update(buffer, 0, n);
+            }
+            if (total != staged.size || !HexFormat.of().formatHex(sha256.digest()).equals(staged.sha256))
+                throw new Failure("PRINTER_FILE_CHANGED", "The printer now holds different bytes under this name than Taku sent; the print was not started");
+            return null;
+        };
+        try {
+            send(prepared.target, "GET", path, null, 0, null, "application/octet-stream, */*", digest, cancelled);
+        } catch (Unanswered lost) {
+            throw new Failure("PRINTER_UPLOAD_UNVERIFIED", "The printer's copy of the file could not be read back; the print was not started");
+        }
+    }
+
+    private void stillReading(long deadline, BooleanSupplier cancelled) throws Failure {
+        if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped before the print started");
+        if (clockMs.getAsLong() > deadline)
+            throw new Failure("PRINTER_UPLOAD_UNVERIFIED", "Reading the file back from the printer took longer than "
+                    + READBACK_LIMIT_MS / 1000 + " seconds; the print was not started");
+    }
+
+    private static MessageDigest sha256() throws Failure {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException unavailable) {
+            throw new Failure("STORAGE_ERROR", "SHA-256 is unavailable");
+        }
+    }
+
+    /** [name] as one URL path segment. Taku's remote names need no escaping; this keeps any name inside its segment. */
+    private static String segment(String name) {
+        return URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private JSONObject cancel(Prepared prepared, BooleanSupplier cancelled, Permit permit) throws Exception {
@@ -594,30 +698,60 @@ final class LanPrinter {
             throw new Failure("STALE_TARGET", "The print on the card is no longer the one running; nothing was cancelled");
         permit.check();
         if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped before the cancel was sent");
-        Reply reply;
-        try {
-            reply = prepared.protocol == Protocol.MOONRAKER
-                    ? sendJson(prepared.target, "/printer/print/cancel", new JSONObject(), cancelled)
-                    : sendJson(prepared.target, "/api/job", new JSONObject().put("command", "cancel"), cancelled);
-        } catch (Unanswered unanswered) {
-            throw outcomeUnknown(prepared, "Cancelling the print", cancelled);
-        }
+        Reply reply = prepared.protocol == Protocol.MOONRAKER
+                ? write(prepared, "Cancelling the print", "/printer/print/cancel", new JSONObject(), cancelled)
+                : write(prepared, "Cancelling the print", "/api/job", new JSONObject().put("command", "cancel"), cancelled);
         if (reply.status() == 409) throw new Failure("STALE_TARGET", "The printer had no print to cancel any more");
         if (reply.status() != 200 && reply.status() != 204) throw unexpected(reply.status(), "cancel the print");
         return receipt(prepared).put("cancelRequested", true);
     }
 
-    // A write whose answer never came may still have happened: report what the printer shows once, never retry.
-    // A connection that was never opened sent nothing and stays PRINTER_UNREACHABLE.
-    private Failure outcomeUnknown(Prepared prepared, String what, BooleanSupplier cancelled) {
+    /**
+     * Sends a start or cancel. Its answer is classified by status before any body is read: 200 or 204
+     * with no body or exactly one JSON object is done; 401/403, 409 and other 4xx are refusals whose body
+     * is never read; 3xx is refused as everywhere. Anything that cannot tell whether the printer acted (a
+     * 5xx, another 2xx, a 2xx body that is not JSON or is too large, a connection lost after it opened)
+     * is PRINT_OUTCOME_UNKNOWN.
+     */
+    private Reply write(Prepared prepared, String what, String path, JSONObject body, BooleanSupplier cancelled) throws Failure {
+        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        try {
+            return send(prepared.target, "POST", path, "application/json", bytes.length, out -> out.write(bytes),
+                    "application/json", LanPrinter::writeAnswer, cancelled);
+        } catch (Unanswered unconfirmed) {
+            throw outcomeUnknown(prepared, what, unconfirmed, cancelled);
+        }
+    }
+
+    private static Reply writeAnswer(int status, InputStream in) throws IOException {
+        if (status >= 500) throw new Unanswered("PRINTER_SERVER_ERROR", "the printer answered HTTP " + status);
+        if (status < 200 || status >= 300) return new Reply(status, null);
+        if (status != 200 && status != 204) throw new Unanswered("PRINTER_PROTOCOL_ERROR", "the printer answered HTTP " + status);
+        String text;
+        try {
+            text = in == null ? "" : bounded(in);
+        } catch (Failure tooLarge) {
+            throw new Unanswered("PRINTER_PROTOCOL_ERROR", "the printer's answer was too large");
+        }
+        if (text.isBlank()) return new Reply(status, null);
+        try {
+            return new Reply(status, strictObject(text));
+        } catch (Failure notJson) {
+            throw new Unanswered("PRINTER_PROTOCOL_ERROR", "the printer's answer was not valid JSON");
+        }
+    }
+
+    // A write whose outcome cannot be confirmed may still have happened: report what the printer shows once,
+    // never retry. A connection that was never opened sent nothing and stays PRINTER_UNREACHABLE.
+    private Failure outcomeUnknown(Prepared prepared, String what, Unanswered why, BooleanSupplier cancelled) {
         String seen;
         try {
             seen = "The printer now reports " + state(prepared.target, prepared.protocol, cancelled).state() + ".";
         } catch (Failure unreadable) {
             seen = "Its state could not be read.";
         }
-        return new Failure("PRINT_OUTCOME_UNKNOWN", what + " was sent, but the printer's answer never arrived. " + seen
-                + " Taku did not retry; check the printer before trying again");
+        return new Failure("PRINT_OUTCOME_UNKNOWN", what + " was sent, but the printer's answer never arrived or could not be confirmed ("
+                + why.getMessage() + "). " + seen + " Taku did not retry; check the printer before trying again");
     }
 
     private static JSONObject receipt(Prepared prepared) throws JSONException {
@@ -633,18 +767,18 @@ final class LanPrinter {
         Multipart form = new Multipart();
         if (prepared.protocol == Protocol.MOONRAKER) {
             form.field("root", "gcodes").field("checksum", staged.sha256);
-            form.file("file", staged, cancelled);
+            form.file("file", prepared.remoteName, staged, cancelled);
             Reply reply = send(prepared.target, "POST", "/server/files/upload", form, cancelled);
             if (reply.status() == 422) return "mismatch";
             if (reply.status() == 409) throw new Failure("PRINTER_BUSY", "The printer refused the upload because it is busy");
             if (reply.status() != 200 && reply.status() != 201) throw unexpected(reply.status(), "upload the file");
             JSONObject item = result(reply.json()) == null ? null : result(reply.json()).optJSONObject("item");
-            if (item == null || !staged.remoteName().equals(item.optString("path")))
+            if (item == null || !prepared.remoteName.equals(item.optString("path")))
                 throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer did not confirm the uploaded file name");
             // Moonraker compared our SHA-256 with what it stored and would have answered 422 otherwise.
             return "verified";
         }
-        form.file("file", staged, cancelled).field("select", "false").field("print", "false");
+        form.file("file", prepared.remoteName, staged, cancelled).field("select", "false").field("print", "false");
         Reply reply = send(prepared.target, "POST", "/api/files/local", form, cancelled);
         if (reply.status() == 415) {
             if (staged.kind == Kind.STL)
@@ -653,7 +787,7 @@ final class LanPrinter {
         }
         if (reply.status() == 409) throw new Failure("PRINTER_BUSY", "The printer refused the upload because it is busy");
         if (reply.status() != 200 && reply.status() != 201) throw unexpected(reply.status(), "upload the file");
-        Reply metadata = send(prepared.target, "GET", "/api/files/local/" + staged.remoteName(), null, cancelled);
+        Reply metadata = send(prepared.target, "GET", "/api/files/local/" + segment(prepared.remoteName), null, cancelled);
         JSONObject file = metadata.status() == 200 ? metadata.json() : null;
         if (file == null || !file.has("size") || string(file, "hash").isEmpty()) return "unverified";
         boolean same = file.optLong("size", -1) == staged.size && staged.sha1.equalsIgnoreCase(string(file, "hash"));
@@ -674,10 +808,11 @@ final class LanPrinter {
         final Kind kind;
         final String name, sourcePath, sha256, sha1;
         final long size;
-        private boolean released;
+        private final StagingBudget.Reservation reservation;
 
-        private Staged(Path path, Kind kind, String name, String sourcePath, long size, String sha256, String sha1) {
-            this.path = path;
+        private Staged(StagingBudget.Reservation reservation, Kind kind, String name, String sourcePath, long size, String sha256, String sha1) {
+            this.reservation = reservation;
+            this.path = reservation.file;
             this.kind = kind;
             this.name = name;
             this.sourcePath = sourcePath;
@@ -686,42 +821,182 @@ final class LanPrinter {
             this.sha1 = sha1;
         }
 
-        /** A name Taku controls: printers never see the user's file name. */
-        String remoteName() {
-            return "taku-" + sha256.substring(0, 16) + (kind == Kind.STL ? ".stl" : ".gcode");
+        /** Whether the file is still staged: neither released nor ended by {@link #releaseAll}. */
+        boolean live() {
+            return budget.live(reservation);
         }
 
-        synchronized void release() {
-            if (released) return;
-            released = true;
-            try {
-                Files.deleteIfExists(path);
-            } catch (IOException ignored) {
-                // Startup removes anything left behind.
+        /** Deletes the file and returns its bytes to the budget; any later call does nothing. */
+        void release() {
+            if (budget.claim(reservation)) budget.settle(reservation, delete(path));
+        }
+    }
+
+    /**
+     * A name Taku controls and chooses anew for every prepared action, so printers never see the user's
+     * file name and two actions never share a file on the printer: taku-, the content's SHA-256 prefix,
+     * 96 random bits, and the type's extension.
+     */
+    private static String remoteName(Staged staged) {
+        byte[] random = new byte[12];
+        RANDOM.nextBytes(random);
+        return "taku-" + staged.sha256.substring(0, 12) + "-" + HexFormat.of().formatHex(random) + (staged.kind == Kind.STL ? ".stl" : ".gcode");
+    }
+
+    /**
+     * The bytes staged files may hold: [sessionLimit] for one conversation and [totalLimit] in all, with
+     * files that could not be deleted still counted. Room is reserved before the first byte is copied and
+     * tracked from then on. Its monitor is a leaf lock: it only counts and records, never touches a file
+     * or the network and never calls back, and nothing else is locked while it is held.
+     */
+    static final class StagingBudget {
+        private final long sessionLimit, totalLimit;
+        private final Map<String, Long> byOwner = new HashMap<>();
+        private final Set<Reservation> open = new HashSet<>();
+        private long reserved, leftover;
+
+        StagingBudget(long sessionLimit, long totalLimit) {
+            this.sessionLimit = sessionLimit;
+            this.totalLimit = totalLimit;
+        }
+
+        /**
+         * Room for one file of [bytes] for [owner], to be written at [file]. It is copying until committed;
+         * ended once released or once {@link #endAll} revoked it; claimed by the one caller that deletes
+         * its file and settles it.
+         */
+        final class Reservation {
+            final String owner;
+            final long bytes;
+            final Path file;
+            private boolean copying = true, ended, claimed;
+
+            private Reservation(String owner, long bytes, Path file) {
+                this.owner = owner;
+                this.bytes = bytes;
+                this.file = file;
             }
-            stagedBytes.addAndGet(-size);
-            live.remove(this);
+        }
+
+        synchronized Reservation reserve(String owner, long bytes, Path file) throws Failure {
+            long mine = byOwner.getOrDefault(owner, 0L);
+            if (mine + bytes > sessionLimit)
+                throw new Failure("STORAGE_FULL", "This conversation's printer files waiting to run fill its " + mib(sessionLimit)
+                        + " of staging; answer or cancel them first");
+            if (reserved + leftover + bytes > totalLimit)
+                throw new Failure("STORAGE_FULL", "Printer files waiting to run fill Taku's " + mib(totalLimit) + " of staging; try again later");
+            Reservation reservation = new Reservation(owner, bytes, file);
+            byOwner.put(owner, mine + bytes);
+            reserved += bytes;
+            open.add(reservation);
+            return reservation;
+        }
+
+        private static String mib(long bytes) {
+            return (bytes >> 20) + " MiB";
+        }
+
+        /** Whether a copy may still go on: false once {@link #endAll} revoked its reservation. */
+        synchronized boolean copying(Reservation reservation) {
+            return !reservation.ended;
+        }
+
+        /** Marks the copy complete; false when {@link #endAll} revoked it meanwhile, so it must not be used. */
+        synchronized boolean commit(Reservation reservation) {
+            if (reservation.ended) return false;
+            reservation.copying = false;
+            return true;
+        }
+
+        synchronized boolean live(Reservation reservation) {
+            return !reservation.ended && !reservation.copying;
+        }
+
+        /** True for exactly one caller, which must then delete the file and {@link #settle} it. */
+        synchronized boolean claim(Reservation reservation) {
+            if (reservation.claimed) return false;
+            reservation.claimed = reservation.ended = true;
+            open.remove(reservation);
+            return true;
+        }
+
+        /** Returns a claimed reservation's bytes; a file that could not be deleted keeps counting in the total. */
+        synchronized void settle(Reservation reservation, boolean deleted) {
+            long mine = byOwner.getOrDefault(reservation.owner, 0L) - reservation.bytes;
+            if (mine > 0) byOwner.put(reservation.owner, mine);
+            else byOwner.remove(reservation.owner);
+            reserved -= reservation.bytes;
+            if (!deleted) leftover += reservation.bytes;
+        }
+
+        /**
+         * Revokes every reservation at once and claims the committed ones, which the caller deletes and
+         * settles outside this lock. A copy still running sees its reservation ended at its next chunk or
+         * at commit, and deletes and settles its own file.
+         */
+        synchronized List<Reservation> endAll() {
+            List<Reservation> committed = new ArrayList<>();
+            for (Reservation reservation : open) {
+                reservation.ended = true;
+                if (!reservation.copying) {
+                    reservation.claimed = true;
+                    committed.add(reservation);
+                }
+            }
+            open.removeAll(committed);
+            return committed;
+        }
+
+        /** The bytes of files a previous process left that could not be deleted. */
+        synchronized void leftovers(long bytes) {
+            leftover = bytes;
+        }
+
+        synchronized long used() {
+            return reserved + leftover;
+        }
+
+        synchronized long used(String owner) {
+            return byOwner.getOrDefault(owner, 0L);
+        }
+    }
+
+    StagingBudget budget() {
+        return budget;
+    }
+
+    private static boolean delete(Path file) {
+        try {
+            Files.deleteIfExists(file);
+            return true;
+        } catch (IOException kept) {
+            return false;
         }
     }
 
     /** The longest attachment name the composer accepts, so the longest display_name. */
     static final int DISPLAY_NAME_LIMIT = 255;
 
-    private Source source(Object rawPath, Object rawDisplayName, Map<String, String> attachments) throws Failure {
+    /**
+     * The file a write names: an attachment of this conversation, or a file inside [workspace], this
+     * conversation's printer workspace. Nothing else under the shared work/ or tmp/ is accepted.
+     */
+    private Source source(Object rawPath, Object rawDisplayName, Path workspace, Map<String, String> attachments) throws Failure {
         if (!(rawPath instanceof String path) || !(rawDisplayName instanceof String displayName))
             throw new Failure("INVALID_ARGUMENT", "path and display_name must be strings");
         if (displayName.length() > DISPLAY_NAME_LIMIT)
             throw new Failure("INVALID_ARGUMENT", "display_name is longer than " + DISPLAY_NAME_LIMIT + " characters");
         GeneratedFiles.FileRef file;
         try {
-            file = files.agentFile(path, WORK_FILE_LIMIT, ATTACHMENT_LIMIT);
+            file = files.agentFile(path, workspace, WORK_FILE_LIMIT, ATTACHMENT_LIMIT);
         } catch (NoSuchFileException missing) {
             throw new Failure("FILE_NOT_FOUND", "The file does not exist");
         } catch (IOException refused) {
             String code = refused.getMessage() != null && refused.getMessage().matches("[A-Z_]+") ? refused.getMessage() : "PATH_NOT_ALLOWED";
             throw new Failure(code, code.equals("INVALID_FILE_SIZE")
                     ? "The file is empty or larger than the limit (attachments 20 MB, workspace files 100 MB)"
-                    : "The file must be a regular file under /data/local/agentos/work, /data/local/agentos/tmp or a chat attachment");
+                    : "The file must be a chat attachment of this conversation or a regular file inside this conversation's printer workspace "
+                    + workspace + "; the shared /data/local/agentos/work and /data/local/agentos/tmp are refused");
         }
         String name = file.path().getFileName().toString();
         // An attachment is stored under a random UUID without its extension. Its type comes only from
@@ -746,16 +1021,14 @@ final class LanPrinter {
         return dot <= 0 || dot == name.length() - 1 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
     }
 
-    private Staged stage(Source source, BooleanSupplier cancelled) throws Failure {
+    /** Copies [source] into staging for [owner], within the budget reserved before its first byte. */
+    private Staged stage(Source source, String owner, BooleanSupplier cancelled) throws Failure {
         long size = source.file().size();
-        if (stagedBytes.addAndGet(size) > stagingBudget) {
-            stagedBytes.addAndGet(-size);
-            throw new Failure("STORAGE_FULL", "Too many printer files are waiting for confirmation; answer or cancel them first");
-        }
-        Path dest = null;
+        StagingBudget.Reservation reservation = budget.reserve(owner, size, stagingRoot.resolve(UUID.randomUUID() + ".part"));
+        Path dest = reservation.file;
         boolean kept = false;
         try {
-            dest = stagingDirectory().resolve(UUID.randomUUID() + ".part");
+            stagingDirectory();
             MessageDigest sha256 = MessageDigest.getInstance("SHA-256"), sha1 = MessageDigest.getInstance("SHA-1");
             ByteArrayOutputStream head = new ByteArrayOutputStream();
             boolean text = true;
@@ -764,10 +1037,11 @@ final class LanPrinter {
                  OutputStream out = Channels.newOutputStream(Files.newByteChannel(dest,
                          Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS),
                          PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))))) {
-                byte[] buffer = new byte[64 * 1024];
+                byte[] buffer = new byte[CHUNK];
                 int n;
                 while ((n = in.read(buffer)) != -1) {
                     if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped while the file was being prepared");
+                    if (!budget.copying(reservation)) throw new Failure("CANCELLED", "Taku stopped preparing printer files");
                     total += n;
                     if (total > size) throw new Failure("FILE_CHANGED", "The file changed while it was being read; try again");
                     sha256.update(buffer, 0, n);
@@ -784,9 +1058,9 @@ final class LanPrinter {
             files.unchanged(source.file());
             checkContent(source.kind(), head.toByteArray(), text, size);
             HexFormat hex = HexFormat.of();
-            Staged staged = new Staged(dest, source.kind(), source.name(), source.file().path().toString(), size,
+            Staged staged = new Staged(reservation, source.kind(), source.name(), source.file().path().toString(), size,
                     hex.formatHex(sha256.digest()), hex.formatHex(sha1.digest()));
-            live.add(staged);
+            if (!budget.commit(reservation)) throw new Failure("CANCELLED", "Taku stopped preparing printer files");
             kept = true;
             return staged;
         } catch (Failure failure) {
@@ -797,10 +1071,8 @@ final class LanPrinter {
         } catch (Exception unavailable) {
             throw new Failure("STORAGE_ERROR", "The file could not be prepared for the printer");
         } finally {
-            if (!kept) {
-                stagedBytes.addAndGet(-size);
-                if (dest != null) try { Files.deleteIfExists(dest); } catch (IOException ignored) { /* Startup cleans up. */ }
-            }
+            // An uncommitted copy is never claimed by releaseAll: this is the one place that deletes its file.
+            if (!kept && budget.claim(reservation)) budget.settle(reservation, delete(dest));
         }
     }
 
@@ -832,7 +1104,7 @@ final class LanPrinter {
         throw new Failure("FILE_NOT_STL", "The file is not an STL model");
     }
 
-    private Path stagingDirectory() throws IOException {
+    private void stagingDirectory() throws IOException {
         if (!Files.exists(stagingRoot, LinkOption.NOFOLLOW_LINKS)) {
             Files.createDirectories(stagingRoot.getParent());
             try {
@@ -843,22 +1115,34 @@ final class LanPrinter {
         }
         if (!Files.isDirectory(stagingRoot, LinkOption.NOFOLLOW_LINKS) || !stagingRoot.toRealPath().equals(stagingRoot))
             throw new IOException("STORAGE_ERROR");
-        return stagingRoot;
     }
 
-    /** Deletes every staged file: the runtime closed, so no card that held one can be confirmed. */
+    /**
+     * Ends every staged file: the runtime closed, so no card that held one can be confirmed. The budget
+     * revokes them all under its lock first, so a copy still running cannot register its file afterwards;
+     * the files are deleted outside it.
+     */
     void releaseAll() {
-        for (Staged staged : new ArrayList<>(live)) staged.release();
+        for (StagingBudget.Reservation ended : budget.endAll()) budget.settle(ended, delete(ended.file));
     }
 
-    /** Deletes files a previous broker process staged: no card that held them survives a restart. */
+    /**
+     * Deletes files a previous broker process staged: no card that held them survives a restart. The
+     * bytes of any it cannot delete stay counted against the total budget.
+     */
     void removeLeftovers() {
         if (!Files.isDirectory(stagingRoot, LinkOption.NOFOLLOW_LINKS)) return;
+        long kept = 0;
         try (DirectoryStream<Path> children = Files.newDirectoryStream(stagingRoot)) {
-            for (Path child : children) if (Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(child);
+            for (Path child : children) {
+                if (!Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) continue;
+                long size = Files.size(child);
+                if (!delete(child)) kept += size;
+            }
         } catch (IOException ignored) {
             // A later stage still refuses a directory it cannot use.
         }
+        budget.leftovers(kept);
     }
 
     // ---------------------------------------------------------------- HTTP
@@ -883,11 +1167,11 @@ final class LanPrinter {
             return this;
         }
 
-        Multipart file(String name, Staged staged, BooleanSupplier cancelled) {
+        Multipart file(String name, String remoteName, Staged staged, BooleanSupplier cancelled) {
             this.file = staged;
             this.cancelled = cancelled;
             fileHeader = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"; filename=\""
-                    + staged.remoteName() + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
+                    + remoteName + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
             return this;
         }
 
@@ -907,7 +1191,7 @@ final class LanPrinter {
             out.write(fileHeader);
             long written = 0;
             try (InputStream in = Files.newInputStream(file.path, LinkOption.NOFOLLOW_LINKS)) {
-                byte[] buffer = new byte[64 * 1024];
+                byte[] buffer = new byte[CHUNK];
                 int n;
                 while ((n = in.read(buffer)) != -1) {
                     if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped during the upload");
@@ -924,17 +1208,28 @@ final class LanPrinter {
     }
 
     private Reply send(Target target, String method, String path, Multipart form, BooleanSupplier cancelled) throws Failure {
-        return form == null ? send(target, method, path, null, 0, null, cancelled)
-                : send(target, method, path, form.contentType(), form.length(), form::write, cancelled);
+        return form == null ? send(target, method, path, null, 0, null, "application/json", LanPrinter::jsonAnswer, cancelled)
+                : send(target, method, path, form.contentType(), form.length(), form::write, "application/json", LanPrinter::jsonAnswer, cancelled);
     }
 
-    private Reply sendJson(Target target, String path, JSONObject body, BooleanSupplier cancelled) throws Failure {
-        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-        return send(target, "POST", path, "application/json", bytes.length, out -> out.write(bytes), cancelled);
+    // An answer of at most RESPONSE_LIMIT bytes: a 2xx must be empty or one JSON object; an error body that is not JSON is ignored.
+    private static Reply jsonAnswer(int status, InputStream in) throws IOException {
+        String text = in == null ? "" : bounded(in);
+        if (text.isBlank()) return new Reply(status, null);
+        try {
+            return new Reply(status, strictObject(text));
+        } catch (Failure notJson) {
+            if (status >= 200 && status < 300) throw notJson;
+            return new Reply(status, null);
+        }
     }
 
-    private Reply send(Target target, String method, String path, String contentType, long length, Body body,
-                       BooleanSupplier cancelled) throws Failure {
+    /**
+     * The one way a request reaches a printer: [target] passes the network guard again, no proxy, no
+     * redirect, fixed timeouts, no API key. [answer] reads the body of any status but 3xx, 401 and 403.
+     */
+    private <T> T send(Target target, String method, String path, String contentType, long length, Body body,
+                       String accept, Answer<T> answer, BooleanSupplier cancelled) throws Failure {
         // Every connection passes the one guard again: no request reaches an address it did not admit.
         Target checked = validateTarget(target.host(), target.port());
         if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped; nothing more was sent to the printer");
@@ -950,7 +1245,7 @@ final class LanPrinter {
             connection.setUseCaches(false);
             connection.setConnectTimeout(connectTimeoutMs);
             connection.setReadTimeout(readTimeoutMs);
-            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Accept", accept);
             if (body != null) {
                 connection.setDoOutput(true);
                 connection.setFixedLengthStreamingMode(length);
@@ -974,20 +1269,12 @@ final class LanPrinter {
                 throw new Failure("PRINTER_REDIRECT_REFUSED", "The printer answered with a redirect, which Taku does not follow");
             if (status == 401 || status == 403)
                 throw new Failure("PRINTER_AUTH_REQUIRED", "This printer requires an API key. Taku only works with printers on the local network that need no key; never paste a key into the chat");
-            String text;
             try (InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
-                text = in == null ? "" : bounded(in);
+                return answer.read(status, in);
             } catch (Failure failure) {
                 throw failure;
             } catch (IOException lost) {
                 throw unanswered(checked, lost);
-            }
-            if (text.isBlank()) return new Reply(status, null);
-            try {
-                return new Reply(status, strictObject(text));
-            } catch (Failure notJson) {
-                if (status >= 200 && status < 300) throw notJson;
-                return new Reply(status, null);
             }
         } finally {
             connection.disconnect();

@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.channels.Channels;
 import java.nio.channels.SeekableByteChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
@@ -33,7 +34,7 @@ final class GeneratedFiles {
     private static final long IMAGE_LIMIT = 16L << 20, SOURCE_LIMIT = 24L << 20;
     /** ComposerAttachments stores every attachment under a fresh {@code UUID.randomUUID()}. */
     private static final Pattern ATTACHMENT_ID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
-    private final Path root, work, tmp, generated, input, attachments;
+    private final Path root, work, printerWorkspaces, generated, input, attachments;
     private final File ledgerFile;
     private final int cropCount;
     private final long cropBytes;
@@ -41,7 +42,7 @@ final class GeneratedFiles {
     GeneratedFiles(Path root, int cropCount, long cropBytes) {
         this.root = root;
         work = root.resolve("work");
-        tmp = root.resolve("tmp");
+        printerWorkspaces = work.resolve("printer-workspaces");
         generated = work.resolve("3d");
         input = generated.resolve("input");
         attachments = root.resolve("runtime/composer-attachments");
@@ -104,18 +105,45 @@ final class GeneratedFiles {
     record FileRef(Path path, Object key, long size, FileTime modified) {}
 
     /**
-     * A file the agent names for a broker tool to read: a regular file reached without links under
-     * work/ or tmp/ (at most [workLimit] bytes), or a composer attachment (at most [attachmentLimit]).
-     * Reading it later fails if it is no longer this file.
+     * The directory under work/ where [thread]'s printer files belong:
+     * work/printer-workspaces/t-<first 24 hex digits of SHA-256(thread)>. It follows from the trusted
+     * thread id alone, so it is the same after a broker restart and needs no table; two conversations
+     * never share one. A blank thread id has none.
      */
-    FileRef agentFile(String raw, long workLimit, long attachmentLimit) throws IOException {
+    Path printerWorkspace(String thread) throws IOException {
+        if (thread == null || thread.isBlank()) throw new IOException("PATH_NOT_ALLOWED");
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(thread.getBytes(StandardCharsets.UTF_8));
+            return printerWorkspaces.resolve("t-" + HexFormat.of().formatHex(digest).substring(0, 24));
+        } catch (java.security.NoSuchAlgorithmException unavailable) {
+            throw new IOException("PATH_NOT_ALLOWED", unavailable);
+        }
+    }
+
+    /**
+     * A file the agent names for a broker tool to read: a composer attachment (at most [attachmentLimit]
+     * bytes; the caller still checks that this conversation attached it), or a regular file reached
+     * without links strictly inside [workspaceRoot] (at most [workLimit]), a directory strictly under
+     * work/ other than work/ itself. Reading it later fails if it is no longer this file.
+     *
+     * <p>Ownership contract: every Codex thread runs with the shared cwd work/ and the
+     * danger-full-access sandbox, so the file system gives conversations no isolation of their own and
+     * the caller's cwd proves nothing. A broker tool therefore accepts only this conversation's
+     * attachments or its own workspace (see {@link #printerWorkspace}), never the shared work/ or tmp/.
+     * This keeps one conversation from naming another's files by path; it does not stop a shell in
+     * another conversation from writing into this workspace. The real boundary for a physical action
+     * stays the trusted UI confirmation card and the conversation's permission mode.
+     */
+    FileRef agentFile(String raw, Path workspaceRoot, long workLimit, long attachmentLimit) throws IOException {
         Path source = path(raw);
         if (attachments.equals(source.getParent())) {
             if (!ATTACHMENT_ID.matcher(source.getFileName().toString()).matches()) throw new IOException("PATH_NOT_ALLOWED");
             return inspect(source, attachmentLimit);
         }
-        boolean workspace = source.startsWith(work) && !source.equals(work) || source.startsWith(tmp) && !source.equals(tmp);
-        if (!workspace) throw new IOException("PATH_NOT_ALLOWED");
+        boolean ownWorkspace = workspaceRoot != null && workspaceRoot.isAbsolute() && workspaceRoot.equals(workspaceRoot.normalize())
+                && workspaceRoot.startsWith(work) && !workspaceRoot.equals(work)
+                && source.startsWith(workspaceRoot) && !source.equals(workspaceRoot);
+        if (!ownWorkspace) throw new IOException("PATH_NOT_ALLOWED");
         return inspect(source, workLimit);
     }
 

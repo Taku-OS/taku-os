@@ -11,6 +11,13 @@ import org.json.JSONObject;
  * The model's {@code lan_printer} tools: probe and status read a printer, upload sends it a file,
  * print uploads and starts G-code, cancel stops the running print. Upload asks first unless the
  * conversation runs with full permission; print and cancel always show a native confirmation card.
+ *
+ * <p>Files: Codex runs every conversation in the shared /data/local/agentos/work with the
+ * danger-full-access sandbox, so the file system does not separate conversations. Upload and print
+ * therefore take only this conversation's chat attachments or files inside its own printer workspace,
+ * the {@code workspace} probe and status report; the shared work/ and tmp/ are refused. That stops one
+ * conversation from naming another's files; the boundary for anything physical remains the trusted
+ * confirmation card and the conversation's permission mode.
  */
 final class LanPrinterTools {
     static final String NAMESPACE = "lan_printer";
@@ -21,10 +28,11 @@ final class LanPrinterTools {
         JSONArray tools = new JSONArray();
         tools.put(tool("probe",
                 "Check which printer interface (Moonraker/Klipper or OctoPrint) answers at a private IPv4 address and port the user gave. "
-                        + "Does not scan the network. Read-only.",
+                        + "Does not scan the network. Read-only. Also returns workspace: this conversation's directory for files it makes for a printer.",
                 target()));
         tools.put(tool("status",
-                "Read a local-network 3D printer's state (standby, printing, paused, complete, cancelled, error, offline) and its running job. Read-only.",
+                "Read a local-network 3D printer's state (standby, printing, paused, complete, cancelled, error, offline) and its running job. "
+                        + "Read-only. Also returns workspace, as probe does.",
                 target()));
         tools.put(tool("upload",
                 "Upload a G-code file (or, to OctoPrint only, an STL) to the printer without printing. "
@@ -42,7 +50,9 @@ final class LanPrinterTools {
                 .put("type", "namespace")
                 .put("name", NAMESPACE)
                 .put("description", "3D printers on the phone's local network (Moonraker or OctoPrint without an API key), "
-                        + "addressed by the private IPv4 address and port the user gives.")
+                        + "addressed by the private IPv4 address and port the user gives. A file to send is a chat attachment of this "
+                        + "conversation or a file saved inside the workspace directory probe and status return; the shared "
+                        + "/data/local/agentos/work and /data/local/agentos/tmp are refused.")
                 .put("tools", tools);
     }
 
@@ -57,7 +67,8 @@ final class LanPrinterTools {
     private static JSONObject file(JSONObject properties) throws Exception {
         return properties
                 .put("path", new JSONObject().put("type", "string").put("maxLength", 1024)
-                        .put("description", "Absolute path under /data/local/agentos/work, /data/local/agentos/tmp or a chat attachment path"))
+                        .put("description", "Absolute path of a chat attachment of this conversation, or of a file inside the workspace directory "
+                                + "probe and status return. Other paths under /data/local/agentos/work and /data/local/agentos/tmp are refused"))
                 .put("display_name", new JSONObject().put("type", "string").put("maxLength", LanPrinter.DISPLAY_NAME_LIMIT)
                         .put("description", "The attachment's original file name when path is a chat attachment, otherwise empty string"));
     }
@@ -136,9 +147,10 @@ final class LanPrinterTools {
         };
     }
 
-    static JSONObject read(LanPrinter printer, String action, JSONObject input, BooleanSupplier cancelled) throws Exception {
-        return action.equals("probe") ? printer.probe(input, cancelled) : printer.status(input, cancelled);
+    static JSONObject read(LanPrinter printer, String action, JSONObject input, String thread, BooleanSupplier cancelled) throws Exception {
+        return action.equals("probe") ? printer.probe(input, thread, cancelled) : printer.status(input, thread, cancelled);
     }
+
 
     /** The card for a prepared write: at most eight facts, every one taken from what will run. */
     static JSONObject card(LanPrinter.Prepared prepared) throws Exception {
