@@ -60,28 +60,90 @@ check_figurine_delivery() {
   command -v content >/dev/null && command -v timeout >/dev/null || figurine_view_unsupported assistant
   reply=$(timeout 5 content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
     --method nativeFigurineDelivery --arg '{}' </dev/null 2>/dev/null) || figurine_view_unsupported assistant
-  # The gateway's envelope on one line; Android's JSON writes each slash as \/.
-  json=$(printf '%s\n' "$reply" | sed -n 's/^Result: Bundle\[{result=\(.*\)}\]$/\1/p' | sed 's|\\/|/|g')
-  case "$json" in
-    '{"ok":true,"result":{'*'}}') ;;
+  # The gateway's envelope is one line of JSON. It is parsed whole, so a name only counts as an
+  # action inside result.actions, and anything that is not one JSON object answers "assistant".
+  delivery=$(printf '%s\n' "$reply" | sed -n 's/^Result: Bundle\[{result=\(.*\)}\]$/\1/p' | awk '
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    function space() { while (pos <= n && index(" \t\r\n", substr(s, pos, 1))) pos++ }
+    # Decodes one JSON string; Android writes each slash as \/. Other escapes stay as written, so
+    # they never equal an expected name.
+    function string_at(   out, c, e) {
+      pos++
+      while (pos <= n) {
+        c = substr(s, pos, 1)
+        if (c == "\"") { pos++; return out }
+        if (c != "\\") { out = out c; pos++; continue }
+        e = substr(s, pos + 1, 1)
+        if (e == "/" || e == "\"" || e == "\\") { out = out e; pos += 2 }
+        else if (e != "" && index("bfnrt", e)) { out = out "\\" e; pos += 2 }
+        else if (e == "u" && substr(s, pos + 2, 4) ~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) {
+          out = out "\\u" substr(s, pos + 2, 4); pos += 6
+        } else break
+      }
+      bad = 1
+    }
+    # Records each value at its path (keys and indexes joined by SUBSEP) as kind[path] and text[path].
+    function value_at(path,   c, key, member, i) {
+      space(); c = substr(s, pos, 1)
+      if (c == "{") {
+        kind[path] = "object"; pos++; space()
+        if (substr(s, pos, 1) == "}") { pos++; space(); return }
+        while (!bad) {
+          if (substr(s, pos, 1) != "\"") { bad = 1; return }
+          key = string_at(); member = path SUBSEP key
+          if (bad || index(key, SUBSEP) || (member in kind)) { bad = 1; return }
+          space(); if (substr(s, pos, 1) != ":") { bad = 1; return }
+          pos++; value_at(member); if (bad) return
+          c = substr(s, pos, 1); pos++
+          if (c == "}") { space(); return }
+          if (c != ",") { bad = 1; return }
+          space()
+        }
+      } else if (c == "[") {
+        kind[path] = "array"; size[path] = 0; pos++; space()
+        if (substr(s, pos, 1) == "]") { pos++; space(); return }
+        while (!bad) {
+          value_at(path SUBSEP (++i)); if (bad) return
+          size[path] = i; c = substr(s, pos, 1); pos++
+          if (c == "]") { space(); return }
+          if (c != ",") { bad = 1; return }
+        }
+      } else if (c == "\"") {
+        text[path] = string_at(); kind[path] = "string"
+      } else if (substr(s, pos, 4) == "true" || substr(s, pos, 4) == "null") {
+        kind[path] = substr(s, pos, 4); pos += 4
+      } else if (substr(s, pos, 5) == "false") {
+        kind[path] = "false"; pos += 5
+      } else if (match(substr(s, pos), /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?/)) {
+        kind[path] = "number"; text[path] = substr(s, pos, RLENGTH); pos += RLENGTH
+      } else bad = 1
+      space()
+    }
+    function has_action(name,   list, i) {
+      list = SUBSEP "result" SUBSEP "actions"
+      for (i = 1; i <= size[list]; i++) if (kind[list SUBSEP i] == "string" && text[list SUBSEP i] == name) return 1
+      return 0
+    }
+    END {
+      n = length(s); pos = 1
+      if (n) value_at("")
+      result = SUBSEP "result"
+      if (!n || bad || pos <= n || kind[""] != "object" || kind[SUBSEP "ok"] != "true" || kind[result] != "object") {
+        print "assistant"
+      } else if (kind[result SUBSEP "chatCard"] == "false") {
+        print "chat"
+      } else if (kind[result SUBSEP "chatCard"] == "true" && kind[result SUBSEP "contractVersion"] == "number" &&
+        text[result SUBSEP "contractVersion"] == "1" && kind[result SUBSEP "ready"] == "true" &&
+        kind[result SUBSEP "actions"] == "array" &&
+        has_action("figurine/read") && has_action("figurine/view") && has_action("figurine/island")) {
+        print "ready"
+      } else print "assistant"
+    }') || figurine_view_unsupported assistant
+  case "$delivery" in
+    ready) echo 'FIGURINE_VIEW_STATUS=ready';;
+    chat) figurine_view_unsupported chat;;
     *) figurine_view_unsupported assistant;;
   esac
-  case "$json" in
-    *'"chatCard":true'*) ;;
-    *'"chatCard":false'*) figurine_view_unsupported chat;;
-    *) figurine_view_unsupported assistant;;
-  esac
-  case "$json" in
-    *'"contractVersion":1,'*|*'"contractVersion":1}'*) ;;
-    *) figurine_view_unsupported assistant;;
-  esac
-  for field in '"ready":true' '"figurine/read"' '"figurine/view"' '"figurine/island"'; do
-    case "$json" in
-      *"$field"*) ;;
-      *) figurine_view_unsupported assistant;;
-    esac
-  done
-  echo 'FIGURINE_VIEW_STATUS=ready'
 }
 
 if [ "$MODE" = check ]; then

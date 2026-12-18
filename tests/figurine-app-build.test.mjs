@@ -46,14 +46,31 @@ test('usage errors exit 2 without touching the device', t => {
 // What the Assistant answers nativeFigurineDelivery, as `content call` prints it: Android's JSON
 // writes each slash as \/. 'old' is an Assistant without the method, which refuses the shell.
 const actions = '["figurine\\/read","figurine\\/view","figurine\\/island"]';
+const answer = json => `echo 'Result: Bundle[{result=${json}}]'`;
+const delivered = result => answer(`{"ok":true,"result":${result}}`);
 const deliveries = {
-  ready: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":true,"contractVersion":1,"actions":${actions},"chatCard":true}}}]'`,
-  chat: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":false,"contractVersion":1,"actions":${actions},"chatCard":false,"reason":"CHAT_CARD_UNSUPPORTED"}}}]'`,
-  locked: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":false,"contractVersion":1,"actions":${actions},"chatCard":true,"reason":"USER_LOCKED"}}}]'`,
-  contract2: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":true,"contractVersion":12,"actions":${actions},"chatCard":true}}}]'`,
-  noIsland: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":true,"contractVersion":1,"actions":["figurine\\/read","figurine\\/view"],"chatCard":true}}}]'`,
-  malformed: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":true}}}]'`,
-  refused: `echo 'Result: Bundle[{result={"ok":false,"code":"RUNTIME_UNAVAILABLE","message":"RUNTIME_UNAVAILABLE"}}]'`,
+  ready: delivered(`{"ready":true,"contractVersion":1,"actions":${actions},"chatCard":true}`),
+  plainSlashes: delivered('{"ready":true,"contractVersion":1,"actions":["figurine/read","figurine/view","figurine/island"],"chatCard":true}'),
+  reordered: answer(`{ "result" : { "chatCard" : true, "actions" : [ "figurine\\/island", "figurine\\/view", "figurine\\/read" ], "ready" : true, "contractVersion" : 1 }, "ok" : true }`),
+  chat: delivered(`{"ready":false,"contractVersion":1,"actions":${actions},"chatCard":false,"reason":"CHAT_CARD_UNSUPPORTED"}`),
+  locked: delivered(`{"ready":false,"contractVersion":1,"actions":${actions},"chatCard":true,"reason":"USER_LOCKED"}`),
+  notReady: delivered(`{"ready":false,"contractVersion":1,"actions":${actions},"chatCard":true}`),
+  contract2: delivered(`{"ready":true,"contractVersion":2,"actions":${actions},"chatCard":true}`),
+  contract10: delivered(`{"ready":true,"contractVersion":10,"actions":${actions},"chatCard":true}`),
+  contract12: delivered(`{"ready":true,"contractVersion":12,"actions":${actions},"chatCard":true}`),
+  contractText: delivered(`{"ready":true,"contractVersion":"1","actions":${actions},"chatCard":true}`),
+  contractFraction: delivered(`{"ready":true,"contractVersion":1.0,"actions":${actions},"chatCard":true}`),
+  noIsland: delivered('{"ready":true,"contractVersion":1,"actions":["figurine\\/read","figurine\\/view"],"chatCard":true}'),
+  // The view is named only outside the actions: in another field, as an object key, nested or in one string.
+  viewUnsupported: delivered('{"ready":true,"contractVersion":1,"actions":["figurine\\/read","figurine\\/island"],"unsupportedActions":["figurine\\/view"],"chatCard":true}'),
+  actionsObject: delivered('{"ready":true,"contractVersion":1,"actions":{"figurine\\/read":true,"figurine\\/view":false,"figurine\\/island":true},"chatCard":true}'),
+  actionsNested: delivered(`{"ready":true,"contractVersion":1,"actions":[${actions}],"chatCard":true}`),
+  actionsJoined: delivered('{"ready":true,"contractVersion":1,"actions":["figurine\\/read figurine\\/view figurine\\/island"],"chatCard":true}'),
+  okText: answer(`{"ok":"true","result":{"ready":true,"contractVersion":1,"actions":${actions},"chatCard":true}}`),
+  okTwice: answer(`{"ok":false,"ok":true,"result":{"ready":true,"contractVersion":1,"actions":${actions},"chatCard":true}}`),
+  unterminated: delivered(`{"ready":true,"contractVersion":1,"actions":${actions},"chatCard":true`),
+  malformed: delivered('{"ready":true}'),
+  refused: answer('{"ok":false,"code":"RUNTIME_UNAVAILABLE","message":"RUNTIME_UNAVAILABLE"}'),
   old: `echo 'Error while accessing provider:org.agentos.assistant.agent-gateway' >&2; echo 'java.lang.SecurityException: Signed Agent UI required' >&2; return 1`,
   garbled: `echo 'Result: null'`,
   timeout: 'return 124',
@@ -151,21 +168,29 @@ function preflightOnly(root, label) {
   assert.doesNotMatch(log, /nativeFigurineReady/, label);
 }
 
+// The delivery answer is read the same way by each installed shell and bash.
+const preflightShells = [...new Set([...shells, 'bash'])];
+
 test('preflight checks that the Assistant and the chat deliver the figurine card, then the build environment', t => {
-  const root = fixture(t);
-  const ready = build(root, ['--check-env']);
-  assert.equal(ready.status, 0, ready.stderr);
-  assert.match(ready.stdout, /^FIGURINE_VIEW_STATUS=ready\n(.*\n)*APP_KIT_STATUS=ready\n$/);
-  assert.equal(readFileSync(join(root, 'assistant'), 'utf8'), deliveryCall);
-  preflightOnly(root, 'ready');
+  for (const shell of preflightShells) for (const delivery of ['ready', 'plainSlashes', 'reordered']) {
+    const label = `${shell} ${delivery}`;
+    const root = fixture(t);
+    const ready = build(root, ['--check-env'], {delivery, shell});
+    assert.equal(ready.status, 0, `${label}: ${ready.stderr}`);
+    assert.match(ready.stdout, /^FIGURINE_VIEW_STATUS=ready\n(.*\n)*APP_KIT_STATUS=ready\n$/, label);
+    assert.equal(readFileSync(join(root, 'assistant'), 'utf8'), deliveryCall, label);
+    preflightOnly(root, label);
+  }
 });
 
 test('preflight exits 76 when the Assistant cannot deliver the figurine card', t => {
-  for (const [delivery, reminder] of [['old'], ['timeout'], ['malformed'], ['refused'], ['garbled'], ['locked'],
-    ['contract2'], ['noIsland'], ['ready', 'missing']]) {
-    const label = reminder === 'missing' ? 'no content command' : delivery;
+  for (const shell of preflightShells) for (const [delivery, reminder] of [['old'], ['timeout'], ['malformed'], ['refused'],
+    ['garbled'], ['locked'], ['notReady'], ['contract2'], ['contract10'], ['contract12'], ['contractText'], ['contractFraction'],
+    ['noIsland'], ['viewUnsupported'], ['actionsObject'], ['actionsNested'], ['actionsJoined'], ['okText'], ['okTwice'],
+    ['unterminated'], ['ready', 'missing']]) {
+    const label = `${shell} ${reminder === 'missing' ? 'no content command' : delivery}`;
     const root = fixture(t);
-    const result = build(root, ['--check-env'], {delivery, reminder});
+    const result = build(root, ['--check-env'], {delivery, reminder, shell});
     assert.equal(result.status, 76, `${label}: ${result.stderr}`);
     assert.match(result.stderr, /FIGURINE_VIEW_STATUS=assistant_unsupported\n/, label);
     assert.doesNotMatch(result.stdout, /STATUS=ready/, label);
@@ -174,12 +199,14 @@ test('preflight exits 76 when the Assistant cannot deliver the figurine card', t
 });
 
 test('preflight exits 76 when the chat cannot show the figurine card', t => {
-  const root = fixture(t);
-  const result = build(root, ['--check-env'], {delivery: 'chat'});
-  assert.equal(result.status, 76, result.stderr);
-  assert.match(result.stderr, /FIGURINE_VIEW_STATUS=chat_unsupported\n/);
-  assert.doesNotMatch(result.stdout, /STATUS=ready/);
-  preflightOnly(root, 'chat');
+  for (const shell of preflightShells) {
+    const root = fixture(t);
+    const result = build(root, ['--check-env'], {delivery: 'chat', shell});
+    assert.equal(result.status, 76, `${shell}: ${result.stderr}`);
+    assert.match(result.stderr, /FIGURINE_VIEW_STATUS=chat_unsupported\n/, shell);
+    assert.doesNotMatch(result.stdout, /STATUS=ready/, shell);
+    preflightOnly(root, shell);
+  }
 });
 
 test('an unavailable installer still exits 78 once the Assistant and the chat are ready', t => {
