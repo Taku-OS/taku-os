@@ -148,7 +148,8 @@ internal object ComposerDelivery {
             services.appendScreenshot(request, params.getJSONArray("input"))
         }, {
             // Only the Agent UI's own submissions carry the mark (see call); an open-access steer is not the user's words.
-            if (request.getJSONObject("options").optBoolean("userWords")) NativeClient.rpcSyncUserWords("turn/steer", params)
+            val options = request.getJSONObject("options")
+            if (options.optBoolean("userWords")) NativeClient.rpcSyncUserWords("turn/steer", params, options.getJSONArray("attachments"))
             else NativeClient.rpcSync("turn/steer", params)
         }, object : AgentGatewaySubmissions.Fallback {
             override fun check() {

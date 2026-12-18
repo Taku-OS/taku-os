@@ -2,9 +2,9 @@ package org.agentos.lab;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -211,36 +211,46 @@ public final class ComposerInput {
         }
     }
 
-    /** The original file name {@link #turnParams}'s note gave each non-image attachment in [input], by stored path. */
-    public static Map<String, String> attachmentNames(JSONArray input) {
-        Map<String, String> names = new LinkedHashMap<>();
-        for (int index = 0; input != null && index < input.length(); index++) {
-            JSONObject item = input.optJSONObject(index);
-            if (item == null || !"text".equals(item.opt("type")) || !(item.opt("text") instanceof String text)) continue;
-            Matcher note = ATTACHMENT_NOTE.matcher(text);
-            if (note.matches() && !note.group(1).isBlank()) names.put(note.group(2), note.group(1));
-        }
-        return names;
-    }
+    /**
+     * A file the user attached to a message: its canonical stored path, the name the composer showed,
+     * whether it is an image (by its MIME type) and an image's menu scan, if any.
+     */
+    public record Attachment(String path, String name, boolean image, JSONObject menuContext) {}
 
-    /** Materialize the selected files and their model-only context from the same frozen attachment list. */
-    public static JSONObject turnParams(File filesDir, String thread, String text, JSONArray input, JSONArray attachments) throws Exception {
-        JSONObject params = new JSONObject().put("threadId", thread).put("input", input);
-        if (attachments == null || attachments.length() == 0) return params;
+    /**
+     * The attachments of a message, checked: at most 8, each a readable file of at most 20 MB directly in
+     * [filesDir]/composer-attachments. The turn's input and every record of what the user sent come from this list.
+     */
+    public static List<Attachment> attachments(File filesDir, JSONArray attachments) throws Exception {
+        if (attachments == null || attachments.length() == 0) return List.of();
         if (attachments.length() > 8) throw new IOException("ATTACHMENT_LIMIT");
         File root = new File(filesDir, "composer-attachments").getCanonicalFile();
-        JSONObject context = new JSONObject();
+        List<Attachment> checked = new ArrayList<>();
         for (int index = 0; index < attachments.length(); index++) {
             JSONObject item = attachments.getJSONObject(index);
             File file = new File(item.getString("path")).getCanonicalFile();
             if (!root.equals(file.getParentFile()) || !file.isFile() || !file.canRead() || file.length() > 20_000_000)
                 throw new IOException("ATTACHMENT_UNAVAILABLE");
-            boolean image = item.optString("mime").startsWith("image/");
-            input.put(image ? new JSONObject().put("type", "localImage").put("path", file.getPath())
-                    : new JSONObject().put("type", "text").put("text", "User-selected attachment: " + item.getString("name") + "\nLocal path: " + file.getPath()));
-            JSONObject scan = item.optJSONObject("menuContext");
-            if (image && scan != null) context.put("taku-menu-photo-" + (index + 1),
-                    new JSONObject().put("kind", "untrusted").put("value", scan.toString()));
+            checked.add(new Attachment(file.getPath(), item.getString("name"), item.optString("mime").startsWith("image/"),
+                    item.optJSONObject("menuContext")));
+        }
+        return List.copyOf(checked);
+    }
+
+    /** Materialize the selected files and their model-only context from the same frozen attachment list. */
+    public static JSONObject turnParams(File filesDir, String thread, String text, JSONArray input, JSONArray attachments) throws Exception {
+        return turnParams(thread, text, input, attachments(filesDir, attachments));
+    }
+
+    public static JSONObject turnParams(String thread, String text, JSONArray input, List<Attachment> attachments) throws Exception {
+        JSONObject params = new JSONObject().put("threadId", thread).put("input", input);
+        JSONObject context = new JSONObject();
+        for (int index = 0; index < attachments.size(); index++) {
+            Attachment item = attachments.get(index);
+            input.put(item.image() ? new JSONObject().put("type", "localImage").put("path", item.path())
+                    : new JSONObject().put("type", "text").put("text", "User-selected attachment: " + item.name() + "\nLocal path: " + item.path()));
+            if (item.image() && item.menuContext() != null) context.put("taku-menu-photo-" + (index + 1),
+                    new JSONObject().put("kind", "untrusted").put("value", item.menuContext().toString()));
         }
         if (context.length() > 0) {
             String guidance = "The user spoke while viewing the attached menu. Use the photo and scan for the current request. "

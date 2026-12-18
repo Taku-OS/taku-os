@@ -30,11 +30,11 @@ conversation does not have `lan_printer`, ask the user to start a new conversati
 
 - `path` is an absolute path under `/data/local/agentos/work/` or `/data/local/agentos/tmp/` (at most
   100 MB), or the local path of a chat attachment (at most 20 MB).
-- `display_name` is the attachment's original file name exactly as the message names it (the
-  `User-selected attachment:` line, for example `benchy.gcode`); attachments are stored without their
-  extension. Pass `""` for workspace files. `ATTACHMENT_NAME_MISMATCH` means the name differs from the
-  message; `ATTACHMENT_UNKNOWN` means Taku has not seen that attachment sent since it restarted: ask
-  the user to attach the file again.
+- `display_name` (at most 255 characters) is the attachment's original file name exactly as the
+  message names it (the `User-selected attachment:` line, for example `benchy.gcode`); attachments are
+  stored without their extension. Pass `""` for workspace files. `ATTACHMENT_NAME_MISMATCH` means the
+  name differs from the message; `ATTACHMENT_UNKNOWN` means no message in this conversation sent that
+  attachment since Taku restarted: ask the user to attach the file again here.
 - The printer stores the file as `taku-<hash>.gcode` (or `.stl`). The card shows the original name,
   size, SHA-256 and that remote name. A change to the file after the card appears never reaches the
   printer: Taku sends the copy the card describes.
@@ -59,6 +59,7 @@ conversation does not have `lan_printer`, ask the user to start a new conversati
 - `STALE_TARGET` on cancel: a different print is running now than the card showed, or the printer
   cannot name the running print reliably (an OctoPrint print that is paused or reported without its
   file), so nothing was stopped. Read `status` and ask the user again, or have them stop it at the printer.
+  Taku cannot stop an OctoPrint print in its first 5 seconds: try again a few seconds later.
 - `PRINTER_BUSY`: wait until the printer is idle; `PRINTER_STATE_UNKNOWN`: the printer is offline,
   in error or not ready; `PRINTER_CHECKSUM_MISMATCH` or `PRINTER_UPLOAD_UNVERIFIED`: the printer did
   not hold the exact file, so nothing was printed.

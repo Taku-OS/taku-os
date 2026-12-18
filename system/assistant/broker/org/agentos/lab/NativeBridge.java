@@ -40,10 +40,15 @@ final class NativeBridge {
   boolean userWords;
   /** The pictures of a user's steer, captured before the steer is sent. */
   List<GeneratedFiles.Submitted> pictures=List.of();
+  /** The files the user attached to a steer: the composer's own attachment list, checked, never its input text. */
+  List<ComposerInput.Attachment> attachments=List.of();
   Call(String m,JSONObject p){method=m;params=p;}
-  void fromUser(){
+  /** [attachments]: the composer attachments ({path, name, mime}) the steer's input was built from. */
+  void fromUser(JSONArray attachments)throws Exception{
    userWords=true;
-   if(method.equals("turn/steer")&&params!=null)pictures=pictures(params.optJSONArray("input"));
+   if(!method.equals("turn/steer")||params==null)return;
+   pictures=pictures(params.optJSONArray("input"));
+   this.attachments=ComposerInput.attachments(TaskBroker.ROOT,attachments);
   }
  }
  static final ScheduledExecutorService streamExpiry=Executors.newSingleThreadScheduledExecutor(r->{Thread t=new Thread(r,"session-stream-expiry");t.setDaemon(true);return t;});
@@ -97,8 +102,10 @@ final class NativeBridge {
     if (!DedicatedScreensOnDevice.shared().agentAdmitted(thread)) throw new IOException("SCREEN_AGENT_PAUSED");
    }
    JSONObject result=RuntimeManager.controlAcpTurn(call.method,call.params);
-   if(call.userWords && call.method.equals("turn/steer"))
+   if(call.userWords && call.method.equals("turn/steer")){
     imagesSubmitted(thread,call.params.optString("expectedTurnId"),call.pictures);
+    attachmentsSubmitted(thread,call.attachments);
+   }
    call.result.complete(result);
   } catch(Exception error) { call.result.completeExceptionally(error); }
   finally {
@@ -160,6 +167,29 @@ final class NativeBridge {
  static void imagesSubmitted(String thread,String turn,List<GeneratedFiles.Submitted> pictures){
   turnMedia.computeIfAbsent(thread+"\n"+turn,key->new TurnMedia()).submitted(pictures);
  }
+ private static final int ATTACHMENTS_KEPT_PER_THREAD=64;
+ /**
+  * The files (not images) the user's own messages attached in each conversation: canonical path to the name
+  * the message gave it, the newest kept. A broker tool takes an attachment's type only from its own thread's
+  * entries. Always accessed under lock().
+  */
+ private static final Map<String,Map<String,String>> threadAttachments=new HashMap<>();
+ /**
+  * Recorded when the runtime accepted the message, at the same moment as its pictures: a task's turn/start
+  * once it is bound to the task (CodexAppServer.TaskStart), a user's steer once it was accepted.
+  */
+ static void attachmentsSubmitted(String thread,List<ComposerInput.Attachment> attachments){ try(CleanupWork.Held held=lock()){
+  for(ComposerInput.Attachment attachment:attachments){
+   if(attachment.image())continue;
+   threadAttachments.computeIfAbsent(thread,key->new LinkedHashMap<>(){
+    @Override protected boolean removeEldestEntry(Map.Entry<String,String> eldest){return size()>ATTACHMENTS_KEPT_PER_THREAD;}
+   }).put(attachment.path(),attachment.name());
+  }
+ } }
+ /** A copy of the files the user attached in [thread], by canonical path. */
+ static Map<String,String> submittedAttachments(String thread){ try(CleanupWork.Held held=lock()){
+  return Map.copyOf(threadAttachments.getOrDefault(thread,Map.of()));
+ } }
  static TurnMedia media(JSONObject params)throws IOException {
   TurnMedia media=turnMedia.get(params.optString("threadId")+"\n"+params.optString("turnId"));
   if(media==null)throw new IOException("TURN_NOT_ACTIVE");
@@ -264,7 +294,7 @@ final class NativeBridge {
   private final LanPrinter.Prepared prepared;
   private final String thread;
   PrinterAction(LanPrinter.Prepared prepared,String thread){super("lanPrinter","lan-printer-tool");this.prepared=prepared;this.thread=thread;}
-  @Override String liveRefusal(String thread){return LanPrinterTools.refusal(phonePermissions.get(thread),prepared.action);}
+  @Override String liveRefusal(String thread){return LanPrinterTools.refusal(chosenPhonePermission(thread),prepared.action);}
   @Override JSONObject run(BooleanSupplier cancelled)throws Exception{
    return prepared.run(cancelled,LanPrinterTools.permit(()->recordedPhonePermission(thread),prepared.action,true));
   }
@@ -293,10 +323,19 @@ final class NativeBridge {
   return notice;
  } }
  static String phonePermission(String thread){try(CleanupWork.Held held=lock()){return phonePermissions.getOrDefault(thread,"full");}}
- /** The permission mode the conversation set, or null when it never set one. */
- static String recordedPhonePermission(String thread){try(CleanupWork.Held held=lock()){return phonePermissions.get(thread);}}
- static void setPhonePermission(String thread,String mode){ try (CleanupWork.Held held3 = lock()) {
+ /**
+  * Threads whose task request named no permission mode (a shortcut or another background task): the turn
+  * and the other phone tools still run with full access, but no one chose it. Always accessed under lock().
+  */
+ private static final Set<String> defaultedPermissions=new HashSet<>();
+ /** The permission mode the conversation chose, or null when it never chose one. */
+ static String recordedPhonePermission(String thread){try(CleanupWork.Held held=lock()){return chosenPhonePermission(thread);}}
+ private static String chosenPhonePermission(String thread){return defaultedPermissions.contains(thread)?null:phonePermissions.get(thread);}
+ static void setPhonePermission(String thread,String mode){setPhonePermission(thread,mode,true);}
+ /** [chosen] false: the request named no mode and [mode] is only the default the other tools run with. */
+ static void setPhonePermission(String thread,String mode,boolean chosen){ try (CleanupWork.Held held3 = lock()) {
   String previous = phonePermissions.put(thread,mode);
+  if(chosen)defaultedPermissions.remove(thread);else defaultedPermissions.add(thread);
   if (!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask"))) swipeGrants.remove(thread);
  } }
  static final Map<String,List<JSONObject>> audio=new HashMap<>();
@@ -526,7 +565,7 @@ final class NativeBridge {
      if(params.isNull("marketplaceKinds"))params.put("marketplaceKinds",new JSONArray().put("local"));
     }
     Call call=new Call(method,params);
-    if(input.optBoolean("userWords")&&userWords(uid,peerDomain(s),input))call.fromUser();
+    if(input.optBoolean("userWords")&&userWords(uid,peerDomain(s),input))call.fromUser(input.optJSONArray("attachments"));
     if(!enqueue(call))throw new IOException("Runtime is busy. Please retry later");
     answer=call.result.get(40,TimeUnit.SECONDS);
     break;
@@ -665,16 +704,16 @@ final class NativeBridge {
   if(!c.cleanup){
    if(c.method.equals("thread/list"))SessionRemovalRuntime.filter(result);
    observe(c.method,c.params,result);
-   if(c.userWords && "turn/steer".equals(c.method))
+   if(c.userWords && "turn/steer".equals(c.method)){
     imagesSubmitted(c.params.optString("threadId"),c.params.optString("expectedTurnId"),c.pictures);
+    attachmentsSubmitted(c.params.optString("threadId"),c.attachments);
+   }
   }
   c.result.complete(result);return true;
  }
  static void observe(String method,JSONObject params,JSONObject result)throws Exception { try(CleanupWork.Held observeHeld=lock()){
   CodexAppServer.shared.rememberModel(method,params,result);
   if(method.equals("turn/start")&&params!=null)CodexAppServer.shared.nativeTurnStarted(params.optString("threadId"));
-  // The original names of the files the user attached; a broker tool reads an attachment's type only from these.
-  if((method.equals("turn/start")||method.equals("turn/steer"))&&params!=null)GeneratedFiles.DEVICE.attachmentsSubmitted(params.optJSONArray("input"));
   if(method.equals("thread/realtime/stop")&&params!=null)admissions.realtimeStopped(params.getString("threadId"));
   if(method.equals("turn/interrupt")&&params!=null){PhoneGestures.endTurn(params.optString("threadId"),params.optString("turnId"));cancelPhoneWorkers(params.optString("threadId"),params.optString("turnId"));requests.values().removeIf(q->{if(q.optJSONObject("params")!=null && q.optJSONObject("params").optString("threadId").equals(params.optString("threadId"))){releaseBrokerAction(q);return true;}return false;});}
   if(method.equals("turn/interrupt")&&params!=null)AgentViews.interruptReply(params.optString("threadId"),params.optString("turnId"));
@@ -727,6 +766,7 @@ final class NativeBridge {
  }
  static void threadAvailability(String thread,String state){
   AgentViews.threadAvailability(thread,state);
+  if("deleted".equals(state)||"archived".equals(state))try(CleanupWork.Held held=lock()){threadAttachments.remove(thread);}
   if("deleted".equals(state))Connectors.shared().forgetDeletedThread(thread);
  }
  static void cancellation(String thread,JSONObject result)throws Exception { try (CleanupWork.Held held10 = lock()) {
@@ -1399,7 +1439,8 @@ final class NativeBridge {
  static void printerTool(ToolReply server,Object id,JSONObject params)throws Exception {
   if(!phoneTurnActive(params)){server.nativeReply(id,PhoneNativeTools.failure("This turn has stopped; the printer was not contacted"));return;}
   String threadId=params.optString("threadId");
-  String name=LanPrinterTools.name(params),mode=phonePermissions.get(threadId);
+  String name=LanPrinterTools.name(params),mode=recordedPhonePermission(threadId);
+  Map<String,String> attachments=submittedAttachments(threadId);
   JSONObject input=params.optJSONObject("arguments")==null?new JSONObject():params.getJSONObject("arguments");
   BooleanSupplier cancelled=()->Thread.currentThread().isInterrupted()||!isTurnActiveNow(params);
   brokerWorker(server,id,params,"lan-printer-tool",LanPrinterTools::failure,()->{
@@ -1415,12 +1456,12 @@ final class NativeBridge {
      if(hasPhoneQuestion(threadId))return PhoneNativeTools.failure("Wait for the user to answer the current question before asking them to confirm this");
     }
    }
-   LanPrinter.Prepared prepared=LanPrinter.shared().prepare(name,input,cancelled);
+   LanPrinter.Prepared prepared=LanPrinter.shared().prepare(name,input,attachments,cancelled);
    boolean handedOffToCard=false;
    try{
     try(CleanupWork.Held held=lock()){
      if(!phoneTurnActive(params))return null;
-     String liveMode=phonePermissions.get(threadId);
+     String liveMode=chosenPhonePermission(threadId);
      String liveRefusal=LanPrinterTools.refusal(liveMode,name);
      if(liveRefusal!=null)return PhoneNativeTools.failure(liveRefusal);
      if(LanPrinterTools.requiresConfirmation(liveMode,name)){
@@ -1874,7 +1915,7 @@ final class NativeBridge {
   VaultSecretScrubber.clearAll();
   // No turn running now ever ends, so nothing else would free the dedicated screens.
   DedicatedScreensOnDevice.shared().codexGone();
-  for(Set<Thread> group:phoneWorkers.values())for(Thread worker:group)worker.interrupt();phoneWorkers.clear();phonePolicyChanges.clear();requests.clear();PhoneNativeTools.clearBookingTurns();state.clear();audio.clear();phonePermissions.clear();while(globalEvents.length()>0)globalEvents.remove(0);for(Call c:calls.values())c.result.completeExceptionally(new IOException("The runtime restarted"));calls.clear();
+  for(Set<Thread> group:phoneWorkers.values())for(Thread worker:group)worker.interrupt();phoneWorkers.clear();phonePolicyChanges.clear();requests.clear();PhoneNativeTools.clearBookingTurns();state.clear();audio.clear();phonePermissions.clear();defaultedPermissions.clear();threadAttachments.clear();while(globalEvents.length()>0)globalEvents.remove(0);for(Call c:calls.values())c.result.completeExceptionally(new IOException("The runtime restarted"));calls.clear();
   PhoneNativeTools.clearActionReceipts();
  } }
 }

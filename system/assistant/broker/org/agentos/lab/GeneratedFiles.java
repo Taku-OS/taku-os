@@ -33,15 +33,10 @@ final class GeneratedFiles {
     private static final long IMAGE_LIMIT = 16L << 20, SOURCE_LIMIT = 24L << 20;
     /** ComposerAttachments stores every attachment under a fresh {@code UUID.randomUUID()}. */
     private static final Pattern ATTACHMENT_ID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
-    private static final int ATTACHMENT_NAMES_KEPT = 256;
     private final Path root, work, tmp, generated, input, attachments;
     private final File ledgerFile;
     private final int cropCount;
     private final long cropBytes;
-    /** The original name of each attachment a turn submitted, by its stored path; the oldest go first. */
-    private final Map<Path, String> attachmentNames = new LinkedHashMap<>() {
-        @Override protected boolean removeEldestEntry(Map.Entry<Path, String> eldest) { return size() > ATTACHMENT_NAMES_KEPT; }
-    };
 
     GeneratedFiles(Path root, int cropCount, long cropBytes) {
         this.root = root;
@@ -127,27 +122,6 @@ final class GeneratedFiles {
     /** Whether [ref] is a composer attachment, stored under an opaque name without its original extension. */
     boolean attached(FileRef ref) {
         return attachments.equals(ref.path().getParent());
-    }
-
-    /**
-     * Records the original names a submitted turn's [input] gave its non-image attachments
-     * ({@link ComposerInput#attachmentNames}); only attachment paths in the shared runtime folder count.
-     */
-    void attachmentsSubmitted(JSONArray input) {
-        Map<String, String> names = ComposerInput.attachmentNames(input);
-        synchronized (attachmentNames) {
-            for (Map.Entry<String, String> named : names.entrySet()) {
-                Path stored;
-                try { stored = path(named.getKey()); } catch (IOException notPath) { continue; }
-                if (attachments.equals(stored.getParent()) && ATTACHMENT_ID.matcher(stored.getFileName().toString()).matches())
-                    attachmentNames.put(stored, named.getValue());
-            }
-        }
-    }
-
-    /** The name the user's message gave [ref] when a turn submitted it; null if no turn did since the broker started. */
-    String attachmentName(FileRef ref) {
-        synchronized (attachmentNames) { return attachmentNames.get(ref.path()); }
     }
 
     private FileRef identity(Path file) throws IOException {
