@@ -26,6 +26,17 @@ public final class ContentBudgetManager {
     private static AppBudgetAccess lastAccess;
     private static AppBudgetStore store(Context context) { return new AppBudgetStore(context.getFilesDir()); }
 
+    // The 1.4.4 broker advertised an unbounded integer for the status-only warning.
+    // Use the regular default for unsupported values. The actual deadline is always in minutes.
+    static void normalizeLegacyWarning(JSONObject in) {
+        if (!"set_budget".equals(in.opt("action"))) return;
+        Object warning = in.opt("warnAtPercent");
+        if (warning == JSONObject.NULL || warning instanceof Number n && n.doubleValue() == n.longValue()
+                && (n.longValue() < 1 || n.longValue() > 99)) {
+            in.remove("warnAtPercent");
+        }
+    }
+
     public static synchronized JSONObject execute(Context context, JSONObject in) throws Exception {
         String action = in.getString("action"), mode = in.optString("permissionMode", "readOnly");
         boolean confirmed = Boolean.TRUE.equals(in.opt("confirmed"));

@@ -3,6 +3,7 @@ package org.agentos.assistant;
 import java.nio.file.Files;
 import java.time.ZoneOffset;
 import org.agentos.lab.AppBudgetStore;
+import org.agentos.lab.ContentWellbeingPolicy;
 import org.agentos.lab.WorkspaceAccess;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -28,7 +29,46 @@ public final class AppBudgetAccessTest {
         return clock;
     }
 
+    private static void rejects(JSONObject request, String field) throws Exception {
+        try {
+            ContentWellbeingPolicy.budget(request);
+            throw new AssertionError("expected rejection of " + field);
+        } catch (IllegalArgumentException expected) {
+            check(("CONTENT_FIELD_INVALID:" + field).equals(expected.getMessage()), "invalid " + field);
+        }
+    }
+
+    private static void legacyWarning() throws Exception {
+        JSONObject request = new JSONObject().put("action", "set_budget").put("packageName", IG)
+                .put("dailyLimitMinutes", 1).put("permissionMode", "readOnly").put("confirmed", false);
+        for (Object warning : new Object[]{0, 100, 101, JSONObject.NULL}) {
+            request.put("warnAtPercent", warning);
+            rejects(request, "warnAtPercent"); // Open access remains strict.
+            ContentBudgetManager.normalizeLegacyWarning(request);
+            var budget = ContentWellbeingPolicy.budget(request);
+            check(budget.getInt("warnAtPercent") == 80 && budget.getInt("dailyLimitMinutes") == 1,
+                    "legacy warning fallback preserves the deadline");
+            check(!request.getBoolean("confirmed") && "readOnly".equals(request.getString("permissionMode")),
+                    "legacy authorization untouched");
+        }
+        for (Object warning : new Object[]{"100", 100.5}) {
+            request.put("warnAtPercent", warning);
+            ContentBudgetManager.normalizeLegacyWarning(request);
+            rejects(request, "warnAtPercent");
+        }
+        request.put("warnAtPercent", 95);
+        ContentBudgetManager.normalizeLegacyWarning(request);
+        check(ContentWellbeingPolicy.budget(request).getInt("warnAtPercent") == 95, "valid warning preserved");
+        request.put("dailyLimitMinutes", 0).put("warnAtPercent", 100);
+        ContentBudgetManager.normalizeLegacyWarning(request);
+        rejects(request, "dailyLimitMinutes");
+        request.put("action", "clear_budget").put("warnAtPercent", 100);
+        ContentBudgetManager.normalizeLegacyWarning(request);
+        check(request.getInt("warnAtPercent") == 100, "only legacy set_budget");
+    }
+
     public static void main(String[] args) throws Exception {
+        legacyWarning();
         check(ContentBudgetManager.nextWakeup(60_000, 0, true) == 15_000, "bounded checkpoint");
         check(ContentBudgetManager.nextWakeup(60_000, 14_999, true) == 1, "task callbacks cannot defer a checkpoint");
         check(ContentBudgetManager.nextWakeup(900, 0, true) == 900, "deadline wins");
