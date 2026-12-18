@@ -64,7 +64,7 @@ final class RegistryStore {
         if(!row.getString("signer").equals(signer))throw new SecurityException("Registered signer changed");
         JSONArray history=row.getJSONArray("history");JSONObject encoded=ProactivityWire.spec(spec);
         JSONObject registered=row.optJSONObject("registration");
-        if(registered!=null && registered.getLong("codeVersion")==codeVersion
+        if(registered!=null && !legacy(registered) && registered.getLong("codeVersion")==codeVersion
                 && ProactivityWire.spec(registered.getJSONObject("spec")).equals(spec))return item(key);
         row.put("registration",new JSONObject().put("codeVersion",codeVersion).put("spec",encoded));
         long revision=next.getLong("nextRevision");next.put("nextRevision",revision+1);
@@ -78,16 +78,31 @@ final class RegistryStore {
         for(int i=0;i<history.length();i++)if(history.getJSONObject(i).getLong("revision")==revision)return history.getJSONObject(i);
         throw new IllegalStateException("Revision no longer available");
     }
+    // v10 persisted a private action/lease protocol. Keep its history readable without
+    // accepting a legacy declaration as an approved v1 choice or mutating the user's file.
+    static boolean legacy(JSONObject version) {
+        JSONObject spec=version==null?null:version.optJSONObject("spec");
+        return spec!=null && (spec.has("action") || spec.has("hintPresentation"));
+    }
+    static ObserverSpec displaySpec(JSONObject version) throws Exception {
+        JSONObject spec=version.getJSONObject("spec");
+        if(legacy(version)){
+            spec=new JSONObject(spec.toString());
+            spec.remove("action");spec.remove("hintPresentation");
+        }
+        return ProactivityWire.spec(spec);
+    }
     static ObserverSpec activeSpec(JSONObject row) throws Exception {
         return ProactivityWire.spec(revision(row,row.getLong("activeRevision")).getJSONObject("spec"));
     }
     static boolean active(JSONObject row) {
-        return row.optBoolean("approved") && row.optBoolean("enabled") && row.optLong("activeRevision")>0 && row.optLong("pendingRevision")==0;
+        return !legacy(row.optJSONObject("registration")) && row.optBoolean("approved") && row.optBoolean("enabled") && row.optLong("activeRevision")>0 && row.optLong("pendingRevision")==0;
     }
     void approve(String key,long expectedRevision) throws Exception {
         change(key,(next,row)->{
             long pending=row.getLong("pendingRevision");
             if((pending>0?pending:row.getLong("activeRevision"))!=expectedRevision)throw new IllegalStateException("Policy updated. Review the latest version before confirming");
+            if(legacy(row.optJSONObject("registration")))throw new IllegalStateException("Register the updated observer first");
             if(pending>0)row.put("activeRevision",pending);
             if(row.getLong("activeRevision")==0)throw new IllegalStateException("No revision");
             row.put("pendingRevision",0).put("approved",true).put("enabled",true);
@@ -115,14 +130,14 @@ final class RegistryStore {
     void remove(String key) throws Exception {JSONObject next=new JSONObject(root.toString());next.getJSONObject("items").remove(key);commit(next);}
     void rollback(String key,long expectedRevision) throws Exception {
         change(key,(next,row)->{
-            if(row.getLong("activeRevision")!=expectedRevision)throw new IllegalStateException("Policy updated. Review it again before rolling back");
+            if(row.getLong("activeRevision")!=expectedRevision || row.getLong("pendingRevision")!=0)throw new IllegalStateException("Policy updated. Review it again before rolling back");
             JSONArray history=row.getJSONArray("history");JSONObject previous=null;
             for(int i=0;i<history.length();i++) {
                 JSONObject h=history.getJSONObject(i);
                 if(h.getLong("revision")==row.getLong("activeRevision"))break;
                 previous=h;
             }
-            if(previous==null)throw new IllegalStateException("No policy version is available for rollback");
+            if(previous==null || legacy(previous))throw new IllegalStateException("No policy version is available for rollback");
             long revision=next.getLong("nextRevision");next.put("nextRevision",revision+1);
             JSONObject restored=new JSONObject(previous.toString()).put("revision",revision).put("rollbackOf",previous.getLong("revision"));
             history.put(restored);while(history.length()>8)history.remove(0);

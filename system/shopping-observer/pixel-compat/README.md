@@ -1,7 +1,8 @@
 # Pixel 9 development-host compatibility target
 
-This optional target supports Proactivity 8, the standard explicit-choice protocol
-on Proactivity 9, and the legacy island restoration build. Presentation leases and
+For SystemUI v2, pair Pixel observer 40 with Proactivity 11. The settings page registers with `subscribe=false`. The active observer owns callbacks. The host sends the standard choice and the observer posts its own ongoing progress without a lease. Reapprove the update and check notification permissions for both apps.
+
+This target also supports Proactivity 8, the standard explicit-choice protocol on Proactivity 9, and the legacy island restoration build. Presentation leases and
 existing permission checks still apply to the flows that use them.
 
 `generate.py` derives the two instrumented wire clients from current source. Every

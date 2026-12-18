@@ -68,9 +68,11 @@ public final class LiveFrameProgressTest {
   LiveFrameProgress progress=new LiveFrameProgress(context,()->cancelled++);progress.show();
   check(IslandPublisher.posts.size()==1&&IslandPublisher.posts.get(0).ongoing()&&IslandPublisher.posts.get(0).compact().equals("Matching…"),"default uses real notification publisher");
   Runnable stale=ObserverActions.latest.get("cancel");progress.showConfirmation(()->started++);stale.run();
+  check(IslandPublisher.posts.get(1).ongoing(),"confirmation stays actionable on v2");
   check(cancelled==0,"old notification cannot cancel a replacement card");
   Runnable start=ObserverActions.latest.get("try_on");start.run();start.run();check(started==1,"confirmation remains one-use");
   progress.showFailure("Not found",()->retried++,()->selected++);Runnable staleRetry=ObserverActions.latest.get("retry");
+  check(IslandPublisher.posts.get(2).ongoing(),"selection stays actionable on v2");
   progress.setRetryEnabled(false);check(!ObserverActions.latest.containsKey("retry")&&!ObserverActions.latest.containsKey("select"),"busy cleanup disables retry/select");
   staleRetry.run();check(retried==0,"stale retry cannot execute after disabled state");
   progress.setRetryEnabled(true);Runnable select=ObserverActions.latest.get("select");select.run();select.run();

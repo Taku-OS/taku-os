@@ -2,13 +2,15 @@
 
 Normal-UID Android accessibility app (`org.agentos.shopping`). It discovers supported TikTok LIVE rooms, optionally suggests a try-on, and prepares one immutable outfit reference after an explicit **Try on** action. `system/tryon` owns the visible camera window and the selected try-on model session.
 
-This module is optional. All three observation switches default off. A LIVE visit never starts the camera or a model preview. Automatic title classification and no-card image classification require their separate switches, the configured system AI model/access, and Proactivity approval. The global 60-second invitation and image recognition intervals survive reconnection.
+This module is optional. All three observation switches default off. A LIVE visit never starts the camera or a model preview. Automatic title classification and image classification when a product title is unavailable require their separate switches, the configured system AI model/access, and Proactivity approval. The global 60-second invitation and image recognition intervals survive reconnection.
 
-Automatic screenshot recognition is attempted once per visit. Once the host confirms showing an invitation, that visit cannot automatically show another. Product changes, a temporary unreadable window, and opening or closing the try-on preview preserve the visit. A confirmed exit followed by reentry or switching presenters starts a fresh visit, subject to the global intervals.
+Automatic screenshot recognition is attempted once per visit. Once the host acknowledges publishing an invitation, that visit cannot automatically show another. Product changes, a temporary unreadable window, and opening or closing the try-on preview preserve the visit. A confirmed exit followed by reentry or switching presenters starts a fresh visit, subject to the global intervals.
 
 ## Main integration
 
-The observer registers an approved Proactivity choice with **Not now** / **Try on** and the cloud AI / maximum 60-second usage-billing disclosure. Only its explicit `choice` / `accept` receipt starts preparation. A host's legacy **Viewed** hint still opens a separate confirmation; viewing alone never starts recognition or a camera. The settings page's explicit Try on button and authenticated `tryOn` command use the same preparation path. Matching/failure updates use ordinary Android notifications carrying main's `taku.island.v1` data/actions through the shared `IslandPublisher`. Notification permission must be granted for those controls to appear.
+The observer registers an approved Proactivity choice with **Not now** / **Try on** and the cloud AI / maximum 60-second usage-billing disclosure. Only its explicit `choice` / `accept` receipt starts preparation. A host's legacy **Viewed** hint still opens a separate confirmation; viewing alone never starts recognition or a camera. The settings page's explicit Try on button and authenticated `tryOn` command use the same preparation path. On Proactivity 11 the invitation, Matching, selection and retry controls use ongoing Android notifications carrying `taku.island.v2` data and `taku.island.actions`. Terminal failures without an active attempt stay in the notification shade. Grant notifications to **Taku Proactivity** for the invitation and **Live Try-On Suggestions** for preparation. Reapprove observer 40 after replacing 39. This path needs no Surfaces lease.
+
+The optional image classifier may send a screenshot **before** Try on when no title is readable, including rooms with a visible card. Obtain consent before entering the room. XMax stores the uploaded outfit reference separately from the running video session. Stopping the session does not delete that object.
 
 No old Proactivity ActionSpec, platform action-ticket authority, Surfaces remote-view host, SDK snapshot, or replacement platform service is included. The frozen-image outfit picker remains an app-owned accessibility overlay.
 
@@ -54,6 +56,10 @@ adb -s <isolated-device> shell content call --uri content://org.agentos.shopping
 | `select` | none, or integer `x` and `y` in 0..1000 | Open the same frozen-image picker, or select a normalized point in that retained frame using the same guarded handler. Requires a current retained frame, idle model and valid room. |
 
 `cancel` only cancels preparation, retry state, or an open confirmation. With none active it returns `no_active_attempt` and leaves any invitation visible. `runtime_busy` means the command could not begin on the observer thread within three seconds. A command that began reports its actual result.
+
+While accessibility is connected, `progressNotifications` reports `ready`, `notifications_disabled` or `channel_disabled` for the observer. With blocked controls the v2 automatic flow pauses at `needs_progress_notifications`. Manual preparation reports `acceptanceStage=progress_unavailable` and the reason in `acceptanceCode`.
+
+`reminderState` describes the runtime connection, which is normally `not_connected` outside LIVE. In a verified room look for `connecting`, `ready`, `pending_approval`, `not_authorized`, `registration_failed`, `disconnected`, `notifications_disabled`, `channel_disabled` or `notification_unavailable`. The last three refer to **Proactivity**. Recheck after returning from settings. Publication records submission to Android, not visual confirmation of the island.
 
 Common fixed codes include `service_not_connected`, `disabled`, `screen_locked`, `recognition_busy`, `use_retry_or_cancel`, `source_<fixed reason>`, `no_active_attempt`, `selection_unavailable`, `invalid_coordinates`, `invalid_setting`, and `settings_write_failed`. Unauthorized callers receive `SecurityException("permission_denied")`. Unknown commands/parameters are rejected. `status` remains readable and reports the three settings when accessibility is disconnected.
 

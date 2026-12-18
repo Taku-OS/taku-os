@@ -212,6 +212,13 @@ public final class WindowSnapshotReadTest {
         for(String owner:new String[]{"org.agentos.surfaces","org.agentos.assistant"}){
             f=new Fixture();source=f.read().page();f.hint(owner);check(retained(f.occluded(source),source),"supported platform host identity: "+owner);
         }
+        f=new Fixture();source=f.read().page();hint=f.hint("com.android.systemui");
+        check(!retained(f.occluded(source),source),"an arbitrary SystemUI dialog cannot stand in for the island");
+        hint.title="TakuIsland";
+        check(retained(f.occluded(source),source),"platform v2 invitation may occlude an existing room");
+        check(f.read().page()==null && f.read().layout()==null,"the card cannot authorize capture");
+        f.service.getPackageManager().platformSigned.remove("com.android.systemui");
+        check(!retained(f.occluded(source),source),"an untrusted owner cannot use the island title");
         for(int failure=0;failure<18;failure++){
             f=new Fixture();source=f.read().page();hint=f.hint("org.agentos.assistant");
             switch(failure){

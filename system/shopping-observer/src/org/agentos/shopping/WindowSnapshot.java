@@ -292,14 +292,18 @@ public final class WindowSnapshot {
                 String owner=overlay==null?"":string(overlay.getPackageName());
                 boolean passive=window.getType()==AccessibilityWindowInfo.TYPE_SYSTEM
                     && !window.isActive() && !window.isFocused() && !window.isInPictureInPictureMode();
-                boolean trusted=trustedOwner(service,owner);
+                // Only retain an existing offer behind SystemUI's named, non-focusable v2 card.
+                // A generic dialog, an unsigned owner or a capsule cannot stand in for it.
+                boolean island="com.android.systemui".equals(owner) && "TakuIsland".equals(string(window.getTitle()))
+                    && service.getPackageManager().checkSignatures("android",owner)==PackageManager.SIGNATURE_MATCH;
+                boolean trusted=island || trustedOwner(service,owner);
                 boolean hint=passive && trusted && window.getLayer()>app.getLayer()
                     && overlay!=null && overlay.refresh()
                     && header!=null && Rect.intersects(bounds,header.bounds())
                     && bounds.left>=screen.left && bounds.right<=screen.right
                     && bounds.width()>=screen.width()*.50 && bounds.height()>=screen.height()*.06
                     && bounds.top>=screen.top && bounds.top<=screen.top+screen.height()*.15
-                    && bounds.bottom<=screen.top+screen.height()*.35;
+                    && bounds.bottom<=screen.top+screen.height()*(island ? .42 : .35);
                 if(hint)ownHints++;
                 else {
                     boolean chrome=passive && "com.android.systemui".equals(owner)
