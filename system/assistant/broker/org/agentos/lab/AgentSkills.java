@@ -10,7 +10,7 @@ final class AgentSkills {
     static final File HOME=new File("/data/local/agentos/home/.codex/skills");
     private static final List<String> BUILTINS=List.of("taku-app-development","taku-system-ai-settings","taku-doordash","taku-uber-eats",
             "taku-open-access","taku-google-maps","taku-reddit","taku-plugin-creator","taku-figma-motion","taku-libtv","taku-capcut-editing","taku-higgsfield",
-            "taku-music-widgets","taku-calendar","taku-tiktok","taku-hyper3d","taku-figurine-3d","taku-sticker-claw", "taku-venmo", "taku-spotify", "taku-slack", "taku-gmail", "taku-instagram");
+            "taku-music-widgets","taku-calendar","taku-tiktok","taku-hyper3d","taku-figurine-3d","taku-3d-printer","taku-sticker-claw", "taku-venmo", "taku-spotify", "taku-slack", "taku-gmail", "taku-instagram");
     private static JSONArray discovered=new JSONArray();
     private static Map<String,String> discoveredReferences=Map.of();
     static File staging() throws Exception {
