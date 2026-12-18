@@ -56,8 +56,12 @@ export function liveToastForError(
   switch (error) {
     case 'PERMISSION_DENIED':
     case 'MIC_PERMISSION_DENIED':
-    case 'FOREGROUND_REQUIRED':
       return {key: 'liveErrPermission', action: 'audioSettings'};
+    // Neither is a missing permission (TAKU-587): sending the user to grant it led them astray.
+    case 'FOREGROUND_REQUIRED':
+      return {key: 'liveErrForeground', action: null};
+    case 'RESOURCE_BUSY':
+      return {key: 'liveErrBusy', action: null};
     case 'PROVIDER_BILLING':
       return {key: 'liveErrBilling', action: 'audioSettings'};
     case 'PROVIDER_AUTH_FAILED':

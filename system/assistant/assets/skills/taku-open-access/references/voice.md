@@ -241,7 +241,9 @@ the key there, then repeat `live-start`. If the engine refuses the open request
 before naming a provider, Live Talk asks Taku Audio's settings read which key is
 missing. In that case `setup` arrives in a later snapshot with a higher
 `sequence`. A reconnect or stop discards the answer.
-Other errors include `NETWORK_FAILED` and `RESOURCE_BUSY`.
+Other errors include `NETWORK_FAILED` and `RESOURCE_BUSY`. A voice session that just ended keeps the
+microphone until its recognizer finishes loading, so Live Talk and dictation ask Taku Audio again for
+up to 8 s while the open is refused with `RESOURCE_BUSY`, and report it only after that.
 
 Missing echo cancellation no longer ends Live Talk. `result.liveTalk.duplex` is
 `full-duplex` or `turn-taking`. In `turn-taking` the microphone stays open but the
