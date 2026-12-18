@@ -395,6 +395,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "connectJev" -> java.util.Set.of("key")
                 // The password is the secret field's descriptor, never a JSON field.
                 "relayControl" -> setOf("operation", "args")
+                "takuAccountGoogle" -> java.util.Set.of("fromConnectors")
                 "takuAccountLogin", "takuAccountSendCode" -> java.util.Set.of("email")
                 "takuAccountCodeLogin" -> java.util.Set.of("email", "code")
                 else -> java.util.Set.of()
@@ -427,6 +428,8 @@ internal class AgentGatewayProtocol private constructor() {
             if (action == "figurine/read" || action == "figurine/view") FigurinePackage.of(input)
             if (action == "figurine/island") FigurinePackage.island(input)
             if (action == "takuAccountLogin" || action == "takuAccountSendCode" || action == "takuAccountCodeLogin") text(input, "email", 320)
+            if (action == "takuAccountGoogle" && input.has("fromConnectors") && input.get("fromConnectors") !is Boolean)
+                throw IOException("INVALID_ARGUMENT")
             if (action == "takuAccountCodeLogin") text(input, "code", 32)
             if (action == "decide") decision(input)
             if (action == "generateUi") {

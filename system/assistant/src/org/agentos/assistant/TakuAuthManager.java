@@ -62,7 +62,10 @@ final class TakuAuthManager {
         final String redirectUri;
         final long createdAtMs;
 
-        PendingPkce(String codeVerifier, String redirectUri, long createdAtMs) {
+        final boolean fromConnectors;
+
+        PendingPkce(String codeVerifier, String redirectUri, long createdAtMs, boolean fromConnectors) {
+            this.fromConnectors = fromConnectors;
             this.codeVerifier = codeVerifier;
             this.redirectUri = redirectUri;
             this.createdAtMs = createdAtMs;
@@ -285,6 +288,17 @@ final class TakuAuthManager {
     }
 
     JSONObject startGoogleOAuth(String redirectUri) throws Exception {
+        return startGoogleOAuth(redirectUri, false);
+    }
+
+    // The return destination belongs to this attempt, never to the incoming browser URL.
+    boolean pendingFromConnectors() {
+        synchronized (lock) {
+            return pendingPkce != null && pendingPkce.fromConnectors;
+        }
+    }
+
+    JSONObject startGoogleOAuth(String redirectUri, boolean fromConnectors) throws Exception {
         requireUnlocked();
         String normalizedRedirect = normalizeRedirectUri(redirectUri);
         byte[] verifierRaw = new byte[32];
@@ -297,7 +311,7 @@ final class TakuAuthManager {
             if (!STATE_SIGNED_OUT.equals(authState) && !STATE_EXPIRED.equals(authState) && !STATE_OAUTH_PENDING.equals(authState)) {
                 throw new IOException("ERR_ALREADY_SIGNED_IN");
             }
-            pendingPkce = new PendingPkce(codeVerifier, normalizedRedirect, now);
+            pendingPkce = new PendingPkce(codeVerifier, normalizedRedirect, now, fromConnectors);
             authState = STATE_OAUTH_PENDING;
             publishStateLocked();
         }

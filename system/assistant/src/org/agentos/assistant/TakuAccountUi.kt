@@ -33,7 +33,7 @@ internal object TakuAccountUi {
             "takuAccountSendCode" -> manager.sendEmailCode(input.getString("email"))
             "takuAccountCodeLogin" -> manager.loginWithEmailCode(input.getString("email"), input.getString("code"))
             "takuAccountGoogle" -> {
-                val started = manager.startGoogleOAuth(null)
+                val started = manager.startGoogleOAuth(null, input.optBoolean("fromConnectors"))
                 try {
                     context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.parse(started.getString("authorizeUrl")))

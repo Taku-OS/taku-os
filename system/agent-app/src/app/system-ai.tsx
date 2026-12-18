@@ -649,13 +649,17 @@ export default function SystemAiScreen() {
     }
   };
   const back = useCallback(() => {
+    if (takuPage && fromConnectors) {
+      router.dismissTo("/connectors");
+      return;
+    }
     if (router.canGoBack()) {
       router.back();
       return;
     }
     router.replace("/");
     void closeAgent();
-  }, [router]);
+  }, [fromConnectors, router, takuPage]);
   const openManagement = async () => {
     try { await callAgent("openMagpieManagement"); }
     catch { ToastAndroid.show(t("openMagpieFailed"), ToastAndroid.LONG); }
@@ -741,7 +745,7 @@ export default function SystemAiScreen() {
         <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
           <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
             <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
-              <TakuCreditsAccount heading="account" palette={palette} t={accountText} onChanged={() => void refresh()}
+              <TakuCreditsAccount heading="account" fromConnectors={fromConnectors} palette={palette} t={accountText} onChanged={() => void refresh()}
                 onSignedIn={() => { if (fromConnectors && focused.current) back(); }} />
             </View>
           </ScrollView>

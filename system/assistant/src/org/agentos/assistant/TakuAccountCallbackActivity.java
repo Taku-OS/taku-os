@@ -45,13 +45,16 @@ public final class TakuAccountCallbackActivity extends Activity {
         if (callbackUrl == null || callbackUrl.isEmpty()) return;
         Context app = getApplicationContext();
         TakuAccountTokenServer.ensureStarted(app);
-        if (!AgentFrontendLauncher.openRoute(this, "/system-ai?section=taku")) {
+        TakuAuthManager manager = TakuAuthManager.get(app);
+        String route = manager.pendingFromConnectors()
+                ? "/system-ai?section=taku&from=connectors" : "/system-ai?section=taku";
+        if (!AgentFrontendLauncher.openRoute(this, route)) {
             AgentFrontendLauncher.showUnavailable(this, R.string.taku_settings_unavailable);
         }
         IO.execute(() -> {
             int message;
             try {
-                TakuAuthManager.get(app).completeGoogleOAuthCallback(callbackUrl);
+                manager.completeGoogleOAuthCallback(callbackUrl);
                 message = R.string.taku_account_signed_in;
             } catch (Exception e) {
                 message = describeError(e.getMessage());

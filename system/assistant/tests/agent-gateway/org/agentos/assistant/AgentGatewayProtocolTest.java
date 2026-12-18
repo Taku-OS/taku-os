@@ -220,6 +220,8 @@ public final class AgentGatewayProtocolTest {
         rejects(() -> AgentGatewayProtocol.request("takuAccountCodeLogin", "{\"email\":\"a@taku.ai\"}"));
         rejects(() -> AgentGatewayProtocol.request("takuAccountCodeLogin", "{\"email\":\"a@taku.ai\",\"code\":\"1\",\"password\":\"x\"}"));
         check(AgentGatewayProtocol.request("takuAccountGoogle", "{}").length() == 0);
+        check(AgentGatewayProtocol.request("takuAccountGoogle", "{\"fromConnectors\":true}").getBoolean("fromConnectors"));
+        rejects(() -> AgentGatewayProtocol.request("takuAccountGoogle", "{\"fromConnectors\":\"true\"}"));
         rejects(() -> AgentGatewayProtocol.request("takuAccountGoogle", "{\"redirectUri\":\"https://example.com\"}"));
         check(AgentGatewayProtocol.request("takuAccountCancel", "{}").length() == 0);
         check(AgentGatewayProtocol.request("takuAccountClearExpired", "{}").length() == 0);

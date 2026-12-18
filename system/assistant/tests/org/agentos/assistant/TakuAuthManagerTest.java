@@ -169,7 +169,8 @@ public final class TakuAuthManagerTest {
 
             // 3. Google PKCE flow. auth.taku.ai returns only to the bare taku://auth/callback (any query
             // or other address falls back to https://taku.ai), so nothing of the sign-in rides on it.
-            JSONObject oauthStart = lockedMgr.startGoogleOAuth(null);
+            JSONObject oauthStart = lockedMgr.startGoogleOAuth(null, true);
+            check(lockedMgr.pendingFromConnectors(), "remember connector origin locally");
             check("oauth_pending".equals(oauthStart.getString("authState")), "oauth_pending state");
             String authUrl = oauthStart.getString("authorizeUrl");
             check(authUrl.contains("prompt=select_account"), "authorizeUrl includes prompt=select_account");
@@ -203,7 +204,9 @@ public final class TakuAuthManagerTest {
                     () -> lockedMgr.completeGoogleOAuthCallback("taku://auth/callback?code=pkce-good"));
 
             // PKCE TTL expiration check
+            check(!lockedMgr.pendingFromConnectors(), "cancel clears connector origin");
             JSONObject oauthStart2 = lockedMgr.startGoogleOAuth(null);
+            check(!lockedMgr.pendingFromConnectors(), "plain sign-in stays on account page");
             expectedCodeChallenge.set(queryParam(URI.create(oauthStart2.getString("authorizeUrl")).getRawQuery(), "code_challenge"));
             fakeClock.addAndGet(TakuAuthManager.PKCE_TTL_MS + 1000L);
             expectCode("ERR_OAUTH_EXPIRED",

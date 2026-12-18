@@ -29,8 +29,8 @@ const resendAfterMs = 60_000;
  * asks it to act and shows the state it reports. The password is typed into a native field and
  * goes straight to the system gateway. [onSignedIn] runs when this view sees a sign-in complete.
  */
-export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, heading = 'credits'}: {
-  palette: AccountPalette; t: AccountText; onChanged?: () => void; onSignedIn?: () => void; heading?: 'account' | 'credits';
+export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConnectors = false, heading = 'credits'}: {
+  palette: AccountPalette; t: AccountText; onChanged?: () => void; onSignedIn?: () => void; fromConnectors?: boolean; heading?: 'account' | 'credits';
 }) {
   const [account, setAccount] = useState<TakuAccountState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -58,7 +58,10 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, heading =
     setUnavailable(false);
     if (state.current && state.current !== next.authState) {
       changed.current?.();
-      if (next.authState === 'signed_in' && state.current !== 'refreshing') signedInCallback.current?.();
+    }
+    // A cold return may see the completed exchange on its very first read.
+    if (next.authState === 'signed_in' && state.current !== 'signed_in' && state.current !== 'refreshing') {
+      signedInCallback.current?.();
     }
     state.current = next.authState;
   }, [isMounted]);
@@ -97,7 +100,7 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, heading =
   const command = (action: 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountClearExpired', done?: Parameters<AccountText>[0]) =>
     void work(async () => {
       setNotice('');
-      show(await callAgent<TakuAccountState>(action));
+      show(await callAgent<TakuAccountState>(action, action === 'takuAccountGoogle' && fromConnectors ? {fromConnectors} : {}));
       if (done && mounted.current) setNotice(t(done));
     });
   const signIn = () => {
