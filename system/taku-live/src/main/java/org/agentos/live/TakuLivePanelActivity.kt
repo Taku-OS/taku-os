@@ -26,6 +26,10 @@ import org.agentos.live.data.LiveBackend
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.data.ThemeMode
 import org.agentos.live.local.LanPermission
+import org.agentos.live.handoff.Handoff
+import org.agentos.live.handoff.HandoffPairing
+import org.agentos.live.handoff.statusText
+import org.agentos.live.ui.HandoffDialog
 import org.agentos.live.recording.FilmConsent
 import org.agentos.live.service.TakuLiveService
 import org.agentos.live.ui.DictateSpeech
@@ -43,6 +47,7 @@ class TakuLivePanelActivity : ComponentActivity() {
 
     private val live by lazy { TakuLiveHost.get(this) }
     private var settingsOpen by mutableStateOf(false)
+    private var devicesOpen by mutableStateOf(false)
     private var pendingPrompt: String? = null
     private var awaitingMicPermission = false
     private var dictating = false
@@ -106,6 +111,7 @@ class TakuLivePanelActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
         if (opensSettings(intent)) settingsOpen = true
+        devicesOpen = intent.getBooleanExtra(EXTRA_DEVICES, false)
         val controller = live.controller
         setContent {
             val settings by controller.settings.state.collectAsState()
@@ -114,6 +120,7 @@ class TakuLivePanelActivity : ComponentActivity() {
             val signIn by controller.signInState.collectAsState()
             val screenReady by controller.screenReady.collectAsState()
             val recording by controller.recording.collectAsState()
+            val handoff by Handoff.state.collectAsState()
             val dark =
                 when (settings.themeMode) {
                     ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -140,9 +147,26 @@ class TakuLivePanelActivity : ComponentActivity() {
                         starting = startPending,
                         previewing = previewing,
                         recording = recording,
+                        handoffLabel = handoff.statusText(),
                     ),
                     actions,
                 )
+                if (devicesOpen) {
+                    HandoffDialog(
+                        handoff, session.active,
+                        connect = { code, mic ->
+                            val connect = {
+                                if (!LanPermission.granted(this)) toast("连接设备需要允许访问本地网络。")
+                                else if (!HandoffPairing.activate(this, code, mic)) toast("配对失败，请检查设备和配对码。")
+                            }
+                            if (LanPermission.granted(this)) connect() else {
+                                afterLanPermission = connect
+                                lanPermission.launch(LanPermission.NAME)
+                            }
+                        },
+                        dismiss = { devicesOpen = false },
+                    )
+                }
             }
         }
     }
@@ -179,6 +203,8 @@ class TakuLivePanelActivity : ComponentActivity() {
             override fun openSettings() {
                 settingsOpen = true
             }
+
+            override fun openHandoff() { devicesOpen = true }
 
             override fun closeSettings() {
                 settingsOpen = false
@@ -246,6 +272,7 @@ class TakuLivePanelActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_DEVICES, false)) devicesOpen = true
         if (opensSettings(intent)) settingsOpen = true
     }
 
@@ -390,6 +417,7 @@ class TakuLivePanelActivity : ComponentActivity() {
             (intent.action == Intent.ACTION_MAIN && !intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false))
 
     companion object {
+        const val EXTRA_DEVICES = "org.agentos.live.OPEN_DEVICES"
         private const val PREVIEW = "你好，我是你的手机助手。会议改到周五下午三点，需要我提醒你吗？"
         private val SECOND_TAP_MS = android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 250L
         const val EXTRA_OPEN_SETTINGS = "org.agentos.live.OPEN_SETTINGS"

@@ -52,6 +52,10 @@ internal sealed interface ScreenCommand {
         val app: String,
     ) : ScreenCommand
 
+    data object Devices : ScreenCommand
+
+    data class Handoff(val app: String, val context: String) : ScreenCommand
+
     data class Say(
         val text: String,
     ) : ScreenCommand
@@ -285,6 +289,23 @@ internal class SkydiveCommands(
         }
         return when (verb) {
             "open" -> ScreenCommand.Open(argument(80, "@taku open needs an app name"))
+            "devices" -> {
+                if (rest.isNotEmpty()) throw SkydiveRejected("@taku devices takes no arguments")
+                ScreenCommand.Devices
+            }
+            "handoff" -> {
+                if (!rest.substringBefore(' ').equals("mac", ignoreCase = true)) throw SkydiveRejected("target must be mac")
+                val next = rest.substringAfter(' ', "").trim()
+                if (next.contains(LOCAL_COMMAND, ignoreCase = true)) throw SkydiveRejected("no nested commands")
+                if (next.startsWith("open ", ignoreCase = true)) {
+                    val app = next.drop(5).trim()
+                    if (app.length !in 1..80 || app.any { it.isISOControl() }) throw SkydiveRejected("invalid app name")
+                    ScreenCommand.Handoff(app, "")
+                } else {
+                    if (next.length > 1500 || next.equals("open", ignoreCase = true)) throw SkydiveRejected("invalid handoff")
+                    ScreenCommand.Handoff("", next)
+                }
+            }
             "say" -> ScreenCommand.Say(argument(1_000, "@taku say needs the words to speak"))
             "task" -> ScreenCommand.Task(argument(ScreenPrimitives.MAX_TEXT, "@taku task needs a prompt"))
             "look" -> {

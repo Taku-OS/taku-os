@@ -23,6 +23,8 @@ data class SkydiveAbilities(
     val localActions: Boolean = false,
     /** Replies can be spoken aloud. */
     val speech: Boolean = false,
+    /** Opt-in only, so an ordinary phone session has no peer instructions. */
+    val handoff: Boolean = false,
 )
 
 /** The phone was turned, or unfolded. */
@@ -127,6 +129,8 @@ interface SkydiveSession {
 
     /** Throws [SkydiveRejected] when the app cannot be opened. */
     suspend fun openApp(name: String): Unit = throw SkydiveRejected("opening apps is unavailable")
+
+    suspend fun handoff(app: String, context: String): Unit = throw SkydiveRejected("no paired Mac")
 
     /** Throws [SkydiveRejected] when the task was not handed over. Its answer arrives through [notices]. */
     suspend fun startTask(prompt: String): Unit = throw SkydiveRejected("no background agent is available")

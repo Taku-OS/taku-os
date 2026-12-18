@@ -67,6 +67,39 @@ internal object TakuLiveApps {
   /** Every name of every app. */
   fun names(): List<String> = installed.flatMap { it.names }
 
+  // Never use failure to launch a local target as evidence that it is absent.
+  // Loading, an ambiguous name and a protected app all keep the request here.
+  fun missing(name: String, apps: List<Named> = installed) =
+    apps.isNotEmpty() && words(name).isNotEmpty() && match(name, apps).isEmpty()
+
+  private val cameraNames = setOf("Camera", "相机", "相機")
+
+  /** A peer can request an exact public launcher label only. No paths, intents, or partial names. */
+  fun peerApp(name: String, apps: List<Named> = installed): Named? {
+    if (name.length !in 1..80 || name.isBlank()) return null
+    if (cameraNames.none { it.equals(name, ignoreCase = true) }) return null
+    return apps.filter { app -> app.names.any { label -> cameraNames.any { it.equals(label, ignoreCase = true) } } }
+      .distinctBy { it.key }.singleOrNull()?.takeUnless { ScreenAccess.protectedWindow(it.pkg) }
+  }
+
+  fun availableFromPeer(context: Context, name: String): Named? {
+    val target = peerApp(name) ?: return null
+    if (target.pkg == context.packageName) return null
+    // A downloaded app with a lookalike Camera label must not acquire remote-launch permission.
+    val flags = runCatching { context.packageManager.getApplicationInfo(target.pkg, 0).flags }.getOrNull() ?: return null
+    return target.takeIf {
+      flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 &&
+        flags and ApplicationInfo.FLAG_SUSPENDED == 0
+    }
+  }
+
+  /** Re-check the exact launcher key that we advertised at prepare, even across an app update. */
+  fun openFromPeer(context: Context, name: String, target: Named): Boolean {
+    check(Looper.myLooper() == Looper.getMainLooper())
+    val current = availableFromPeer(context, name) ?: return false
+    return current.pkg == target.pkg && current.key == target.key && AppCatalog.get(context).launch(current.key)
+  }
+
   private val reader by lazy(::pinyin)
 
   /** How a Chinese character is read, or itself when this phone cannot tell. */

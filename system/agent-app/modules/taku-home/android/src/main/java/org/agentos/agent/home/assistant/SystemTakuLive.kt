@@ -12,6 +12,8 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import org.agentos.live.TakuLiveHost
+import org.agentos.live.handoff.Handoff
+import org.agentos.live.handoff.HandoffPairing
 import org.agentos.live.TakuLivePanelActivity
 import org.agentos.live.recording.RecordingState
 import org.agentos.live.data.TakuLiveSettings
@@ -63,9 +65,10 @@ internal object SystemTakuLive {
   fun resume(reason: String) { if (pauseSource == reason) share() }
 
   /** New requests require a session the user started, the main display and a hidden panel. */
-  fun permit(): String? = id?.takeIf {
-    sharing && TakuLiveHost.current?.backgroundSince?.value != null
-  }
+  fun permit(): String? = id?.takeIf { Handoff.canAct && sharingRequested() }
+
+  /** Protected-window pauses must also silence the relay when the Mac owns the screen. */
+  fun sharingRequested(): Boolean = sharing && TakuLiveHost.current?.backgroundSince?.value != null
 
 
   internal fun blocked(context: Context): String? = when {
@@ -74,13 +77,14 @@ internal object SystemTakuLive {
     else -> null
   }
 
-  fun open(context: Context, settings: Boolean = false): String? {
+  fun open(context: Context, settings: Boolean = false, devices: Boolean = false): String? {
     check(Looper.myLooper() == Looper.getMainLooper())
     blocked(context)?.let { return it }
     return try {
       if (running.value) pause()
       context.startActivity(Intent(context, TakuLivePanelActivity::class.java)
         .putExtra(TakuLivePanelActivity.EXTRA_OPEN_SETTINGS, settings)
+        .putExtra(TakuLivePanelActivity.EXTRA_DEVICES, devices)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
       null
     } catch (_: RuntimeException) { "UNAVAILABLE" }
@@ -227,12 +231,13 @@ internal object SystemTakuLive {
     val state = host?.controller?.sessionState?.value
     return JSONObject().apply {
       put("active", running.value)
+      put("handoff", HandoffPairing.status(context))
       put("sessionId", id ?: JSONObject.NULL)
       put("panelVisible", host?.panelVisible == true)
       val paused = running.value && permit() == null
       put("paused", paused)
       if (paused) {
-        put("pauseReason", pauseSource ?: if (sharing) "STARTING" else "STOPPING")
+        put("pauseReason", pauseSource ?: if (!Handoff.canAct) "HANDOFF" else if (sharing) "STARTING" else "STOPPING")
         if (pausedAt != 0L) put("pausedForMs", SystemClock.elapsedRealtime() - pausedAt)
       }
       put("screenReady", TakuLiveScreenService.available())
@@ -245,7 +250,7 @@ internal object SystemTakuLive {
         paused && pauseSource != null -> "PAUSED"
         else -> state?.phase?.name ?: "CONNECTING"
       })
-      put("micMuted", permit() == null || state?.micMuted != false)
+      put("micMuted", host?.backgroundSince?.value == null || state?.micMuted != false)
       val settings = settings(context).current
       // Read only: the user decides in the panel who receives the screen and the microphone.
       put("backend", settings.backend.name)
@@ -263,10 +268,38 @@ internal object SystemTakuLive {
     }
   }
 
+  private fun handoff(context: Context, args: JSONObject) {
+    val action = args.opt("action") as? String ?: throw AssistantException("INVALID_ARGUMENT", "action required")
+    if (args.keys().asSequence().any { it !in setOf("action", "sessionId") })
+      throw AssistantException("INVALID_ARGUMENT", "Use the secure panel for pairing credentials and microphone forwarding")
+    if (action == "panel") {
+      open(context, devices = true)?.let { throw AssistantException(it, "Cannot open device controls") }
+      return
+    }
+    if ((running.value || args.has("sessionId")) && args.opt("sessionId") != id)
+      throw AssistantException("SESSION_CHANGED", "Expected session does not match the active one")
+    val state = Handoff.state.value
+    when (action) {
+      "connect" -> if (!HandoffPairing.activate(context, "", mic = false))
+        throw AssistantException("PAIRING_REQUIRED", "Unlock, end Live and pair in the device panel first")
+      "disconnect", "forget" -> HandoffPairing.disconnect(context, forget = action == "forget")
+      "stop" -> Handoff.stop()
+      "reclaim" -> {
+        if (!ScreenState.usable(context) || state.role !in listOf("paused", "standby"))
+          throw AssistantException("UNAVAILABLE", "Not ready to reclaim")
+        Handoff.reclaim()
+      }
+      "transfer" -> if (!ScreenState.usable(context) || !Handoff.transfer())
+        throw AssistantException("UNAVAILABLE", "Not ready to transfer")
+      else -> throw AssistantException("INVALID_ARGUMENT", "Unknown handoff action")
+    }
+  }
+
   /** Never accepts session credentials, screen data, prompts or input commands over IPC. */
   fun call(context: Context, method: String, args: JSONObject): JSONObject {
     when (method) {
       "assistant/taku-live-get" -> Unit
+      "assistant/taku-live-handoff" -> handoff(context, args)
       "assistant/taku-live-configure" -> configure(context, TakuLiveOptions.parse(args))
       "assistant/taku-live-open" -> open(context)?.let { throw AssistantException(it, "Cannot open realtime controls") }
       "assistant/taku-live-stop", "assistant/taku-live-set-mic" -> {

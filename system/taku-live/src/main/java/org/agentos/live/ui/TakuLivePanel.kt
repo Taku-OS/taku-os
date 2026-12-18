@@ -92,6 +92,7 @@ internal data class PanelState(
     val starting: Boolean = false,
     val previewing: Boolean = false,
     val recording: RecordingState = RecordingState.Off,
+    val handoffLabel: String = "设备",
 ) {
     /** The chosen backend has what it bills, if it bills anything. */
     val hasAccount get() =
@@ -119,6 +120,8 @@ internal interface PanelActions {
     fun dismissError()
 
     fun openSettings()
+
+    fun openHandoff() {}
 
     fun closeSettings()
 
@@ -186,6 +189,14 @@ internal fun TakuLivePanel(
         ) {
             Row(Modifier.fillMaxWidth().padding(vertical = TakuSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
                 PanelText("Taku Live", TakuTheme.type.headingLg, Modifier.weight(1f).padding(start = TakuSpacing.sm))
+                PanelText(
+                    state.handoffLabel,
+                    TakuTheme.type.bodyMd,
+                    Modifier.widthIn(max = 136.dp).clip(CircleShape).background(PanelColors.card)
+                        .clickable(role = Role.Button, onClick = actions::openHandoff)
+                        .padding(horizontal = TakuSpacing.md, vertical = TakuSpacing.sm),
+                    maxLines = 1,
+                )
                 GlyphButton(TakuIcons.Sliders, "设置", actions::openSettings, size = 24.dp)
             }
             state.session.errorBanner?.let { Problem(it, actions::dismissError) }
