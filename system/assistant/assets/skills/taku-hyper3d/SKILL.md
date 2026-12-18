@@ -44,7 +44,7 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
   - `CROP_STORAGE_FULL`: crops held by running turns fill the budget, so nothing was saved and nothing was deleted. Upload or finish with the crops you already have, then try again in a later turn.
   - `TURN_NOT_ACTIVE`: the turn ended before the crop ran. Ask the user to attach the photo again.
 3. **Submit generation (`POST /rodin` — estimated 108 credits, ~$0.30, only for tier `Gen-2.5-High` with no `addons` and an empty query)**:
-   - The estimate applies only when all three hold: `tier` is `Gen-2.5-High`, `fields_json` has no `addons`, and `query_json` is empty. Otherwise the card shows "Billed in Taku credits" with no number; for example, the request below with `"query_json": "{\"mode\":\"fast\"}"` has no estimate. An estimate is not a charge: the credits charged are those the service's response or receipt states.
+   - The estimate applies only when all three hold: `tier` is `Gen-2.5-High`, `fields_json` has no `addons`, and `query_json` is empty. Otherwise the card shows "Billed in Taku credits" with no number; for example, the request below with `"query_json": "{\"mode\":\"fast\"}"` has no estimate. An estimate is never the charge: report credits charged only as the service's response or receipt states them; when neither states an amount, say the call was billed in Taku credits without quoting a number.
    - Call `taku_service.call` with string arguments, e.g.:
      ```json
      {
@@ -99,7 +99,7 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
    - The broker downloads all files over HTTPS into `save_dir`, using only public addresses it validated, connected directly or requested from the configured loopback HTTP proxy (never overwriting existing files) and returns `{"status":201,"requestId":"...","saved":[{"name":"base_basic_pbr.glb","path":"...","bytes":...}, ...]}` without exposing signed CDN URLs. If `saved` is empty and `ready:false`, poll `/status` again.
 6. **Verify and report**:
    - Inspect the saved `preview.webp` with `view_image` to check the shape and subject before replying. It does not show the model's colors or textures: never judge or describe them from it.
-   - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and the credits actually charged as the service's response or receipt states them. The 108-credit estimate is only for the confirmation step: if neither states a charge, say the call was billed in Taku credits without quoting a number.
+   - Report the exact saved file paths (`base_basic_pbr.glb`, `preview.webp`), file sizes, `data.uuid`, and the credits actually charged as the service's response or receipt states them. The 108-credit estimate is only for the confirmation card and is never the charge: if neither states one, say the call was billed in Taku credits without quoting a number.
 7. **Make it a figurine app (optional)**: to turn a character from the user's picture into a figurine app end to end, follow the built-in `taku-figurine-3d` skill. To package a GLB you already have as a standalone viewer with height, base and STL export, or to change an installed figurine's settings, follow [figurine apps](../taku-app-development/references/figurine.md).
 
 ## Error handling and safety
