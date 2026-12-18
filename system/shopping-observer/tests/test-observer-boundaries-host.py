@@ -26,9 +26,9 @@ def check_variants(root):
     subprocess.run([sys.executable, root / generator.relative_to(ROOT)], check=True,
                    env={k: v for k, v in os.environ.items() if k != 'TAKU_OBSERVER_VERSION_CODE'})
     pixel = root / 'out/shopping-observer-pixel-compat'
-    for folder, name in [(MODULE, '0.13.9-live-island-v2'), (pixel, '0.13.9-pixel-live-island-v2')]:
+    for folder, name in [(MODULE, '0.13.10-live-layout4824'), (pixel, '0.13.10-pixel-live-layout4824')]:
         manifest = ET.parse(folder / 'AndroidManifest.xml').getroot()
-        assert manifest.get(ANDROID + 'versionCode') == '40'
+        assert manifest.get(ANDROID + 'versionCode') == '41'
         assert manifest.get(ANDROID + 'versionName') == name
         providers = {p.get(ANDROID + 'authorities'): p for p in manifest.findall('application/provider')}
         api = providers['org.agentos.shopping.api']

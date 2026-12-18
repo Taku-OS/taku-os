@@ -53,7 +53,11 @@ public final class WindowSnapshot {
             "vey", "tv_online_audience_num", "f7z", "har"), "j9m"),
         new LiveLayout(Map.of(
             "wei", "user_name", "ahd", "b9c", "d1i", "eid", "mr1", "qkh",
-            "vey", "tv_online_audience_num", "f7z", "esg"), "j8y"));
+            "vey", "tv_online_audience_num", "f7z", "esg"), "j8y"),
+        // TikTok 48.2.4. The optional bottom card supplies exclusion bounds only.
+        new LiveLayout(Map.of(
+            "wei", "user_name", "ahd", "cod", "d1i", "fvt", "mr1", "rwd",
+            "vey", "tv_online_audience_num", "f7z", "g5v"), "kkz"));
     private static final String[] GIFT_QUERIES = {"禮物庫", "礼物库", "Gift"};
     private static final int MAX_GIFT_NODES = 250;
     private static final int MAX_PREVIEW_NODES = 256, MAX_PREVIEW_DEPTH = 12, MAX_PREVIEW_CHILDREN = 32;

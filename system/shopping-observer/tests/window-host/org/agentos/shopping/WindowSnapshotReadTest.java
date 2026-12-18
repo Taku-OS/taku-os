@@ -62,7 +62,7 @@ public final class WindowSnapshotReadTest {
     }
     public static void main(String[] args)throws Exception {
         Looper.getMainLooper();
-        countedSampling();admissionWindows();freshBoundaryChanges();geometryRules();windowRules();offerOcclusion();detailLiveContainer();giftLookupByContainer();currentTikTokLayout();tiktok48Layout();previewWindows();compatibilityAndOwnership();
+        countedSampling();admissionWindows();freshBoundaryChanges();geometryRules();windowRules();offerOcclusion();detailLiveContainer();giftLookupByContainer();currentTikTokLayout();tiktok48Layout();tiktok4824Layout();previewWindows();compatibilityAndOwnership();
         System.out.println(assertions+" window snapshot adapter assertions passed");
     }
     private static void countedSampling(){
@@ -414,6 +414,69 @@ public final class WindowSnapshotReadTest {
         f=currentTikTokRoom();
         f.root.ids.remove(PKG+":id/har");
         f.put("esg",148,2213,584,2350,"private unsent reply","");
+        rejected(f,"not_live_room");
+    }
+
+    private static Fixture tiktok4824Room() {
+        Fixture f=new Fixture();
+        f.root.ids.clear();
+        f.root.texts.clear();
+        f.put("user_name",137,200,461,245,"Sample Presenter","");
+        f.put("cod",32,194,557,289,"","Sample Presenter,42");
+        f.put("fvt",996,210,1059,273,"","");
+        f.put("rwd",864,210,964,273,"","42 views");
+        f.put("tv_online_audience_num",885,223,942,261,"42","");
+        f.put("g5v",148,2213,584,2350,"private unsent reply","private composer description");
+        return f;
+    }
+
+    private static void tiktok4824Layout() {
+        Fixture f=tiktok4824Room();
+        var passive=WindowSnapshot.readPassive(f.service,ACTIVITY,null);
+        var strong=f.read();
+        check(strong.page()!=null&&strong.page().hostName().equals("Sample Presenter")&&!strong.page().hasProduct(),
+            "TikTok 48.2.4 LivePlayActivity verifies a room without assuming a product");
+        check(strong.layout()!=null&&strong.layout().contentTop()==289&&strong.layout().contentBottom()==2424,
+            "48.2.4 excludes the verified header without inferring a product-card boundary");
+        check(strong.page().equals(passive.page())&&strong.page().equals(WindowSnapshot.readForAdmission(f.service,ACTIVITY).page()),
+            "passive, capture and admission reads identify the same 48.2.4 room");
+        f.put("kkz",0,1967,1048,2213,"Not a product title","Not a product title");
+        var pinned=f.read();
+        check(strong.page().equals(pinned.page())&&pinned.layout().contentBottom()==1967
+                &&f.get("kkz").textReads==0&&f.get("kkz").descriptionReads==0,
+            "a 48.2.4 pinned card only excludes its geometry and cannot supply a title");
+        f.root.ids.remove(PKG+":id/kkz");
+        f.get("rwd").visible=false;
+        var fallback=f.read();
+        check(strong.page().equals(fallback.page())&&strong.layout().equals(fallback.layout()),
+            "the audience number fallback preserves the verified room and video bounds");
+        f.get("tv_online_audience_num").visible=false;
+        rejected(f,"not_live_room");
+        f.hint("com.android.systemui").title="TakuIsland";
+        var occluded=WindowSnapshot.readForOffer(f.service,ACTIVITY,strong.page());
+        check(occluded.page()==null&&occluded.layout()==null&&retained(occluded,strong.page()),
+            "a trusted island can retain the same 48.2.4 room but cannot authorize capture");
+        f.get("cod").description="Different Presenter,42";
+        check(!retained(WindowSnapshot.readForOffer(f.service,ACTIVITY,strong.page()),strong.page()),
+            "a changed header cannot retain the original room");
+        check(f.get("g5v").textReads==0&&f.get("g5v").descriptionReads==0,
+            "48.2.4 identification and offer retention never read composer text or description");
+
+        for(String missing:List.of("user_name","cod","fvt","g5v")){
+            f=tiktok4824Room();
+            f.root.ids.remove(PKG+":id/"+missing);
+            rejected(f,"not_live_room");
+        }
+        f=tiktok4824Room();
+        f.get("cod").description="Different Presenter,42";
+        rejected(f,"not_live_room");
+        f=tiktok4824Room();
+        f.root.ids.remove(PKG+":id/g5v");
+        f.put("esg",148,2213,584,2350,"private unsent reply","");
+        rejected(f,"not_live_room");
+        f=tiktok4824Room();
+        f.root.ids.remove(PKG+":id/cod");
+        f.put("b9c",32,194,557,289,"","Sample Presenter,42");
         rejected(f,"not_live_room");
     }
 

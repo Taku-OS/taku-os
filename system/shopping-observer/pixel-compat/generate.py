@@ -12,7 +12,7 @@ ns='{http://schemas.android.com/apk/res/android}'
 ET.register_namespace('android',ns[1:-1])
 tree=ET.parse(ROOT/'system/shopping-observer/AndroidManifest.xml')
 tree.getroot().set(ns+'versionCode',os.environ.get('TAKU_OBSERVER_VERSION_CODE',tree.getroot().get(ns+'versionCode')))
-tree.getroot().set(ns+'versionName','0.13.9-pixel-live-island-v2')
+tree.getroot().set(ns+'versionName','0.13.10-pixel-live-layout4824')
 tree.getroot().find('application').set(ns+'name','org.agentos.shopping.PixelObserverApplication')
 tree.write(HERE/'AndroidManifest.xml',encoding='utf-8',xml_declaration=True)
 
