@@ -56,10 +56,13 @@ object SurfRulesTest {
         val all: (String) -> Boolean = { true }
         val none: (String) -> Boolean = { false }
 
-        // The Broker methods need root and nothing else.
-        expect(SurfCaller(null), authorizeSurfCall("agent/execute", 0, never, none))
-        expect(SurfCaller(null), authorizeSurfCall("agent/revoke", 0, never, none))
-        for (uid in listOf(1000, 2000, 10_123)) {
+        // The Broker methods need the Broker's identity (root, or the system user it runs as on
+        // the ROM) and nothing else.
+        for (uid in listOf(0, 1000)) {
+            expect(SurfCaller(null), authorizeSurfCall("agent/execute", uid, never, none))
+            expect(SurfCaller(null), authorizeSurfCall("agent/revoke", uid, never, none))
+        }
+        for (uid in listOf(2000, 10_123)) {
             expectFailure("PERMISSION_DENIED") { authorizeSurfCall("agent/execute", uid, { true }, all) }
         }
 

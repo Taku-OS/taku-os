@@ -4,6 +4,7 @@ package org.taku.surf
 // host tests can check the rules themselves.
 
 private const val ROOT_UID = 0
+private const val SYSTEM_UID = 1000
 private const val FIRST_APPLICATION_UID = 10_000
 
 /** Read-only methods that expose no browsing content. */
@@ -23,7 +24,9 @@ internal fun surfOwnerDataMethod(method: String): Boolean =
  */
 internal fun authorizeSurfCall(method: String, uid: Int, trusted: () -> Boolean, allows: (String) -> Boolean): SurfCaller {
     if (method == "agent/execute" || method == "agent/revoke") {
-        if (uid != ROOT_UID) surfFail("PERMISSION_DENIED", "Broker identity required")
+        // The Broker runs as root in development installs and as the system user on the ROM
+        // (taku_broker, UID 1000; TAKU-587: refusing it made every Agent browser call fail).
+        if (uid != ROOT_UID && uid != SYSTEM_UID) surfFail("PERMISSION_DENIED", "Broker identity required")
         return SurfCaller(null)
     }
     if (trusted()) return SurfCaller(null)
