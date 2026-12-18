@@ -313,7 +313,8 @@ internal class AgentGatewayProtocol private constructor() {
             val fields: Set<String> = when (action) {
                 // `live:true` marks Live Talk's reads, which follow its locked-reads setting.
                 "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly", "live")
-                "memoryCitation" -> java.util.Set.of("action", "threadId", "turnId", "replyId", "replyRevision", "index", "replacement")
+                "memoryCitation" -> if (input.optString("action") == "checkMany") setOf("action", "threadId", "replies")
+                    else setOf("action", "threadId", "turnId", "replyId", "replyRevision", "index", "replacement")
                 "mainReply" -> java.util.Set.of("action", "threadId", "turnId", "replyId")
                 "subscribeSession" -> java.util.Set.of("threadId", "brokerEpoch", "afterSeq")
                 "unsubscribeSession" -> java.util.Set.of("subscriptionId")
@@ -415,9 +416,23 @@ internal class AgentGatewayProtocol private constructor() {
             }
             if (action == "memoryCitation") {
                 val operation = text(input, "action", 12)
-                text(input, "turnId", 160)
-                text(input, "replyId", 160)
-                if (input.opt("replyRevision") !is Int || input.getInt("replyRevision") < 1 || operation !in setOf("check", "read", "edit", "stop", "forget"))
+                fun requireReply(q: JSONObject) {
+                    text(q, "turnId", 160)
+                    text(q, "replyId", 160)
+                    if (q.opt("replyRevision") !is Int || q.getInt("replyRevision") < 1) throw IOException("INVALID_ARGUMENT")
+                }
+                if (operation == "checkMany") {
+                    val rows = input.optJSONArray("replies") ?: throw IOException("INVALID_ARGUMENT")
+                    if (rows.length() !in 1..32) throw IOException("INVALID_ARGUMENT")
+                    for (i in 0 until rows.length()) {
+                        val q = rows.getJSONObject(i)
+                        if (q.length() != 3) throw IOException("UNSUPPORTED_PARAMETER")
+                        requireReply(q)
+                    }
+                    return input
+                }
+                requireReply(input)
+                if (operation !in setOf("check", "read", "edit", "stop", "forget"))
                     throw IOException("INVALID_ARGUMENT")
                 val write = operation != "read" && operation != "check"
                 if (write != input.has("index") || write && (input.opt("index") !is Int || input.getInt("index") !in 0..1) ||
@@ -538,7 +553,7 @@ internal class AgentGatewayProtocol private constructor() {
                 if (!params.has(key)) continue
                 val value = when {
                     method == "thread/name/updated" && params.opt(key) is String -> LegacyMenuFrame.preview(params.getString(key))
-                    method == "session/reply" && key == "reply" -> params.getJSONObject(key)
+                    method == "session/reply" && key == "reply" -> sessionReply(params.getJSONObject(key))
                     method == "session/snapshot" && key == "thread" -> threadView(params.getJSONObject(key))
                     key == "turn" && (method == "turn/started" || method == "turn/completed") -> {
                         val turn = params.getJSONObject(key)
@@ -565,16 +580,30 @@ internal class AgentGatewayProtocol private constructor() {
             return projected
         }
 
+        // taku.main-reply/1 has a closed provenance schema. Citation-aware clients
+        // opt in through memoryCitation.checkMany. Keep reply/read authoritative.
+        private fun sessionReply(reply: JSONObject): JSONObject {
+            val source = reply.getJSONObject("provenance")
+            if (!source.has("memoryCitations")) return reply
+            val publicSource = JSONObject()
+            for (key in source.keys()) if (key != "memoryCitations") publicSource.put(key, source.get(key))
+            val visible = JSONObject()
+            for (key in reply.keys()) visible.put(key, if (key == "provenance") publicSource else reply.get(key))
+            return visible
+        }
+
         private fun preserveReplies(turn: JSONObject, projected: JSONObject, thread: String) {
             val replies = turn.optJSONObject("mainReplies") ?: return
+            val visible = JSONObject()
             val ids = replies.keys()
             while (ids.hasNext()) {
                 val id = ids.next()
                 val reply = replies.getJSONObject(id)
                 if (reply.optString("id") != id) throw IOException("INVALID_MAIN_REPLY")
                 mainReply(reply, thread, turn.getString("id"))
+                visible.put(id, sessionReply(reply))
             }
-            projected.put("mainReplies", replies)
+            projected.put("mainReplies", visible)
         }
 
         @JvmStatic

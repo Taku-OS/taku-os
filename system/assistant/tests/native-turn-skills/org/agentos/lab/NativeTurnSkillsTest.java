@@ -320,6 +320,31 @@ public final class NativeTurnSkillsTest {
             check(rig.requests("thread/inject_items").isEmpty(), "failed discovery injects no stale background");
         }
     }
+    private static void migrateReceipts() throws Exception {
+        try (Rig rig = new Rig(true, "")) {
+            File root = new File(rig.root,"old-harness");
+            HarnessStore old = new HarnessStore(root);
+            Files.delete(new File(root,"memory-redactions-v1/complete").toPath());
+            JSONObject evidence = new JSONObject().put("state","matched").put("items",new JSONArray().put(
+                    new JSONObject().put("id","m-example").put("revision",1).put("body","REMOVED_QUOTE")));
+            String snapshot = old.object(new JSONObject().put("memoryEvidence",evidence)
+                .put("memoryProfile",new JSONObject().put("text","REMOVED_PROFILE").put("updated",1)));
+            JSONObject planned = old.append(rig.thread,new JSONObject().put("kind","context-update").put("phase","planned")
+                    .put("snapshot",snapshot).put("message","<taku_context_update>memoryEvidence REMOVED_QUOTE</taku_context_update>"));
+            old.append(rig.thread,new JSONObject().put("kind","context-update").put("phase","confirmed")
+                    .put("snapshot",snapshot).put("plannedReceipt",planned.getString("receiptHash")));
+            HarnessStore migrated = new HarnessStore(root);
+            JSONArray history = migrated.events(rig.thread);
+            check(!history.toString().contains("REMOVED_") && history.length()==2, "redact historical messages, retain chain");
+            check(migrated.object(snapshot).getJSONObject("memoryEvidence").getJSONArray("items").getJSONObject(0)
+                    .getString("id").equals("m-example"),"old snapshot references still resolve");
+            for (File file : new File(root,"objects").listFiles())
+                check(!TaskBroker.read(file).contains("REMOVED_"),"original excerpt absent on disk");
+            migrated.append(rig.thread,new JSONObject().put("kind","turn"));
+            check(new HarnessStore(root).events(rig.thread).length()==3,"append after migration and restart");
+        }
+    }
+
     private static void immediateMemory() throws Exception {
         try (Rig rig = new Rig(true, "")) {
             JSONObject request = new JSONObject().put("conversationId", rig.thread)
@@ -334,6 +359,9 @@ public final class NativeTurnSkillsTest {
             JSONObject state = HarnessContext.read(rig.thread);
             JSONObject evidence = state.getJSONObject("current").getJSONObject("memoryEvidence");
             check(evidence.getJSONArray("items").getJSONObject(0).getInt("revision")==2, "active revision injected");
+            check(!state.toString().contains("I prefer a quiet table") && !state.toString().contains("previous profile"),
+                    "inspection never retains memory text");
+            check(rig.requests("thread/inject_items").toString().contains("I prefer a quiet table"), "live delivery includes the quote");
             JSONObject metrics = state.getJSONObject("state").getJSONObject("memorySelection");
             check(metrics.getLong("recallMs")==7 && metrics.getJSONArray("provided").length()==1
                     && !metrics.toString().contains("quiet"), "audit includes IDs without body");
@@ -352,6 +380,7 @@ public final class NativeTurnSkillsTest {
                 check(patch.has(key) && patch.isNull(key), "clear removed module " + key);
             check(patch.has("memoryRevoked") && patch.getJSONObject("memoryEvidence").getJSONArray("items").length()==0
                     && !message.contains("quiet"), "revocation removes previous evidence");
+            check(!HarnessContext.read(rig.thread).toString().contains("I prefer a quiet table"), "no quote in prior receipts");
             request.put("userWords", false);
             HarnessContext.prepare(rig.server, rig.thread, request);
             check(MemoryBridge.prompt.isEmpty(), "a background prompt cannot trigger personalization");
@@ -629,6 +658,7 @@ public final class NativeTurnSkillsTest {
             confirmedPhotoTurn("readOnly", "ask", true);
             composerKeepsBuildDisplay();
             legacyDisplayStillRequired();
+            migrateReceipts();
             immediateMemory();
             concurrentPreparation();
             legacyEntrypoints();

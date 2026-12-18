@@ -55,6 +55,14 @@ public final class AgentGatewayProtocolTest {
         JSONObject baseline = new JSONObject(event.toString()).put("method", "session/snapshot").put("params", new JSONObject().put("thread", nativeThread));
         check(AgentGatewayProtocol.sessionEvent(baseline, THREAD).getJSONObject("params").getJSONObject("thread").getJSONArray("turns")
                 .getJSONObject(0).getJSONObject("mainReplies").getJSONObject("reply-1").similar(reply));
+        provenance.put("memoryCitations",new JSONArray().put(new JSONObject().put("id","m-confidential").put("revision",1)));
+        for (JSONObject wire : java.util.List.of(event, terminal, baseline)) {
+            JSONObject client = AgentGatewayProtocol.sessionEvent(wire,THREAD);
+            check(!client.toString().contains("memoryCitations") && client.toString().contains("Coffee"));
+        }
+        check(!AgentGatewayProtocol.threadView(nativeThread).toString().contains("memoryCitations"));
+        check(reply.getJSONObject("provenance").has("memoryCitations"));
+        provenance.remove("memoryCitations");
         JSONObject wrong = new JSONObject(event.toString());
         wrong.getJSONObject("params").getJSONObject("reply").getJSONObject("provenance").put("turnId", "other");
         rejects(() -> AgentGatewayProtocol.sessionEvent(wrong, THREAD));
@@ -97,6 +105,13 @@ public final class AgentGatewayProtocolTest {
         });
         check(summaries.getJSONArray("replies").length() == 1 && !summaries.has("reply"));
         JSONObject protectedRead = new JSONObject(input.toString()).put("action", "read");
+        JSONObject key = new JSONObject().put("turnId","turn").put("replyId","reply-1").put("replyRevision",4);
+        JSONObject batch = new JSONObject().put("action","checkMany").put("threadId",THREAD).put("replies",new JSONArray().put(key));
+        check(AgentGatewayProtocol.request("memoryCitation",batch.toString()).getJSONArray("replies").length()==1);
+        rejects(() -> AgentGatewayProtocol.request("memoryCitation",batch.put("refs", new JSONArray()).toString()));
+        batch.remove("refs");
+        for (int i=0;i<32;i++) batch.getJSONArray("replies").put(key);
+        rejects(() -> AgentGatewayProtocol.request("memoryCitation",batch.toString()));
         JSONObject reference = new JSONObject(protectedRead.toString()).put("replyRevision", 4);
         check(AgentGatewayProtocol.request("memoryCitation", reference.toString()).getInt("replyRevision") == 4);
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("memoryCitation",

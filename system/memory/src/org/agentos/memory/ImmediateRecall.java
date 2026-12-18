@@ -9,6 +9,8 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
 
 /** A read of the current grants, revisions and evidence under the MemoryStore monitor. */
 final class ImmediateRecall {
@@ -194,8 +196,27 @@ final class ImmediateRecall {
     }
 
     JSONObject citation(JSONObject input) throws Exception {
-        JSONArray refs = input.getJSONArray("refs");
         String action = input.getString("action");
+        if (action.equals("checkMany")) {
+            JSONArray groups = input.getJSONArray("groups"), counts = new JSONArray();
+            if (groups.length() > 32) throw new IllegalArgumentException("INVALID_ARGUMENT");
+            Map<String, Boolean> visible = new HashMap<>();
+            for (int i = 0; i < groups.length(); i++) {
+                JSONArray group = groups.optJSONArray(i);
+                if (group == null) { counts.put(JSONObject.NULL); continue; }
+                if (group.length() > MAX_ITEMS) throw new IllegalArgumentException("INVALID_ARGUMENT");
+                int count = 0;
+                for (int j = 0; j < group.length(); j++) {
+                    JSONObject ref = group.getJSONObject(j);
+                    String key = ref.getString("id") + "/" + ref.getInt("revision");
+                    if (!visible.containsKey(key)) visible.put(key, current(ref) != null);
+                    if (visible.get(key)) count++;
+                }
+                counts.put(count);
+            }
+            return new JSONObject().put("counts", counts);
+        }
+        JSONArray refs = input.getJSONArray("refs");
         if (refs.length() < 1 || refs.length() > MAX_ITEMS) throw new IllegalArgumentException("INVALID_ARGUMENT");
         if (action.equals("read") || action.equals("check")) {
             JSONArray entries = new JSONArray();

@@ -283,17 +283,50 @@ internal class AgentViews {
 
 
         @JvmStatic
+        fun memoryToolDelivered(thread: String, turn: String, records: JSONArray) {
+            synchronized(AgentViews::class.java) { replies[thread]?.offeredByTool(turn, records) }
+        }
+
+        private fun replyThread(id: String): JSONObject? {
+            threads[id]?.let { return it }
+            if (!id.matches(Regex("[a-f0-9-]{36}"))) return null
+            val file = File(ROOT, "$id.json")
+            if (!file.isFile) return null
+            return try { MainReplySession.restored(JSONObject(TaskBroker.read(file))) }
+            catch (_: Exception) { null }
+        }
+
+        /** Resolve a visible batch in one pass, without copying any card body. */
+        @JvmStatic
+        fun citationGroups(thread: String, requests: JSONArray): JSONArray {
+            synchronized(AgentViews::class.java) {
+                val turns = replyThread(thread)?.optJSONArray("turns") ?: JSONArray()
+                val byTurn = HashMap<String, JSONObject>()
+                for (i in 0 until turns.length()) {
+                    val t = turns.getJSONObject(i)
+                    t.optJSONObject("mainReplies")?.let { byTurn[t.getString("id")] = it }
+                }
+                val groups = JSONArray()
+                for (i in 0 until requests.length()) {
+                    val q = requests.getJSONObject(i)
+                    val reply = byTurn[q.getString("turnId")]?.optJSONObject(q.getString("replyId"))
+                    val refs = if (reply != null && reply.getInt("revision") == q.getInt("replyRevision")
+                        && reply.getJSONObject("lifecycle").optString("phase") == "completed")
+                        reply.getJSONObject("provenance").optJSONArray("memoryCitations") else null
+                    groups.put(refs ?: JSONObject.NULL)
+                }
+                return groups
+            }
+        }
+
+        @JvmStatic
         fun mainReplyRead(input: JSONObject): JSONObject {
             synchronized(AgentViews::class.java) {
                 fun error(code: String) = JSONObject().put("ok", false).put("error", JSONObject().put("code", code).put("message", code))
                 val id = input.optString("threadId")
                 val turnId = input.optString("turnId")
                 if (input.optString("action") != "read" || id.isEmpty() || turnId.isEmpty() || input.has("replyId") && input.optString("replyId").isEmpty()) return error("INVALID_ARGUMENT")
-                var thread = threads[id]
-                if (thread == null && id.matches(Regex("[a-f0-9-]{36}"))) {
-                    val file = File(ROOT, "$id.json")
-                    if (file.isFile) try { thread = MainReplySession.restored(JSONObject(TaskBroker.read(file))) } catch (_: Exception) { }
-                }
+                val thread = replyThread(id)
                 if (thread == null) return error("THREAD_UNAVAILABLE")
                 val turn = MainReplyStream.find(thread.optJSONArray("turns") ?: JSONArray(), turnId) ?: return error("TURN_UNAVAILABLE")
                 val records = turn.optJSONObject("mainReplies") ?: JSONObject()

@@ -100,7 +100,7 @@ function LiveCard({threadId, presentation, language, active = true, preload = fa
         ? <View><FeedText text={primary.readableText} variant="body-md"/><FeedStatus state="error" text={t('cardUnavailable')}/></View>
         : render(assemblySpec(templateSpec(card.request)))}>{render(renderSpec)}</CardBoundary>
       {(busy || presentationFailed) && <FeedStatus state={presentationFailed ? 'error' : 'pending'} text={t(primary?.lifecycle.phase === 'interrupted' ? 'cardReplyInterrupted' : presentationFailed ? 'cardPresentationFailed' : 'cardUpdating')}/>}
-      {surface !== 'panel' && primary?.lifecycle.phase === 'completed' && primary.provenance.memoryCitations &&
+      {surface !== 'panel' && active && !preload && primary?.lifecycle.phase === 'completed' &&
         <MemoryCitations key={primary.id + '/' + primary.revision} reply={primary} language={language}/>}
       <MatterSourceStatus meta={card.meta} language={language}/>
       {card.syncError && <FeedStatus state="error" text={t(card.syncError === 'DRAFT_VALUE_REQUIRED' ? 'cardValueRequired'

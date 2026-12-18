@@ -290,9 +290,34 @@ final class NativeBridge {
  static boolean assistantPeer(int uid,String peerDomain) {
   return uid == 1000 && peerDomain != null && ASSISTANT_DOMAINS.contains(peerDomain);
  }
+ static void recordMemoryRead(JSONObject params,JSONObject delivered) {
+  String tool=params.optString("tool");
+  boolean search=matchesTool(tool,"memory_search");
+  if((!search&&!matchesTool(tool,"memory_get")) || !delivered.optBoolean("success"))return;
+  JSONArray parts=delivered.optJSONArray("contentItems");
+  if(parts==null || parts.length()!=1)return;
+  try {
+   JSONObject part=parts.getJSONObject(0);
+   if(!"inputText".equals(part.optString("type")))return;
+   JSONObject content=new JSONObject(part.getString("text"));
+   JSONArray items=search?content.getJSONArray("items"):new JSONArray().put(content);
+   AgentViews.memoryToolDelivered(params.getString("threadId"),params.getString("turnId"),items);
+  } catch(JSONException invalid) {
+   // A scrubbed or non-JSON result confers no citation authority.
+  }
+ }
+
  // No record ID, revision or quote is accepted from the caller. Resolve against the
  // completed reply first, then have Memory check the current row and grant atomically.
  static JSONObject memoryCitation(JSONObject input)throws Exception {
+  if ("checkMany".equals(input.optString("action"))) {
+   JSONArray requests=input.getJSONArray("replies");
+   if(requests.length()<1 || requests.length()>32)throw new IllegalArgumentException("INVALID_ARGUMENT");
+   JSONArray groups=AgentViews.citationGroups(input.getString("threadId"),requests);
+   for(int i=0;i<groups.length();i++) if(!groups.isNull(i))
+    return MemoryBridge.provider("memoryCitation",new JSONObject().put("action","checkMany").put("groups",groups));
+   return new JSONObject().put("counts",groups);
+  }
   JSONObject view=AgentViews.mainReplyRead(new JSONObject().put("action","read")
       .put("threadId",input.getString("threadId")).put("turnId",input.getString("turnId"))
       .put("replyId",input.getString("replyId")));
@@ -1402,7 +1427,7 @@ final class NativeBridge {
   boolean vaultTool=matchesTool(tool,"vault_fill");
   boolean outbound=outboundWebResource(params);
   PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
-  boolean turnBound = subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
+  boolean turnBound = matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note")
       || matchesTool(tool,"memory_remember") || matchesTool(tool,"memory_manage") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff);
@@ -1462,7 +1487,9 @@ final class NativeBridge {
      try (CleanupWork.Held held23 = lock()){
       if(turnBound&&!phoneTurnActive(params))return;
       JSONObject scrubbed=VaultSecretScrubber.scrubToolReply(owner,result);
-      server.nativeReply(id,scrubbed!=null?scrubbed:result);
+      JSONObject delivered=scrubbed!=null?scrubbed:result;
+      server.nativeReply(id,delivered);
+      recordMemoryRead(params,delivered);
       List<CompletableFuture<String>> pending=phonePolicyChanges.get(owner);if(pending!=null){pending.removeAll(changes);if(pending.isEmpty())phonePolicyChanges.remove(owner);}
      }
     }

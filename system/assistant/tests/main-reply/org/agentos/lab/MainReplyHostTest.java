@@ -678,6 +678,29 @@ public final class MainReplyHostTest {
         AgentViews.prepareReply(THREAD,contract,true,offered);
         check(!currentReply().getJSONObject("provenance").has("memoryCitations"),"historical claims cannot use new evidence");
         reset();
+        AgentViews.save(thread(turn("inProgress",message)));
+        AgentViews.prepareReply(THREAD,contract,true,new JSONArray());
+        event("turn/started",new JSONObject().put("turn",turn("inProgress",message)));
+        JSONObject row=new JSONObject().put("id","selected").put("kind","explicit").put("allowUse",true)
+                .put("revision",7).put("body","A saved preference");
+        AgentViews.memoryToolDelivered(THREAD,"other",new JSONArray().put(new JSONObject(row.toString()).put("id","not-offered")));
+        AgentViews.memoryToolDelivered(THREAD,TURN,new JSONArray().put(row).put(new JSONObject(row.toString())
+                .put("id","not-offered").put("allowUse",false)));
+        event("turn/completed",new JSONObject().put("turn",turn("completed",message,card)));
+        JSONObject bound = currentReply();
+        JSONArray toolRefs=bound.getJSONObject("provenance").getJSONArray("memoryCitations");
+        check(toolRefs.length()==1 && toolRefs.getJSONObject(0).getInt("revision")==7,"tool-only source bound on its own turn");
+        JSONObject q=new JSONObject().put("turnId",TURN).put("replyId",bound.getString("id")).put("replyRevision",bound.getInt("revision"));
+        JSONArray groups=AgentViews.citationGroups(THREAD,new JSONArray().put(q).put(new JSONObject(q.toString()).put("replyRevision",0)));
+        check(groups.getJSONArray(0).length()==1 && groups.isNull(1),"batch lookup checks reply revision");
+        reset();
+        AgentViews.save(thread(turn("inProgress",message)));
+        AgentViews.prepareReply(THREAD,contract,true,offered);
+        event("turn/started",new JSONObject().put("turn",turn("inProgress",message)));
+        AgentViews.memoryToolDelivered(THREAD,TURN,new JSONArray().put(row));
+        event("turn/completed",new JSONObject().put("turn",turn("completed",message,card)));
+        check(!currentReply().getJSONObject("provenance").has("memoryCitations"),"never guess between different revisions of one ID");
+        reset();
     }
 
     public static void main(String[] args) throws Exception {

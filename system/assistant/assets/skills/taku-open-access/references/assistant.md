@@ -381,7 +381,7 @@ taku_call "$D" reply/read '{"threadId":"THREAD_UUID","turnId":"TURN_ID","replyId
 
 ### Memory cited by a reply
 
-Only cite entries that materially informed this answer. For a primary reply include those current `memoryEvidence.items` IDs in the final `done` record's `memoryIds` array. Never print IDs in the visible answer. A supplied item need not be cited. The Broker intersects the claims with the evidence provided for that turn, then records the bound IDs and revisions in `provenance.memoryCitations` on the completed reply. The quoted text is resolved separately.
+Only cite entries that materially informed this answer. For a primary reply include at most two IDs in the final `done` record's `memoryIds` array. Cite current `memoryEvidence.items` or authorized saved entries and the user's own chat excerpts returned by a successful `memory_search` or `memory_get` in this turn. Exclude assistant messages and results that show conflicting revisions of the same ID. Never print IDs in the visible answer. A supplied item need not be cited. The Broker intersects the claims with the evidence provided for that turn, then records the bound IDs and revisions in `provenance.memoryCitations` on the completed reply. The quoted text is resolved separately.
 
 Trusted callers can use `reply/memory` with the identifiers and **reply revision** from `reply/read`. For example, to open the sources for revision 4 use the following.
 
@@ -389,6 +389,7 @@ Trusted callers can use `reply/memory` with the identifiers and **reply revision
 taku_call "$D" reply/memory '{"action":"read","threadId":"THREAD_UUID","turnId":"TURN_ID","replyId":"REPLY_ID","replyRevision":4}'
 ```
 
+- `checkMany` takes one `threadId` and a `replies` array of 1–32 objects containing `turnId`, `replyId` and `replyRevision`. The corresponding `counts` are null for no matching citation, zero for unavailable sources, or the number still readable. Use this for visible replies. The v1 session stream omits citation metadata for older clients.
 - `check` returns `items` containing only the original zero-based indices that still resolve. `read` returns the same indices plus the current ID, record revision, kind, source, body, seenAt and updatedAt. A missing index is no longer available. Never replace a stale quote with newer text or use an older snapshot to recover it.
 - Use mutations only on explicit user instruction. For a chat conversation, continue to use the native confirmation tools described above. For direct management, keep all four identifiers and add `index` from the returned item. `edit` also needs `replacement` (one line, up to 500 UTF-16 units). `stop` withdraws permission for an individually saved entry. `forget` deletes a saved or captured chat record. The original conversation is retained.
 - A mutation returns `state` equal to `applied`, `invalid` or `unavailable`. A changed reply or record is unavailable. A failed call confirms no outcome, so read the current entry before any further action. Unsupported fields or operations may return `UNSUPPORTED_PARAMETER` or `INVALID_ARGUMENT`. Only trusted callers can access this interface.

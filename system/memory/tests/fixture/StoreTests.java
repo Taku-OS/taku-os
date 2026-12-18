@@ -443,6 +443,10 @@ public final class StoreTests extends Instrumentation {
   JSONObject ref=new JSONObject().put("id",savedId).put("revision",1);
   JSONObject op=new JSONObject().put("refs",new JSONArray().put(ref)).put("action","check");
   check(s.citation(op).getJSONArray("items").getJSONObject(0).length()==1,"collapsed row has index only");
+  JSONObject many=new JSONObject().put("action","checkMany").put("groups",new JSONArray()
+          .put(new JSONArray().put(new JSONObject(ref.toString()))).put(JSONObject.NULL)
+          .put(new JSONArray().put(new JSONObject(ref.toString()).put("revision",99))));
+  check(s.citation(many).getJSONArray("counts").toString().equals("[1,null,0]"),"visible, absent and stale are distinct");
   check(s.citation(op.put("action","read")).getJSONArray("items").getJSONObject(0).has("seenAt"),"original capture date");
   check(s.citation(op.put("action","edit").put("index",0).put("replacement","验证码 123456")).getString("state")
           .equals("invalid"),"do not save sensitive corrections");
@@ -456,6 +460,7 @@ public final class StoreTests extends Instrumentation {
   ref.put("revision",2);
   check(s.citation(op.put("action","stop")).getString("state").equals("applied"),"stop sharing from citation");
   check(!s.explicit.get(savedId,true,true).getBoolean("allowUse"),"stop preserves local memory");
+  check(s.citation(many).getJSONArray("counts").toString().equals("[0,null,0]"),"batch invalidates old references");
   check(s.citation(op.put("action","read")).getJSONArray("items").length()==0,"withdrawn citation unavailable");
   ref.put("id",original).put("revision",s.read(original,false).getInt("revision"));
   check(s.citation(op).getJSONArray("items").length()==0,"automatic quote requires the profile switch");

@@ -7,19 +7,26 @@ import {toneColor, useCardTheme, usePalette} from '../feed/cardTheme';
 import {FeedButton, FeedPressable, FeedText} from '../feed/feedVisual';
 import type {Language} from '../i18n';
 import type {MainReply} from '../model/genui';
-import {callAgent} from '../native/agent';
+import {callAgent, gatewayLoad} from '../native/agent';
+import {retryWhileBusy} from '../native/gatewayLoad';
+import {createCitationChecks} from '../model/citationChecks';
 
 type Entry = {index: number; kind: 'explicit' | 'chat'; source: string; seenAt: string; body: string};
 type Write = 'edit' | 'stop' | 'forget';
 type Receipt = {state: 'applied' | 'unavailable' | 'invalid'};
-const changes = new Set<(id: string) => void>();
+const changes = new Set<() => void>();
+const checkVisible = createCitationChecks(async (threadId, replies) => {
+  const {counts} = await retryWhileBusy(() => callAgent<{counts: (number | null)[]}>(
+    'memoryCitation', {action: 'checkMany', threadId, replies}));
+  return counts;
+}, () => gatewayLoad.quiet());
 
 /** History contains references only. Fetch the quote on open and release it on close or background. */
 export function MemoryCitations({reply, language}: {reply: MainReply; language: Language}) {
   const {bottom} = useSafeAreaInsets();
   const zh = language === 'zh', colors = usePalette(), theme = useCardTheme();
-  const {threadId, turnId, memoryCitations: refs} = reply.provenance;
-  const [count, setCount] = useState<number>();
+  const {threadId, turnId} = reply.provenance;
+  const [count, setCount] = useState<number | null>(null);
   const [entries, setEntries] = useState<Entry[]>();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<number>();
@@ -28,7 +35,7 @@ export function MemoryCitations({reply, language}: {reply: MainReply; language: 
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const writing = useRef(false);
-  const own = useRef<(id: string) => void>(null);
+  const cancelCheck = useRef<(() => void) | null>(null);
   const unavailable = zh ? '记忆已不可用' : 'Memory no longer available';
   const retry = zh ? '无法读取记忆，点此重试' : 'Cannot read memory. Tap to retry';
   const cancel = zh ? '取消' : 'Cancel';
@@ -41,40 +48,33 @@ export function MemoryCitations({reply, language}: {reply: MainReply; language: 
     generation.current++;
     setOpen(false); setEntries(undefined); setEditing(undefined); setDraft(''); setNote('');
   }, []);
-  const load = useCallback((show: boolean) => {
-    const ticket = ++generation.current;
-    return callAgent<{items: Entry[]}>('memoryCitation', details(show ? 'read' : 'check')).then(({items}) => {
-      if (ticket !== generation.current) return;
-      setCount(items.length);
-      if (show) setEntries(items);
-    }, () => {
-      if (ticket !== generation.current) return;
-      setCount(undefined);
-      if (show) setNote(retry);
-    });
-  }, [details, retry]);
   const inspect = () => {
+    cancelCheck.current?.();
     setOpen(true); setEntries(undefined); setNote('');
-    void load(true);
-  };
-  const invalidate = useCallback(() => { generation.current++; }, []);
-  useEffect(() => {
-    const changed = (id: string) => {
-      if (refs?.some(ref => ref.id === id)) { close(); void load(false); }
-    };
-    own.current = changed;
-    changes.add(changed);
-    const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') void load(false);
-      else close();
+    const ticket = ++generation.current;
+    void retryWhileBusy(() => callAgent<{items: Entry[]}>('memoryCitation', details('read'))).then(({items}) => {
+      if (ticket !== generation.current) return;
+      setCount(items.length); setEntries(items);
+    }, () => {
+      if (ticket === generation.current) setNote(retry);
     });
-    void load(false);
-    return () => { invalidate(); changes.delete(changed); subscription.remove(); };
-  }, [refs, close, load, invalidate]);
+  };
+  useEffect(() => {
+    const refresh = () => {
+      cancelCheck.current?.();
+      cancelCheck.current = checkVisible(threadId, {turnId, replyId: reply.id, replyRevision: reply.revision}, setCount);
+    };
+    changes.add(refresh);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') refresh();
+      else { cancelCheck.current?.(); close(); }
+    });
+    if (AppState.currentState === 'active') refresh();
+    return () => { cancelCheck.current?.(); changes.delete(refresh); subscription.remove(); };
+  }, [threadId, turnId, reply.id, reply.revision, close]);
 
   const write = async (index: number, action: Write) => {
-    const ref = refs?.[index];
-    if (!ref || writing.current) return;
+    if (writing.current) return;
     writing.current = true;
     setBusy(true);
     const ticket = ++generation.current;
@@ -90,11 +90,11 @@ export function MemoryCitations({reply, language}: {reply: MainReply; language: 
         setEntries(items => items?.filter(item => item.index !== index));
         setCount((entries?.length ?? 1) - 1);
         setNote(receipt.state === 'unavailable' ? unavailable : action === 'edit'
-          ? zh ? '已更正。下次回答会使用新版，这条旧引用已失效。' : 'Updated for future answers. The previous quote is no longer available.'
+          ? zh ? '已更正，旧引用已失效。' : 'Updated for future answers. The previous quote is no longer available.'
           : action === 'stop' ? zh ? '已停止使用，原文仍保存在本机。' : 'No longer shared. The original is still on this device.'
           : zh ? '已忘记这条记忆。' : 'Memory forgotten.');
       }
-      for (const notify of changes) if (notify !== own.current) notify(ref.id);
+      for (const refresh of changes) refresh();
     } catch {
       if (generation.current === ticket) {
         setEntries(undefined); setEditing(undefined); setDraft('');
@@ -110,7 +110,8 @@ export function MemoryCitations({reply, language}: {reply: MainReply; language: 
       : zh ? '原文保留在本机，Taku 将不再引用它。' : 'Keep it on this device and withdraw permission to use it.',
     [{text: cancel, style: 'cancel'}, {text: label, style: 'destructive', onPress: () => void write(item.index, action)}]);
   };
-  const caption = count === 0 ? unavailable : count === undefined ? title
+  if (count === null && !open) return null;
+  const caption = count === 0 ? unavailable : count === null ? title
     : zh ? '参考了 ' + count + ' 条记忆' : count === 1 ? 'Used 1 memory' : 'Used ' + count + ' memories';
   const tint = toneColor('tertiary', theme);
   return <>

@@ -20,7 +20,7 @@
 
 偏好正文与本轮直接提供的原话合计最多 2 条、300 个 Unicode 码点，整条取舍，与看板去重。无关问题可返回空列表。人物、日程和看板沿用各自的预算。修改、停止使用或忘记后，下一轮重新读取，既有会话也会收到清除或替换指令。已经发给模型的旧消息无法收回。提供记录只证明它进入上下文，不能据此宣称答案采用了它。
 
-聊天回复下方会显示实际引用的记忆条数。点击可查看原话、来源和记录时间，也能直接更正或忘记记录。指定保存的记忆还可选择停止使用。更正后原回答保留，旧引用显示不可用。只有当轮提供且仍可读取的同一版本才会打开。[预装 Agent 指南](../assistant/assets/skills/taku-open-access/references/assistant.md#memory-cited-by-a-reply)列出相同的查询和管理操作。
+聊天回复下方会显示实际引用的记忆条数。点击可查看原话、来源和记录时间，也能直接更正或忘记记录。指定保存的记忆还可选择停止使用。更正后原回答保留，旧引用显示不可用。当轮自动提供的记忆和主动搜索或读取到的已授权保存条目、本人发言均可作为引用。打开时需要原版本仍然可读。上下文审计仅记录记忆来源标识、版本和选择状态，升级时会清理旧快照和注入回执中的记忆副本。[预装 Agent 指南](../assistant/assets/skills/taku-open-access/references/assistant.md#memory-cited-by-a-reply)列出相同的查询和管理操作。
 
 下方安装测试包后，再运行 `adb shell am instrument -w -e suite immediate org.agentos.memorytests/org.agentos.memory.StoreTests` 验证召回。[训练和评测说明](tools/recall/README.md)列出模型、数据和已知限制。
 

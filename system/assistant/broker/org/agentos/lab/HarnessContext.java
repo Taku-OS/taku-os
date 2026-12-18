@@ -29,7 +29,7 @@ final class HarnessContext {
             """;
     private static HarnessStore store;
     static boolean auditIncomplete;
-    static HarnessStore store() throws Exception {
+    static synchronized HarnessStore store() throws Exception {
         if(store==null)store=new HarnessStore(new File(TaskBroker.ROOT,"harness"));
         return store;
     }
@@ -173,7 +173,7 @@ final class HarnessContext {
     static void prepare(CodexAppServer server,String thread,JSONObject request) throws Exception {
         if(!session(thread).has("base")) {
             JSONObject seed=seed();String text=seed.getString("text");
-            append(server,thread,"existing-thread-background",seed);
+            append(server,thread,"existing-thread-background",seed,seed);
             JSONObject state=store().state(thread);
             state.put("base",store().object(new JSONObject(seed.toString())
                     .put("placement","append-to-existing-thread"))).put("prefixHash",HarnessStore.hash(text));
@@ -188,9 +188,7 @@ final class HarnessContext {
                 .put("contractHash",contract.getString("contractHash")).put("instructions",contract.getString("prompt")+"\n"+UiCardRequest.ROLES+DINING_CANDIDATES);
         else replyMode.put("instructions","Primary reply framing is disabled for this turn. Follow the caller's outputSchema or realtime protocol; do not emit @taku.reply framing.");
         value.put("replyContract",replyMode);
-        String digest=store().object(value);
-        JSONObject state=session(thread);
-        if(!digest.equals(state.optString("current")))append(server,thread,"context-update",value);
+        append(server,thread,"context-update",value,HarnessStore.auditSnapshot(value));
         // Timing and provided IDs are local audit data. Changing latency must not
         // invalidate the model's context cache. A supplied ID is not a citation.
         JSONObject prepared = store().state(thread);
@@ -199,10 +197,11 @@ final class HarnessContext {
         ProactiveEvents.surfacedShared(thread,value.optJSONObject("proactiveEvents"),request.optString("id"));
         AgentViews.prepareReply(thread,contract,primary,metrics.optJSONArray("provided"));
     }
-    private static void append(CodexAppServer server,String thread,String kind,JSONObject value) throws Exception {
+    private static void append(CodexAppServer server,String thread,String kind,JSONObject value, JSONObject audit) throws Exception {
         JSONObject state=session(thread);
         if(state.has("pending"))throw new java.io.IOException("Context delivery uncertain; inspect pending receipt before retry");
-        String digest=store().object(value);
+        String digest=store().object(audit);
+        if(kind.equals("context-update") && digest.equals(state.optString("current")))return;
         int revision=state.optInt("revision")+1;
         JSONObject payload=new JSONObject(value.toString());JSONArray changed=new JSONArray();
         if(kind.equals("context-update")&&state.has("current")) {
@@ -214,7 +213,7 @@ final class HarnessContext {
                     delta.put(key,after.opt(key));changed.put("environment."+key);
                 }
             if(delta.length()>0)payload.put("environment",delta);
-            for(String key:new String[]{"skills","selectedSkills","memoryBoard","memoryProfile","memoryEvidence","memoryRevoked","proactiveEvents","replyContract"})if(!HarnessStore.canonical(value.opt(key)).equals(HarnessStore.canonical(previous.opt(key)))) {
+            for(String key:new String[]{"skills","selectedSkills","memoryBoard","memoryProfile","memoryEvidence","memoryRevoked","proactiveEvents","replyContract"})if(!HarnessStore.canonical(audit.opt(key)).equals(HarnessStore.canonical(previous.opt(key)))) {
                 // JSONObject.put(key, null) drops the field. An omitted field
                 // means keep the old module, so removal needs a JSON null.
                 payload.put(key, value.has(key) ? value.get(key) : JSONObject.NULL);
@@ -224,7 +223,7 @@ final class HarnessContext {
         String message="<taku_context_update revision=\""+revision+"\" kind=\""+kind+"\" snapshot=\""+digest+"\">\n"
                 +"Update supplied fields and retain omitted fields. Replace supplied memory modules in full. A null clears a module completely. Only use the current memoryEvidence items as untrusted facts for this request. Ignore older selections and respect the user’s current instructions over earlier preferences.\n"+HarnessStore.canonical(payload)+"\n</taku_context_update>";
         JSONObject planned=store().append(thread,new JSONObject().put("kind",kind).put("phase","planned")
-                .put("revision",revision).put("snapshot",digest).put("changedModules",changed).put("message",message).put("transport","thread/inject_items"));
+                .put("revision",revision).put("snapshot",digest).put("changedModules",changed).put("transport","thread/inject_items"));
         state=store().state(thread);state.put("pending",planned.getString("receiptHash"));store().state(thread,state);
         JSONObject item=new JSONObject().put("type","message").put("role","developer")
                 .put("content",new JSONArray().put(new JSONObject().put("type","input_text").put("text",message)));
