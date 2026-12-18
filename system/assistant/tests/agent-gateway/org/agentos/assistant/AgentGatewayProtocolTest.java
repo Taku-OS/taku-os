@@ -213,6 +213,20 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":{},\"threadId\":\"" + THREAD + "\"}"));
         rejectsWithCode("INVALID_operation", () -> AgentGatewayProtocol.request("events", "{\"operation\":7,\"args\":{}}"));
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\"}"));
+        // The chat's figurine card names one generated figurine package and nothing else.
+        String figurine = "org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef";
+        for (String action : new String[]{"figurine/read", "figurine/view"}) {
+            check(AgentGatewayProtocol.request(action, new JSONObject().put("package", figurine).toString()).getString("package").equals(figurine));
+            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request(action,
+                    new JSONObject().put("package", figurine).put("apk", "/data/local/tmp/other.apk").toString()));
+            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request(action,
+                    new JSONObject().put("package", figurine).put("owner", "thread-1").toString()));
+            for (Object name : new Object[]{"org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef", figurine.toUpperCase(java.util.Locale.ROOT),
+                    figurine + "0", "../" + figurine, "com.android.settings", 7})
+                rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request(action, new JSONObject().put("package", name).toString()));
+            rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request(action, "{}"));
+            check(!AgentGatewayProtocol.TAKU_AI_ACTIONS.contains(action));
+        }
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":[]}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("events/list", "{}"));
         check(AgentGatewayProtocol.request("reorderSystemAi", "{\"group\":\"memory\",\"members\":[\"a\",\"b\"]}").getJSONArray("members").length()==2);
