@@ -13,9 +13,9 @@ island only appears when it has something for the user to read or act on.
 
 - **Bug:** BUG-0027, P1, module 对话. Steps: open the full chat from the launcher icon, start a
   long task, press Home without Collapse; the result never appears in the island.
-- **Fix in this spec:** a hidden handoff on leave, and a one-time reveal of the expanded card when
+- **Fix in this spec:** a compact status on leave, and a one-time reveal of the expanded card when
   the turn finishes, needs the user, or fails.
-- **No working capsule.** The rule that only app builds show a Taku capsule stays unchanged.
+- **TAKU-587** keeps a compact status for ordinary tasks as well as app builds.
 - **Out of scope:** an island driven by every running broker session (PRD Appendix B).
 
 ## Current behaviour
@@ -49,12 +49,12 @@ Not yet verified on a device: that a turn left running in the background still r
 ## Goals and non-goals
 
 The fix is done when a turn the user left running opens its result in the expanded island card
-within 1 s of finishing, and the island shows nothing for that turn before then.
+within 1 s of finishing, with a tappable capsule while the task runs.
 
 **Goals**
 
 1. Leaving the full chat by Home, Recents or Back while its turn is running, queued or still being
-   sent hands the thread to Home's session without drawing anything. A conversation already
+   sent hands the thread to Home's session with a compact status. A conversation already
    waiting on the user's answer is not handed off; the user just left that question.
 2. When that turn completes, fails or needs the user, the expanded card opens once with the reply,
    error or question.
@@ -66,7 +66,7 @@ within 1 s of finishing, and the island shows nothing for that turn before then.
 
 **Non-goals**
 
-- Any visible working state (capsule, animation or card) while the turn runs.
+- Automatically expanding the working card while the turn runs.
 - An island fed by every running broker session (PRD Appendix B). The island still holds one
   thread.
 - Changing how turns run: the broker already continues them after the chat leaves.
@@ -75,7 +75,7 @@ within 1 s of finishing, and the island shows nothing for that turn before then.
 ## Design
 
 The native chat module decides at the moment the chat stops being visible and calls a new Home
-operation, `assistant/handoff`. Home keeps following the thread with the island hidden, and
+operation, `assistant/handoff`. Home keeps following the thread in a capsule, and
 reveals the card once when the turn reaches a state the user needs to see. A second operation,
 `assistant/reclaim`, cancels the handoff when the chat returns. (`assistant/release` was already
 taken: it releases a draft submission.)
@@ -87,7 +87,7 @@ flowchart LR
   skip -- no --> handoff["assistant/handoff"]
   handoff --> busy{"Home busy?"}
   busy -- yes --> refused["Refused<br/>HOME_BUSY"]
-  busy -- no --> hidden["Following thread,<br/>island hidden"]
+  busy -- no --> hidden["Following thread,<br/>compact status"]
   hidden -- "reply, question<br/>or error" --> card["Card expanded<br/>with the result"]
   hidden -- "chat visible again<br/>assistant/reclaim" --> back["Chat shows the thread,<br/>nothing revealed"]
   card -- "tap card" --> back
@@ -147,8 +147,8 @@ never expands and never draws anything.
 | Otherwise | Follows `ID` as `resume` does (stream, polling, draft), with `island = Hidden`, no `expansionRequest`, a new `activityId`, and `handoff = true` |
 
 It returns `{handedOff, reason}`. It never starts `HomeActivity`, never sends, stops or interrupts
-a turn, and never writes the draft. While `handoff` is true and the island is hidden, no
-notification is posted, so SystemUI has nothing to draw.
+a turn, and never writes the draft. The handoff starts hidden. Once the session observes work, it requests a collapsed island
+and posts a tappable capsule. Reclaiming the chat removes it.
 
 ### 3. Reveal: the expanded card, once
 
@@ -332,15 +332,15 @@ pass on an isolated emulator, as AGENTS.md requires.
   `expansionRequest` and no `reset()` for the same thread.
 - Reveal: each row of the Design §3 table; one reveal per handoff; cancelled by `reclaim`, Home
   entry, `dismiss` and `reset`; deferred reveal fires once on unlock and once on portrait.
-- `IslandPublisherService`: no notification while `handoff` and `island = Hidden`; no `compact`
-  except the existing app-build capsule.
+- `IslandPublisherService`: no notification while `handoff` and `island = Hidden`; a `compact`
+  payload for running tasks, requests for user input and app builds.
 - `useAgentController.test.mjs`: the candidate follows running, queued and pending-question states
   and clears when idle; a thread switch updates it.
 
 **Emulator acceptance** (record each `assistant/get` and `cmd statusbar island state` read-back)
 
 1. BUG-0027 steps: open the chat from the launcher icon, start a long task, press Home without
-   Collapse. While it runs: `handoff:true`, `island:Hidden`, nothing drawn.
+   Collapse. While it runs: `handoff:true`, `island:Collapsed`, working capsule visible.
 2. When the turn completes (gateway `readSession` shows `turn/completed`): within 1 s the card is
    expanded with the reply, `handoff:false`. This also closes the bug's open question.
 3. Same with Back, and with Recents into another app; the card opens over that app.

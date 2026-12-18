@@ -359,9 +359,10 @@ class AssistantSession private constructor(private val context: Context, private
         when (step.outcome) {
           IslandHandoff.Outcome.WAIT -> flow.update { current ->
             if (current.handoff != handoff) current
-            // An app build keeps its own capsule while it runs; nothing else is drawn.
+            // Keep the task reachable without expanding its result before it is ready.
             else current.copy(handoff = step.handoff,
-              island = if (current.buildingApp && current.island == IslandMode.Hidden) IslandMode.Collapsed else current.island)
+              island = if (current.island == IslandMode.Hidden && (current.working || current.needsUser))
+                IslandMode.Collapsed else current.island)
           }
           else -> settleHandoff(handoff, step.outcome)
         }
@@ -424,7 +425,7 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   /**
-   * The full chat left [threadId] running (Home, Back or Recents): follow it with nothing on screen,
+   * The full chat left [threadId] running (Home, Back or Recents): keep its compact status,
    * and open the card once when it has a result. See docs/dynamic-island-chat-handoff-spec.md.
    */
   fun handoff(threadId: String, turnId: String?, taskId: String?, knownTurnIds: Set<String>? = null): JSONObject {
