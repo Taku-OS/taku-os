@@ -26,9 +26,11 @@ The model must be Hyper3D's self-contained GLB of at most 56 MiB whose textures 
 
 Success prints one line `taku-figurine-app:<package>` and leaves the unsigned APK at
 `/data/local/agentos/light-app-lab/figurine/<package>.apk`. Nothing is installed or opened.
-Install it with the shared local app installer and the user's approval card, as in
-[native.md](native.md). The next build removes a staged APK over a day old whose package is not
-installed; an installed figurine keeps its staged copy.
+Do not install it yourself: put the receipt line, exactly as printed, on its own last line of
+your reply. The chat's figurine card and the island's ready reminder offer **View**, which shows
+the local app installer's approval card and opens the app once installed. The staged APK is
+removed once the app is installed; after a declined or failed install it stays for another View
+until a later build removes staged APKs over a day old whose package is not installed.
 
 ## Read and change the settings
 
