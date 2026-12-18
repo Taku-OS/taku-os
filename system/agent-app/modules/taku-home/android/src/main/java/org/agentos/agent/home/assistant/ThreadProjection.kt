@@ -165,11 +165,13 @@ data class TurnView(
   val failed: Boolean,
   /** Latest agent text: progress commentary while working, the answer once done. */
   val headline: String?,
-  /** The final answer, once known. */
+  /** The final answer, once known; null for an answer that is only an app receipt ([localApp]). */
   val reply: String?,
   val steps: List<Step>,
   val suggestions: List<Suggestion>,
   val options: ReplyOptions? = null,
+  /** The app a completed answer's receipt names; the receipt itself is never in [headline] or [reply]. */
+  val localApp: LocalAppReceipt? = null,
 )
 
 object ThreadProjection {
@@ -197,19 +199,24 @@ object ThreadProjection {
       when (val type = item.optString("type")) {
         "userMessage" -> userText = userMessageText(item) ?: userText
         "agentMessage" -> {
-          val text = item.optString("text").trim()
+          val raw = item.optString("text")
+          val text = raw.trim()
           if (text.isEmpty()) return@forEachIndexed
           val phase = item.optString("phase")
-          if (phase == "commentary" || (phase.isEmpty() && i < lastTool)) commentary = text else answer = text
+          // The answer keeps its trailing text as written: the receipt rule reads it as the chat does.
+          if (phase == "commentary" || (phase.isEmpty() && i < lastTool)) commentary = text else answer = raw
         }
         in toolTypes -> step(item, type)?.let(steps::add)
       }
     }
     val failed = status == "failed" || status == "errored"
-    val reply = if (!active) answer ?: commentary else null
+    val app = answer?.let { localAppReply(it, active, interrupted = !active && status != "completed") }
+    val readable = app?.text?.takeIf { it.isNotBlank() }
+    // An answer that is only a receipt has its app as the result, never the progress before it.
+    val reply = if (!active) readable ?: commentary.takeIf { app?.localApp == null } else null
     return TurnView(
       turnId = turn.id, userText = userText, active = active, failed = failed,
-      headline = (if (active) answer ?: commentary else reply)?.let(::plainText),
+      headline = (if (active) readable ?: commentary else reply)?.let(::plainText),
       reply = reply?.let(::plainText),
       steps = steps,
       suggestions = if (active) emptyList() else suggestions(thread, turn.id),
@@ -217,6 +224,7 @@ object ThreadProjection {
         replies.keys().asSequence().mapNotNull { replies.optJSONObject(it) }
           .mapNotNull { ReplyOptions.from(it, thread.optString("id"), turn.id) }.lastOrNull()
       },
+      localApp = app?.localApp,
     )
   }
 
