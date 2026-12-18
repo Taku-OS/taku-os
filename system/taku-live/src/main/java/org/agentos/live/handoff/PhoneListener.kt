@@ -39,12 +39,16 @@ import okio.ByteString.Companion.toByteString
 internal class PhoneListener(
     private val events: Events,
     private val platform: Platform = AndroidPhonePlatform,
+    /** The largest frame either side may send. Above [MAX_FRAME] this is a data stream, see [offerLatest]. */
+    private val maxFrame: Int = MAX_FRAME,
 ) : Closeable {
     interface Events {
         fun onInvitation(code: String)
         fun onOpen()
         fun onText(text: String)
         fun onClosed(reason: String)
+        /** One frame as it came. A control link only ever carries text. */
+        fun onBytes(bytes: ByteArray) = onText(Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString())
     }
 
     interface Platform {
@@ -104,6 +108,11 @@ internal class PhoneListener(
     private val server = AtomicReference<ServerSocket?>()
     private val transport = AtomicReference<Socket?>()
     private val outbound = ArrayBlockingQueue<ByteArray>(32)
+    /** The newest frame that may be dropped for a newer one, as a picture of a screen may. */
+    private val latest = AtomicReference<ByteArray?>()
+    private val streaming get() = maxFrame > MAX_FRAME
+    /** Not a frame: the mark after which the link closes itself, see [closeWhenSent]. */
+    private val last = ByteArray(0)
     @Volatile private var open = false
 
     fun listen() = launch { serve() }
@@ -141,7 +150,29 @@ internal class PhoneListener(
         return closed.get() == null
     }
 
+    /** In order, like [send]. False when it could not be queued, which also ends the link. */
+    fun sendBytes(data: ByteArray): Boolean {
+        if (!open || closed.get() != null || data.isEmpty() || data.size > maxFrame) return false
+        if (!outbound.offer(data)) {
+            finish("disconnected")
+            return false
+        }
+        return closed.get() == null
+    }
+
+    /** Replaces a frame that has not left yet. Nothing queues up behind a slow link. */
+    fun offerLatest(data: ByteArray): Boolean {
+        if (!open || closed.get() != null || data.isEmpty() || data.size > maxFrame) return false
+        latest.set(data)
+        return true
+    }
+
     override fun close() = finish("closed")
+
+    /** Closes once everything that was queued in order has left, so that a last answer is not lost with the link. */
+    fun closeWhenSent() {
+        if (!open || closed.get() != null || !outbound.offer(last)) finish("closed")
+    }
 
     private fun launch(work: () -> Unit) {
         if (closed.get() != null || !started.compareAndSet(false, true)) return
@@ -165,6 +196,7 @@ internal class PhoneListener(
         runCatching { server.getAndSet(null)?.close() }
         runCatching { transport.getAndSet(null)?.close() }
         outbound.clear()
+        latest.set(null)
         outbound.offer(heartbeat)
     }
 
@@ -245,10 +277,18 @@ internal class PhoneListener(
         events.onOpen()
         thread(name = "Handoff send", isDaemon = true) {
             try {
+                var wrote = System.nanoTime()
                 while (closed.get() == null) {
-                    val data = outbound.poll(3, TimeUnit.SECONDS) ?: heartbeat
+                    val data = if (!streaming) outbound.poll(3, TimeUnit.SECONDS) ?: heartbeat else {
+                        // What must arrive goes first. A picture waits at most for one of those.
+                        outbound.poll() ?: latest.getAndSet(null) ?: outbound.poll(15, TimeUnit.MILLISECONDS)
+                            ?: latest.getAndSet(null)
+                            ?: if (System.nanoTime() - wrote >= 3_000_000_000L) heartbeat else continue
+                    }
                     if (closed.get() != null) return@thread
+                    if (data === last) return@thread finish("closed")
                     within(checkNotNull(transport.get()), IDLE_MS) { write(socket, data) }
+                    wrote = System.nanoTime()
                 }
             } catch (_: Exception) {
                 finish("disconnected")
@@ -256,10 +296,8 @@ internal class PhoneListener(
         }
         val raw = checkNotNull(transport.get())
         while (closed.get() == null) {
-            val bytes = within(raw, IDLE_MS) { read(socket, MAX_FRAME) }
-            if (bytes.isNotEmpty() && closed.get() == null) {
-                events.onText(Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString())
-            }
+            val bytes = within(raw, IDLE_MS) { read(socket, maxFrame) }
+            if (bytes.isNotEmpty() && closed.get() == null) events.onBytes(bytes)
         }
     }
 

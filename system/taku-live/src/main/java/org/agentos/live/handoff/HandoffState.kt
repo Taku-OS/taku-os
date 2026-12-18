@@ -21,6 +21,10 @@ internal data class HandoffState(
     val takingOver: Boolean = false,
     /** The holder is not reachable and Live is on. A member is about to take over. */
     val holderLost: Boolean = false,
+    /** The phone the model sees and operates, when that is not the holder itself. This phone's own id on that phone. */
+    val bodyId: String = "",
+    /** The holder has asked a phone to be the body and waits for its answer. */
+    val bodyAsked: Boolean = false,
     val meshReady: Boolean = false,
     val inviteCode: String = "",
     val inviting: Boolean = false,

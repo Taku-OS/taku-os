@@ -125,6 +125,13 @@ internal object HandoffPairing {
             .put("selfName", state.localName())
             .put("selfSlot", state.selfSlot)
             .put("ownerId", state.ownerId)
+            // The phone the model sees and operates while the holder keeps listening. Empty: the holder itself.
+            .put("bodyId", state.bodyId)
+            .put("bodySlot", when (state.bodyId) {
+                "" -> -1
+                state.selfId -> state.selfSlot
+                else -> state.peers.singleOrNull { it.id == state.bodyId }?.slot ?: -1
+            })
             .put("takingOver", state.takingOver)
             .put("holderLost", state.holderLost)
             .put("error", state.error)

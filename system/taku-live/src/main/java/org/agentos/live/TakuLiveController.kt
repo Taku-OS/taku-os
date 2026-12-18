@@ -20,6 +20,7 @@ import org.agentos.live.data.TakuLiveSettings
 import org.agentos.live.data.LiveBackend
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import org.agentos.live.handoff.BodyClient
 import org.agentos.live.handoff.Handoff
 import org.agentos.live.handoff.LiveFacts
 import org.agentos.live.handoff.Quiet
@@ -36,7 +37,9 @@ import org.agentos.live.service.TakuLiveService
 import org.agentos.live.service.LiveCue
 import org.agentos.live.service.NotificationSnapshot
 import org.agentos.live.service.SessionNotice
+import org.agentos.live.skydive.AnchorBackend
 import org.agentos.live.skydive.AndroidSkydiveSession
+import org.agentos.live.skydive.BodyBackend
 import org.agentos.live.skydive.PhoneActionStep
 import org.agentos.live.skydive.ScreenWebRtcFactory
 import org.agentos.live.skydive.SessionOutcome
@@ -103,12 +106,19 @@ class TakuLiveController(
     private val handoff = LiveHandoff(
         app, backgroundSince,
         problem = { startProblem(arriving = true)?.first },
+        bodyProblem = { startProblem(arriving = true, listens = false)?.first },
         continuity = { settings.current.continuity },
         hearing = { hearing() },
         launch = { SystemTakuLive.takeOver(app) },
         endFromPeer = { endSession() },
         rejected = { activeSession?.notices?.trySend("[Taku] The selected device declined the transfer. Do not retry. Ask the user how to proceed.") },
     )
+    init {
+        Handoff.body.single = { settings.current.singleSession }
+        // The model's words are said by the phone that listens, whichever phone it operates.
+        Handoff.body.speak = { text -> activeSession?.speak(text) ?: "Speech is unavailable." }
+    }
+
     val waitingForHandoff get() = handoff.standby && isSessionActive()
     val visibleMarkCount get() = activeSession?.markCount ?: 0
     val micSignal get() = activeSession?.hasMicSignal == true
@@ -278,7 +288,10 @@ class TakuLiveController(
      * sentence for the user. Null when it can. [arriving]: asked on behalf of another device, which may hand
      * control over only to a phone that will be able to hear the user.
      */
-    internal fun startProblem(arriving: Boolean = false): Pair<String, String>? {
+    internal fun startProblem(
+        arriving: Boolean = false,
+        listens: Boolean = arriving,
+    ): Pair<String, String>? {
         val group = Handoff.state.value
         val blocked = SystemTakuLive.blocked(app)
         return when {
@@ -292,7 +305,7 @@ class TakuLiveController(
             !TakuLiveScreenService.available() -> "screen_access_off" to "请检查系统屏幕授权。"
             activeJob?.isActive == true -> "previous_session_ending" to "请等待上次会话结束。"
             // Whoever holds control is the one that listens, so a phone that cannot hear is not handed it.
-            arriving && microphoneProblem() != null -> "microphone_off" to microphoneProblem().orEmpty()
+            listens && microphoneProblem() != null -> "microphone_off" to microphoneProblem().orEmpty()
             arriving && !TakuLiveService.notificationsEnabled(app) -> "notifications_off" to TakuLiveService.NOTIFICATION_REQUIRED
             else -> null
         }
@@ -325,7 +338,9 @@ class TakuLiveController(
         // In a group, starting here means this phone should be the one that listens. If another
         // device holds control, or Live is off for the group, the session first asks for it.
         val group = Handoff.state.value
-        val claim = group.enabled && group.role != "host" && group.role != "waiting"
+        // Unless the holder has just asked to see and operate this phone: then it keeps control and this phone is its body.
+        val forBody = handoff.bodyPending
+        val claim = !forBody && group.enabled && group.role != "host" && group.role != "waiting"
         val pressed = SystemClock.elapsedRealtime()
         warmUp(connect = true)
         SystemTakuLive.changed(true)
@@ -339,7 +354,7 @@ class TakuLiveController(
                 micMuted = true,
             )
         val log = openLog()
-        log.mode(if (waits) "takeover" else "host")
+        log.mode(if (forBody) "body" else if (waits) "takeover" else "host")
         // The session's own log tells the whole story: who took control, who refused, who stopped it.
         val unlisten = Handoff.journal.listen { event ->
             runCatching { log.handoff(Json.parseToJsonElement(event.toString()).jsonObject) }
@@ -362,7 +377,7 @@ class TakuLiveController(
                     }
                     // A session that waits for control holds only the foreground service. No capture,
                     // microphone, film or model session exists until this phone holds control.
-                    val consent = if (waits) null else askToFilm()
+                    val consent = if (waits || forBody) null else askToFilm()
                     var first = !waits
                     var result: SessionResult
                     var goal = if (waits) {
@@ -372,7 +387,8 @@ class TakuLiveController(
                     while (true) {
                         ran = true
                         heard = false
-                        val session = createSession(log, resumed = !first)
+                        val part = handoff.takeBody()
+                        val session = createSession(log, resumed = !first || part != null, body = part)
                         val agent = SkydiveAgent(session, log = log)
                         activeSession = session
                         activeAgent = agent
@@ -425,7 +441,7 @@ class TakuLiveController(
                             lastResult = result,
                             errorBanner =
                                 result.summary.takeIf {
-                                    !handoff.released && (result.outcome == SessionOutcome.FAILED ||
+                                    !handoff.released && !handoff.asBody && (result.outcome == SessionOutcome.FAILED ||
                                         result.outcome == SessionOutcome.UNKNOWN)
                                 },
                         )
@@ -451,7 +467,7 @@ class TakuLiveController(
                     activeSession = null
                     activeAgent = null
                     activeJob = null
-                    handoff.finish(failed = last?.outcome == SessionOutcome.FAILED || last?.outcome == SessionOutcome.UNKNOWN)
+                    handoff.finish(failed = !handoff.asBody && (last?.outcome == SessionOutcome.FAILED || last?.outcome == SessionOutcome.UNKNOWN))
                     SystemTakuLive.changed(false)
                     SessionNotice.drop(app.getString(R.string.assistant_taku_live_starting))
                     mutableSession.value = mutableSession.value.copy(active = false)
@@ -609,19 +625,23 @@ class TakuLiveController(
         )
     }
 
-    private fun createSession(log: SessionLog, resumed: Boolean): AndroidSkydiveSession {
+    private fun createSession(log: SessionLog, resumed: Boolean, body: BodyClient? = null): AndroidSkydiveSession {
         val current = settings.current
         val screen = TakuLiveScreenService.transport()
         val model =
-            when (current.backend) {
+            if (body != null) BodyBackend(body) else when (current.backend) {
                 LiveBackend.SKYDIVE ->
-                    SkydiveBackend(
-                        webRtcFactory,
-                        SkydiveSignaling(
-                            access = SubscriptionAccess(accountStore),
-                            effort = current.effort,
-                            replies = SkydiveSignaling.Replies.OVERLAY,
+                    // The one connection of the group while this phone holds control. Another phone may borrow it.
+                    AnchorBackend(
+                        SkydiveBackend(
+                            webRtcFactory,
+                            SkydiveSignaling(
+                                access = SubscriptionAccess(accountStore),
+                                effort = current.effort,
+                                replies = SkydiveSignaling.Replies.OVERLAY,
+                            ),
                         ),
+                        Handoff.body,
                     )
                 LiveBackend.QWEN -> QwenBackend(settings, webRtcFactory::load)
                 LiveBackend.LOCAL ->
@@ -639,9 +659,11 @@ class TakuLiveController(
             settings = settings,
             log = log,
             backgroundSince = backgroundSince,
-            microphone = ::microphoneProblem,
+            microphone = if (body != null) ({ "由正在聆听的设备收音。" }) else ::microphoneProblem,
             initiallyMuted = handoff.muted,
             resumed = resumed,
+            away = { Handoff.body.away },
+            body = body,
             unavailable = {
                 when {
                     current.backend == LiveBackend.SKYDIVE && !accountStore.signedIn -> "已退出 ChatGPT，会话结束。"

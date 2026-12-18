@@ -35,6 +35,11 @@ data class SettingsSnapshot(
     val continuity: Boolean = false,
     /** The user switched [continuity] on once on the phone, so an Agent may switch it back on. */
     val continuityConsent: Boolean = false,
+    /**
+     * Between phones of a group, a switch keeps the holder's one connection to the model and only changes which
+     * phone is seen and operated. Off, control itself moves and the new holder connects again, as with the Mac.
+     */
+    val singleSession: Boolean = true,
     /** The assistant may talk, with `@taku say`. Marks and labels are always silent. */
     val speech: Boolean = true,
     val speechVoice: SpeechVoice = SpeechVoice.PHONE,
@@ -238,6 +243,12 @@ class TakuLiveSettings(
         return true
     }
 
+    /** No row in the panel: a way back to the earlier behaviour without another build. */
+    fun setSingleSession(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_SINGLE_SESSION, enabled) }
+        mutable.update { it.copy(singleSession = enabled) }
+    }
+
     private fun saveContinuity(enabled: Boolean, consent: Boolean) {
         prefs.edit {
             putBoolean(KEY_CONTINUITY, enabled)
@@ -270,6 +281,7 @@ class TakuLiveSettings(
             longPressConsent = consent,
             continuity = prefs.getBoolean(KEY_CONTINUITY, false),
             continuityConsent = prefs.getBoolean(KEY_CONTINUITY_CONSENT, false),
+            singleSession = prefs.getBoolean(KEY_SINGLE_SESSION, true),
             speech = prefs.getBoolean(KEY_SPEECH, true),
             speechVoice = SpeechVoice.named(prefs.getString(KEY_SPEECH_VOICE, null)) ?: SpeechVoice.PHONE,
             speechSpeed = prefs.getFloat(KEY_SPEECH_SPEED, SPEECH_SPEED).takeIf { it in SPEECH_SPEEDS } ?: SPEECH_SPEED,
@@ -302,6 +314,7 @@ class TakuLiveSettings(
         private const val KEY_THEME = "theme"
         private const val KEY_CONTINUITY = "continuity"
         private const val KEY_CONTINUITY_CONSENT = "continuity_consent"
+        private const val KEY_SINGLE_SESSION = "single_session"
         private const val KEY_LONG_PRESS_START = "long_press_start"
         private const val KEY_LONG_PRESS_CONSENT = "long_press_consent"
         private const val KEY_SPEECH = "speech"
