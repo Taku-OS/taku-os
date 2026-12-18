@@ -11,10 +11,17 @@ sh "$kit/figurine-app/build.sh" --title 'Nailong' --model '/data/local/agentos/w
   --reference '/data/local/agentos/work/3d/input/<crop>.jpg'
 ```
 
-Preflight and its exit codes match the [menu builder](../menu-app/README.md): 0 prints
-`APP_KIT_STATUS=ready`, 69 reports missing or invalid build files, 78 an unavailable installer,
-77 denied execution, 70 a native tool failure and 75 a lock conflict. Exit 2 indicates invalid
-arguments. Execution requires Android API 36+.
+Preflight first asks the Assistant, read only, whether a figurine app built now would reach the
+user as the chat's card: `content call --user 0 --uri content://org.agentos.assistant.agent-gateway
+--method nativeFigurineDelivery --arg '{}'`, for at most 5 seconds (see the
+[gateway contract](../../../system/assistant/agent-gateway.md)). Run it before anything is paid
+for. It prints `FIGURINE_VIEW_STATUS=ready` and goes on to the build environment; otherwise it
+exits 76 with `FIGURINE_VIEW_STATUS=assistant_unsupported` (no `content` or `timeout`, an older
+Assistant, a timeout or any other answer) or `FIGURINE_VIEW_STATUS=chat_unsupported` (the chat
+cannot show the figurine card). Invalid arguments and directory overrides exit 2 before it asks.
+The rest matches the [menu builder](../menu-app/README.md): 0 prints `APP_KIT_STATUS=ready`, 69
+reports missing or invalid build files, 78 an unavailable installer, 77 denied execution, 70 a
+native tool failure and 75 a lock conflict. Execution requires Android API 36+.
 
 ## Input
 
@@ -93,7 +100,8 @@ Three.js r180 modules are vendored under `template/vendor/three` and ship with
 ## Host tests
 
 From the repository root, `node --test tests/figurine-app-build.test.mjs` checks the builder's
-arguments, package naming, packaged files, owner record, staged-copy sweep and reminder. With
+arguments, delivery preflight, package naming, packaged files, owner record, staged-copy sweep and
+reminder. With
 Gradle 9.4.1, JDK 21 and Android SDK 36, the input validator and AAPT2 link run with:
 
 ```sh

@@ -46,7 +46,47 @@ for prerequisite in "$@" "$KIT/AndroidManifest.xml" "$KIT/src/MainActivity.java"
   "$KIT/template/vendor/three/addons/exporters/STLExporter.js" "$FONTS/HankenGrotesk.woff2" "$FONTS/HankenGrotesk-OFL.txt" "$THREE_LICENSE" "$BUILDER"; do
   [ -f "$prerequisite" ] && [ -r "$prerequisite" ] || missing_path rom_file "$prerequisite"
 done
+
+figurine_view_unsupported() {
+  echo "FIGURINE_VIEW_STATUS=$1_unsupported" >&2
+  exit 76
+}
+
+# Before anything is paid for, the Assistant must serve figurine apps to the chat's card (delivery
+# contract 1: figurine/read, figurine/view and figurine/island) and the chat must show that card,
+# or the figurine would have nowhere to appear. A missing tool, an older Assistant, a timeout or
+# any other answer counts as an Assistant that cannot.
+check_figurine_delivery() {
+  command -v content >/dev/null && command -v timeout >/dev/null || figurine_view_unsupported assistant
+  reply=$(timeout 5 content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
+    --method nativeFigurineDelivery --arg '{}' </dev/null 2>/dev/null) || figurine_view_unsupported assistant
+  # The gateway's envelope on one line; Android's JSON writes each slash as \/.
+  json=$(printf '%s\n' "$reply" | sed -n 's/^Result: Bundle\[{result=\(.*\)}\]$/\1/p' | sed 's|\\/|/|g')
+  case "$json" in
+    '{"ok":true,"result":{'*'}}') ;;
+    *) figurine_view_unsupported assistant;;
+  esac
+  case "$json" in
+    *'"chatCard":true'*) ;;
+    *'"chatCard":false'*) figurine_view_unsupported chat;;
+    *) figurine_view_unsupported assistant;;
+  esac
+  case "$json" in
+    *'"contractVersion":1,'*|*'"contractVersion":1}'*) ;;
+    *) figurine_view_unsupported assistant;;
+  esac
+  for field in '"ready":true' '"figurine/read"' '"figurine/view"' '"figurine/island"'; do
+    case "$json" in
+      *"$field"*) ;;
+      *) figurine_view_unsupported assistant;;
+    esac
+  done
+  echo 'FIGURINE_VIEW_STATUS=ready'
+}
+
 if [ "$MODE" = check ]; then
+  reject_directory_overrides
+  check_figurine_delivery
   check_build_environment "$KIT/.." -n
   report_build_ready
   exit 0

@@ -103,6 +103,31 @@ internal class AgentGatewayProtocol private constructor() {
             "phone/action/requestApproval", "item/tool/requestUserInput")
         private val SECRET_KEYS: Set<String> = java.util.Set.of("accesstoken", "refreshtoken", "idtoken",
             "apikey", "authorization", "password", "authurl", "encryptedcontent")
+        /** The figurine delivery contract: its version and the chat card's actions, all in [ACTIONS]. */
+        const val FIGURINE_CONTRACT = 1
+        @JvmField val FIGURINE_ACTIONS: List<String> = listOf("figurine/read", "figurine/view", "figurine/island")
+        /** Chat manifest meta-data: the app kit receipts the chat shows as app cards, separated by whitespace. */
+        const val LOCAL_APP_RECEIPTS = "org.agentos.agent.LOCAL_APP_RECEIPTS"
+        const val FIGURINE_RECEIPT = "taku-figurine-app"
+
+        /**
+         * nativeFigurineDelivery's answer: whether a figurine app built now reaches the user as the
+         * chat's card. [chatProblem] is null when the chat package passes the gateway's client rules,
+         * [receipts] its LOCAL_APP_RECEIPTS value and [userProblem] null when the owner user can use it.
+         */
+        @JvmStatic
+        fun figurineDelivery(chatProblem: String?, receipts: String?, userProblem: String?): JSONObject {
+            val declared = receipts?.trim()?.split(Regex("\\s+"))?.contains(FIGURINE_RECEIPT) == true
+            val chatCard = chatProblem == null && declared
+            val reason = when {
+                chatProblem != null -> chatProblem
+                !declared -> "CHAT_CARD_UNSUPPORTED"
+                else -> userProblem
+            }
+            val answer = JSONObject().put("ready", reason == null).put("contractVersion", FIGURINE_CONTRACT)
+                .put("actions", JSONArray(FIGURINE_ACTIONS)).put("chatCard", chatCard)
+            return if (reason == null) answer else answer.put("reason", reason)
+        }
 
         @JvmStatic
         @Throws(Exception::class)

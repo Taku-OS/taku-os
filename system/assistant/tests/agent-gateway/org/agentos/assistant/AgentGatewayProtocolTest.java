@@ -239,6 +239,21 @@ public final class AgentGatewayProtocolTest {
                 new JSONObject().put("package", figurine).put("claim", true).put("owner", "thread-1").toString()));
         rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request("figurine/island", "{\"claim\":true}"));
         check(!AgentGatewayProtocol.TAKU_AI_ACTIONS.contains("figurine/island"));
+        // nativeFigurineDelivery: ready only when the chat passes the client rules and declares the figurine receipt.
+        JSONObject delivered = AgentGatewayProtocol.figurineDelivery(null, "taku-menu-app\n taku-figurine-app ", null);
+        check(delivered.similar(new JSONObject().put("ready", true).put("contractVersion", 1)
+                .put("actions", new org.json.JSONArray().put("figurine/read").put("figurine/view").put("figurine/island")).put("chatCard", true)));
+        check(AgentGatewayProtocol.ACTIONS.containsAll(AgentGatewayProtocol.FIGURINE_ACTIONS));
+        for (String receipts : new String[]{null, "", "taku-menu-app", "taku-figurine-apps", "taku-figurine-app,taku-menu-app"}) {
+            JSONObject undeclared = AgentGatewayProtocol.figurineDelivery(null, receipts, null);
+            check(!undeclared.getBoolean("ready") && !undeclared.getBoolean("chatCard") && "CHAT_CARD_UNSUPPORTED".equals(undeclared.getString("reason")));
+        }
+        for (String problem : new String[]{"CHAT_NOT_INSTALLED", "CHAT_DISABLED", "CHAT_UNTRUSTED", "CHAT_UNAUTHORIZED"}) {
+            JSONObject refused = AgentGatewayProtocol.figurineDelivery(problem, "taku-figurine-app", null);
+            check(!refused.getBoolean("ready") && !refused.getBoolean("chatCard") && problem.equals(refused.getString("reason")));
+        }
+        JSONObject locked = AgentGatewayProtocol.figurineDelivery(null, "taku-figurine-app", "USER_LOCKED");
+        check(!locked.getBoolean("ready") && locked.getBoolean("chatCard") && "USER_LOCKED".equals(locked.getString("reason")));
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":[]}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("events/list", "{}"));
         check(AgentGatewayProtocol.request("reorderSystemAi", "{\"group\":\"memory\",\"members\":[\"a\",\"b\"]}").getJSONArray("members").length()==2);

@@ -126,15 +126,16 @@ class AgentGatewayProvider : ContentProvider() {
         } catch (_: Exception) { }
     }
 
+    /** The gateway's client rule: the one package in [uid], which is not the system UID, signed as the Assistant; else null. */
+    private fun signedClient(manager: PackageManager, uid: Int): String? {
+        if (uid == android.os.Process.SYSTEM_UID) return null
+        val name = manager.getPackagesForUid(uid)?.singleOrNull() ?: return null
+        return name.takeIf { manager.checkSignatures(context!!.packageName, it) == PackageManager.SIGNATURE_MATCH }
+    }
+
     private fun enforceCaller(method: String? = null, openFilePath: List<String>? = null) {
         context!!.enforceCallingPermission(AgentGatewayProtocol.PERMISSION, "Signed Agent UI required")
-        val manager = context!!.packageManager
-        val uid = Binder.getCallingUid()
-        val names = manager.getPackagesForUid(uid)
-        if (uid == android.os.Process.SYSTEM_UID || names == null || names.size != 1 ||
-            manager.checkSignatures(context!!.packageName, names[0]) != PackageManager.SIGNATURE_MATCH)
-            throw SecurityException("Agent client identity mismatch")
-        when (names[0]) {
+        when (signedClient(context!!.packageManager, Binder.getCallingUid()) ?: throw SecurityException("Agent client identity mismatch")) {
             AgentGatewayProtocol.CLIENT_PACKAGE -> return
             AgentGatewayProtocol.TAKU_AI_PACKAGE -> {
                 if (method != null && method in AgentGatewayProtocol.TAKU_AI_ACTIONS) return
@@ -243,6 +244,7 @@ class AgentGatewayProvider : ContentProvider() {
             "figurine/read" -> return FigurineAppHost.read(context!!, input)
             "figurine/view" -> return FigurineAppHost.view(context!!, input)
             "figurine/island" -> return FigurineAppHost.island(context!!, input)
+            "nativeFigurineDelivery" -> return figurineDelivery(input, callerUid)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
             // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
@@ -827,6 +829,29 @@ class AgentGatewayProvider : ContentProvider() {
         }
     }
 
+    /**
+     * nativeFigurineDelivery `{}`, read only: whether the gateway would serve the chat package the
+     * figurine actions as its client (installed and enabled for the owner, alone in its UID, signed
+     * as the Assistant, holding the gateway permission) and the chat declares the figurine receipt.
+     */
+    private fun figurineDelivery(input: JSONObject, callerUid: Int): JSONObject {
+        if (input.length() != 0) throw IOException("UNSUPPORTED_PARAMETER")
+        val manager = context!!.packageManager
+        val chat = AgentGatewayProtocol.CLIENT_PACKAGE
+        val app = try {
+            manager.getApplicationInfo(chat, PackageManager.GET_META_DATA or PackageManager.MATCH_DISABLED_COMPONENTS)
+        } catch (_: PackageManager.NameNotFoundException) { null }
+        val chatProblem = when {
+            app == null -> "CHAT_NOT_INSTALLED"
+            !app.enabled -> "CHAT_DISABLED"
+            signedClient(manager, app.uid) != chat -> "CHAT_UNTRUSTED"
+            manager.checkPermission(AgentGatewayProtocol.PERMISSION, chat) != PackageManager.PERMISSION_GRANTED -> "CHAT_UNAUTHORIZED"
+            else -> null
+        }
+        return AgentGatewayProtocol.figurineDelivery(chatProblem, app?.metaData?.getString(AgentGatewayProtocol.LOCAL_APP_RECEIPTS),
+            ComposerState.userError(context!!, callerUid))
+    }
+
     /** [packageName]'s launcher icon drawn at 96 px as a PNG. */
     private fun appIcon(packageName: String): ByteArray {
         val drawable = try { context!!.packageManager.getApplicationIcon(packageName) }
@@ -999,7 +1024,8 @@ class AgentGatewayProvider : ContentProvider() {
 
     companion object {
         /** Called by the on-device runtime (root, system or shell) with a plain JSON request. */
-        private val NATIVE_METHODS = setOf("nativeMatter", "nativeAudio", "nativeSpotifyLaunch", "nativeFoodLaunch", "nativeFigurineReady")
+        private val NATIVE_METHODS = setOf("nativeMatter", "nativeAudio", "nativeSpotifyLaunch", "nativeFoodLaunch",
+            "nativeFigurineReady", "nativeFigurineDelivery")
         private const val INLINE_BYTES = 256 * 1024
         private const val APP_ICON_PX = 96
         private const val MAX_RESULT_BYTES = 8 * 1024 * 1024

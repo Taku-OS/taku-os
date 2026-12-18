@@ -18,6 +18,8 @@ function fixture(t) {
   return root;
 }
 
+// The host has no Android `content` command, so a directory override must stop preflight before
+// it asks the Assistant anything.
 test('preflight and build reject a tool directory override before creating a project', t => {
   const root = fixture(t);
   for (const args of [['--check-env'], ['--title', 'Nailong', '--model', 'model.glb']]) {
@@ -41,11 +43,28 @@ test('usage errors exit 2 without touching the device', t => {
   }
 });
 
+// What the Assistant answers nativeFigurineDelivery, as `content call` prints it: Android's JSON
+// writes each slash as \/. 'old' is an Assistant without the method, which refuses the shell.
+const actions = '["figurine\\/read","figurine\\/view","figurine\\/island"]';
+const deliveries = {
+  ready: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":true,"contractVersion":1,"actions":${actions},"chatCard":true}}}]'`,
+  chat: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":false,"contractVersion":1,"actions":${actions},"chatCard":false,"reason":"CHAT_CARD_UNSUPPORTED"}}}]'`,
+  locked: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":false,"contractVersion":1,"actions":${actions},"chatCard":true,"reason":"USER_LOCKED"}}}]'`,
+  contract2: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":true,"contractVersion":12,"actions":${actions},"chatCard":true}}}]'`,
+  noIsland: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":true,"contractVersion":1,"actions":["figurine\\/read","figurine\\/view"],"chatCard":true}}}]'`,
+  malformed: `echo 'Result: Bundle[{result={"ok":true,"result":{"ready":true}}}]'`,
+  refused: `echo 'Result: Bundle[{result={"ok":false,"code":"RUNTIME_UNAVAILABLE","message":"RUNTIME_UNAVAILABLE"}}]'`,
+  old: `echo 'Error while accessing provider:org.agentos.assistant.agent-gateway' >&2; echo 'java.lang.SecurityException: Signed Agent UI required' >&2; return 1`,
+  garbled: `echo 'Result: null'`,
+  timeout: 'return 124',
+};
+
 // Runs the real script with the verified toolchain, Android commands and Assistant stubbed out.
-// The Assistant stub logs each call and its input to $TMPDIR/assistant, then answers ok or the
-// given error code, or hangs in a sleep whose PID it writes to $TMPDIR/hang. With reminder
-// 'missing' the device has no `content` command.
-function build(root, args, {reminder = 'ok', thread = 'thread-1', input = '', shell = 'sh'} = {}) {
+// The Assistant stub logs each call and its input to $TMPDIR/assistant. It answers
+// nativeFigurineDelivery as [delivery] says, and the reminder ok or the given error code, or hangs
+// in a sleep whose PID it writes to $TMPDIR/hang. With reminder 'missing' the device has no
+// `content` command. With an unavailable installer, the build environment check fails as it does.
+function build(root, args, {reminder = 'ok', delivery = 'ready', installer = true, thread = 'thread-1', input = '', shell = 'sh'} = {}) {
   const native = join(root, 'native');
   mkdirSync(native, {recursive: true});
   writeFileSync(join(native, 'aapt'), `#!/bin/sh
@@ -83,6 +102,7 @@ app_process() {
 timeout() { shift; "$@"; }
 ${reminder === 'missing' ? '' : `content() {
   { printf '%s\\n' "$*"; printf 'stdin=%s\\n' "$(cat)"; } >> "$TMPDIR/assistant"
+  case "$*" in *nativeFigurineDelivery*) ${deliveries[delivery]}; return;; esac
   if [ "$TEST_REMINDER" = hang ]; then sleep 10 & echo "$!" > "$TMPDIR/hang"; wait "$!"
   elif [ "$TEST_REMINDER" = ok ]; then echo 'Result: Bundle[{result={"ok":true,"result":{}}}]'
   else echo "Result: Bundle[{result={\\"ok\\":false,\\"code\\":\\"$TEST_REMINDER\\"}}]"; echo "$TEST_REMINDER" >&2; fi
@@ -90,7 +110,9 @@ ${reminder === 'missing' ? '' : `content() {
 `;
   const script = readFileSync(builder, 'utf8')
     .replace('set -eu\n', `set -eu\n${commands}`)
-    .replace('check_build_environment "$KIT/.." -n\n', 'toolchain_dir=$TMPDIR/compiler\n')
+    .replace('. "$KIT/../build-environment.sh"\n', installer ? '. "$KIT/../build-environment.sh"\n'
+      : `. "$KIT/../build-environment.sh"\ncheck_build_environment() { echo 'APP_KIT_STATUS=installer_unavailable' >&2; exit 78; }\n`)
+    .replace('check_build_environment "$KIT/.." -n\n', installer ? 'toolchain_dir=$TMPDIR/compiler\n' : 'check_build_environment "$KIT/.." -n\n')
     .replace('check_build_environment "$KIT/.."\n', 'root=$TMPDIR; toolchain_dir=$TMPDIR/compiler; native_dir=$TMPDIR/native; native_lib=$native_dir/lib\n')
     .replace('BUILDER="$KIT/../native-project.sh"', 'BUILDER="$TMPDIR/native-project.sh"')
     .replace('export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"', '');
@@ -119,13 +141,61 @@ const shells = [...new Map(['sh', 'dash', 'mksh'].flatMap(shell => {
   return found ? [[realpathSync(found), shell]] : [];
 })).values()];
 
-test('preflight checks only the build environment', t => {
+const deliveryCall = 'call --user 0 --uri content://org.agentos.assistant.agent-gateway --method nativeFigurineDelivery --arg {}\nstdin=\n';
+
+// Preflight asks the Assistant once, read only, and never reminds, builds or stages anything.
+function preflightOnly(root, label) {
+  assert.ok(!existsSync(join(root, 'light-app-lab')), label);
+  const log = existsSync(join(root, 'assistant')) ? readFileSync(join(root, 'assistant'), 'utf8') : '';
+  assert.ok(log === '' || log === deliveryCall, `${label}: ${log}`);
+  assert.doesNotMatch(log, /nativeFigurineReady/, label);
+}
+
+test('preflight checks that the Assistant and the chat deliver the figurine card, then the build environment', t => {
   const root = fixture(t);
   const ready = build(root, ['--check-env']);
   assert.equal(ready.status, 0, ready.stderr);
-  assert.match(ready.stdout, /APP_KIT_STATUS=ready\n$/);
-  assert.ok(!existsSync(join(root, 'light-app-lab')));
-  assert.ok(!existsSync(join(root, 'assistant')));
+  assert.match(ready.stdout, /^FIGURINE_VIEW_STATUS=ready\n(.*\n)*APP_KIT_STATUS=ready\n$/);
+  assert.equal(readFileSync(join(root, 'assistant'), 'utf8'), deliveryCall);
+  preflightOnly(root, 'ready');
+});
+
+test('preflight exits 76 when the Assistant cannot deliver the figurine card', t => {
+  for (const [delivery, reminder] of [['old'], ['timeout'], ['malformed'], ['refused'], ['garbled'], ['locked'],
+    ['contract2'], ['noIsland'], ['ready', 'missing']]) {
+    const label = reminder === 'missing' ? 'no content command' : delivery;
+    const root = fixture(t);
+    const result = build(root, ['--check-env'], {delivery, reminder});
+    assert.equal(result.status, 76, `${label}: ${result.stderr}`);
+    assert.match(result.stderr, /FIGURINE_VIEW_STATUS=assistant_unsupported\n/, label);
+    assert.doesNotMatch(result.stdout, /STATUS=ready/, label);
+    preflightOnly(root, label);
+  }
+});
+
+test('preflight exits 76 when the chat cannot show the figurine card', t => {
+  const root = fixture(t);
+  const result = build(root, ['--check-env'], {delivery: 'chat'});
+  assert.equal(result.status, 76, result.stderr);
+  assert.match(result.stderr, /FIGURINE_VIEW_STATUS=chat_unsupported\n/);
+  assert.doesNotMatch(result.stdout, /STATUS=ready/);
+  preflightOnly(root, 'chat');
+});
+
+test('an unavailable installer still exits 78 once the Assistant and the chat are ready', t => {
+  const root = fixture(t);
+  const result = build(root, ['--check-env'], {installer: false});
+  assert.equal(result.status, 78, result.stderr);
+  assert.equal(result.stdout, 'FIGURINE_VIEW_STATUS=ready\n');
+  assert.match(result.stderr, /APP_KIT_STATUS=installer_unavailable/);
+  preflightOnly(root, 'installer');
+});
+
+test('a build never asks about delivery: preflight did', t => {
+  const root = fixture(t);
+  const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {delivery: 'old'});
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /FIGURINE_VIEW_STATUS/);
 });
 
 test('packages one uninstalled APK per figurine', t => {
