@@ -383,6 +383,32 @@ class SkydiveAgentTest {
         }
 
     @Test
+    fun `the model can inspect ownership and hand an app to the Mac without typing or launching locally`() =
+        runTest {
+            peer.abilities = peer.abilities.copy(handoff = true)
+            peer.batch(ready("devices", """"type":"computer.text","text":"@taku devices""""))
+            peer.batch(ready("handoff", """"type":"computer.text","text":"@taku handoff mac open Codex""""))
+            peer.batch(done)
+            agent.run("在 Mac 上開啟 Codex") {}
+            assertEquals(listOf("This phone (host); paired Mac (standby)"), peer.notes)
+            assertEquals(listOf("Codex" to ""), peer.transfers)
+            assertTrue(peer.opened.isEmpty() && peer.inputs.isEmpty())
+            assertEquals(listOf("succeeded", "succeeded", "succeeded"), peer.statuses())
+        }
+
+    @Test
+    fun `a paused phone cannot transfer a goal to the Mac`() =
+        runTest {
+            peer.abilities = peer.abilities.copy(handoff = true)
+            peer.sharing = false
+            peer.batch(ready("handoff", """"type":"computer.text","text":"@taku handoff mac 繼續任務""""))
+            peer.batch(done)
+            agent.run("繼續任務") {}
+            assertTrue(peer.transfers.isEmpty() && peer.inputs.isEmpty())
+            assertEquals(listOf("failed", "succeeded"), peer.statuses())
+        }
+
+    @Test
     fun `no app opens while the screen is not shared`() =
         runTest {
             peer.sharing = false
@@ -567,6 +593,7 @@ class SkydiveAgentTest {
         override val notices = Channel<String>(Channel.UNLIMITED)
         val said = mutableListOf<String>()
         val opened = mutableListOf<String>()
+        val transfers = mutableListOf<Pair<String, String>>()
         val tasks = mutableListOf<String>()
         val looks = mutableListOf<ScreenPoint>()
         val notes = mutableListOf<String>()
@@ -574,6 +601,10 @@ class SkydiveAgentTest {
         var refusal: String? = null
 
         override suspend fun speak(text: String): String? = speechProblem.also { if (it == null) said += text }
+
+        override suspend fun handoff(app: String, context: String) {
+            transfers += app to context
+        }
 
         override suspend fun openApp(name: String) {
             refusal?.let { throw SkydiveRejected(it) }
