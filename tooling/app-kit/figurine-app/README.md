@@ -49,13 +49,31 @@ shared monochrome layer.
 
 Each build gets a new package, `org.agentos.localapp.figurine.f` followed by 32 lowercase
 hexadecimal digits. The builder packages the GLB, reference and viewer into an unsigned, aligned
-APK and keeps it as `/data/local/agentos/light-app-lab/figurine/<package>.apk`. It does not install
-or open anything, so the user can keep using the current app. The next build removes a staged APK
-over a day old whose package `pm list packages` does not list; an installed figurine keeps its
-staged copy, and while the installed packages cannot be read no staged APK is removed.
+APK and keeps it as `/data/local/agentos/light-app-lab/figurine/<package>.apk`, with the building
+thread (`CODEX_THREAD_ID`, when it is a valid installer owner) beside it as `<package>.owner`. It
+does not install or open anything, so the user can keep using the current app. The next build
+removes a staged APK over a day old whose package `pm list packages` does not list, together with
+its owner record; an installed figurine keeps its staged copy, and while the installed packages
+cannot be read no staged APK is removed.
 
 On success, stdout contains one line `taku-figurine-app:<package>`. Validation and packaging
 failures exit nonzero with diagnostics on stderr and leave no package behind.
+
+After printing the receipt, the builder asks the Assistant in the background
+(`content://org.agentos.assistant.agent-gateway` method `nativeFigurineReady`, for at most 20
+seconds, with no input and its output discarded) to remind the user on the island with **View**
+and **Dismiss**. The reminder is best effort: the receipt never waits on it, and without `content`
+or `timeout` there is no reminder. It is skipped once the user has opened a View of the figurine or
+the app is installed, so a reminder arriving after a View never brings the island back. Dismiss
+only closes the reminder.
+
+The island's View and the chat card's View reach the same Assistant path, one at a time per
+figurine: an installed app opens; otherwise the staged APK, which must be a regular file and not a
+link, goes to the system local app installer for exactly the receipt's package and owner, the user
+confirms its approval card, and the app opens once installed. As with a menu app, the installer's
+approval card, signing and integrity checks are the trust boundary for what the Agent built. Once
+the installer reports the app installed, the staged APK and its owner record are removed; after a
+declined or failed install, such as a busy installer, both stay for another View.
 
 ## Viewer
 
@@ -71,8 +89,8 @@ Three.js r180 modules are vendored under `template/vendor/three` and ship with
 ## Host tests
 
 From the repository root, `node --test tests/figurine-app-build.test.mjs` checks the builder's
-arguments, package naming and packaged files. With Gradle 9.4.1, JDK 21 and Android SDK 36,
-the input validator and AAPT2 link run with:
+arguments, package naming, packaged files, owner record, staged-copy sweep and reminder. With
+Gradle 9.4.1, JDK 21 and Android SDK 36, the input validator and AAPT2 link run with:
 
 ```sh
 gradle -p tests/figurine-app-host --project-cache-dir "$PWD/out/figurine-app-gradle" testDebugUnitTest

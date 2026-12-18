@@ -94,8 +94,8 @@ PACKAGE="$PACKAGE_PREFIX$ID"
 umask 077
 READY="$root/light-app-lab/figurine"
 mkdir -p "$root/light-app-lab/generated" "$READY"
-# A staged APK nobody installed within a day goes; an installed figurine keeps its copy. While the
-# installed packages cannot be read, every staged APK stays.
+# A staged APK nobody installed within a day goes, with its owner record; an installed figurine keeps
+# its copy. While the installed packages cannot be read, every staged APK stays.
 if INSTALLED=$(pm list packages "$PACKAGE_PREFIX" 2>/dev/null); then
   find "$READY" -maxdepth 1 -type f -name "$PACKAGE_PREFIX*.apk" -mtime +0 | while IFS= read -r staged; do
     name=${staged##*/}
@@ -104,7 +104,7 @@ if INSTALLED=$(pm list packages "$PACKAGE_PREFIX" 2>/dev/null); then
     # grep exits 1 only when the package is not installed; any other failure keeps the APK.
     status=0
     printf '%s\n' "$INSTALLED" | grep -qxF "package:$name" || status=$?
-    if [ "$status" -eq 1 ]; then rm -f "$staged"; fi
+    if [ "$status" -eq 1 ]; then rm -f "$staged" "$READY/$name.owner"; fi
   done
 fi
 PROJECT="$root/light-app-lab/generated/$PACKAGE"
@@ -144,5 +144,18 @@ if [ "$APK_PACKAGE" != "$PACKAGE" ]; then
   echo 'The generated APK package does not match' >&2
   exit 1
 fi
+# The installer records the building thread as the app's owner, whichever View installs it.
+case "${CODEX_THREAD_ID:-}" in
+  ''|*[!A-Za-z0-9_.:/-]*) ;;
+  *) printf '%s' "$CODEX_THREAD_ID" > "$READY/$PACKAGE.owner";;
+esac
 mv "$PROJECT/build/aligned.apk" "$READY/$PACKAGE.apk"
 printf 'taku-figurine-app:%s\n' "$PACKAGE"
+
+# Installation waits for the user's View on the chat card. The island only reminds them, so the
+# receipt never waits on the reminder: it runs on its own for a bounded time, with no input and no
+# output of its own, and a device without the tools for it simply shows none.
+if command -v content >/dev/null && command -v timeout >/dev/null; then
+  timeout 20 content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
+    --method nativeFigurineReady --arg "{\"package\":\"$PACKAGE\"}" </dev/null >/dev/null 2>&1 &
+fi

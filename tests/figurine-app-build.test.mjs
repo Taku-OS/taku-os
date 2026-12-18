@@ -41,8 +41,10 @@ test('usage errors exit 2 without touching the device', t => {
   }
 });
 
-// Runs the real script with the verified toolchain and Android commands stubbed out.
-function build(root, args) {
+// Runs the real script with the verified toolchain, Android commands and Assistant stubbed out.
+// The Assistant stub logs each call and its input to $TMPDIR/assistant, then answers ok or the
+// given error code, or hangs. With reminder 'missing' the device has no `content` command.
+function build(root, args, {reminder = 'ok', thread = 'thread-1', input = ''} = {}) {
   const native = join(root, 'native');
   mkdirSync(native, {recursive: true});
   writeFileSync(join(native, 'aapt'), `#!/bin/sh
@@ -77,6 +79,13 @@ app_process() {
   mkdir -p "$4/assets/figurine" "$4/res/values"
   printf '%s|%s|%s' "$1" "$2" "$3" > "$4/assets/figurine/inputs"
 }
+timeout() { shift; "$@"; }
+${reminder === 'missing' ? '' : `content() {
+  { printf '%s\\n' "$*"; printf 'stdin=%s\\n' "$(cat)"; } >> "$TMPDIR/assistant"
+  if [ "$TEST_REMINDER" = hang ]; then sleep 10
+  elif [ "$TEST_REMINDER" = ok ]; then echo 'Result: Bundle[{result={"ok":true,"result":{}}}]'
+  else echo "Result: Bundle[{result={\\"ok\\":false,\\"code\\":\\"$TEST_REMINDER\\"}}]"; echo "$TEST_REMINDER" >&2; fi
+}`}
 `;
   const script = readFileSync(builder, 'utf8')
     .replace('set -eu\n', `set -eu\n${commands}`)
@@ -85,9 +94,22 @@ app_process() {
     .replace('BUILDER="$KIT/../native-project.sh"', 'BUILDER="$TMPDIR/native-project.sh"')
     .replace('export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"', '');
   return spawnSync('sh', ['-c', script, builder, ...args], {
-    cwd: root, encoding: 'utf8',
-    env: {PATH: process.env.PATH, TMPDIR: root},
+    cwd: root, encoding: 'utf8', input,
+    env: {PATH: process.env.PATH, TMPDIR: root, TEST_REMINDER: reminder, ...(thread ? {CODEX_THREAD_ID: thread} : {})},
   });
+}
+
+const reminderCall = pkg =>
+  `call --user 0 --uri content://org.agentos.assistant.agent-gateway --method nativeFigurineReady --arg {"package":"${pkg}"}\nstdin=\n`;
+
+// The reminder runs on after the build has exited, so its call is logged a moment later.
+async function assistantLog(root) {
+  const log = join(root, 'assistant');
+  for (let attempt = 0; attempt < 50 && !existsSync(log); attempt++) await new Promise(resolve => setTimeout(resolve, 100));
+  for (let attempt = 0; attempt < 50 && !readFileSync(log, 'utf8').includes('stdin='); attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return readFileSync(log, 'utf8');
 }
 
 test('preflight checks only the build environment', t => {
@@ -96,6 +118,7 @@ test('preflight checks only the build environment', t => {
   assert.equal(ready.status, 0, ready.stderr);
   assert.match(ready.stdout, /APP_KIT_STATUS=ready\n$/);
   assert.ok(!existsSync(join(root, 'light-app-lab')));
+  assert.ok(!existsSync(join(root, 'assistant')));
 });
 
 test('packages one uninstalled APK per figurine', t => {
@@ -103,7 +126,7 @@ test('packages one uninstalled APK per figurine', t => {
   const result = build(root, ['--title', 'Nailong "Pal"', '--model', 'model.glb', '--reference', 'crop.jpg']);
   assert.equal(result.status, 0, result.stderr);
   const [, pkg] = result.stdout.match(receipt);
-  assert.deepEqual(readdirSync(join(root, 'light-app-lab/figurine')), [pkg + '.apk']);
+  assert.deepEqual(readdirSync(join(root, 'light-app-lab/figurine')).sort(), [pkg + '.apk', pkg + '.owner']);
   const apk = readFileSync(join(root, 'light-app-lab/figurine', pkg + '.apk'), 'utf8');
   assert.match(apk, new RegExp(`package="${pkg.replaceAll('.', '\\.')}"`));
   assert.match(apk, /android:targetSdkVersion="36"/);
@@ -135,8 +158,14 @@ function stage(root) {
     writeFileSync(join(ready, name), 'apk');
     if (kind !== 'fresh') utimesSync(join(ready, name), dayOld, dayOld);
   }
+  // Each figurine APK's owner record, which goes only with its APK.
+  const owners = {installed: pkg('1') + '.owner', uninstalled: pkg('2') + '.owner', fresh: pkg('3') + '.owner'};
+  for (const name of Object.values(owners)) {
+    writeFileSync(join(ready, name), 'thread-0');
+    utimesSync(join(ready, name), dayOld, dayOld);
+  }
   writeFileSync(join(root, 'installed'), `package:${pkg('1')}\npackage:com.example.other\n`);
-  return {ready, staged};
+  return {ready, staged: {...staged, ...Object.fromEntries(Object.entries(owners).map(([kind, name]) => [kind + 'Owner', name]))}};
 }
 
 test('a build removes only day-old staged APKs of figurines nobody installed', t => {
@@ -145,8 +174,8 @@ test('a build removes only day-old staged APKs of figurines nobody installed', t
   const result = build(root, ['--title', 'Nailong', '--model', 'model.glb']);
   assert.equal(result.status, 0, result.stderr);
   const [, pkg] = result.stdout.match(receipt);
-  const kept = Object.values(staged).filter(name => name !== staged.uninstalled);
-  assert.deepEqual(readdirSync(ready).sort(), [...kept, pkg + '.apk'].sort());
+  const kept = Object.values(staged).filter(name => name !== staged.uninstalled && name !== staged.uninstalledOwner);
+  assert.deepEqual(readdirSync(ready).sort(), [...kept, pkg + '.apk', pkg + '.owner'].sort());
 });
 
 test('a build removes no staged APK while the installed packages cannot be read', t => {
@@ -156,7 +185,7 @@ test('a build removes no staged APK while the installed packages cannot be read'
   const result = build(root, ['--title', 'Nailong', '--model', 'model.glb']);
   assert.equal(result.status, 0, result.stderr);
   const [, pkg] = result.stdout.match(receipt);
-  assert.deepEqual(readdirSync(ready).sort(), [...Object.values(staged), pkg + '.apk'].sort());
+  assert.deepEqual(readdirSync(ready).sort(), [...Object.values(staged), pkg + '.apk', pkg + '.owner'].sort());
 });
 
 test('a build removes no staged APK when checking whether one is installed fails', t => {
@@ -166,7 +195,7 @@ test('a build removes no staged APK when checking whether one is installed fails
   const result = build(root, ['--title', 'Nailong', '--model', 'model.glb']);
   assert.equal(result.status, 0, result.stderr);
   const [, pkg] = result.stdout.match(receipt);
-  assert.deepEqual(readdirSync(ready).sort(), [...Object.values(staged), pkg + '.apk'].sort());
+  assert.deepEqual(readdirSync(ready).sort(), [...Object.values(staged), pkg + '.apk', pkg + '.owner'].sort());
 });
 
 test('builds without a reference keep the layered icon', t => {
@@ -177,6 +206,47 @@ test('builds without a reference keep the layered icon', t => {
   const apk = readFileSync(join(root, 'light-app-lab/figurine', pkg + '.apk'), 'utf8');
   assert.ok(apk.includes('\nres/drawable/figurine_icon_foreground.xml\n'));
   assert.ok(apk.includes('\nres/drawable-nodpi/figurine_icon_subject.png\n'));
+});
+
+test('records the building thread as the owner and reminds the user once the receipt is out', async t => {
+  const root = fixture(t);
+  const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {thread: 'thread-1:a/b_c.d-e'});
+  assert.equal(result.status, 0, result.stderr);
+  const [, pkg] = result.stdout.match(receipt);
+  assert.equal(readFileSync(join(root, 'light-app-lab/figurine', pkg + '.owner'), 'utf8'), 'thread-1:a/b_c.d-e');
+  assert.equal(await assistantLog(root), reminderCall(pkg));
+});
+
+test('an invalid or absent thread leaves no owner record', t => {
+  for (const thread of ['bad thread', 'thread;rm', '']) {
+    const root = fixture(t);
+    const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {thread});
+    assert.equal(result.status, 0, `${thread}: ${result.stderr}`);
+    const [, pkg] = result.stdout.match(receipt);
+    assert.deepEqual(readdirSync(join(root, 'light-app-lab/figurine')), [pkg + '.apk'], thread);
+  }
+});
+
+test('a reminder that fails, hangs or has no tool never holds back or adds to the receipt', t => {
+  for (const reminder of ['RUNTIME_UNAVAILABLE', 'hang', 'missing']) {
+    const root = fixture(t);
+    const started = Date.now();
+    const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {reminder});
+    assert.equal(result.status, 0, `${reminder}: ${result.stderr}`);
+    assert.ok(Date.now() - started < 5000, `${reminder}: the build returned without waiting for the reminder`);
+    const [, pkg] = result.stdout.match(receipt);
+    assert.doesNotMatch(result.stderr, /RUNTIME_UNAVAILABLE/, reminder);
+    assert.ok(existsSync(join(root, 'light-app-lab/figurine', pkg + '.apk')), reminder);
+    assert.deepEqual(readdirSync(join(root, 'light-app-lab/generated')), [], reminder);
+  }
+});
+
+test('the reminder reads nothing the build was given on its input', async t => {
+  const root = fixture(t);
+  const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {input: 'meant for the caller\n'});
+  assert.equal(result.status, 0, result.stderr);
+  const [, pkg] = result.stdout.match(receipt);
+  assert.equal(await assistantLog(root), reminderCall(pkg));
 });
 
 test('the viewer resolves every module offline and its CSP admits exactly the import map', () => {
