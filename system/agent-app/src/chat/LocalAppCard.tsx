@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useReducer, useRef, useState} from 'react';
 import {AppState, Image, StyleSheet, View} from 'react-native';
 import {Button, TakuText, radius, space} from '../design-system';
 import type {Language} from '../i18n';
@@ -12,72 +12,102 @@ const copy: Record<LocalAppKind, {label: ChatTextKey; description?: ChatTextKey;
   figurine: {label: 'figurineApp', open: 'viewFigurineApp', openFailed: 'figurineAppOpenFailed'},
 };
 
-// While a View is in progress (a figurine waiting for install approval) the card asks again this often.
-const OPENING_POLL_MS = 1500;
+// While a View is in progress (a figurine waiting for install approval) the card reads the app
+// again after 1.5 s; each read that fails in a row doubles that, up to 12 s, and the fifth stops it.
+const POLL_MS = 1500;
+const MAX_POLL_MS = 12_000;
+const MAX_FAILURES = 5;
 
 /**
- * The card's app: 'missing' once it is gone for good, 'unreadable' while it cannot be read right
- * now (the gateway reconnecting, a figurine APK that does not parse yet, a menu app whose
- * certificate cannot be read yet), which the next View, return to the chat or remount reads again.
+ * What the card knows of its app. [info] is the latest app read; a read that fails for now (the
+ * gateway reconnecting, a figurine APK that does not parse yet, a menu app whose certificate cannot
+ * be read yet) keeps it and counts in [failures]. [missing]: the app is gone for good, which no
+ * later read changes and which wins over [info]. [pendingOpen]: a View was accepted and no read
+ * has told since whether it is still in progress.
  */
-type CardApp = LocalAppInfo | 'missing' | 'unreadable';
-const readCardApp = (receipt: LocalAppReceipt): Promise<CardApp> =>
-  readLocalApp(receipt).then(app => app ?? 'missing', () => 'unreadable');
+interface CardState {info?: LocalAppInfo; missing: boolean; pendingOpen: boolean; failures: number}
+type CardEvent = {type: 'read'; info: LocalAppInfo} | {type: 'missing'} | {type: 'unreadable'} | {type: 'opened'};
+
+function cardReducer(state: CardState, event: CardEvent): CardState {
+  if (state.missing) return state;
+  switch (event.type) {
+    case 'read': return {info: event.info, missing: false, pendingOpen: false, failures: 0};
+    case 'missing': return {...state, missing: true, pendingOpen: false};
+    case 'unreadable': return {...state, failures: state.failures + 1};
+    // A fresh View waits for its own result, however many reads failed before it.
+    case 'opened': return {...state, pendingOpen: true, failures: 0};
+  }
+}
+
+const readEvent = (receipt: LocalAppReceipt): Promise<CardEvent> => readLocalApp(receipt).then(
+  (info): CardEvent => info ? {type: 'read', info} : {type: 'missing'},
+  (): CardEvent => ({type: 'unreadable'}));
 
 /** The app an app kit receipt names: its title, picture and the button that opens it. */
 export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; language: Language}) {
   const t = chatText(language), text = copy[receipt.kind];
-  const [app, setApp] = useState<CardApp>();
+  const [{info, missing, pendingOpen, failures}, dispatch] = useReducer(cardReducer, {missing: false, pendingOpen: false, failures: 0});
   const [coverFailed, setCoverFailed] = useState(false);
   const [launchState, setLaunchState] = useState<'idle' | 'opening' | 'failed'>('idle');
   const opening = useRef(false);
+  const mounted = useRef(false);
   const {kind, packageName} = receipt;
-  const info = typeof app === 'object' ? app : undefined;
 
   // Only the latest read may show: an earlier one that answers late would bring back a state already gone.
   const latestRead = useRef(0);
   const dropReads = useCallback(() => {latestRead.current++;}, []);
   const refresh = useCallback(async () => {
     const read = ++latestRead.current;
-    const value = await readCardApp({kind, packageName});
-    if (read === latestRead.current) setApp(value);
+    const event = await readEvent({kind, packageName});
+    if (read === latestRead.current) dispatch(event);
   }, [kind, packageName]);
+
+  useEffect(() => {
+    mounted.current = true;
+    void refresh();
+    return () => {
+      mounted.current = false;
+      dropReads();
+    };
+  }, [dropReads, refresh]);
 
   // The chat stays mounted in the background, where the island's View can start or finish, so
   // coming back to it reads the app again.
   useEffect(() => {
-    void refresh();
+    if (missing) return;
     const lifecycle = AppState.addEventListener('change', state => {if (state === 'active') void refresh();});
-    return () => {
-      dropReads();
-      lifecycle.remove();
-    };
-  }, [dropReads, refresh]);
+    return () => lifecycle.remove();
+  }, [missing, refresh]);
 
+  // Every answer schedules the next read afresh: a new [info] (even one still opening) or another
+  // failure replaces the timer, so neither a View, a return to the chat nor a retry leaves an old one.
+  const waiting = !missing && failures < MAX_FAILURES && (pendingOpen || !!info?.opening);
   useEffect(() => {
-    if (!info?.opening) return;
-    const poll = setTimeout(() => void refresh(), OPENING_POLL_MS);
+    if (!waiting) return;
+    const poll = setTimeout(() => void refresh(), Math.min(POLL_MS * 2 ** failures, MAX_POLL_MS));
     return () => clearTimeout(poll);
-  }, [info, refresh]);
+  }, [waiting, info, failures, pendingOpen, missing, refresh]);
 
   async function open() {
     if (opening.current) return;
     opening.current = true;
     setLaunchState('opening');
     const launched = await openLocalApp(receipt).catch(() => false);
+    opening.current = false;
+    // A card that left the chat starts nothing more.
+    if (!mounted.current) return;
+    if (launched) dispatch({type: 'opened'});
+    setLaunchState(launched ? 'idle' : 'failed');
     // The app may now be opening, readable again, or gone (a figurine nobody installed goes after a day).
     await refresh();
-    opening.current = false;
-    setLaunchState(launched ? 'idle' : 'failed');
   }
 
-  if (app === undefined) return null;
+  if (!info && !missing && !pendingOpen && failures === 0) return null;
   const label = <TakuText variant="label/14" color="secondary">{t(text.label)}</TakuText>;
-  if (app === 'missing') return <View style={styles.card} testID="local-app-unavailable">
+  if (missing) return <View style={styles.card} testID="local-app-unavailable">
     {label}
     <TakuText variant="body/16-24" color="secondary">{t('localAppUnavailable')}</TakuText>
   </View>;
-  const busy = launchState === 'opening' || !!info?.opening;
   return <View style={styles.card} testID={`${kind}-app-card`}>
     <View style={styles.body}>
       <View style={styles.copy}>
@@ -88,7 +118,7 @@ export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; la
       {!!info?.coverUri && !coverFailed && <Image source={{uri: info.coverUri}} style={styles.cover}
         onError={() => setCoverFailed(true)} accessible={false}/>}
     </View>
-    <Button label={t(text.open)} onPress={open} disabled={busy} size="comfortable" style={styles.open}/>
+    <Button label={t(text.open)} onPress={open} disabled={launchState === 'opening' || waiting} size="comfortable" style={styles.open}/>
     {launchState === 'failed' && <TakuText variant="body/14" color="destructive" accessibilityLiveRegion="polite">{t(text.openFailed)}</TakuText>}
   </View>;
 }

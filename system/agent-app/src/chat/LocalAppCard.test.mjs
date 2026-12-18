@@ -9,6 +9,7 @@ const mockModule = source => `data:text/javascript,${encodeURIComponent(`const r
 await replaceModules(import.meta.url, [
   ['react', mockModule(`
     export const useState = initial => runtime.host.state(initial);
+    export const useReducer = (reducer, initial) => runtime.host.reducer(reducer, initial);
     export const useRef = initial => runtime.host.ref(initial);
     export const useCallback = (callback, dependencies) => runtime.host.callback(callback, dependencies);
     export const useEffect = (effect, dependencies) => runtime.host.effect(effect, dependencies);
@@ -44,6 +45,10 @@ function mount(props) {
   const host = {
     state(initial) {
       const slot = slots[index++] ??= [initial, value => { slot[0] = value; }];
+      return slot;
+    },
+    reducer(reducer, initial) {
+      const slot = slots[index++] ??= [initial, event => { slot[0] = reducer(slot[0], event); }];
       return slot;
     },
     ref(initial) { return slots[index++] ??= {current: initial}; },
@@ -108,7 +113,31 @@ function images(node) {
   return [...(node.type === 'Image' ? [node.props.source.uri] : []), ...images(node.props?.children)];
 }
 
-test.beforeEach(() => { runtime.calls = []; runtime.appState.clear(); });
+/** The card's poll timers: nothing runs until a test fires it, and none outlives its test. */
+const timers = {
+  pending: new Map(), next: 0,
+  /** The delays of the timers still scheduled. */
+  get delays() { return [...this.pending.values()].map(({ms}) => ms); },
+  /** Runs the one scheduled poll, which must be due after [ms]. */
+  fire(ms) {
+    assert.deepEqual(this.delays, [ms], `one poll due after ${ms} ms`);
+    const [[id, {run}]] = this.pending;
+    this.pending.delete(id);
+    run();
+  },
+};
+const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
+test.beforeEach(() => {
+  runtime.calls = [];
+  runtime.appState.clear();
+  timers.pending.clear();
+  globalThis.setTimeout = (run, ms) => { const id = ++timers.next; timers.pending.set(id, {run, ms}); return id; };
+  globalThis.clearTimeout = id => { timers.pending.delete(id); };
+});
+test.afterEach(() => {
+  globalThis.setTimeout = realSetTimeout;
+  globalThis.clearTimeout = realClearTimeout;
+});
 
 test('a figurine receipt shows the character, its picture and View', async () => {
   runtime.read = async () => ({title: '奶龙', coverUri: 'data:image/png;base64,AA'});
@@ -148,75 +177,153 @@ test('View opens the app the receipt names and is busy until the open returns', 
 });
 
 test('the card stays busy while the View is in progress, wherever it was started', async () => {
-  const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
-  const polls = [];
-  globalThis.setTimeout = run => polls.push(run);
-  globalThis.clearTimeout = () => {};
-  try {
-    let opening = true;
-    runtime.read = async () => ({title: 'Nailong', opening});
-    const card = mount({app: figurine, language: 'en'});
-    let tree = await card.settle();
-    assert.equal(button(tree).props.disabled, true, 'busy on a View the island started');
-    assert.equal(polls.length, 1, 'and asks again later');
-    polls.shift()();
-    tree = await card.settle();
-    assert.equal(button(tree).props.disabled, true);
-    assert.equal(polls.length, 1, 'until the View is over');
-    opening = false;
-    polls.shift()();
-    tree = await card.settle();
-    assert.equal(button(tree).props.disabled, false);
-    assert.equal(polls.length, 0, 'then it stops asking');
-    assert.deepEqual(runtime.calls, [['read', figurine], ['read', figurine], ['read', figurine]]);
+  let opening = true;
+  runtime.read = async () => ({title: 'Nailong', opening});
+  const card = mount({app: figurine, language: 'en'});
+  let tree = await card.settle();
+  assert.equal(button(tree).props.disabled, true, 'busy on a View the island started');
+  timers.fire(1500);
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, true, 'and asks again later');
+  opening = false;
+  timers.fire(1500);
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, false);
+  assert.deepEqual(timers.delays, [], 'then it stops asking');
+  assert.deepEqual(runtime.calls, [['read', figurine], ['read', figurine], ['read', figurine]]);
 
-    runtime.calls = [];
-    opening = true;
-    runtime.open = async () => true;
-    button(tree).props.onPress();
-    tree = await card.settle();
-    assert.equal(button(tree).props.disabled, true, 'a View that waits for approval keeps the card busy');
-    assert.deepEqual(runtime.calls, [['open', figurine], ['read', figurine]]);
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-    globalThis.clearTimeout = realClearTimeout;
-  }
+  runtime.calls = [];
+  opening = true;
+  runtime.open = async () => true;
+  button(tree).props.onPress();
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, true, 'a View that waits for approval keeps the card busy');
+  assert.deepEqual(runtime.calls, [['open', figurine], ['read', figurine]]);
+  assert.deepEqual(timers.delays, [1500]);
 });
 
 test('coming back to the chat reads the app again, so a View the island started there keeps it busy', async () => {
-  const realSetTimeout = globalThis.setTimeout, realClearTimeout = globalThis.clearTimeout;
-  const polls = [];
-  globalThis.setTimeout = run => polls.push(run);
-  globalThis.clearTimeout = () => {};
-  try {
-    let opening = false;
-    runtime.read = async () => ({title: 'Nailong', opening});
-    const card = mount({app: figurine, language: 'en'});
-    let tree = await card.settle();
-    assert.equal(button(tree).props.disabled, false);
-    assert.equal(polls.length, 0, 'nothing to wait for yet');
+  let opening = false;
+  runtime.read = async () => ({title: 'Nailong', opening});
+  const card = mount({app: figurine, language: 'en'});
+  let tree = await card.settle();
+  assert.equal(button(tree).props.disabled, false);
+  assert.deepEqual(timers.delays, [], 'nothing to wait for yet');
 
-    appStateChange('background');
-    opening = true;
-    tree = await card.settle();
-    assert.deepEqual(runtime.calls, [['read', figurine]], 'leaving the chat reads nothing');
-    assert.equal(button(tree).props.disabled, false);
+  appStateChange('background');
+  opening = true;
+  tree = await card.settle();
+  assert.deepEqual(runtime.calls, [['read', figurine]], 'leaving the chat reads nothing');
+  assert.equal(button(tree).props.disabled, false);
 
-    appStateChange('active');
-    tree = await card.settle();
-    assert.equal(button(tree).props.disabled, true, 'busy on the View the island started meanwhile');
-    assert.equal(polls.length, 1, 'and asks again later');
+  appStateChange('active');
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, true, 'busy on the View the island started meanwhile');
 
-    opening = false;
-    polls.shift()();
+  opening = false;
+  timers.fire(1500);
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, false, 'free again once the View is over');
+  assert.deepEqual(timers.delays, []);
+  assert.deepEqual(runtime.calls, [['read', figurine], ['read', figurine], ['read', figurine]]);
+});
+
+test('a read that fails during a View keeps the card and its wait, and asks again 3 s later', async () => {
+  const answers = [{title: 'Nailong', opening: true}, new Error('BUSY'), {title: 'Nailong', opening: false}];
+  runtime.read = async () => { const answer = answers.shift(); if (answer instanceof Error) throw answer; return answer; };
+  const card = mount({app: figurine, language: 'en'});
+  let tree = await card.settle();
+  timers.fire(1500);
+  tree = await card.settle();
+  assert.deepEqual(text(tree), ['3D Figurine', 'Nailong', 'View'], 'the card keeps the app it read last');
+  assert.equal(button(tree).props.disabled, true, 'and the View it was waiting for');
+  timers.fire(3000);
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, false, 'the next read finds the View over');
+  assert.deepEqual(timers.delays, []);
+});
+
+test('a View whose first read fails still waits for its result', async () => {
+  const answers = [{title: 'Nailong'}, new Error('BUSY'), {title: 'Nailong', opening: true}, {title: 'Nailong'}];
+  runtime.read = async () => { const answer = answers.shift(); if (answer instanceof Error) throw answer; return answer; };
+  runtime.open = async () => true;
+  const card = mount({app: figurine, language: 'en'});
+  let tree = await card.settle();
+  button(tree).props.onPress();
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, true, 'the accepted View counts although no read has shown it yet');
+  assert.ok(text(tree).includes('Nailong'));
+  timers.fire(3000);
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, true);
+  timers.fire(1500);
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, false);
+  assert.deepEqual(timers.delays, []);
+});
+
+test('reads that keep failing back off and stop after five, and the card is free to View again', async () => {
+  let failing = false;
+  runtime.read = async () => { if (failing) throw new Error('GATEWAY_UNAVAILABLE'); return {title: 'Nailong', opening: true}; };
+  runtime.open = async () => true;
+  const card = mount({app: figurine, language: 'en'});
+  let tree = await card.settle();
+  failing = true;
+  for (const ms of [1500, 3000, 6000, 12_000]) {
+    timers.fire(ms);
     tree = await card.settle();
-    assert.equal(button(tree).props.disabled, false, 'free again once the View is over');
-    assert.equal(polls.length, 0);
-    assert.deepEqual(runtime.calls, [['read', figurine], ['read', figurine], ['read', figurine]]);
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-    globalThis.clearTimeout = realClearTimeout;
+    assert.equal(button(tree).props.disabled, true, `still waiting after the read due at ${ms} ms`);
   }
+  // A new View while the 12 s wait runs replaces it: the View's own wait starts over.
+  button(tree).props.onPress();
+  tree = await card.settle();
+  assert.deepEqual(timers.delays, [3000], 'only the new View\'s wait, after its own first failed read');
+  for (const ms of [3000, 6000, 12_000, 12_000]) {
+    timers.fire(ms);
+    tree = await card.settle();
+  }
+  assert.deepEqual(timers.delays, [], 'five failed reads in a row end the wait');
+  assert.equal(button(tree).props.disabled, false, 'View can be tried again');
+  assert.deepEqual(text(tree), ['3D Figurine', 'Nailong', 'View']);
+
+  failing = false;
+  button(tree).props.onPress();
+  tree = await card.settle();
+  assert.deepEqual(timers.delays, [1500], 'another View waits again');
+});
+
+test('an app found gone ends the wait, whatever the card read before', async () => {
+  let present = true;
+  runtime.read = async () => present ? {title: 'Nailong', opening: true} : null;
+  const card = mount({app: figurine, language: 'en'});
+  await card.settle();
+  present = false;
+  timers.fire(1500);
+  let tree = await card.settle();
+  assert.ok(find(tree, 'local-app-unavailable'));
+  assert.deepEqual(timers.delays, []);
+  assert.equal(runtime.appState.size, 0, 'and it never reads again');
+  present = true;
+  appStateChange('active');
+  tree = await card.settle();
+  assert.ok(find(tree, 'local-app-unavailable'));
+  assert.deepEqual(runtime.calls, [['read', figurine], ['read', figurine]]);
+});
+
+test('a card that leaves the chat keeps no timer and starts no read from a View still on its way', async () => {
+  runtime.read = async () => ({title: 'Nailong', opening: true});
+  let finish;
+  runtime.open = () => new Promise(resolve => { finish = resolve; });
+  const card = mount({app: figurine, language: 'en'});
+  const tree = await card.settle();
+  assert.deepEqual(timers.delays, [1500]);
+  button(tree).props.onPress();
+  card.unmount();
+  assert.deepEqual(timers.delays, []);
+  finish(true);
+  for (let i = 0; i < 4; i++) await nextTurn();
+  assert.deepEqual(runtime.calls, [['read', figurine], ['open', figurine]]);
+  assert.deepEqual(timers.delays, []);
 });
 
 test('a read that answers late never replaces a newer one, and an unmounted card stops listening', async () => {
