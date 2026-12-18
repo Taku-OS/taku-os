@@ -170,7 +170,11 @@ private fun DeviceControls(state: HandoffState, live: Boolean, takeControl: () -
             PanelButton("切到 ${peer.numbered()}", { Handoff.transfer(targetId = peer.id) }, Modifier.fillMaxWidth())
         }
     }
-    if (state.canClaim) {
+    if (state.role == "host" && live && state.bodyId.isNotEmpty() && state.bodyId != state.selfId) {
+        // This phone listens while another one is operated. The user wants this screen back.
+        PanelButton("切回本机操作", { Handoff.reclaim() }, Modifier.fillMaxWidth())
+    }
+    if (state.canClaim && state.bodyId != state.selfId) {
         PanelButton(if (state.role == "paused") "在本机开始" else "切到本机", takeControl, Modifier.fillMaxWidth())
     }
     if (state.connected && state.role != "paused") {

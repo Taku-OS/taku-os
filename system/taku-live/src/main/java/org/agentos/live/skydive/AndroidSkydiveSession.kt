@@ -407,8 +407,23 @@ internal class AndroidSkydiveSession(
         onMuteChanged(!active)
     }
 
+    /** False while another phone is the one in use: then this screen is neither looked at nor touched, and nothing is wrong. */
+    private fun inUse(): Boolean {
+        if (away()) return false
+        return try {
+            checkScreen()
+            true
+        } catch (_: SkydiveRejected) {
+            false
+        }
+    }
+
     private fun checkScreen() {
-        if (!Handoff.canAct) throw SkydiveFailure("操作权已移交。")
+        if (!Handoff.canAct) {
+            // The user has just switched to another phone and this one goes on listening. That ends a command, not the session.
+            if (away()) throw SkydiveRejected("the user switched to another device, this screen is no longer the one in use")
+            throw SkydiveFailure("操作权已移交。")
+        }
         unavailable()?.let { throw SkydiveFailure(it) }
         if (keyguard.isKeyguardLocked || !power.isInteractive) throw SkydiveFailure("请先解锁手机。")
     }
@@ -517,7 +532,7 @@ internal class AndroidSkydiveSession(
                     val generation = inputGeneration
                     val started = SystemClock.elapsedRealtime()
                     val takenAt = System.currentTimeMillis()
-                    checkScreen()
+                    if (!inUse()) continue
                     val looking = look.live()
                     val frame =
                         try {
@@ -543,7 +558,8 @@ internal class AndroidSkydiveSession(
                     blindSince = null
                     frame.use {
                         currentCoroutineContext().ensureActive()
-                        checkScreen()
+                        // The user may have switched phones while this picture was being taken.
+                        if (!inUse()) return@use
                         if (it.display != display) {
                             turned(it.display, takenAt)
                             video.close()

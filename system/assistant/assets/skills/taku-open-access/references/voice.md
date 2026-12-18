@@ -420,6 +420,19 @@ newcomer gets the lowest free number. Numbers do not change when someone
 leaves. The user switches by saying 切到 1 号, by **切到本机** on the device
 that should listen, or by a long press of its power button.
 
+Between phones the group keeps one connection to the model. The phone that holds control
+(`ownerId`) is the only one that connects, listens and speaks. A switch to another phone
+only changes which phone the model sees and operates: `handoff.bodyId` and `bodySlot` name
+it, and are empty and `-1` while the holder operates itself. On the operated phone `bodyId`
+equals `selfId`, its `role` stays `standby`, `quiet.code` is `BODY`, and its Live session
+has `mode` `body` in the session log. `transfer` to a phone, `reclaim` on a standby phone and
+"切到 N 号" all move the body. `reclaim` on the holder brings it back. A body that locks, ends
+its session or drops off the network falls back to the holder. A transfer to or from the Mac
+moves control itself and connects again, as before. `singleSession` (default `true`, read in
+`taku-live-get`, set with `taku_call "$A" assistant/taku-live-configure '{"singleSession":false}'`)
+restores a control transfer with a new connection for every switch between phones. It has no
+row in the panel and needs no consent.
+
 Read `result.handoff` from `assistant/taku-live-get`:
 
 | Field | Meaning |

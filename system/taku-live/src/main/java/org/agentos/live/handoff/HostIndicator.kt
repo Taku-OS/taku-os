@@ -24,8 +24,12 @@ internal class HostIndicator(private val app: Context) {
         val mine = slotLabel(state.selfSlot)
         val me = if (mine.isEmpty()) "本机" else "本机 $mine"
         val owner = state.peers.singleOrNull { it.id == state.ownerId }?.numbered()?.take(22) ?: "其他设备"
+        // The phone the model sees and operates, when that is not the one that listens.
+        val body = state.peers.singleOrNull { it.id == state.bodyId }?.callName()
         val label = when {
             state.role == "host" && state.takingOver -> "→  $me · 接手中"
+            state.role == "host" && body != null -> "✦  $me 正在聆听 · 正在操作 $body"
+            state.role == "standby" && state.bodyId == state.selfId -> "✦  $me · 由 ${owner.substringBefore(" · ")} 操作中"
             state.role == "host" -> "✦  $me · 正在聆听"
             state.holderLost -> "→  $owner 失联 · 正在接替"
             state.role == "transferring" -> "→  正在交接"
@@ -36,7 +40,7 @@ internal class HostIndicator(private val app: Context) {
         val view = badge ?: attach() ?: return
         last = label
         view.text = label
-        view.setTextColor(if (state.role == "host") Color.WHITE else Color.LTGRAY)
+        view.setTextColor(if (state.role == "host" || state.bodyId == state.selfId) Color.WHITE else Color.LTGRAY)
         view.animate().cancel()
         view.translationY = -20f * density
         view.alpha = 0f

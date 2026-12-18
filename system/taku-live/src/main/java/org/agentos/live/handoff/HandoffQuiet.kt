@@ -26,6 +26,8 @@ internal fun HandoffState.quiet(facts: LiveFacts): Quiet {
             role == "paused" -> return Quiet("PAUSED", "Live 已结束${pauseCause()}。在任意一台设备上开始，那一台就会聆听。")
             holderLost -> return Quiet("HOLDER_LOST", "$owner 失联了，正在由另一台设备接替聆听。")
             role == "transferring" -> return Quiet("TRANSFERRING", "正在把控制权交给另一台设备。")
+            role == "standby" && bodyId == selfId && selfId.isNotEmpty() ->
+                return Quiet("BODY", "$owner 正在聆听，并在操作本机。对它说话就行，本机不收音。")
             role == "standby" && facts.waiting -> return Quiet("HANDING_OFF", "已交给 $owner，等它开始聆听。它起不来的话本机会接回来。")
             role == "standby" -> return Quiet("NOT_HOST", "$owner 正在聆听，本机不收音。说“切到${slotLabel(selfSlot).replace(" ", "").ifEmpty { "本机" }}”或点“切到本机”可以换过来。")
             takingOver && !facts.screenUsable -> return Quiet("LOCKED", "控制权在本机，但手机已锁屏或熄屏，无法聆听。")
@@ -38,7 +40,7 @@ internal fun HandoffState.quiet(facts: LiveFacts): Quiet {
         facts.panelInFront -> Quiet("PANEL_FOREGROUND", "正停在 Taku Live 面板上，离开面板后才会收音。")
         facts.connecting -> Quiet("CONNECTING", "正在连接 Taku Live。")
         facts.micMuted -> Quiet("MIC_MUTED", "麦克风已静音。")
-        else -> Quiet("OK", "正在聆听。")
+        else -> Quiet("OK", peers.singleOrNull { it.id == bodyId }?.let { "正在聆听，正在操作 ${it.numbered()}。说“切到${slotLabel(selfSlot).replace(" ", "").ifEmpty { "本机" }}”可以换回本机。" } ?: "正在聆听。")
     }
 }
 

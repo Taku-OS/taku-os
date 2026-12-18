@@ -48,8 +48,9 @@ internal fun HandoffState.ownerName(): String = when {
 internal fun HandoffState.statusText(): String {
     val mine = slotLabel(selfSlot)
     return when (role) {
-        "host" -> if (takingOver) "本机接手中" else if (mine.isEmpty()) "本机控制" else "$mine · 本机控制"
-        "standby" -> peers.singleOrNull { it.id == ownerId }?.let { if (it.slot >= 0) "${it.slot} 号控制" else "${it.shortName()} 控制" } ?: "本机待命"
+        "host" -> peers.singleOrNull { it.id == bodyId }?.let { "${mine.ifEmpty { "本机" }}聆听 · 操作 ${it.callName()}" }
+            ?: if (takingOver) "本机接手中" else if (mine.isEmpty()) "本机控制" else "$mine · 本机控制"
+        "standby" -> if (bodyId == selfId && selfId.isNotEmpty()) "本机被操作中" else peers.singleOrNull { it.id == ownerId }?.let { if (it.slot >= 0) "${it.slot} 号控制" else "${it.shortName()} 控制" } ?: "本机待命"
         "transferring" -> if (holderLost) "正在接替" else "正在交接"
         "paused" -> "已暂停"
         "waiting" -> when {

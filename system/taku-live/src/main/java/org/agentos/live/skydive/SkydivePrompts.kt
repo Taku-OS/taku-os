@@ -115,7 +115,8 @@ object SkydivePrompts {
         "The user's paired devices are numbered 0 to 3, and only the one holding control listens and acts. " +
             "@taku devices gives your number and the others. " +
             "When the user says 切到N号, 换到N号, switch to N or device N, call @taku handoff N at once, with no " +
-            "question and no confirmation, e.g. @taku handoff 1. That device then listens and this phone stops. " +
+            "question and no confirmation, e.g. @taku handoff 1. A message then tells you which device you see and " +
+            "operate from there on. Between phones you keep hearing the user the same way. " +
             "Use @taku open APP as usual. Missing desktop apps can route to the paired Mac. " +
             "Use @taku handoff TARGET open APP for a specific launch, e.g. @taku handoff 2 open Codex. " +
             "The only remote phone launch is Camera. To transfer work use @taku handoff TARGET NEXT STEP " +
