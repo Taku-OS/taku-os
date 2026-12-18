@@ -59,7 +59,7 @@ public final class AppPermissionPolicyTest {
         // conversation's options (its permission mode among them), and the event bus acts as the user
         // (confirming a proposal starts its turn): no grant extends to them. Their reads stay on taku.control.
         for (String method : new String[]{"composer/submit", "composer/write", "composer/options/write",
-                "composer/restoreTask", "composer/restore", "composer/removeAttachment", "composer/attach",
+                "composer/restoreTask", "composer/dismissTask", "composer/restore", "composer/removeAttachment", "composer/attach",
                 "composer/plugin/add", "composer/plugin/remove", "composer/quote/set", "composer/quote/clear",
                 "composer/move", "composer/createThread", "composer/preserveDraft", "composer/handoff",
                 "composer/settle", "composer/release", "composer/import", "composer/futureMutation",

@@ -41,6 +41,7 @@ internal class AgentGatewayProtocol private constructor() {
         const val COMPOSER_HANDOFF = "composer/handoff"
         const val COMPOSER_RESTORE = "composer/restore"
         const val COMPOSER_RESTORE_TASK = "composer/restoreTask"
+        const val COMPOSER_DISMISS_TASK = "composer/dismissTask"
         const val COMPOSER_CREATE_THREAD = "composer/createThread"
         const val COMPOSER_PRESERVE_DRAFT = "composer/preserveDraft"
         const val LIVE_TASK_READ = "live/task-read"
@@ -70,7 +71,7 @@ internal class AgentGatewayProtocol private constructor() {
             "figurine/read", "figurine/view", "figurine/island",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
-            COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
+            COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_DISMISS_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
             LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL, LIVE_SEND_MESSAGE, LIVE_SAVE_CALL, LIVE_CALLS,
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
             "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
@@ -240,7 +241,7 @@ internal class AgentGatewayProtocol private constructor() {
             }
             when (action) {
                 COMPOSER_ATTACH, COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR,
-                COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_PRESERVE_DRAFT, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK -> {
+                COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_PRESERVE_DRAFT, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_DISMISS_TASK -> {
                     val fields = when (action) {
                         COMPOSER_ATTACH -> setOf("threadId", "expectedRevision", "name", "mime", "uri", "menuContext")
                         COMPOSER_REMOVE -> setOf("threadId", "expectedRevision", "attachmentId")
@@ -252,6 +253,7 @@ internal class AgentGatewayProtocol private constructor() {
                         COMPOSER_PRESERVE_DRAFT -> setOf("threadId", "recoveryId", "text")
                         COMPOSER_RESTORE -> setOf("threadId", "expectedRevision", "recoveryId")
                         COMPOSER_RESTORE_TASK -> setOf("threadId", "expectedRevision", "taskId", "afresh")
+                        COMPOSER_DISMISS_TASK -> setOf("threadId", "taskId")
                         else -> setOf("threadId")
                     }
                     PanelProtocol.exact(input, fields)
@@ -283,6 +285,9 @@ internal class AgentGatewayProtocol private constructor() {
                         if ((input.opt("text") as? String ?: throw IOException("INVALID_ARGUMENT")).length > 16_000) throw IOException("INVALID_ARGUMENT")
                     }
                     if (action == COMPOSER_RESTORE) requireId(input, "recoveryId")
+                    if (action == COMPOSER_DISMISS_TASK) {
+                        if (thread.isEmpty() || !text(input, "taskId", 20).matches(Regex("[0-9]{1,20}"))) throw IOException("INVALID_TASK_ID")
+                    }
                     if (action == COMPOSER_RESTORE_TASK) {
                         if (!text(input, "taskId", 20).matches(Regex("[0-9]{1,20}"))) throw IOException("INVALID_TASK_ID")
                         if (input.has("afresh") && input.opt("afresh") !is Boolean) throw IOException("INVALID_ARGUMENT")

@@ -24,6 +24,28 @@ internal object ComposerDelivery {
         return ComposerState.move(prefs, input.getString("revision"), target)
     }
 
+    /**
+     * Closes a failed task's card for good (TAKU-587): the conversation stops pointing at the task,
+     * which is what shows the card; the task's own record stays readable with readTaskDetail. Only
+     * the failure the conversation currently shows can be closed.
+     */
+    @JvmStatic
+    fun dismissTask(context: Context, input: JSONObject): JSONObject {
+        val thread = input.getString("threadId")
+        val taskId = input.getString("taskId")
+        val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
+        synchronized(dismissals) {
+            if (prefs.getString("task-$thread", "") != taskId) throw IOException("TASK_FAILURE_CHANGED")
+            val state = try { SourceAdapters.readObject(File(TaskRuntime.TASKS, "$taskId/state.json")) }
+                catch (_: Exception) { throw IOException("TASK_FAILURE_CHANGED") }
+            val status = state.optString("state")
+            if (status != "failed" && status != "needs_user") throw IOException("TASK_FAILURE_CHANGED")
+            if (!prefs.edit().remove("task-$thread").commit()) throw IOException("SAVE_FAILED")
+        }
+        return JSONObject().put("threadId", thread).put("taskId", taskId).put("dismissed", true)
+    }
+    private val dismissals = Any()
+
     @JvmStatic
     fun restoreTask(context: Context, input: JSONObject): JSONObject {
         val thread = input.getString("threadId")

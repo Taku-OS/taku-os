@@ -200,6 +200,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     case AgentGatewayProtocol.COMPOSER_HANDOFF: result = ComposerState.handoff(prefs, thread, input.getString("handoffId"), input.getString("text")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE: result = ComposerState.restore(prefs, thread, input.getString("expectedRevision"), input.getString("recoveryId")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE_TASK: result = ComposerDelivery.restoreTask(context, input); break;
+                    case AgentGatewayProtocol.COMPOSER_DISMISS_TASK: result = ComposerDelivery.dismissTask(context, input); break;
                     case AgentGatewayProtocol.COMPOSER_OPTIONS_READ:
                     case AgentGatewayProtocol.COMPOSER_OPTIONS_WRITE: result = ComposerOptions.call(context, method, input); break;
                     default: throw new IOException("UNKNOWN_METHOD");

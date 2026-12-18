@@ -58,7 +58,7 @@ export type AgentAction =
   | 'composer/read' | 'composer/write' | 'composer/import' | 'composer/move' | 'composer/receipt'
   | 'composer/removeAttachment' | 'composer/plugin/add' | 'composer/plugin/remove' | 'composer/quote/set' | 'composer/quote/clear' | 'composer/options/read' | 'composer/options/write'
   | 'composer/submit' | 'composer/settle' | 'composer/release'
-  | 'composer/handoff' | 'composer/restore' | 'composer/restoreTask' | 'composer/preserveDraft'
+  | 'composer/handoff' | 'composer/restore' | 'composer/restoreTask' | 'composer/dismissTask' | 'composer/preserveDraft'
   | 'sendMessage' | 'steer' | 'interrupt' | 'cancelQueued' | 'answer'
   | 'getWorkspaces' | 'openWorkspace' | 'openSettings'
   | 'requests/list' | 'requests/read' | 'requests/submit' | 'requests/cancel'

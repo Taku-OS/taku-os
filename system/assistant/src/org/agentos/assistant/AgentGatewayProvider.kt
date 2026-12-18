@@ -380,6 +380,7 @@ class AgentGatewayProvider : ContentProvider() {
             AgentGatewayProtocol.COMPOSER_RESTORE -> return ComposerState.restore(preferences(), thread, input.getString("expectedRevision"), input.getString("recoveryId"))
             AgentGatewayProtocol.COMPOSER_PRESERVE_DRAFT -> return ComposerState.preserveDraft(preferences(), thread, input.getString("recoveryId"), input.getString("text"))
             AgentGatewayProtocol.COMPOSER_RESTORE_TASK -> return ComposerDelivery.restoreTask(context!!, input)
+            AgentGatewayProtocol.COMPOSER_DISMISS_TASK -> return ComposerDelivery.dismissTask(context!!, input)
             "sendMessage" -> return submit(input)
             "steer" -> return submissions.steer(input.getString("requestId"), thread, input.getString("expectedTurnId"), input.getString("text"), {
                 val state = NativeClient.state(thread)

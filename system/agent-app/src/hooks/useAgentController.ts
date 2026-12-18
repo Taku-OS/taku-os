@@ -6,7 +6,7 @@ import {getPanel} from '../panels/client';
 import {callAgent, closeAgent, consumePanelLaunch, isPanelLaunchConsumed, launchPanelTarget, launchThreadId, newRequestId, onOpenThread, selectConversation, setHandoffCandidate, subscribeSession, watchConversationVisible, AgentGatewayError, type PanelTarget} from '../native/agent';
 import {handoffCandidate, sendInFlight} from '../model/islandHandoff';
 import {onComposerAttachment, pickComposerAttachment, type ComposerPickerKind} from '../native/composerPicker';
-import {continuedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {continuedSessionRoot, dismissedSessionRoot, projectSession, projectThreads, projectWorkspaces, record, string, type Json, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {isAcceptedReceipt, isNotSentReceipt, pendingKey, preserveAndReleaseUnconfirmed, unconfirmedArchivePrefix, type PendingSubmission} from './submission';
 import {ComposerDraft, isDraftRevisionConflict, parseComposerSnapshot, type ComposerQuote, type ComposerSnapshot, type ComposerSubmission} from './composerDraft';
 import {readCurrent, restoreConversation} from './readLifecycle';
@@ -988,6 +988,19 @@ export function useAgentController() {
     return parseComposerSnapshot(await callAgent('composer/restoreTask', {threadId, expectedRevision: revision, taskId}), threadId);
   }), [changeAttachments]);
 
+  // Closing the card is for good: the conversation stops pointing at the failed task (composer/dismissTask).
+  const dismissFailedTask = useCallback((taskId: string) => run(async () => {
+    const current = sessionRef.current;
+    if (!current?.id || current.taskFailure?.taskId !== taskId) throw new AgentGatewayError('Task changed', 'TASK_FAILURE_CHANGED');
+    await callAgent('composer/dismissTask', {threadId: current.id, taskId});
+    if (sessionRef.current?.id !== current.id) return;
+    sidebandRef.current = dismissedSessionRoot(sidebandRef.current);
+    taskRef.current = {};
+    const next = retainSessionBlocks(projectSession(sessionRootForDisplay(streamRef.current.state, sidebandRef.current)), sessionRef.current);
+    sessionRef.current = next;
+    setSession(next);
+  }), [run]);
+
   const restoreSavedDraft = useCallback((recoveryId: string) => changeAttachments(async ({threadId, revision}) =>
     parseComposerSnapshot(await callAgent('composer/restore', {threadId, expectedRevision: revision, recoveryId}), threadId)), [changeAttachments]);
 
@@ -1096,6 +1109,7 @@ export function useAgentController() {
     onRetrySubmission: () => { void retrySubmission(); },
     onContinueWithoutResending: () => { void continueWithoutResending(); },
     onRestoreFailedTask: (taskId: string) => { void restoreFailedTask(taskId); },
+    onDismissFailedTask: (taskId: string) => { void dismissFailedTask(taskId); },
     onDraftChange: updateDraft,
     draftRevision: draftSnapshot?.revision ?? null,
     attachments: draftSnapshot?.attachments ?? [],
