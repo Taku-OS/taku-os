@@ -323,8 +323,19 @@ internal class AndroidSkydiveSession(
     }
 
     private fun requestTransfer(peer: HandoffPeer?, app: String, context: String) {
-        if (peer == null) throw SkydiveRejected("no unique available device. Check @taku devices and ask the user which one")
-        if (!sharing || screen.overlayHost() == null || !abilities.handoff || !Handoff.transfer(app, context, peer.id)) {
+        if (peer == null) {
+            Handoff.journal.note("voice_transfer_refused", "why" to "no_unique_target", "role" to Handoff.state.value.role)
+            throw SkydiveRejected("no unique available device. Check @taku devices and ask the user which one")
+        }
+        val blocked = when {
+            !sharing -> "screen_not_shared"
+            screen.overlayHost() == null -> "no_overlay"
+            !abilities.handoff -> "handoff_not_offered"
+            else -> null
+        }
+        if (blocked != null || !Handoff.transfer(app, context, peer.id)) {
+            // A refusal inside transfer() has already written its own line.
+            if (blocked != null) Handoff.journal.note("voice_transfer_refused", "why" to blocked)
             throw SkydiveRejected("the selected device is not available to take over")
         }
         note("Transfer requested. Wait for acceptance and do not issue more actions.")

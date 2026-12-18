@@ -64,8 +64,12 @@ internal object HandoffPairing {
 
     fun status(context: Context): JSONObject {
         val state = Handoff.state.value
+        val quiet = TakuLiveHost.current?.controller?.quiet() ?: state.quiet(LiveFacts())
         return describe(state, saved(context), TakuLiveHost.current?.controller?.waitingForHandoff == true)
             .put("relayRequested", state.enabled && Handoff.wantsMic)
+            .put("refusal", state.refusal)
+            .put("quiet", JSONObject().put("code", quiet.code).put("detail", quiet.detail))
+            .put("events", Handoff.journal.recent(30))
     }
 
     fun describe(state: HandoffState, saved: Boolean, waiting: Boolean): JSONObject =

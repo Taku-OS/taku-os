@@ -79,7 +79,7 @@ class MeshInteropTest {
         try {
             phones.forEachIndexed { i, node ->
                 node.onRevoke = { check(!node.canAct) }
-                node.onPrepare = { app, _ -> app == "Camera" || app.isEmpty() }
+                node.onPrepare = { app, _ -> "app_not_found".takeUnless { app == "Camera" || app.isEmpty() } }
                 node.onHost = { app, context ->
                     if (app.isNotBlank()) {
                         events += "$i/$app/$context"

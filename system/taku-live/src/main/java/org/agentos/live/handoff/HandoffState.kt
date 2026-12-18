@@ -8,6 +8,8 @@ internal data class HandoffState(
     val role: String = "off",
     val peer: String = "",
     val error: String = "",
+    /** With [error] "denied": the reason the refusing device gave, see [refusalText]. */
+    val refusal: String = "",
     val mic: Boolean = false,
     val peers: List<HandoffPeer> = emptyList(),
     val ownerId: String = "",

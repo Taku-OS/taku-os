@@ -41,6 +41,19 @@ internal class LiveHandoff(
     // Joining an existing group as a listener never starts an audio relay. Only a phone that
     // was itself a confirmed Live host can relinquish its own microphone to the Mac.
     private var releasedLocalSession = false
+    private val journal = Handoff.journal
+    private var relayState = ""
+    private var lastHolder = ""
+    private var stopped = ""
+
+    /** Why the group ended this phone's session, empty when it did not. Read once the session is over. */
+    val endedBy get() = stopped
+    /** Whether this session only ever waited for another device. */
+    var joinedAsStandby = false
+        private set
+    /** How often this session gave control away. */
+    var handedOff = 0
+        private set
 
     val participating get() = observer != null
     val standby get() = returning != null
@@ -54,13 +67,26 @@ internal class LiveHandoff(
             prepared = null
             val request = name.isNotEmpty() || context.isNotEmpty()
             // Reclaiming an idle phone changes ownership only. Never let a peer boot a session.
-            val allowed = if (request) {
-                standby && returning?.isActive == true && SystemTakuLive.acceptingInput() && backgroundSince.value != null &&
-                    TakuLiveScreenService.front() == ScreenAccess.Front.CLEAR
-            } else true
-            if (allowed && name.isNotEmpty()) prepared = TakuLiveApps.availableFromPeer(app, name)
-            allowed && ScreenState.usable(app) && (name.isEmpty() || prepared != null) &&
-                !context.contains("@taku", ignoreCase = true)
+            val front = TakuLiveScreenService.front()
+            var why = when {
+                !request -> null
+                !standby -> "not_in_standby"
+                returning?.isActive != true -> "standby_ending"
+                !SystemTakuLive.acceptingInput() -> "not_accepting_input"
+                backgroundSince.value == null -> "panel_in_front"
+                front != ScreenAccess.Front.CLEAR -> "window_" + front.name.lowercase()
+                else -> null
+            }
+            if (why == null && name.isNotEmpty()) prepared = TakuLiveApps.availableFromPeer(app, name)
+            why = why ?: when {
+                !ScreenState.usable(app) -> "screen_locked"
+                name.isNotEmpty() && prepared == null -> "app_not_found"
+                context.contains("@taku", ignoreCase = true) -> "unsafe_context"
+                else -> null
+            }
+            if (why != null) journal.note("prepare_refused", "why" to why, "app" to name.ifEmpty { null },
+                "context_chars" to context.length, "standby" to standby, "front" to front.name)
+            why
         }
         Handoff.onRevoke = {
             if (participating) {
@@ -68,6 +94,7 @@ internal class LiveHandoff(
                 // Stop publishing and invalidate the old connection before COMMIT. The agent's
                 // own finally waits for non-cancellable gestures, then closes capture and audio.
                 val done = CompletableDeferred<Unit>()
+                journal.note("standby_enter", "how" to "handed_off")
                 draining = done
                 returning = CompletableDeferred()
                 releasedLocalSession = true
@@ -81,10 +108,17 @@ internal class LiveHandoff(
             returning?.complete(Return(name, context, prepared))
             prepared = null
         }
-        Handoff.onStop = { if (participating) endFromPeer() }
+        Handoff.onStop = {
+            if (participating) {
+                stopped = if (Handoff.stoppedHere) "" else Handoff.state.value.error.ifEmpty { "stop" }
+                journal.note("session_ended_by_group", "why" to stopped.ifEmpty { "stopped_here" }, "standby" to standby)
+                endFromPeer()
+            }
+        }
         Handoff.onRejected = { reason ->
             if (participating) rejected()
-            SessionNotice.show(app, handoffError(reason) ?: "未能交接。")
+            val why = reason.substringAfter("denied:", "")
+            SessionNotice.show(app, refusalText(why) ?: handoffError(reason.substringBefore(':')) ?: "未能交接。", SessionNotice.LONG_MS)
         }
         Handoff.onSpeech = { words ->
             if (standby && backgroundSince.value != null && ScreenState.usable(app) &&
@@ -102,19 +136,59 @@ internal class LiveHandoff(
         if (!Handoff.state.value.enabled) return
         muted = false
         releasedLocalSession = false
-        if (joinStandby) returning = CompletableDeferred()
+        stopped = ""
+        relayState = ""
+        lastHolder = ""
+        handedOff = 0
+        joinedAsStandby = joinStandby
+        if (joinStandby) {
+            returning = CompletableDeferred()
+            journal.note("standby_enter", "how" to "joined", "holder" to HandoffJournal.short(Handoff.state.value.ownerId))
+        }
         observer = scope.launch {
             Handoff.state.combine(backgroundSince) { state, since -> state to since }.collect { (state, since) ->
                 val visible = since != null && SystemTakuLive.acceptingInput() && ScreenState.usable(app)
-                indicator.render(state.takeIf { visible })
-                if (standby && releasedLocalSession && state.macRelay && visible && !muted && canUseMic()) {
-                    relay.listen()
-                } else {
-                    relay.pause()
+                if (state.role == "standby") state.ownerName().takeIf { it.isNotBlank() }?.let { lastHolder = it }
+                val quiet = relayBlocked(state, since)
+                indicator.render(state.takeIf { visible }, relaying = quiet == null)
+                if (quiet == null) relay.listen() else relay.pause()
+                // Only a phone that is waiting can relay at all, so only there is the reason worth a line.
+                val now = quiet ?: "on"
+                if (standby && now != relayState) {
+                    relayState = now
+                    journal.note(if (quiet == null) "relay_listening" else "relay_off", "why" to quiet)
                 }
             }
         }
     }
+
+    /** Null when this phone's microphone may be forwarded to the Mac right now. */
+    private fun relayBlocked(state: HandoffState, since: Long?): String? = when {
+        !standby -> "not_standby"
+        !releasedLocalSession -> "joined_without_own_session"
+        state.ownerId != MAC_ID -> "holder_is_not_mac"
+        !state.mic -> "relay_not_agreed"
+        !state.readyForStandby -> "group_not_ready"
+        since == null -> "panel_in_front"
+        !SystemTakuLive.acceptingInput() -> "not_accepting_input"
+        !ScreenState.usable(app) -> "screen_locked"
+        muted -> "muted"
+        !canUseMic() -> "no_microphone"
+        else -> null
+    }
+
+    /** This phone's microphone is on its way to the Mac. */
+    val relaying get() = relayState == "on" && standby
+
+    /**
+     * How to file a session that ended without a result of its own: it was waiting, or it had
+     * given control away, or the group stopped it. Call before [finish]. [ran]: a model session existed.
+     */
+    fun unfinished(
+        ran: Boolean,
+        banner: String?,
+    ): Pair<String, String> =
+        unfinishedOutcome(stopped, standby, handedOff, joinedAsStandby, ran, banner, lastHolder)
 
     fun running(agent: SkydiveAgent, pause: () -> Unit) {
         session = agent
@@ -144,7 +218,9 @@ internal class LiveHandoff(
         val pending = returning ?: return null
         draining?.complete(Unit)
         draining = null
+        if (releasedLocalSession) handedOff++
         val next = pending.await()
+        journal.note("standby_leave", "how" to "became_host", "app" to next.app.ifEmpty { null }, "context_chars" to next.context.length)
         releasedLocalSession = false
         relay.pause()
         if (!SystemTakuLive.acceptingInput()) return null
@@ -158,6 +234,12 @@ internal class LiveHandoff(
         }
         returning = null
         if (!ready()) {
+            journal.note("resume_refused", "why" to when {
+                !Handoff.state.value.readyForTransfer -> "group_not_ready"
+                SystemTakuLive.permit() == null -> "screen_not_shared"
+                !ScreenState.usable(app) -> "screen_locked"
+                else -> "window_" + TakuLiveScreenService.front().name.lowercase()
+            })
             if (next.app.isNotEmpty()) Handoff.result(false)
             return null
         }
@@ -183,6 +265,7 @@ internal class LiveHandoff(
 
     fun finish() {
         val wasConnected = participating
+        if (returning != null) journal.note("standby_leave", "how" to "session_ended", "why" to stopped.ifEmpty { null })
         observer?.cancel()
         observer = null
         indicator.close()

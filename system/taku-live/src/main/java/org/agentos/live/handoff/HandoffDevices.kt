@@ -120,3 +120,27 @@ internal fun handoffError(error: String): String? =
         "uncertain" -> "暂时无法确认谁在控制。请让原设备回到同一局域网，恢复连接后再继续。"
         else -> "暂时无法交接。请检查对方设备。"
     }
+
+/** What the device that refused said. Null for a reason this build does not know. */
+internal fun refusalText(why: String): String? =
+    when {
+        why == "not_in_standby" -> "对方没有加入 Live 待命，无法接手。请在那台设备上打开 Taku Live 并加入待命。"
+        why == "standby_ending" -> "对方的待命正在结束，请在那台设备上重新加入待命。"
+        why == "not_accepting_input" -> "对方的 Taku Live 已暂停，请在那台设备上恢复后再试。"
+        why == "panel_in_front" -> "对方停在 Taku Live 面板上。请让它回到桌面或其他应用后再试。"
+        why == "window_protected" -> "对方正显示锁屏或受保护的界面，无法接手。请先解锁并回到普通界面。"
+        why.startsWith("window_") -> "对方当前的界面不允许接手，请先回到桌面。"
+        why == "screen_locked" -> "对方已锁屏或熄屏，请先解锁。"
+        why == "app_not_found" -> "对方没有安装要打开的应用。"
+        why == "unsafe_context" -> "交接内容里含有指令，已拦下。"
+        why == "no_session" -> "对方的 Taku Live 没有在运行。"
+        why == "mesh_incomplete" -> "有设备还没连上，稍后再试。"
+        why == "transfer_in_progress" || why == "releasing" -> "对方正在进行另一次交接，稍后再试。"
+        why == "witness_declined" -> "另一台已配对的设备没有确认这次交接，请检查它的连接。"
+        why == "target_declined" -> "对方拒绝了请求。请确认它已解锁、加入了 Live 待命，并且不在 Taku Live 面板上。"
+        else -> null
+    }
+
+/** The banner for the current error, as specific as this phone knows. */
+internal fun HandoffState.errorText(): String? =
+    (if (error == "denied") refusalText(refusal) else null) ?: handoffError(error)

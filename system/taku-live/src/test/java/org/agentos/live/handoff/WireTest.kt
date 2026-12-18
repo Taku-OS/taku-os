@@ -46,7 +46,7 @@ class WireTest {
                             var released = false
                             var greeting = ""
                             var receipt = false
-                            Handoff.onPrepare = { app, context -> app == "Camera" && context == "second" }
+                            Handoff.onPrepare = { app, context -> "not_in_standby".takeUnless { app == "Camera" && context == "second" } }
                             Handoff.onRevoke = { released = true }
                             Handoff.onSpeech = { greeting = it }
                             Handoff.onResult = { receipt = it }
