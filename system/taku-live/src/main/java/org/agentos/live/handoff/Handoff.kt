@@ -443,7 +443,8 @@ internal open class HandoffNode(
         }
         // A refusal describes one attempt. Left in place it reads as a standing fault on a healthy group.
         fading?.cancel()
-        fading = if (after.error in TRANSIENT && connected && current?.busy != true) scope.launch {
+        // A pause keeps its cause until someone resumes.
+        fading = if (after.error in TRANSIENT && after.role in HEALTHY && current?.busy != true) scope.launch {
             delay(FADE_MS)
             if (view.value.error == after.error) publish("")
         } else null
@@ -500,6 +501,7 @@ internal open class HandoffNode(
 
     private companion object {
         val TRANSIENT = setOf("denied", "timeout", "busy")
+        val HEALTHY = setOf("host", "standby")
         const val FADE_MS = 20_000L
     }
 }
