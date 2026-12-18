@@ -12,7 +12,7 @@ sh "$kit/figurine-app/build.sh" --title 'Nailong' --model '/data/local/agentos/w
 ```
 
 Preflight first asks the Assistant, read only, whether a figurine app built now would reach the
-user as the chat's card: `content call --user 0 --uri content://org.agentos.assistant.agent-gateway
+user as the chat's card: `content call --user 0 --uri content://org.agentos.assistant.open-access
 --method nativeFigurineDelivery --arg '{}'`, for at most 5 seconds (see the
 [gateway contract](../../../system/assistant/agent-gateway.md)). Run it before anything is paid
 for. It prints `FIGURINE_VIEW_STATUS=ready` and goes on to the build environment; otherwise it
@@ -73,7 +73,7 @@ On success, stdout contains one line `taku-figurine-app:<package>`. Validation a
 failures exit nonzero with diagnostics on stderr and leave no package behind.
 
 After printing the receipt, the builder asks the Assistant in the background
-(`content://org.agentos.assistant.agent-gateway` method `nativeFigurineReady`, for at most 20
+(`content://org.agentos.assistant.open-access` method `nativeFigurineReady`, for at most 20
 seconds, with no input and its output discarded) to remind the user on the island with **View**
 and **Dismiss**. The reminder is best effort: the receipt never waits on it, and without `content`
 or `timeout` there is no reminder. It is skipped once the user has opened a View of the figurine,

@@ -71,7 +71,7 @@ const deliveries = {
   unterminated: delivered(`{"ready":true,"contractVersion":1,"actions":${actions},"chatCard":true`),
   malformed: delivered('{"ready":true}'),
   refused: answer('{"ok":false,"code":"RUNTIME_UNAVAILABLE","message":"RUNTIME_UNAVAILABLE"}'),
-  old: `echo 'Error while accessing provider:org.agentos.assistant.agent-gateway' >&2; echo 'java.lang.SecurityException: Signed Agent UI required' >&2; return 1`,
+  old: `echo 'Error while accessing provider:org.agentos.assistant.open-access' >&2; echo 'java.lang.SecurityException: Signed Agent UI required' >&2; return 1`,
   garbled: `echo 'Result: null'`,
   timeout: 'return 124',
 };
@@ -141,7 +141,7 @@ ${reminder === 'missing' ? '' : `content() {
 }
 
 const reminderCall = pkg =>
-  `call --user 0 --uri content://org.agentos.assistant.agent-gateway --method nativeFigurineReady --arg {"package":"${pkg}"}\nstdin=\n`;
+  `call --user 0 --uri content://org.agentos.assistant.open-access --method nativeFigurineReady --arg {"package":"${pkg}"}\nstdin=\n`;
 
 // The reminder runs on after the build has exited, so what it writes lands a moment later.
 async function reminderWrote(file, complete) {
@@ -159,7 +159,7 @@ const shells = [...new Map(['sh', 'dash', 'mksh'].flatMap(shell => {
   return found ? [[realpathSync(found), shell]] : [];
 })).values()];
 
-const deliveryCall = 'call --user 0 --uri content://org.agentos.assistant.agent-gateway --method nativeFigurineDelivery --arg {}\nstdin=\n';
+const deliveryCall = 'call --user 0 --uri content://org.agentos.assistant.open-access --method nativeFigurineDelivery --arg {}\nstdin=\n';
 
 // Preflight asks the Assistant once, read only, and never reminds, builds or stages anything.
 function preflightOnly(root, label) {

@@ -59,7 +59,7 @@ figurine_view_unsupported() {
 # any other answer counts as an Assistant that cannot.
 check_figurine_delivery() {
   command -v content >/dev/null && command -v timeout >/dev/null || figurine_view_unsupported assistant
-  reply=$(timeout 5 content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
+  reply=$(timeout 5 content call --user 0 --uri content://org.agentos.assistant.open-access \
     --method nativeFigurineDelivery --arg '{}' </dev/null 2>/dev/null) || figurine_view_unsupported assistant
   # The gateway's envelope is one line of JSON. It is parsed whole, so a name only counts as an
   # action inside result.actions, and anything that is not one JSON object answers "assistant".
@@ -264,7 +264,7 @@ printf 'taku-figurine-app:%s\n' "$PACKAGE"
 if command -v content >/dev/null && command -v timeout >/dev/null; then
   (
     exec </dev/null >/dev/null 2>&1
-    timeout 20 content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
+    timeout 20 content call --user 0 --uri content://org.agentos.assistant.open-access \
       --method nativeFigurineReady --arg "{\"package\":\"$PACKAGE\"}"
   ) &
 fi
