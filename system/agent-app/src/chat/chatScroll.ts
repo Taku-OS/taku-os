@@ -30,7 +30,23 @@ export interface ChatScrollState {
   pendingSend: boolean;
   anchor: PinnedAnchor | null;
   showToBottom: boolean;
+  /** The conversation on screen (AgentChatScreen's viewKey). */
+  view: string;
+  /**
+   * Counts what the user has done to their place in the conversation: a drag starting, a scroll by
+   * hand, a card's Details, an outside open, another conversation. A card's answer hands the list
+   * back to following only if nothing of the kind happened between the answer and its receipt.
+   */
+  browseVersion: number;
 }
+
+/** Where the user was when they answered a card: what its receipt is checked against. */
+export interface FollowTicket {
+  view: string;
+  browseVersion: number;
+}
+
+export const followTicket = ({view, browseVersion}: ChatScrollState): FollowTicket => ({view, browseVersion});
 
 /**
  * `toPinAnimated` puts the pinned user row at the top of the reading viewport by the row itself (its
@@ -40,22 +56,39 @@ export interface ChatScrollState {
 export type ChatScrollEffect = 'none' | 'toBottomInstant' | 'toBottomAnimated' | 'toPinAnimated';
 
 export type ChatScrollEvent =
-  | {type: 'reset'; browsing: boolean}
+  | {type: 'reset'; browsing: boolean; view: string}
   | {type: 'sent'}
   | {type: 'anchorBound'; userId: string; turnId: string}
   | {type: 'scrolled'; distance: number; byUser: boolean; spacerActive: boolean}
   | {type: 'contentResized'; withinPinSettle: boolean; distance?: number; spacerActive?: boolean}
-  | {type: 'tappedToBottom'};
+  | {type: 'tappedToBottom'}
+  /** The user works on a card in place (its Details): the list stops following and stays where it is. */
+  | {type: 'browse'}
+  /** A finger starts dragging the list, before its first scroll reaches the list. */
+  | {type: 'dragBegin'}
+  /** The conversation on screen was opened again from outside: it keeps its place. */
+  | {type: 'reopened'}
+  /** A card's answer, given with [ticket], was taken: the reply it lets through is followed again. */
+  | {type: 'answered'; ticket: FollowTicket};
 
-export function createChatScrollState(browsing = false): ChatScrollState {
+export function createChatScrollState(browsing = false, view = ''): ChatScrollState {
   return {
     mode: browsing ? 'browsing' : 'following',
     pendingSend: false,
     anchor: null,
     showToBottom: false,
+    view,
+    browseVersion: 0,
   };
 }
 
+/** The user acted on their place: every ticket given out before is spent. */
+const browsed = (state: ChatScrollState): ChatScrollState => ({...state, browseVersion: state.browseVersion + 1});
+
+/**
+ * Whether the screen shows the same thing. [view] and [browseVersion] change nothing on screen:
+ * a ticket reads them from the latest state (the screen's ref), so a scroll never renders for them.
+ */
 export function sameChatScrollState(a: ChatScrollState, b: ChatScrollState): boolean {
   return (
     a.mode === b.mode &&
@@ -126,17 +159,20 @@ export function reduceChatScroll(
 ): {state: ChatScrollState; effect: ChatScrollEffect} {
   switch (event.type) {
     case 'reset':
-      return {state: createChatScrollState(event.browsing), effect: 'none'};
+      // The count runs on across conversations, so coming back to one (A, B, then A) never
+      // matches a ticket it gave out before.
+      return {state: {...createChatScrollState(event.browsing, event.view), browseVersion: state.browseVersion + 1}, effect: 'none'};
 
     case 'sent':
       return {
-        state: {mode: 'pinned', pendingSend: true, anchor: null, showToBottom: false},
+        state: {...state, mode: 'pinned', pendingSend: true, anchor: null, showToBottom: false},
         effect: 'none',
       };
 
     case 'anchorBound':
       return {
         state: {
+          ...state,
           mode: 'pinned',
           pendingSend: false,
           anchor: {userId: event.userId, turnId: event.turnId},
@@ -159,26 +195,24 @@ export function reduceChatScroll(
           effect: 'none',
         };
       }
-      if (state.mode === 'following') {
+      const moved = browsed(state);
+      if (moved.mode === 'following') {
         if (dist > SCROLL_LEAVE_DISTANCE) {
-          return {state: {...state, mode: 'browsing', pendingSend: false, showToBottom: true}, effect: 'none'};
+          return {state: {...moved, mode: 'browsing', pendingSend: false, showToBottom: true}, effect: 'none'};
         }
-        return {state: state.showToBottom ? {...state, showToBottom: false} : state, effect: 'none'};
+        return {state: {...moved, showToBottom: false}, effect: 'none'};
       }
-      if (state.mode === 'pinned') {
+      if (moved.mode === 'pinned') {
         if (dist <= SCROLL_REJOIN_DISTANCE && !event.spacerActive) {
-          return {state: {...state, mode: 'following', pendingSend: false, showToBottom: false}, effect: 'none'};
+          return {state: {...moved, mode: 'following', pendingSend: false, showToBottom: false}, effect: 'none'};
         }
-        return {state: {...state, mode: 'browsing', pendingSend: false, showToBottom}, effect: 'none'};
+        return {state: {...moved, mode: 'browsing', pendingSend: false, showToBottom}, effect: 'none'};
       }
       // browsing
       if (dist <= SCROLL_REJOIN_DISTANCE) {
-        return {state: {...state, mode: 'following', pendingSend: false, showToBottom: false}, effect: 'none'};
+        return {state: {...moved, mode: 'following', pendingSend: false, showToBottom: false}, effect: 'none'};
       }
-      return {
-        state: state.showToBottom === showToBottom ? state : {...state, showToBottom},
-        effect: 'none',
-      };
+      return {state: {...moved, showToBottom}, effect: 'none'};
     }
 
     case 'contentResized': {
@@ -216,7 +250,37 @@ export function reduceChatScroll(
         state: {...state, mode: 'following', pendingSend: false, showToBottom: false},
         effect: 'toBottomAnimated',
       };
+
+    case 'browse':
+      // No scroll, no re-pin, and a send still waiting for its row is no longer pinned when it lands;
+      // the card's own resize then reaches the list as browsing and only updates the to-bottom button.
+      return {state: {...browsed(state), mode: 'browsing', pendingSend: false}, effect: 'none'};
+
+    case 'dragBegin':
+    case 'reopened':
+      // Where the list is and how it follows stay as they are; the distance decides those.
+      return {state: browsed(state), effect: 'none'};
+
+    case 'answered': {
+      // Only browsing is handed back, a pinned turn keeps its pin as with any answer before, and
+      // only where the user still is: a receipt landing after they moved on leaves them there.
+      const {view, browseVersion} = event.ticket;
+      return state.mode === 'browsing' && state.view === view && state.browseVersion === browseVersion
+        ? {state: {...state, mode: 'following', showToBottom: false}, effect: 'none'}
+        : {state, effect: 'none'};
+    }
   }
+}
+
+/**
+ * Answers a card, with the [ticket] of where the user was as they answered. The list follows
+ * again only once the runtime took the answer, and only if the user has not moved on meanwhile:
+ * a refused or failed one leaves it where the user was, its error shown in place. The receipt
+ * itself scrolls nothing; the reply it lets through is followed as it grows.
+ */
+export async function answerAndFollow(ticket: FollowTicket, answer: () => Promise<boolean>,
+  dispatch: (event: ChatScrollEvent) => void): Promise<void> {
+  if (await answer()) dispatch({type: 'answered', ticket});
 }
 
 /**

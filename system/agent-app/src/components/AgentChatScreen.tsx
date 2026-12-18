@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
-import {ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
-import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, TextProps, ViewStyle} from 'react-native';
+import {ActivityIndicator, Alert, Animated, AppState, BackHandler, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
+import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useLocales} from 'expo-localization';
 import {useRouter} from 'expo-router';
@@ -14,11 +14,16 @@ import {FLOATING_CARD_HEIGHT, LiveFloatingCard, floatingCardGlass} from '../chat
 import {LiveToast, type LiveToastPayload} from '../chat/LiveToast';
 import {LiveCallDetailSheet, LiveCallRecordRow} from '../chat/LiveCallRecord';
 import * as Haptics from 'expo-haptics';
-import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
+import {containsChinese, layout} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
-import {list, projectWorkspaces, record, sentImageId, string, type Json, type LiveCallRecord, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {projectWorkspaces, sentImageId, type Json, type LiveCallRecord, type MessagePart, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
+import {serviceConfirm} from '../model/serviceConfirm';
+import {NativeRequestsCard, PendingCard, ServiceConfirmCard} from '../chat/QuestionCards';
+import {chatInk as colors, Label, StatusDot} from '../chat/ChatLabel';
+import {useRowsMoved} from '../chat/useRowsMoved';
+import {slideSidebarIn, slideSidebarOut} from '../chat/sidebarSlide';
 import {turnError, turnErrorKey} from '../model/turnError';
 import {runtimeFailureMessage, taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
@@ -33,7 +38,7 @@ import {presentationRequest} from '../model/genui';
 import {QuoteChip, SentQuote} from '../chat/QuoteViews';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {ChatIcon} from '../chat/ChatIcon';
-import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatMotion, chatTitle, chatType, themed, themedStyles} from '../chat/chatTheme';
+import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatTitle, chatType, themedStyles} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {MenuAppCard} from '../chat/MenuAppCard';
 import {WebAppCard} from '../chat/WebAppCard';
@@ -62,7 +67,7 @@ import {proposalsFor} from '../model/proactiveEvents';
 import {sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
 import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH_MS, previewReducer} from '../model/preview';
 import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '../chat/cardDemand';
-import {createChatScrollState, createScrollIntent, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
+import {answerAndFollow, createChatScrollState, createScrollIntent, followTicket, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
 import {ATTACH_MENU_RADIUS, AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
 import {ComposerInput} from '../chat/ComposerInput';
 import {ChromeIcon} from '../chat/ChromeIcon';
@@ -71,11 +76,6 @@ import type {ComposerAttachment, ComposerPlugin, ComposerQuote, ComposerRecovery
 import type {PluginRepository} from '../plugins/contracts';
 import {attachmentPreviewUri} from '../native/composerPicker';
 import type {ComposerPickerKind} from '../native/composerPicker';
-
-const colors = themed(() => ({...baseColors, ink: chatColors.textPrimary, secondary: chatColors.textSecondary,
-  muted: chatColors.textTertiary, border: chatColors.hairline, subtle: chatColors.fillControl,
-  control: chatColors.fillControl, surface: chatColors.surfaceRaised, page: chatColors.backdropFallback,
-  error: chatColors.textError, errorSurface: chatColors.errorSurface}));
 
 export interface AgentChatScreenProps {
   session: SessionView | null;
@@ -114,6 +114,8 @@ export interface AgentChatScreenProps {
   conversationKey?: string;
   /** Increments whenever a conversation is opened from outside the chat (e.g. the island card). */
   externalOpens?: number;
+  /** Calls [listener] as each outside open arrives, before [externalOpens] renders; returns its removal. */
+  onExternalOpen?: (listener: () => void) => () => void;
   optimisticSubmissions?: readonly OptimisticSubmission[];
   pendingSubmission?: {threadId: string; text: string; requestId: string; action: 'sendMessage' | 'steer' | 'continue'} | null;
   onRetrySubmission: () => void;
@@ -133,7 +135,8 @@ export interface AgentChatScreenProps {
   taskCreationFailed: boolean;
   onCreateTaskThread: (onCreated: () => void) => void;
   onRefresh: () => void;
-  onAnswer: (key: string, response: Json) => void;
+  /** Resolves true once the runtime took the answer. */
+  onAnswer: (key: string, response: Json) => Promise<boolean>;
   onOpenWorkspace: (workspace: WorkspaceView) => void;
   onClose: () => void;
   /** Reads the Task list again. Stable across renders. */
@@ -157,11 +160,6 @@ function promptFalKey(ct: ReturnType<typeof chatText>, message: 'voiceFalKeyMiss
     {text: ct('cancel'), style: 'cancel'},
     {text: ct('addFalKey'), onPress: () => { openAiSetup('fal'); }},
   ]);
-}
-
-function Label({children, role = 'body', style, ...props}: Omit<TextProps, 'role'> & {role?: TypeRole}) {
-  const value = typeof children === 'string' ? children : '';
-  return <Text {...props} style={[typography(role, containsChinese(value)), {color: colors.ink}, style]}>{children}</Text>;
 }
 
 function OriginalRequestPreview({text, language}: {text: string; language: Language}) {
@@ -378,41 +376,9 @@ function WorkspacePreview({uri, language, style}: {uri: string; language: Langua
 function WorkspaceCard({workspace, language, onPress}: {workspace: WorkspaceView; language: Language; onPress: () => void}) {
   const t = textFor(language), identity = `${workspace.threadId}/${workspace.screenKey}/${workspace.generation}/${workspace.previewUri}`;
   return <Pressable accessibilityRole="button" accessibilityLabel={`${t('viewScreen')}: ${workspace.title || workspace.packageName}`} onPress={onPress} style={styles.workspace}>
-    <View style={styles.workspaceHeading}><View style={[styles.statusDot, {backgroundColor: colors.muted}]}/><Label role="caption" numberOfLines={1} style={styles.workspaceTitle}>{workspace.title || workspace.packageName || t('virtualScreen')}</Label><Icon name="expand" size={16} color={colors.white}/></View>
+    <View style={styles.workspaceHeading}><StatusDot color={colors.muted}/><Label role="caption" numberOfLines={1} style={styles.workspaceTitle}>{workspace.title || workspace.packageName || t('virtualScreen')}</Label><Icon name="expand" size={16} color={colors.white}/></View>
     <WorkspacePreview key={identity} uri={workspace.previewUri} language={language}/>
   </Pressable>;
-}
-
-function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {question: PendingQuestion; language: Language; busy: boolean; onAnswer: AgentChatScreenProps['onAnswer']; onOpenRequest: () => void}) {
-  const t = textFor(language), [answers, setAnswers] = useState<Record<string, string>>({});
-  const args = record(question.params.arguments), method = question.method;
-  let title = string(args.title) || string(args.question) || t('needsYou');
-  let description = string(args.summary), options: {label: string; response: Json; primary?: boolean}[] = [];
-  if (method === 'phone/askUser') options = list(args.options).filter(v => typeof v === 'string').map((label, optionIndex) => ({label: string(label), response: {optionIndex}, primary: optionIndex === 0}));
-  if (method === 'phone/confirmAction') options = [{label: string(args.confirmLabel) || t('confirm'), response: {decision: 'confirm'}, primary: true}, {label: t('editDetails'), response: {decision: 'modify'}}, {label: t('notNow'), response: {decision: 'cancel'}}];
-  if (method === 'phone/action/requestApproval') { title = string(question.params.reason) || t('needsYou'); options = [{label: t('allowOnce'), response: {decision: 'accept'}, primary: true}, {label: t('decline'), response: {decision: 'decline'}}]; }
-  const questions = method === 'item/tool/requestUserInput' ? list(question.params.questions).map(record) : [];
-  const supported = options.length > 0 || questions.length > 0;
-  const submitAnswers = () => onAnswer(question.key, {answers: Object.fromEntries(questions.map(q => [string(q.id), {answers: [answers[string(q.id)].trim()]}]))});
-  return <View style={styles.question}>
-    <View style={styles.questionEyebrow}><View style={[styles.statusDot, {backgroundColor: colors.brand}]}/><Label role="caption" style={styles.secondary}>{t('needsYou')}</Label></View>
-    <Label role="label">{title}</Label>
-    {!!description && <Label role="meta" style={styles.questionDescription}>{description}</Label>}
-    {method === 'phone/action/requestApproval' && list(question.params.approvalDetails).map((detail, i) => <Label key={i}>{string(detail)}</Label>)}
-    {method === 'phone/confirmAction' && list(args.fields).map((field, i) => { const f = record(field); return <View key={i} style={[styles.fact, f.style === 'notice' && styles.notice]}><Label role="caption" style={styles.secondary}>{string(f.label)}</Label><Label>{string(f.value)}</Label></View>; })}
-    {questions.map((q, i) => <View key={string(q.id) || i} style={styles.questionInput}>
-      <Label>{string(q.question)}</Label>
-      {list(q.options).map((option, j) => { const o = record(option), label = string(o.label), selected = answers[string(q.id)] === label; return <Pressable key={j} accessibilityRole="button" accessibilityState={{selected, disabled: busy}} disabled={busy} onPress={() => setAnswers(previous => ({...previous, [string(q.id)]: label}))} style={[styles.option, selected && styles.selectedOption]}><Label role="meta">{label}</Label>{!!o.description && <Label role="caption" style={styles.secondary}>{string(o.description)}</Label>}</Pressable>; })}
-      <TextInput accessibilityLabel={string(q.question)} placeholder={t('answerPlaceholder')} placeholderTextColor={colors.muted}
-        secureTextEntry={q.isSecret === true} autoCorrect={q.isSecret !== true} value={answers[string(q.id)] || ''} editable={!busy}
-        onChangeText={value => setAnswers(previous => ({...previous, [string(q.id)]: value}))} style={[typography('body', language === 'zh'), styles.answerInput]}/>
-    </View>)}
-    {options.map((option, i) => <Pressable key={i} accessibilityRole="button" disabled={busy} onPress={() => onAnswer(question.key, option.response)}
-      style={({pressed}) => [styles.answerButton, option.primary && styles.primaryButton, busy && {opacity: 0.4}, pressed && {opacity: 0.7}]}><Label role="meta" style={{color: option.primary ? colors.white : colors.ink}}>{option.label}</Label></Pressable>)}
-    {questions.length > 0 && <Pressable accessibilityRole="button" disabled={busy || questions.some(q => !answers[string(q.id)]?.trim())} onPress={submitAnswers}
-      style={[styles.answerButton, styles.primaryButton, (busy || questions.some(q => !answers[string(q.id)]?.trim())) && {opacity: 0.4}]}><Label role="meta" style={{color: colors.white}}>{t('submit')}</Label></Pressable>}
-    {!supported && <><Label role="meta" style={styles.questionDescription}>{t('unsupportedRequest')}</Label><Pressable accessibilityRole="button" onPress={onOpenRequest} style={styles.answerButton}><Label role="meta">{t('nativeControls')}</Label></Pressable></>}
-  </View>;
 }
 
 /** [opens] is the outside-open count when the layer was shown; a later outside open hides it. */
@@ -452,8 +418,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const layer = openedLayer?.opens === externalOpens ? openedLayer : null;
   // The sidebar pushes in from the left while the conversation slides right (0 closed, 1 open).
   const [drawer] = useState(() => new Animated.Value(props.initialSidebar ? 1 : 0));
-  // An outside open dismisses the sidebar at once; the conversation is back in place.
-  useEffect(() => { if (!layer) drawer.setValue(0); }, [layer, drawer]);
   useChatBackdrop();
   // Taku Home lists panels; opening one hands off to the desktop.
   const [inputHeight, setInputHeight] = useState(0);
@@ -483,6 +447,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const pinSettleUntil = useRef<number>(0);
   const preSendRef = useRef<KnownUsers>(knownUsers([]));
   const scrollMetrics = useRef({contentHeight: 0, viewportHeight: 0, offsetY: 0});
+  // An outside open dismisses the sidebar at once; the conversation is back in place, its rows just moved.
+  const {movedAt, markMoved} = useRowsMoved(!!layer, drawer);
   const [turnHeights, setTurnHeights] = useState({key: '', user: 0, assistant: 0, footer: 0});
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [demandBand, setDemandBand] = useState<RowBand | null>(null);
@@ -585,7 +551,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const browsing = !!(position && !position.follow);
     pinSettleUntil.current = 0;
     scrollIntent.current = createScrollIntent();
-    dispatchScroll({type: 'reset', browsing});
+    dispatchScroll({type: 'reset', browsing, view: viewKey});
     restoreY.current = browsing && position ? position.y : null;
     if (browsing && position) requestAnimationFrame(() => {
       if (restoreY.current === position.y && scrollStateRef.current.mode === 'browsing') {
@@ -595,6 +561,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     });
     if (panelLaunch) requestAnimationFrame(() => { if (scrollStateRef.current.mode === 'following') scrollToEnd(false); });
   }, [viewKey, panelLaunch, dispatchScroll, scrollToEnd]);
+  // Opened again from outside, the conversation on screen keeps its place; an answer given before
+  // no longer hands the list back to following. Taken as the open arrives, not after it renders,
+  // so a receipt landing in between already finds its ticket spent.
+  const {onExternalOpen} = props;
+  useEffect(() => onExternalOpen?.(() => dispatchScroll({type: 'reopened'})), [onExternalOpen, dispatchScroll]);
   const activeTurnHeights = turnHeights.key === viewKey ? turnHeights : {key: viewKey, user: 0, assistant: 0, footer: 0};
   const workspaces = useMemo(() => props.workspaces.filter(w => w.threadId === sessionId), [props.workspaces, sessionId]);
   const blocks = props.session?.blocks || [];
@@ -747,6 +718,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const composerHint = ct(isMainChat ? 'messageTaku' : 'replyInTask');
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const {contentOffset, contentSize, layoutMeasurement} = event.nativeEvent;
+    markMoved();
     scrollMetrics.current = {contentHeight: contentSize.height, viewportHeight: layoutMeasurement.height, offsetY: contentOffset.y};
     if (restoreY.current !== null) return;
     const dist = distanceFromBottom(contentSize.height, layoutMeasurement.height, contentOffset.y);
@@ -777,6 +749,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     positions.current[viewKey] = {y: 0, follow: true};
     dispatchScroll({type: 'tappedToBottom'});
   };
+  const browse = () => dispatchScroll({type: 'browse'});
+  // The ticket is taken as the answer goes, from the latest state: what the user does until its receipt counts.
+  const answer = (key: string, response: Json) => {
+    void answerAndFollow(followTicket(scrollStateRef.current), () => props.onAnswer(key, response), dispatchScroll);
+  };
   const collapseChat = () => { cancelDictation(); stopReading(); (props.onCollapse ?? props.onClose)(); };
   const openSidebar = () => {
     cancelDictation();
@@ -785,7 +762,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     Keyboard.dismiss();
     setReplyMenu(null);
     setLayer({kind: 'sidebar', opens: externalOpens});
-    Animated.timing(drawer, {toValue: 1, duration: chatMotion.drawerMs, easing: Easing.bezier(...chatMotion.drawerEase), useNativeDriver: true}).start();
+    slideSidebarIn(drawer);
   };
   const closeSidebar = useCallback(() => {
     // The drawer stays mounted during its exit. Its buttons must not accept a second tap then.
@@ -1098,6 +1075,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onLayout={event => {
         const height = event.nativeEvent.layout.height;
         if (Math.abs(height - scrollMetrics.current.viewportHeight) < 1) return;
+        markMoved();
         scrollMetrics.current.viewportHeight = height;
         if (restoreY.current !== null) return;
         const {contentHeight, offsetY} = scrollMetrics.current;
@@ -1106,13 +1084,15 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       }}
       // An unmeasured pinned row (rare: it is the newest row) falls back to the content end.
       onScrollToIndexFailed={() => { scrollIntent.current = createScrollIntent(); scrollToEnd(true); }}
-      onScrollBeginDrag={() => {markScroll('dragBegin'); pinSettleUntil.current = 0;}}
+      // A drag spends an answer's ticket as it starts, before its first scroll reaches onScroll.
+      onScrollBeginDrag={() => {markScroll('dragBegin'); pinSettleUntil.current = 0; dispatchScroll({type: 'dragBegin'});}}
       onScrollEndDrag={event => {onScroll(event); markScroll('dragEnd');}}
       onMomentumScrollBegin={() => markScroll('momentumBegin')}
       onMomentumScrollEnd={event => {onScroll(event); markScroll('momentumEnd');}}
       extraData={demandBand} onViewableItemsChanged={viewability.onViewableItemsChanged}
       viewabilityConfig={viewability.viewabilityConfig}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" onContentSizeChange={(_w, height) => {
+        markMoved();
         scrollMetrics.current.contentHeight = height;
         if (restoreY.current !== null && blocks.length) { scrollIntent.current = createScrollIntent(); scroll.current?.scrollToOffset({offset: restoreY.current, animated: false}); restoreY.current = null; return; }
         const {viewportHeight, offsetY} = scrollMetrics.current;
@@ -1179,8 +1159,14 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           onView={own || !thread ? undefined : () => selectTaskThread(view.threadId)}
           onManage={() => router.push('/proactive-events')}/>;
       })}
-      {props.session?.questions.map(question => <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={props.onAnswer} onOpenRequest={() => openRequests(question.key)}/>)}
-      {!!props.session?.nativeOnlyRequests && <View style={styles.question}><Label role="label">{t('needsYou')}</Label><Pressable accessibilityRole="button" onPress={() => openRequests()} style={styles.answerButton}><Label role="meta">{language === 'zh' ? '查看待处理请求' : 'Review pending requests'}</Label></Pressable></View>}
+      {props.session?.questions.map(question => {
+        const service = serviceConfirm(question);
+        return service ? <ServiceConfirmCard key={question.key} question={question} card={service} language={language} busy={props.busy}
+          movedAt={movedAt} markMoved={markMoved} onBrowse={browse} onAnswer={answer}/>
+          : <PendingCard key={question.key} question={question} language={language} busy={props.busy} movedAt={movedAt} markMoved={markMoved}
+            onAnswer={answer} onOpenRequest={() => openRequests(question.key)}/>;
+      })}
+      {!!props.session?.nativeOnlyRequests && <NativeRequestsCard language={language} onOpen={() => openRequests()}/>}
       {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={props.busy || props.loading} draftReady={draftReady} onRestore={props.onRestoreFailedTask}
         afresh={isMainChat && sessionId && onStartMainAfresh ? {label: ct('continueAfresh'), hint: ct('continueAfreshHint'), run: () => onStartMainAfresh(taskFailure.prompt, taskFailure.taskId)} : undefined}/>}
       {props.recovery.map(entry => <View key={entry.id} style={styles.pendingSubmission}>
@@ -1341,13 +1327,6 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   </KeyboardAvoidingView>;
 }
 
-/** Slides the sidebar out to the left and the conversation back, then calls [done]. */
-function slideSidebarOut(drawer: Animated.Value, done: () => void) {
-  Keyboard.dismiss();
-  Animated.timing(drawer, {toValue: 0, duration: chatMotion.drawerCloseMs, easing: Easing.bezier(...chatMotion.drawerEase), useNativeDriver: true})
-    .start(({finished}) => { if (finished) done(); });
-}
-
 const styles = themedStyles(() => StyleSheet.create({
   host: {flex: 1},
   root: {flex: 1, backgroundColor: colors.page}, flex: {flex: 1}, center: {textAlign: 'center'}, secondary: {color: colors.secondary},
@@ -1379,20 +1358,12 @@ const styles = themedStyles(() => StyleSheet.create({
   // Live work status (BUG-0061): the 16dp nine-dot loader, then one line of what Taku is doing.
   workStatus: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 28, alignSelf: 'flex-start', maxWidth: '100%'},
   workStatusText: {flexShrink: 1, lineHeight: 20},
-  statusDot: {width: 6, height: 6, borderRadius: 3, flexShrink: 0},
   stateRow: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28}, historyHint: {color: colors.muted},
   workspace: {backgroundColor: chatColors.surfaceRaised, borderRadius: 16, padding: 8, gap: 8}, workspaceHeading: {minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4},
   // 1-1 1725:2765: an opened Task's screen, 200 dp, Rounded/2xl; and the scrim behind the card.
   taskPreview: {flex: 1, aspectRatio: undefined, maxHeight: undefined, borderRadius: 16}, taskScrim: {backgroundColor: 'rgba(0,0,0,0.48)'},
   workspaceTitle: {color: colors.white, flex: 1}, preview: {width: '100%', aspectRatio: 1.6, maxHeight: 244, backgroundColor: '#252525', overflow: 'hidden', borderRadius: 12},
   previewPlaceholder: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12}, previewPlaceholderText: {color: '#CCCCCC'},
-  question: {padding: 16, backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, gap: 8},
-  questionEyebrow: {flexDirection: 'row', gap: 8, alignItems: 'center', marginBottom: 4}, questionDescription: {color: colors.secondary, marginBottom: 4},
-  fact: {gap: 4, paddingVertical: 8, borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth},
-  notice: {paddingHorizontal: 10, backgroundColor: colors.subtle, borderRadius: 8}, selectedOption: {borderColor: colors.brand, backgroundColor: colors.subtle},
-  answerButton: {minHeight: 48, paddingHorizontal: 16, paddingVertical: 12, justifyContent: 'center', alignItems: 'center', borderRadius: 6, backgroundColor: colors.control, marginTop: 4},
-  primaryButton: {backgroundColor: chatColors.inverse}, questionInput: {gap: 8, marginTop: 8}, option: {minHeight: 48, justifyContent: 'center', borderColor: colors.border, borderWidth: 1, borderRadius: 8, padding: 12, gap: 4},
-  answerInput: {color: chatColors.textPrimary, minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 6},
   error: {flexDirection: 'row', minHeight: 56, paddingLeft: 16, alignItems: 'center'}, errorText: {flex: 1, color: colors.error},
   errorToggle: {width: 32, height: 48, alignItems: 'center', justifyContent: 'center'},
   errorAction: {width: 48, height: 48, alignItems: 'center', justifyContent: 'center'},
