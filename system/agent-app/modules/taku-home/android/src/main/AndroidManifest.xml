@@ -19,6 +19,7 @@
   <permission android:name="org.agentos.permission.BIND_ISLAND_CONTENT" android:protectionLevel="signature" />
   <!-- The system assistant owns this mode. Only the user starts a screen session. -->
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <!-- Taku Live's optional session recording (off by default): MediaProjection, the user's consent per session. -->
