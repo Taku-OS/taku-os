@@ -165,14 +165,19 @@ function stage(root) {
     writeFileSync(join(ready, name), 'apk');
     if (kind !== 'fresh') utimesSync(join(ready, name), dayOld, dayOld);
   }
-  // Each figurine APK's owner record, which goes only with its APK.
-  const owners = {installed: pkg('1') + '.owner', uninstalled: pkg('2') + '.owner', fresh: pkg('3') + '.owner'};
-  for (const name of Object.values(owners)) {
-    writeFileSync(join(ready, name), 'thread-0');
-    utimesSync(join(ready, name), dayOld, dayOld);
+  // Each figurine APK's owner and island records, which go only with its APK.
+  const records = {};
+  for (const kind of ['installed', 'uninstalled', 'fresh']) {
+    const digit = {installed: '1', uninstalled: '2', fresh: '3'}[kind];
+    for (const [suffix, extension] of [['Owner', '.owner'], ['Island', '.island'], ['IslandNext', '.island.new']]) {
+      const name = pkg(digit) + extension;
+      writeFileSync(join(ready, name), suffix === 'Owner' ? 'thread-0' : 'card');
+      utimesSync(join(ready, name), dayOld, dayOld);
+      records[kind + suffix] = name;
+    }
   }
   writeFileSync(join(root, 'installed'), `package:${pkg('1')}\npackage:com.example.other\n`);
-  return {ready, staged: {...staged, ...Object.fromEntries(Object.entries(owners).map(([kind, name]) => [kind + 'Owner', name]))}};
+  return {ready, staged: {...staged, ...records}};
 }
 
 test('a build removes only day-old staged APKs of figurines nobody installed', t => {
@@ -181,7 +186,8 @@ test('a build removes only day-old staged APKs of figurines nobody installed', t
   const result = build(root, ['--title', 'Nailong', '--model', 'model.glb']);
   assert.equal(result.status, 0, result.stderr);
   const [, pkg] = result.stdout.match(receipt);
-  const kept = Object.values(staged).filter(name => name !== staged.uninstalled && name !== staged.uninstalledOwner);
+  const removed = [staged.uninstalled, staged.uninstalledOwner, staged.uninstalledIsland, staged.uninstalledIslandNext];
+  const kept = Object.values(staged).filter(name => !removed.includes(name));
   assert.deepEqual(readdirSync(ready).sort(), [...kept, pkg + '.apk', pkg + '.owner'].sort());
 });
 

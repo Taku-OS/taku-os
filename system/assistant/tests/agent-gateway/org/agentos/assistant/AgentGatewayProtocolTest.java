@@ -225,8 +225,20 @@ public final class AgentGatewayProtocolTest {
                     figurine + "0", "../" + figurine, "com.android.settings", 7})
                 rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request(action, new JSONObject().put("package", name).toString()));
             rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request(action, "{}"));
+            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request(action,
+                    new JSONObject().put("package", figurine).put("claim", true).toString()));
             check(!AgentGatewayProtocol.TAKU_AI_ACTIONS.contains(action));
         }
+        // Home asks where the island stands with the figurine, and may claim it with a boolean, nothing else.
+        check(AgentGatewayProtocol.request("figurine/island", new JSONObject().put("package", figurine).toString()).getString("package").equals(figurine));
+        check(AgentGatewayProtocol.request("figurine/island", new JSONObject().put("package", figurine).put("claim", true).toString()).getBoolean("claim"));
+        for (Object claim : new Object[]{"true", 1, JSONObject.NULL})
+            rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("figurine/island",
+                    new JSONObject().put("package", figurine).put("claim", claim).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("figurine/island",
+                new JSONObject().put("package", figurine).put("claim", true).put("owner", "thread-1").toString()));
+        rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request("figurine/island", "{\"claim\":true}"));
+        check(!AgentGatewayProtocol.TAKU_AI_ACTIONS.contains("figurine/island"));
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":[]}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("events/list", "{}"));
         check(AgentGatewayProtocol.request("reorderSystemAi", "{\"group\":\"memory\",\"members\":[\"a\",\"b\"]}").getJSONArray("members").length()==2);
