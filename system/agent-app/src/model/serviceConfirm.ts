@@ -1,4 +1,4 @@
-import {list, record, string, type PendingQuestion} from './session';
+import {list, record, string, type Json, type PendingQuestion} from './session';
 
 /** One row of the card: a parameter's raw name and its escaped value, exactly as the broker shows it. */
 export interface ServiceConfirmRow {
@@ -24,9 +24,29 @@ export interface ServiceConfirm {
   confirmLabel: string;
 }
 
-/** The two-layer card of a pending taku_service confirmation, or null for any other request. */
+/**
+ * A confirmation the broker queued for a taku_service call (a single call or a batch): the test
+ * PhoneConfirmation.Origin.of makes, the takuService marker that only the broker puts on a card.
+ */
+export function brokerServiceConfirm(question: PendingQuestion): boolean {
+  return question.method === 'phone/confirmAction' && Object.hasOwn(question.params, 'takuService');
+}
+
+/**
+ * Whether [response] is Confirm on a broker card, the one answer that runs its external call. That
+ * call may spend credits, so its touches are guarded (confirmPressedIn) whatever the card shows;
+ * Edit details and Cancel run nothing and take any touch.
+ */
+export function requiresConfirmGuard(question: PendingQuestion, response: Json): boolean {
+  return brokerServiceConfirm(question) && response.decision === 'confirm';
+}
+
+/**
+ * The two-layer card of a broker confirmation with a glance (a single taku_service call), or null
+ * for any other request; a batch has no glance and keeps the plain card.
+ */
 export function serviceConfirm(question: PendingQuestion): ServiceConfirm | null {
-  if (question.method !== 'phone/confirmAction') return null;
+  if (!brokerServiceConfirm(question)) return null;
   const glance = record(record(question.params.takuService).glance);
   const service = string(glance.service);
   if (!service) return null;

@@ -3,25 +3,9 @@ import assert from 'node:assert/strict';
 import {createChatScrollState, reduceChatScroll} from '../chat/chatScroll.ts';
 import {chatMotion} from '../chat/chatTheme.ts';
 import {DETAILS_FADE, FOLDED, reduceDetailsFold} from '../chat/detailsFold.ts';
-import {CONFIRM_STILL_MS, confirmPressedIn, confirmPressGoesThrough, confirmTouchAccepted, confirmTouchEnded, serviceConfirm} from './serviceConfirm.ts';
-
-const SHA = 'fc189be2f38abbd6da37186f21fa6f9a94ca74c12cbb9417fc2a0f14981f6e23';
-const FILES = `"images": "/data/local/agentos/work/3d/input/tempura_input.png" as "tempura_input.png" ("image/png", 488856 B, sha256:${SHA})`;
-
-/** A pending card as the broker queues it (TakuServiceTools.card + glance) for the Hyper3D case. */
-function pending({estimate = {label: 'Estimated cost', credits: '108 Credits', usd: '~$0.30'}, tier = 'Gen-2.5-High',
-  effects = 'Uploads 1 image · Saves to this phone'} = {}) {
-  const row = (label, value, style = 'fact') => ({label, value, style});
-  return {key: 'c-1', method: 'phone/confirmAction', params: {threadId: 't', turnId: 'u',
-    arguments: {title: 'Run hyper3d /rodin', summary: 'Taku will call /service/hyper3d/rodin on your Taku account.',
-      confirmLabel: 'Confirm', fields: [
-        row('Estimated cost', estimate.usd ? `${estimate.credits} (${estimate.usd})` : estimate.credits, 'notice'),
-        row('Endpoint', 'POST /service/hyper3d/rodin'), row('Account', 'melo@taku.ai'),
-        row('Field.tier', '"Gen-2.5-High"'), row('Field.geometry_file_format', '"glb"'), row('Field.material', '"PBR"'),
-        row('Field.mesh_mode', '"Raw"'), row('Field.prompt', '"A tempura-shaped plush character"'),
-        row('Files', FILES), row('Save to', '"/data/local/agentos/work/3d/tempura"')]},
-    takuService: {confirmedByBroker: true, glance: {service: 'Hyper3D', tier, effects, estimate}}}};
-}
+import {brokerServiceConfirm, CONFIRM_STILL_MS, confirmPressedIn, confirmPressGoesThrough, confirmTouchAccepted, confirmTouchEnded,
+  requiresConfirmGuard, serviceConfirm} from './serviceConfirm.ts';
+import {SERVICE_FILES, serviceBatchQuestion, serviceCallQuestion as pending} from './serviceConfirmFixture.ts';
 
 test('the collapsed layer is the broker glance: service, tier, effects and the estimate split for the settlement line', () => {
   const card = serviceConfirm(pending());
@@ -37,8 +21,8 @@ test('the details keep the summary and every hashed row except the estimate, eac
   assert.equal(card.summary, 'Taku will call /service/hyper3d/rodin on your Taku account.');
   assert.deepEqual(card.details.map(row => row.label), ['Endpoint', 'Account', 'Field.tier', 'Field.geometry_file_format',
     'Field.material', 'Field.mesh_mode', 'Field.prompt', 'Files', 'Save to']);
-  assert.equal(card.details.find(row => row.label === 'Account').value, 'melo@taku.ai', 'the paying account is a detail');
-  assert.equal(card.details.find(row => row.label === 'Files').value, FILES, 'the full sha256 stays in the Files row');
+  assert.equal(card.details.find(row => row.label === 'Account').value, 'user@example.com', 'the paying account is a detail');
+  assert.equal(card.details.find(row => row.label === 'Files').value, SERVICE_FILES, 'the full sha256 stays in the Files row');
   assert.equal(card.details.find(row => row.label === 'Save to').value, '"/data/local/agentos/work/3d/tempura"');
 });
 
@@ -52,11 +36,39 @@ test('each estimate case reaches the settlement line as the broker stated it', (
   assert.equal(unknown.effects, '');
 });
 
+/** The same confirmation without the broker's marker: the model's confirm_action, a connector's card. */
+function unmarked(question) {
+  const {takuService: _, ...params} = question.params;
+  return {...question, params};
+}
+
 test('only a broker-made taku_service confirmation becomes the two-layer card', () => {
-  const plain = pending();
-  delete plain.params.takuService;
-  assert.equal(serviceConfirm(plain), null, 'a model or connector confirmation keeps its own card');
+  assert.equal(serviceConfirm(unmarked(pending())), null, 'a model or connector confirmation keeps its own card');
   assert.equal(serviceConfirm({...pending(), method: 'phone/askUser'}), null);
+  // A batch is the broker's too, but NativeBridge gives it no glance: it keeps the plain card.
+  assert.equal(serviceConfirm(serviceBatchQuestion()), null);
+});
+
+test('a broker card is told by its takuService marker, as PhoneConfirmation.Origin.of tells it', () => {
+  assert.equal(brokerServiceConfirm(pending()), true);
+  assert.equal(brokerServiceConfirm(serviceBatchQuestion()), true, 'a batch carries confirmedByBroker alone');
+  assert.equal(brokerServiceConfirm(unmarked(pending())), false);
+  assert.equal(brokerServiceConfirm({...pending(), method: 'phone/askUser'}), false);
+});
+
+test('Confirm on any broker card is guarded, a free or batch call included; nothing else is', () => {
+  const free = pending({estimate: {label: 'Estimated cost', credits: '0 Credits', usd: ''}});
+  for (const question of [pending(), free, serviceBatchQuestion(1), serviceBatchQuestion(6)]) {
+    assert.equal(requiresConfirmGuard(question, {decision: 'confirm'}), true);
+    // Edit details and Cancel run no call.
+    assert.equal(requiresConfirmGuard(question, {decision: 'modify'}), false);
+    assert.equal(requiresConfirmGuard(question, {decision: 'cancel'}), false);
+  }
+  // The decision decides, not the button's words: the batch's Confirm reads "Confirm up to 216 credits".
+  assert.equal(serviceBatchQuestion().params.arguments.confirmLabel, 'Confirm up to 216 credits');
+  assert.equal(requiresConfirmGuard(unmarked(pending()), {decision: 'confirm'}), false, 'a model confirmation runs no broker call');
+  assert.equal(requiresConfirmGuard({key: 'a', method: 'phone/askUser', params: {}}, {optionIndex: 0}), false);
+  assert.equal(requiresConfirmGuard({key: 'r', method: 'phone/action/requestApproval', params: {}}, {decision: 'accept'}), false);
 });
 
 test('Confirm takes a touch only once the card has held still for 500 ms, a card that just appeared included', () => {

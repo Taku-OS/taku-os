@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode} from 'react';
 import {ActivityIndicator, Alert, Animated, AppState, BackHandler, Easing, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View} from 'react-native';
-import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, TextProps, ViewStyle} from 'react-native';
+import type {NativeScrollEvent, NativeSyntheticEvent, StyleProp, ViewStyle} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useLocales} from 'expo-localization';
 import {useRouter} from 'expo-router';
@@ -14,14 +14,15 @@ import {FLOATING_CARD_HEIGHT, LiveFloatingCard, floatingCardGlass} from '../chat
 import {LiveToast, type LiveToastPayload} from '../chat/LiveToast';
 import {LiveCallDetailSheet, LiveCallRecordRow} from '../chat/LiveCallRecord';
 import * as Haptics from 'expo-haptics';
-import {colors as baseColors, containsChinese, layout, typography, type TypeRole} from '../theme';
+import {containsChinese, layout} from '../theme';
 import {languageFor, textFor, type Language, type TextKey} from '../i18n';
-import {list, projectWorkspaces, record, sentImageId, string, type Json, type LiveCallRecord, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
+import {projectWorkspaces, sentImageId, type Json, type LiveCallRecord, type MessagePart, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
-import {confirmPressedIn, confirmPressGoesThrough, confirmTouchEnded, serviceConfirm, type ConfirmTouch, type ServiceConfirm} from '../model/serviceConfirm';
-import {useDetailsFold} from '../chat/useDetailsFold';
-import {Button, Divider, hitSlopFor, size, space, TakuIcon, TakuText, TakuThemeProvider, useTakuTheme} from '../design-system';
+import {serviceConfirm} from '../model/serviceConfirm';
+import {NativeRequestsCard, PendingCard, ServiceConfirmCard} from '../chat/QuestionCards';
+import {chatInk as colors, Label, StatusDot} from '../chat/ChatLabel';
+import {useRowsMoved} from '../chat/useRowsMoved';
 import {turnError, turnErrorKey} from '../model/turnError';
 import {runtimeFailureMessage, taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
@@ -36,7 +37,7 @@ import {presentationRequest} from '../model/genui';
 import {QuoteChip, SentQuote} from '../chat/QuoteViews';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {ChatIcon} from '../chat/ChatIcon';
-import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatMotion, chatTitle, chatType, themed, themedStyles, useChatAppearance} from '../chat/chatTheme';
+import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatMotion, chatTitle, chatType, themedStyles} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {MenuAppCard} from '../chat/MenuAppCard';
 import {WebAppCard} from '../chat/WebAppCard';
@@ -74,11 +75,6 @@ import type {ComposerAttachment, ComposerPlugin, ComposerQuote, ComposerRecovery
 import type {PluginRepository} from '../plugins/contracts';
 import {attachmentPreviewUri} from '../native/composerPicker';
 import type {ComposerPickerKind} from '../native/composerPicker';
-
-const colors = themed(() => ({...baseColors, ink: chatColors.textPrimary, secondary: chatColors.textSecondary,
-  muted: chatColors.textTertiary, border: chatColors.hairline, subtle: chatColors.fillControl,
-  control: chatColors.fillControl, surface: chatColors.surfaceRaised, page: chatColors.backdropFallback,
-  error: chatColors.textError, errorSurface: chatColors.errorSurface}));
 
 export interface AgentChatScreenProps {
   session: SessionView | null;
@@ -161,11 +157,6 @@ function promptFalKey(ct: ReturnType<typeof chatText>, message: 'voiceFalKeyMiss
     {text: ct('cancel'), style: 'cancel'},
     {text: ct('addFalKey'), onPress: () => { openAiSetup('fal'); }},
   ]);
-}
-
-function Label({children, role = 'body', style, ...props}: Omit<TextProps, 'role'> & {role?: TypeRole}) {
-  const value = typeof children === 'string' ? children : '';
-  return <Text {...props} style={[typography(role, containsChinese(value)), {color: colors.ink}, style]}>{children}</Text>;
 }
 
 function OriginalRequestPreview({text, language}: {text: string; language: Language}) {
@@ -382,109 +373,9 @@ function WorkspacePreview({uri, language, style}: {uri: string; language: Langua
 function WorkspaceCard({workspace, language, onPress}: {workspace: WorkspaceView; language: Language; onPress: () => void}) {
   const t = textFor(language), identity = `${workspace.threadId}/${workspace.screenKey}/${workspace.generation}/${workspace.previewUri}`;
   return <Pressable accessibilityRole="button" accessibilityLabel={`${t('viewScreen')}: ${workspace.title || workspace.packageName}`} onPress={onPress} style={styles.workspace}>
-    <View style={styles.workspaceHeading}><View style={[styles.statusDot, {backgroundColor: colors.muted}]}/><Label role="caption" numberOfLines={1} style={styles.workspaceTitle}>{workspace.title || workspace.packageName || t('virtualScreen')}</Label><Icon name="expand" size={16} color={colors.white}/></View>
+    <View style={styles.workspaceHeading}><StatusDot color={colors.muted}/><Label role="caption" numberOfLines={1} style={styles.workspaceTitle}>{workspace.title || workspace.packageName || t('virtualScreen')}</Label><Icon name="expand" size={16} color={colors.white}/></View>
     <WorkspacePreview key={identity} uri={workspace.previewUri} language={language}/>
   </Pressable>;
-}
-
-function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {question: PendingQuestion; language: Language; busy: boolean; onAnswer: (key: string, response: Json) => void; onOpenRequest: () => void}) {
-  const t = textFor(language), [answers, setAnswers] = useState<Record<string, string>>({});
-  const args = record(question.params.arguments), method = question.method;
-  let title = string(args.title) || string(args.question) || t('needsYou');
-  let description = string(args.summary), options: {label: string; response: Json; primary?: boolean}[] = [];
-  if (method === 'phone/askUser') options = list(args.options).filter(v => typeof v === 'string').map((label, optionIndex) => ({label: string(label), response: {optionIndex}, primary: optionIndex === 0}));
-  if (method === 'phone/confirmAction') options = [{label: string(args.confirmLabel) || t('confirm'), response: {decision: 'confirm'}, primary: true}, {label: t('editDetails'), response: {decision: 'modify'}}, {label: t('notNow'), response: {decision: 'cancel'}}];
-  if (method === 'phone/action/requestApproval') { title = string(question.params.reason) || t('needsYou'); options = [{label: t('allowOnce'), response: {decision: 'accept'}, primary: true}, {label: t('decline'), response: {decision: 'decline'}}]; }
-  const questions = method === 'item/tool/requestUserInput' ? list(question.params.questions).map(record) : [];
-  const supported = options.length > 0 || questions.length > 0;
-  const submitAnswers = () => onAnswer(question.key, {answers: Object.fromEntries(questions.map(q => [string(q.id), {answers: [answers[string(q.id)].trim()]}]))});
-  return <View style={styles.question}>
-    <View style={styles.questionEyebrow}><View style={[styles.statusDot, {backgroundColor: colors.brand}]}/><Label role="caption" style={styles.secondary}>{t('needsYou')}</Label></View>
-    <Label role="label">{title}</Label>
-    {!!description && <Label role="meta" style={styles.questionDescription}>{description}</Label>}
-    {method === 'phone/action/requestApproval' && list(question.params.approvalDetails).map((detail, i) => <Label key={i}>{string(detail)}</Label>)}
-    {method === 'phone/confirmAction' && list(args.fields).map((field, i) => { const f = record(field); return <View key={i} style={[styles.fact, f.style === 'notice' && styles.notice]}><Label role="caption" style={styles.secondary}>{string(f.label)}</Label><Label>{string(f.value)}</Label></View>; })}
-    {questions.map((q, i) => <View key={string(q.id) || i} style={styles.questionInput}>
-      <Label>{string(q.question)}</Label>
-      {list(q.options).map((option, j) => { const o = record(option), label = string(o.label), selected = answers[string(q.id)] === label; return <Pressable key={j} accessibilityRole="button" accessibilityState={{selected, disabled: busy}} disabled={busy} onPress={() => setAnswers(previous => ({...previous, [string(q.id)]: label}))} style={[styles.option, selected && styles.selectedOption]}><Label role="meta">{label}</Label>{!!o.description && <Label role="caption" style={styles.secondary}>{string(o.description)}</Label>}</Pressable>; })}
-      <TextInput accessibilityLabel={string(q.question)} placeholder={t('answerPlaceholder')} placeholderTextColor={colors.muted}
-        secureTextEntry={q.isSecret === true} autoCorrect={q.isSecret !== true} value={answers[string(q.id)] || ''} editable={!busy}
-        onChangeText={value => setAnswers(previous => ({...previous, [string(q.id)]: value}))} style={[typography('body', language === 'zh'), styles.answerInput]}/>
-    </View>)}
-    {options.map((option, i) => <Pressable key={i} accessibilityRole="button" disabled={busy} onPress={() => onAnswer(question.key, option.response)}
-      style={({pressed}) => [styles.answerButton, option.primary && styles.primaryButton, busy && {opacity: 0.4}, pressed && {opacity: 0.7}]}><Label role="meta" style={{color: option.primary ? colors.white : colors.ink}}>{option.label}</Label></Pressable>)}
-    {questions.length > 0 && <Pressable accessibilityRole="button" disabled={busy || questions.some(q => !answers[string(q.id)]?.trim())} onPress={submitAnswers}
-      style={[styles.answerButton, styles.primaryButton, (busy || questions.some(q => !answers[string(q.id)]?.trim())) && {opacity: 0.4}]}><Label role="meta" style={{color: colors.white}}>{t('submit')}</Label></Pressable>}
-    {!supported && <><Label role="meta" style={styles.questionDescription}>{t('unsupportedRequest')}</Label><Pressable accessibilityRole="button" onPress={onOpenRequest} style={styles.answerButton}><Label role="meta">{t('nativeControls')}</Label></Pressable></>}
-  </View>;
-}
-
-interface ServiceConfirmCardProps {
-  question: PendingQuestion;
-  card: ServiceConfirm;
-  language: Language;
-  busy: boolean;
-  /** When the rows last moved on screen; only [markMoved] writes it. */
-  movedAt: React.RefObject<number>;
-  markMoved: () => void;
-  onBrowse: () => void;
-  onAnswer: (key: string, response: Json) => void;
-}
-
-/**
- * A taku_service confirmation, as a bill: the service and what the call sends and saves, its
- * Details folded under them, then the estimate right above Confirm. Every row the broker showed is
- * in Details, with Edit details at their end. The card takes its opened or folded height at once
- * and only the details fade (useDetailsFold). Touching Details stops the list following
- * ([onBrowse]) and marks a move, so a touch on Confirm during the fade-out is refused; the card's
- * own layout marks one too. Confirm takes a touch only once the card has held still on screen
- * (confirmPressedIn); Edit details and Cancel spend nothing and take any touch.
- */
-function ServiceConfirmCard(props: ServiceConfirmCardProps) {
-  return <TakuThemeProvider appearance={useChatAppearance()}><ServiceConfirmBill {...props}/></TakuThemeProvider>;
-}
-
-function ServiceConfirmBill({question, card, language, busy, movedAt, markMoved, onBrowse, onAnswer}: ServiceConfirmCardProps) {
-  const t = textFor(language), {colors: theme} = useTakuTheme(), {open, laidOut, toggle, opacity, chevron} = useDetailsFold();
-  const answer = (decision: 'confirm' | 'modify' | 'cancel') => onAnswer(question.key, {decision});
-  // The fingers' verdict lives from the first finger down to the last one up, or a cancel.
-  const touch = useRef<ConfirmTouch>(null);
-  return <View style={styles.question} onLayout={markMoved}>
-    <View style={styles.questionEyebrow}><View style={[styles.statusDot, {backgroundColor: colors.brand}]}/><TakuText variant="caption/12-compact" color="secondary">{t('needsYou')}</TakuText></View>
-    <TakuText variant="label/16">{card.service}{!!card.tier && <TakuText variant="body/14" color="tertiary">{`  ${card.tier}`}</TakuText>}</TakuText>
-    {!!card.effects && <TakuText variant="body/14" color="secondary">{card.effects}</TakuText>}
-    <View>
-      <Pressable accessibilityRole="button" accessibilityLabel={t(open ? 'hideDetails' : 'showDetails')} accessibilityState={{expanded: open}}
-        hitSlop={{top: hitSlopFor(size.button.compact), bottom: hitSlopFor(size.button.compact)}}
-        onPress={() => { markMoved(); onBrowse(); toggle(); }} style={styles.detailsToggle}>
-        <TakuText variant="caption/12-compact" color="tertiary">{t('details')}</TakuText>
-        <Animated.View style={chevron}><TakuIcon name="chevronDown" size={16} color={theme.icons.tertiary}/></Animated.View>
-      </Pressable>
-      {laidOut && <Animated.View pointerEvents={open ? 'auto' : 'none'} accessibilityElementsHidden={!open}
-        importantForAccessibility={open ? 'auto' : 'no-hide-descendants'} style={[styles.serviceDetails, {opacity}]}>
-        <TakuText variant="body/14" color="secondary" style={styles.serviceLead}>{card.summary}</TakuText>
-        {card.details.map((row, i) => <TakuText key={i} variant="caption/12-compact" color="tertiary">
-          {row.label}{' '}<TakuText variant="caption/12-compact" style={styles.serviceValue}>{row.value}</TakuText>
-        </TakuText>)}
-        <Button label={t('editDetails')} hierarchy="secondary" size="compact" disabled={busy} onPress={() => answer('modify')} style={styles.editDetails}/>
-      </Animated.View>}
-    </View>
-    <Divider/>
-    <View style={styles.settlement}>
-      <TakuText variant="caption/12-compact" color="secondary">{card.estimate.label}</TakuText>
-      <TakuText variant="label/16" style={styles.tabular}>{card.estimate.credits}{!!card.estimate.usd && <TakuText variant="body/14" color="tertiary" style={styles.tabular}>{`  ${card.estimate.usd}`}</TakuText>}</TakuText>
-      <View style={styles.serviceActions}>
-        <View style={styles.confirmSlot}
-          onTouchStart={event => { touch.current = confirmPressedIn(touch.current, event.nativeEvent.timestamp, movedAt.current); }}
-          onTouchEnd={event => { touch.current = confirmTouchEnded(touch.current, event.nativeEvent.touches.length); }}
-          onTouchCancel={() => { touch.current = null; }}>
-          <Button label={card.confirmLabel || t('confirm')} hierarchy="primary" size="comfortable" fill disabled={busy}
-            onPress={() => { if (confirmPressGoesThrough(touch.current)) answer('confirm'); }}/>
-        </View>
-        <Button label={t('cancel')} hierarchy="secondary" size="comfortable" fill disabled={busy} onPress={() => answer('cancel')}/>
-      </View>
-    </View>
-  </View>;
 }
 
 /** [opens] is the outside-open count when the layer was shown; a later outside open hides it. */
@@ -553,20 +444,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const pinSettleUntil = useRef<number>(0);
   const preSendRef = useRef<KnownUsers>(knownUsers([]));
   const scrollMetrics = useRef({contentHeight: 0, viewportHeight: 0, offsetY: 0});
-  // When the rows last moved on screen: any scroll, a resize of the list or of its content, a
-  // confirmation card's own layout or its Details, the conversation coming back from an overlay.
-  // On performance.now(), the clock a touch's nativeEvent.timestamp is on (confirmPressedIn).
-  const movedAt = useRef(0);
-  const markMoved = useCallback(() => { movedAt.current = performance.now(); }, []);
-  // An outside open dismisses the sidebar at once; the conversation is back in place. However the
-  // overlay went (its slide out on the native driver, an outside open, a route away), the rows have
-  // just moved with no scroll or layout of the list's own, and they take touches again from this
-  // commit: Confirm's hold starts here. A layout effect stamps it before any touch handler runs.
-  useLayoutEffect(() => {
-    if (layer) return;
-    drawer.setValue(0);
-    markMoved();
-  }, [layer, drawer, markMoved]);
+  // An outside open dismisses the sidebar at once; the conversation is back in place, its rows just moved.
+  const {movedAt, markMoved} = useRowsMoved(!!layer, drawer);
   const [turnHeights, setTurnHeights] = useState({key: '', user: 0, assistant: 0, footer: 0});
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [demandBand, setDemandBand] = useState<RowBand | null>(null);
@@ -1272,9 +1151,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         const service = serviceConfirm(question);
         return service ? <ServiceConfirmCard key={question.key} question={question} card={service} language={language} busy={props.busy}
           movedAt={movedAt} markMoved={markMoved} onBrowse={browse} onAnswer={answer}/>
-          : <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={answer} onOpenRequest={() => openRequests(question.key)}/>;
+          : <PendingCard key={question.key} question={question} language={language} busy={props.busy} movedAt={movedAt} markMoved={markMoved}
+            onAnswer={answer} onOpenRequest={() => openRequests(question.key)}/>;
       })}
-      {!!props.session?.nativeOnlyRequests && <View style={styles.question}><Label role="label">{t('needsYou')}</Label><Pressable accessibilityRole="button" onPress={() => openRequests()} style={styles.answerButton}><Label role="meta">{language === 'zh' ? '查看待处理请求' : 'Review pending requests'}</Label></Pressable></View>}
+      {!!props.session?.nativeOnlyRequests && <NativeRequestsCard language={language} onOpen={() => openRequests()}/>}
       {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={props.busy || props.loading} draftReady={draftReady} onRestore={props.onRestoreFailedTask}
         afresh={isMainChat && sessionId && onStartMainAfresh ? {label: ct('continueAfresh'), hint: ct('continueAfreshHint'), run: () => onStartMainAfresh(taskFailure.prompt, taskFailure.taskId)} : undefined}/>}
       {props.recovery.map(entry => <View key={entry.id} style={styles.pendingSubmission}>
@@ -1473,29 +1353,12 @@ const styles = themedStyles(() => StyleSheet.create({
   // Live work status (BUG-0061): the 16dp nine-dot loader, then one line of what Taku is doing.
   workStatus: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 28, alignSelf: 'flex-start', maxWidth: '100%'},
   workStatusText: {flexShrink: 1, lineHeight: 20},
-  statusDot: {width: 6, height: 6, borderRadius: 3, flexShrink: 0},
   stateRow: {flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28}, historyHint: {color: colors.muted},
   workspace: {backgroundColor: chatColors.surfaceRaised, borderRadius: 16, padding: 8, gap: 8}, workspaceHeading: {minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4},
   // 1-1 1725:2765: an opened Task's screen, 200 dp, Rounded/2xl; and the scrim behind the card.
   taskPreview: {flex: 1, aspectRatio: undefined, maxHeight: undefined, borderRadius: 16}, taskScrim: {backgroundColor: 'rgba(0,0,0,0.48)'},
   workspaceTitle: {color: colors.white, flex: 1}, preview: {width: '100%', aspectRatio: 1.6, maxHeight: 244, backgroundColor: '#252525', overflow: 'hidden', borderRadius: 12},
   previewPlaceholder: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12}, previewPlaceholderText: {color: '#CCCCCC'},
-  question: {padding: 16, backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.border, gap: 8},
-  questionEyebrow: {flexDirection: 'row', gap: 8, alignItems: 'center', marginBottom: 4}, questionDescription: {color: colors.secondary, marginBottom: 4},
-  fact: {gap: 4, paddingVertical: 8, borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth},
-  notice: {paddingHorizontal: 10, backgroundColor: colors.subtle, borderRadius: 8}, selectedOption: {borderColor: colors.brand, backgroundColor: colors.subtle},
-  answerButton: {minHeight: 48, paddingHorizontal: 16, paddingVertical: 12, justifyContent: 'center', alignItems: 'center', borderRadius: 6, backgroundColor: colors.control, marginTop: 4},
-  primaryButton: {backgroundColor: chatColors.inverse},
-  // The taku_service card: a 32 dp Details row (48 dp with its hit slop), one line per detail
-  // (caption key, monospace value), and the estimate over Confirm and Cancel side by side.
-  detailsToggle: {minHeight: size.button.compact, flexDirection: 'row', alignItems: 'center', gap: space.tight},
-  serviceDetails: {gap: space.tight, paddingBottom: space.tight}, serviceLead: {marginBottom: space.tight},
-  serviceValue: {fontFamily: 'TakuCode', letterSpacing: 0}, editDetails: {marginTop: space.tight},
-  settlement: {gap: space.extraTight}, serviceActions: {flexDirection: 'row', gap: space.small, marginTop: space.small},
-  // A row of its own, so the filled Confirm stretches across it at its 48 dp.
-  confirmSlot: {flex: 1, flexDirection: 'row'}, tabular: {fontVariant: ['tabular-nums']},
-  questionInput: {gap: 8, marginTop: 8}, option: {minHeight: 48, justifyContent: 'center', borderColor: colors.border, borderWidth: 1, borderRadius: 8, padding: 12, gap: 4},
-  answerInput: {color: chatColors.textPrimary, minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 6},
   error: {flexDirection: 'row', minHeight: 56, paddingLeft: 16, alignItems: 'center'}, errorText: {flex: 1, color: colors.error},
   errorToggle: {width: 32, height: 48, alignItems: 'center', justifyContent: 'center'},
   errorAction: {width: 48, height: 48, alignItems: 'center', justifyContent: 'center'},
