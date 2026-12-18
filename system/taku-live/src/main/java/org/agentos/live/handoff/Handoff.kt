@@ -353,7 +353,8 @@ internal open class HandoffNode(
             }
             epoch == 0 -> {
                 require(link.listener && link.manual && remote.isEmpty())
-                MeshControl(this, scope, localId, uuid(), 1, id, false)
+                // A new group starts stopped: nobody listens until somebody starts Live.
+                MeshControl(this, scope, localId, uuid(), 1, id, true)
             }
             else -> {
                 val gid = msg.getString("group")
