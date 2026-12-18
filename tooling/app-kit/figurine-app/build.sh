@@ -154,8 +154,13 @@ printf 'taku-figurine-app:%s\n' "$PACKAGE"
 
 # Installation waits for the user's View on the chat card. The island only reminds them, so the
 # receipt never waits on the reminder: it runs on its own for a bounded time, with no input and no
-# output of its own, and a device without the tools for it simply shows none.
+# output of its own, and a device without the tools for it simply shows none. Its shell rebinds its
+# own standard streams before running it: a redirection on the command alone lets a shell such as
+# dash keep a saved copy of the caller's pipes until the command ends, holding the caller open.
 if command -v content >/dev/null && command -v timeout >/dev/null; then
-  timeout 20 content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
-    --method nativeFigurineReady --arg "{\"package\":\"$PACKAGE\"}" </dev/null >/dev/null 2>&1 &
+  (
+    exec </dev/null >/dev/null 2>&1
+    timeout 20 content call --user 0 --uri content://org.agentos.assistant.agent-gateway \
+      --method nativeFigurineReady --arg "{\"package\":\"$PACKAGE\"}"
+  ) &
 fi

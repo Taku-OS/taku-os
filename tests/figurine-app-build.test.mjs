@@ -43,8 +43,9 @@ test('usage errors exit 2 without touching the device', t => {
 
 // Runs the real script with the verified toolchain, Android commands and Assistant stubbed out.
 // The Assistant stub logs each call and its input to $TMPDIR/assistant, then answers ok or the
-// given error code, or hangs. With reminder 'missing' the device has no `content` command.
-function build(root, args, {reminder = 'ok', thread = 'thread-1', input = ''} = {}) {
+// given error code, or hangs in a sleep whose PID it writes to $TMPDIR/hang. With reminder
+// 'missing' the device has no `content` command.
+function build(root, args, {reminder = 'ok', thread = 'thread-1', input = '', shell = 'sh'} = {}) {
   const native = join(root, 'native');
   mkdirSync(native, {recursive: true});
   writeFileSync(join(native, 'aapt'), `#!/bin/sh
@@ -82,7 +83,7 @@ app_process() {
 timeout() { shift; "$@"; }
 ${reminder === 'missing' ? '' : `content() {
   { printf '%s\\n' "$*"; printf 'stdin=%s\\n' "$(cat)"; } >> "$TMPDIR/assistant"
-  if [ "$TEST_REMINDER" = hang ]; then sleep 10
+  if [ "$TEST_REMINDER" = hang ]; then sleep 10 & echo "$!" > "$TMPDIR/hang"; wait "$!"
   elif [ "$TEST_REMINDER" = ok ]; then echo 'Result: Bundle[{result={"ok":true,"result":{}}}]'
   else echo "Result: Bundle[{result={\\"ok\\":false,\\"code\\":\\"$TEST_REMINDER\\"}}]"; echo "$TEST_REMINDER" >&2; fi
 }`}
@@ -93,7 +94,7 @@ ${reminder === 'missing' ? '' : `content() {
     .replace('check_build_environment "$KIT/.."\n', 'root=$TMPDIR; toolchain_dir=$TMPDIR/compiler; native_dir=$TMPDIR/native; native_lib=$native_dir/lib\n')
     .replace('BUILDER="$KIT/../native-project.sh"', 'BUILDER="$TMPDIR/native-project.sh"')
     .replace('export PATH="/apex/com.android.art/bin:/system/bin:/system_ext/bin"', '');
-  return spawnSync('sh', ['-c', script, builder, ...args], {
+  return spawnSync(shell, ['-c', script, builder, ...args], {
     cwd: root, encoding: 'utf8', input,
     env: {PATH: process.env.PATH, TMPDIR: root, TEST_REMINDER: reminder, ...(thread ? {CODEX_THREAD_ID: thread} : {})},
   });
@@ -102,15 +103,21 @@ ${reminder === 'missing' ? '' : `content() {
 const reminderCall = pkg =>
   `call --user 0 --uri content://org.agentos.assistant.agent-gateway --method nativeFigurineReady --arg {"package":"${pkg}"}\nstdin=\n`;
 
-// The reminder runs on after the build has exited, so its call is logged a moment later.
-async function assistantLog(root) {
-  const log = join(root, 'assistant');
-  for (let attempt = 0; attempt < 50 && !existsSync(log); attempt++) await new Promise(resolve => setTimeout(resolve, 100));
-  for (let attempt = 0; attempt < 50 && !readFileSync(log, 'utf8').includes('stdin='); attempt++) {
+// The reminder runs on after the build has exited, so what it writes lands a moment later.
+async function reminderWrote(file, complete) {
+  for (let attempt = 0; attempt < 100 && !(existsSync(file) && complete(readFileSync(file, 'utf8'))); attempt++) {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  return readFileSync(log, 'utf8');
+  return readFileSync(file, 'utf8');
 }
+const assistantLog = root => reminderWrote(join(root, 'assistant'), log => log.includes('stdin='));
+
+// Shells differ in what a background command keeps of the caller's pipes (dash keeps a saved
+// copy while a redirected function runs), so the reminder is checked under each installed one.
+const shells = [...new Map(['sh', 'dash', 'mksh'].flatMap(shell => {
+  const found = spawnSync('sh', ['-c', `command -v ${shell}`], {encoding: 'utf8'}).stdout.trim();
+  return found ? [[realpathSync(found), shell]] : [];
+})).values()];
 
 test('preflight checks only the build environment', t => {
   const root = fixture(t);
@@ -227,17 +234,24 @@ test('an invalid or absent thread leaves no owner record', t => {
   }
 });
 
-test('a reminder that fails, hangs or has no tool never holds back or adds to the receipt', t => {
-  for (const reminder of ['RUNTIME_UNAVAILABLE', 'hang', 'missing']) {
+test('a reminder that fails, hangs or has no tool never holds back or adds to the receipt', async t => {
+  for (const shell of shells) for (const reminder of ['RUNTIME_UNAVAILABLE', 'hang', 'missing']) {
+    const label = `${shell} ${reminder}`;
     const root = fixture(t);
     const started = Date.now();
-    const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {reminder});
-    assert.equal(result.status, 0, `${reminder}: ${result.stderr}`);
-    assert.ok(Date.now() - started < 5000, `${reminder}: the build returned without waiting for the reminder`);
+    const result = build(root, ['--title', 'Nailong', '--model', 'model.glb'], {reminder, shell});
+    assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+    assert.ok(Date.now() - started < 5000, `${label}: the build returned without waiting for the reminder`);
     const [, pkg] = result.stdout.match(receipt);
-    assert.doesNotMatch(result.stderr, /RUNTIME_UNAVAILABLE/, reminder);
-    assert.ok(existsSync(join(root, 'light-app-lab/figurine', pkg + '.apk')), reminder);
-    assert.deepEqual(readdirSync(join(root, 'light-app-lab/generated')), [], reminder);
+    assert.doesNotMatch(result.stderr, /RUNTIME_UNAVAILABLE/, label);
+    assert.ok(existsSync(join(root, 'light-app-lab/figurine', pkg + '.apk')), label);
+    assert.deepEqual(readdirSync(join(root, 'light-app-lab/generated')), [], label);
+    if (reminder === 'hang') {
+      // The receipt came back while the reminder still hangs; ending it leaves no process behind.
+      const hung = Number(await reminderWrote(join(root, 'hang'), pid => pid.endsWith('\n')));
+      assert.doesNotThrow(() => process.kill(hung, 0), `${label}: the reminder was still running`);
+      process.kill(hung);
+    }
   }
 });
 
