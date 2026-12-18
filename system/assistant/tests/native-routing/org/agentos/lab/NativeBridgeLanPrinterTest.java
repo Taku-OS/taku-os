@@ -1,0 +1,241 @@
+package org.agentos.lab;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * lan_printer through the real NativeBridge: cards are confirmed only with a trusted UI voucher and
+ * consumed once, the card marker must match the broker's private table, permission changes are
+ * honoured at confirmation, and every end of a card deletes its staged file.
+ */
+public final class NativeBridgeLanPrinterTest {
+    private static int checks;
+    private static final String THREAD = "thread-printer";
+    private static Path staging;
+    private static int nextId = 900;
+
+    private static void check(boolean value, String message) {
+        checks++;
+        if (!value) throw new AssertionError(message);
+    }
+
+    private static void start(String turn) throws Exception {
+        NativeBridge.event(new JSONObject().put("method", "turn/started").put("params", new JSONObject()
+                .put("threadId", THREAD).put("turn", new JSONObject().put("id", turn))));
+    }
+
+    private static int call(String turn, String tool, JSONObject args) throws Exception {
+        int id = ++nextId;
+        NativeBridge.request(CodexAppServer.shared, new JSONObject().put("id", id).put("method", "item/tool/call")
+                .put("params", new JSONObject().put("threadId", THREAD).put("turnId", turn)
+                        .put("namespace", "lan_printer").put("tool", "lan_printer." + tool).put("arguments", args)));
+        return id;
+    }
+
+    private static JSONObject pending() throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < end) {
+            JSONArray requests = NativeBridge.state(THREAD).getJSONArray("requests");
+            if (requests.length() > 0) return requests.getJSONObject(0);
+            Thread.sleep(10);
+        }
+        throw new AssertionError("no confirmation card was queued");
+    }
+
+    private static JSONObject reply(int id) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!CodexAppServer.shared.replies.containsKey(id) && System.nanoTime() < end) Thread.sleep(10);
+        check(CodexAppServer.shared.replies.containsKey(id), "a reply for " + id);
+        return CodexAppServer.shared.replies.get(id);
+    }
+
+    private static long staged() throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        long count;
+        do {
+            if (!Files.isDirectory(staging)) return 0;
+            try (var children = Files.list(staging)) { count = children.count(); }
+            if (count == 0) return 0;
+            Thread.sleep(10);
+        } while (System.nanoTime() < end);
+        return count;
+    }
+
+    private static long stagedNow() throws Exception {
+        if (!Files.isDirectory(staging)) return 0;
+        try (var children = Files.list(staging)) { return children.count(); }
+    }
+
+    private static void refusedRespond(String key, String decision, String voucher, String message, String expected) throws Exception {
+        try {
+            NativeBridge.respond(key, new JSONObject().put("decision", decision), voucher);
+        } catch (IOException refused) {
+            check(refused.getMessage().contains(expected), message + ": " + refused.getMessage());
+            return;
+        }
+        throw new AssertionError(message + ": the response was accepted");
+    }
+
+    public static void main(String[] args) throws Exception {
+        NativeBridge.closed();
+        CodexAppServer server = new CodexAppServer();
+        CodexAppServer.shared = server;
+        Path root = Files.createTempDirectory("nb-lan-printer").toRealPath();
+        Path work = Files.createDirectories(root.resolve("work"));
+        staging = root.resolve("private/printer-uploads");
+        Path model = work.resolve("benchy.gcode");
+        Files.writeString(model, "G28\nG1 X10 Y10 F1500\n", StandardCharsets.US_ASCII);
+        LanPrinter.setSharedForTest(new LanPrinter(new GeneratedFiles(root, 4, 1 << 20), staging,
+                LanPrinter.DEFAULT_STAGING_BUDGET, true, Set::of, 2000, 5000));
+        NativeBridge.UiVoucherVerifier previous = NativeBridge.uiVoucherVerifier;
+        AtomicReference<String> voucher = new AtomicReference<>("");
+        NativeBridge.uiVoucherVerifier = (key, thread, turn, decision, supplied) ->
+                !supplied.isEmpty() && decision.equals("confirm") && THREAD.equals(thread) && supplied.equals(voucher.getAndSet(""));
+        try (PrinterSim sim = PrinterSim.start("moonraker")) {
+            JSONObject target = new JSONObject().put("host", "127.0.0.1").put("port", sim.port);
+            JSONObject file = new JSONObject(target.toString()).put("path", model.toString()).put("display_name", "");
+            String turn = "turn-printer-1";
+            start(turn);
+
+            // Print always asks, even with full permission; the card holds nothing it would run.
+            int print = call(turn, "print", file);
+            JSONObject card = pending();
+            String key = card.getString("key");
+            JSONObject params = card.getJSONObject("params");
+            check(card.getString("method").equals("phone/confirmAction")
+                    && params.getJSONObject("lanPrinter").getBoolean("confirmedByBroker")
+                    && params.getJSONObject("lanPrinter").getString("action").equals("print")
+                    && params.getJSONObject("lanPrinter").length() == 2, "a print card carries only the broker's marker");
+            check(params.getJSONObject("arguments").getJSONArray("fields").length() <= 8
+                    && params.getJSONObject("arguments").getString("confirmLabel").equals("Start print"), "a STANDARD card");
+            check(!card.toString().contains(staging.toString()), "the staged path stays broker-private");
+            check(stagedNow() == 1 && sim.state().getInt("starts") == 0 && sim.state().getInt("uploads") == 0,
+                    "the file is staged and nothing reached the printer");
+
+            refusedRespond(key, "confirm", "", "a confirm without a UI voucher", "UI_CONFIRMATION_REQUIRED");
+            voucher.set("right-voucher");
+            refusedRespond(key, "confirm", "forged-voucher", "a confirm with a forged voucher", "UI_CONFIRMATION_REQUIRED");
+            voucher.set("");
+            check(NativeBridge.requests.containsKey(key) && sim.state().getInt("starts") == 0, "refused confirmations leave the card");
+
+            voucher.set("print-voucher");
+            NativeBridge.respond(key, new JSONObject().put("decision", "confirm"), "print-voucher");
+            JSONObject printed = reply(print);
+            check(printed.getBoolean("success") && sim.state().getInt("starts") == 1, "the trusted confirmation prints once");
+            check(staged() == 0 && !NativeBridge.requests.containsKey(key), "the card and its snapshot are gone");
+            voucher.set("replayed");
+            refusedRespond(key, "confirm", "replayed", "a second confirmation of the same card", "has ended");
+            check(sim.state().getInt("starts") == 1, "the replay started nothing");
+            voucher.set("");
+            sim.control(new JSONObject().put("action", "finish"));
+
+            // Declining or asking for changes sends nothing and releases the snapshot.
+            for (String decision : new String[]{"cancel", "modify"}) {
+                int declined = call(turn, "print", file);
+                String declinedKey = pending().getString("key");
+                NativeBridge.respond(declinedKey, new JSONObject().put("decision", decision));
+                JSONObject answer = reply(declined);
+                check(!answer.getBoolean("success") && answer.toString().contains("Nothing was sent to the printer"), decision + " sends nothing");
+                check(staged() == 0 && sim.state().getInt("uploads") == 1, decision + " releases the snapshot");
+            }
+
+            // The card's marker must match the private table: a conflict or a missing marker never runs.
+            for (String tamper : new String[]{"conflict", "missing"}) {
+                int tampered = call(turn, "print", file);
+                String tamperedKey = pending().getString("key");
+                JSONObject live = NativeBridge.requests.get(tamperedKey).getJSONObject("params");
+                if (tamper.equals("conflict")) live.put("takuService", new JSONObject().put("confirmedByBroker", true));
+                else live.remove("lanPrinter");
+                voucher.set("tamper-voucher");
+                refusedRespond(tamperedKey, "confirm", "tamper-voucher", "a " + tamper + " marker", "has ended");
+                check(sim.state().getInt("uploads") == 1 && NativeBridge.requests.containsKey(tamperedKey), tamper + " marker ran nothing");
+                voucher.set("");
+                NativeBridge.respond(tamperedKey, new JSONObject().put("decision", "cancel"));
+                reply(tampered);
+                check(staged() == 0, "declining the " + tamper + " card still releases its snapshot");
+            }
+
+            // Read-only after the card was shown: the confirmation is refused and nothing is sent.
+            int revoked = call(turn, "print", file);
+            String revokedKey = pending().getString("key");
+            NativeBridge.setPhonePermission(THREAD, "readOnly");
+            voucher.set("revoked-voucher");
+            NativeBridge.respond(revokedKey, new JSONObject().put("decision", "confirm"), "revoked-voucher");
+            JSONObject revokedReply = reply(revoked);
+            check(!revokedReply.getBoolean("success") && revokedReply.toString().contains("read-only")
+                    && sim.state().getInt("uploads") == 1 && staged() == 0, "a conversation made read-only refuses the confirmed print");
+
+            // Read-only refuses every write before staging; probe and status still read.
+            for (String tool : new String[]{"print", "upload", "cancel"}) {
+                int refused = call(turn, tool, tool.equals("cancel") ? target : file);
+                JSONObject answer = reply(refused);
+                check(!answer.getBoolean("success") && answer.toString().contains("PERMISSION_DENIED")
+                        && NativeBridge.state(THREAD).getJSONArray("requests").length() == 0 && stagedNow() == 0, "read-only refuses " + tool);
+            }
+            JSONObject probe = reply(call(turn, "probe", target));
+            check(probe.getBoolean("success") && probe.toString().contains("Moonraker"), "read-only still probes");
+
+            // Upload asks in ask mode and runs at once with full permission.
+            NativeBridge.setPhonePermission(THREAD, "ask");
+            int asked = call(turn, "upload", file);
+            JSONObject uploadCard = pending();
+            check(uploadCard.getJSONObject("params").getJSONObject("arguments").getString("confirmLabel").equals("Send file"), "ask mode cards an upload");
+            voucher.set("upload-voucher");
+            NativeBridge.respond(uploadCard.getString("key"), new JSONObject().put("decision", "confirm"), "upload-voucher");
+            check(reply(asked).getBoolean("success") && sim.state().getInt("uploads") == 2 && sim.state().getInt("starts") == 1,
+                    "the confirmed upload uploads without printing");
+            NativeBridge.setPhonePermission(THREAD, "full");
+            JSONObject direct = reply(call(turn, "upload", file));
+            check(direct.getBoolean("success") && sim.state().getInt("uploads") == 3
+                    && NativeBridge.state(THREAD).getJSONArray("requests").length() == 0 && staged() == 0, "full permission uploads without a card");
+
+            // Cancel names the running job; declining its card keeps printing.
+            sim.control(new JSONObject().put("action", "start").put("file", "external.gcode"));
+            int keep = call(turn, "cancel", target);
+            JSONObject cancelCard = pending();
+            check(cancelCard.getJSONObject("params").getJSONObject("arguments").getString("confirmLabel").equals("Stop print"), "a stop card");
+            NativeBridge.respond(cancelCard.getString("key"), new JSONObject().put("decision", "cancel"));
+            check(reply(keep).toString().contains("keeps printing") && sim.state().getInt("cancels") == 0, "declining the stop card keeps printing");
+            int stop = call(turn, "cancel", target);
+            String stopKey = pending().getString("key");
+            voucher.set("stop-voucher");
+            NativeBridge.respond(stopKey, new JSONObject().put("decision", "confirm"), "stop-voucher");
+            check(reply(stop).getBoolean("success") && sim.state().getInt("cancels") == 1, "the confirmed stop cancels once");
+
+            // Every other end of a card releases its snapshot: the turn stopping, completing, the runtime closing.
+            call(turn, "print", file);
+            String stoppedKey = pending().getString("key");
+            NativeBridge.stopPhoneTurn(THREAD, turn);
+            check(!NativeBridge.requests.containsKey(stoppedKey) && staged() == 0, "stopping the turn releases the card's snapshot");
+            String completing = "turn-printer-2";
+            start(completing);
+            call(completing, "print", file);
+            pending();
+            NativeBridge.event(new JSONObject().put("method", "turn/completed").put("params", new JSONObject()
+                    .put("threadId", THREAD).put("turn", new JSONObject().put("id", completing).put("status", "completed"))));
+            check(NativeBridge.state(THREAD).getJSONArray("requests").length() == 0 && staged() == 0, "a completed turn releases it");
+            String closing = "turn-printer-3";
+            start(closing);
+            call(closing, "print", file);
+            pending();
+            NativeBridge.closed();
+            check(NativeBridge.requests.isEmpty() && staged() == 0, "closing the runtime releases it");
+            check(sim.state().getInt("starts") == 1, "only the one confirmed print ever started");
+        } finally {
+            NativeBridge.uiVoucherVerifier = previous;
+            NativeBridge.closed();
+            LanPrinter.setSharedForTest(null);
+            try (var walk = Files.walk(root)) {
+                for (Path path : walk.sorted((a, b) -> b.compareTo(a)).toList()) Files.deleteIfExists(path);
+            }
+        }
+        System.out.println("NativeBridgeLanPrinterTest: " + checks + " checks passed (printer simulator; no device actions)");
+    }
+}

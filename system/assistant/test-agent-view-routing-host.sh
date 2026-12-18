@@ -68,6 +68,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/TakuServiceTools.java \
  system/assistant/broker/org/agentos/lab/ClawPipeline.java \
  system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
+ system/assistant/broker/org/agentos/lab/LanPrinter.java \
+ system/assistant/broker/org/agentos/lab/LanPrinterTools.java \
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
  system/assistant/broker/org/agentos/lab/MailArgumentPrivacy.java \
  system/assistant/broker/org/agentos/lab/AgentViewProjection.java \

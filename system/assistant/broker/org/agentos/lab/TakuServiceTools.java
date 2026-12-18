@@ -792,10 +792,6 @@ final class TakuServiceTools {
         }
     }
 
-    static String handedOver(String text, JSONObject note) {
-        return note == null ? text : text + "\nhandedOver: " + note;
-    }
-
     static String failure(Throwable error) {
         Throwable cause = error;
         while (cause.getCause() != null) cause = cause.getCause();
