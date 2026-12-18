@@ -111,6 +111,7 @@ public final class TakuProxyRelayTest {
         AtomicReference<String> lastUpstreamXApiKey = new AtomicReference<>(null);
         AtomicReference<String> lastUpstreamXGoogApiKey = new AtomicReference<>(null);
         AtomicReference<String> lastUpstreamUserAgent = new AtomicReference<>(null);
+        AtomicReference<String> lastUpstreamAccept = new AtomicReference<>(null);
         AtomicReference<String> lastUpstreamIdempotency = new AtomicReference<>(null);
         AtomicReference<String> lastUpstreamBody = new AtomicReference<>("");
 
@@ -122,6 +123,7 @@ public final class TakuProxyRelayTest {
             lastUpstreamXApiKey.set(exchange.getRequestHeaders().getFirst("x-api-key"));
             lastUpstreamXGoogApiKey.set(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
             lastUpstreamUserAgent.set(exchange.getRequestHeaders().getFirst("User-Agent"));
+            lastUpstreamAccept.set(exchange.getRequestHeaders().getFirst("Accept"));
             lastUpstreamIdempotency.set(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
             lastUpstreamBody.set(readBody(exchange.getRequestBody()));
 
@@ -417,12 +419,24 @@ public final class TakuProxyRelayTest {
                     "User-Agent must be normalized to taku-os-relay/1, got " + lastUpstreamUserAgent.get());
             check("Bearer jwt-v1".equals(lastUpstreamAuth.get()), "upstream must receive Supabase JWT");
 
-            // 4b. /models/v1/responses dispatches catalog vs legacy models and rejects incompatible protocols locally
+            // 4b. /models/v1/responses dispatches catalog vs legacy models, aligns Accept with body.stream,
+            // and rejects incompatible protocols locally.
             HttpRes modelsRes = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
-                    null, "{\"model\":\"doubao-seed-turbo\",\"input\":\"hi\"}");
+                    Map.of("Accept", "application/json, text/event-stream"),
+                    "{\"model\":\"doubao-seed-turbo\",\"input\":\"hi\"}");
             check(modelsRes.status == 200, "/models/v1/responses expected 200, got " + modelsRes.status);
             check("/models/v1/responses".equals(lastUpstreamPath.get()),
                     "catalog responses model must stay on /models/v1/responses, got " + lastUpstreamPath.get());
+            check("application/json".equals(lastUpstreamAccept.get()),
+                    "non-streaming /models/v1/responses must normalize Accept to application/json, got "
+                            + lastUpstreamAccept.get());
+
+            HttpRes modelsStreamRes = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
+                    Map.of("Accept", "application/json, text/event-stream"),
+                    "{\"model\":\"doubao-seed-turbo\",\"input\":\"hi\",\"stream\":true}");
+            check(modelsStreamRes.status == 200 && "text/event-stream".equals(lastUpstreamAccept.get()),
+                    "streaming /models/v1/responses must normalize Accept to text/event-stream, got "
+                            + lastUpstreamAccept.get());
 
             // All 4 legacy prefixed catalog aliases must route to /models/v1/responses AND rewrite body.model
             // to the canonical catalog ID so Go Proxy execution-plan verification accepts the forwarded request.
@@ -535,9 +549,16 @@ public final class TakuProxyRelayTest {
             check("/typesafe/v1/systemone".equals(lastUpstreamPath.get()), "decide path mapped cleanly");
             check("idem-123".equals(lastUpstreamIdempotency.get()), "Idempotency-Key preserved");
 
-            // 6. SSE stream pass-through on /openai/v1/responses
-            HttpRes sseRes = callHttp("POST", relayBase + "/openai/v1/responses", relayToken, false, null, "{\"stream\":true}");
+            // 6. SSE stream pass-through on /openai/v1/responses (+ Accept alignment with body.stream)
+            HttpRes sseRes = callHttp("POST", relayBase + "/openai/v1/responses", relayToken, false,
+                    Map.of("Accept", "application/json, text/event-stream"), "{\"stream\":true}");
             check(sseRes.status == 200 && sseRes.body.contains("response.output_text.delta"), "SSE stream passed through");
+            check("text/event-stream".equals(lastUpstreamAccept.get()),
+                    "streaming /openai/v1/responses must send Accept: text/event-stream, got " + lastUpstreamAccept.get());
+            HttpRes nonStreamLegacyRes = callHttp("POST", relayBase + "/openai/v1/responses", relayToken, false,
+                    Map.of("Accept", "application/json, text/event-stream"), "{\"model\":\"gpt-5.5\",\"input\":\"hi\"}");
+            check(nonStreamLegacyRes.status == 200 && "application/json".equals(lastUpstreamAccept.get()),
+                    "non-streaming /openai/v1/responses must send Accept: application/json, got " + lastUpstreamAccept.get());
 
             // 7. Upstream 503 passes through WITHOUT calling forceRefresh
             int refreshesBefore503 = forceRefreshCalls.get();

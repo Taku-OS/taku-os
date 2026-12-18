@@ -92,6 +92,7 @@ final class TakuProxyRelay {
 
     private enum DispatchKind {
         DIRECT,
+        OPENAI_RESPONSES,
         MODEL_RESPONSES,
         MODEL_MESSAGES,
         GEMINI
@@ -121,10 +122,12 @@ final class TakuProxyRelay {
     private static final class DispatchPlan {
         final String upstreamUrl;
         final byte[] body;
+        final String overrideAccept;
 
-        DispatchPlan(String upstreamUrl, byte[] body) {
+        DispatchPlan(String upstreamUrl, byte[] body, String overrideAccept) {
             this.upstreamUrl = upstreamUrl;
             this.body = body;
+            this.overrideAccept = overrideAccept;
         }
     }
 
@@ -356,7 +359,8 @@ final class TakuProxyRelay {
             if (dispatch == null) {
                 return;
             }
-            forwardWithSingleRetry(request, dispatch.upstreamUrl, dispatch.body, out);
+            forwardWithSingleRetry(
+                    request, dispatch.upstreamUrl, dispatch.body, dispatch.overrideAccept, out);
         } catch (BodyTooLargeException tooLarge) {
             try {
                 writeJsonError(client.getOutputStream(), 413, "Payload Too Large");
@@ -376,6 +380,14 @@ final class TakuProxyRelay {
         String querySuffix = qIndex >= 0 ? rawTarget.substring(qIndex) : "";
         if (path.contains("..")) return null;
 
+        if (path.equals("/openai/v1/responses")) {
+            return new RouteTarget(
+                    aiProxyBase + path + querySuffix,
+                    path,
+                    querySuffix,
+                    AuthMode.BEARER_ONLY,
+                    DispatchKind.OPENAI_RESPONSES);
+        }
         if (path.startsWith("/openai/v1/")) {
             return new RouteTarget(
                     aiProxyBase + path + querySuffix,
@@ -460,7 +472,12 @@ final class TakuProxyRelay {
     private DispatchPlan resolveDispatch(
             ParsedRequest request, RouteTarget route, OutputStream clientOut) throws IOException {
         if (route.dispatchKind == DispatchKind.DIRECT || !"POST".equals(request.method)) {
-            return new DispatchPlan(route.upstreamUrl, request.body);
+            return new DispatchPlan(route.upstreamUrl, request.body, null);
+        }
+        if (route.dispatchKind == DispatchKind.OPENAI_RESPONSES) {
+            JSONObject jsonBody = parseJsonObject(request.body);
+            return new DispatchPlan(
+                    route.upstreamUrl, request.body, responsesAcceptHeader(jsonBody));
         }
         if (route.dispatchKind == DispatchKind.MODEL_RESPONSES) {
             JSONObject jsonBody = parseJsonObject(request.body);
@@ -479,7 +496,10 @@ final class TakuProxyRelay {
                 } catch (Exception ignored) {
                 }
             }
-            return new DispatchPlan(aiProxyBase + upstreamPath + route.querySuffix, forwardBody);
+            return new DispatchPlan(
+                    aiProxyBase + upstreamPath + route.querySuffix,
+                    forwardBody,
+                    responsesAcceptHeader(jsonBody));
         }
         if (route.dispatchKind == DispatchKind.MODEL_MESSAGES) {
             String model = extractModelString(parseJsonObject(request.body));
@@ -489,7 +509,7 @@ final class TakuProxyRelay {
                         clientOut, model, TakuCreditsCatalog.supportsResponsesProtocol(model));
                 return null;
             }
-            return new DispatchPlan(aiProxyBase + upstreamPath + route.querySuffix, request.body);
+            return new DispatchPlan(aiProxyBase + upstreamPath + route.querySuffix, request.body, null);
         }
         if (route.dispatchKind == DispatchKind.GEMINI) {
             String model = extractGeminiGenerateModel(route.path);
@@ -500,9 +520,23 @@ final class TakuProxyRelay {
                         clientOut, model, TakuCreditsCatalog.supportsResponsesProtocol(model));
                 return null;
             }
-            return new DispatchPlan(route.upstreamUrl, request.body);
+            return new DispatchPlan(route.upstreamUrl, request.body, null);
         }
-        return new DispatchPlan(route.upstreamUrl, request.body);
+        return new DispatchPlan(route.upstreamUrl, request.body, null);
+    }
+
+    /**
+     * Aligns the outbound Accept header on OpenAI Responses POST requests with the JSON body's
+     * {@code stream} flag. Magpie sends {@code Accept: application/json, text/event-stream} on
+     * every request, while worker.taku.ai's Responses handler treats any {@code Accept} containing
+     * {@code text/event-stream} as streaming even when {@code stream} is false/omitted, causing
+     * non-streaming JSON bodies to come back labeled {@code Content-Type: text/event-stream}.
+     */
+    private static String responsesAcceptHeader(JSONObject jsonBody) {
+        if (jsonBody == null) return null;
+        return Boolean.TRUE.equals(jsonBody.opt("stream"))
+                ? "text/event-stream"
+                : "application/json";
     }
 
     private boolean verifyInboundToken(ParsedRequest request, AuthMode authMode) {
@@ -565,14 +599,19 @@ final class TakuProxyRelay {
     }
 
     private void forwardWithSingleRetry(
-            ParsedRequest request, String upstreamUrl, byte[] body, OutputStream clientOut)
+            ParsedRequest request,
+            String upstreamUrl,
+            byte[] body,
+            String overrideAccept,
+            OutputStream clientOut)
             throws IOException {
         TokenResult first = safeGetToken(false);
         if (first.accessToken == null) {
             writeTokenFailure(clientOut, first.errorCode);
             return;
         }
-        HttpURLConnection conn = openUpstreamConnection(request, upstreamUrl, body, first.accessToken);
+        HttpURLConnection conn =
+                openUpstreamConnection(request, upstreamUrl, body, overrideAccept, first.accessToken);
         try {
             int status = conn.getResponseCode();
             if (status == 401) {
@@ -583,7 +622,9 @@ final class TakuProxyRelay {
                     writeTokenFailure(clientOut, retried.errorCode);
                     return;
                 }
-                conn = openUpstreamConnection(request, upstreamUrl, body, retried.accessToken);
+                conn =
+                        openUpstreamConnection(
+                                request, upstreamUrl, body, overrideAccept, retried.accessToken);
                 status = conn.getResponseCode();
             }
             streamUpstreamResponse(conn, status, request.method, clientOut);
@@ -614,6 +655,7 @@ final class TakuProxyRelay {
             ParsedRequest request,
             String upstreamUrl,
             byte[] body,
+            String overrideAccept,
             String accessToken) throws IOException {
         URL url = new URL(upstreamUrl);
         String host = url.getHost();
@@ -629,9 +671,13 @@ final class TakuProxyRelay {
         for (Map.Entry<String, List<String>> entry : request.headers.entrySet()) {
             String key = entry.getKey();
             if (isStrippedOutboundHeader(key)) continue;
+            if (overrideAccept != null && "accept".equals(key)) continue;
             for (String value : entry.getValue()) {
                 conn.addRequestProperty(key, value);
             }
+        }
+        if (overrideAccept != null) {
+            conn.setRequestProperty("Accept", overrideAccept);
         }
         // Always replace inbound local auth with short-lived Taku JWT and fixed UA for Cloudflare edge.
         conn.setRequestProperty("Authorization", "Bearer " + accessToken);
