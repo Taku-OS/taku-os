@@ -315,13 +315,14 @@ internal class BodyHub(
     private class Serving(val id: String, val holder: String, val client: BodyClient) {
         var stream: PhoneListener? = null
         var timer: Job? = null
-        var started = false
+        @Volatile var started = false
     }
 
-    private var link: AnchorLink? = null
-    private var pending: Pending? = null
-    private var remote: Remote? = null
-    private var serving: Serving? = null
+    // Written on main. A session reads who is in use from its own threads.
+    @Volatile private var link: AnchorLink? = null
+    @Volatile private var pending: Pending? = null
+    @Volatile private var remote: Remote? = null
+    @Volatile private var serving: Serving? = null
 
     /** Anchor: another phone's screen is the one in use, so this one is left alone. */
     val away: Boolean get() = remote != null
@@ -424,6 +425,7 @@ internal class BodyHub(
                     "send" -> if (relay.get() != null) head.optString("event").takeIf { it.isNotEmpty() && it.length <= BodyWire.MAX_EVENT }?.let { link?.send(it) }
                     "connect" -> scope.launch {
                         if (pending === p) relay.set(established(p, stream, head))
+                        else if (remote?.stream === stream) resized(stream, head)
                     }
                     else -> scope.launch { if (remote?.stream === stream) asked(stream, head) }
                 }
@@ -471,6 +473,17 @@ internal class BodyHub(
         node.publish()
         onChanged?.invoke(null)
         return relay
+    }
+
+    /** The body's session connected again, as it does when the app in front has another size than the screen. */
+    private fun resized(stream: PhoneListener, head: JSONObject) {
+        val r = remote ?: return
+        val connection = link
+        val width = head.optInt("w")
+        val height = head.optInt("h")
+        if (connection == null || width !in 16..4096 || height !in 16..4096) return reply(stream, head, false, "why" to "the device that listens is not ready")
+        connection.send(BodyWire.typed(BodyWire.moved(node.slotOf(r.id), width, height, node.slot, "", "")))
+        reply(stream, head, true, "devices" to devices(r.id))
     }
 
     private fun devices(body: String): String {

@@ -248,7 +248,8 @@ internal class RemoteLink(
 
     override fun sampleMedia() = Unit
 
-    override fun close() = client.close("session_ended")
+    /** The stream outlives this link: a session connects again when the app in front has turned the screen. The group ends it. */
+    override fun close() = Unit
 
     private companion object {
         /** The service gets it as H.264 at a low rate anyway. */

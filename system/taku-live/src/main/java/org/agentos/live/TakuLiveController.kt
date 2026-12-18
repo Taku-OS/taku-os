@@ -342,7 +342,8 @@ class TakuLiveController(
         val forBody = handoff.bodyPending
         val claim = !forBody && group.enabled && group.role != "host" && group.role != "waiting"
         val pressed = SystemClock.elapsedRealtime()
-        warmUp(connect = true)
+        // A phone that is only seen and operated opens no connection of its own.
+        if (!forBody) warmUp(connect = true)
         SystemTakuLive.changed(true)
         handoff.start(scope, claim)
         val waits = handoff.awaiting
