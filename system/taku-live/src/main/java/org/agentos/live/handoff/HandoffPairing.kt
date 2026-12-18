@@ -48,7 +48,8 @@ internal object HandoffPairing {
         if (!settings(app).current.continuity || Handoff.state.value.enabled || !saved(app)) return
         if (!LanPermission.granted(app) || SystemTakuLive.active.value) return
         Handoff.journal.note("restore", "how" to "saved_mac")
-        activate(app, "")
+        // Not a new pairing: the user made this one. So it does not need the phone unlocked.
+        connect(app, "")
     }
 
     fun invite(context: Context): Boolean {
@@ -63,6 +64,10 @@ internal object HandoffPairing {
     fun activate(context: Context, code: String): Boolean {
         val app = context.applicationContext
         if (!available(app)) return false
+        return connect(app, code)
+    }
+
+    private fun connect(app: Context, code: String): Boolean {
         val store = SecretStore(app)
         val secret = code.trim().ifBlank { store.read(KEY) ?: return false }
         if (!Handoff.validCode(secret)) return false

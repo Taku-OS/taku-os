@@ -310,7 +310,8 @@ internal class LiveHandoff(
     private fun ready() = Handoff.state.value.role == "host" && SystemTakuLive.permit() != null &&
         ScreenState.usable(app) && TakuLiveScreenService.front() == ScreenAccess.Front.CLEAR
 
-    fun finish() {
+    /** [failed]: the session broke rather than being ended. Then someone else should listen, not nobody. */
+    fun finish(failed: Boolean = false) {
         val joined = participating
         if (returning != null) journal.note("standby_leave", "how" to "session_ended", "why" to stopped.ifEmpty { null })
         observer?.cancel()
@@ -330,7 +331,9 @@ internal class LiveHandoff(
         when {
             // Given control and never heard the user: hand it back rather than hold it deaf.
             Handoff.owing -> Handoff.unready(failure.ifEmpty { "session_failed" })
-            // The holder's session is over, so Live is over for the group.
+            // The holder's session broke: the next member in line takes over. Alone, Live just ends.
+            joined && state.role == "host" && failed && stopped.isEmpty() -> Handoff.unready("session_failed")
+            // The holder's session was ended, so Live is over for the group.
             joined && state.role == "host" -> Handoff.stop()
         }
     }
