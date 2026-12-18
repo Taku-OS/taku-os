@@ -26,8 +26,11 @@ It prints `LISTENING <port>` once it accepts connections; `--port 0` picks a fre
 cancels and uploads arrived through the API. `POST /_sim/control` changes the printer as someone
 standing at it would: `{"action":"start","file":"name.gcode"}` (with `"printed":SECONDS` the print
 has already run that long), `{"action":"finish"}`,
-`{"action":"klippy","state":"shutdown"}`, `{"action":"connected","value":false}` or, for OctoPrint,
-`{"action":"job_origin","hidden":true}` (the running job is reported without its origin and path).
+`{"action":"klippy","state":"shutdown"}`, `{"action":"connected","value":false}`,
+`{"action":"drop_write_reply"}` (the next print start or cancel is applied, then the connection closes
+without an HTTP answer) or, for OctoPrint, `{"action":"job_origin","hidden":true}` (the running job is
+reported without its origin and path) and `{"action":"slow_job_reply","seconds":5}` (the next
+`GET /api/job` reports the job as it was when the request arrived, that many seconds later).
 
 ## Trying it with a phone
 

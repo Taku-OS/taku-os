@@ -164,3 +164,17 @@ test('a print started at the printer is a new job, and not counted as an API sta
   assert.deepEqual(jobs.map(job => job.job_id), ['000002', '000001']);
   assert.equal((await sim.state()).starts, 0);
 });
+
+test('drop_write_reply applies the next start or cancel, then closes the connection without an answer', async t => {
+  const sim = await printer(t, 'octoprint');
+  await sim.call('POST', '/api/files/local', {form: upload('d.gcode', GCODE)});
+  await sim.control({action: 'drop_write_reply'});
+  await assert.rejects(sim.call('POST', '/api/files/local/d.gcode', {json: {command: 'select', print: true}}));
+  assert.equal((await sim.state()).state, 'printing');
+  await sim.control({action: 'drop_write_reply'});
+  await assert.rejects(sim.call('POST', '/api/job', {json: {command: 'cancel'}}));
+  const state = await sim.state();
+  assert.equal(state.state, 'standby');
+  assert.equal(state.starts, 1);
+  assert.equal(state.cancels, 1);
+});

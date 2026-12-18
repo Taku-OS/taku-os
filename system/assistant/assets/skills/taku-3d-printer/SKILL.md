@@ -54,12 +54,14 @@ conversation does not have `lan_printer`, ask the user to start a new conversati
 - Never ask for, accept or store an API key. `PRINTER_AUTH_REQUIRED` means the printer needs a key:
   tell the user Taku supports only printers on the local network without a key, and that they must
   not paste a key into the chat.
-- `PRINT_OUTCOME_UNKNOWN`: the start or cancel was sent but not confirmed. Taku did not retry. Call
-  `status` and report what it shows; never send the print again on your own.
+- `PRINT_OUTCOME_UNKNOWN`: the start or cancel was sent but its answer never arrived (a timeout or a
+  dropped connection), so it may have happened. Taku did not retry. Call `status` and report what it
+  shows; never send the print again on your own.
 - `STALE_TARGET` on cancel: a different print is running now than the card showed, or the printer
   cannot name the running print reliably (an OctoPrint print that is paused or reported without its
   file), so nothing was stopped. Read `status` and ask the user again, or have them stop it at the printer.
-  Taku cannot stop an OctoPrint print in its first 5 seconds: try again a few seconds later.
+  Taku cannot stop an OctoPrint print in its first 5 seconds plus the printer's answer time: try again
+  a few seconds later.
 - `PRINTER_BUSY`: wait until the printer is idle; `PRINTER_STATE_UNKNOWN`: the printer is offline,
   in error or not ready; `PRINTER_CHECKSUM_MISMATCH` or `PRINTER_UPLOAD_UNVERIFIED`: the printer did
   not hold the exact file, so nothing was printed.

@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
@@ -51,7 +52,7 @@ public final class LanPrinterHostTest {
     }
 
     private static LanPrinter printer(boolean loopback, Set<String> local, long budget, int readTimeoutMs) {
-        return new LanPrinter(files, staging, budget, loopback, () -> local, 2000, readTimeoutMs);
+        return new LanPrinter(files, staging, budget, loopback, () -> local, 2000, readTimeoutMs, LanPrinter.BOOT_CLOCK);
     }
 
     private static LanPrinter simPrinter() {
@@ -114,7 +115,7 @@ public final class LanPrinterHostTest {
             refused("INVALID_TARGET", "refused host " + host, () -> strict.validateTarget(host, 80));
         for (Object port : new Object[]{0, 65536, -1, "80", 80.5, null, 1L << 33})
             refused("INVALID_TARGET", "refused port " + port, () -> strict.validateTarget("192.168.1.50", port));
-        LanPrinter blind = new LanPrinter(files, staging, 1 << 20, false, () -> null, 1000, 1000);
+        LanPrinter blind = new LanPrinter(files, staging, 1 << 20, false, () -> null, 1000, 1000, LanPrinter.BOOT_CLOCK);
         refused("INVALID_TARGET", "unreadable phone addresses fail closed", () -> blind.validateTarget("192.168.1.50", 80));
 
         LanPrinter loopback = printer(true, Set.of(), 1 << 20, 1000);
@@ -124,7 +125,7 @@ public final class LanPrinterHostTest {
 
         Set<String> own = LanPrinter.interfaceAddresses();
         check(own != null && own.contains("127.0.0.1"), "this host's addresses are readable");
-        LanPrinter real = new LanPrinter(files, staging, 1 << 20, false, LanPrinter::interfaceAddresses, 1000, 1000);
+        LanPrinter real = new LanPrinter(files, staging, 1 << 20, false, LanPrinter::interfaceAddresses, 1000, 1000, LanPrinter.BOOT_CLOCK);
         int ownPrivate = 0;
         for (String address : own) {
             String[] parts = address.split("\\.");
@@ -356,6 +357,18 @@ public final class LanPrinterHostTest {
             check(slow.state().getInt("starts") == 1, "the start was sent exactly once");
         }
 
+        try (PrinterSim dropping = PrinterSim.start("moonraker")) {
+            LanPrinter p = simPrinter();
+            LanPrinter.Prepared print = p.prepare("print", file(dropping, model, ""), SENT, LIVE);
+            dropping.control(new JSONObject().put("action", "drop_write_reply"));
+            LanPrinter.Failure unknown = refused("PRINT_OUTCOME_UNKNOWN", "a start whose connection closed without an answer may have happened",
+                    () -> print.run(LIVE, ALLOWED));
+            print.release();
+            check(unknown.getMessage().contains("now reports printing") && unknown.getMessage().contains("did not retry"),
+                    "the dropped start reports the printer's current state: " + unknown.getMessage());
+            check(dropping.state().getInt("starts") == 1, "the dropped start reached the printer once");
+        }
+
         try (PrinterSim locked = PrinterSim.start("moonraker", "--api-key", "sk-printer-secret-123")) {
             LanPrinter.Failure auth = refused("PRINTER_AUTH_REQUIRED", "Moonraker 401", () -> simPrinter().probe(target("127.0.0.1", locked.port), LIVE));
             check(!auth.getMessage().contains("sk-printer-secret") && auth.getMessage().contains("never paste a key"), "the refusal names no key");
@@ -454,6 +467,55 @@ public final class LanPrinterHostTest {
                     "a stop card confirmed later still cancels the print it showed");
             waitFor(sim, "standby");
 
+            // The printer reports 6 s printed at second 0, restarts the same file at second 2 while that
+            // answer is still travelling, and the answer arrives at second 5. Counting from the answer, a
+            // confirmation at second 9 would expect 6 + 4 = 10 s and take the restart's 7 s for the card's print.
+            sim.control(new JSONObject().put("action", "start").put("file", fromChat.staged.remoteName()).put("printed", 6));
+            sim.control(new JSONObject().put("action", "slow_job_reply").put("seconds", 5));
+            long second0 = System.nanoTime();
+            Thread restart = new Thread(() -> {
+                try {
+                    Thread.sleep(2000);
+                    sim.control(new JSONObject().put("action", "finish"));
+                    sim.control(new JSONObject().put("action", "start").put("file", fromChat.staged.remoteName()));
+                } catch (Exception failed) {
+                    throw new AssertionError(failed);
+                }
+            });
+            restart.start();
+            LanPrinter patient = printer(true, Set.of(), LanPrinter.DEFAULT_STAGING_BUDGET, 15000);
+            refused("STALE_TARGET", "6 s printed is not past 5 s plus a 5 s answer, so the restart during the answer is never cancelled", () -> {
+                LanPrinter.Prepared slowCard = patient.prepare("cancel", target("127.0.0.1", sim.port), SENT, LIVE);
+                Thread.sleep(Math.max(0, 9000 - (System.nanoTime() - second0) / 1_000_000));
+                slowCard.run(LIVE, ALLOWED);
+            });
+            restart.join();
+            check(sim.state().getInt("cancels") == 1, "the restarted print kept running");
+
+            // The phone slept 10 minutes after the card; a restart 62 s before the confirmation looks like
+            // the card's 60 s print plus the 2 s a clock that stops in deep sleep would have counted.
+            AtomicLong slept = new AtomicLong();
+            LanPrinter sleeper = new LanPrinter(files, staging, LanPrinter.DEFAULT_STAGING_BUDGET, true, Set::of, 2000, 5000,
+                    () -> System.nanoTime() / 1_000_000 + slept.get());
+            sim.control(new JSONObject().put("action", "finish"));
+            sim.control(running);
+            LanPrinter.Prepared beforeSleep = sleeper.prepare("cancel", target("127.0.0.1", sim.port), SENT, LIVE);
+            slept.addAndGet(600_000);
+            sim.control(new JSONObject().put("action", "finish"));
+            sim.control(new JSONObject().put("action", "start").put("file", fromChat.staged.remoteName()).put("printed", 62));
+            refused("STALE_TARGET", "the wait counts the phone's deep sleep", () -> beforeSleep.run(LIVE, ALLOWED));
+            check(sim.state().getInt("cancels") == 1, "the print restarted during the sleep kept running");
+
+            // A cancel the printer applied before the connection closed without an answer.
+            sim.control(running);
+            LanPrinter.Prepared dropped = p.prepare("cancel", target("127.0.0.1", sim.port), SENT, LIVE);
+            sim.control(new JSONObject().put("action", "drop_write_reply"));
+            LanPrinter.Failure unknown = refused("PRINT_OUTCOME_UNKNOWN", "a cancel whose connection closed without an answer may have happened",
+                    () -> dropped.run(LIVE, ALLOWED));
+            check(unknown.getMessage().contains("now reports standby") && unknown.getMessage().contains("did not retry"),
+                    "the dropped cancel reports the printer's current state: " + unknown.getMessage());
+            check(sim.state().getInt("cancels") == 2, "the dropped cancel reached the printer once");
+
             sim.control(new JSONObject().put("action", "connected").put("value", false));
             check(p.status(target("127.0.0.1", sim.port), LIVE).getString("state").equals("offline"), "a disconnected OctoPrint is offline");
             refused("PRINTER_STATE_UNKNOWN", "an offline printer cannot print", () -> p.prepare("print", file(sim, model, ""), SENT, LIVE));
@@ -487,35 +549,42 @@ public final class LanPrinterHostTest {
 
     private static void octoprintIdentity() {
         LanPrinter.Protocol octo = LanPrinter.Protocol.OCTOPRINT;
-        check(LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 40), 30),
+        check(LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 40), 30, 30),
                 "p0=10, 30 s later p1=40: the same print");
-        check(LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 36), 30),
+        check(LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 36), 30, 30),
                 "within the tolerance below the clock");
-        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 20), 30),
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 20), 30, 30),
                 "p0=10, 30 s later p1=20: the same file restarted midway is another print");
-        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 1), octoprint("printing", "local", "benchy.gcode", 27), 30),
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 1), octoprint("printing", "local", "benchy.gcode", 27), 30, 30),
                 "p0=1, 30 s later p1=27: a restart 3 s after the card is within the tolerance, so a card from the first 5 s never cancels");
-        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 5), octoprint("printing", "local", "benchy.gcode", 35), 30),
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 5), octoprint("printing", "local", "benchy.gcode", 35), 30, 30),
                 "p0=5 is still inside the restart window");
-        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 34), 30),
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 34), 30, 30),
                 "just outside the tolerance below the clock");
-        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 46), 30),
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 46), 30, 30),
                 "outside the tolerance above the clock");
-        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 9), 1),
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 9), 1, 1),
                 "a print time that went back");
-        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("paused", "local", "benchy.gcode", 10), 30)
-                && !LanPrinter.sameJob(octo, octoprint("paused", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 40), 30),
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("paused", "local", "benchy.gcode", 10), 30, 30)
+                && !LanPrinter.sameJob(octo, octoprint("paused", "local", "benchy.gcode", 10), octoprint("printing", "local", "benchy.gcode", 40), 30, 30),
                 "a pause on either side cannot be told from a restart");
         for (String[] missing : new String[][]{{"", "benchy.gcode"}, {"local", ""}, {"", ""}}) {
-            check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", missing[0], missing[1], 40), 30)
-                    && !LanPrinter.sameJob(octo, octoprint("printing", missing[0], missing[1], 10), octoprint("printing", missing[0], missing[1], 40), 30),
+            check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", missing[0], missing[1], 40), 30, 30)
+                    && !LanPrinter.sameJob(octo, octoprint("printing", missing[0], missing[1], 10), octoprint("printing", missing[0], missing[1], 40), 30, 30),
                     "missing origin or path: " + String.join("|", missing));
         }
         String longPath = "models/" + "a".repeat(300) + ".gcode";
-        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", longPath + "x", 10), octoprint("printing", "local", longPath + "y", 40), 30),
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", longPath + "x", 10), octoprint("printing", "local", longPath + "y", 40), 30, 30),
                 "paths that differ only past the displayed 200 characters are different prints");
-        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "sdcard", "benchy.gcode", 40), 30),
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 10), octoprint("printing", "sdcard", "benchy.gcode", 40), 30, 30),
                 "another origin is another print");
+        // Astra's timing: the card's read was sent at second 0 and answered at 5, the confirmation's read at 9.
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 6), octoprint("printing", "local", "benchy.gcode", 7), 4, 9),
+                "p0=6 read over seconds 0-5, p1=7 at second 9: a restart at second 2 is never the card's print");
+        check(LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 12), octoprint("printing", "local", "benchy.gcode", 21), 4, 9),
+                "p0=12 read over seconds 0-5, p1=21 at second 9: the same print");
+        check(!LanPrinter.sameJob(octo, octoprint("printing", "local", "benchy.gcode", 12), octoprint("printing", "local", "benchy.gcode", 14), 4, 9),
+                "p1=14 is not past the 9 s window plus the tolerance");
     }
 
     // ------------------------------------------------------------------ staging budget and cleanup

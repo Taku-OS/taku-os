@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InterfaceAddress;
@@ -37,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -67,12 +69,45 @@ final class LanPrinter {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     /** A refusal or failure with a stable code; its message never carries a printer's raw reply. */
-    static final class Failure extends IOException {
+    static class Failure extends IOException {
         final String code;
 
         Failure(String code, String message) {
             super(message);
             this.code = code;
+        }
+    }
+
+    /**
+     * A request sent over an open connection whose answer never came (a timeout, a reset, an early
+     * end of stream): the printer may have received it and acted on it.
+     */
+    static final class Unanswered extends Failure {
+        Unanswered(String code, String message) {
+            super(code, message);
+        }
+    }
+
+    /**
+     * Milliseconds since boot, deep sleep included: SystemClock.elapsedRealtime() on Android, whose
+     * System.nanoTime() stops while the phone sleeps. A host JVM (no android.os.SystemClock, or
+     * android.jar's stubs that throw) has no deep sleep and uses System.nanoTime().
+     */
+    static final LongSupplier BOOT_CLOCK = bootClock();
+
+    private static LongSupplier bootClock() {
+        try {
+            Method elapsedRealtime = Class.forName("android.os.SystemClock").getMethod("elapsedRealtime");
+            elapsedRealtime.invoke(null);
+            return () -> {
+                try {
+                    return (Long) elapsedRealtime.invoke(null);
+                } catch (ReflectiveOperationException unreachable) {
+                    throw new IllegalStateException(unreachable);
+                }
+            };
+        } catch (ReflectiveOperationException | RuntimeException notAndroid) {
+            return () -> System.nanoTime() / 1_000_000L;
         }
     }
 
@@ -114,6 +149,9 @@ final class LanPrinter {
 
     private record Reply(int status, JSONObject json) {}
 
+    /** A state read, between [sentMs] (before its first request) and [answeredMs] (after its last answer). */
+    private record Reading(State state, long sentMs, long answeredMs) {}
+
     private interface Body { void write(OutputStream out) throws IOException; }
 
     private static volatile LanPrinter shared;
@@ -126,7 +164,7 @@ final class LanPrinter {
                 if (current == null) {
                     shared = current = new LanPrinter(GeneratedFiles.DEVICE,
                             Paths.get("/data/local/agentos/private/printer-uploads"), DEFAULT_STAGING_BUDGET,
-                            false, LanPrinter::interfaceAddresses, 3000, 15000);
+                            false, LanPrinter::interfaceAddresses, 3000, 15000, BOOT_CLOCK);
                 }
             }
         }
@@ -145,16 +183,18 @@ final class LanPrinter {
     private final boolean allowLoopbackForTest;
     private final Supplier<Set<String>> localAddresses;
     private final int connectTimeoutMs, readTimeoutMs;
+    private final LongSupplier clockMs;
     private final AtomicLong stagedBytes = new AtomicLong();
     private final Set<Staged> live = ConcurrentHashMap.newKeySet();
     private final Map<String, ReentrantLock> writeLocks = new ConcurrentHashMap<>();
 
     /**
      * [allowLoopbackForTest] admits exactly 127.0.0.1 so host tests can reach a local printer
-     * simulator; it is a constructor argument only, never read from the environment.
+     * simulator; it is a constructor argument only, never read from the environment. [clockMs] is a
+     * monotonic millisecond clock that keeps counting in deep sleep, {@link #BOOT_CLOCK} outside tests.
      */
     LanPrinter(GeneratedFiles files, Path stagingRoot, long stagingBudget, boolean allowLoopbackForTest,
-               Supplier<Set<String>> localAddresses, int connectTimeoutMs, int readTimeoutMs) {
+               Supplier<Set<String>> localAddresses, int connectTimeoutMs, int readTimeoutMs, LongSupplier clockMs) {
         this.files = files;
         this.stagingRoot = stagingRoot;
         this.stagingBudget = stagingBudget;
@@ -162,6 +202,7 @@ final class LanPrinter {
         this.localAddresses = localAddresses;
         this.connectTimeoutMs = connectTimeoutMs;
         this.readTimeoutMs = readTimeoutMs;
+        this.clockMs = clockMs;
     }
 
     // ---------------------------------------------------------------- the one network guard
@@ -274,6 +315,12 @@ final class LanPrinter {
         return protocol == Protocol.MOONRAKER ? moonrakerState(target, cancelled) : octoprintState(target, cancelled);
     }
 
+    private Reading read(Target target, Protocol protocol, BooleanSupplier cancelled) throws Failure {
+        long sent = clockMs.getAsLong();
+        State state = state(target, protocol, cancelled);
+        return new Reading(state, sent, clockMs.getAsLong());
+    }
+
     private State moonrakerState(Target target, BooleanSupplier cancelled) throws Failure {
         JSONObject info = result(okJson(send(target, "GET", "/printer/info", null, cancelled), "printer info"));
         String klippy = info == null ? "" : info.optString("state");
@@ -351,15 +398,17 @@ final class LanPrinter {
         final Protocol protocol;
         final Staged staged;
         final State observed;
-        private final long boundNanos = System.nanoTime();
+        private final long observedSentMs, observedAnsweredMs;
         private boolean ran;
 
-        private Prepared(String action, Target target, Protocol protocol, Staged staged, State observed) {
+        private Prepared(String action, Target target, Protocol protocol, Staged staged, Reading observed) {
             this.action = action;
             this.target = target;
             this.protocol = protocol;
             this.staged = staged;
-            this.observed = observed;
+            this.observed = observed.state();
+            this.observedSentMs = observed.sentMs();
+            this.observedAnsweredMs = observed.answeredMs();
         }
 
         /** The printer's own path for the uploaded file, as its interface names it. */
@@ -431,24 +480,27 @@ final class LanPrinter {
                 Protocol protocol = detect(target, cancelled);
                 if (protocol == Protocol.MOONRAKER && source.kind() == Kind.STL)
                     throw new Failure("PRINTER_NEEDS_GCODE", "Moonraker printers accept sliced G-code only; slice the STL first");
-                State state = state(target, protocol, cancelled);
-                if (action.equals("print")) requireIdle(protocol, state);
-                return new Prepared(action, target, protocol, stage(source, cancelled), state);
+                Reading reading = read(target, protocol, cancelled);
+                if (action.equals("print")) requireIdle(protocol, reading.state());
+                return new Prepared(action, target, protocol, stage(source, cancelled), reading);
             }
             case "cancel": {
                 exact(args, Set.of("host", "port"));
                 Target target = validateTarget(args.opt("host"), args.opt("port"));
                 Protocol protocol = detect(target, cancelled);
-                State state = state(target, protocol, cancelled);
+                Reading reading = read(target, protocol, cancelled);
+                State state = reading.state();
                 if (!state.running()) throw new Failure("PRINTER_NOT_PRINTING", "The printer is " + state.state() + "; there is no print to cancel");
                 if (!identifiable(protocol, state.job()))
                     throw new Failure("STALE_TARGET", "The running print cannot be identified reliably, so Taku will not cancel it");
                 if (protocol == Protocol.OCTOPRINT && !state.state().equals("printing"))
                     throw new Failure("STALE_TARGET", "OctoPrint cannot tell a paused print from a restarted one, so Taku will not cancel it; resume it or stop it at the printer");
-                if (protocol == Protocol.OCTOPRINT && !pastRestartWindow(state.job()))
-                    throw new Failure("STALE_TARGET", "This print started less than " + Math.round(PRINT_TIME_TOLERANCE_SECONDS)
-                            + " seconds ago, so OctoPrint cannot yet tell it from a restart; try again in a few seconds or stop it at the printer");
-                return new Prepared(action, target, protocol, null, state);
+                double answerSeconds = (reading.answeredMs() - reading.sentMs()) / 1000.0;
+                if (protocol == Protocol.OCTOPRINT && !pastRestartWindow(state.job(), answerSeconds))
+                    throw new Failure("STALE_TARGET", "This print has not yet printed for more than "
+                            + (long) Math.ceil(PRINT_TIME_TOLERANCE_SECONDS + answerSeconds)
+                            + " seconds, so OctoPrint cannot tell it from a restart; try again in a few seconds or stop it at the printer");
+                return new Prepared(action, target, protocol, null, reading);
             }
             default:
                 throw new Failure("INVALID_ARGUMENT", "Unknown printer action");
@@ -472,30 +524,34 @@ final class LanPrinter {
     static final double PRINT_TIME_TOLERANCE_SECONDS = 5;
 
     /**
-     * Whether an OctoPrint print has printed for longer than the tolerance. Before that, a restart of the
-     * same file moments after the card could match the card's print time plus the wall time, so such a
-     * print gets no stop card and a card bound to one never cancels.
+     * Whether an OctoPrint print had printed for longer than the tolerance plus [answerSeconds], the time
+     * its state took to arrive: the printer may have restarted the same file while the answer travelled.
+     * A print the confirmation could not tell from such a restart gets no stop card.
      */
-    private static boolean pastRestartWindow(Job job) {
-        return job.elapsed() > PRINT_TIME_TOLERANCE_SECONDS;
+    private static boolean pastRestartWindow(Job job, double answerSeconds) {
+        return job.elapsed() > PRINT_TIME_TOLERANCE_SECONDS + answerSeconds;
     }
 
     /**
-     * Whether [now] is still the print the card showed as [bound], [waitedSeconds] of wall time later.
+     * Whether [now] is still the print the card showed as [bound]. The two state reads lie at least
+     * [minWaited] seconds apart (from the card read's last answer to this read's first request) and at
+     * most [maxWaited] (from the card read's first request to this read's last answer).
      * Moonraker names the job. OctoPrint has no job id: the same origin and path from the same upload
      * must still be printing (a pause stops the print time, so it cannot be told apart) with a print
-     * time that never went back and advanced by the wall time, within the tolerance. A print of the
-     * same file restarted meanwhile has a print time that is too small, so it is never cancelled; for
-     * that to hold, the card must have shown a print already past the tolerance.
+     * time that never went back and advanced with the wall time, within the tolerance. Any print that
+     * started after the card's printer reading, such as a restart of the same file, has printed for at
+     * most [maxWaited], so a print time not past that plus the tolerance is never cancelled.
      */
-    static boolean sameJob(Protocol protocol, State bound, State now, double waitedSeconds) {
+    static boolean sameJob(Protocol protocol, State bound, State now, double minWaited, double maxWaited) {
         Job before = bound.job(), after = now.job();
         if (!now.running() || !identifiable(protocol, before) || !identifiable(protocol, after)
                 || !before.identity().equals(after.identity()) || !before.id().equals(after.id())) return false;
         if (protocol == Protocol.MOONRAKER) return before.started() == after.started();
-        if (!bound.state().equals("printing") || !now.state().equals("printing") || !pastRestartWindow(before)) return false;
-        double expected = before.elapsed() + waitedSeconds;
-        return after.elapsed() >= before.elapsed() && Math.abs(after.elapsed() - expected) <= PRINT_TIME_TOLERANCE_SECONDS;
+        if (!bound.state().equals("printing") || !now.state().equals("printing")) return false;
+        double printedBefore = before.elapsed(), printedNow = after.elapsed();
+        if (printedNow < printedBefore || printedNow <= maxWaited + PRINT_TIME_TOLERANCE_SECONDS) return false;
+        return printedNow >= printedBefore + minWaited - PRINT_TIME_TOLERANCE_SECONDS
+                && printedNow <= printedBefore + maxWaited + PRINT_TIME_TOLERANCE_SECONDS;
     }
 
     private JSONObject upload(Prepared prepared, BooleanSupplier cancelled) throws Exception {
@@ -522,9 +578,8 @@ final class LanPrinter {
             reply = prepared.protocol == Protocol.MOONRAKER
                     ? sendJson(prepared.target, "/printer/print/start", new JSONObject().put("filename", name), cancelled)
                     : sendJson(prepared.target, "/api/files/local/" + name, new JSONObject().put("command", "select").put("print", true), cancelled);
-        } catch (Failure failure) {
-            if (failure.code.equals("PRINTER_TIMEOUT")) throw outcomeUnknown(prepared, "Starting the print", cancelled);
-            throw failure;
+        } catch (Unanswered unanswered) {
+            throw outcomeUnknown(prepared, "Starting the print", cancelled);
         }
         if (reply.status() == 409) throw new Failure("PRINTER_BUSY", "The printer refused to start because it is busy");
         if (reply.status() != 200 && reply.status() != 204) throw unexpected(reply.status(), "start the print");
@@ -532,9 +587,10 @@ final class LanPrinter {
     }
 
     private JSONObject cancel(Prepared prepared, BooleanSupplier cancelled, Permit permit) throws Exception {
-        State now = state(prepared.target, prepared.protocol, cancelled);
-        double waited = (System.nanoTime() - prepared.boundNanos) / 1e9;
-        if (!sameJob(prepared.protocol, prepared.observed, now, waited))
+        Reading now = read(prepared.target, prepared.protocol, cancelled);
+        double minWaited = (now.sentMs() - prepared.observedAnsweredMs) / 1000.0;
+        double maxWaited = (now.answeredMs() - prepared.observedSentMs) / 1000.0;
+        if (!sameJob(prepared.protocol, prepared.observed, now.state(), minWaited, maxWaited))
             throw new Failure("STALE_TARGET", "The print on the card is no longer the one running; nothing was cancelled");
         permit.check();
         if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped before the cancel was sent");
@@ -543,9 +599,8 @@ final class LanPrinter {
             reply = prepared.protocol == Protocol.MOONRAKER
                     ? sendJson(prepared.target, "/printer/print/cancel", new JSONObject(), cancelled)
                     : sendJson(prepared.target, "/api/job", new JSONObject().put("command", "cancel"), cancelled);
-        } catch (Failure failure) {
-            if (failure.code.equals("PRINTER_TIMEOUT")) throw outcomeUnknown(prepared, "Cancelling the print", cancelled);
-            throw failure;
+        } catch (Unanswered unanswered) {
+            throw outcomeUnknown(prepared, "Cancelling the print", cancelled);
         }
         if (reply.status() == 409) throw new Failure("STALE_TARGET", "The printer had no print to cancel any more");
         if (reply.status() != 200 && reply.status() != 204) throw unexpected(reply.status(), "cancel the print");
@@ -553,6 +608,7 @@ final class LanPrinter {
     }
 
     // A write whose answer never came may still have happened: report what the printer shows once, never retry.
+    // A connection that was never opened sent nothing and stays PRINTER_UNREACHABLE.
     private Failure outcomeUnknown(Prepared prepared, String what, BooleanSupplier cancelled) {
         String seen;
         try {
@@ -560,7 +616,7 @@ final class LanPrinter {
         } catch (Failure unreadable) {
             seen = "Its state could not be read.";
         }
-        return new Failure("PRINT_OUTCOME_UNKNOWN", what + " was not confirmed in time. " + seen
+        return new Failure("PRINT_OUTCOME_UNKNOWN", what + " was sent, but the printer's answer never arrived. " + seen
                 + " Taku did not retry; check the printer before trying again");
     }
 
@@ -911,10 +967,8 @@ final class LanPrinter {
                 status = connection.getResponseCode();
             } catch (Failure failure) {
                 throw failure;
-            } catch (SocketTimeoutException slow) {
-                throw new Failure("PRINTER_TIMEOUT", "The printer at " + checked.label() + " did not answer in time");
             } catch (IOException lost) {
-                throw new Failure("PRINTER_UNREACHABLE", "The connection to the printer at " + checked.label() + " was lost");
+                throw unanswered(checked, lost);
             }
             if (status >= 300 && status < 400)
                 throw new Failure("PRINTER_REDIRECT_REFUSED", "The printer answered with a redirect, which Taku does not follow");
@@ -923,12 +977,10 @@ final class LanPrinter {
             String text;
             try (InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
                 text = in == null ? "" : bounded(in);
-            } catch (SocketTimeoutException slow) {
-                throw new Failure("PRINTER_TIMEOUT", "The printer at " + checked.label() + " did not finish its answer in time");
             } catch (Failure failure) {
                 throw failure;
             } catch (IOException lost) {
-                throw new Failure("PRINTER_UNREACHABLE", "The connection to the printer at " + checked.label() + " was lost");
+                throw unanswered(checked, lost);
             }
             if (text.isBlank()) return new Reply(status, null);
             try {
@@ -940,6 +992,13 @@ final class LanPrinter {
         } finally {
             connection.disconnect();
         }
+    }
+
+    // Once the connection is open the request may have reached the printer, whatever ended the exchange.
+    private static Unanswered unanswered(Target target, IOException lost) {
+        return lost instanceof SocketTimeoutException
+                ? new Unanswered("PRINTER_TIMEOUT", "The printer at " + target.label() + " did not answer in time")
+                : new Unanswered("PRINTER_UNREACHABLE", "The connection to the printer at " + target.label() + " was lost");
     }
 
     private static String bounded(InputStream in) throws IOException {

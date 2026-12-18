@@ -33,6 +33,8 @@ class Printer:
         self.klippy = 'ready'
         self.connected = True
         self.job_origin_hidden = False
+        self.drop_write_reply = False
+        self.job_reply_delay = 0.0
         self.starts = self.cancels = self.uploads = 0
         self.redirect_pending = args.redirect_once
 
@@ -137,6 +139,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def answer_write(self, status, body=None):
+        """Answers a print start or cancel the printer already applied: after --start-delay, or never once
+        drop_write_reply was set (the connection closes without an HTTP answer)."""
+        printer = self.printer
+        with printer.lock:
+            drop, printer.drop_write_reply = printer.drop_write_reply, False
+        if drop:
+            self.close_connection = True
+            return
+        time.sleep(printer.args.start_delay)
+        self.reply(status, body)
+
     def moonraker_error(self, status, message):
         self.reply(status, {'error': {'code': status, 'message': message}})
 
@@ -206,6 +220,10 @@ class Handler(BaseHTTPRequestHandler):
                 printer.connected = bool(command['value'])
             elif action == 'job_origin':
                 printer.job_origin_hidden = bool(command['hidden'])
+            elif action == 'drop_write_reply':
+                printer.drop_write_reply = True
+            elif action == 'slow_job_reply':
+                printer.job_reply_delay = float(command['seconds'])
             else:
                 return self.reply(400, {'error': 'Unknown control action'})
             return self.reply(200, printer.snapshot())
@@ -276,8 +294,7 @@ class Handler(BaseHTTPRequestHandler):
             if printer.klippy != 'ready' or printer.state in ('printing', 'paused'):
                 return self.moonraker_error(409, 'Printer is busy')
             printer.start(name)
-        time.sleep(printer.args.start_delay)
-        self.reply(200, {'result': 'ok'})
+        self.answer_write(200, {'result': 'ok'})
 
     def mr_cancel(self, query):
         printer = self.printer
@@ -288,8 +305,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.moonraker_error(409, 'No print in progress')
             printer.finish('cancelled')
             printer.cancels += 1
-        time.sleep(printer.args.start_delay)
-        self.reply(200, {'result': 'ok'})
+        self.answer_write(200, {'result': 'ok'})
 
     # ---- OctoPrint
 
@@ -314,23 +330,30 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, {'state': {'text': self.op_text(), 'flags': self.op_flags()}, 'temperature': {}})
 
     def op_job(self, query):
+        """The job as it was when the request arrived, answered slow_job_reply seconds later (once)."""
         printer = self.printer
         with printer.lock:
             printer.advance()
-            if not printer.connected:
-                return self.reply(200, {'job': {'file': {'name': None}}, 'progress': {}, 'state': 'Offline'})
-            job = printer.job
-            if not job:
-                return self.reply(200, {'job': {'file': {'name': None, 'path': None, 'origin': None, 'date': None}},
-                                        'progress': {'completion': None, 'printTime': None}, 'state': 'Operational'})
-            printed = printer.print_time()
-            hidden = printer.job_origin_hidden
-            self.reply(200, {'job': {'file': {'name': job['filename'], 'path': None if hidden else job['filename'],
-                                              'origin': None if hidden else 'local',
-                                              'date': job['date'], 'size': job['size']}},
-                             'progress': {'completion': min(100.0, 100 * printed / printer.args.print_seconds),
-                                          'printTime': int(printed), 'printTimeLeft': None},
-                             'state': self.op_text()})
+            body = self.op_job_body()
+            delay, printer.job_reply_delay = printer.job_reply_delay, 0.0
+        time.sleep(delay)
+        self.reply(200, body)
+
+    def op_job_body(self):
+        printer = self.printer
+        if not printer.connected:
+            return {'job': {'file': {'name': None}}, 'progress': {}, 'state': 'Offline'}
+        job = printer.job
+        if not job:
+            return {'job': {'file': {'name': None, 'path': None, 'origin': None, 'date': None}},
+                    'progress': {'completion': None, 'printTime': None}, 'state': 'Operational'}
+        printed = printer.print_time()
+        hidden = printer.job_origin_hidden
+        return {'job': {'file': {'name': job['filename'], 'path': None if hidden else job['filename'],
+                                 'origin': None if hidden else 'local', 'date': job['date'], 'size': job['size']}},
+                'progress': {'completion': min(100.0, 100 * printed / printer.args.print_seconds),
+                             'printTime': int(printed), 'printTimeLeft': None},
+                'state': self.op_text()}
 
     def op_upload(self, query):
         printer = self.printer
@@ -374,8 +397,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409, {'error': 'Printer is not operational or the file cannot be printed'})
             if command.get('print'):
                 printer.start(name)
-        time.sleep(printer.args.start_delay)
-        self.reply(204)
+        self.answer_write(204)
 
     def op_job_command(self, query):
         printer = self.printer
@@ -388,8 +410,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409, {'error': 'Printer is not printing'})
             printer.finish('cancelled')
             printer.cancels += 1
-        time.sleep(printer.args.start_delay)
-        self.reply(204)
+        self.answer_write(204)
 
 
 MOONRAKER = [

@@ -123,7 +123,7 @@ public final class NativeBridgeLanPrinterTest {
         Path model = work.resolve("benchy.gcode");
         Files.writeString(model, "G28\nG1 X10 Y10 F1500\n", StandardCharsets.US_ASCII);
         LanPrinter.setSharedForTest(new LanPrinter(new GeneratedFiles(root, 4, 1 << 20), staging,
-                LanPrinter.DEFAULT_STAGING_BUDGET, true, Set::of, 2000, 5000));
+                LanPrinter.DEFAULT_STAGING_BUDGET, true, Set::of, 2000, 5000, LanPrinter.BOOT_CLOCK));
         NativeBridge.UiVoucherVerifier previous = NativeBridge.uiVoucherVerifier;
         AtomicReference<String> voucher = new AtomicReference<>("");
         NativeBridge.uiVoucherVerifier = (key, thread, turn, decision, supplied) ->
