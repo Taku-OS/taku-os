@@ -23,7 +23,8 @@ import org.commonmark.parser.Parser
 enum class LocalAppKind(val tag: String, val prefix: String, val remindsOnIsland: Boolean) {
   Menu("taku-menu-app:", "taku-menu-app:org.agentos.localapp.menu.m", remindsOnIsland = false),
   // The figurine app kit asks the Assistant to remind the user on the island once the app is
-  // packaged (tooling/app-kit/figurine-app/README.md): that reminder is the island's message.
+  // packaged (tooling/app-kit/figurine-app/README.md); Home asks the Assistant about that reminder
+  // (`figurine/island`) before it opens a card of its own for the reply.
   Figurine("taku-figurine-app:", "taku-figurine-app:org.agentos.localapp.figurine.f", remindsOnIsland = true),
 }
 

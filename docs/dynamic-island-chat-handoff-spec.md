@@ -161,7 +161,29 @@ most once; `handoff` clears when it does.
 | Needs the user (question or approval) | The existing "Taku needs your confirmation" card |
 | Failed | The existing "Taku couldn't finish" card, with Try again when available |
 | Cancelled or stopped outside the card | Nothing; `handoff` clears |
-| Completed with a reply whose app the island reminds the user of (a figurine receipt) | Nothing; `handoff` clears. The app kit's own island reminder, with **View**, is the island's message, and the chat card the way to the app |
+| Completed with a reply whose app the island reminds the user of (a figurine receipt) | The Assistant's ready reminder, with **View**, when it posts one; Home's reply card only if it does not (below) |
+
+A figurine reply leaves the island to the Assistant's ready reminder, whose **View** opens the app,
+and Home asks the Assistant which of the two the island shows: `figurine/island` with
+`{package}` answers `{island}`, one of `pending` (not posted yet), `reminder` (posted), `viewed`
+(posted and opened) or `card` (the Assistant leaves the island to Home). Home asks once a second
+from when it first sees the reply finished (`assistant/get` reports the package as
+`handoffReminder`):
+
+| Answer | Home |
+| --- | --- |
+| `reminder` or `viewed` | Shows nothing; `handoff` clears |
+| `card` | Reveals the reply card |
+| `pending`, or `BUSY` / `GATEWAY_UNAVAILABLE`, before 10 s | Asks again |
+| `pending`, `BUSY` or `GATEWAY_UNAVAILABLE` at 10 s | Claims the island: `figurine/island` with `{package, claim: true}` makes the Assistant settle it for good and answers as above, so a reminder posted at that moment still wins |
+| `UNSUPPORTED_ACTION` or `UNKNOWN_METHOD` (an Assistant without the method), or any other answer | Reveals the reply card at once |
+
+The 10 s run on Home's own clock, so a reminder that stays `pending` cannot keep Home waiting. A claim
+the gateway could not take (`BUSY`, `GATEWAY_UNAVAILABLE`) is tried again after 0.5, 1 and 2 s;
+if the fourth also fails, Home reveals its card although the Assistant never recorded the claim, and
+an Assistant that comes back may still post its reminder: two messages for one reply rather than
+none. A menu reply is any other reply: its card opens at once. A wait ends with the handoff, so a
+reclaim, new Home input or another handoff stops it, and a late answer changes nothing.
 
 The reveal sets `island = Expanded` and increments `expansionRequest`, the same explicit
 expansion Home already uses. It does **not** use the protocol's `alert` flag: an alert card

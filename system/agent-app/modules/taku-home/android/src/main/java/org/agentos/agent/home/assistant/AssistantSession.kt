@@ -182,6 +182,9 @@ class AssistantSession private constructor(private val context: Context, private
   private var adoptBaseline = false
   private var streamJob: Job? = null
   private var pollJob: Job? = null
+  /** Waits for the figurine reminder of [reminderHandoff]; any other handoff, or none, cancels it. */
+  private var reminderJob: Job? = null
+  private var reminderHandoff: Handoff? = null
   private var voiceJob: Job? = null
   private var liveLaunchJob: Job? = null
   private var handoffOperation: Long? = null
@@ -341,6 +344,7 @@ class AssistantSession private constructor(private val context: Context, private
   private fun watchHandoff() {
     scope.launch {
       flow.collect { s ->
+        followReminder(s.handoff)
         val movedOn = s.entry != EntryMode.None || live.snapshot?.open == true
         if (s.revealPending && movedOn) flow.update { it.copy(revealPending = false) }
         val handoff = s.handoff ?: return@collect
@@ -351,7 +355,7 @@ class AssistantSession private constructor(private val context: Context, private
         // Status polling stops when the stream first shows an older, finished turn; a question
         // asked later in this turn only arrives through it.
         if (s.working && s.threadId == handoff.threadId) ensurePolling(handoff.threadId)
-        val step = IslandHandoff.step(handoff, s.threadId, s.turn, s.task, s.taskId, s.error)
+        val step = IslandHandoff.step(handoff, s.threadId, s.turn, s.task, s.taskId, s.error, android.os.SystemClock.elapsedRealtime())
         when (step.outcome) {
           IslandHandoff.Outcome.WAIT -> flow.update { current ->
             if (current.handoff != handoff) current
@@ -359,14 +363,54 @@ class AssistantSession private constructor(private val context: Context, private
             else current.copy(handoff = step.handoff,
               island = if (current.buildingApp && current.island == IslandMode.Hidden) IslandMode.Collapsed else current.island)
           }
-          IslandHandoff.Outcome.DROP -> flow.update { if (it.handoff == handoff) it.copy(handoff = null) else it }
-          IslandHandoff.Outcome.REVEAL -> flow.update { current ->
-            if (current.handoff != handoff) current
-            else current.copy(handoff = null, revealPending = true, island = IslandMode.Expanded,
-              expansionRequest = ++expansionSequence)
-          }
+          else -> settleHandoff(handoff, step.outcome)
         }
       }
+    }
+  }
+
+  /** Ends [handoff] with [outcome] (drop or reveal) unless another handoff, or none, replaced it meanwhile. */
+  private fun settleHandoff(handoff: Handoff, outcome: IslandHandoff.Outcome) = flow.update { current ->
+    when {
+      current.handoff != handoff -> current
+      outcome == IslandHandoff.Outcome.REVEAL -> current.copy(handoff = null, revealPending = true,
+        island = IslandMode.Expanded, expansionRequest = ++expansionSequence)
+      else -> current.copy(handoff = null)
+    }
+  }
+
+  /**
+   * Starts waiting for [handoff]'s figurine reminder once it has one, and stops the wait of any
+   * handoff that is no longer the session's. The wait's answer settles only the exact handoff (thread,
+   * turn and package) it started for, so a late one changes nothing after a reclaim or a new handoff.
+   */
+  private fun followReminder(handoff: Handoff?) {
+    val waiting = handoff?.takeIf { it.reminder != null }
+    if (waiting == reminderHandoff) return
+    reminderJob?.cancel()
+    reminderHandoff = waiting
+    val reminder = waiting?.reminder ?: return
+    reminderJob = scope.launch {
+      val outcome = awaitIslandReminder(reminder, { claim -> askIsland(reminder.packageName, claim) },
+        android.os.SystemClock::elapsedRealtime)
+      settleHandoff(waiting, outcome)
+    }
+  }
+
+  /** The Assistant's `figurine/island` for [packageName]; failures come back as their gateway code. */
+  private suspend fun askIsland(packageName: String, claim: Boolean): IslandHandoff.IslandAnswer = withContext(Dispatchers.IO) {
+    val params = JSONObject().put("package", packageName)
+    if (claim) params.put("claim", true)
+    try {
+      IslandHandoff.IslandAnswer.Island(gateway.call("figurine/island", params).optString("island"))
+    } catch (e: GatewayException) {
+      Log.w(TAG, "figurine island: ${e.code}")
+      IslandHandoff.IslandAnswer.Failure(e.code)
+    } catch (e: java.io.IOException) {
+      // A large answer's result stream that could not be read: the gateway may serve the next one.
+      IslandHandoff.IslandAnswer.Failure("GATEWAY_UNAVAILABLE")
+    } catch (e: org.json.JSONException) {
+      IslandHandoff.IslandAnswer.Failure("INVALID_RESPONSE")
     }
   }
 
@@ -2337,6 +2381,7 @@ class AssistantSession private constructor(private val context: Context, private
       .put("threadId", s.threadId ?: JSONObject.NULL).put("activityId", s.activityId ?: JSONObject.NULL)
       .put("buildingApp", s.buildingApp).put("appBuildTurnId", s.appBuildTurnId ?: JSONObject.NULL)
       .put("handoff", s.handoff != null).put("handoffTurnId", s.handoff?.turnId ?: JSONObject.NULL)
+      .put("handoffReminder", s.handoff?.reminder?.packageName ?: JSONObject.NULL)
       .put("revealPending", s.revealPending)
       .put("working", s.working).put("needsUser", s.needsUser).put("online", s.online)
       .put("pending", s.pending ?: JSONObject.NULL).put("task", s.task ?: JSONObject.NULL).put("error", s.error ?: JSONObject.NULL)
