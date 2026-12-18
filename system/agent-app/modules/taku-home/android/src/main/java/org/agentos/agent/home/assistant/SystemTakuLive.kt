@@ -14,6 +14,8 @@ import android.view.accessibility.AccessibilityEvent
 import org.agentos.live.TakuLiveHost
 import org.agentos.live.handoff.Handoff
 import org.agentos.live.handoff.HandoffPairing
+import org.agentos.live.handoff.readyForStandby
+import org.agentos.live.handoff.transferPeer
 import org.agentos.live.TakuLivePanelActivity
 import org.agentos.live.recording.RecordingState
 import org.agentos.live.data.TakuLiveSettings
@@ -77,7 +79,7 @@ internal object SystemTakuLive {
     else -> null
   }
 
-  fun open(context: Context, settings: Boolean = false, devices: Boolean = false): String? {
+  fun open(context: Context, settings: Boolean = false, devices: Boolean = false, standby: Boolean = false): String? {
     check(Looper.myLooper() == Looper.getMainLooper())
     blocked(context)?.let { return it }
     return try {
@@ -85,6 +87,7 @@ internal object SystemTakuLive {
       context.startActivity(Intent(context, TakuLivePanelActivity::class.java)
         .putExtra(TakuLivePanelActivity.EXTRA_OPEN_SETTINGS, settings)
         .putExtra(TakuLivePanelActivity.EXTRA_DEVICES, devices)
+        .putExtra(TakuLivePanelActivity.EXTRA_STANDBY, standby)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
       null
     } catch (_: RuntimeException) { "UNAVAILABLE" }
@@ -248,6 +251,7 @@ internal object SystemTakuLive {
       put("phase", when {
         !running.value -> "IDLE"
         paused && pauseSource != null -> "PAUSED"
+        host?.controller?.waitingForHandoff == true -> "STANDBY"
         else -> state?.phase?.name ?: "CONNECTING"
       })
       put("micMuted", host?.backgroundSince?.value == null || state?.micMuted != false)
@@ -268,38 +272,48 @@ internal object SystemTakuLive {
     }
   }
 
-  private fun handoff(context: Context, args: JSONObject) {
-    val action = args.opt("action") as? String ?: throw AssistantException("INVALID_ARGUMENT", "action required")
-    if (args.keys().asSequence().any { it !in setOf("action", "sessionId") })
-      throw AssistantException("INVALID_ARGUMENT", "Use the secure panel for pairing credentials and microphone forwarding")
-    if (action == "panel") {
-      open(context, devices = true)?.let { throw AssistantException(it, "Cannot open device controls") }
-      return
-    }
-    if ((running.value || args.has("sessionId")) && args.opt("sessionId") != id)
-      throw AssistantException("SESSION_CHANGED", "Expected session does not match the active one")
+  /** Only this trusted provider operation can return an invitation, never the ordinary snapshot. */
+  private fun handoff(context: Context, args: JSONObject): JSONObject {
+    val request = TakuLiveHandoffRequest.parse(args, id)
     val state = Handoff.state.value
-    when (action) {
-      "connect" -> if (!HandoffPairing.activate(context, "", mic = false))
-        throw AssistantException("PAIRING_REQUIRED", "Unlock, end Live and pair in the device panel first")
-      "disconnect", "forget" -> HandoffPairing.disconnect(context, forget = action == "forget")
+    fun unavailable(): Nothing = throw AssistantException("UNAVAILABLE", "Handoff is not ready for this action")
+    if (state.enabled && args.has("mic") && request.mic != Handoff.wantsMic)
+      throw AssistantException("INVALID_ARGUMENT", "Microphone consent applies to the initial connection only")
+    when (request.action) {
+      "panel" -> open(context, devices = true)?.let { throw AssistantException(it, "Cannot open device controls") }
+      "standby" -> {
+        // The caller may ask to show consent. Only the user can accept the new Live session.
+        if (running.value || !state.readyForStandby) unavailable()
+        open(context, standby = true)?.let { throw AssistantException(it, "Cannot open standby confirmation") }
+      }
+      "invite" -> if (!HandoffPairing.invite(context, request.mic)) unavailable()
+      "getInvite" -> {
+        if (running.value || !ScreenState.usable(context) || !state.inviting || state.inviteCode.isEmpty()) unavailable()
+        return JSONObject().put("inviteCode", state.inviteCode)
+      }
+      "cancelInvite" -> if (state.inviting) Handoff.cancelInvite()
+      "pair", "connect" -> if (!HandoffPairing.activate(context, request.code, request.mic))
+        throw AssistantException("PAIRING_REQUIRED", "Unlock, allow LAN access, end Live and check the pairing")
+      "disconnect", "forget" -> HandoffPairing.disconnect(context, forget = request.action == "forget")
       "stop" -> Handoff.stop()
       "reclaim" -> {
-        if (!ScreenState.usable(context) || state.role !in listOf("paused", "standby"))
-          throw AssistantException("UNAVAILABLE", "Not ready to reclaim")
+        if (!ScreenState.usable(context) || !state.meshReady || state.error == "uncertain" ||
+          state.role !in listOf("paused", "standby")) unavailable()
         Handoff.reclaim()
       }
-      "transfer" -> if (!ScreenState.usable(context) || !Handoff.transfer())
-        throw AssistantException("UNAVAILABLE", "Not ready to transfer")
-      else -> throw AssistantException("INVALID_ARGUMENT", "Unknown handoff action")
+      "transfer" -> {
+        val peer = state.transferPeer(request.targetId) ?: unavailable()
+        if (!ScreenState.usable(context) || !Handoff.transfer(targetId = peer.id)) unavailable()
+      }
     }
+    return snapshot(context)
   }
 
   /** Never accepts session credentials, screen data, prompts or input commands over IPC. */
   fun call(context: Context, method: String, args: JSONObject): JSONObject {
     when (method) {
       "assistant/taku-live-get" -> Unit
-      "assistant/taku-live-handoff" -> handoff(context, args)
+      "assistant/taku-live-handoff" -> return handoff(context, args)
       "assistant/taku-live-configure" -> configure(context, TakuLiveOptions.parse(args))
       "assistant/taku-live-open" -> open(context)?.let { throw AssistantException(it, "Cannot open realtime controls") }
       "assistant/taku-live-stop", "assistant/taku-live-set-mic" -> {

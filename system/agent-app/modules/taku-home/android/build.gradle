@@ -64,6 +64,8 @@ dependencies {
     exclude group: 'androidx.camera', module: 'camera-video'
   }
   implementation 'com.google.mlkit:barcode-scanning:17.3.0'
+  // Generate a local invitation QR without sending pairing credentials to a service.
+  implementation 'com.google.zxing:core:3.5.3'
   implementation platform('androidx.compose:compose-bom:2026.09.00')
   implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0'
   implementation 'com.squareup.okhttp3:okhttp:4.12.0'

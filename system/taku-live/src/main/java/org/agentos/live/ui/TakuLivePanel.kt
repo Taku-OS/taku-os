@@ -89,11 +89,13 @@ internal data class PanelState(
     val settingsOpen: Boolean = false,
     /** Asking for the consent that a start needs. */
     val confirming: Boolean = false,
+    val confirmingStandby: Boolean = false,
     /** Agreed; waiting out a second tap. */
     val starting: Boolean = false,
     val previewing: Boolean = false,
     val recording: RecordingState = RecordingState.Off,
     val handoffLabel: String = HANDOFF_TITLE,
+    val waitingForHandoff: Boolean = false,
 ) {
     /** The chosen backend has what it bills, if it bills anything. */
     val hasAccount get() =
@@ -193,7 +195,7 @@ internal fun TakuLivePanel(
                 PanelText(
                     state.handoffLabel,
                     TakuTheme.type.bodyMd,
-                    Modifier.widthIn(max = 136.dp).clip(CircleShape).background(PanelColors.card)
+                    Modifier.widthIn(max = 158.dp).clip(CircleShape).background(PanelColors.card)
                         .clickable(role = Role.Button, onClick = actions::openHandoff)
                         .padding(horizontal = TakuSpacing.md, vertical = TakuSpacing.sm),
                     maxLines = 1,
@@ -270,15 +272,20 @@ private fun Running(
     actions: PanelActions,
 ) {
     val session = state.session
-    val connecting = session.phase == SessionPhase.CONNECTING
+    val waiting = state.waitingForHandoff
+    val connecting = !waiting && session.phase == SessionPhase.CONNECTING
     StartOrb(
         mode = if (connecting) OrbMode.BUSY else OrbMode.PAUSED,
-        label = if (connecting) "正在连接" else "继续共享",
+        label = if (waiting) "继续待命" else if (connecting) "正在连接" else "继续共享",
         onClick = actions::resume,
     )
     Headline(
-        title = if (connecting) "正在连接" else "已暂停",
-        detail = if (connecting) "连震两下后就可以说话" else "点一下回到应用，继续共享画面和声音",
+        title = if (waiting) "本机待命中" else if (connecting) "正在连接" else "已暂停",
+        detail = when {
+            waiting -> "点一下回到应用，接手后才会共享本机画面"
+            connecting -> "连震两下后就可以说话"
+            else -> "点一下回到应用，继续共享画面和声音"
+        },
     )
     (state.recording as? RecordingState.Running)?.let { Filming(it.since) }
     Spacer(Modifier.size(TakuSpacing.xl))
@@ -490,7 +497,13 @@ private fun StartConsent(
         contentAlignment = Alignment.BottomCenter,
     ) {
         Sheet {
-            PanelText("开始共享屏幕？", TakuTheme.type.headingLg)
+            val standby = state.confirmingStandby
+            PanelText(if (standby) "加入 Live 待命？" else "开始共享屏幕？", TakuTheme.type.headingLg)
+            if (standby) Term(
+                "接手后才会共享",
+                "待命时不会共享屏幕或收音。已配对设备交接任务后，本机会自动开始共享" +
+                    (if (mic) "主屏和麦克风。" else "主屏，麦克风保持关闭。"),
+            )
             val backend = state.settings.backend
             Term(
                 "会发送给${backend.spacedRecipient}",
@@ -506,7 +519,7 @@ private fun StartConsent(
             Term("助手可以", ABILITIES)
             Term("随时结束", "$ENDING。共享时屏幕边缘会亮起光环。${backend.cost}")
             // A long press always talks, so a session without the microphone does not offer it.
-            if (mic) {
+            if (mic && !standby) {
                 Column(Modifier.clip(RoundedCornerShape(TakuRadius.card)).background(TakuTheme.colors.fillSubtle)) {
                     SwitchRow("以后$LONG_PRESS_TITLE", always, { always = it }, detail = longPressNotice(backend).takeIf { always })
                 }
@@ -514,8 +527,8 @@ private fun StartConsent(
             Row(horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm)) {
                 PanelButton("取消", actions::decline, Modifier.weight(1f), PanelButtonStyle.QUIET, enabled = !state.starting)
                 PanelButton(
-                    if (state.starting) "正在开始" else "同意并开始",
-                    { actions.agree(always && mic) },
+                    if (state.starting) "正在开始" else if (standby) "同意并待命" else "同意并开始",
+                    { actions.agree(always && mic && !standby) },
                     Modifier.weight(1f),
                     enabled = !state.starting,
                 )

@@ -56,7 +56,7 @@ class HomeAssistantProvider : ContentProvider() {
     val identity = Binder.clearCallingIdentity()
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
-      val p = parsed ?: JSONObject(arg)
+      val p = parsed ?: JSONObject(arg.orEmpty())
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.
@@ -205,7 +205,9 @@ class HomeAssistantProvider : ContentProvider() {
     } catch (e: GatewayException) {
       out.putString("result", JSONObject().put("ok", false).put("code", e.code).put("message", e.message).toString())
     } catch (e: Exception) {
-      out.putString("result", JSONObject().put("ok", false).put("code", "INVALID_ARGUMENT").put("message", e.message ?: e.javaClass.simpleName).toString())
+      // Android JSON errors may include the raw input. Pairing arguments can carry credentials.
+      val detail = if (method == "assistant/taku-live-handoff") "Invalid handoff request" else e.message ?: e.javaClass.simpleName
+      out.putString("result", JSONObject().put("ok", false).put("code", "INVALID_ARGUMENT").put("message", detail).toString())
     } finally {
       Binder.restoreCallingIdentity(identity)
     }

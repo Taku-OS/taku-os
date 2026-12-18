@@ -20,6 +20,10 @@ import org.agentos.live.data.TakuLiveSettings
 import org.agentos.live.data.LiveBackend
 import org.agentos.live.handoff.Handoff
 import org.agentos.live.handoff.LiveHandoff
+import org.agentos.live.handoff.macRelay
+import org.agentos.live.handoff.ownerName
+import org.agentos.live.handoff.acceptsStandbyConsent
+import org.agentos.live.handoff.readyForTransfer
 import org.agentos.live.data.Spending
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.local.LocalBackend
@@ -99,8 +103,9 @@ class TakuLiveController(
         canUseMic = { microphoneProblem() == null },
         onMute = { muted -> mutableSession.value = mutableSession.value.copy(micMuted = muted) },
         endFromPeer = { endSession() },
-        rejected = { activeSession?.notices?.trySend("[Taku] Mac declined the transfer. Do not retry. Ask the user how to proceed.") },
+        rejected = { activeSession?.notices?.trySend("[Taku] The selected device declined the transfer. Do not retry. Ask the user how to proceed.") },
     )
+    val waitingForHandoff get() = handoff.standby && isSessionActive()
     val visibleMarkCount get() = activeSession?.markCount ?: 0
     val micSignal get() = activeSession?.hasMicSignal == true
 
@@ -242,6 +247,7 @@ class TakuLiveController(
 
     fun startOrFollowUp(
         prompt: String?,
+        standbyOwner: String? = null,
         returnToSharedApp: () -> Unit,
     ) {
         val clean = prompt?.trim().orEmpty()
@@ -258,8 +264,18 @@ class TakuLiveController(
             returnToSharedApp()
             return
         }
-        if (Handoff.state.value.enabled && Handoff.state.value.role != "host") {
-            showProblem("请点右上角的设备状态，连接 Mac 并切回本机，或断开连接。")
+        val group = Handoff.state.value
+        val joinStandby = standbyOwner != null
+        if (joinStandby && !group.acceptsStandbyConsent(standbyOwner, clean)) {
+            showProblem("控制设备已变更，请重新确认加入待命。")
+            return
+        }
+        if (!joinStandby && group.enabled && !group.readyForTransfer) {
+            showProblem("请点右上角的设备状态，等设备连上后切回本机，或加入 Live 待命。")
+            return
+        }
+        if (group.inviting || group.connecting) {
+            showProblem("请先完成配对或取消邀请。")
             return
         }
         if (Handoff.state.value.enabled && settings.current.backend != LiveBackend.SKYDIVE) {
@@ -289,7 +305,7 @@ class TakuLiveController(
         val pressed = SystemClock.elapsedRealtime()
         warmUp(connect = true)
         SystemTakuLive.changed(true)
-        handoff.start(scope)
+        handoff.start(scope, joinStandby)
         mutableSession.value =
             SessionUiState(
                 active = true,
@@ -312,10 +328,15 @@ class TakuLiveController(
                             )
                         return@launch
                     }
-                    val consent = askToFilm()
-                    var first = true
+                    // A user-approved standby only holds the foreground service. No capture,
+                    // microphone, film or model session exists until ownership actually arrives.
+                    val consent = if (joinStandby) null else askToFilm()
+                    var first = !joinStandby
                     var result: SessionResult
-                    var goal = clean
+                    var goal = if (joinStandby) {
+                        returnToSharedApp()
+                        handoff.next() ?: return@launch
+                    } else clean
                     while (true) {
                         val session = createSession(log, resumed = !first)
                         val agent = SkydiveAgent(session, log = log)
@@ -453,11 +474,16 @@ class TakuLiveController(
         val remote = Handoff.state.value
         if (handoff.standby) {
             return NotificationSnapshot(
-                title = if (remote.role == "standby") "Taku Live · ${remote.peer} 正在操作" else "Taku Live · 正在交接",
-                details = if (state.micMuted || paused) "手机画面与语音已暂停" else "仅转发手机麦克风至已配对的 Mac",
+                title = when {
+                    remote.error == "uncertain" -> "Taku Live · 控制权待确认"
+                    remote.role == "standby" -> "Taku Live · ${remote.ownerName().ifBlank { "其他设备" }} 正在操作"
+                    else -> "Taku Live · 正在交接"
+                },
+                details = if (state.micMuted || paused || !remote.macRelay || !wantsMicrophone())
+                    "手机画面与语音已暂停" else "仅转发手机麦克风至已配对的 Mac",
                 pausedInApp = paused,
-                micMuted = paused || state.micMuted,
-                canToggleMic = remote.mic && wantsMicrophone(),
+                micMuted = paused || state.micMuted || !remote.macRelay || !wantsMicrophone(),
+                canToggleMic = remote.macRelay && wantsMicrophone(),
             )
         }
         val title =

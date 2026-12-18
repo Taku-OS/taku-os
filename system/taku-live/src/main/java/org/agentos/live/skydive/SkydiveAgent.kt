@@ -467,13 +467,15 @@ class SkydiveAgent(
 
                         ScreenCommand.Devices -> {
                             kind = "devices"
-                            session.note(if (session.abilities.handoff) "This phone (host); paired Mac (standby)" else "Only this phone")
+                            session.note(session.abilities.devices)
                         }
 
                         is ScreenCommand.Handoff -> {
                             kind = "handoff"
                             why = BY_HAND.takeIf { byHand }
-                            succeeded = why == null && act("handoff", "Transfer to Mac") { session.handoff(action.app, action.context) }
+                            succeeded = why == null && act("handoff", "Transfer to ${action.target}") {
+                                session.handoff(action.target, action.app, action.context)
+                            }
                         }
 
                         is ScreenCommand.Say -> {

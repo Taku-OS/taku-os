@@ -54,7 +54,7 @@ internal sealed interface ScreenCommand {
 
     data object Devices : ScreenCommand
 
-    data class Handoff(val app: String, val context: String) : ScreenCommand
+    data class Handoff(val target: String, val app: String, val context: String) : ScreenCommand
 
     data class Say(
         val text: String,
@@ -294,16 +294,19 @@ internal class SkydiveCommands(
                 ScreenCommand.Devices
             }
             "handoff" -> {
-                if (!rest.substringBefore(' ').equals("mac", ignoreCase = true)) throw SkydiveRejected("target must be mac")
+                val target = rest.substringBefore(' ').lowercase()
+                if (!target.matches(Regex("mac|8300|(?:pixel|phone)(?:-[a-z0-9_-]{4})?"))) {
+                    throw SkydiveRejected("choose one target from @taku devices")
+                }
                 val next = rest.substringAfter(' ', "").trim()
                 if (next.contains(LOCAL_COMMAND, ignoreCase = true)) throw SkydiveRejected("no nested commands")
                 if (next.startsWith("open ", ignoreCase = true)) {
                     val app = next.drop(5).trim()
                     if (app.length !in 1..80 || app.any { it.isISOControl() }) throw SkydiveRejected("invalid app name")
-                    ScreenCommand.Handoff(app, "")
+                    ScreenCommand.Handoff(target, app, "")
                 } else {
                     if (next.length > 1500 || next.equals("open", ignoreCase = true)) throw SkydiveRejected("invalid handoff")
-                    ScreenCommand.Handoff("", next)
+                    ScreenCommand.Handoff(target, "", next)
                 }
             }
             "say" -> ScreenCommand.Say(argument(1_000, "@taku say needs the words to speak"))

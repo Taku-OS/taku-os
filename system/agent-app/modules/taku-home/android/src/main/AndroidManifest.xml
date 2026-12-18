@@ -20,6 +20,9 @@
   <!-- The system assistant owns this mode. Only the user starts a screen session. -->
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <!-- Local peer connections and multicast discovery. Neither permission enables capture. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+  <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <!-- Taku Live's optional session recording (off by default): MediaProjection, the user's consent per session. -->
@@ -88,6 +91,8 @@
     <activity android:name="org.agentos.live.recording.FilmConsentActivity" android:exported="false"
       android:excludeFromRecents="true" android:taskAffinity="org.agentos.agent.takulive.film"
       android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    <service android:name="org.agentos.live.handoff.HandoffConnectionService"
+      android:exported="false" android:foregroundServiceType="connectedDevice" />
     <service android:name="org.agentos.live.service.TakuLiveService"
       android:exported="false" android:foregroundServiceType="specialUse|shortService|microphone|mediaProjection">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

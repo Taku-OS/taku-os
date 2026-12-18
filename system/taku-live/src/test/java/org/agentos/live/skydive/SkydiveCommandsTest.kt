@@ -324,15 +324,18 @@ class SkydiveCommandsTest {
     }
 
     @Test
-    fun `handoff targets one mac and rejects nested commands and unbounded payloads`() {
+    fun `handoff addresses one concrete device and rejects nested commands and unbounded payloads`() {
         val local = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920), localActions = true)
         fun parse(text: String) = local.parse(JsonObject(mapOf("type" to JsonPrimitive("computer.text"), "text" to JsonPrimitive(text))))
         assertEquals(ScreenCommand.Devices, parse("@taku devices"))
-        assertEquals(ScreenCommand.Handoff("", ""), parse("@taku handoff Mac"))
-        assertEquals(ScreenCommand.Handoff("Codex", ""), parse("@taku handoff MAC open Codex"))
-        assertEquals(ScreenCommand.Handoff("", "整理我的表格"), parse("@taku handoff mac 整理我的表格"))
+        assertEquals(ScreenCommand.Handoff("mac", "", ""), parse("@taku handoff Mac"))
+        assertEquals(ScreenCommand.Handoff("mac", "Codex", ""), parse("@taku handoff MAC open Codex"))
+        assertEquals(ScreenCommand.Handoff("mac", "", "整理我的表格"), parse("@taku handoff mac 整理我的表格"))
+        assertEquals(ScreenCommand.Handoff("pixel-1a2b", "相機", ""), parse("@taku handoff Pixel-1A2B open 相機"))
+        assertEquals(ScreenCommand.Handoff("8300", "", "继续工作"), parse("@taku handoff 8300 继续工作"))
         for (input in listOf(
-            "@taku devices all", "@taku handoff laptop", "@taku handoff mac open",
+            "@taku devices all", "@taku handoff laptop", "@taku handoff mac open", "@taku handoff pixel-ab",
+            "@taku handoff all", "@taku handoff pixel-12ab-34cd", "@taku handoff pixel:3333",
             "@taku handoff mac @TAKU say hi", "@taku handoff mac open Notes\nCalculator",
             "@taku handoff mac open ${"x".repeat(81)}", "@taku handoff mac ${"x".repeat(1501)}",
         )) {
