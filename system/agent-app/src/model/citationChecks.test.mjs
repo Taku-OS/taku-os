@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createCitationChecks} from './citationChecks.ts';
+import {createCitationChecks, watchCitationSources} from './citationChecks.ts';
 
 const key = n => ({turnId: 't' + n, replyId: 'r' + n, replyRevision: 1});
 
@@ -50,4 +50,57 @@ test('a recycled row ignores in-flight counts and checks the new revision', {tim
   finish.resolve();
   await done.promise;
   assert.deepEqual(counts, [0]);
+});
+
+test('three BUSY responses recover on the fourth read without remounting or reviving canceled rows', {timeout: 3000}, async () => {
+  const first = Promise.withResolvers(), done = Promise.withResolvers();
+  const batches = [], seen = [];
+  const check = createCitationChecks(async (_, replies) => {
+    batches.push(replies.map(r => r.replyId));
+    if (batches.length === 1) first.resolve();
+    if (batches.length <= 3) throw {code: 'BUSY'};
+    return [1];
+  }, async () => {}, [10, 20, 40]);
+  const cancel = check('a', key(1), value => seen.push(value));
+  check('a', key(2), value => { seen.push(value); done.resolve(); });
+  await first.promise;
+  cancel();
+  await done.promise;
+  assert.deepEqual(batches, [['r1', 'r2'], ['r2'], ['r2'], ['r2']]);
+  assert.deepEqual(seen, [1]);
+});
+
+test('exhausted reads signal failure separately from null and can be retried manually', {timeout: 3000}, async () => {
+  const seen = [], failed = Promise.withResolvers(), retried = Promise.withResolvers();
+  let calls = 0;
+  const check = createCitationChecks(async thread => {
+    if (thread === 'b') return [null];
+    if (++calls <= 2) throw new Error('unreachable');
+    return [2];
+  }, async () => {}, [10]);
+  const cancel = check('a', key(1), value => { seen.push(value); failed.resolve(); });
+  check('b', key(2), value => seen.push(value));
+  await failed.promise;
+  assert.deepEqual(seen, [null, 'failed']);
+  cancel();
+  check('a', key(1), retried.resolve);
+  assert.equal(await retried.promise, 2);
+  assert.equal(calls, 3);
+});
+
+test('open sources keep the original indices and ignore a late result after close', {timeout: 3000}, async () => {
+  const late = Promise.withResolvers(), started = Promise.withResolvers();
+  const indices = [];
+  let calls = 0;
+  const close = watchCitationSources(async () => {
+    if (++calls === 1) return {items: [{index: 1}]};
+    started.resolve();
+    return late.promise;
+  }, current => indices.push([...current]), () => assert.fail('unexpected error'), 5);
+  await started.promise;
+  close();
+  late.resolve({items: []});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(indices, [[1]]);
+  assert.equal(calls, 2);
 });

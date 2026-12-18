@@ -118,6 +118,17 @@ final class MemoryStore extends SQLiteOpenHelper {
  /** Only the first-party reader can use per-entry grants. An allow decision never
   * changes queryEnabled or expands access to old captures, profiles, or graphs. */
  synchronized JSONObject agentQuery(String method, JSONObject p) throws Exception {
+    JSONObject result = agentResult(method, p);
+    // Mark only first-party tool results, under the same lock as the read.
+    if (method.equals("get")) immediate.markCitationEligibility(result);
+    if (method.equals("search")) {
+        JSONArray items = result.getJSONArray("items");
+        for (int i = 0; i < items.length(); i++) immediate.markCitationEligibility(items.getJSONObject(i));
+    }
+    return result;
+ }
+
+ private JSONObject agentResult(String method, JSONObject p) throws Exception {
     if (method.equals("context")) {
         prune();
         return immediate.context(bounded(p.optString("text").strip(), 500));

@@ -346,6 +346,18 @@ public final class StoreTests extends Instrumentation {
   return s.agentQuery("context",new JSONObject().put("text",question));
  }
 
+ void toolEligibility(MemoryStore s,String id,String query,boolean eligible) throws Exception {
+  JSONObject entry=s.agentQuery("get",new JSONObject().put("id",id));
+  check(entry.getBoolean("citationEligible")==eligible,"get citation policy for "+id);
+  JSONArray items=s.agentQuery("search",new JSONObject().put("query",query)).getJSONArray("items");
+  JSONObject found=null;
+  for(int i=0;i<items.length();i++)if(id.equals(items.getJSONObject(i).optString("id")))found=items.getJSONObject(i);
+  check(found!=null && found.getBoolean("citationEligible")==eligible,"search citation policy for "+id);
+  JSONObject ref=new JSONObject().put("id",id).put("revision",entry.getInt("revision"));
+  JSONArray resolved=s.citation(new JSONObject().put("refs",new JSONArray().put(ref)).put("action","check")).getJSONArray("items");
+  check((resolved.length()==1)==eligible,"tool flag agrees with live resolver for "+id);
+ }
+
  void immediateRecall(MemoryStore s) throws Exception {
   String prompt="甲店安静，乙店有现场演出，两家价格、距离和评分相同。今天吃饭选哪家？";
   String quiet="我选餐厅时一贯喜欢安静的环境，不喜欢现场演出。";
@@ -369,6 +381,7 @@ public final class StoreTests extends Instrumentation {
   JSONObject grant=new JSONObject(local.toString()).put("action","use").put("allowUse",true);
   JSONObject shared=s.explicitAction("explicitManage",grant,true);
   String id=shared.getString("id");
+  toolEligibility(s,id,"餐厅",true);
   for(String text:List.of(prompt,paraphrase,"晚饭去哪里合适？")){
    JSONObject view=context(s,text);
    check(!view.has("board")&&!view.has("profile"),"per-entry grant never opens the library");
@@ -422,6 +435,7 @@ public final class StoreTests extends Instrumentation {
   check(context(s,prompt).getJSONObject("profile").getString("text").contains(quiet),"relevant profile facts retained");
   check(!context(s,unrelated).toString().contains(quiet),"irrelevant profile facts withheld");
   s.configure(new JSONObject().put("agentProfile",false));
+  toolEligibility(s,earlier,prompt,false);
   JSONObject off=context(s,prompt);
   check(!off.has("profile")&&off.getJSONArray("items").length()==0,"profile opt-out also suppresses automatic chat");
   check(off.getLong("revokedAt")>0,"withdrawal marker available");
@@ -438,6 +452,8 @@ public final class StoreTests extends Instrumentation {
   JSONObject memory=s.explicitAction("explicitSave",manual.put("operationId","citation")
           .put("text","I always prefer quiet restaurants without live music."),true);
   String savedId=memory.getString("id");
+  toolEligibility(s,savedId,"restaurants",true);
+  toolEligibility(s,earlier,prompt,false);
   check(context(s,prompt).getJSONArray("items").getJSONObject(0).getString("id").equals(savedId),
           "English preference in a Chinese question");
   JSONObject ref=new JSONObject().put("id",savedId).put("revision",1);
@@ -465,6 +481,7 @@ public final class StoreTests extends Instrumentation {
   ref.put("id",original).put("revision",s.read(original,false).getInt("revision"));
   check(s.citation(op).getJSONArray("items").length()==0,"automatic quote requires the profile switch");
   s.configure(new JSONObject().put("agentProfile",true));
+  toolEligibility(s,earlier,prompt,true);
   check(s.citation(op).getJSONArray("items").getJSONObject(0).getString("kind").equals("chat"),"read a chat source");
   check(s.citation(op.put("action","edit").put("replacement",live)).getString("state").equals("applied"),"edit chat source");
   check(s.citation(op.put("action","read")).getJSONArray("items").length()==0,"edited chat unavailable from old answer");

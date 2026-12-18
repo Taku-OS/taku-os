@@ -70,9 +70,7 @@ internal class MainReplySession(private val threadId: String, private var contra
             val id = record.optString("id")
             val revision = record.optInt("revision")
             if (id.isEmpty() || revision < 1 || record.optString("body").isBlank()) continue
-            val saved = record.optString("kind") == "explicit" && record.optBoolean("allowUse")
-            val chat = record.optString("source") == "org.agentos.agent" && record.optString("speaker") == "user"
-            if (!saved && !chat) continue
+            if (!record.optBoolean("citationEligible")) continue
             // done.memoryIds cannot disambiguate two versions observed in one turn.
             val previous = offered[id]
             offered[id] = if (previous == null || previous == revision) revision else 0

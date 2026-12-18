@@ -43,3 +43,15 @@ The session protocol stays compatible with the older client. Updated clients req
 In three additional fresh sessions the same restaurant question yielded A with revision 1, B with revision 2 after editing in chat, then A without a citation after **Stop using**. The last selection was disabled and the model reported no IDs. The local record retained revision 3 with sharing off.
 
 After restarting the Broker, Assistant and Memory, we checked all three earlier references, including the tool result. Each read returned an empty list. Batch checks returned zero for the withdrawn source and null for a mismatched reply revision. All three stale edits returned `unavailable`. Neither preference excerpt appeared in the local Harness journal or snapshots. The original conversation and previously delivered model inputs remain outside the scope of that cleanup.
+
+## External changes while editing
+
+On the Android 16 ARM64 emulator, `gpt-6.3-astra` called `memory_search` for “restaurants” and returned both synthetic saved preferences. The Broker bound the two original revisions. We kept the source sheet in the foreground for both writes through the trusted `reply/memory` interface.
+
+1. Open [both sources](cli-before.png) and enter an [unsaved draft](cli-draft.png) on source 0.
+2. Send `edit` for index 0 from the CLI. The operation returned `applied`. The sheet [removed the first quote and its draft](cli-edited.png). The replacement text stayed private to the new revision. Source 1 kept its original text and controls.
+3. Send `stop` for the remaining source using its original index 1. The operation returned `applied`. The [open sheet and source count](cli-withdrawn.png) both indicated unavailability. Storage showed both entries at revision 2, the first edited and shared and the second retained locally with sharing off.
+
+The sheet requests only valid indices 2.5 seconds after each completed check. Actual update latency includes the gateway request. A delayed reply from a closed sheet cannot restore a quote. The host was under heavy load during this run. The initial context request timed out, so this run exercises tool retrieval and source management. Automatic recall is covered separately above.
+
+The Android store suite also exercised search and get with history enabled and the assistant card off. Chat messages remained searchable but ineligible for citation. Individually shared entries remained available. In the scheduler test, three consecutive BUSY responses were followed by success on the fourth call without remounting. Canceled rows stayed canceled. Exhausted reads leave a manual retry action.

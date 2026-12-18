@@ -682,14 +682,16 @@ public final class MainReplyHostTest {
         AgentViews.prepareReply(THREAD,contract,true,new JSONArray());
         event("turn/started",new JSONObject().put("turn",turn("inProgress",message)));
         JSONObject row=new JSONObject().put("id","selected").put("kind","explicit").put("allowUse",true)
-                .put("revision",7).put("body","A saved preference");
+                .put("revision",7).put("body","A saved preference").put("citationEligible",true);
         AgentViews.memoryToolDelivered(THREAD,"other",new JSONArray().put(new JSONObject(row.toString()).put("id","not-offered")));
-        AgentViews.memoryToolDelivered(THREAD,TURN,new JSONArray().put(row).put(new JSONObject(row.toString())
-                .put("id","not-offered").put("allowUse",false)));
+        JSONObject history=new JSONObject().put("id","not-offered").put("revision",1)
+                .put("body","A searchable chat message").put("source","org.agentos.agent").put("speaker","user");
+        AgentViews.memoryToolDelivered(THREAD,TURN,new JSONArray().put(row).put(history.put("citationEligible",false)));
         event("turn/completed",new JSONObject().put("turn",turn("completed",message,card)));
         JSONObject bound = currentReply();
         JSONArray toolRefs=bound.getJSONObject("provenance").getJSONArray("memoryCitations");
         check(toolRefs.length()==1 && toolRefs.getJSONObject(0).getInt("revision")==7,"tool-only source bound on its own turn");
+        check("selected".equals(toolRefs.getJSONObject(0).getString("id")),"searchable chat with profile off is not bound");
         JSONObject q=new JSONObject().put("turnId",TURN).put("replyId",bound.getString("id")).put("replyRevision",bound.getInt("revision"));
         JSONArray groups=AgentViews.citationGroups(THREAD,new JSONArray().put(q).put(new JSONObject(q.toString()).put("replyRevision",0)));
         check(groups.getJSONArray(0).length()==1 && groups.isNull(1),"batch lookup checks reply revision");

@@ -178,11 +178,24 @@ final class ImmediateRecall {
         return chosen;
     }
 
+    private boolean chatCitationsEnabled() {
+        return store.prefs.getBoolean("queryEnabled", false) && store.prefs.getBoolean("agentProfile", true);
+    }
+
+    // The tool already read the current row under the MemoryStore lock. Search
+    // access alone does not grant permission to expose a chat quote in a reply.
+    void markCitationEligibility(JSONObject row) throws Exception {
+        boolean saved = "explicit".equals(row.optString("kind")) && row.optBoolean("allowUse");
+        boolean chat = ChatTurn.SOURCE.equals(row.optString("source")) && "user".equals(row.optString("speaker"))
+                && chatCitationsEnabled();
+        row.put("citationEligible", (saved || chat) && row.optInt("revision") > 0
+                && !row.optString("id").isEmpty() && !row.optString("body").isBlank());
+    }
+
     private Candidate current(JSONObject ref) throws Exception {
         String id = ref.getString("id");
         boolean saved = id.startsWith("m-");
-        if (!saved && !(store.prefs.getBoolean("queryEnabled", false)
-                && store.prefs.getBoolean("agentProfile", true))) return null;
+        if (!saved && !chatCitationsEnabled()) return null;
         String sql = saved
                 ? "SELECT body,created,modified,source FROM explicit_memory WHERE allowed=1 AND body IS NOT NULL"
                 : "SELECT body,first_seen,last_seen,source FROM memories WHERE speaker='user' AND source=?";
@@ -255,7 +268,7 @@ final class ImmediateRecall {
     JSONObject context(String prompt) throws Exception {
         long started = SystemClock.elapsedRealtime();
         boolean history = store.prefs.getBoolean("queryEnabled", false);
-        boolean profile = history && store.prefs.getBoolean("agentProfile", true);
+        boolean profile = chatCitationsEnabled();
         boolean shared = store.explicit.shared();
         JSONObject board = history ? store.agentBoardView() : new JSONObject();
         long now = store.now(), built = profile ? store.profileTime(now) : 0;
