@@ -22,6 +22,7 @@ public final class AppPermissionPolicyTest {
                 "jev/status", "jev/connect", "jev/enable", "jev/futureOperation",
                 "account/login/start", "account/login/cancel", "account/login/futureOperation",
                 "taku_account/login_password", "taku_account_login_password", "taku_account/login_oauth_start",
+                "taku_account/send_email_code", "taku_account/login_email_code",
                 "taku_account/refresh", "taku_account/logout", "taku_account/futureMutation",
                 "capture/read", "capture/request", "capture/accept", "capture/dismiss",
                 "capture/openConversation", "capture/futureOperation",

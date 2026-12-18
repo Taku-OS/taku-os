@@ -185,6 +185,11 @@ public final class AgentGatewayProtocolTest {
         // The password only ever arrives as the secret field's descriptor.
         rejects(() -> AgentGatewayProtocol.request("takuAccountLogin", "{\"email\":\"a@taku.ai\",\"password\":\"secret\"}"));
         rejects(() -> AgentGatewayProtocol.request("takuAccountLogin", "{}"));
+        check(AgentGatewayProtocol.request("takuAccountSendCode", "{\"email\":\"a@taku.ai\"}").length() == 1);
+        rejects(() -> AgentGatewayProtocol.request("takuAccountSendCode", "{}"));
+        check(AgentGatewayProtocol.request("takuAccountCodeLogin", "{\"email\":\"a@taku.ai\",\"code\":\"123456\"}").length() == 2);
+        rejects(() -> AgentGatewayProtocol.request("takuAccountCodeLogin", "{\"email\":\"a@taku.ai\"}"));
+        rejects(() -> AgentGatewayProtocol.request("takuAccountCodeLogin", "{\"email\":\"a@taku.ai\",\"code\":\"1\",\"password\":\"x\"}"));
         check(AgentGatewayProtocol.request("takuAccountGoogle", "{}").length() == 0);
         rejects(() -> AgentGatewayProtocol.request("takuAccountGoogle", "{\"redirectUri\":\"https://example.com\"}"));
         check(AgentGatewayProtocol.request("takuAccountCancel", "{}").length() == 0);

@@ -51,3 +51,28 @@ internal fun reachesSession(session: SurfSession, appUid: Int?, windowDisplay: I
             session.agentAllocation?.let { it in windowAllocations } == true
         else -> true
     }
+
+/**
+ * Whether [url] is one of Taku's own return links: where a sign-in that began in Taku (the Taku
+ * account's, or an outside app's on the Connector page) sends the browser when it ends. They are
+ * the only links that leave the web from a page; they are exactly `taku://auth/callback` (Google
+ * sign-in for the Taku account: the one address auth.taku.ai returns to) and
+ * `taku-account://composio/callback` (the Connector page), with the result in the query.
+ */
+internal fun takuReturnLink(url: String): Boolean {
+    val uri = try { java.net.URI(url) } catch (_: Exception) { return false }
+    val target = uri.scheme to uri.host
+    return (target == ("taku" to "auth") || target == ("taku-account" to "composio")) && uri.rawPath == "/callback" &&
+        uri.rawUserInfo == null && uri.port == -1
+}
+
+/**
+ * Whether [url] is a page of Taku's own services (`https`, `taku.ai` or a subdomain of it). A
+ * return link is accepted only as the next step after one: the account service and the connector
+ * gateway end their sign-ins there, and no other site can send the browser into Taku.
+ */
+internal fun takuServicePage(url: String?): Boolean {
+    val uri = try { java.net.URI(url ?: return false) } catch (_: Exception) { return false }
+    val host = uri.host?.lowercase(java.util.Locale.ROOT) ?: return false
+    return uri.scheme == "https" && uri.rawUserInfo == null && (host == "taku.ai" || host.endsWith(".taku.ai"))
+}

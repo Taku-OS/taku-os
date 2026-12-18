@@ -12,10 +12,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Handles the taku-account://auth/callback OAuth PKCE redirect inside org.agentos.assistant.
+ * Handles the taku://auth/callback OAuth PKCE redirect inside org.agentos.assistant (the one
+ * address auth.taku.ai returns Google sign-in to; see TakuAuthManager.DEFAULT_REDIRECT_URI).
  * Theme.NoDisplay requires finish() before onResume(), so the code exchange runs on the
- * application context after this activity is gone, and the Taku AI page opens straight away to
- * follow the account state.
+ * application context after this activity is gone, and the Taku account page opens straight away
+ * to follow the account state.
  */
 public final class TakuAccountCallbackActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
@@ -44,7 +45,7 @@ public final class TakuAccountCallbackActivity extends Activity {
         if (callbackUrl == null || callbackUrl.isEmpty()) return;
         Context app = getApplicationContext();
         TakuAccountTokenServer.ensureStarted(app);
-        if (!AgentFrontendLauncher.openRoute(this, "/system-ai?section=account")) {
+        if (!AgentFrontendLauncher.openRoute(this, "/system-ai?section=taku")) {
             AgentFrontendLauncher.showUnavailable(this, R.string.taku_settings_unavailable);
         }
         IO.execute(() -> {

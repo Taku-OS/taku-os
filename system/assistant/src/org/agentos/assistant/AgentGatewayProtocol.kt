@@ -65,7 +65,7 @@ internal class AgentGatewayProtocol private constructor() {
             "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel",
             "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "connectors", "readAccount", "openAssistantConnection",
-            "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountSendCode", "takuAccountCodeLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
             "figurine/read", "figurine/view", "figurine/island",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
@@ -85,8 +85,8 @@ internal class AgentGatewayProtocol private constructor() {
             "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
             "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel",
             "accounts/agyCode", "accounts/agyUse",
-            "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel",
-            "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "takuAccountRead", "takuAccountLogin", "takuAccountSendCode", "takuAccountCodeLogin", "takuAccountGoogle",
+            "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission",
             "readAccount", "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
             "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
@@ -388,7 +388,8 @@ internal class AgentGatewayProtocol private constructor() {
                 "connectJev" -> java.util.Set.of("key")
                 // The password is the secret field's descriptor, never a JSON field.
                 "relayControl" -> setOf("operation", "args")
-                "takuAccountLogin" -> java.util.Set.of("email")
+                "takuAccountLogin", "takuAccountSendCode" -> java.util.Set.of("email")
+                "takuAccountCodeLogin" -> java.util.Set.of("email", "code")
                 else -> java.util.Set.of()
             }
             val keys = input.keys()
@@ -418,7 +419,8 @@ internal class AgentGatewayProtocol private constructor() {
             }
             if (action == "figurine/read" || action == "figurine/view") FigurinePackage.of(input)
             if (action == "figurine/island") FigurinePackage.island(input)
-            if (action == "takuAccountLogin") text(input, "email", 320)
+            if (action == "takuAccountLogin" || action == "takuAccountSendCode" || action == "takuAccountCodeLogin") text(input, "email", 320)
+            if (action == "takuAccountCodeLogin") text(input, "code", 32)
             if (action == "decide") decision(input)
             if (action == "generateUi") {
                 text(input, "instructions", 60_000)

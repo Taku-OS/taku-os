@@ -37,7 +37,13 @@ final class TakuAuthManager {
     static final String STATE_REFRESHING = "refreshing";
     static final String STATE_EXPIRED = "expired";
 
-    static final String DEFAULT_REDIRECT_URI = "taku-account://auth/callback";
+    /**
+     * Where Google sign-in returns. auth.taku.ai's redirect allow list holds exactly this address:
+     * for any other (another scheme or path, or this one with a query) it sends the browser to
+     * https://taku.ai instead, and the sign-in never comes back. So the address carries nothing of
+     * the sign-in; PKCE binds the returned code to it (only the verifier held here exchanges it).
+     */
+    static final String DEFAULT_REDIRECT_URI = "taku://auth/callback";
     static final long REFRESH_BUFFER_MS = 5 * 60_000L;
     static final long PKCE_TTL_MS = 10 * 60_000L;
     private static final String PRIORITY_HINT = "低于 BYOK 与个人订阅";
@@ -52,13 +58,11 @@ final class TakuAuthManager {
     }
 
     private static final class PendingPkce {
-        final byte[] stateBytes;
         final String codeVerifier;
         final String redirectUri;
         final long createdAtMs;
 
-        PendingPkce(byte[] stateBytes, String codeVerifier, String redirectUri, long createdAtMs) {
-            this.stateBytes = stateBytes;
+        PendingPkce(String codeVerifier, String redirectUri, long createdAtMs) {
             this.codeVerifier = codeVerifier;
             this.redirectUri = redirectUri;
             this.createdAtMs = createdAtMs;
@@ -283,9 +287,6 @@ final class TakuAuthManager {
     JSONObject startGoogleOAuth(String redirectUri) throws Exception {
         requireUnlocked();
         String normalizedRedirect = normalizeRedirectUri(redirectUri);
-        byte[] stateRaw = new byte[16];
-        random.nextBytes(stateRaw);
-        String stateToken = Base64.getUrlEncoder().withoutPadding().encodeToString(stateRaw);
         byte[] verifierRaw = new byte[32];
         random.nextBytes(verifierRaw);
         String codeVerifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierRaw);
@@ -296,16 +297,15 @@ final class TakuAuthManager {
             if (!STATE_SIGNED_OUT.equals(authState) && !STATE_EXPIRED.equals(authState) && !STATE_OAUTH_PENDING.equals(authState)) {
                 throw new IOException("ERR_ALREADY_SIGNED_IN");
             }
-            pendingPkce = new PendingPkce(stateToken.getBytes(StandardCharsets.UTF_8), codeVerifier, normalizedRedirect, now);
+            pendingPkce = new PendingPkce(codeVerifier, normalizedRedirect, now);
             authState = STATE_OAUTH_PENDING;
             publishStateLocked();
         }
 
-        String redirectToWithState = normalizedRedirect + "?state=" + urlEncode(stateToken);
         String authorizeUrl =
                 client.authUrl()
                         + "/auth/v1/authorize?provider=google"
-                        + "&redirect_to=" + urlEncode(redirectToWithState)
+                        + "&redirect_to=" + urlEncode(normalizedRedirect)
                         + "&code_challenge=" + urlEncode(codeChallenge)
                         + "&code_challenge_method=s256"
                         + "&prompt=select_account";
@@ -343,13 +343,15 @@ final class TakuAuthManager {
             throw new IOException("ERR_IMPLICIT_FLOW_REJECTED");
         }
 
-        // A refusal ends the sign-in only when it carries the sign-in's own state, as a code does:
-        // the callback link can be opened by any page or app, which must not be able to cancel it.
+        // The return link carries nothing of this sign-in, and any page or app can open it. So a
+        // refusal (the user backed out at Google) cannot be told from a forged one: it is reported
+        // but leaves the sign-in waiting, for its code or the user's Cancel. A code only signs in
+        // when it exchanges with this sign-in's PKCE verifier; one that does not (a forged or stale
+        // code) fails without ending the sign-in, so the genuine code can still complete it.
         String errorParam = queryParam(uri.getRawQuery(), "error");
         boolean refused = errorParam != null && !errorParam.isEmpty();
-        String presentedState = queryParam(uri.getRawQuery(), "state");
         String code = queryParam(uri.getRawQuery(), "code");
-        if (presentedState == null || presentedState.isEmpty() || !refused && (code == null || code.isEmpty())) {
+        if (!refused && (code == null || code.isEmpty())) {
             throw new IOException("ERR_OAUTH_CALLBACK_INVALID");
         }
 
@@ -363,36 +365,46 @@ final class TakuAuthManager {
             if (!sameCallbackEndpoint(expected, uri)) {
                 throw new IOException("ERR_OAUTH_CALLBACK_INVALID");
             }
-            byte[] presentedBytes = presentedState.getBytes(StandardCharsets.UTF_8);
-            if (!MessageDigest.isEqual(presentedBytes, pending.stateBytes)) {
-                throw new IOException("ERR_OAUTH_STATE_INVALID");
-            }
-            // Single-use consumption after state match prevents replay attacks.
-            pendingPkce = null;
             if (refused) {
-                authState = STATE_SIGNED_OUT;
-                publishStateLocked();
                 throw new IOException("ERR_OAUTH_CANCELLED");
             }
             if (clock.getAsLong() - pending.createdAtMs > PKCE_TTL_MS) {
+                pendingPkce = null;
                 authState = STATE_SIGNED_OUT;
                 publishStateLocked();
                 throw new IOException("ERR_OAUTH_EXPIRED");
             }
         }
 
-        try {
-            TakuAccountClient.SessionResult sessionResult = client.exchangePkceCode(code, pending.codeVerifier);
-            return verifyAndPersistLogin(sessionResult);
-        } catch (IOException failure) {
-            synchronized (lock) {
-                if (STATE_OAUTH_PENDING.equals(authState)) {
-                    authState = STATE_SIGNED_OUT;
-                    publishStateLocked();
-                }
-            }
-            throw failure;
+        // A successful sign-in clears the pending one (verifyAndPersistLogin), so the code cannot
+        // be replayed; the account service also accepts each code once.
+        return verifyAndPersistLogin(client.exchangePkceCode(code, pending.codeVerifier));
+    }
+
+    /**
+     * Emails a one-time sign-in code to an existing taku.ai account. New accounts are made on
+     * taku.ai (registration checks the address first), so an unknown address is refused with
+     * ERR_ACCOUNT_NOT_FOUND rather than creating one.
+     */
+    JSONObject sendEmailCode(String email) throws Exception {
+        requireUnlocked();
+        String normalizedEmail = normalizeEmail(email);
+        if (normalizedEmail.isEmpty() || normalizedEmail.indexOf('@') <= 0) {
+            throw new IOException("ERR_INVALID_ARGUMENT");
         }
+        client.sendEmailCode(normalizedEmail);
+        return new JSONObject().put("sent", true).put("email", normalizedEmail);
+    }
+
+    /** Signs in with the code {@link #sendEmailCode} sent; spaces in the typed code are ignored. */
+    JSONObject loginWithEmailCode(String email, String code) throws Exception {
+        requireUnlocked();
+        String normalizedEmail = normalizeEmail(email);
+        String digits = code == null ? "" : code.replaceAll("\\s+", "");
+        if (normalizedEmail.isEmpty() || !digits.matches("[0-9]{6,10}")) {
+            throw new IOException("ERR_INVALID_ARGUMENT");
+        }
+        return verifyAndPersistLogin(client.verifyEmailCode(normalizedEmail, digits));
     }
 
     JSONObject loginWithPassword(String email, String password) throws Exception {

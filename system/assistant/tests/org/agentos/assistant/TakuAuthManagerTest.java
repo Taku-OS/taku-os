@@ -77,12 +77,41 @@ public final class TakuAuthManagerTest {
         AtomicReference<String> latestAccessToken = new AtomicReference<>(makeJwt(USER_ID, 1_700_003_600L));
         AtomicReference<String> latestRefreshToken = new AtomicReference<>("rt-initial");
         AtomicReference<String> acceptedPassword = new AtomicReference<>("secret-123");
+        AtomicReference<JSONObject> lastOtpRequest = new AtomicReference<>(new JSONObject());
+        AtomicBoolean emailCodeRateLimited = new AtomicBoolean(false);
 
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/auth/v1/token", exchange -> handleToken(
                 exchange, fakeClock, refreshCalls, refreshMode, expectedCodeChallenge,
                 latestAccessToken, latestRefreshToken, acceptedPassword));
         server.createContext("/auth/v1/user", exchange -> handleUser(exchange, latestAccessToken));
+        // GoTrue email codes: /otp answers an unknown address (sign-ups off) with otp_disabled.
+        server.createContext("/auth/v1/otp", exchange -> {
+            JSONObject req = new JSONObject(readBody(exchange.getRequestBody()));
+            lastOtpRequest.set(req);
+            if (!PUB_KEY.equals(exchange.getRequestHeaders().getFirst("apikey"))) {
+                sendJson(exchange, 401, "{\"error\":\"bad_apikey\"}");
+            } else if (emailCodeRateLimited.get()) {
+                sendJson(exchange, 429, "{\"code\":429,\"error_code\":\"over_email_send_rate_limit\"}");
+            } else if (!EMAIL.equals(req.optString("email"))) {
+                sendJson(exchange, 422, "{\"code\":422,\"error_code\":\"otp_disabled\",\"msg\":\"Signups not allowed for otp\"}");
+            } else {
+                sendJson(exchange, 200, "{}");
+            }
+        });
+        server.createContext("/auth/v1/verify", exchange -> {
+            JSONObject req = new JSONObject(readBody(exchange.getRequestBody()));
+            if (!"email".equals(req.optString("type")) || !EMAIL.equals(req.optString("email"))
+                    || !"123456".equals(req.optString("token"))) {
+                sendJson(exchange, 403, "{\"code\":403,\"error_code\":\"otp_expired\"}");
+                return;
+            }
+            long expSec = (fakeClock.get() / 1000L) + 3600L;
+            String jwt = makeJwt(USER_ID, expSec);
+            latestAccessToken.set(jwt);
+            latestRefreshToken.set("rt-email-code");
+            sendJson(exchange, 200, sessionPayload(jwt, "rt-email-code", expSec));
+        });
         server.createContext("/payment/balance", exchange -> {
             int n = balanceCalls.incrementAndGet();
             String auth = exchange.getRequestHeaders().getFirst("Authorization");
@@ -127,6 +156,8 @@ public final class TakuAuthManagerTest {
             check(!lockedStatus.getBoolean("providerRegistered"), "locked must not register provider");
             expectCode("ERR_USER_LOCKED", () -> lockedMgr.loginWithPassword(EMAIL, "secret-123"));
             expectCode("ERR_USER_LOCKED", () -> lockedMgr.startGoogleOAuth(null));
+            expectCode("ERR_USER_LOCKED", () -> lockedMgr.sendEmailCode(EMAIL));
+            expectCode("ERR_USER_LOCKED", () -> lockedMgr.loginWithEmailCode(EMAIL, "123456"));
             expectCode("ERR_USER_LOCKED", () -> lockedMgr.getValidAccessToken(false));
 
             // 2. UnlockNoSession -> signed_out
@@ -136,39 +167,53 @@ public final class TakuAuthManagerTest {
             // Signed out at unlock: any taku-credits a failed earlier sign-out left in the broker goes.
             check(deactivateCalls.get() == 1, "unlock while signed out removes a stale provider once");
 
-            // 3. Google PKCE flow + implicit flow rejection + bad state rejection + replay rejection
+            // 3. Google PKCE flow. auth.taku.ai returns only to the bare taku://auth/callback (any query
+            // or other address falls back to https://taku.ai), so nothing of the sign-in rides on it.
             JSONObject oauthStart = lockedMgr.startGoogleOAuth(null);
             check("oauth_pending".equals(oauthStart.getString("authState")), "oauth_pending state");
             String authUrl = oauthStart.getString("authorizeUrl");
             check(authUrl.contains("prompt=select_account"), "authorizeUrl includes prompt=select_account");
-            check(queryParam(URI.create(authUrl).getRawQuery(), "state") == null, "top-level authorize state avoided in favor of redirect_to");
-            String state = extractOAuthState(authUrl);
+            check(queryParam(URI.create(authUrl).getRawQuery(), "state") == null, "no top-level authorize state");
+            check("taku://auth/callback".equals(queryParam(URI.create(authUrl).getRawQuery(), "redirect_to")),
+                    "redirect_to is exactly the allow-listed address");
             String challenge = queryParam(URI.create(authUrl).getRawQuery(), "code_challenge");
             expectedCodeChallenge.set(challenge);
+            expectCode("ERR_INVALID_REDIRECT_URI", () -> lockedMgr.startGoogleOAuth("taku-account://auth/callback"));
 
             expectCode("ERR_IMPLICIT_FLOW_REJECTED",
-                    () -> lockedMgr.completeGoogleOAuthCallback("taku-account://auth/callback#access_token=bad&state=" + state));
-            expectCode("ERR_OAUTH_STATE_INVALID",
-                    () -> lockedMgr.completeGoogleOAuthCallback("taku-account://auth/callback?code=c1&state=wrong-state"));
+                    () -> lockedMgr.completeGoogleOAuthCallback("taku://auth/callback#access_token=bad"));
+            expectCode("ERR_OAUTH_CALLBACK_INVALID",
+                    () -> lockedMgr.completeGoogleOAuthCallback("taku-account://auth/callback?code=pkce-good"));
+            expectCode("ERR_OAUTH_CALLBACK_INVALID", () -> lockedMgr.completeGoogleOAuthCallback("taku://auth/callback"));
+            // Any page can open the link: a refusal or a code this sign-in's verifier cannot exchange
+            // is reported, and the sign-in keeps waiting for its own code.
+            expectCode("ERR_OAUTH_CANCELLED",
+                    () -> lockedMgr.completeGoogleOAuthCallback("taku://auth/callback?error=access_denied"));
+            check("oauth_pending".equals(lockedMgr.status().getString("authState")), "forgeable refusal keeps the sign-in");
+            expectedCodeChallenge.set("someone-elses-challenge");
+            expectCode("ERR_OAUTH_EXCHANGE_FAILED",
+                    () -> lockedMgr.completeGoogleOAuthCallback("taku://auth/callback?code=foreign"));
+            check("oauth_pending".equals(lockedMgr.status().getString("authState")), "foreign code keeps the sign-in");
+            expectedCodeChallenge.set(challenge);
 
             // Cancel resets to signed_out and clears pending PKCE
             lockedMgr.cancelOAuth();
             check("signed_out".equals(lockedMgr.status().getString("authState")), "cancel returns signed_out");
+            expectCode("ERR_OAUTH_STATE_INVALID",
+                    () -> lockedMgr.completeGoogleOAuthCallback("taku://auth/callback?code=pkce-good"));
 
             // PKCE TTL expiration check
             JSONObject oauthStart2 = lockedMgr.startGoogleOAuth(null);
-            String state2 = extractOAuthState(oauthStart2.getString("authorizeUrl"));
             expectedCodeChallenge.set(queryParam(URI.create(oauthStart2.getString("authorizeUrl")).getRawQuery(), "code_challenge"));
             fakeClock.addAndGet(TakuAuthManager.PKCE_TTL_MS + 1000L);
             expectCode("ERR_OAUTH_EXPIRED",
-                    () -> lockedMgr.completeGoogleOAuthCallback("taku-account://auth/callback?code=c2&state=" + state2));
+                    () -> lockedMgr.completeGoogleOAuthCallback("taku://auth/callback?code=c2"));
             check("signed_out".equals(lockedMgr.status().getString("authState")), "expired pkce resets signed_out");
 
             // Valid Google PKCE flow completes login, registers provider, fetches credits, and prevents replay
             JSONObject oauthStart3 = lockedMgr.startGoogleOAuth(null);
-            String state3 = extractOAuthState(oauthStart3.getString("authorizeUrl"));
             expectedCodeChallenge.set(queryParam(URI.create(oauthStart3.getString("authorizeUrl")).getRawQuery(), "code_challenge"));
-            String validCallback = "taku-account://auth/callback?code=pkce-good&state=" + state3;
+            String validCallback = "taku://auth/callback?code=pkce-good";
             JSONObject signedIn = lockedMgr.completeGoogleOAuthCallback(validCallback);
             check("signed_in".equals(signedIn.getString("authState")), "pkce callback signed_in");
             check(signedIn.getBoolean("providerRegistered"), "pkce callback activates provider");
@@ -190,6 +235,27 @@ public final class TakuAuthManagerTest {
             expectCode("ERR_INVALID_CREDENTIALS", () -> lockedMgr.loginWithPassword(EMAIL, "wrong-pass"));
             JSONObject pwSignedIn = lockedMgr.loginWithPassword(EMAIL, "secret-123");
             check("signed_in".equals(pwSignedIn.getString("authState")), "password login -> signed_in");
+
+            // 5b. Email code: sent only to an existing account, never creating one; a wrong code fails
+            // cleanly and the right one (typed with spaces) signs in.
+            lockedMgr.logout();
+            expectCode("ERR_INVALID_ARGUMENT", () -> lockedMgr.sendEmailCode("not-an-email"));
+            expectCode("ERR_ACCOUNT_NOT_FOUND", () -> lockedMgr.sendEmailCode("nobody@taku.ai"));
+            JSONObject sent = lockedMgr.sendEmailCode(" Alice@Taku.ai ");
+            check(sent.getBoolean("sent") && EMAIL.equals(sent.getString("email")), "code sent to the normalized address");
+            check(Boolean.FALSE.equals(lastOtpRequest.get().opt("create_user")), "code request never creates an account");
+            expectCode("ERR_INVALID_ARGUMENT", () -> lockedMgr.loginWithEmailCode(EMAIL, "12ab56"));
+            expectCode("ERR_EMAIL_CODE_INVALID", () -> lockedMgr.loginWithEmailCode(EMAIL, "000000"));
+            check("signed_out".equals(lockedMgr.status().getString("authState")), "wrong code leaves signed_out");
+            JSONObject codeSignedIn = lockedMgr.loginWithEmailCode(EMAIL, "123 456");
+            check("signed_in".equals(codeSignedIn.getString("authState")), "email code login -> signed_in");
+            check(codeSignedIn.getBoolean("providerRegistered"), "email code login activates provider");
+            emailCodeRateLimited.set(true);
+            lockedMgr.logout();
+            expectCode("ERR_RATE_LIMITED", () -> lockedMgr.sendEmailCode(EMAIL));
+            emailCodeRateLimited.set(false);
+            check("signed_in".equals(lockedMgr.loginWithEmailCode(EMAIL, "123456").getString("authState")),
+                    "signed in again for the checks that follow");
 
             // 6. Single-flight refresh across 5 concurrent callers + transient offline preservation
             refreshCalls.set(0);
@@ -494,13 +560,6 @@ public final class TakuAuthManagerTest {
         exchange.close();
     }
 
-    private static String extractOAuthState(String authorizeUrl) {
-        String redirectTo = queryParam(URI.create(authorizeUrl).getRawQuery(), "redirect_to");
-        check(redirectTo != null && !redirectTo.isEmpty(), "authorizeUrl missing redirect_to");
-        String innerState = queryParam(URI.create(redirectTo).getRawQuery(), "state");
-        check(innerState != null && !innerState.isEmpty(), "redirect_to missing state");
-        return innerState;
-    }
 
     private static String queryParam(String rawQuery, String key) {
         if (rawQuery == null || rawQuery.isEmpty()) return null;
