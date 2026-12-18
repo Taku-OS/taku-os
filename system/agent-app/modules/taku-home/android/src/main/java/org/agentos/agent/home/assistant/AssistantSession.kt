@@ -2314,13 +2314,22 @@ class AssistantSession private constructor(private val context: Context, private
         try {
           val read = gateway.call("readSession", JSONObject().put("threadId", threadId).put("statusOnly", true))
           val task = read.optJSONObject("task")
-          val taskState = task?.optString("state")?.ifEmpty { null }
+          // ask_user can leave the broker task running. Use the same thread-scoped requests
+          // as the full chat; unrelated runtime requests must not change this capsule.
+          val requests = read.optJSONObject("native")?.optJSONArray("requests")
+          val waiting = requests != null && (0 until requests.length()).any { i ->
+            val question = requests.optJSONObject(i)
+            !question?.optString("key").isNullOrBlank() &&
+              question?.optJSONObject("params")?.optString("threadId") == threadId
+          }
+          val taskState = if (waiting) "needs_user" else task?.optString("state")?.ifEmpty { null }
           val taskId = task?.optString("id")?.ifEmpty { null }
           withContext(Dispatchers.Main.immediate) {
             if (editor !== current) return@withContext
             val before = flow.value
             if (before.sending || before.abandoned) return@withContext
-            flow.update { s -> s.copy(task = taskState ?: s.task, taskId = taskId ?: s.taskId,
+            flow.update { s -> s.copy(task = taskState ?: s.task?.takeUnless { it == "needs_user" && requests != null },
+              taskId = taskId ?: s.taskId,
               pending = if (taskState in setOf("failed", "cancelled") && s.turn?.active != true) null else s.pending) }
             if (taskState == "failed" && before.turn?.active != true && before.error != "TASK_FAILED")
               recoverFailure(current, "TASK_FAILED", before.pending ?: before.turn?.userText, taskId)

@@ -54,8 +54,8 @@ within 1 s of finishing, with a tappable capsule while the task runs.
 **Goals**
 
 1. Leaving the full chat by Home, Recents or Back while its turn is running, queued or still being
-   sent hands the thread to Home's session with a compact status. A conversation already
-   waiting on the user's answer is not handed off; the user just left that question.
+   sent hands the thread to Home's session with a compact status. An active turn waiting for
+   an answer stays reachable. A stale question alone does not revive an idle chat.
 2. When that turn completes, fails or needs the user, the expanded card opens once with the reply,
    error or question.
 3. The card stays until the user acts on it; tapping it opens that conversation (existing
@@ -107,8 +107,8 @@ stopped. It does not run in JS, because the React runtime may not get a frame af
   `src/model/islandHandoff.ts` names the selected thread with its active turn; before that is
   known, the chat's own in-flight message row (state `sending` or `accepted`, present from the tap)
   supplies its task and the conversation's turns before the send (every native turn, including
-  turns that showed nothing, from `SessionView.turnIds`). It returns null when the session is idle
-  or waiting on a question.
+  turns that showed nothing, from `SessionView.turnIds`). It returns null when the session is idle. A pending
+  question on an active turn keeps that turn eligible for handoff.
 - Home waits for that turn. Without it, Home waits for the first turn not among `knownTurnIds`,
   even one that already finished before Home first saw it; with neither, the first turn seen
   running. An older finished turn the stream shows first is never revealed.
