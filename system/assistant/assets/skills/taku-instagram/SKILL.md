@@ -31,7 +31,12 @@ For “每天刷 Instagram 累计 30 分钟就提醒我”, verify the installed
 {"action":"set_budget","packageName":"com.instagram.android","dailyLimitMinutes":30}
 ```
 
-After native approval, Taku adds up foreground use on the unlocked main screen
+Call `set_budget` or `clear_budget` once per change. Each includes native
+approval, even in full mode. Never call `confirm_action` before or after either
+action. Wait for the result. Success means the change is already in effect.
+Report what changed. If the user declines, stop.
+
+Taku adds up foreground use on the unlocked main screen
 and sends one reminder per local day at the limit. The app stays available.
 The reminder works after chat closes. Do not create a polling task.
 Use `evaluate` for a read or `clear_budget` to cancel, with the same package.

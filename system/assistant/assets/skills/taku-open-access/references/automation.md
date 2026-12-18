@@ -21,11 +21,15 @@ For example, to remind the user after 15 minutes of YouTube each day, send
   `monitoringSince` (epoch ms), `remindedToday` and `state`. States are
   `within_budget`, `warning_80` (at the configured `warnAtPercent`) and
   `limit_reached`. Reading the rule does not trigger a reminder.
-- `clear_budget` removes that package's rule. Both changes require native
-  confirmation, even in full mode. Read-only conversations cannot make changes.
-  Never pass approval flags to the model tool or bypass a decline through the
-  shell. To avoid overwriting a newer rule, pass its last known `revision` as
-  `expectedRevision` on a change.
+- `clear_budget` removes that package's rule. To avoid overwriting a newer
+  rule, pass its last known `revision` as `expectedRevision` on a change.
+
+Call `set_budget` or `clear_budget` once per requested change. Each includes
+native approval, even in full mode. Never call `confirm_action` before or after
+either action. Wait for the tool result. On success the change is already in
+effect. Tell the user what was set or removed. If declined, stop. After an
+error, report the failure. Read-only conversations cannot make changes.
+Never pass approval flags to the model tool or bypass a decline through the shell.
 
 Taku adds up foreground sessions on the unlocked main screen across app
 switches, excluding background and virtual displays. Counting starts when
