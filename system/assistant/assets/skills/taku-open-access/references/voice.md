@@ -414,6 +414,59 @@ The same object includes `enabled`, `saved` (encrypted Mac enrollment),
 transferring. Links may still be forming. If `error` is `uncertain`, restore
 the original holder's connection. Do not elect a replacement.
 
+To learn why a phone does not react when spoken to, read `result.handoff.quiet`.
+`code` is one of the values below and `detail` is the sentence the phone itself
+shows. The panel, the notifications and this call use the same computation.
+
+| `code` | Meaning |
+| --- | --- |
+| `OK` | This phone is listening. |
+| `OFF` | No group and no Live session. |
+| `HOST_IDLE` | This phone holds control, but Live is not running on it. |
+| `NOT_HOST` | Another device holds control. This phone waits in standby and does not listen. |
+| `STANDBY_NOT_JOINED` | Another device holds control and this phone has not joined standby. It neither listens nor can it accept a task. |
+| `RELAYING` | The Mac holds control and this phone forwards its microphone to it. |
+| `TRANSFERRING` | Control is moving. |
+| `PAUSED` | The group is stopped. `detail` names the cause. Reclaim on one device to continue. |
+| `UNCERTAIN` | The holder is unreachable. Restore its connection. |
+| `MESH_INCOMPLETE` | Not every pair of devices is connected yet, or none is. |
+| `CONNECTING` | Live or the group is still connecting. |
+| `LOCKED` | The screen is locked or off. |
+| `PANEL_FOREGROUND` | The Taku Live panel is in front, which pauses sharing and the microphone. |
+| `MIC_MUTED` | The user muted the microphone. |
+
+After a declined transfer `error` is `denied` and `refusal` carries the refusing
+device's reason: `not_in_standby`, `standby_ending`, `not_accepting_input`,
+`panel_in_front`, `window_protected` (lock screen or another protected window),
+`screen_locked`, `app_not_found`, `unsafe_context`, `no_session`,
+`mesh_incomplete`, `transfer_in_progress`, `releasing`, `target_declined` or
+`witness_declined` (a peer on an older build gives no reason). `denied`,
+`timeout` and `busy` describe one attempt and clear after 20 seconds or on the
+next successful transfer.
+
+`result.handoff.events` holds the 30 newest journal entries, oldest first. Each
+has `at` (UTC) and `kind`, plus short peer ids (the first four characters, or
+`mac`), `term`, `why` and counts. Kinds: `enabled`, `disabled`, `link_pending`,
+`link_open`, `link_admitted`, `link_dropped`, `state`, `transfer_begin`,
+`transfer_refused_locally`, `prepare_received`, `watch_received`,
+`ready_received`, `commit`, `accept`, `abort_received`, `transfer_rejected`,
+`transfer_timeout`, `released_local`, `stop`, `peer_lost`, `reclaim`,
+`reclaim_ignored`, `reclaim_busy`, `reclaim_timeout`, `prepare_refused`,
+`resume_refused`, `standby_enter`, `standby_leave`, `relay_listening`,
+`relay_off`, `session_ended_by_group`, `start_refused`, `voice_transfer_refused`,
+`join_refused` and `invite_refused`. Entries never contain a pairing code, a
+key or the words of a handed-over task, only its length. The same lines go to
+logcat under the tag `TakuHandoff`, and the newest 300 are kept in memory. As
+root, the full history is in `files/taku-live-logs/handoff.jsonl` (rotated to
+`handoff.1.jsonl` at 512 kB) beside the session logs.
+
+A session log starts with `mode` `host` or `standby` and copies these entries
+as `handoff_event` lines while the session runs. A session that ends without a
+result of its own closes as `STANDBY` (joined, never took over), `HANDED_OFF`
+(gave control away and did not get it back), `STOPPED_BY_PEER` (the group
+stopped it) or `CANCELLED`, always with a reason. `NOT_STARTED` is left for a
+session that never began.
+
 Use each command independently. While Live is active, include the current
 `sessionId` on every action except `panel`. Omit it while idle.
 
