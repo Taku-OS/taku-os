@@ -488,6 +488,7 @@ class AgentGatewayProvider : ContentProvider() {
             }
             "generateUi" -> return AgentGatewayProtocol.clean(NativeClient.exchange(JSONObject().put("op", "ui")
                 .put("instructions", input.getString("instructions")).put("prompt", input.getString("prompt"))), 0) as JSONObject
+            "memoryCitation" -> return NativeClient.exchange(JSONObject(input.toString()).put("op", "memoryCitation"))
             "mainReply" -> {
                 val params = JSONObject(input.toString())
                 params.remove("action")

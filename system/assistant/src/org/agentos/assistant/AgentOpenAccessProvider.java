@@ -240,6 +240,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             } else if (method.equals("matter/dispatch")) {
                 PanelProtocol.parse(method, input);
                 result = MatterRuntime.get(getContext()).dispatch(input);
+            } else if (method.equals("reply/memory")) {
+                JSONObject params = AgentGatewayProtocol.request("memoryCitation", arg);
+                result = NativeClient.exchange(params.put("op", "memoryCitation"));
             } else if (method.equals("reply/read")) {
                 envelope = AgentGatewayProtocol.replyRead(input, NativeClient::exchange);
                 if (!envelope.optBoolean("ok")) {

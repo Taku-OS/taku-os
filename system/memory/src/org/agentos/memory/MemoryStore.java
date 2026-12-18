@@ -23,6 +23,7 @@ final class MemoryStore extends SQLiteOpenHelper {
  static MemoryStore instance;
  static synchronized MemoryStore get(Context c){if(instance==null){instance=new MemoryStore(c.getApplicationContext());instance.startSystemSettings();}return instance;}
  final MemoryIntents intents;
+ final ImmediateRecall immediate;
  final ExplicitMemory explicit = new ExplicitMemory(this);
  final Context context; final SharedPreferences prefs; final Runnable notification;
  final java.util.concurrent.ExecutorService systemSettingsWorker=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-system-settings");t.setDaemon(true);return t;});
@@ -32,6 +33,7 @@ final class MemoryStore extends SQLiteOpenHelper {
     super(c, "memories.db", null, 3);
     context = c;
     this.notification = notification;
+    immediate = new ImmediateRecall(this);
     intents = new MemoryIntents(c.getResources().openRawResource(R.raw.memory_intents), text -> {
         Embedder encoder = Recall.embedder(context);
         return encoder == null ? null : encoder.encode(text);
@@ -104,7 +106,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   // Legacy whole-page records: first line becomes head, the rest incremental content; maintenance computes missing vectors.
   d.execSQL("UPDATE memories SET head=CASE WHEN instr(body,char(10))>0 THEN substr(body,1,instr(body,char(10))-1) ELSE body END,fresh=CASE WHEN instr(body,char(10))>0 THEN substr(body,instr(body,char(10))+1) ELSE '' END");
  }
- @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);ExplicitMemory.open(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
+ @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);ExplicitMemory.open(d);ImmediateRecall.open(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
   Set<String> nc=new HashSet<>();try(Cursor c=d.rawQuery("PRAGMA table_info(nudges)",null)){while(c.moveToNext())nc.add(c.getString(1));}
   for(String col:new String[]{"context","task","card","feedback"})if(!nc.contains(col))d.execSQL("ALTER TABLE nudges ADD COLUMN "+col+" TEXT NOT NULL DEFAULT ''");}}
  static void createQueue(SQLiteDatabase d){d.execSQL("CREATE TABLE analysis_queue(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,queued_at INTEGER NOT NULL,due_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,lease TEXT NOT NULL DEFAULT '',lease_until INTEGER NOT NULL DEFAULT 0)");}
@@ -116,6 +118,21 @@ final class MemoryStore extends SQLiteOpenHelper {
  /** Only the first-party reader can use per-entry grants. An allow decision never
   * changes queryEnabled or expands access to old captures, profiles, or graphs. */
  synchronized JSONObject agentQuery(String method, JSONObject p) throws Exception {
+    JSONObject result = agentResult(method, p);
+    // Mark only first-party tool results, under the same lock as the read.
+    if (method.equals("get")) immediate.markCitationEligibility(result);
+    if (method.equals("search")) {
+        JSONArray items = result.getJSONArray("items");
+        for (int i = 0; i < items.length(); i++) immediate.markCitationEligibility(items.getJSONObject(i));
+    }
+    return result;
+ }
+
+ private JSONObject agentResult(String method, JSONObject p) throws Exception {
+    if (method.equals("context")) {
+        prune();
+        return immediate.context(bounded(p.optString("text").strip(), 500));
+    }
     pruneSoon();
     if (method.equals("get") && p.optString("id").startsWith("m-"))
         return explicit.get(p.getString("id"), false, true);
@@ -127,8 +144,9 @@ final class MemoryStore extends SQLiteOpenHelper {
     if (method.equals("search") && explicit.shared()) {
         int limit = Math.max(1, Math.min(50, p.optInt("limit", 10)));
         String text = p.optString("query");
+        if (text.length() > 500) throw new IllegalArgumentException(context.getString(R.string.error_query_too_long));
         Recall.Scope window = scope(p);
-        JSONArray items = explicit.list(false, text, window, limit, 0);
+        JSONArray items = immediate.search(text, window, limit);
         if (prefs.getBoolean("queryEnabled", false) && items.length() < limit) {
             JSONArray history = search(text, limit - items.length(), window, null);
             for (int i = 0; i < history.length(); i++) items.put(history.get(i));
@@ -136,6 +154,12 @@ final class MemoryStore extends SQLiteOpenHelper {
         return new JSONObject().put("items", items).put("revokedAt", revokedAt());
     }
     return query(method, p, true, true);
+ }
+
+ /** Check the original grant and revision under the same lock as any requested correction. */
+ synchronized JSONObject citation(JSONObject input) throws Exception {
+    prune();
+    return immediate.citation(input);
  }
 
  synchronized JSONArray explicitPage(int limit) throws Exception {
@@ -198,9 +222,13 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(input.has("agendaFields")){if(!BuildFlags.DEBUG)throw new SecurityException(context.getString(R.string.error_debug_only));e.putBoolean("agendaFields",input.getBoolean("agendaFields"));}   // Replay comparison: omit due / stake / related.
   if(input.has("testNow")){if(!BuildFlags.DEBUG)throw new SecurityException(context.getString(R.string.error_debug_only));long t=input.getLong("testNow");if(t<0)throw new IllegalArgumentException(context.getString(R.string.error_invalid_test_time));e.putLong("testNow",t);}
   boolean revoke=input.has("analysisEnabled")||input.has("model")||input.has("followSystem")||input.has("sources");
+  boolean withdrewRead=false;
+  for(String key:List.of("queryEnabled","agentProfile","agentBoard"))
+   if(input.has(key) && !input.getBoolean(key) && prefs.getBoolean(key,!key.equals("queryEnabled"))) withdrewRead=true;
   if(revoke)e.putLong("analysisGeneration",prefs.getLong("analysisGeneration",0)+1);
   e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
   if(input.has("queryEnabled") && !input.getBoolean("queryEnabled")) explicit.revokeAll();
+  if(withdrewRead)markRevoked();
   if(feedWas&&!feedOn())ProactiveNotice.withdrawLater(context,this);   // Home cards or proactive speech disabled: retract Memory's Home cards.
   if(chatsWere!=chatsOn())tellBroker();
   return config();
@@ -449,11 +477,15 @@ final class MemoryStore extends SQLiteOpenHelper {
  void embedLater(String id,String text,long seen){embedWorker.execute(()->{try{embedNow(id,text,seen);}catch(Exception ignored){}});}
  void embedNow(String id,String text,long seen)throws Exception{
   Embedder e=Recall.embedder(context);if(e==null)return;float[] v=e.encode(bounded(text,600));boolean taku;
-  synchronized(this){try(Cursor c=getReadableDatabase().rawQuery("SELECT speaker FROM memories WHERE id=?",new String[]{id})){if(!c.moveToFirst())return;taku=c.getString(0).equals("assistant");}ContentValues c=new ContentValues();c.put("id",id);c.put("v",Embedder.pack(v));getWritableDatabase().insertWithOnConflict("vectors",null,c,SQLiteDatabase.CONFLICT_REPLACE);}
-  Recall.removeVector(id);Recall.addVector(id,seen,v,taku);
+  synchronized(this){try(Cursor c=getReadableDatabase().rawQuery("SELECT speaker,title,head,body FROM memories WHERE id=?",new String[]{id})){
+   if(!c.moveToFirst() || !text.equals(Recall.evidenceText(c.getString(1),c.getString(2),c.getString(3))))return;
+   taku=c.getString(0).equals("assistant");}ContentValues c=new ContentValues();c.put("id",id);c.put("v",Embedder.pack(v));getWritableDatabase().insertWithOnConflict("vectors",null,c,SQLiteDatabase.CONFLICT_REPLACE);
+   Recall.removeVector(id);Recall.addVector(id,seen,v,taku);
+  }
  }
  /** Vectors missing after a crash, an upgrade or before the model was ready. */
  int ensureVectors()throws Exception{
+  immediate.indexMissing();
   if(!kvGet("vectorModel","").equals(Embedder.MODEL_ID)){
    // Vector model changed (quantized since 0.8): recompute document/node vectors, then record the new model.
    Embedder e=Recall.embedder(context);if(e==null)return 0;List<Object[]> nodesTodo=new ArrayList<>();
@@ -492,14 +524,16 @@ final class MemoryStore extends SQLiteOpenHelper {
   * Optional search parameters: takuReplies (true includes Taku's own earlier replies, false leaves them out; absent decides
   * from the query), from and to (YYYY-MM-DD in the device's time zone, inclusive) to search only records first seen then.
   */
- Recall.Scope scope(JSONObject p){
+ Recall.Scope scope(JSONObject p)throws Exception{
   Boolean taku=p.has("takuReplies")?p.optBoolean("takuReplies"):null;long from=0,to=Long.MAX_VALUE;java.time.ZoneId zone=java.time.ZoneId.systemDefault();
   try{
    if(!p.optString("from").isEmpty())from=java.time.LocalDate.parse(p.getString("from")).atStartOfDay(zone).toInstant().toEpochMilli();
    if(!p.optString("to").isEmpty())to=java.time.LocalDate.parse(p.getString("to")).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()-1;
   }catch(java.time.format.DateTimeParseException|JSONException bad){throw new IllegalArgumentException(context.getString(R.string.error_invalid_search_dates));}
   if(from>to)throw new IllegalArgumentException(context.getString(R.string.error_invalid_search_dates));
-  return new Recall.Scope(taku,from,to);
+  String thread=p.optString("excludeThread"), turn=p.optString("excludeTurn");
+  String exclude=thread.isEmpty()||turn.isEmpty()?null:ChatTurn.page(thread,turn,"user");
+  return new Recall.Scope(taku,from,to,exclude);
  }
  volatile long lastPrune;
  /**

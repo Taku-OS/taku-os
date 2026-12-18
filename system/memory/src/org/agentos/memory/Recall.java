@@ -166,7 +166,9 @@ final class Recall {
  static final class Scope{
   static final Scope AUTO=new Scope(null,0,Long.MAX_VALUE);
   final Boolean taku;final long from,to;
-  Scope(Boolean taku,long from,long to){this.taku=taku;this.from=from;this.to=to;}
+  final String excludePage;
+  Scope(Boolean taku,long from,long to){this(taku,from,to,null);}
+  Scope(Boolean taku,long from,long to,String excludePage){this.taku=taku;this.from=from;this.to=to;this.excludePage=excludePage;}
   boolean bounded(){return from>0||to<Long.MAX_VALUE;}
  }
  private record VectorHits(float[] query, List<String> evidence, long encodingNs, long rankingNs) {}
@@ -259,6 +261,14 @@ final class Recall {
         for (int i = 0; i < list.size(); i++) score.merge(list.get(i), 1.0 / (60 + i), Double::sum);
     }
     if (!nodes.isEmpty()) hop(score, nodes, byId);
+    // Capture and the tool worker race. Exclude this turn, including steers, by
+    // its Broker identity. An identical question from an earlier turn is valid.
+    if (scope.excludePage != null) {
+        try (Cursor c = db.rawQuery("SELECT id FROM memories WHERE source=? AND page=?",
+                new String[]{ChatTurn.SOURCE, scope.excludePage})) {
+            while (c.moveToNext()) score.remove("e:" + c.getString(0));
+        }
+    }
     List<String> ranked = new ArrayList<>(score.keySet());
     ranked.sort((a, b) -> Double.compare(score.get(b), score.get(a)));
     mark = lap(times, 5, mark);
@@ -418,12 +428,21 @@ final class Recall {
  static float[] cardVec(Embedder e,String text)throws Exception{return vector(e,text);}
  static void clearProfileCache(){synchronized(textVecs){textVecs.clear();}}
  static String profileFor(MemoryStore s,JSONObject p,String text,long builtAt,long now)throws Exception{
-  JSONArray me=p.optJSONArray("me"),ps=p.optJSONArray("people");if(me==null)me=new JSONArray();if(ps==null)ps=new JSONArray();
   Embedder e=embedder(s.context);float[] qv=null;if(e!=null&&!text.isEmpty())try{qv=vector(e,text);}catch(Exception ignored){}
+  return renderProfile(s,p,text,builtAt,now,e,qv,false);
+ }
+
+ // Per-turn habits have already been selected and budgeted by ImmediateRecall.
+ static String turnProfile(MemoryStore s,JSONObject p,String text,long builtAt,long now,float[] qv)throws Exception{
+  return renderProfile(s,p,text,builtAt,now,qv==null?null:embedder(s.context),qv,true);
+ }
+
+ private static String renderProfile(MemoryStore s,JSONObject p,String text,long builtAt,long now,Embedder e,float[] qv,boolean turn)throws Exception{
+  JSONArray me=p.optJSONArray("me"),ps=p.optJSONArray("people");if(me==null)me=new JSONArray();if(ps==null)ps=new JSONArray();
   java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
-  StringBuilder out=new StringBuilder("About you: ");List<Object[]> scored=new ArrayList<>();
-  for(int i=0;i<me.length();i++){JSONObject x=me.getJSONObject(i);out.append("\n· ").append(x.optString("item"));float sc=-1;if(qv!=null)sc=Embedder.dot(cardVec(e,x.optString("applies")+"："+x.optString("item")),qv);scored.add(new Object[]{"me",x,sc});}
-  out.append("\nImportant people: ");List<JSONObject> matched=new ArrayList<>(),near=new ArrayList<>();Set<String> names=new LinkedHashSet<>(),all=new HashSet<>();
+  StringBuilder out=new StringBuilder(me.length()>0?"About you: ":"");List<Object[]> scored=new ArrayList<>();
+  for(int i=0;i<me.length();i++){JSONObject x=me.getJSONObject(i);out.append("\n· ").append(x.optString("item"));if(turn)continue;float sc=-1;if(qv!=null)sc=Embedder.dot(cardVec(e,x.optString("applies")+"："+x.optString("item")),qv);scored.add(new Object[]{"me",x,sc});}
+  if(ps.length()>0)out.append("\nImportant people: ");List<JSONObject> matched=new ArrayList<>(),near=new ArrayList<>();Set<String> names=new LinkedHashSet<>(),all=new HashSet<>();
   for(int i=0;i<ps.length();i++){JSONObject x=ps.getJSONObject(i);all.add(x.optString("name"));for(String a:strings(x.optJSONArray("aliases")))all.add(a);
    if("核心".equals(x.optString("closeness")))out.append("\n· ").append(x.optString("name")).append("（").append(x.optString("relation")).append("）");
    boolean hit=!x.optString("name").isEmpty()&&text.contains(x.optString("name"));for(String a:strings(x.optJSONArray("aliases")))if(a.length()>=2&&text.contains(a))hit=true;
@@ -453,7 +472,8 @@ final class Recall {
   Set<String> namedSet=new HashSet<>();for(JSONObject x:matched){namedSet.add(x.optString("name"));for(String a:strings(x.optJSONArray("aliases")))if(a.length()>=2)namedSet.add(a);}
   List<Object[]> cand=new ArrayList<>();
   String user=s.userName().isEmpty()?"user":s.userName();
-  try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,title,head,body,first_seen,speaker FROM memories WHERE first_seen>? AND first_seen<=? AND speaker<>'assistant' ORDER BY first_seen DESC LIMIT 400",new String[]{""+builtAt,""+now})){
+  String speakers=turn?"speaker NOT IN ('assistant','user')":"speaker<>'assistant'";
+  try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,title,head,body,first_seen,speaker FROM memories WHERE first_seen>? AND first_seen<=? AND "+speakers+" ORDER BY first_seen DESC LIMIT 400",new String[]{""+builtAt,""+now})){
    while(c.moveToNext()){String title=c.getString(1),head=c.getString(2);String[] lines=c.getString(3).split("\n");boolean dm=names.contains(head),mine=c.getString(5).equals("user");
     for(int i=0;i<lines.length;i++){String l=lines[i].trim();if(l.length()<6||l.matches("[\\d/: ]+"))continue;
      String spk=mine?user:i>0&&all.contains(lines[i-1].trim())?lines[i-1].trim():(dm?head:"");   // A Taku chat message is the user's own words, not Taku's.

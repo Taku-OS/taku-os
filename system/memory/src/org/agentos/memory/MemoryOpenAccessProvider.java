@@ -66,7 +66,7 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
    boolean explicitWrite = "explicitSave".equals(method) || "explicitManage".equals(method)
            || "explicitRevokeAll".equals(method);
    if(trusted && (explicitWrite
-      ||"explicitList".equals(method)||"get".equals(method)||"search".equals(method))){
+      ||"context".equals(method)||"explicitList".equals(method)||"get".equals(method)||"search".equals(method))){
     MemoryStore store=MemoryStore.get(getContext());
     JSONObject result=explicitWrite
         ?store.explicitAction(method,p,false):store.agentQuery(method,p);

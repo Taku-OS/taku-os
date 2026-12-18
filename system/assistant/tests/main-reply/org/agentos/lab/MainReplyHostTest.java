@@ -652,11 +652,64 @@ public final class MainReplyHostTest {
         check(phase(groupedView(false,true,true)).equals("failed"),"Expansion writes require the same first group member accepted by the client");
     }
 
+    private static void memoryCitations() throws Exception {
+        String claims = line(new JSONObject().put("n",6).put("type","done")
+            .put("memoryIds",new JSONArray().put("not-offered").put("selected")).toString());
+        JSONArray offered = new JSONArray().put(new JSONObject().put("id","selected").put("revision",3))
+            .put(new JSONObject().put("id","offered-only").put("revision",1));
+        reset();
+        JSONObject message = user("user","Recommend a restaurant");
+        AgentViews.save(thread(turn("inProgress",message)));
+        AgentViews.prepareReply(THREAD,contract,true,offered);
+        event("turn/started",new JSONObject().put("turn",turn("inProgress",message)));
+        JSONObject card = answer("answer",prefix()+claims);
+        event("item/completed",new JSONObject().put("turnId",TURN).put("item",card));
+        check(!currentReply().getJSONObject("provenance").has("memoryCitations"),"do not expose unfinished citations");
+        event("turn/completed",new JSONObject().put("turn",turn("completed",message,card)));
+        JSONObject reply=currentReply();
+        JSONArray refs=reply.getJSONObject("provenance").getJSONArray("memoryCitations");
+        check(refs.length()==1 && refs.getJSONObject(0).getString("id").equals("selected")
+            && refs.getJSONObject(0).getInt("revision")==3,"bind only the intersection, with the supplied revision");
+        check(!reply.toString().contains("not-offered") && !reply.toString().contains("offered-only"),"discard invented and unused IDs");
+        AgentViews.prepareReply(THREAD,contract,true,new JSONArray());
+        check(currentReply().getJSONObject("provenance").has("memoryCitations"),"new context keeps original attribution");
+        reset();
+        AgentViews.save(thread(turn("completed",message,card)));
+        AgentViews.prepareReply(THREAD,contract,true,offered);
+        check(!currentReply().getJSONObject("provenance").has("memoryCitations"),"historical claims cannot use new evidence");
+        reset();
+        AgentViews.save(thread(turn("inProgress",message)));
+        AgentViews.prepareReply(THREAD,contract,true,new JSONArray());
+        event("turn/started",new JSONObject().put("turn",turn("inProgress",message)));
+        JSONObject row=new JSONObject().put("id","selected").put("kind","explicit").put("allowUse",true)
+                .put("revision",7).put("body","A saved preference").put("citationEligible",true);
+        AgentViews.memoryToolDelivered(THREAD,"other",new JSONArray().put(new JSONObject(row.toString()).put("id","not-offered")));
+        JSONObject history=new JSONObject().put("id","not-offered").put("revision",1)
+                .put("body","A searchable chat message").put("source","org.agentos.agent").put("speaker","user");
+        AgentViews.memoryToolDelivered(THREAD,TURN,new JSONArray().put(row).put(history.put("citationEligible",false)));
+        event("turn/completed",new JSONObject().put("turn",turn("completed",message,card)));
+        JSONObject bound = currentReply();
+        JSONArray toolRefs=bound.getJSONObject("provenance").getJSONArray("memoryCitations");
+        check(toolRefs.length()==1 && toolRefs.getJSONObject(0).getInt("revision")==7,"tool-only source bound on its own turn");
+        check("selected".equals(toolRefs.getJSONObject(0).getString("id")),"searchable chat with profile off is not bound");
+        JSONObject q=new JSONObject().put("turnId",TURN).put("replyId",bound.getString("id")).put("replyRevision",bound.getInt("revision"));
+        JSONArray groups=AgentViews.citationGroups(THREAD,new JSONArray().put(q).put(new JSONObject(q.toString()).put("replyRevision",0)));
+        check(groups.getJSONArray(0).length()==1 && groups.isNull(1),"batch lookup checks reply revision");
+        reset();
+        AgentViews.save(thread(turn("inProgress",message)));
+        AgentViews.prepareReply(THREAD,contract,true,offered);
+        event("turn/started",new JSONObject().put("turn",turn("inProgress",message)));
+        AgentViews.memoryToolDelivered(THREAD,TURN,new JSONArray().put(row));
+        event("turn/completed",new JSONObject().put("turn",turn("completed",message,card)));
+        check(!currentReply().getJSONObject("provenance").has("memoryCitations"),"never guess between different revisions of one ID");
+        reset();
+    }
+
     public static void main(String[] args) throws Exception {
         contract=json(Files.readString(new File(args[0]).toPath()));
         JSONObject hashed=new JSONObject(contract.toString());hashed.remove("contractHash");hashed.remove("prompt");hashed.remove("layoutGuide");
         check(MainReplyStream.manifestHash(hashed).equals(contract.getString("contractHash")),"Native canonical encoding matches the real exporter manifest hash");
-        incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();panelModules();composed();
+        memoryCitations();incremental();segmentation();rejectedRecords();typedAndSchema();actionsAndBounds();lifecycle();liveHistory();canonicalCatchup();metadataPreservesScreenshotReply();reviewedSources();reasoningRelay();groupMembership();presets();panelModules();composed();
         System.out.println("MainReplyHostTest: "+assertions+" assertions passed");
     }
 }

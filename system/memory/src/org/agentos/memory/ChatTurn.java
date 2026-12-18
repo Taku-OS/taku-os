@@ -21,9 +21,16 @@ record ChatTurn(String key, String speaker, String text) {
                 || !Set.of("user", "assistant").contains(speaker)) {
             throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
         }
-        String key = MemoryStore.digest(thread + "\n" + turn).substring(0, 24);
+        String key = key(thread, turn);
         String text = MemoryStore.bounded(input.optString("text").replaceAll("[ \\t]+", " ").trim(), 8000);
         return new ChatTurn(key, speaker, text);
+    }
+
+    private static String key(String thread, String turn) throws Exception {
+        return MemoryStore.digest(thread + "\n" + turn).substring(0, 24);
+    }
+    static String page(String thread, String turn, String speaker) throws Exception {
+        return new ChatTurn(key(thread, turn), speaker, "").page();
     }
 
     boolean user() { return speaker.equals("user"); }

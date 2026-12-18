@@ -16,6 +16,7 @@ final class HarnessStore {
         android.system.Os.chmod(root.getPath(), 0700);
         new File(root, "objects").mkdirs();
         new File(root, "threads").mkdirs();
+        migrateMemoryObjects();
     }
     static String canonical(Object value) throws Exception {
         if (value instanceof JSONObject) {
@@ -53,6 +54,52 @@ final class HarnessStore {
         StringBuilder out = new StringBuilder(); for(byte b:bytes) out.append(String.format(Locale.ROOT,"%02x",b & 255));
         return out.toString();
     }
+    // Audit snapshots never contain the prompt excerpts. Use the existing content
+    // identity for profile changes within the same nightly card revision.
+    static JSONObject auditSnapshot(JSONObject value) throws Exception {
+        JSONObject safe = new JSONObject(value.toString());
+        JSONObject evidence = safe.optJSONObject("memoryEvidence");
+        if (evidence != null) {
+            JSONArray refs = new JSONArray(), items = evidence.optJSONArray("items");
+            for (int i = 0; items != null && i < items.length(); i++) {
+                JSONObject item = items.getJSONObject(i);
+                refs.put(new JSONObject().put("id", item.getString("id")).put("revision", item.getInt("revision")));
+            }
+            safe.put("memoryEvidence", new JSONObject().put("state", evidence.optString("state")).put("items", refs));
+        }
+        for (String key : List.of("memoryBoard", "memoryProfile")) {
+            JSONObject module = safe.optJSONObject(key);
+            if (module != null && module.has("text")) safe.put(key, new JSONObject()
+                    .put("updated", module.opt("updated")).put("selection", hash(canonical(module))));
+        }
+        return safe;
+    }
+
+    // Snapshots can be shared across threads. Migrate the object once, including
+    // orphaned snapshots, without rewriting a thread's receipt or pending chain.
+    // Publish the redacted object and its mapping before unlinking the raw copy.
+    private void migrateMemoryObjects() throws Exception {
+        File migrated = new File(root, "memory-redactions-v1");
+        File finished = new File(migrated, "complete");
+        if (finished.isFile()) return;
+        migrated.mkdirs();
+        File[] objects = new File(root, "objects").listFiles();
+        if (objects == null) throw new IOException("Cannot enumerate harness objects");
+        for (File file : objects) {
+            if (!file.getName().endsWith(".json")) continue;
+            String text = TaskBroker.read(file);
+            if (!text.contains("memoryEvidence") && !text.contains("memoryProfile") && !text.contains("memoryBoard")) continue;
+            JSONObject old = new JSONObject(text);
+            if ("context-update".equals(old.optString("kind")) && old.has("message")) old.remove("message");
+            JSONObject safe = auditSnapshot(old);
+            if (canonical(safe).equals(text)) continue;
+            String replacement = object(safe);
+            TaskBroker.write(new File(migrated, file.getName()), replacement);
+            if (!file.delete()) throw new IOException("Cannot retire raw memory snapshot");
+        }
+        TaskBroker.write(finished, "1");
+    }
+
     String object(JSONObject value) throws Exception {
         String text = canonical(value), digest = hash(text);
         immutable(new File(root,"objects/"+digest+".json"),text);
@@ -60,7 +107,13 @@ final class HarnessStore {
     }
     JSONObject object(String digest) throws Exception {
         if (!digest.matches("[a-f0-9]{64}")) throw new IOException("Invalid object hash");
-        String text = TaskBroker.read(new File(root,"objects/"+digest+".json"));
+        File file = new File(root,"objects/"+digest+".json");
+        if (!file.exists()) {
+            digest = TaskBroker.read(new File(root,"memory-redactions-v1/"+digest+".json"));
+            if (!digest.matches("[a-f0-9]{64}")) throw new IOException("Invalid redacted object reference");
+            file = new File(root,"objects/"+digest+".json");
+        }
+        String text = TaskBroker.read(file);
         if (!hash(text).equals(digest)) throw new IOException("Context object integrity failure");
         return new JSONObject(text);
     }

@@ -31,14 +31,49 @@ internal class MainReplySession(private val threadId: String, private var contra
     private val modes = HashMap<String, Boolean>()
     private var nextMode = true
 
-    fun prepare(enabled: Boolean) { nextMode = enabled }
+    private var nextEvidence: JSONArray? = null
+    private val evidenceByTurn = HashMap<String, MutableMap<String, Int>>()
+    fun prepare(enabled: Boolean, provided: JSONArray? = null) {
+        nextMode = enabled
+        nextEvidence = if (enabled && provided != null && provided.length() > 0) JSONArray(provided.toString()) else null
+    }
     fun install(value: JSONObject) { contract = value }
     fun hasContract(): Boolean = contract != null
     fun started(turnId: String) {
-        modes[turnId] = nextMode
+        if (!modes.containsKey(turnId)) {
+            modes[turnId] = nextMode
+            if (nextMode) {
+                val offered = linkedMapOf<String, Int>()
+                nextEvidence?.let { refs ->
+                    for (i in 0 until refs.length()) {
+                        val ref = refs.getJSONObject(i)
+                        offered[ref.getString("id")] = ref.getInt("revision")
+                    }
+                }
+                evidenceByTurn[turnId] = offered
+            }
+            nextEvidence = null
+        }
         for ((identity, source) in sources) if (!identity.startsWith("$turnId/") && source.stream.hasSource()) {
             source.stream.fail("USER_ANCHOR_CHANGED")
             if (source.revision != source.stream.snapshotRevision()) dirty.add(source)
+        }
+    }
+
+    /** Only the final successful native tool response supplies evidence. A model
+     * mentioning an ID in its arguments, prose or a failed tool does not. */
+    fun offeredByTool(turnId: String, records: JSONArray) {
+        val offered = evidenceByTurn[turnId] ?: return
+        if (turns[turnId]?.view?.optString("status") != "inProgress") return
+        for (i in 0 until records.length()) {
+            val record = records.optJSONObject(i) ?: continue
+            val id = record.optString("id")
+            val revision = record.optInt("revision")
+            if (id.isEmpty() || revision < 1 || record.optString("body").isBlank()) continue
+            if (!record.optBoolean("citationEligible")) continue
+            // done.memoryIds cannot disambiguate two versions observed in one turn.
+            val previous = offered[id]
+            offered[id] = if (previous == null || previous == revision) revision else 0
         }
     }
 
@@ -146,6 +181,8 @@ internal class MainReplySession(private val threadId: String, private var contra
             if (previous.optJSONObject("mainReplies")?.optJSONObject(id)?.optInt("revision") != reply.getInt("revision")) changes.add(envelope(updated, reply))
         }
         changes.addAll(refresh())
+        // After completion, replay uses only the references bound on the reply.
+        if (method == "turn/completed") evidenceByTurn.remove(turnId)
         return Update(turn, updated.items[itemId], oldText, changes)
     }
 
@@ -216,6 +253,19 @@ internal class MainReplySession(private val threadId: String, private var contra
     private fun materialize(source: Source, saved: JSONObject?, status: String): JSONObject? {
         if (source.revision == source.stream.snapshotRevision() && source.reply === saved) return source.reply
         var reply = source.stream.snapshot() ?: run { source.revision = source.stream.snapshotRevision(); return null }
+        if (reply.getJSONObject("lifecycle").optString("phase") == "completed" && source.stream.memoryIds.isNotEmpty()) {
+            // A restored reply may keep only its own previously bound references.
+            // Do not attribute a historical turn to the most recent selection.
+            val offered = evidenceByTurn[source.turnId]
+            val prior = saved?.optJSONObject("provenance")?.optJSONArray("memoryCitations")
+            val refs = JSONArray()
+            for (id in source.stream.memoryIds) {
+                val revision = if (offered != null) offered[id]
+                    else prior?.let { MainReplyStream.find(it, id)?.getInt("revision") }
+                if (revision != null && revision > 0) refs.put(JSONObject().put("id", id).put("revision", revision))
+            }
+            if (refs.length() > 0) reply.getJSONObject("provenance").put("memoryCitations", refs)
+        }
         if (saved != null) {
             if (saved.getJSONObject("provenance").optString("anchorHash") != source.anchor) {
                 source.stream.fail("SOURCE_CHANGED")

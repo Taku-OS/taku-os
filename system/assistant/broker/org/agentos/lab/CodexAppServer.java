@@ -398,8 +398,11 @@ public final class CodexAppServer implements AutoCloseable {
         if ((call.method.equals("turn/start") || call.method.equals("thread/realtime/start")) && call.params != null && !MemoryGen.owns(call.params.optString("threadId"))) {
             String thread = call.params.getString("threadId");
             AgentSkills.refresh(this, false);
+            boolean primary = call.method.equals("turn/start") && !call.params.has("outputSchema");
+            String words = primary && call.userWords ? TakuChatMemory.typed(call.params.optJSONArray("input")) : null;
             HarnessContext.prepare(this, thread, new JSONObject().put("conversationId", thread)
-                    .put("includeScreenshot", false).put("replyMode", call.method.equals("turn/start") && !call.params.has("outputSchema") ? "primary" : "disabled"));
+                    .put("userWords", words != null).put("prompt", words)
+                    .put("includeScreenshot", false).put("replyMode", primary ? "primary" : "disabled"));
         }
         if (call.params != null && (call.method.equals("turn/start") || call.method.equals("thread/realtime/start")) && MemoryGen.owns(call.params.optString("threadId")))
             AgentViews.prepareReply(call.params.getString("threadId"), null, false);

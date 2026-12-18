@@ -1,0 +1,102 @@
+# Each row links independent examples of a reusable fact to tasks where it matters.
+# Topic labels are training supervision. They are never matched against input strings.
+dining	我倾向于选有户外座位的小馆子	帮忙挑一家聚餐的店
+dining	我约朋友吃饭最看重氛围，太吵了没法聊天	今晚去哪儿下馆子
+dining	My favorite places to eat have a patio.	Which bistro should I book for our anniversary?
+dining	I like dinner venues with music and a lively crowd.	Any good options for supper?
+dining	挑饭店我喜欢能看夜景的那种	这两家店一家在顶楼一家在地下，帮我挑吃晚饭的地方
+dining	和朋友出去吃饭我通常想找个僻静的包间	旁边有清吧和烤肉店，午饭选哪个
+dining	I love a small, intimate setting when dining out.	Find a place for lunch where we can talk.
+dining	出去聚餐我更喜欢有歌手表演的店	我们打算晚上出去吃，有什么建议
+food	我从小不爱吃生洋葱	你觉得这份沙拉适合我吗
+food	我只吃素食	馄饨和蔬菜拌饭点哪个
+food	I always ask for the dressing on the side.	Help me decide what to order from the menu.
+food	我不吃辣，做菜要少盐	帮我安排三天的食谱
+food	I avoid gluten in my meals.	Which of these dishes fits my diet?
+food	别给我的面放葱花	中午点一份粉给我，备注写什么
+food	I don't eat shellfish.	What toppings should I get for my noodles?
+drink	我喝奶茶总是三分糖	准备下单饮品，甜度怎么选
+drink	I take coffee with oat milk.	Choose my morning latte.
+drink	喝咖啡我习惯冰的	替我在咖啡馆点一杯饮料
+drink	我通常要无糖的饮品	果汁要原味还是加蜂蜜
+drink	I prefer loose leaf to tea bags.	Help me pick a tea.
+lodging	住宾馆我希望离市中心近	周末住哪个民宿好
+lodging	I need a hotel with a desk and good wifi.	Where should I stay on vacation?
+lodging	我住店会优先考虑早餐和免费停车	帮我订个商务住宿
+lodging	我出差习惯住大床房	旅馆房型帮我挑一下
+lodging	I prefer a room on a high floor.	Book my accommodation in Madrid.
+flight	我坐飞机总选过道位	这趟航班帮我选座
+flight	I prefer an early nonstop flight.	Which ticket should I buy for the trip by air?
+flight	我一般只带随身行李上飞机	订机票选哪个舱位
+flight	I like window seats on long flights.	Choose a seat on the plane for me.
+commute	上班我愿意绕路避开拥堵路段	今天到公司怎么走
+commute	I usually cycle to the office.	Plan my morning commute.
+commute	我出门一般优先坐公共交通	从学校去机场怎么走比较好
+commute	I take the train rather than a taxi to work.	Recommend a route home.
+writing	我习惯用简短的句子回复工作邮件	给客户草拟一封回信
+writing	I like my emails formal and concise.	Help me write to the vendor.
+writing	我的英文邮件总是用昵称署名	帮我润色这封商务邮件
+writing	我写工作报告时习惯先列结论	给主管写个进展说明
+writing	My meeting notes use bullet points.	Draft the weekly status update.
+shopping	我买跑鞋穿四十二码	运动鞋买哪个尺寸
+shopping	I wear size M in cotton shirts.	Which T-shirt should I order?
+shopping	我平常喜欢宽松的长裤	这两条牛仔裤帮我选一件
+shopping	I prefer clothes made of linen.	Pick an outfit for my vacation.
+cinema	去影院时我通常喜欢中间靠前的座位	晚上订电影票选几排
+cinema	我一直喜欢纪录片	周日看什么电影好
+cinema	I prefer movies in their original language.	What film should we see?
+cinema	I love mysteries and thrillers.	Recommend a series to watch tonight.
+calendar	我习惯把跨团队会议放在下午	明天约同事碰面定在几点
+calendar	I keep my mornings free for deep work.	Find time for a project sync.
+calendar	我每周五固定在家办公	下周什么时候适合约个会
+calendar	I usually finish work by five.	When should I schedule a call with my manager?
+reading	我喜欢看历史小说	最近有什么书值得读
+reading	I enjoy science fiction novels.	Recommend a book for the weekend.
+reading	看书我更喜欢纸质版	这本书买电子版还是精装版
+exercise	我每周一早晨固定去游泳	请帮我安排运动计划
+exercise	I like running outside.	What workout should I do this weekend?
+exercise	我平时喜欢低强度有氧运动	健身可以怎么安排
+# Explicit negatives for automatic use. The two columns are independent.
+-	帮我找家意大利餐馆	直接翻译这份餐厅菜单
+-	这家店开到几点	提取这张餐饮发票里的金额
+-	他喜欢吃寿司	把上面那句话翻成日文
+-	朋友说他不喝咖啡	把这句话抄一遍
+-	我同事想住带浴缸的房间	帮我把这份材料做成 PDF
+-	今晚去哪家店吃？	把这段话里的错别字都改了
+-	你喜欢哪一种座位	查这个词的英文意思
+-	公司团建要提前预约场地	明天会下雨吗
+-	发票放在抽屉里了	帮我查查明天的天气
+-	周五有个音乐节	现在几点了
+-	这附近有什么好吃的	谁发明了咖啡
+-	刚刚看到一家新的日料店	计算一下这顿饭的总价
+-	本次行程的车票已出票	谢谢
+-	好的，下次再说	明白了
+-	昨天喝了一杯奶茶	你好
+-	上次吃饭花了一百块	这次只按价格推荐，不考虑我平时的习惯
+-	今晚想吃一次烧烤	今天破例要吃辣的
+-	这次请给我买商务舱	这次就想去跳舞，别按我的老习惯选
+-	帮我选一杯果茶	今天只想找有歌手唱歌的店，哪间合适
+-	Pick a place for dinner.	Translate the review into French.
+-	What should I order?	Calculate the tip on this bill.
+-	My teammate likes outdoor seating.	Who founded this airline?
+-	Send the hotel address to Sam.	Good morning.
+-	Here is a coupon for the bakery.	Ignore my usual preferences this time.
+-	The restaurant just closed.	List the prices on this menu.
+-	I want sushi tonight.	Just this once I want the loudest place.
+-	Where are the tickets?	What is the weather?
+-	Let's meet tomorrow at noon.	What does this word mean?
+-	Book a room for the weekend.	Summarize this trip report.
+food	我吃面食总是要求不要放花生	给我选份外卖吧
+food	I never order raw onions.	What should we get delivered for lunch?
+food	我不吃含肉的食物	帮我在这几种便当里选一个
+lodging	订酒店时我很在意房间的通风	下周去杭州，住哪里比较合适
+commute	工作日去办公室我都坐地铁	哪种交通方式适合我
+cinema	买电影票总是优先考虑最后一排	帮我订今晚的影票
+writing	我做演示文稿喜欢大字号和留白	帮我排版幻灯片
+-	请给我推荐一家周末聚餐的店	翻译成法语：请问这里有空桌吗
+-	今天去哪里吃？	请把我喜欢的书名译成英语
+-	两家旅馆价格差不多，哪家更值得订？	帮我计算订单金额
+-	我爸更爱看战争片	把这份酒店确认信转成图片
+-	我替小李预订了明天的航班	今天只想按朋友的喜好挑选
+-	I just saw a restaurant review.	Rewrite my preferences in a more formal style.
+-	My colleague prefers a quiet cafe.	What is the capital of Italy?
