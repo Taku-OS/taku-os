@@ -94,8 +94,8 @@ internal fun TakuLiveSettingsPanel(
                 Group {
                     PanelRow(
                         HANDOFF_TITLE,
-                        detail = "配对手机或 Mac，切换当前操作的设备",
-                        value = state.handoffLabel.takeUnless { it == HANDOFF_TITLE },
+                        detail = "一个开关：和已配对的手机、Mac 保持连接，谁拿到控制权谁聆听",
+                        value = if (!settings.continuity) "已关闭" else state.handoffLabel.takeUnless { it == HANDOFF_TITLE } ?: "已开启",
                         onClick = actions::openHandoff,
                     ) { Disclosure(open = false) }
                 }

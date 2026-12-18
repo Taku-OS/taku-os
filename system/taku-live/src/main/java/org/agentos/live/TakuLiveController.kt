@@ -25,10 +25,7 @@ import org.agentos.live.handoff.LiveFacts
 import org.agentos.live.handoff.Quiet
 import org.agentos.live.handoff.quiet
 import org.agentos.live.handoff.LiveHandoff
-import org.agentos.live.handoff.macRelay
 import org.agentos.live.handoff.ownerName
-import org.agentos.live.handoff.acceptsStandbyConsent
-import org.agentos.live.handoff.readyForTransfer
 import org.agentos.live.data.Spending
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.local.LocalBackend
@@ -104,9 +101,11 @@ class TakuLiveController(
     private var activeAgent: SkydiveAgent? = null
     private var activeSession: AndroidSkydiveSession? = null
     private val handoff = LiveHandoff(
-        app, settings, backgroundSince,
-        canUseMic = { microphoneProblem() == null },
-        onMute = { muted -> mutableSession.value = mutableSession.value.copy(micMuted = muted) },
+        app, backgroundSince,
+        problem = { startProblem(arriving = true)?.first },
+        continuity = { settings.current.continuity },
+        hearing = { hearing() },
+        launch = { SystemTakuLive.takeOver(app) },
         endFromPeer = { endSession() },
         rejected = { activeSession?.notices?.trySend("[Taku] The selected device declined the transfer. Do not retry. Ask the user how to proceed.") },
     )
@@ -270,19 +269,42 @@ class TakuLiveController(
                 panelInFront = state.active && backgroundSince.value == null,
                 connecting = state.active && state.phase == SessionPhase.CONNECTING,
                 micMuted = state.micMuted,
-                relaying = handoff.relaying,
             ),
         )
     }
 
+    /**
+     * Why a Live session cannot start on this phone now: a short code for the group and the journal, and the
+     * sentence for the user. Null when it can. [arriving]: asked on behalf of another device, which may hand
+     * control over only to a phone that will be able to hear the user.
+     */
+    internal fun startProblem(arriving: Boolean = false): Pair<String, String>? {
+        val group = Handoff.state.value
+        val blocked = SystemTakuLive.blocked(app)
+        return when {
+            group.inviting || group.connecting -> "pairing" to "请先完成配对或取消邀请。"
+            group.enabled && settings.current.backend != LiveBackend.SKYDIVE -> "wrong_backend" to "多设备接续需要在设置中选用 Skydive。"
+            !hasAccount -> "no_account" to
+                if (settings.current.backend == LiveBackend.QWEN) "请先在设置里填写百炼 API Key。" else "请先登录 ChatGPT。"
+            settings.current.overLimit(LocalDate.now()) != null -> "over_limit" to settings.current.overLimit(LocalDate.now()).orEmpty()
+            blocked == "DEVICE_LOCKED" -> "screen_locked" to "请先解锁手机。"
+            blocked == "VOICE_BUSY" -> "voice_busy" to "请先结束其他语音会话。"
+            !TakuLiveScreenService.available() -> "screen_access_off" to "请检查系统屏幕授权。"
+            activeJob?.isActive == true -> "previous_session_ending" to "请等待上次会话结束。"
+            // Whoever holds control is the one that listens, so a phone that cannot hear is not handed it.
+            arriving && microphoneProblem() != null -> "microphone_off" to microphoneProblem().orEmpty()
+            arriving && !TakuLiveService.notificationsEnabled(app) -> "notifications_off" to TakuLiveService.NOTIFICATION_REQUIRED
+            else -> null
+        }
+    }
+
     fun startOrFollowUp(
         prompt: String?,
-        standbyOwner: String? = null,
         returnToSharedApp: () -> Unit,
     ) {
         val clean = prompt?.trim().orEmpty()
         if (handoff.standby && isSessionActive()) {
-            if (clean.isEmpty()) returnToSharedApp() else refuse("STANDBY_TEXT", "请先切回这台手机，再发送文字。")
+            if (clean.isEmpty()) returnToSharedApp() else refuse("STANDBY_TEXT", "正在切换控制设备，请稍候再发送文字。")
             return
         }
         val runningAgent = activeAgent
@@ -294,49 +316,21 @@ class TakuLiveController(
             returnToSharedApp()
             return
         }
-        val group = Handoff.state.value
-        val joinStandby = standbyOwner != null
-        if (joinStandby && !group.acceptsStandbyConsent(standbyOwner, clean)) {
-            refuse("STANDBY_OWNER_CHANGED", "控制设备已变更，请重新确认加入待命。")
-            return
-        }
-        if (!joinStandby && group.enabled && !group.readyForTransfer) {
-            // The phone is not the one in control. Say who is, and why this phone cannot simply start.
-            val why = group.quiet(LiveFacts())
-            refuse(why.code, "${why.detail}请点右上角的设备状态，切回本机或加入 Live 待命。")
-            return
-        }
-        if (group.inviting || group.connecting) {
-            refuse("PAIRING", "请先完成配对或取消邀请。")
-            return
-        }
-        if (Handoff.state.value.enabled && settings.current.backend != LiveBackend.SKYDIVE) {
-            refuse("BACKEND", "多设备交接需要在设置中选用 Skydive。")
-            return
-        }
-        if (!hasAccount) {
-            refuse("NO_ACCOUNT", if (settings.current.backend == LiveBackend.QWEN) "请先在设置里填写百炼 API Key。" else "请先登录 ChatGPT。")
-            return
-        }
-        settings.current.overLimit(LocalDate.now())?.let {
-            refuse("OVER_LIMIT", it)
-            return
-        }
-        val blocked = SystemTakuLive.blocked(app)
-        if (blocked != null || !TakuLiveScreenService.available() || activeJob?.isActive == true) {
-            val message = when (blocked) {
-                "DEVICE_LOCKED" -> "请先解锁手机。"
-                "VOICE_BUSY" -> "请先结束其他语音会话。"
-                else -> "请检查系统屏幕授权，或等待上次会话结束。"
-            }
+        startProblem()?.let { (code, message) ->
             refreshScreenReady()
-            refuse(blocked ?: if (activeJob?.isActive == true) "PREVIOUS_SESSION_ENDING" else "SCREEN_ACCESS", message)
+            handoff.failed(code)
+            refuse(code, message)
             return
         }
+        // In a group, starting here means this phone should be the one that listens. If another
+        // device holds control, or Live is off for the group, the session first asks for it.
+        val group = Handoff.state.value
+        val claim = group.enabled && group.role != "host" && group.role != "waiting"
         val pressed = SystemClock.elapsedRealtime()
         warmUp(connect = true)
         SystemTakuLive.changed(true)
-        handoff.start(scope, joinStandby)
+        handoff.start(scope, claim)
+        val waits = handoff.awaiting
         mutableSession.value =
             SessionUiState(
                 active = true,
@@ -345,7 +339,7 @@ class TakuLiveController(
                 micMuted = true,
             )
         val log = openLog()
-        log.mode(if (joinStandby) "standby" else "host")
+        log.mode(if (waits) "takeover" else "host")
         // The session's own log tells the whole story: who took control, who refused, who stopped it.
         val unlisten = Handoff.journal.listen { event ->
             runCatching { log.handoff(Json.parseToJsonElement(event.toString()).jsonObject) }
@@ -358,6 +352,7 @@ class TakuLiveController(
                 try {
                     val promoted = TakuLiveService.ensureStarted(app)
                     if (!promoted) {
+                        handoff.failed("background_start_refused")
                         mutableSession.value =
                             SessionUiState(
                                 active = false,
@@ -365,17 +360,18 @@ class TakuLiveController(
                             )
                         return@launch
                     }
-                    // A user-approved standby only holds the foreground service. No capture,
-                    // microphone, film or model session exists until ownership actually arrives.
-                    val consent = if (joinStandby) null else askToFilm()
-                    var first = !joinStandby
+                    // A session that waits for control holds only the foreground service. No capture,
+                    // microphone, film or model session exists until this phone holds control.
+                    val consent = if (waits) null else askToFilm()
+                    var first = !waits
                     var result: SessionResult
-                    var goal = if (joinStandby) {
+                    var goal = if (waits) {
                         returnToSharedApp()
                         handoff.next() ?: return@launch
                     } else clean
                     while (true) {
                         ran = true
+                        heard = false
                         val session = createSession(log, resumed = !first)
                         val agent = SkydiveAgent(session, log = log)
                         activeSession = session
@@ -394,6 +390,7 @@ class TakuLiveController(
                                     Log.i("TakuLive", "ready $took ms after the start")
                                     log.ready(took)
                                 }
+                                if (progress.phase == SessionPhase.LISTENING) heard = true
                                 mutableSession.value =
                                     mutableSession.value.copy(
                                         active = true,
@@ -403,6 +400,7 @@ class TakuLiveController(
                                         steps = progress.steps,
                                         effects = progress.effects,
                                     )
+                                announceListening()
                             }
                         if (!handoff.standby) break
                         // SkydiveAgent.run has closed the old peer. Keep only the user's
@@ -410,12 +408,14 @@ class TakuLiveController(
                         stopFilm(keep = ready)
                         activeSession = null
                         activeAgent = null
+                        mutableSession.value = SessionUiState(active = true, micMuted = true, statusLine = "正在切换控制设备…")
                         goal = handoff.next() ?: break
                         if (!SystemTakuLive.acceptingInput()) break
                         ready = false
-                        mutableSession.value = SessionUiState(active = true, micMuted = true)
+                        heard = false
                     }
-                    ended = result
+                    // Handed on and heard from: that is how this session ended, whatever the cancelled run reported.
+                    ended = result.takeUnless { handoff.released }
                     mutableSession.value =
                         SessionUiState(
                             active = false,
@@ -425,15 +425,19 @@ class TakuLiveController(
                             lastResult = result,
                             errorBanner =
                                 result.summary.takeIf {
-                                    result.outcome == SessionOutcome.FAILED ||
-                                        result.outcome == SessionOutcome.UNKNOWN
+                                    !handoff.released && (result.outcome == SessionOutcome.FAILED ||
+                                        result.outcome == SessionOutcome.UNKNOWN)
                                 },
                         )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
+                    handoff.failed("session_failed")
                     mutableSession.value = SessionUiState(errorBanner = "无法启动 Taku Live，请检查屏幕授权和网络。")
                 } finally {
+                    if (!ran && handoff.claimProblem != null && mutableSession.value.errorBanner == null) {
+                        mutableSession.value = mutableSession.value.copy(errorBanner = handoff.claimProblem)
+                    }
                     val last = ended
                     if (last != null) {
                         log.close(last.outcome.name, last.summary, last.effects)
@@ -496,12 +500,24 @@ class TakuLiveController(
 
     fun pauseAudio() {
         activeSession?.pauseAudio()
-        handoff.pause()
     }
 
     fun toggleMute() {
         handoff.toggleMute()
         activeSession?.toggleMute()
+    }
+
+    /** The session hears the user. */
+    private var heard = false
+
+    private fun hearing(): Boolean {
+        val state = mutableSession.value
+        return heard && state.active && !state.micMuted && backgroundSince.value != null && activeSession != null
+    }
+
+    /** Tells the group once this phone, holding control, really listens: connected, unmuted and not paused. */
+    private fun announceListening() {
+        if (hearing()) handoff.listening()
     }
 
     fun interruptSession(reason: String) {
@@ -520,15 +536,14 @@ class TakuLiveController(
         if (handoff.standby) {
             return NotificationSnapshot(
                 title = when {
-                    remote.error == "uncertain" -> "Taku Live · 控制权待确认"
-                    remote.role == "standby" -> "Taku Live · ${remote.ownerName().ifBlank { "其他设备" }} 正在操作"
-                    else -> "Taku Live · 正在交接"
+                    remote.role == "standby" -> "Taku Live · ${remote.ownerName().ifBlank { "其他设备" }} 接手中"
+                    remote.role == "host" -> "Taku Live · 本机接手中"
+                    else -> "Taku Live · 正在切换"
                 },
-                details = if (state.micMuted || paused || !remote.macRelay || !wantsMicrophone())
-                    quiet().detail else "仅转发手机麦克风至已配对的 Mac",
+                details = quiet().detail,
                 pausedInApp = paused,
-                micMuted = paused || state.micMuted || !remote.macRelay || !wantsMicrophone(),
-                canToggleMic = remote.macRelay && wantsMicrophone(),
+                micMuted = true,
+                canToggleMic = false,
             )
         }
         val title =
@@ -637,6 +652,7 @@ class TakuLiveController(
             onMuteChanged = { muted ->
                 mutableSession.value = mutableSession.value.copy(micMuted = muted)
                 if (!muted) cueWhenHeard()
+                announceListening()
             },
         )
     }

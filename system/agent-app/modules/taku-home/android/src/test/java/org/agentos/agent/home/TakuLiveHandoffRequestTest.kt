@@ -17,19 +17,21 @@ class TakuLiveHandoffRequestTest {
 
   @Test fun onlyPairAcceptsACodeAndTheRequestDoesNotPrintIt() {
     val secret = "secret-test-key"
-    val pair = TakuLiveHandoffRequest.parse(request("pair").put("code", secret).put("mic", true), null)
-    assertTrue(pair.mic)
+    val pair = TakuLiveHandoffRequest.parse(request("pair").put("code", secret), null)
     assertEquals(secret, pair.code)
     assertFalse(pair.toString().contains(secret))
-    for (action in listOf("connect", "standby", "panel", "getInvite", "transfer", "invite", "reclaim")) {
+    for (action in listOf("connect", "panel", "getInvite", "transfer", "invite", "reclaim")) {
       denied("INVALID_ARGUMENT", request(action).put("code", secret))
     }
     denied("INVALID_ARGUMENT", request("pair"))
     denied("INVALID_ARGUMENT", request("pair").put("code", " "))
     denied("INVALID_ARGUMENT", request("pair").put("code", "x".repeat(129)))
-    denied("INVALID_ARGUMENT", request("pair").put("code", secret).put("mic", "true"))
+    // Sound no longer travels between devices, so there is no consent to carry, and no standby to ask for.
+    denied("INVALID_ARGUMENT", request("pair").put("code", secret).put("mic", true))
+    denied("INVALID_ARGUMENT", request("invite").put("mic", false))
     denied("INVALID_ARGUMENT", request("connect").put("mic", true))
-    assertFalse(TakuLiveHandoffRequest.parse(request("invite"), null).mic)
+    denied("INVALID_ARGUMENT", request("standby"))
+    assertEquals("invite", TakuLiveHandoffRequest.parse(request("invite"), null).action)
   }
 
   @Test fun activeSessionMutationsNeedTheCurrentSessionAndTransferCannotRunAPrompt() {
@@ -42,9 +44,8 @@ class TakuLiveHandoffRequestTest {
     denied("INVALID_ARGUMENT", request("transfer").put("app", "Camera"))
     denied("INVALID_ARGUMENT", request("transfer").put("targetId", ""))
     denied("INVALID_ARGUMENT", request("transfer").put("targetId", "Pixel 9"))
-    denied("INVALID_ARGUMENT", request("standby").put("confirm", true))
     denied("INVALID_ARGUMENT", request("pair").put("code", "test").put("context", "open calculator"))
     denied("INVALID_ARGUMENT", request("cancelInvite").put("mic", false))
-    assertEquals("standby", TakuLiveHandoffRequest.parse(request("standby"), null).action)
+    assertEquals("reclaim", TakuLiveHandoffRequest.parse(request("reclaim"), null).action)
   }
 }

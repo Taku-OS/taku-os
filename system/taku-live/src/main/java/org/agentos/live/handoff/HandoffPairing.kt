@@ -19,21 +19,48 @@ internal object HandoffPairing {
 
     fun saved(context: Context): Boolean = SecretStore(context).read(KEY) != null
 
+    private fun settings(app: Context) = TakuLiveHost.get(app).settings
+
+    /** Pairing is part of 多设备接续: with the switch off this phone neither invites nor joins. */
     private fun available(app: Context): Boolean {
         val state = Handoff.state.value
-        return !SystemTakuLive.active.value && state.canAddPeer && ScreenState.usable(app) && LanPermission.granted(app)
+        return settings(app).current.continuity && !SystemTakuLive.active.value && state.canAddPeer &&
+            ScreenState.usable(app) && LanPermission.granted(app)
     }
 
-    fun invite(context: Context, mic: Boolean): Boolean {
+    /**
+     * The one switch. On: this phone may pair, stays linked, reconnects to its saved Mac and can be handed
+     * control. Off: it leaves the group, and a Live session running for the group ends here.
+     * False when an Agent asks for on before the user ever switched it on.
+     */
+    fun setContinuity(context: Context, enabled: Boolean, byUser: Boolean): Boolean {
+        val app = context.applicationContext
+        val store = settings(app)
+        if (byUser) store.setContinuityByUser(enabled) else if (!store.setContinuityByAgent(enabled)) return false
+        Handoff.journal.note("continuity", "on" to enabled, "by" to if (byUser) "user" else "agent")
+        if (!enabled) disconnect(app) else restore(app)
+        return true
+    }
+
+    /** With the switch on and a Mac remembered, link up again without being asked. Safe to call at any time. */
+    fun restore(context: Context) {
+        val app = context.applicationContext
+        if (!settings(app).current.continuity || Handoff.state.value.enabled || !saved(app)) return
+        if (!LanPermission.granted(app) || SystemTakuLive.active.value) return
+        Handoff.journal.note("restore", "how" to "saved_mac")
+        activate(app, "")
+    }
+
+    fun invite(context: Context): Boolean {
         val app = context.applicationContext
         if (!available(app)) return false
         TakuLiveHost.get(app).controller
-        Handoff.invite(app, mic)
+        Handoff.invite(app)
         HandoffConnectionService.start(app)
         return Handoff.state.value.inviting
     }
 
-    fun activate(context: Context, code: String, mic: Boolean): Boolean {
+    fun activate(context: Context, code: String): Boolean {
         val app = context.applicationContext
         if (!available(app)) return false
         val store = SecretStore(app)
@@ -49,7 +76,7 @@ internal object HandoffPairing {
                 }
             }
         }
-        Handoff.enable(app, secret, mic)
+        Handoff.enable(app, secret)
         HandoffConnectionService.start(app)
         return Handoff.state.value.connecting
     }
@@ -64,9 +91,12 @@ internal object HandoffPairing {
 
     fun status(context: Context): JSONObject {
         val state = Handoff.state.value
-        val quiet = TakuLiveHost.current?.controller?.quiet() ?: state.quiet(LiveFacts())
-        return describe(state, saved(context), TakuLiveHost.current?.controller?.waitingForHandoff == true)
-            .put("relayRequested", state.enabled && Handoff.wantsMic)
+        val host = TakuLiveHost.current
+        val quiet = host?.controller?.quiet() ?: state.quiet(LiveFacts())
+        val settings = host?.settings?.current ?: org.agentos.live.data.TakuLiveSettings(context).current
+        return describe(state, saved(context), host?.controller?.waitingForHandoff == true)
+            .put("continuity", settings.continuity)
+            .put("continuityConsent", settings.continuityConsent)
             .put("refusal", state.refusal)
             .put("quiet", JSONObject().put("code", quiet.code).put("detail", quiet.detail))
             .put("events", Handoff.journal.recent(30))
@@ -84,11 +114,13 @@ internal object HandoffPairing {
             .put("role", state.role)
             .put("peer", state.peer)
             .put("peers", JSONArray().apply {
-                for (peer in state.peers) put(JSONObject().put("id", peer.id).put("name", peer.displayName()))
+                for (peer in state.peers) put(JSONObject().put("id", peer.id).put("name", peer.displayName()).put("slot", peer.slot))
             })
             .put("selfId", state.selfId)
             .put("selfName", state.localName())
+            .put("selfSlot", state.selfSlot)
             .put("ownerId", state.ownerId)
-            .put("relayAllowed", state.mic)
+            .put("takingOver", state.takingOver)
+            .put("holderLost", state.holderLost)
             .put("error", state.error)
 }

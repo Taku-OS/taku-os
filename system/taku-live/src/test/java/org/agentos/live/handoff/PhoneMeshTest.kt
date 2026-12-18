@@ -16,11 +16,13 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 /** Every edge uses a real TLS listener, certificate pin and one-use invitation.
- * Only the Android network interface and keystore are replaced for this JVM. */
+ * Only the Android network interface and keystore are replaced for this JVM.
+ * The waits of control v3 are shortened, their order is not changed. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PhoneMeshTest {
     private class Device(val name: String, index: Int) {
@@ -32,22 +34,30 @@ class PhoneMeshTest {
                 check(holdInvitation?.await(10, TimeUnit.SECONDS) != false)
                 return platform.identity()
             }
-        }, id)
+        }, id, timing = HandoffNode.Timing(confirmMs = 700, successionMs = 300, staggerMs = 400, graceMs = 900))
         val state get() = node.state.value
         val prepares = mutableListOf<Pair<String, String>>()
         val arrivals = mutableListOf<Pair<String, String>>()
         val receipts = mutableListOf<Boolean>()
         val declines = mutableListOf<String>()
+        val losses = mutableListOf<String>()
         var releases = 0
+        var confirmed = 0
         var stops = 0
         var allow = true
         var failRelease = false
         var barrier: CompletableDeferred<Unit>? = null
+        /** What a real phone does once its session hears the user. Null: it says nothing at all. */
+        var onArrival: String? = "listening"
+        fun events() = node.journal.recent(300).let { all -> (0 until all.length()).map { all.getJSONObject(it) } }
+        fun kinds() = events().map { it.getString("kind") }
     }
 
     private class Scenario(scope: CoroutineScope, reverse: Boolean) {
         val phones = List(4) { Device(('A' + it).toString(), if (reverse) 4 - it else it + 1) }
         private val violations = mutableListOf<String>()
+        /** While a group is cut in two on purpose, each half may have its own listener. */
+        var split = false
         private val observations = phones.map { device ->
             scope.launch { device.node.state.collect { observe() } }
         }
@@ -73,21 +83,29 @@ class PhoneMeshTest {
                         node.result(true)
                         node.result(false) // a stale second receipt must never escape
                     }
+                    when (val what = onArrival) {
+                        null -> Unit
+                        "listening" -> node.listening()
+                        else -> node.unready(what)
+                    }
                 }
                 node.onResult = { receipts += it }
                 node.onRejected = { declines += it }
+                node.onReleased = { confirmed++ }
+                node.onReverted = { losses += it }
                 node.onStop = { stops++ }
             }
         }
 
-        fun owners() = phones.filter { it.state.enabled && it.node.canAct }
+        /** Members that may act. A phone with no group yet is on its own and is nobody's rival. */
+        fun owners() = phones.filter { it.state.enabled && it.state.role != "waiting" && it.node.canAct }
         private fun observe() {
             val owners = owners()
-            if (owners.size > 1) violations += "Multiple hosts: " + owners.map { it.name }
+            if (owners.size > 1 && !split) violations += "Multiple hosts: " + owners.map { it.name }
         }
 
-        private fun summary() = phones.joinToString { d ->
-            "${d.name}=${d.state.role}/${d.state.peers.size}/${d.state.meshReady}/${d.state.error}"
+        fun summary() = phones.joinToString { d ->
+            "${d.name}=${d.state.role}/${d.state.peers.size}/${d.state.selfSlot}/${d.state.error}"
         }
 
         suspend fun until(what: String, ms: Long = 7000, condition: () -> Boolean) {
@@ -101,25 +119,28 @@ class PhoneMeshTest {
             fail("Timed out waiting for $what. " + summary())
         }
 
+        fun meshed(joined: List<Device>) = joined.all { d ->
+            d.state.connected && d.node.ready && d.state.meshReady &&
+                d.state.inviteCode.isEmpty() && !d.state.connecting && !d.state.inviting &&
+                d.state.peers.map { it.id }.toSet() == joined.map { it.id }.toSet() - d.id
+        }
+
         suspend fun scan(display: Device, scanner: Device) {
-            display.node.listen(null, false, display.name)
+            display.node.listen(null, display.name)
             until("invitation", 20000) { display.state.inviteCode.isNotEmpty() }
-            scanner.node.join(null, display.state.inviteCode, false, scanner.name)
+            scanner.node.join(null, display.state.inviteCode, scanner.name)
             val joined = phones.filter { it.state.enabled }
             // Complete on the first introduction, before the 17-second repair retry.
-            until("full mesh after ${scanner.name} scanned ${display.name}", 14000) {
-                joined.all { d -> d.state.connected && d.node.ready && d.state.meshReady &&
-                    d.state.inviteCode.isEmpty() && !d.state.connecting && !d.state.inviting &&
-                    d.state.peers.map { it.id }.toSet() == joined.map { it.id }.toSet() - d.id }
-            }
+            until("full mesh after ${scanner.name} scanned ${display.name}", 14000) { meshed(joined) }
             awaitOwner(phones[1])
         }
 
-        suspend fun awaitOwner(target: Device) {
+        /** Everyone still enabled agrees on one holder, and only it may act. */
+        suspend fun awaitOwner(target: Device, among: List<Device> = phones.filter { it.state.enabled }) {
             until("sole host ${target.name}") {
-                owners() == listOf(target) && phones.filter { it.state.enabled }.all {
+                owners().filter { it in among } == listOf(target) && among.all {
                     it.state.ownerId == target.id && it.state.role == if (it == target) "host" else "standby"
-                }
+                } && !target.state.takingOver
             }
         }
 
@@ -128,11 +149,14 @@ class PhoneMeshTest {
             val prepares = phones.map { it.prepares.size }
             val before = from.receipts.size
             val releases = from.releases
+            val heard = from.confirmed
             val action = "Camera" to tag
             assertTrue(from.node.transfer(action.first, action.second, to.id))
             assertFalse(from.node.transfer("Camera", "duplicate", to.id))
             awaitOwner(to)
             until("single receipt") { from.receipts.size > before }
+            // The device that let go is told that the next one hears the user. Only then is it free.
+            until("listening confirmed") { from.confirmed == heard + 1 }
             assertEquals(listOf(true), from.receipts.drop(before))
             assertEquals(releases + 1, from.releases)
             phones.forEachIndexed { index, d ->
@@ -142,9 +166,11 @@ class PhoneMeshTest {
             }
         }
 
-        suspend fun paused() = until("global stop") {
-            owners().isEmpty() && phones.filter { it.state.enabled }.all { it.state.role == "paused" }
+        suspend fun paused(among: List<Device> = phones.filter { it.state.enabled }) = until("global stop") {
+            owners().none { it in among } && among.all { it.state.role == "paused" }
         }
+
+        fun slots() = phones.filter { it.state.enabled }.map { it.state.selfSlot }
 
         suspend fun dispose() {
             phones.forEach { it.barrier?.complete(Unit); it.node.disable() }
@@ -179,6 +205,8 @@ class PhoneMeshTest {
     @Test fun threeScansConnectAllFourAndRoutePrivateWorkToOneTarget() = runScenario(false) {
         val (a, b, c, d) = phones
         scan(a, b)
+        // The one that showed the code is 0, the one that scanned it is 1.
+        assertEquals(listOf(0, 1), listOf(a.state.selfSlot, b.state.selfSlot))
         scan(a, c) // C scans the standby phone, not the token holder.
         // Finish A-D first so the lowest common neighbor of B-D changes from C
         // to A while C is still waiting for B's offer. D scans only C.
@@ -192,6 +220,13 @@ class PhoneMeshTest {
             scan(c, d)
         }
         assertEquals(6, phones.sumOf { it.platform.activeKeys.get() })
+        // Whichever member a newcomer scanned, everyone ends with its own number and knows the others'.
+        until("numbers settled") {
+            slots().sorted() == listOf(0, 1, 2, 3) && phones.all { d0 ->
+                d0.state.peers.all { p -> p.slot == phones.single { it.id == p.id }.state.selfSlot }
+            }
+        }
+        assertEquals(listOf(0, 1, 2), listOf(a, b, c).map { it.state.selfSlot })
         assertFalse(b.node.transfer("Camera", "ambiguous"))
         assertFalse(a.node.transfer("Camera", "not the host", d.id))
         assertFalse(b.node.transfer("Camera", "self", b.id))
@@ -209,40 +244,58 @@ class PhoneMeshTest {
         // The holder learns why, in the refusing device's words, and both journals keep it.
         assertEquals("denied:screen_locked", b.declines.single())
         assertEquals("denied" to "screen_locked", b.state.error to b.state.refusal)
-        fun kinds(device: Device) = device.node.journal.recent(300).let { all ->
-            (0 until all.length()).map { all.getJSONObject(it) }
-        }
-        val rejected = kinds(b).last { it.getString("kind") == "transfer_rejected" }
+        val rejected = b.events().last { it.getString("kind") == "transfer_rejected" }
         assertEquals("screen_locked", rejected.getString("detail"))
         assertEquals(d.id.take(4), rejected.getString("by"))
-        val refused = kinds(d).last { it.getString("kind") == "prepare_received" }
+        val refused = d.events().last { it.getString("kind") == "prepare_received" }
         assertFalse(refused.getBoolean("ok"))
         assertEquals("screen_locked", refused.getString("why"))
         assertEquals("Camera", refused.getString("app"))
         // The task's words never reach a journal, only their length.
-        assertTrue(phones.none { kinds(it).toString().contains("only ") || kinds(it).toString().contains("\"denied\",\"context") })
+        assertTrue(phones.none { it.events().toString().contains("only ") || it.events().toString().contains("\"denied\",\"context") })
         assertEquals(6, refused.getInt("context_chars"))
+        // A refusal costs nothing: the holder never let go, and it is still the one listening.
         assertEquals(released, b.releases)
         awaitOwner(b)
         d.allow = true
         move(b, d, "retry after denial")
         assertEquals("a success clears the old refusal", "" to "", d.state.error to d.state.refusal)
-        assertTrue(kinds(b).any { it.getString("kind") == "commit" } && kinds(d).any { it.getString("kind") == "accept" })
-        // A witness can stop the entire group.
+        assertTrue("commit" in b.kinds() && "accept" in d.kinds() && "listening" in d.kinds() && "listening_confirmed" in b.kinds())
+        // A stop ends Live for everyone and changes nothing else: links and numbers stay.
+        val numbers = slots()
         a.node.stop()
         paused()
         assertTrue(phones.all { it.stops > 0 })
+        assertEquals(numbers, slots())
+        assertTrue(meshed(phones))
         assertFalse(d.node.transfer("Camera", "stopped", c.id))
+        // Starting on any member while Live is off makes that member the one that listens.
+        val arrived = c.arrivals.size
         c.node.reclaim()
         awaitOwner(c)
-        // The last token holder leaves. Remaining members cannot elect themselves.
-        c.node.disable()
-        until("three survivors without a token") {
-            listOf(a, b, d).all { it.state.peers.size == 2 && it.state.role == "paused" && !it.node.canAct }
-        }
-        listOf(a, b, d).forEach { it.node.reclaim() }
+        assertEquals(listOf("" to ""), c.arrivals.drop(arrived))
+        assertTrue("takeover" in c.kinds())
+        // A member that is not allowed to start does not take control by asking for it.
+        a.node.stop()
+        paused()
+        d.allow = false
+        d.node.reclaim()
         delay(150)
         assertTrue(owners().isEmpty())
+        assertEquals("denied" to "screen_locked", d.state.error to d.state.refusal)
+        d.allow = true
+        // Leaving does not renumber anyone, and the number that was left is the next one given out.
+        val left = c.state.selfSlot
+        val kept = listOf(a, b, d).map { it.state.selfSlot }
+        c.node.disable()
+        until("three members") { listOf(a, b, d).all { it.state.peers.size == 2 } }
+        assertEquals(kept, listOf(a, b, d).map { it.state.selfSlot })
+        a.node.listen(null, a.name)
+        until("invitation", 20000) { a.state.inviteCode.isNotEmpty() }
+        c.node.join(null, a.state.inviteCode, c.name)
+        until("C is back", 14000) { meshed(phones) }
+        assertEquals(left, c.state.selfSlot)
+        assertEquals(kept, listOf(a, b, d).map { it.state.selfSlot })
     }
 
     @Test fun simultaneousReclaimsAndFailedOrInterruptedReleaseDoNotDuplicateAuthority() = runScenario(true) {
@@ -261,6 +314,7 @@ class PhoneMeshTest {
         val winner = owners().single()
         awaitOwner(winner)
         assertEquals(1, a.arrivals.size + c.arrivals.size)
+        // A device that cannot let go safely ends Live rather than leave two devices acting.
         winner.failRelease = true
         assertTrue(winner.node.transfer("Camera", "fail closed", d.id))
         paused()
@@ -268,16 +322,173 @@ class PhoneMeshTest {
         winner.failRelease = false
         winner.node.reclaim()
         awaitOwner(winner)
-
+        // A stop that lands while the holder is letting go wins over the transfer.
         winner.barrier = CompletableDeferred()
         assertTrue(winner.node.transfer("Camera", "stop while releasing", d.id))
         until("second revocation") { winner.state.role == "transferring" }
         b.node.stop()
         paused()
         winner.barrier!!.complete(Unit)
-        delay(100)
-        assertTrue(d.arrivals.isEmpty() && owners().isEmpty())
-        d.node.reclaim()
-        awaitOwner(d)
+        delay(150)
+        assertTrue(owners().isEmpty() && d.arrivals.isEmpty())
+    }
+
+    @Test fun aNewHolderThatCannotListenGivesControlBackToThePreviousOne() = runScenario(false) {
+        val (a, b, c) = phones
+        scan(a, b)
+        scan(b, c)
+        // It says at once that it cannot: the previous holder is listening again well inside the wait.
+        c.onArrival = "microphone_off"
+        var before = b.arrivals.size
+        assertTrue(b.node.transfer("", "", c.id))
+        until("revert after unready", 500) { b.arrivals.size == before + 1 && b.state.role == "host" && !b.state.takingOver }
+        awaitOwner(b)
+        assertEquals("" to "", b.arrivals.last())
+        assertEquals(listOf("microphone_off"), c.losses)
+        assertEquals("reverted" to "microphone_off", b.state.error to b.state.refusal)
+        assertEquals(0, b.confirmed)
+        assertTrue("unready" in c.kinds() && "revert" in b.kinds() && "reverted" in a.kinds())
+        assertTrue(phones.take(3).all { it.stops == 0 })
+
+        // It says nothing at all: the previous holder waits, then takes control back.
+        c.onArrival = null
+        before = b.arrivals.size
+        val started = System.nanoTime()
+        assertTrue(b.node.transfer("", "", c.id))
+        until("silent holder") { c.state.role == "host" && c.state.takingOver }
+        assertFalse(b.node.canAct)
+        // For the instant between B taking control back and C hearing of it, both hold it. C was never listening.
+        split = true
+        until("revert after silence", 3000) { b.arrivals.size == before + 1 }
+        assertTrue("waited for the new holder", System.nanoTime() - started >= 650_000_000L)
+        until("C heard of it") { !c.node.canAct }
+        split = false
+        awaitOwner(b)
+        assertEquals("timeout", c.losses.last())
+
+        // Its link drops before it was heard: the previous holder does not wait for the clock.
+        before = b.arrivals.size
+        assertTrue(b.node.transfer("", "", c.id))
+        until("silent holder") { c.state.role == "host" }
+        split = true // C cannot be told. Until it gives up, it still believes it holds control.
+        b.node.cut(c.id)
+        until("revert after link loss", 600) { b.arrivals.size == before + 1 }
+        awaitOwner(b, listOf(a, b))
+        assertEquals("link_lost", b.events().last { it.getString("kind") == "revert" }.getString("why"))
+        // C never listened. Its giving up is about a term that is over, and must not end Live for the others.
+        until("C gives way", 25000) { !c.node.canAct }
+        split = false
+        delay(200)
+        awaitOwner(b, listOf(a, b))
+        assertTrue(listOf(a, b).all { it.stops == 0 })
+    }
+
+    @Test fun aLostHolderIsReplacedByThePreviousHolderThenByTheNextInLine() = runScenario(false) {
+        val (a, b, c, d) = phones
+        scan(a, b)
+        scan(b, c)
+        scan(c, d)
+        move(b, d, "d listens")
+        // D drops out of sight while Live is on. B held control before it, so B listens again.
+        val before = listOf(a, b, c).map { it.arrivals.size }
+        split = true // D is alone now and does not know it.
+        for (peer in listOf(a, b, c)) d.node.cut(peer.id)
+        until("holder lost is visible") { listOf(a, b, c).all { it.state.holderLost || it.state.ownerId == b.id } }
+        awaitOwner(b, listOf(a, b, c))
+        d.node.disable()
+        split = false
+        assertEquals(before.map { it } .let { listOf(it[0], it[1] + 1, it[2]) }, listOf(a, b, c).map { it.arrivals.size })
+        assertTrue(listOf(a, b, c).all { it.stops == 0 })
+        assertTrue("holder_lost" in a.kinds() && "takeover" in b.kinds() && "takeover_accepted" in a.kinds() && "takeover_accepted" in c.kinds())
+        // B leaves while it listens, and says so. Nobody before it is left to ask: the first in id order takes over at once.
+        val firstInLine = listOf(a, c).minBy { it.id }
+        val other = listOf(a, c).single { it != firstInLine }
+        val idle = other.arrivals.size
+        b.node.disable()
+        awaitOwner(firstInLine, listOf(a, c))
+        assertEquals(idle, other.arrivals.size)
+        // With Live off nobody takes over: there is nothing to listen for.
+        firstInLine.node.stop()
+        paused(listOf(a, c))
+        firstInLine.node.disable()
+        delay(900)
+        assertFalse(other.node.canAct)
+        assertEquals("paused", other.state.role)
+        // Alone and asked to start, it simply does.
+        other.node.reclaim()
+        until("alone and listening") { other.node.canAct && other.state.role == "host" }
+    }
+
+    @Test fun aHolderThatComesBackBehindANewerTermYields() = runScenario(false) {
+        val (a, b, c) = phones
+        scan(a, b)
+        scan(b, c)
+        awaitOwner(b)
+        // Only the link between A and B breaks. A cannot see the holder, B cannot see A, C sees both.
+        split = true
+        // Keep them apart until A has acted: the re-introduction needs A to open a listener.
+        val apart = CountDownLatch(1)
+        a.holdInvitation = apart
+        a.node.cut(b.id)
+        until("A takes over on its side") { a.node.canAct && a.state.role == "host" }
+        apart.countDown()
+        assertTrue("C still sees the holder and keeps to it", c.state.ownerId == b.id || c.state.ownerId == a.id)
+        // C introduces them again. B sees the newer term, stops, and tells the members that missed it.
+        until("everyone follows A", 25000) {
+            listOf(a, b, c).all { it.state.ownerId == a.id } && owners() == listOf(a) && meshed(listOf(a, b, c))
+        }
+        split = false
+        assertEquals(listOf("superseded"), b.losses)
+        assertEquals(0, phones.sumOf { it.stops })
+        assertTrue("reconciled" in b.kinds())
+        assertTrue("holder_yielded" in c.kinds() || "takeover_accepted" in c.kinds() || "reconciled" in c.kinds())
+    }
+
+    @Test fun twoNewcomersThroughDifferentMembersStillGetDifferentNumbers() = runScenario(false) {
+        val (a, b, c, d) = phones
+        scan(a, b)
+        a.node.listen(null, a.name)
+        b.node.listen(null, b.name)
+        until("two invitations", 20000) { a.state.inviteCode.isNotEmpty() && b.state.inviteCode.isNotEmpty() }
+        c.node.join(null, a.state.inviteCode, c.name)
+        d.node.join(null, b.state.inviteCode, d.name)
+        until("full mesh", 40000) { meshed(phones) }
+        until("numbers settled") {
+            slots().sorted() == listOf(0, 1, 2, 3) && phones.all { d0 ->
+                d0.state.peers.all { p -> p.slot == phones.single { it.id == p.id }.state.selfSlot }
+            }
+        }
+        assertEquals(listOf(0, 1), listOf(a.state.selfSlot, b.state.selfSlot))
+        // If both were given the same number, the one with the larger id is the one that moved.
+        if (phones.any { "collision" in it.events().filter { e -> e.getString("kind") == "slot" }.map { e -> e.optString("why") } }) {
+            assertEquals(listOf(2, 3), listOf(c.state.selfSlot, d.state.selfSlot))
+        }
+    }
+
+    @Test fun anOlderBuildIsToldToUpdateAndNoSoundCanTravel() = runScenario(false) {
+        val (a) = phones
+        a.node.listen(null, a.name)
+        until("invitation", 20000) { a.state.inviteCode.isNotEmpty() }
+        val closed = CompletableDeferred<String>()
+        lateinit var old: PhoneListener
+        old = PhoneListener(object : PhoneListener.Events {
+            override fun onInvitation(code: String) = Unit
+            override fun onOpen() {
+                // What a build before control v3 says first.
+                old.send(JSONObject().put("type", "hello").put("mesh", 2).put("deviceId", "00000009-0000-4000-8000-000000000000")
+                    .put("name", "Old phone").put("mic", false).put("peers", org.json.JSONArray()).put("epoch", 0).toString())
+            }
+            override fun onText(text: String) = Unit
+            override fun onClosed(reason: String) { closed.complete(reason) }
+        }, PhoneTestPlatform("192.168.10.99"))
+        old.connect(a.state.inviteCode)
+        withTimeout(10_000) { closed.await() }
+        until("refused with a reason") { a.state.error == "upgrade" && a.state.peers.isEmpty() }
+        assertTrue("peer_needs_update" in a.kinds())
+        assertTrue(handoffError("upgrade")!!.contains("更新"))
+        // Whoever holds control listens with its own microphone. There is nothing left that could carry sound.
+        assertTrue(HandoffNode::class.java.declaredMethods.none { it.name.contains("audio", true) || it.name.contains("speech", true) })
+        assertTrue(runCatching { Class.forName("org.agentos.live.handoff.PhoneAudio") }.isFailure)
+        assertTrue(HandoffState::class.java.declaredFields.none { it.name == "mic" })
     }
 }

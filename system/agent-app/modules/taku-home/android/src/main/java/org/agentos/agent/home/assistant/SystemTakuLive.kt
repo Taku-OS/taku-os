@@ -14,7 +14,7 @@ import android.view.accessibility.AccessibilityEvent
 import org.agentos.live.TakuLiveHost
 import org.agentos.live.handoff.Handoff
 import org.agentos.live.handoff.HandoffPairing
-import org.agentos.live.handoff.readyForStandby
+import org.agentos.live.handoff.canClaim
 import org.agentos.live.handoff.transferPeer
 import org.agentos.live.TakuLivePanelActivity
 import org.agentos.live.recording.RecordingState
@@ -79,7 +79,7 @@ internal object SystemTakuLive {
     else -> null
   }
 
-  fun open(context: Context, settings: Boolean = false, devices: Boolean = false, standby: Boolean = false): String? {
+  fun open(context: Context, settings: Boolean = false, devices: Boolean = false): String? {
     check(Looper.myLooper() == Looper.getMainLooper())
     blocked(context)?.let { return it }
     return try {
@@ -87,7 +87,6 @@ internal object SystemTakuLive {
       context.startActivity(Intent(context, TakuLivePanelActivity::class.java)
         .putExtra(TakuLivePanelActivity.EXTRA_OPEN_SETTINGS, settings)
         .putExtra(TakuLivePanelActivity.EXTRA_DEVICES, devices)
-        .putExtra(TakuLivePanelActivity.EXTRA_STANDBY, standby)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
       null
     } catch (_: RuntimeException) { "UNAVAILABLE" }
@@ -104,6 +103,8 @@ internal object SystemTakuLive {
     val app = context.applicationContext
     main.postDelayed({
       if (settings(app).current.longPressStart) TakuLiveHost.get(app).controller.warmUp(connect = false)
+      // 多设备接续 is on: link up with the remembered devices again without being asked.
+      if (settings(app).current.continuity) runCatching { HandoffPairing.restore(app) }
     }, SETTLE_MS)
   }
 
@@ -153,6 +154,24 @@ internal object SystemTakuLive {
     if (running.value) notice(context, R.string.assistant_taku_live_starting, CONNECT_WITHIN_MS)
     else SessionNotice.show(context, host.controller.sessionState.value.errorBanner
       ?: context.getString(R.string.assistant_taku_live_unavailable), SessionNotice.LONG_MS)
+  }
+
+  /**
+   * Control has just been given to this phone by its group, which the user allowed with 多设备接续. Starts the
+   * session that listens. False when nothing started; the controller has then told the group why.
+   */
+  fun takeOver(context: Context): Boolean {
+    check(Looper.myLooper() == Looper.getMainLooper())
+    val host = TakuLiveHost.get(context)
+    if (running.value) return false
+    AssistantSession.get(context).let { if (it.state.value.entry != EntryMode.None) it.closeEntry() }
+    // In front of its own panel, the panel has to leave before anything is shared.
+    val leave = host.panelLeave
+    host.controller.startOrFollowUp(null) {
+      if (leave != null && host.panelVisible) leave() else shareWhenClear(context, id, SystemClock.elapsedRealtime() + CLEAR_WITHIN_MS)
+    }
+    if (running.value) notice(context, R.string.assistant_taku_live_starting, CONNECT_WITHIN_MS)
+    return running.value
   }
 
   /**
@@ -225,6 +244,8 @@ internal object SystemTakuLive {
     val settings = TakuLiveHost.get(context).settings
     if (options.longPressStart != null && !settings.setLongPressStartByAgent(options.longPressStart))
       throw AssistantException("CONSENT_REQUIRED", "The user must turn this on once in the Taku Live panel on the phone")
+    if (options.continuity != null && !HandoffPairing.setContinuity(context, options.continuity, byUser = false))
+      throw AssistantException("CONSENT_REQUIRED", "The user must turn 多设备接续 on once in the Taku Live panel on the phone")
     options.speech?.let(settings::setSpeech)
     options.speechVoice?.let(settings::setSpeechVoice)
   }
@@ -264,6 +285,7 @@ internal object SystemTakuLive {
       put("recording", host?.controller?.recording?.value is RecordingState.Running)
       put("longPressStart", settings.longPressStart)
       put("longPressConsent", settings.longPressConsent)
+      put("continuity", settings.continuity)
       put("speech", settings.speech)
       put("speechVoice", settings.speechVoice.name)
       // Whether there is one, never the key. It can only be entered in the panel.
@@ -277,29 +299,22 @@ internal object SystemTakuLive {
     val request = TakuLiveHandoffRequest.parse(args, id)
     val state = Handoff.state.value
     fun unavailable(): Nothing = throw AssistantException("UNAVAILABLE", "Handoff is not ready for this action")
-    if (state.enabled && args.has("mic") && request.mic != Handoff.wantsMic)
-      throw AssistantException("INVALID_ARGUMENT", "Microphone consent applies to the initial connection only")
     when (request.action) {
       "panel" -> open(context, devices = true)?.let { throw AssistantException(it, "Cannot open device controls") }
-      "standby" -> {
-        // The caller may ask to show consent. Only the user can accept the new Live session.
-        if (running.value || !state.readyForStandby) unavailable()
-        open(context, standby = true)?.let { throw AssistantException(it, "Cannot open standby confirmation") }
-      }
-      "invite" -> if (!HandoffPairing.invite(context, request.mic)) unavailable()
+      "invite" -> if (!HandoffPairing.invite(context)) unavailable()
       "getInvite" -> {
         if (running.value || !ScreenState.usable(context) || !state.inviting || state.inviteCode.isEmpty()) unavailable()
         return JSONObject().put("inviteCode", state.inviteCode)
       }
       "cancelInvite" -> if (state.inviting) Handoff.cancelInvite()
-      "pair", "connect" -> if (!HandoffPairing.activate(context, request.code, request.mic))
-        throw AssistantException("PAIRING_REQUIRED", "Unlock, allow LAN access, end Live and check the pairing")
+      "pair", "connect" -> if (!HandoffPairing.activate(context, request.code))
+        throw AssistantException("PAIRING_REQUIRED", "Turn 多设备接续 on, unlock, allow LAN access, end Live and check the pairing")
       "disconnect", "forget" -> HandoffPairing.disconnect(context, forget = request.action == "forget")
       "stop" -> Handoff.stop()
       "reclaim" -> {
-        if (!ScreenState.usable(context) || !state.meshReady || state.error == "uncertain" ||
-          state.role !in listOf("paused", "standby")) unavailable()
-        Handoff.reclaim()
+        // Asking for control starts this phone listening, the same as its own start button.
+        if (!ScreenState.usable(context) || !state.canClaim) unavailable()
+        if (running.value) Handoff.reclaim() else if (!takeControl(context)) unavailable()
       }
       "transfer" -> {
         val peer = state.transferPeer(request.targetId) ?: unavailable()
@@ -307,6 +322,18 @@ internal object SystemTakuLive {
       }
     }
     return snapshot(context)
+  }
+
+  /** The user's "切到本机", from the panel or an Agent: start here, and the session asks the group for control. */
+  fun takeControl(context: Context): Boolean {
+    check(Looper.myLooper() == Looper.getMainLooper())
+    if (running.value) return false
+    val host = TakuLiveHost.get(context)
+    val leave = host.panelLeave
+    host.controller.startOrFollowUp(null) {
+      if (leave != null && host.panelVisible) leave() else shareWhenClear(context, id, SystemClock.elapsedRealtime() + CLEAR_WITHIN_MS)
+    }
+    return running.value
   }
 
   /** Never accepts session credentials, screen data, prompts or input commands over IPC. */

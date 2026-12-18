@@ -333,8 +333,12 @@ class SkydiveCommandsTest {
         assertEquals(ScreenCommand.Handoff("mac", "", "整理我的表格"), parse("@taku handoff mac 整理我的表格"))
         assertEquals(ScreenCommand.Handoff("pixel-1a2b", "相機", ""), parse("@taku handoff Pixel-1A2B open 相機"))
         assertEquals(ScreenCommand.Handoff("8300", "", "继续工作"), parse("@taku handoff 8300 继续工作"))
+        // The user's own name for a device is its number: 切到 1 号.
+        assertEquals(ScreenCommand.Handoff("1", "", ""), parse("@taku handoff 1"))
+        assertEquals(ScreenCommand.Handoff("0", "", "继续整理表格"), parse("@taku handoff 0 继续整理表格"))
+        assertEquals(ScreenCommand.Handoff("3", "Codex", ""), parse("@taku handoff 3 open Codex"))
         for (input in listOf(
-            "@taku devices all", "@taku handoff laptop", "@taku handoff mac open", "@taku handoff pixel-ab",
+            "@taku devices all", "@taku handoff laptop", "@taku handoff 4", "@taku handoff 12", "@taku handoff -1", "@taku handoff 1号", "@taku handoff mac open", "@taku handoff pixel-ab",
             "@taku handoff all", "@taku handoff pixel-12ab-34cd", "@taku handoff pixel:3333",
             "@taku handoff mac @TAKU say hi", "@taku handoff mac open Notes\nCalculator",
             "@taku handoff mac open ${"x".repeat(81)}", "@taku handoff mac ${"x".repeat(1501)}",
@@ -349,8 +353,13 @@ class SkydiveCommandsTest {
             SkydiveDisplay(640, 1152, 1080, 1920), SkydiveSignaling.Replies.OVERLAY,
             SkydiveAbilities(localActions = true, handoff = paired),
         )
-        assertTrue(instructions(true).contains("@taku handoff mac"))
-        assertFalse(instructions(false).contains("@taku handoff mac"))
+        val paired = instructions(true)
+        assertTrue(paired.contains("@taku handoff 1"))
+        // Said once, plainly: a spoken number switches at once, with no question back.
+        assertTrue(paired.contains("切到N号") && paired.contains("换到N号") && paired.contains("switch to N") && paired.contains("device N"))
+        assertTrue(paired.contains("at once") && paired.contains("no confirmation"))
+        assertTrue(paired.contains("mac, 8300, pixel-xxxx"))
+        assertFalse(instructions(false).contains("@taku handoff"))
     }
 
     @Test

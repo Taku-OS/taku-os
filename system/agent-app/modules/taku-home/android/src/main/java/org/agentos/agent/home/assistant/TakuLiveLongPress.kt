@@ -50,19 +50,25 @@ internal object TakuLiveLongPress {
 }
 
 /** `assistant/taku-live-configure`. All of it is checked before any of it is written. */
-internal data class TakuLiveOptions(val longPressStart: Boolean?, val speech: Boolean?, val speechVoice: SpeechVoice? = null) {
+internal data class TakuLiveOptions(
+  val longPressStart: Boolean?,
+  val speech: Boolean?,
+  val speechVoice: SpeechVoice? = null,
+  val continuity: Boolean? = null,
+) {
   companion object {
     private const val LONG_PRESS_START = "longPressStart"
     private const val SPEECH = "speech"
     private const val SPEECH_VOICE = "speechVoice"
-    private val KNOWN = setOf(LONG_PRESS_START, SPEECH, SPEECH_VOICE, "content")
+    private const val CONTINUITY = "continuity"
+    private val KNOWN = setOf(LONG_PRESS_START, SPEECH, SPEECH_VOICE, CONTINUITY, "content")
 
     fun parse(args: JSONObject): TakuLiveOptions {
       val unknown = args.keys().asSequence().filter { it !in KNOWN }.toList()
       if (unknown.isNotEmpty()) throw AssistantException("INVALID_ARGUMENT", "Unknown setting ${unknown.first()}")
-      val options = TakuLiveOptions(args.flag(LONG_PRESS_START), args.flag(SPEECH), args.voice())
+      val options = TakuLiveOptions(args.flag(LONG_PRESS_START), args.flag(SPEECH), args.voice(), args.flag(CONTINUITY))
       if (options == TakuLiveOptions(null, null))
-        throw AssistantException("INVALID_ARGUMENT", "longPressStart, speech or speechVoice required")
+        throw AssistantException("INVALID_ARGUMENT", "longPressStart, speech, speechVoice or continuity required")
       return options
     }
 

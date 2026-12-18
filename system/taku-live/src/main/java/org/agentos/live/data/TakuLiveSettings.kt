@@ -28,6 +28,13 @@ data class SettingsSnapshot(
     val longPressStart: Boolean = false,
     /** The user agreed on the phone to unconfirmed starts, so an Agent may switch [longPressStart] back on. */
     val longPressConsent: Boolean = false,
+    /**
+     * 多设备接续, the one switch: this phone stays linked to its paired devices and may be handed control,
+     * after which it listens and acts. Off leaves the group.
+     */
+    val continuity: Boolean = false,
+    /** The user switched [continuity] on once on the phone, so an Agent may switch it back on. */
+    val continuityConsent: Boolean = false,
     /** The assistant may talk, with `@taku say`. Marks and labels are always silent. */
     val speech: Boolean = true,
     val speechVoice: SpeechVoice = SpeechVoice.PHONE,
@@ -221,6 +228,24 @@ class TakuLiveSettings(
         return true
     }
 
+    /** Only the panel, where the user reads what the switch allows, may call this. */
+    fun setContinuityByUser(enabled: Boolean) = saveContinuity(enabled, mutable.value.continuityConsent || enabled)
+
+    /** False, with nothing changed, when the user has not switched it on once on the phone. */
+    fun setContinuityByAgent(enabled: Boolean): Boolean {
+        if (enabled && !mutable.value.continuityConsent) return false
+        saveContinuity(enabled, mutable.value.continuityConsent)
+        return true
+    }
+
+    private fun saveContinuity(enabled: Boolean, consent: Boolean) {
+        prefs.edit {
+            putBoolean(KEY_CONTINUITY, enabled)
+            putBoolean(KEY_CONTINUITY_CONSENT, consent)
+        }
+        mutable.update { it.copy(continuity = enabled, continuityConsent = consent) }
+    }
+
     private fun saveLongPress(next: SettingsSnapshot) {
         prefs.edit {
             putBoolean(KEY_LONG_PRESS_START, next.longPressStart)
@@ -243,6 +268,8 @@ class TakuLiveSettings(
             showInk = prefs.getBoolean(KEY_SHOW_INK, true),
             longPressStart = consent && prefs.getBoolean(KEY_LONG_PRESS_START, false),
             longPressConsent = consent,
+            continuity = prefs.getBoolean(KEY_CONTINUITY, false),
+            continuityConsent = prefs.getBoolean(KEY_CONTINUITY_CONSENT, false),
             speech = prefs.getBoolean(KEY_SPEECH, true),
             speechVoice = SpeechVoice.named(prefs.getString(KEY_SPEECH_VOICE, null)) ?: SpeechVoice.PHONE,
             speechSpeed = prefs.getFloat(KEY_SPEECH_SPEED, SPEECH_SPEED).takeIf { it in SPEECH_SPEEDS } ?: SPEECH_SPEED,
@@ -273,6 +300,8 @@ class TakuLiveSettings(
         private const val KEY_TAP_FEEDBACK = "tap_feedback"
         private const val KEY_SHOW_INK = "show_ink"
         private const val KEY_THEME = "theme"
+        private const val KEY_CONTINUITY = "continuity"
+        private const val KEY_CONTINUITY_CONSENT = "continuity_consent"
         private const val KEY_LONG_PRESS_START = "long_press_start"
         private const val KEY_LONG_PRESS_CONSENT = "long_press_consent"
         private const val KEY_SPEECH = "speech"

@@ -34,7 +34,8 @@ class HandoffConnectionService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == DISCONNECT) {
-            HandoffPairing.disconnect(this)
+            // Leaving is the switch going off, wherever the user does it.
+            HandoffPairing.setContinuity(this, enabled = false, byUser = true)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -86,12 +87,13 @@ class HandoffConnectionService : Service() {
                 // A linked phone that is not in control looks idle. Say that it will not hear anything.
                 val quiet = TakuLiveHost.current?.controller?.quiet() ?: state.quiet(LiveFacts())
                 val detail = quiet.detail.takeIf { quiet.code in SILENT }
-                "${state.peers.size + 1} 台设备 · ${detail ?: state.statusText()}"
+                val mine = slotLabel(state.selfSlot).let { if (it.isEmpty()) "" else "本机 $it · " }
+                "$mine${state.peers.size + 1} 台设备 · ${detail ?: state.statusText()}"
             }
         }
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_taku_live)
-            .setContentTitle("Taku Live · 多设备交接")
+            .setContentTitle(slotLabel(state.selfSlot).let { if (it.isEmpty()) "Taku Live · 多设备接续" else "Taku Live · 本机 $it" })
             .setContentText(detail)
             .setContentIntent(panel)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -99,7 +101,7 @@ class HandoffConnectionService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
-            .addAction(0, "断开连接", disconnect)
+            .addAction(0, "关闭多设备接续", disconnect)
             .build()
     }
 
@@ -111,7 +113,7 @@ class HandoffConnectionService : Service() {
     companion object {
         private const val ID = 0x534B60
         private const val CHANNEL = "taku.live.handoff"
-        private val SILENT = setOf("NOT_HOST", "STANDBY_NOT_JOINED", "PAUSED", "UNCERTAIN", "MESH_INCOMPLETE")
+        private val SILENT = setOf("NOT_HOST", "PAUSED", "HOLDER_LOST", "TAKING_OVER", "HANDING_OFF")
         private const val DISCONNECT = "org.agentos.live.handoff.DISCONNECT"
 
         internal fun start(app: Context) {

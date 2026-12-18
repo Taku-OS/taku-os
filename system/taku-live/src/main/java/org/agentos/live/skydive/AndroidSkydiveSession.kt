@@ -4,6 +4,7 @@ import org.agentos.live.handoff.Handoff
 import org.agentos.live.handoff.HandoffPeer
 import org.agentos.live.handoff.missingAppTarget
 import org.agentos.live.handoff.voiceDevices
+import org.agentos.live.handoff.voiceProblem
 import org.agentos.live.handoff.voiceTarget
 import android.app.KeyguardManager
 import android.content.Context
@@ -318,7 +319,12 @@ internal class AndroidSkydiveSession(
     override suspend fun handoff(target: String, app: String, context: String) {
         withContext(Dispatchers.Main.immediate) {
             checkScreen()
-            requestTransfer(Handoff.state.value.voiceTarget(target), app, context)
+            val state = Handoff.state.value
+            state.voiceProblem(target)?.let { why ->
+                Handoff.journal.note("voice_transfer_refused", "why" to "bad_target", "target" to target.take(12), "role" to state.role)
+                throw SkydiveRejected(why)
+            }
+            requestTransfer(state.voiceTarget(target), app, context)
         }
     }
 
