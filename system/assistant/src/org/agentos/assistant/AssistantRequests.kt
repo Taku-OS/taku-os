@@ -74,13 +74,12 @@ internal object AssistantRequests {
         if (method != "requests/read" && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
         val request = find(thread, key)
         if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
+        // A broker card is read, answered and cancelled only in the trusted UI: cancelling it over
+        // OpenAccess would decline the user's card on their behalf.
+        if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
         return when (method) {
-            "requests/read" -> {
-                if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
-                form(request)
-            }
+            "requests/read" -> form(request)
             "requests/submit" -> {
-                if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
                 // A phone question or approval requires an explicit response.
                 if (request.isPhoneCard) throw IOException("INVALID_ARGUMENT")
                 val values = input.optJSONObject("values") ?: JSONObject()
@@ -271,7 +270,6 @@ internal object AssistantRequests {
         ?: throw IOException("REQUEST_EXPIRED")
 
     private fun respond(request: Request, response: JSONObject, uiContext: Context? = null): JSONObject {
-        if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
         val normalized = when (request.method) {
             "phone/askUser" -> {
                 PanelProtocol.exact(response, setOf("optionIndex"))

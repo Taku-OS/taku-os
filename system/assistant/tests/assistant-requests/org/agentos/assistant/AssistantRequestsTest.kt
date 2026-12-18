@@ -164,7 +164,13 @@ object AssistantRequestsTest {
         refused("UI_CONFIRMATION_REQUIRED", "Trusted OpenAccess decline of $marker without uiContext") {
             AssistantRequests.execute("requests/respond", cancelInput, null, true)
         }
-        check(NativeClient.sent.isEmpty(), "OpenAccess $marker read/respond never reaches broker")
+        refused("SECURE_INPUT_REQUIRED", "Untrusted requests/cancel of $marker card") {
+            AssistantRequests.execute("requests/cancel", readInput, null, false)
+        }
+        refused("UI_CONFIRMATION_REQUIRED", "Trusted OpenAccess requests/cancel of $marker without uiContext") {
+            AssistantRequests.execute("requests/cancel", readInput, null, true)
+        }
+        check(NativeClient.sent.isEmpty(), "OpenAccess $marker read/respond/cancel never reaches broker")
         val card = AssistantRequests.visible(THREAD).single { it.key == serviceKey }
         check(card.uiOnly && card.trustedOnly, "a $marker card is answered only in the trusted UI")
     }
