@@ -33,9 +33,11 @@ final class AppBudgetNotification {
         String title = clip(name, 48) + (zh ? " · 使用时长提醒" : " · Daily reminder");
         String body = zh ? "今天的使用时长已达到 " + minutes + " 分钟，休息一下吧。"
                 : "You reached your " + minutes + "-minute limit today. Time for a break?";
-        String duration = " " + minutes + (zh ? "分钟" : "m");
+        // SystemUI also ellipsizes the end by pixel width, even inside the 16-code-point limit.
+        // Keep the duration first so only the app name yields space on a narrow status bar.
+        String duration = minutes + (zh ? "分钟 " : "m ");
         JSONObject pill = new JSONObject().put("type", "text")
-                .put("text", clip(name, 16 - duration.length()) + duration);
+                .put("text", duration + clip(name, 16 - duration.length()));
         JSONObject card = new JSONObject().put("template", "basic").put("title", title).put("body", body);
         return new JSONObject().put("version", 2).put("compact", new JSONObject().put("b", pill))
                 .put("expanded", card).put("alert", true).put("timeoutS", 60);
