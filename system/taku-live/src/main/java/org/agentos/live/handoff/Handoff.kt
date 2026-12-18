@@ -2,7 +2,6 @@ package org.agentos.live.handoff
 
 import android.content.Context
 import android.os.Build
-import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,7 +14,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -27,24 +25,39 @@ internal open class HandoffNode(
     private val platform: PhoneListener.Platform = AndroidPhonePlatform,
     private var localId: String = uuid(),
     internal val journal: HandoffJournal = HandoffJournal(),
+    internal val timing: Timing = Timing(),
 ) {
+    /**
+     * [confirmMs]: how long a new holder has to say it is listening before control goes back.
+     * [successionMs]: how long a lost holder is waited for, [staggerMs] more for each place further down the line.
+     * [graceMs]: how long a holder that cannot listen waits to be relieved before it ends Live.
+     */
+    class Timing(
+        val confirmMs: Long = 12_000,
+        val successionMs: Long = 3_000,
+        val staggerMs: Long = 4_000,
+        val graceMs: Long = 7_000,
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val view = MutableStateFlow(HandoffState())
     val state = view.asStateFlow()
-    val canAct: Boolean get() = view.value.let { !it.enabled || it.role == "host" }
+    /** Alone, or the one holding control. A member that is not the holder never acts. */
+    val canAct: Boolean get() = control?.acting ?: true
 
     /** Null accepts. Anything else is the short reason this device cannot take over, see [refusalText]. */
     var onPrepare: ((String, String) -> String?)? = null
     var onHost: ((String, String) -> Unit)? = null
     var onRevoke: (suspend () -> Unit)? = null
-    var onSpeech: ((String) -> Unit)? = null
     var onStop: (() -> Unit)? = null
     var onPaired: (() -> Unit)? = null
     var onRejected: ((String) -> Unit)? = null
     var onResult: ((Boolean) -> Unit)? = null
+    /** The device this one handed control to is listening. Nothing here has to stay ready any more. */
+    var onReleased: (() -> Unit)? = null
+    /** Control left this device without it asking: taken back, or settled on another member. */
+    var onReverted: ((String) -> Unit)? = null
 
-    private class Relay(val ws: WebSocket, val generation: Int)
-    @Volatile private var relay: Relay? = null
     private var control: MeshControl? = null
     private var model = ""
     private var application: Context? = null
@@ -59,11 +72,12 @@ internal open class HandoffNode(
     private val bridges = mutableMapOf<String, Job>()
     /** The last stop was this phone's own choice, not a peer's and not a fault. Read inside [onStop]. */
     internal var stoppedHere = false
-    internal var wantsMic = false
+    /** This device's number in the group, 0 to 3. -1 until it has one. */
+    internal var slot = -1
         private set
     internal val members: Set<String> get() = links.keys.toSet()
     internal val revoking: Boolean get() = revocation?.isActive == true
-    internal val ready: Boolean get() = links.isNotEmpty() && control?.uncertain == false &&
+    internal val ready: Boolean get() = links.isNotEmpty() &&
         links.all { (id, link) -> link.neighbors == members - id + localId }
 
     private class Link(
@@ -89,7 +103,7 @@ internal open class HandoffNode(
         }
     }
 
-    private fun start(app: Context?, mic: Boolean, name: String) {
+    private fun start(app: Context?, name: String) {
         if (view.value.enabled) return
         application = app
         // A random installation alias distinguishes identical models without exposing a serial.
@@ -104,18 +118,17 @@ internal open class HandoffNode(
             name.contains("Pixel", true) -> name.take(39) + " · " + localId.take(4).uppercase()
             else -> name.take(48)
         }
-        wantsMic = mic
-        view.value = HandoffState(enabled = true, selfName = model, selfId = localId, role = "waiting", mic = mic)
-        journal.note("enabled", "self" to HandoffJournal.short(localId), "relay" to mic)
+        view.value = HandoffState(enabled = true, selfName = model, selfId = localId, role = "waiting")
+        journal.note("enabled", "self" to HandoffJournal.short(localId))
     }
 
     fun validCode(code: String) = Wire.parse(code) != null || PhoneListener.accepts(code)
 
-    fun invite(context: Context, mic: Boolean) = listen(context.applicationContext, mic, Build.MODEL)
+    fun invite(context: Context) = listen(context.applicationContext, Build.MODEL)
 
-    internal fun listen(app: Context?, mic: Boolean, name: String) {
+    internal fun listen(app: Context?, name: String) {
         if (!available()) return journal.note("invite_refused", "why" to unavailable())
-        start(app, mic, name)
+        start(app, name)
         openPhone(Link(listener = true, expected = "", manual = true), null)
     }
 
@@ -124,8 +137,8 @@ internal open class HandoffNode(
         if (links.isEmpty() && pending.isEmpty() && control == null) disable()
     }
 
-    fun enable(context: Context, code: String, mic: Boolean) =
-        join(context.applicationContext, code, mic, Build.MODEL)
+    fun enable(context: Context, code: String) =
+        join(context.applicationContext, code, Build.MODEL)
 
     private fun available() = links.size < 3 && pending.none { it.manual } && control?.busy != true
 
@@ -141,7 +154,7 @@ internal open class HandoffNode(
         "origin" to if (link.manual) "manual" else "introduced",
     )
 
-    internal fun join(app: Context?, code: String, mic: Boolean, name: String) {
+    internal fun join(app: Context?, code: String, name: String) {
         if (!available()) return journal.note("join_refused", "why" to unavailable())
         val wire = Wire.parse(code)
         if ((wire == null && !PhoneListener.accepts(code)) || (wire != null && MAC_ID in links)) {
@@ -149,7 +162,7 @@ internal open class HandoffNode(
             journal.note("join_refused", "why" to if (wire != null) "mac_already_linked" else "invalid_code")
             return
         }
-        start(app, mic, name)
+        start(app, name)
         if (wire != null) {
             cancelRetry()
             savedMac = null
@@ -261,8 +274,9 @@ internal open class HandoffNode(
     }
 
     private fun greeting(type: String): JSONObject {
-        val msg = frame(type, "mesh" to 2, "deviceId" to localId, "name" to model, "mic" to wantsMic,
+        val msg = frame(type, "mesh" to MESH, "deviceId" to localId, "name" to model,
             "peers" to JSONArray(members.toList()), "epoch" to 0)
+        if (slot >= 0) msg.put("slot", slot)
         return control?.describe(msg) ?: msg
     }
 
@@ -274,23 +288,67 @@ internal open class HandoffNode(
         }
     }
 
+    private fun slotOf(msg: JSONObject, key: String = "slot") = (msg.opt(key) as? Int)?.takeIf { it in 0..3 } ?: -1
+
+    /** The numbers taken by the members this device is linked to, and its own. */
+    private fun taken(): Set<Int> = (links.values.mapNotNull { it.peer?.slot } + slot).filter { it >= 0 }.toSet()
+
+    private fun lowestFree(used: Set<Int> = taken()) = (0..3).firstOrNull { it !in used } ?: -1
+
+    private fun take(number: Int, why: String) {
+        if (number == slot || number !in 0..3) return
+        slot = number
+        journal.note("slot", "slot" to number, "why" to why)
+        val group = control?.group ?: return
+        application?.getSharedPreferences("taku-live-peer", Context.MODE_PRIVATE)?.edit()
+            ?.putInt("slot", number)?.putString("slot_group", group)?.apply()
+    }
+
+    /** The number this device had in this group before, when nobody has taken it since. */
+    private fun remembered(group: String): Int {
+        val store = application?.getSharedPreferences("taku-live-peer", Context.MODE_PRIVATE) ?: return -1
+        return store.getInt("slot", -1).takeIf { it in 0..3 && store.getString("slot_group", null) == group } ?: -1
+    }
+
+    /**
+     * Every member has its own number. With none yet, take the lowest free one. When two
+     * members claim the same one, the larger id moves. Nobody renumbers when someone leaves.
+     */
+    private fun settleSlot(): Boolean {
+        val group = control?.group ?: return false
+        val others = links.values.mapNotNull { it.peer }.filter { it.slot >= 0 }
+        val clash = others.any { it.slot == slot && successionOrder.compare(localId, it.id) > 0 }
+        if (slot >= 0 && !clash) return false
+        val used = others.map { it.slot }.toSet()
+        val old = remembered(group).takeIf { slot < 0 && it !in used }
+        take(old ?: lowestFree(used), if (clash) "collision" else if (old != null) "remembered" else "lowest_free")
+        return true
+    }
+
     private fun admit(link: Link, msg: JSONObject) {
         val id = msg.getString("deviceId")
-        require(msg.getInt("mesh") == 2 && validId(id) && id != localId && id !in links && links.size < 3)
+        val version = msg.optInt("mesh")
+        if (version != MESH) {
+            // An older build cannot follow a confirmed take-over. Say so instead of dropping it silently.
+            journal.note("peer_needs_update", "peer" to HandoffJournal.short(id), "mesh" to version)
+            return drop(link, "upgrade")
+        }
+        require(validId(id) && id != localId && id !in links && links.size < 3)
         require((id == MAC_ID) == (link.ws != null) && (link.expected.isEmpty() || link.expected == id))
         require(msg.getString("type") == (if (link.listener) "hello" else "welcome"))
         val name = msg.getString("name").filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }.trim().take(48)
-        require(name.isNotBlank() && msg.opt("mic") is Boolean)
+        require(name.isNotBlank())
         val remote = neighbors(id, msg)
         require(((members + remote + id) - localId).size <= 3)
         val epoch = msg.getInt("epoch")
         val old = control
         require(old?.busy != true)
+        var restarted = false
         val group = when {
             old != null -> {
                 // A fresh newcomer may join via the displayed QR. An introduction
                 // can only close a missing edge in the already authenticated group.
-                require((epoch == 0 && link.listener && link.manual) || old.matches(msg))
+                require((epoch == 0 && link.listener && link.manual) || old.reconcile(msg))
                 old
             }
             epoch == 0 -> {
@@ -301,18 +359,31 @@ internal open class HandoffNode(
                 val gid = msg.getString("group")
                 val owner = msg.getString("holder")
                 require(epoch in 1 until Int.MAX_VALUE && validUuid(gid) && validId(owner))
-                // Joining an existing network never creates a second token. Only a
-                // two-party genesis initiated by our own scan can name us holder.
-                require(owner != localId || (!link.listener && epoch == 1 && remote.isEmpty() && msg.optBoolean("genesis")))
-                require(owner == localId || owner == id || owner in remote)
+                // The group may name this device holder at a two-party genesis, or because it
+                // held control when its process went away. Then it has nothing running, see below.
+                restarted = owner == localId && !(!link.listener && epoch == 1 && remote.isEmpty() && msg.optBoolean("genesis"))
                 MeshControl(this, scope, localId, gid, epoch, owner, msg.getBoolean("paused"))
             }
         }
         control = group
-        if (link.listener) check(link.write(greeting("welcome").put("genesis", old == null && epoch == 0)))
+        var theirs = slotOf(msg)
+        if (link.listener) {
+            val welcome = greeting("welcome").put("genesis", old == null && epoch == 0)
+            if (theirs < 0) {
+                // The one showing the code numbers itself first, then the newcomer.
+                if (slot < 0) take(remembered(group.group).takeIf { it >= 0 && it !in taken() } ?: lowestFree(), "inviter")
+                theirs = lowestFree()
+                if (theirs >= 0) welcome.put("assign", theirs)
+            }
+            if (slot >= 0) welcome.put("slot", slot)
+            check(link.write(welcome))
+        } else if (slot < 0) {
+            val given = slotOf(msg, "assign")
+            if (given >= 0 && given != theirs) take(given, "assigned")
+        }
         link.timer?.cancel()
         pending.remove(link)
-        link.peer = HandoffPeer(id, name)
+        link.peer = HandoffPeer(id, name, theirs)
         link.neighbors = remote + localId
         links[id] = link
         if (link.manual && link.listener) invitation = ""
@@ -324,17 +395,25 @@ internal open class HandoffNode(
             }
         }
         journal.note("link_admitted", *describe(link), "links" to links.size, "term" to group.term,
-            "holder" to HandoffJournal.short(group.holder), "group" to if (old == null) "new" else "existing")
-        if (old != null && epoch != 0 && msg.optBoolean("paused") && !old.paused) old.stop()
-        if (group.paused && epoch != 0 && !msg.optBoolean("paused")) send(id, group.stamp(frame("stop")))
+            "holder" to HandoffJournal.short(group.holder), "group" to if (old == null) "new" else "existing",
+            "slot" to theirs.takeIf { it >= 0 })
+        settleSlot()
+        if (old != null && epoch != 0 && msg.optBoolean("paused") && !old.paused && msg.optInt("epoch") == old.term) old.stop()
+        if (group.paused && epoch != 0 && !msg.optBoolean("paused") && msg.optInt("epoch") == group.term) send(id, group.stamp(frame("stop")))
+        group.joined()
         publish("")
         announce()
+        // Nothing is listening here, and the group believes this device is. End Live cleanly.
+        if (restarted && !group.paused) group.stop("restarted")
     }
 
     internal fun send(to: String, msg: JSONObject): Boolean = links[to]?.write(msg) == true
 
-    private fun announce() {
+    /** Who this device is linked to, its number, and who it believes holds control. */
+    internal fun announce() {
         val packet = frame("links", "peers" to JSONArray(members.toList()))
+        control?.describe(packet)
+        if (slot >= 0) packet.put("slot", slot)
         for (id in members) send(id, packet)
         repair()
     }
@@ -350,8 +429,12 @@ internal open class HandoffNode(
                 val ids = neighbors(peer.id, msg)
                 require(localId in ids)
                 link.neighbors = ids
+                val theirs = slotOf(msg)
+                if (theirs >= 0 && theirs != peer.slot) link.peer = peer.copy(slot = theirs)
+                val moved = settleSlot()
+                control?.yielded(peer.id, msg)
                 publish()
-                repair()
+                if (moved) announce() else repair()
             }
             "bridge", "offer", "dial" -> introduce(peer.id, msg)
             else -> control?.receive(peer.id, msg)
@@ -417,19 +500,19 @@ internal open class HandoffNode(
     internal fun publish(error: String = view.value.error) {
         val current = control
         val connected = links.isNotEmpty()
-        val role = if (connected) current?.role ?: "waiting" else "waiting"
+        // Without a group this device is on its own. With one, its role holds even while every link is down.
+        val role = current?.role ?: "waiting"
         val peers = links.values.mapNotNull { it.peer }
         val owner = if (role == "paused" || role == "waiting") "" else current?.holder.orEmpty()
         val peer = peers.find { it.id == owner } ?: peers.singleOrNull()
-        val mac = links[MAC_ID]?.ws
-        relay = if (mac != null && current != null && current.mic) Relay(mac, current.term) else null
         val before = view.value
         view.value = view.value.copy(
             connected = connected, peer = peer?.name.orEmpty(), peers = peers,
-            role = role, ownerId = owner, meshReady = ready,
-            mic = if (role == "standby") relay != null else wantsMic,
-            error = if (connected && current?.uncertain == true) "uncertain" else error,
-            refusal = if (error == "denied") current?.refusal.orEmpty() else "",
+            role = role, ownerId = owner, meshReady = ready, selfSlot = slot,
+            takingOver = current?.owing == true && role == "host",
+            holderLost = current?.orphaned == true && role == "transferring",
+            error = error,
+            refusal = if (error in REASONED) current?.refusal.orEmpty() else "",
             inviting = pending.any { it.manual && it.listener },
             connecting = pending.any { it.manual && !it.listener },
             inviteCode = invitation,
@@ -461,15 +544,26 @@ internal open class HandoffNode(
     fun transfer(app: String = "", context: String = "", targetId: String? = null): Boolean =
         control?.transfer(app, context, targetId) == true
 
-    fun reclaim() { control?.reclaim() }
+    /** Ask for control here. An old refusal must not read as the answer to this request. */
+    fun reclaim() {
+        if (view.value.error.isNotEmpty()) publish("")
+        control?.reclaim()
+    }
     fun result(ok: Boolean) { control?.result(ok) }
     fun stop() { control?.stop() }
 
-    fun sendAudio(pcm: ByteArray) {
-        val target = relay ?: return
-        if (pcm.size !in 2..19200 || pcm.size % 2 != 0 || target.ws.queueSize() > 19200) return
-        val packet = ByteBuffer.allocate(4 + pcm.size).putInt(target.generation).put(pcm).array()
-        if (target === relay) target.ws.send(packet.toByteString())
+    /** This device's Live session hears the user. Tells the group, and whoever waits to let go. */
+    fun listening() { control?.listening() }
+
+    /** This device was given control and cannot listen. */
+    fun unready(why: String) { control?.unready(why) }
+
+    /** This device holds control and has not started listening yet. */
+    val owing: Boolean get() = control?.owing == true
+
+    /** Tests only: one link breaks, as when two devices lose sight of each other. */
+    internal fun cut(id: String) {
+        links[id]?.let { drop(it, "disconnected") }
     }
 
     fun disable() {
@@ -477,10 +571,20 @@ internal open class HandoffNode(
         // remaining devices. A local Live session is always closed on departure.
         val current = control
         if (view.value.enabled) journal.note("disabled", "role" to current?.role, "links" to links.size)
-        if (current?.role == "standby" && !current.busy) {
-            stoppedHere = true
-            onStop?.invoke()
-        } else current?.stop()
+        when {
+            current == null -> Unit
+            // Leaving while listening hands the turn to whoever is next. It never stops the others.
+            current.holder == localId && !current.paused && links.isNotEmpty() && !current.busy -> {
+                current.leave()
+                stoppedHere = true
+                onStop?.invoke()
+            }
+            (current.role == "standby" || current.role == "paused") && !current.busy -> {
+                stoppedHere = true
+                onStop?.invoke()
+            }
+            else -> current.stop()
+        }
         current?.dispose()
         control = null
         savedMac = null
@@ -492,7 +596,7 @@ internal open class HandoffNode(
         pending.clear()
         all.forEach { it.close() }
         invitation = ""
-        relay = null
+        slot = -1
         fading?.cancel()
         fading = null
         application = null
@@ -500,7 +604,9 @@ internal open class HandoffNode(
     }
 
     private companion object {
-        val TRANSIENT = setOf("denied", "timeout", "busy")
+        const val MESH = 3
+        val TRANSIENT = setOf("denied", "timeout", "busy", "reverted", "unready")
+        val REASONED = setOf("denied", "reverted", "unready")
         val HEALTHY = setOf("host", "standby")
         const val FADE_MS = 20_000L
     }

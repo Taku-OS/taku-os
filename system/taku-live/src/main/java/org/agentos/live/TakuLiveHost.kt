@@ -38,6 +38,9 @@ internal class TakuLiveHost private constructor(private val context: Application
     var panelStart: (() -> Unit)? = null
     val panelVisible get() = panelStart != null
 
+    /** Set while the panel is on screen: sends it to the back, after which sharing begins. */
+    var panelLeave: (() -> Unit)? = null
+
     /** Null while sharing is paused, otherwise the time of the last explicit resume. */
     val backgroundSince = MutableStateFlow<Long?>(null)
 

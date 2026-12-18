@@ -18,15 +18,18 @@ internal class HostIndicator(private val app: Context) {
     private var badge: Badge? = null
     private var last = ""
 
-    /** [relaying]: this phone's microphone is being forwarded, so "not listening" would be untrue. */
-    fun render(state: HandoffState?, relaying: Boolean = false) {
+    /** Always names the device by its number, so "切到 1 号" has something to point at. */
+    fun render(state: HandoffState?) {
         if (state == null || !state.connected) return close()
+        val mine = slotLabel(state.selfSlot)
+        val me = if (mine.isEmpty()) "本机" else "本机 $mine"
+        val owner = state.peers.singleOrNull { it.id == state.ownerId }?.numbered()?.take(22) ?: "其他设备"
         val label = when {
-            state.error == "uncertain" -> "○  控制权待确认"
-            !state.meshReady -> "○  正在连接设备"
-            state.role == "host" -> "✦  ${state.localName().take(28)} · 本机操作中"
+            state.role == "host" && state.takingOver -> "→  $me · 接手中"
+            state.role == "host" -> "✦  $me · 正在聆听"
+            state.holderLost -> "→  $owner 失联 · 正在接替"
             state.role == "transferring" -> "→  正在交接"
-            state.role == "standby" -> "○  ${state.ownerName().take(22).ifBlank { "其他设备" }} 操作中${if (relaying) " · 转发麦克风" else " · 本机不收音"}"
+            state.role == "standby" -> "○  $owner 正在聆听 · $me 不收音"
             else -> return close()
         }
         if (last == label) return

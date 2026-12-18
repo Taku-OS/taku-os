@@ -17,7 +17,7 @@ class HandoffLabelsTest {
     )
 
     @Test fun idleLabelNamesTheFeatureBeforeFirstPairing() {
-        assertEquals("多设备交接", HandoffState().statusText())
+        assertEquals("多设备接续", HandoffState().statusText())
     }
 
     @Test fun roleRemainsLegibleForLongNames() {
@@ -28,7 +28,8 @@ class HandoffLabelsTest {
         assertEquals("本机控制", host.statusText())
         assertEquals("正在交接", remote.copy(role = "transferring").statusText())
         assertEquals("已暂停", remote.copy(role = "paused").statusText())
-        assertEquals("控制权待确认", remote.copy(error = "uncertain").statusText())
+        assertEquals("正在接替", remote.copy(role = "transferring", holderLost = true).statusText())
+        assertEquals("本机接手中", host.copy(takingOver = true).statusText())
         assertEquals("本机待命", remote.copy(ownerId = "").statusText())
         assertEquals("8300", HandoffPeer("c123aaaa", "WP500 Ultra").shortName())
     }
@@ -73,41 +74,59 @@ class HandoffLabelsTest {
         assertEquals(pixelB, host.copy(peers = listOf(pixelB, mac)).missingAppTarget("相機"))
     }
 
-    @Test fun uncertainOrPartialGroupsCannotTransferOrStartRelaying() {
-        val standby = host.copy(role = "standby", mic = true, ownerId = mac.id)
-        assertTrue(standby.readyForStandby)
-        assertTrue(standby.macRelay)
-        assertFalse(standby.copy(ownerId = pixelA.id).macRelay)
-        assertFalse(standby.copy(mic = false).macRelay)
-        for (blocked in listOf(host.copy(connected = false), host.copy(meshReady = false), host.copy(error = "uncertain"))) {
+    @Test fun onlyTheHolderCanTransferAndAHalfFormedMeshDoesNotStopIt() {
+        // Control v3: whoever is linked can be handed control. Waiting for every link was one more way to go deaf.
+        assertEquals(mac, host.copy(meshReady = false).transferPeer(mac.id))
+        for (blocked in listOf(host.copy(connected = false), host.copy(role = "standby", ownerId = mac.id), host.copy(role = "paused"))) {
             assertNull(blocked.transferPeer(mac.id))
             assertNull(blocked.voiceTarget("pixel-1a2b"))
             assertNull(blocked.missingAppTarget("Codex"))
-            val paused = blocked.copy(role = "standby", ownerId = mac.id, mic = true)
-            assertFalse(paused.readyForStandby)
-            assertFalse(paused.macRelay)
         }
     }
 
-    @Test fun lostOwnerBlocksExecutionButCannotBlockRejoiningThatOwner() {
-        val waiting = host.copy(role = "paused", meshReady = false, error = "uncertain",
-            peers = listOf(pixelB), ownerId = "")
-        assertFalse(waiting.readyForTransfer)
-        assertFalse(waiting.readyForStandby)
+    @Test fun anyMemberThatIsNotListeningCanAskForControl() {
+        assertFalse(host.canClaim)
+        assertTrue(host.copy(role = "standby", ownerId = mac.id).canClaim)
+        assertTrue(host.copy(role = "paused", ownerId = "").canClaim)
+        assertTrue(host.copy(role = "transferring", holderLost = true).canClaim)
+        assertFalse(host.copy(role = "transferring").canClaim)
+        assertFalse(HandoffState().canClaim)
+        val waiting = host.copy(role = "paused", peers = listOf(pixelB), ownerId = "")
         assertTrue(waiting.canAddPeer)
         assertFalse(waiting.copy(inviting = true).canAddPeer)
         assertFalse(waiting.copy(connecting = true).canAddPeer)
         assertFalse(host.canAddPeer)
     }
 
-    @Test fun standbyRequiresAStableOwnerAndLocalConsentWithoutAPrompt() {
-        val standby = host.copy(role = "standby", ownerId = pixelB.id)
-        assertTrue(standby.acceptsStandbyConsent(pixelB.id, ""))
-        assertFalse(standby.acceptsStandbyConsent(null, ""))
-        assertFalse(standby.acceptsStandbyConsent(pixelB.id, "open camera"))
-        assertFalse(standby.copy(ownerId = mac.id).acceptsStandbyConsent(pixelB.id, ""))
-        assertFalse(standby.copy(connecting = true).acceptsStandbyConsent(pixelB.id, ""))
-        assertFalse(host.acceptsStandbyConsent(host.ownerId, ""))
+    @Test fun devicesAreCalledByTheirNumbers() {
+        val numbered = host.copy(selfSlot = 1, peers = listOf(mac.copy(slot = 2), pixelA.copy(slot = 0), pixelB.copy(slot = 3)))
+        assertEquals("1 号 · 本机控制", numbered.statusText())
+        assertEquals("2 号控制", numbered.copy(role = "standby", ownerId = mac.id).statusText())
+        assertEquals("0 号 · Pixel 1A2B", pixelA.copy(slot = 0).numbered())
+        assertEquals("Pixel 1A2B", pixelA.numbered())
+        assertEquals("1 号 · 8300 (WP500 Ultra)", numbered.selfNumbered())
+        // A bare digit names exactly one device, and never this phone.
+        assertEquals(pixelA.copy(slot = 0), numbered.voiceTarget("0"))
+        assertEquals(mac.copy(slot = 2), numbered.voiceTarget("2"))
+        assertEquals(pixelB.copy(slot = 3), numbered.voiceTarget("3"))
+        assertNull(numbered.voiceTarget("1"))
+        assertNull(numbered.voiceTarget("4"))
+        assertNull(numbered.copy(peers = listOf(mac.copy(slot = 2))).voiceTarget("0"))
+        assertTrue(numbered.voiceProblem("1")!!.contains("this phone"))
+        assertTrue(numbered.copy(peers = listOf(mac.copy(slot = 2))).voiceProblem("0")!!.contains("no device 0"))
+        assertNull(numbered.voiceProblem("3"))
+        assertNull(numbered.voiceProblem("mac"))
+        assertNotNull(numbered.voiceProblem("pixel"))
+        assertNotNull(numbered.copy(role = "standby").voiceProblem("0"))
+        // The older names keep working next to the numbers.
+        assertEquals(pixelA.copy(slot = 0), numbered.voiceTarget("pixel-1a2b"))
+        val list = numbered.voiceDevices()
+        assertTrue(list, list.startsWith("You are device 1 (8300)."))
+        assertTrue(list, list.contains("0 (phone, also pixel-1a2b)") && list.contains("2 (mac, also mac)") && list.contains("3 (phone, also pixel-a98b)"))
+        assertFalse(list.contains(mac.name))
+        val status = HandoffPairing.describe(numbered, false, false)
+        assertEquals(1, status.getInt("selfSlot"))
+        assertEquals(listOf(2, 0, 3), (0..2).map { status.getJSONArray("peers").getJSONObject(it).getInt("slot") })
     }
 
     @Test fun listAndDiagnosticsNeverRevealTheInvitation() {

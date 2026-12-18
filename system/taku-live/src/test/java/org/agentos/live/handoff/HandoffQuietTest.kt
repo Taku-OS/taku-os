@@ -29,55 +29,70 @@ class HandoffQuietTest {
         assertEquals("HOST_IDLE", code(host))
         assertEquals("OK", code(host, listening))
         assertEquals("MIC_MUTED", code(host, listening.copy(micMuted = true)))
-        assertEquals("MESH_INCOMPLETE", code(host.copy(meshReady = false), listening))
+        // A link still forming is not a reason to be deaf.
+        assertEquals("OK", code(host.copy(meshReady = false), listening))
+        // Alone again, with every link down, the holder keeps listening.
+        assertEquals("OK", code(host.copy(connected = false, peers = emptyList()), listening))
     }
 
     @Test fun aPhoneThatIsNotInControlSaysWhoIs() {
         val idle = standby.quiet(LiveFacts())
-        assertEquals("STANDBY_NOT_JOINED", idle.code)
-        assertTrue(idle.detail, idle.detail.startsWith("Pixel 1A2B 正在控制"))
-        val waiting = standby.quiet(LiveFacts(live = true, waiting = true))
-        assertEquals("NOT_HOST", waiting.code)
-        assertEquals("Pixel 1A2B 正在控制，本机不收音。", waiting.detail)
-        assertEquals("RELAYING", code(standby.copy(ownerId = "mac"), LiveFacts(live = true, waiting = true, relaying = true)))
-        assertTrue(standby.copy(ownerId = "mac").quiet(LiveFacts()).detail.startsWith("Mac 正在控制"))
+        assertEquals("NOT_HOST", idle.code)
+        assertTrue(idle.detail, idle.detail.startsWith("Pixel 1A2B 正在聆听，本机不收音。"))
+        val numbered = standby.copy(selfSlot = 1, peers = listOf(mac.copy(slot = 0), pixel.copy(slot = 2)))
+        assertTrue(numbered.quiet(LiveFacts()).detail, numbered.quiet(LiveFacts()).detail.startsWith("2 号 · Pixel 1A2B 正在聆听，本机不收音。说“切到1号”"))
+        assertEquals("HANDING_OFF", code(standby, LiveFacts(live = true, waiting = true)))
+        assertTrue(standby.copy(ownerId = "mac").quiet(LiveFacts()).detail.startsWith("Mac 正在聆听"))
+    }
+
+    @Test fun takingOverAndALostHolderAreSaidPlainly() {
+        assertEquals("TAKING_OVER", code(host.copy(takingOver = true), listening.copy(connecting = true)))
+        assertEquals("LOCKED", code(host.copy(takingOver = true), LiveFacts(screenUsable = false)))
+        val lost = standby.copy(role = "transferring", holderLost = true)
+        assertEquals("HOLDER_LOST", code(lost))
+        assertTrue(lost.quiet(LiveFacts()).detail.contains("失联"))
+        assertEquals("TRANSFERRING", code(host.copy(role = "transferring"), listening))
     }
 
     @Test fun groupTroubleComesBeforeLocalTrouble() {
         val locked = listening.copy(screenUsable = false)
-        assertEquals("UNCERTAIN", code(host.copy(error = "uncertain"), locked))
-        assertEquals("MESH_INCOMPLETE", code(host.copy(connected = false, role = "waiting", error = "disconnected"), locked))
-        val paused = host.copy(role = "paused", ownerId = "", error = "disconnected").quiet(locked)
+        val paused = host.copy(role = "paused", ownerId = "", error = "unready").quiet(locked)
         assertEquals("PAUSED", paused.code)
-        assertTrue(paused.detail, paused.detail.contains("有设备断开了连接"))
-        assertEquals("TRANSFERRING", code(host.copy(role = "transferring"), listening))
+        assertTrue(paused.detail, paused.detail.contains("接手的设备没能开始聆听"))
+        // Not paired yet, or between groups: only the session matters.
+        assertEquals("LOCKED", code(host.copy(connected = false, role = "waiting", error = "disconnected"), locked))
     }
 
     @Test fun aRefusalIsExplainedInTheWordsOfItsCause() {
-        val denied = host.copy(error = "denied", refusal = "not_in_standby")
-        assertTrue(denied.errorText()!!.contains("没有加入 Live 待命"))
-        assertTrue(host.copy(error = "denied", refusal = "window_protected").errorText()!!.contains("锁屏"))
+        val denied = host.copy(error = "denied", refusal = "continuity_off")
+        assertTrue(denied.errorText()!!.contains("多设备接续"))
+        assertTrue(host.copy(error = "denied", refusal = "screen_locked").errorText()!!.contains("锁屏"))
         assertEquals(handoffError("denied"), host.copy(error = "denied", refusal = "from_a_newer_build").errorText())
-        assertEquals(handoffError("timeout"), host.copy(error = "timeout", refusal = "not_in_standby").errorText())
+        // Control came back: say that it did, and why the other device could not listen.
+        val back = host.copy(error = "reverted", refusal = "microphone_off").errorText()!!
+        assertTrue(back, back.contains("已交回") && back.contains("麦克风"))
+        assertEquals(handoffError("reverted"), host.copy(error = "reverted", refusal = "").errorText())
         assertNull(host.errorText())
     }
 
     @Test fun anUnfinishedSessionIsFiledByWhatHappenedToIt() {
-        fun file(stopped: String = "", standby: Boolean = false, handedOff: Int = 0, joined: Boolean = false, ran: Boolean = true, banner: String? = null) =
-            unfinishedOutcome(stopped, standby, handedOff, joined, ran, banner, "Pixel 9 · 1A2B")
-        assertEquals("STANDBY", file(standby = true, joined = true, ran = false).first)
-        assertEquals("HANDED_OFF", file(standby = true, handedOff = 1).first)
-        assertEquals("STOPPED_BY_PEER", file(stopped = "disconnected", standby = true, handedOff = 1).first)
+        fun file(stopped: String = "", waiting: Boolean = false, released: Boolean = false, took: Boolean = false, ran: Boolean = true, banner: String? = null) =
+            unfinishedOutcome(stopped, waiting, released, took, ran, banner, "Pixel 9 · 1A2B")
+        assertEquals("HANDED_OFF", file(released = true).first)
+        assertEquals("REVERTED", file(stopped = "reverted", took = true, ran = false).first)
+        assertEquals("REVERTED", file(stopped = "superseded").first)
+        assertEquals("STOPPED_BY_PEER", file(stopped = "disconnected", waiting = true).first)
         assertEquals("STOPPED_BY_PEER", file(stopped = "stop").first)
         assertEquals("NOT_STARTED" to "请先解锁手机。", file(ran = false, banner = "请先解锁手机。"))
+        assertEquals("NOT_STARTED", file(took = true, ran = false).first)
         assertEquals("NOT_STARTED", file(ran = false).first)
         assertEquals("CANCELLED", file().first)
-        for (case in listOf(file(standby = true, joined = true, ran = false), file(standby = true, handedOff = 1),
-            file(stopped = "disconnected", standby = true), file(stopped = "stop"), file(ran = false), file())) {
+        for (case in listOf(file(released = true), file(stopped = "reverted"), file(stopped = "disconnected", waiting = true),
+            file(stopped = "stop"), file(took = true, ran = false), file(ran = false), file())) {
             assertTrue(case.toString(), case.second.isNotBlank())
         }
-        assertTrue(file(standby = true, handedOff = 1).second.contains("Pixel 9 · 1A2B"))
-        assertTrue(file(stopped = "disconnected", standby = true).second.contains("连接中断"))
-        assertTrue(file(stopped = "stop", standby = true).second.contains("被另一台设备停止"))
+        assertTrue(file(released = true).second.contains("Pixel 9 · 1A2B"))
+        assertTrue(file(stopped = "disconnected", waiting = true).second.contains("连接中断"))
+        assertTrue(file(stopped = "stop").second.contains("被另一台设备停止"))
     }
 }

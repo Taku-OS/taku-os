@@ -65,14 +65,14 @@ import org.agentos.live.handoff.HANDOFF_TITLE
 import org.agentos.live.handoff.HandoffPairing
 import org.agentos.live.handoff.HandoffState
 import org.agentos.live.handoff.canAddPeer
-import org.agentos.live.handoff.displayName
+import org.agentos.live.handoff.localName
+import org.agentos.live.handoff.canClaim
+import org.agentos.live.handoff.numbered
+import org.agentos.live.handoff.selfNumbered
 import org.agentos.live.handoff.errorText
 import org.agentos.live.handoff.LiveFacts
 import org.agentos.live.handoff.quiet
-import org.agentos.live.handoff.localName
-import org.agentos.live.handoff.readyForStandby
 import org.agentos.live.handoff.readyForTransfer
-import org.agentos.live.handoff.statusText
 
 /** Enrollment never saves credentials in Compose/Activity saved state, screenshots or a URI. */
 @Composable
@@ -80,12 +80,13 @@ internal fun HandoffDialog(
     state: HandoffState,
     live: Boolean,
     endSession: () -> Unit,
-    connect: (String, Boolean) -> Unit,
-    invite: (Boolean) -> Unit,
-    joinStandby: () -> Unit,
+    continuity: Boolean,
+    setContinuity: (Boolean) -> Unit,
+    connect: (String) -> Unit,
+    invite: () -> Unit,
+    takeControl: () -> Unit,
     dismiss: () -> Unit,
 ) {
-    val app = LocalContext.current
     val hasPeers = state.peers.isNotEmpty()
     var adding by remember(state.peers.map { it.id }) { mutableStateOf(!hasPeers) }
     val close = {
@@ -103,7 +104,15 @@ internal fun HandoffDialog(
                 PanelText(HANDOFF_TITLE, TakuTheme.type.headingLg, Modifier.weight(1f))
                 GlyphButton(TakuIcons.Close, "关闭设备面板", close)
             }
-            when {
+            // The one switch. Everything else on this page follows from it.
+            Group {
+                SwitchRow(
+                    HANDOFF_TITLE, continuity, setContinuity,
+                    "打开后，本机和已配对的设备保持连接，可以随时被交到控制权。拿到控制权的那台用自己的麦克风聆听并操作，" +
+                        "其余的不收音。锁屏时不会接手。关闭即退出设备组。",
+                )
+            }
+            if (continuity) when {
                 state.inviting -> Invitation(state.inviteCode)
                 state.connecting -> PanelText("正在连接新设备…", TakuTheme.type.bodyMd)
                 adding && state.canAddPeer -> {
@@ -116,61 +125,53 @@ internal fun HandoffDialog(
                     if (hasPeers) PanelButton("返回设备列表", { adding = false }, Modifier.fillMaxWidth(), PanelButtonStyle.QUIET)
                 }
                 else -> {
-                    DeviceControls(state, live, joinStandby)
+                    DeviceControls(state, live, takeControl)
                     if (state.canAddPeer) {
                         PanelButton("添加设备", { adding = true }, Modifier.fillMaxWidth(), PanelButtonStyle.QUIET)
                     }
                 }
             }
-            state.errorText()?.let {
+            if (continuity) state.errorText()?.let {
                 PanelText(it, TakuTheme.type.bodyMd, color = colors.accentDestructive)
-            }
-            if (state.enabled && !state.inviting && (!adding || !hasPeers || state.connecting)) {
-                PanelRow("断开连接", ink = colors.accentDestructive, onClick = {
-                    HandoffPairing.disconnect(app)
-                    adding = true
-                })
             }
         }
     }
 }
 
 @Composable
-private fun DeviceControls(state: HandoffState, live: Boolean, joinStandby: () -> Unit) {
+private fun DeviceControls(state: HandoffState, live: Boolean, takeControl: () -> Unit) {
+    val listening = state.role == "host" && live && !state.takingOver
     Group {
-        PanelRow("本机 · ${state.localName()}", detail = state.statusText())
+        PanelRow(
+            "${state.selfNumbered()} · 本机",
+            detail = when {
+                listening -> "正在聆听"
+                state.role == "host" && state.takingOver -> "接手中"
+                state.role == "host" -> "持有控制权"
+                state.role == "paused" -> "Live 未开始"
+                else -> "不收音"
+            },
+        )
         for (peer in state.peers) {
             Hairline()
             val detail = when {
-                state.error == "uncertain" -> "等待确认"
-                peer.id == state.ownerId -> "正在控制"
-                state.role == "paused" -> "已暂停"
+                state.holderLost && peer.id == state.ownerId -> "失联，正在接替"
+                peer.id == state.ownerId -> "正在聆听"
+                state.role == "paused" -> "Live 未开始"
                 else -> "已连接"
             }
-            PanelRow(peer.displayName(), detail = detail)
-        }
-        if (state.peers.any { it.id == "mac" }) {
-            Hairline()
-            PanelRow("向 Mac 转发本机语音", value = if (state.mic) "已允许" else "已关闭")
+            PanelRow(peer.numbered(), detail = detail)
         }
     }
     val quiet = state.quiet(LiveFacts(live = live, waiting = live && state.role == "standby"))
-    if (quiet.code in setOf("NOT_HOST", "STANDBY_NOT_JOINED", "PAUSED")) PanelText(quiet.detail, TakuTheme.type.bodyMd)
-    if (state.connected && !state.meshReady && state.error != "uncertain") {
-        PanelText("正在和其他设备建立直连。请保持所有设备在线，无需重新扫码。", TakuTheme.type.bodyMd)
-    }
-    if (state.readyForTransfer) {
+    if (quiet.code != "OK" && quiet.code != "OFF") PanelText(quiet.detail, TakuTheme.type.bodyMd)
+    if (state.readyForTransfer && live) {
         for (peer in state.peers) {
-            val target = if (peer.id == "mac") "Mac" else peer.displayName()
-            PanelButton("交给 $target", { Handoff.transfer(targetId = peer.id) }, Modifier.fillMaxWidth())
+            PanelButton("切到 ${peer.numbered()}", { Handoff.transfer(targetId = peer.id) }, Modifier.fillMaxWidth())
         }
     }
-    if (state.readyForStandby && !live) {
-        PanelText("想让这台手机接手语音任务？先加入 Live 待命，接手前不会共享屏幕或收音。", TakuTheme.type.bodyMd)
-        PanelButton("加入 Live 待命", joinStandby, Modifier.fillMaxWidth())
-    }
-    if (state.meshReady && state.error != "uncertain" && state.role in listOf("standby", "paused")) {
-        PanelButton("切回本机", Handoff::reclaim, Modifier.fillMaxWidth())
+    if (state.canClaim) {
+        PanelButton(if (state.role == "paused") "在本机开始" else "切到本机", takeControl, Modifier.fillMaxWidth())
     }
     if (state.connected && state.role != "paused") {
         PanelButton("全部停止", Handoff::stop, Modifier.fillMaxWidth(), PanelButtonStyle.QUIET)
@@ -178,12 +179,11 @@ private fun DeviceControls(state: HandoffState, live: Boolean, joinStandby: () -
 }
 
 @Composable
-private fun Enrollment(state: HandoffState, connect: (String, Boolean) -> Unit, invite: (Boolean) -> Unit) {
+private fun Enrollment(state: HandoffState, connect: (String) -> Unit, invite: () -> Unit) {
     val app = LocalContext.current
     val colors = TakuTheme.colors
     var saved by remember { mutableStateOf(HandoffPairing.saved(app)) }
     val canRestore = saved && state.peers.none { it.id == "mac" }
-    var mic by remember(state.enabled) { mutableStateOf(if (state.enabled) Handoff.wantsMic else false) }
     var code by remember { mutableStateOf("") }
     var scan by remember { mutableStateOf(false) }
     var issue by remember { mutableStateOf("") }
@@ -204,13 +204,10 @@ private fun Enrollment(state: HandoffState, connect: (String, Boolean) -> Unit, 
         PanelButton("取消扫码", { scan = false }, style = PanelButtonStyle.QUIET)
     } else {
         PanelText(
-            "手机可在下方显示二维码。Mac 在 Taku Dive 准备共享时，点右上角设备图标，选择「开始配对」。",
+            "手机可在下方显示二维码。Mac 在 Taku 的「多设备接续」里选择「添加设备」。",
             TakuTheme.type.bodySm, color = colors.textTertiary,
         )
-        if (!state.enabled) Group {
-            SwitchRow("用手机收音", mic, { mic = it }, "从本机交给 Mac 后，可转发语音到 Mac 的 Skydive。")
-        }
-        PanelButton("显示本机二维码", { invite(mic) }, Modifier.fillMaxWidth())
+        PanelButton("显示本机二维码", invite, Modifier.fillMaxWidth())
         PanelButton(
             if (Handoff.validCode(code)) "已识别 · 重新扫码" else "扫描手机或 Mac 的二维码",
             {
@@ -244,7 +241,7 @@ private fun Enrollment(state: HandoffState, connect: (String, Boolean) -> Unit, 
             {
                 if (code.isNotEmpty() && !Handoff.validCode(code)) issue = "配对码不完整，请重新扫码。"
                 else {
-                    connect(code, mic)
+                    connect(code)
                     code = ""
                 }
             },

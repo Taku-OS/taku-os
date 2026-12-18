@@ -39,7 +39,6 @@ class MeshInteropTest {
     private suspend fun exercise(folder: File, trial: String) {
         val phones = List(3) { HandoffNode(PhoneTestPlatform("192.168.12.${it + 10}")) }
         val names = listOf("WP500 Ultra", "Pixel 9", "Pixel 9")
-        val messages = List(3) { mutableListOf<String>() }
         val receipts = IntArray(3)
         val events = mutableListOf<String>()
         fun state(index: Int) = phones[index].state.value
@@ -58,9 +57,9 @@ class MeshInteropTest {
             fail("$trial $label: ${phones.map { it.state.value }} desktop=${desktop()}")
         }
         suspend fun scan(listener: Int, scanner: Int) {
-            phones[listener].listen(null, true, names[listener])
+            phones[listener].listen(null, names[listener])
             waitFor("show invitation") { state(listener).inviteCode.isNotBlank() }
-            phones[scanner].join(null, state(listener).inviteCode, true, names[scanner])
+            phones[scanner].join(null, state(listener).inviteCode, names[scanner])
             // The listener may publish the peer before the scanner has finished joining.
             // The next scan can use that scanner as its listener only after both sides settle.
             waitFor("direct phone link") {
@@ -85,9 +84,10 @@ class MeshInteropTest {
                         events += "$i/$app/$context"
                         node.result(true)
                     }
+                    // Whoever is given control says that it hears the user, or the previous holder takes it back.
+                    node.listening()
                 }
                 node.onResult = { if (it) receipts[i]++ }
-                node.onSpeech = { messages[i] += it }
             }
             waitFor("desktop") { file("pair").exists() }
             if (trial == "phones") {
@@ -95,13 +95,13 @@ class MeshInteropTest {
                 scan(0, 2)
                 waitFor("three direct links without desktop") { phones.all { it.state.value.peers.size == 2 && it.state.value.meshReady } }
                 // The Mac joins through a standby device that already belongs to a network.
-                phones[1].join(null, file("pair").readText(), true, names[1])
+                phones[1].join(null, file("pair").readText(), names[1])
             } else {
-                phones[0].join(null, file("pair").readText(), true, names[0])
+                phones[0].join(null, file("pair").readText(), names[0])
                 waitFor("desktop pair") { state(0).role == "host" }
                 command("invite")
                 waitFor("second desktop QR") { file("invite").exists() }
-                phones[1].join(null, file("invite").readText(), true, names[1])
+                phones[1].join(null, file("invite").readText(), names[1])
                 waitFor("automatic phone link") { (0..1).all { state(it).peers.size == 2 && state(it).meshReady } }
                 scan(1, 2)
             }
@@ -123,12 +123,7 @@ class MeshInteropTest {
                 synced(to)
                 if (from != 3) waitFor("receipt") { receipts[from] == before + 1 }
                 if (to == 3) {
-                    waitFor("speech") { messages[from] == listOf("received") }
-                    assertEquals(listOf(from), phones.indices.filter { state(it).mic })
-                    phones.forEach { it.sendAudio(byteArrayOf(10, 11)) }
-                    waitFor("audio reply") { messages[from] == listOf("received", "ok") }
-                    messages[from].clear()
-                    assertTrue(messages.all { it.isEmpty() })
+                    // The Mac listens with its own microphone. Nothing is sent to it but the request.
                     assertEquals(count, events.size)
                 } else {
                     val request = if (from == 3) "handoff to phone" else "peer"
