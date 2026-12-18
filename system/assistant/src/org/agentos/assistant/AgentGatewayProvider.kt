@@ -148,7 +148,11 @@ class AgentGatewayProvider : ContentProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val callerUid = Binder.getCallingUid()
-        if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
+        // TakuOS 1.4.4's system broker targets this authority. This is never an Agent UI action.
+        val legacyBudget = method == "nativeContentWellbeing"
+        if (legacyBudget && callerUid != android.os.Process.SYSTEM_UID)
+            throw SecurityException("System budget broker only")
+        if (legacyBudget || method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             method.startsWith("runtime/") ||
             // A figurine app installs for the owner, as the local app installer accepts.
@@ -158,7 +162,7 @@ class AgentGatewayProvider : ContentProvider() {
             method == "relayControl" || method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
-        if (method in NATIVE_METHODS) {
+        if (legacyBudget || method in NATIVE_METHODS) {
             val uid = Binder.getCallingUid()
             if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID)
                 throw SecurityException("Native runtime only")
@@ -176,7 +180,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return output
             }
             val request: JSONObject
-            if (method in NATIVE_METHODS) {
+            if (legacyBudget || method in NATIVE_METHODS) {
                 if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("REQUEST_TOO_LARGE")
                 request = JSONObject(arg)
             } else if (method == AgentGatewayProtocol.LIVE_SAVE_CALL && extras?.containsKey("liveCallFile") == true) {
@@ -238,6 +242,7 @@ class AgentGatewayProvider : ContentProvider() {
         val thread = input.optString("threadId")
         when (action) {
             "diningPoll" -> return DiningPollAccess.execute(context!!, "dining/poll/send-${input.getString("action")}", input.getJSONObject("args"))
+            "nativeContentWellbeing" -> return ContentBudgetManager.execute(context!!, input)
             "nativeMatter" -> return matters.nativeAction(input)
             "nativeFigurineReady" -> return FigurineAppHost.remind(context!!, input)
             "figurine/read" -> return FigurineAppHost.read(context!!, input)
