@@ -73,6 +73,13 @@ public final class NativeBridgeLanPrinterTest {
         try (var children = Files.list(staging)) { return children.count(); }
     }
 
+    /** Waits until a worker is parked on the printer's write lock the test holds. */
+    private static void waiting(java.util.concurrent.locks.ReentrantLock lock) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!lock.hasQueuedThreads() && System.nanoTime() < end) Thread.sleep(10);
+        check(lock.hasQueuedThreads(), "the printer action waits for the write lock");
+    }
+
     private static void refusedRespond(String key, String decision, String voucher, String message, String expected) throws Exception {
         try {
             NativeBridge.respond(key, new JSONObject().put("decision", decision), voucher);
@@ -103,6 +110,13 @@ public final class NativeBridgeLanPrinterTest {
             JSONObject file = new JSONObject(target.toString()).put("path", model.toString()).put("display_name", "");
             String turn = "turn-printer-1";
             start(turn);
+
+            // A conversation that never set a permission mode has none: it is not read as full.
+            NativeBridge.phonePermissions.remove(THREAD);
+            JSONObject unset = reply(call(turn, "print", file));
+            check(!unset.getBoolean("success") && unset.toString().contains("no confirmed permission mode")
+                    && NativeBridge.state(THREAD).getJSONArray("requests").length() == 0 && stagedNow() == 0, "no mode refuses a print");
+            NativeBridge.setPhonePermission(THREAD, "full");
 
             // Print always asks, even with full permission; the card holds nothing it would run.
             int print = call(turn, "print", file);
@@ -195,6 +209,47 @@ public final class NativeBridgeLanPrinterTest {
             JSONObject direct = reply(call(turn, "upload", file));
             check(direct.getBoolean("success") && sim.state().getInt("uploads") == 3
                     && NativeBridge.state(THREAD).getJSONArray("requests").length() == 0 && staged() == 0, "full permission uploads without a card");
+
+            // The live mode is read again once the printer's write lock is held: a change while waiting wins.
+            java.util.concurrent.locks.ReentrantLock writes = LanPrinter.shared().writeLock(new LanPrinter.Target("127.0.0.1", sim.port));
+            int uploadsBefore = sim.state().getInt("uploads");
+            for (String downgrade : new String[]{"ask", "readOnly"}) {
+                NativeBridge.setPhonePermission(THREAD, "full");
+                writes.lock();
+                int waited;
+                try {
+                    waited = call(turn, "upload", file);
+                    waiting(writes);
+                    NativeBridge.setPhonePermission(THREAD, downgrade);
+                } finally {
+                    writes.unlock();
+                }
+                JSONObject answer = reply(waited);
+                check(!answer.getBoolean("success") && answer.toString().contains(downgrade.equals("ask") ? "CONFIRMATION_REQUIRED" : "PERMISSION_DENIED")
+                        && NativeBridge.state(THREAD).getJSONArray("requests").length() == 0
+                        && sim.state().getInt("uploads") == uploadsBefore && staged() == 0,
+                        "a direct upload whose conversation became " + downgrade + " while it waited sends nothing");
+            }
+            for (String downgrade : new String[]{"readOnly", "unset"}) {
+                NativeBridge.setPhonePermission(THREAD, "full");
+                int confirmed = call(turn, "print", file);
+                String confirmedKey = pending().getString("key");
+                writes.lock();
+                try {
+                    voucher.set("locked-voucher");
+                    NativeBridge.respond(confirmedKey, new JSONObject().put("decision", "confirm"), "locked-voucher");
+                    waiting(writes);
+                    if (downgrade.equals("unset")) NativeBridge.phonePermissions.remove(THREAD);
+                    else NativeBridge.setPhonePermission(THREAD, downgrade);
+                } finally {
+                    writes.unlock();
+                }
+                JSONObject answer = reply(confirmed);
+                check(!answer.getBoolean("success") && answer.toString().contains("PERMISSION_DENIED")
+                        && sim.state().getInt("uploads") == uploadsBefore && sim.state().getInt("starts") == 1 && staged() == 0,
+                        "a confirmed print whose conversation became " + downgrade + " while it waited sends nothing");
+            }
+            NativeBridge.setPhonePermission(THREAD, "full");
 
             // Cancel names the running job; declining its card keeps printing.
             sim.control(new JSONObject().put("action", "start").put("file", "external.gcode"));

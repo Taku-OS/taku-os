@@ -3,6 +3,7 @@ package org.agentos.lab;
 import java.util.Iterator;
 import java.util.Locale;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -99,19 +100,40 @@ final class LanPrinterTools {
         return action.equals("upload") || action.equals("print") || action.equals("cancel");
     }
 
-    /** Why the conversation's permission [mode] forbids [action], or null. */
+    /** Why the conversation's permission [mode] forbids [action], or null. A missing mode (null) forbids every write. */
     static String refusal(String mode, String action) {
-        if (action.isEmpty()) return "UNKNOWN_TOOL: lan_printer has probe, status, upload, print and cancel";
+        LanPrinter.Failure denied = denial(mode, action);
+        return denied == null ? null : denied.code + ": " + denied.getMessage();
+    }
+
+    private static LanPrinter.Failure denial(String mode, String action) {
+        if (action.isEmpty()) return new LanPrinter.Failure("UNKNOWN_TOOL", "lan_printer has probe, status, upload, print and cancel");
         if (!changesPrinter(action)) return null;
-        if ("readOnly".equals(mode)) return "PERMISSION_DENIED: This conversation is read-only; lan_printer." + action + " was blocked";
+        if ("readOnly".equals(mode)) return new LanPrinter.Failure("PERMISSION_DENIED", "This conversation is read-only; lan_printer." + action + " was blocked");
         if (!"full".equals(mode) && !"ask".equals(mode))
-            return "PERMISSION_DENIED: This conversation has no confirmed permission mode for lan_printer." + action;
+            return new LanPrinter.Failure("PERMISSION_DENIED", "This conversation has no confirmed permission mode for lan_printer." + action);
         return null;
     }
 
     /** Print and cancel always ask; upload asks unless the conversation has full permission. */
     static boolean requiresConfirmation(String mode, String action) {
         return action.equals("print") || action.equals("cancel") || action.equals("upload") && !"full".equals(mode);
+    }
+
+    /**
+     * The check a prepared write repeats under the printer's write lock, against the conversation's
+     * [liveMode] at that moment (null when it cannot be read). A [confirmed] card still runs in ask or
+     * full mode; an unconfirmed upload runs only while the mode stays full, since ask would have shown a card.
+     */
+    static LanPrinter.Permit permit(Supplier<String> liveMode, String action, boolean confirmed) {
+        return () -> {
+            String mode = liveMode.get();
+            LanPrinter.Failure denied = denial(mode, action);
+            if (denied != null) throw denied;
+            if (!confirmed && requiresConfirmation(mode, action))
+                throw new LanPrinter.Failure("CONFIRMATION_REQUIRED",
+                        "The conversation now asks before lan_printer." + action + "; nothing was sent. Call it again to show the confirmation card");
+        };
     }
 
     static JSONObject read(LanPrinter printer, String action, JSONObject input, BooleanSupplier cancelled) throws Exception {

@@ -32,6 +32,7 @@ class Printer:
         self.state = 'standby'
         self.klippy = 'ready'
         self.connected = True
+        self.job_origin_hidden = False
         self.starts = self.cancels = self.uploads = 0
         self.redirect_pending = args.redirect_once
 
@@ -202,6 +203,8 @@ class Handler(BaseHTTPRequestHandler):
                 printer.klippy = command['state']
             elif action == 'connected':
                 printer.connected = bool(command['value'])
+            elif action == 'job_origin':
+                printer.job_origin_hidden = bool(command['hidden'])
             else:
                 return self.reply(400, {'error': 'Unknown control action'})
             return self.reply(200, printer.snapshot())
@@ -320,7 +323,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {'job': {'file': {'name': None, 'path': None, 'origin': None, 'date': None}},
                                         'progress': {'completion': None, 'printTime': None}, 'state': 'Operational'})
             printed = printer.print_time()
-            self.reply(200, {'job': {'file': {'name': job['filename'], 'path': job['filename'], 'origin': 'local',
+            hidden = printer.job_origin_hidden
+            self.reply(200, {'job': {'file': {'name': job['filename'], 'path': None if hidden else job['filename'],
+                                              'origin': None if hidden else 'local',
                                               'date': job['date'], 'size': job['size']}},
                              'progress': {'completion': min(100.0, 100 * printed / printer.args.print_seconds),
                                           'printTime': int(printed), 'printTimeLeft': None},

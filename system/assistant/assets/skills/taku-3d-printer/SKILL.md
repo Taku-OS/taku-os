@@ -30,8 +30,11 @@ conversation does not have `lan_printer`, ask the user to start a new conversati
 
 - `path` is an absolute path under `/data/local/agentos/work/` or `/data/local/agentos/tmp/` (at most
   100 MB), or the local path of a chat attachment (at most 20 MB).
-- `display_name` is the attachment's original file name from the message (for example
-  `benchy.gcode`); attachments are stored without their extension. Pass `""` for workspace files.
+- `display_name` is the attachment's original file name exactly as the message names it (the
+  `User-selected attachment:` line, for example `benchy.gcode`); attachments are stored without their
+  extension. Pass `""` for workspace files. `ATTACHMENT_NAME_MISMATCH` means the name differs from the
+  message; `ATTACHMENT_UNKNOWN` means Taku has not seen that attachment sent since it restarted: ask
+  the user to attach the file again.
 - The printer stores the file as `taku-<hash>.gcode` (or `.stl`). The card shows the original name,
   size, SHA-256 and that remote name. A change to the file after the card appears never reaches the
   printer: Taku sends the copy the card describes.
@@ -46,13 +49,16 @@ conversation does not have `lan_printer`, ask the user to start a new conversati
   repeat a refused or declined action unchanged. "Cancel" on a print card means do not print; a stop
   card's confirm button is **Stop print**, and its Cancel leaves the print running.
 - A read-only conversation can probe and read status but cannot upload, print or cancel.
+  `CONFIRMATION_REQUIRED` on an upload: the conversation switched to asking first while the upload
+  waited, so nothing was sent; call `upload` again to show the card.
 - Never ask for, accept or store an API key. `PRINTER_AUTH_REQUIRED` means the printer needs a key:
   tell the user Taku supports only printers on the local network without a key, and that they must
   not paste a key into the chat.
 - `PRINT_OUTCOME_UNKNOWN`: the start or cancel was sent but not confirmed. Taku did not retry. Call
   `status` and report what it shows; never send the print again on your own.
-- `STALE_TARGET` on cancel: a different print is running now than the card showed, so nothing was
-  stopped. Read `status` and ask the user again.
+- `STALE_TARGET` on cancel: a different print is running now than the card showed, or the printer
+  cannot name the running print reliably (an OctoPrint print that is paused or reported without its
+  file), so nothing was stopped. Read `status` and ask the user again, or have them stop it at the printer.
 - `PRINTER_BUSY`: wait until the printer is idle; `PRINTER_STATE_UNKNOWN`: the printer is offline,
   in error or not ready; `PRINTER_CHECKSUM_MISMATCH` or `PRINTER_UPLOAD_UNVERIFIED`: the printer did
   not hold the exact file, so nothing was printed.

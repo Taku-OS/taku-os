@@ -208,8 +208,8 @@ final class NativeBridge {
   /** The name of the worker thread that runs it, as for the tool's unconfirmed calls. */
   final String worker;
   PendingBrokerAction(String marker,String worker){this.marker=marker;this.worker=worker;}
-  /** Why the conversation's permission [mode] no longer allows this, or null (caller holds the lock). */
-  abstract String liveRefusal(String mode,String thread)throws Exception;
+  /** Why the conversation's permission now no longer allows this, or null (caller holds the lock). */
+  abstract String liveRefusal(String thread)throws Exception;
   /** Runs the exact action the card showed, off the bridge lock. */
   abstract JSONObject run(BooleanSupplier cancelled)throws Exception;
   /** Frees what the action holds (staged files). Every end of the card calls it; it may run more than once. */
@@ -230,7 +230,8 @@ final class NativeBridge {
    this.pin=prepared==null?"":prepared.pin;
    this.stageId=prepared==null?"":prepared.stageId;
   }
-  @Override String liveRefusal(String mode,String thread)throws Exception{
+  @Override String liveRefusal(String thread)throws Exception{
+   String mode=phonePermissions.getOrDefault(thread,"full");
    if("readOnly".equals(mode)&&Connectors.shared().usedIn(thread))
     return "This read-only conversation has read from a connected app, so it cannot call an external service";
    return TakuServiceTools.refusal(mode,TakuServices.inspectIntent(call));
@@ -255,12 +256,18 @@ final class NativeBridge {
    return modify?"The user wants changes before this runs. Nothing was charged; ask what to change":"The user declined. Nothing was charged; do not retry unchanged";
   }
  }
- /** An upload, print or cancel for a local-network printer, holding its staged file snapshot. */
+ /**
+  * An upload, print or cancel for a local-network printer, holding its staged file snapshot. A mode the
+  * conversation never set is no permission: it is not read as full.
+  */
  private static final class PrinterAction extends PendingBrokerAction {
   private final LanPrinter.Prepared prepared;
-  PrinterAction(LanPrinter.Prepared prepared){super("lanPrinter","lan-printer-tool");this.prepared=prepared;}
-  @Override String liveRefusal(String mode,String thread){return LanPrinterTools.refusal(mode,prepared.action);}
-  @Override JSONObject run(BooleanSupplier cancelled)throws Exception{return prepared.run(cancelled);}
+  private final String thread;
+  PrinterAction(LanPrinter.Prepared prepared,String thread){super("lanPrinter","lan-printer-tool");this.prepared=prepared;this.thread=thread;}
+  @Override String liveRefusal(String thread){return LanPrinterTools.refusal(phonePermissions.get(thread),prepared.action);}
+  @Override JSONObject run(BooleanSupplier cancelled)throws Exception{
+   return prepared.run(cancelled,LanPrinterTools.permit(()->recordedPhonePermission(thread),prepared.action,true));
+  }
   @Override void release(){prepared.release();}
   @Override String failure(Throwable error){return LanPrinterTools.failure(error);}
   @Override String declined(boolean modify){return LanPrinterTools.declined(prepared.action,modify);}
@@ -286,6 +293,8 @@ final class NativeBridge {
   return notice;
  } }
  static String phonePermission(String thread){try(CleanupWork.Held held=lock()){return phonePermissions.getOrDefault(thread,"full");}}
+ /** The permission mode the conversation set, or null when it never set one. */
+ static String recordedPhonePermission(String thread){try(CleanupWork.Held held=lock()){return phonePermissions.get(thread);}}
  static void setPhonePermission(String thread,String mode){ try (CleanupWork.Held held3 = lock()) {
   String previous = phonePermissions.put(thread,mode);
   if (!mode.equals(previous) && (mode.equals("readOnly") || mode.equals("ask"))) swipeGrants.remove(thread);
@@ -664,6 +673,8 @@ final class NativeBridge {
  static void observe(String method,JSONObject params,JSONObject result)throws Exception { try(CleanupWork.Held observeHeld=lock()){
   CodexAppServer.shared.rememberModel(method,params,result);
   if(method.equals("turn/start")&&params!=null)CodexAppServer.shared.nativeTurnStarted(params.optString("threadId"));
+  // The original names of the files the user attached; a broker tool reads an attachment's type only from these.
+  if((method.equals("turn/start")||method.equals("turn/steer"))&&params!=null)GeneratedFiles.DEVICE.attachmentsSubmitted(params.optJSONArray("input"));
   if(method.equals("thread/realtime/stop")&&params!=null)admissions.realtimeStopped(params.getString("threadId"));
   if(method.equals("turn/interrupt")&&params!=null){PhoneGestures.endTurn(params.optString("threadId"),params.optString("turnId"));cancelPhoneWorkers(params.optString("threadId"),params.optString("turnId"));requests.values().removeIf(q->{if(q.optJSONObject("params")!=null && q.optJSONObject("params").optString("threadId").equals(params.optString("threadId"))){releaseBrokerAction(q);return true;}return false;});}
   if(method.equals("turn/interrupt")&&params!=null)AgentViews.interruptReply(params.optString("threadId"),params.optString("turnId"));
@@ -1388,7 +1399,7 @@ final class NativeBridge {
  static void printerTool(ToolReply server,Object id,JSONObject params)throws Exception {
   if(!phoneTurnActive(params)){server.nativeReply(id,PhoneNativeTools.failure("This turn has stopped; the printer was not contacted"));return;}
   String threadId=params.optString("threadId");
-  String name=LanPrinterTools.name(params),mode=phonePermissions.getOrDefault(threadId,"full");
+  String name=LanPrinterTools.name(params),mode=phonePermissions.get(threadId);
   JSONObject input=params.optJSONObject("arguments")==null?new JSONObject():params.getJSONObject("arguments");
   BooleanSupplier cancelled=()->Thread.currentThread().isInterrupted()||!isTurnActiveNow(params);
   brokerWorker(server,id,params,"lan-printer-tool",LanPrinterTools::failure,()->{
@@ -1409,7 +1420,7 @@ final class NativeBridge {
    try{
     try(CleanupWork.Held held=lock()){
      if(!phoneTurnActive(params))return null;
-     String liveMode=phonePermissions.getOrDefault(threadId,"full");
+     String liveMode=phonePermissions.get(threadId);
      String liveRefusal=LanPrinterTools.refusal(liveMode,name);
      if(liveRefusal!=null)return PhoneNativeTools.failure(liveRefusal);
      if(LanPrinterTools.requiresConfirmation(liveMode,name)){
@@ -1418,12 +1429,13 @@ final class NativeBridge {
       JSONObject snapshot=new JSONObject(params.toString()).put("arguments",card).put("lanPrinter",LanPrinterTools.marker(prepared));
       DedicatedScreensOnDevice.shared().asked(threadId,card.getString("title"),"");
       String key=queuePhoneCard(id,"phone/confirmAction",snapshot);
-      pendingBrokerActions.put(key,new PrinterAction(prepared));
+      pendingBrokerActions.put(key,new PrinterAction(prepared,threadId));
       handedOffToCard=true;
       return null;
      }
     }
-    return PhoneNativeTools.text(prepared.run(cancelled).toString());
+    // Not confirmed on a card: it may run only while the conversation stays in full permission.
+    return PhoneNativeTools.text(prepared.run(cancelled,LanPrinterTools.permit(()->recordedPhonePermission(threadId),name,false)).toString());
    }finally{
     if(!handedOffToCard)prepared.release();
    }
@@ -1438,7 +1450,7 @@ final class NativeBridge {
     String liveRefusal;
     try(CleanupWork.Held held=lock()){
      if(!phoneTurnActive(params))return null;
-     liveRefusal=action.liveRefusal(phonePermissions.getOrDefault(thread,"full"),thread);
+     liveRefusal=action.liveRefusal(thread);
     }
     if(liveRefusal!=null)return PhoneNativeTools.failure(handedOver(liveRefusal,note));
     JSONObject result=action.run(cancelled);
@@ -1788,7 +1800,7 @@ final class NativeBridge {
      if(brokerAction==null||!brokerAction.marker.equals(marker)){
       throw new IOException("The request has ended. Check the latest task status");
      }
-     String liveRefusal=brokerAction.liveRefusal(phonePermissions.getOrDefault(thread,"full"),thread);
+     String liveRefusal=brokerAction.liveRefusal(thread);
      JSONObject note=DedicatedScreensOnDevice.shared().questionEnded(thread);
      if(liveRefusal!=null){
       releaseBrokerAction(r);

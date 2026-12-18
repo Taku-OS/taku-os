@@ -15,22 +15,11 @@ if [ -z "$JDK" ] && command -v javac >/dev/null 2>&1; then
 fi
 [ -x "$JDK/bin/javac" ] || { echo 'Set JAVA_HOME to JDK 17 or newer.' >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo 'python3 is required to run the printer simulator.' >&2; exit 1; }
-task_json="${TAKU_TEST_JSON_JAR:-$PWD/out/ime-replies-host/json-20240303.jar}"
-mkdir -p "$(dirname "$task_json")"
-python3 - "$task_json" <<'PY'
-import hashlib,pathlib,sys
-sys.path.insert(0, str(pathlib.Path('scripts').resolve()))
-from download_retry import download
-path=pathlib.Path(sys.argv[1])
-digest='3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed'
-if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
-    data=download('https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar')
-    assert hashlib.sha256(data).hexdigest()==digest
-    path.write_bytes(data)
-PY
+task_json="$(python3 scripts/pinned_json_jar.py)"
 task_out="$(mktemp -d "${TMPDIR:-/tmp}/taku-lan-printer.XXXXXX")"
 trap 'rm -rf "$task_out"' EXIT
 "$JDK/bin/javac" --release 17 -cp "$task_json" -d "$task_out/classes" \
+ system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
  system/assistant/broker/org/agentos/lab/PhoneConfirmation.java \
  system/assistant/broker/org/agentos/lab/LanPrinter.java \
