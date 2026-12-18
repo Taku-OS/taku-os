@@ -92,10 +92,12 @@ final class NativeBridge {
     }
     static List<GeneratedFiles.Submitted> pictures(JSONArray input) { return List.of(); }
     static void imagesSubmitted(String thread, String turn, List<GeneratedFiles.Submitted> pictures) {}
+    static void attachmentsSubmitted(String thread, List<ComposerInput.Attachment> attachments) {}
     static void event(JSONObject event) {}
     static void request(CodexAppServer server, JSONObject request) { throw new AssertionError("Unexpected server request"); }
     static void cancellation(String thread, JSONObject cleanup) {}
     static void setPhonePermission(String thread, String permission) { phonePermissions.put(thread, permission); }
+    static void setPhonePermission(String thread, String permission, boolean chosen) { phonePermissions.put(thread, permission); }
     static void stopPhoneTurn(String thread, String turn) {}
     static JSONObject state(String thread) { return state.get(thread); }
     static JSONArray toolDefinitions() { return new JSONArray(); }

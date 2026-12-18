@@ -58,7 +58,7 @@ final class LanPrinterTools {
         return properties
                 .put("path", new JSONObject().put("type", "string").put("maxLength", 1024)
                         .put("description", "Absolute path under /data/local/agentos/work, /data/local/agentos/tmp or a chat attachment path"))
-                .put("display_name", new JSONObject().put("type", "string").put("maxLength", 160)
+                .put("display_name", new JSONObject().put("type", "string").put("maxLength", LanPrinter.DISPLAY_NAME_LIMIT)
                         .put("description", "The attachment's original file name when path is a chat attachment, otherwise empty string"));
     }
 
@@ -157,7 +157,8 @@ final class LanPrinterTools {
             case "upload":
             case "print": {
                 LanPrinter.Staged staged = prepared.staged;
-                fields.put(row("File", staged.name, "field"));
+                // The whole name decided the file's type; the card shows at most 120 characters of it.
+                fields.put(row("File", LanPrinter.plain(staged.name, 120), "field"));
                 fields.put(row("Size", size(staged.size), "fact"));
                 fields.put(row("SHA-256", staged.sha256, "fact"));
                 fields.put(row("Saved on printer as", prepared.remotePath(), "fact"));

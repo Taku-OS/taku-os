@@ -415,13 +415,17 @@ final class LanPrinter {
         return writeLocks.computeIfAbsent(target.label(), key -> new ReentrantLock());
     }
 
-    Prepared prepare(String action, JSONObject args, BooleanSupplier cancelled) throws Failure {
+    /**
+     * Checks and stages a write. [attachments] are the files the user's own messages in this conversation
+     * attached, by canonical path, with the name each message gave: an attachment's type comes only from there.
+     */
+    Prepared prepare(String action, JSONObject args, Map<String, String> attachments, BooleanSupplier cancelled) throws Failure {
         switch (action) {
             case "upload":
             case "print": {
                 exact(args, Set.of("host", "port", "path", "display_name"));
                 Target target = validateTarget(args.opt("host"), args.opt("port"));
-                Source source = source(args.opt("path"), args.opt("display_name"));
+                Source source = source(args.opt("path"), args.opt("display_name"), attachments);
                 if (action.equals("print") && source.kind() != Kind.GCODE)
                     throw new Failure("PRINTER_NEEDS_GCODE", "Only sliced G-code (.gcode, .gco, .g) can be printed; slice the STL first");
                 Protocol protocol = detect(target, cancelled);
@@ -441,6 +445,9 @@ final class LanPrinter {
                     throw new Failure("STALE_TARGET", "The running print cannot be identified reliably, so Taku will not cancel it");
                 if (protocol == Protocol.OCTOPRINT && !state.state().equals("printing"))
                     throw new Failure("STALE_TARGET", "OctoPrint cannot tell a paused print from a restarted one, so Taku will not cancel it; resume it or stop it at the printer");
+                if (protocol == Protocol.OCTOPRINT && !pastRestartWindow(state.job()))
+                    throw new Failure("STALE_TARGET", "This print started less than " + Math.round(PRINT_TIME_TOLERANCE_SECONDS)
+                            + " seconds ago, so OctoPrint cannot yet tell it from a restart; try again in a few seconds or stop it at the printer");
                 return new Prepared(action, target, protocol, null, state);
             }
             default:
@@ -465,18 +472,28 @@ final class LanPrinter {
     static final double PRINT_TIME_TOLERANCE_SECONDS = 5;
 
     /**
+     * Whether an OctoPrint print has printed for longer than the tolerance. Before that, a restart of the
+     * same file moments after the card could match the card's print time plus the wall time, so such a
+     * print gets no stop card and a card bound to one never cancels.
+     */
+    private static boolean pastRestartWindow(Job job) {
+        return job.elapsed() > PRINT_TIME_TOLERANCE_SECONDS;
+    }
+
+    /**
      * Whether [now] is still the print the card showed as [bound], [waitedSeconds] of wall time later.
      * Moonraker names the job. OctoPrint has no job id: the same origin and path from the same upload
      * must still be printing (a pause stops the print time, so it cannot be told apart) with a print
      * time that never went back and advanced by the wall time, within the tolerance. A print of the
-     * same file restarted meanwhile has a print time that is too small, so it is never cancelled.
+     * same file restarted meanwhile has a print time that is too small, so it is never cancelled; for
+     * that to hold, the card must have shown a print already past the tolerance.
      */
     static boolean sameJob(Protocol protocol, State bound, State now, double waitedSeconds) {
         Job before = bound.job(), after = now.job();
         if (!now.running() || !identifiable(protocol, before) || !identifiable(protocol, after)
                 || !before.identity().equals(after.identity()) || !before.id().equals(after.id())) return false;
         if (protocol == Protocol.MOONRAKER) return before.started() == after.started();
-        if (!bound.state().equals("printing") || !now.state().equals("printing")) return false;
+        if (!bound.state().equals("printing") || !now.state().equals("printing") || !pastRestartWindow(before)) return false;
         double expected = before.elapsed() + waitedSeconds;
         return after.elapsed() >= before.elapsed() && Math.abs(after.elapsed() - expected) <= PRINT_TIME_TOLERANCE_SECONDS;
     }
@@ -582,8 +599,8 @@ final class LanPrinter {
         if (reply.status() != 200 && reply.status() != 201) throw unexpected(reply.status(), "upload the file");
         Reply metadata = send(prepared.target, "GET", "/api/files/local/" + staged.remoteName(), null, cancelled);
         JSONObject file = metadata.status() == 200 ? metadata.json() : null;
-        if (file == null || !file.has("size") || file.optString("hash").isEmpty()) return "unverified";
-        boolean same = file.optLong("size", -1) == staged.size && staged.sha1.equalsIgnoreCase(file.optString("hash"));
+        if (file == null || !file.has("size") || string(file, "hash").isEmpty()) return "unverified";
+        boolean same = file.optLong("size", -1) == staged.size && staged.sha1.equalsIgnoreCase(string(file, "hash"));
         return same ? "verified" : "mismatch";
     }
 
@@ -631,9 +648,14 @@ final class LanPrinter {
         }
     }
 
-    private Source source(Object rawPath, Object rawDisplayName) throws Failure {
+    /** The longest attachment name the composer accepts, so the longest display_name. */
+    static final int DISPLAY_NAME_LIMIT = 255;
+
+    private Source source(Object rawPath, Object rawDisplayName, Map<String, String> attachments) throws Failure {
         if (!(rawPath instanceof String path) || !(rawDisplayName instanceof String displayName))
             throw new Failure("INVALID_ARGUMENT", "path and display_name must be strings");
+        if (displayName.length() > DISPLAY_NAME_LIMIT)
+            throw new Failure("INVALID_ARGUMENT", "display_name is longer than " + DISPLAY_NAME_LIMIT + " characters");
         GeneratedFiles.FileRef file;
         try {
             file = files.agentFile(path, WORK_FILE_LIMIT, ATTACHMENT_LIMIT);
@@ -647,14 +669,15 @@ final class LanPrinter {
         }
         String name = file.path().getFileName().toString();
         // An attachment is stored under a random UUID without its extension. Its type comes only from
-        // the name the user's own message gave that exact file, which display_name must repeat.
+        // the whole name the user's own message in this conversation gave that exact file, which
+        // display_name must repeat. Only the card cuts it for display.
         if (files.attached(file)) {
-            String submitted = files.attachmentName(file);
+            String submitted = attachments.get(file.path().toString());
             if (submitted == null)
-                throw new Failure("ATTACHMENT_UNKNOWN", "Taku has not seen this attachment sent in a message since it started; ask the user to attach the file again");
+                throw new Failure("ATTACHMENT_UNKNOWN", "No message in this conversation attached this file since Taku started; ask the user to attach the file again");
             if (!submitted.equals(displayName))
                 throw new Failure("ATTACHMENT_NAME_MISMATCH", "display_name must be the attachment's file name exactly as the user's message gave it");
-            name = plain(submitted, 120);
+            name = submitted;
         }
         String extension = extension(name);
         Kind kind = GCODE.contains(extension) ? Kind.GCODE : extension.equals("stl") ? Kind.STL : null;

@@ -27,16 +27,39 @@ public final class NativeBridgeLanPrinterTest {
     }
 
     private static void start(String turn) throws Exception {
+        start(THREAD, turn);
+    }
+
+    private static void start(String thread, String turn) throws Exception {
         NativeBridge.event(new JSONObject().put("method", "turn/started").put("params", new JSONObject()
-                .put("threadId", THREAD).put("turn", new JSONObject().put("id", turn))));
+                .put("threadId", thread).put("turn", new JSONObject().put("id", turn))));
     }
 
     private static int call(String turn, String tool, JSONObject args) throws Exception {
+        return call(THREAD, turn, tool, args);
+    }
+
+    private static int call(String thread, String turn, String tool, JSONObject args) throws Exception {
         int id = ++nextId;
         NativeBridge.request(CodexAppServer.shared, new JSONObject().put("id", id).put("method", "item/tool/call")
-                .put("params", new JSONObject().put("threadId", THREAD).put("turnId", turn)
+                .put("params", new JSONObject().put("threadId", thread).put("turnId", turn)
                         .put("namespace", "lan_printer").put("tool", "lan_printer." + tool).put("arguments", args)));
         return id;
+    }
+
+    /** A steer into [turn] built by ComposerInput from the composer's [attachments], answered by the runtime. */
+    private static void steer(String thread, String turn, JSONArray attachments, boolean userWords, boolean accepted) throws Exception {
+        JSONObject params = ComposerInput.turnParams(TaskBroker.ROOT, thread, "print these", ComposerInput.text("print these"), attachments)
+                .put("expectedTurnId", turn);
+        NativeBridge.Call steer = new NativeBridge.Call("turn/steer", params);
+        if (userWords) steer.fromUser(attachments);
+        int id = ++nextId;
+        NativeBridge.calls.put(id, steer);
+        NativeBridge.complete(new JSONObject().put("id", id).put(accepted ? "result" : "error", new JSONObject()));
+    }
+
+    private static JSONObject attachment(Path path, String name, String mime) throws Exception {
+        return new JSONObject().put("path", path.toString()).put("name", name).put("mime", mime);
     }
 
     private static JSONObject pending() throws Exception {
@@ -283,6 +306,52 @@ public final class NativeBridgeLanPrinterTest {
             NativeBridge.closed();
             check(NativeBridge.requests.isEmpty() && staged() == 0, "closing the runtime releases it");
             check(sim.state().getInt("starts") == 1, "only the one confirmed print ever started");
+
+            // A task request without permissionMode runs the other tools with full access, but chose nothing for the printer.
+            String background = "turn-printer-4";
+            start(background);
+            NativeBridge.setPhonePermission(THREAD, "full", false);
+            JSONObject defaulted = reply(call(background, "upload", file));
+            check(!defaulted.getBoolean("success") && defaulted.toString().contains("no confirmed permission mode")
+                    && NativeBridge.phonePermission(THREAD).equals("full") && stagedNow() == 0,
+                    "a mode filled in for a request without permissionMode refuses a printer write");
+            NativeBridge.setPhonePermission(THREAD, "full");
+
+            // The files a user's steer attached count in that conversation only, from the composer's own list.
+            TaskBroker.ROOT = root.resolve("runtime").toFile();
+            Path stored = Files.createDirectories(root.resolve("runtime/composer-attachments"));
+            Path benchy = Files.writeString(stored.resolve(java.util.UUID.randomUUID().toString()), "G28\nG1 X5\n");
+            Path cube = Files.writeString(stored.resolve(java.util.UUID.randomUUID().toString()), "G28\nG1 X9\n");
+            Path photo = Files.write(stored.resolve(java.util.UUID.randomUUID().toString()), new byte[]{(byte) 0xff, (byte) 0xd8});
+            Path notMine = Files.writeString(stored.resolve(java.util.UUID.randomUUID().toString()), "G28\n");
+            steer(THREAD, background, new JSONArray().put(attachment(benchy, "benchy.gcode", "text/x-gcode"))
+                    .put(attachment(photo, "photo.jpg", "image/jpeg")).put(attachment(cube, "cube.gco", "application/octet-stream")), true, true);
+            check(NativeBridge.submittedAttachments(THREAD).equals(java.util.Map.of(benchy.toString(), "benchy.gcode", cube.toString(), "cube.gco")),
+                    "an accepted steer records both files it attached, not the picture");
+            steer(THREAD, background, new JSONArray().put(attachment(notMine, "planted.gcode", "text/plain")), false, true);
+            steer(THREAD, background, new JSONArray().put(attachment(notMine, "refused.gcode", "text/plain")), true, false);
+            check(!NativeBridge.submittedAttachments(THREAD).containsKey(notMine.toString()),
+                    "a steer that is not the user's words, or that the runtime refused, records nothing");
+            int uploadsBeforeAttachments = sim.state().getInt("uploads");
+            for (Object[] sent : new Object[][]{{benchy, "benchy.gcode"}, {cube, "cube.gco"}}) {
+                JSONObject uploaded = reply(call(background, "upload", new JSONObject(target.toString())
+                        .put("path", sent[0].toString()).put("display_name", sent[1])));
+                check(uploaded.getBoolean("success"), "the conversation that attached " + sent[1] + " uploads it: " + uploaded);
+            }
+            check(sim.state().getInt("uploads") == uploadsBeforeAttachments + 2, "both attachments reached the printer");
+            String other = "thread-printer-other", otherTurn = "turn-other-1";
+            start(other, otherTurn);
+            NativeBridge.setPhonePermission(other, "full");
+            JSONObject foreign = reply(call(other, otherTurn, "upload", new JSONObject(target.toString())
+                    .put("path", benchy.toString()).put("display_name", "benchy.gcode")));
+            check(!foreign.getBoolean("success") && foreign.toString().contains("ATTACHMENT_UNKNOWN")
+                    && sim.state().getInt("uploads") == uploadsBeforeAttachments + 2,
+                    "another conversation cannot use a file this one attached");
+            NativeBridge.threadAvailability(THREAD, "archived");
+            check(NativeBridge.submittedAttachments(THREAD).isEmpty(), "archiving the conversation forgets its attachments");
+            steer(THREAD, background, new JSONArray().put(attachment(benchy, "benchy.gcode", "text/x-gcode")), true, true);
+            NativeBridge.closed();
+            check(NativeBridge.submittedAttachments(THREAD).isEmpty(), "closing the runtime forgets every conversation's attachments");
         } finally {
             NativeBridge.uiVoucherVerifier = previous;
             NativeBridge.closed();

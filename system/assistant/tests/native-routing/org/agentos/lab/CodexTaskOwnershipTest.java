@@ -622,6 +622,46 @@ public final class CodexTaskOwnershipTest {
         }
     }
 
+    /**
+     * A task request without permissionMode (a shortcut or another background task) through CodexAppServer.run: the
+     * other phone tools still read full, lan_printer reads no chosen mode, and the turn records the files the
+     * request attached once the runtime accepted it.
+     */
+    private static void backgroundTaskPermissionAndAttachments() throws Exception {
+        TaskBroker.ROOT = Files.createTempDirectory("codex-task-attachments-").toFile().getCanonicalFile();
+        File stored = new File(TaskBroker.ROOT, "composer-attachments");
+        check(stored.mkdirs(), "attachment folder");
+        File gcode = new File(stored, java.util.UUID.randomUUID().toString()), photo = new File(stored, java.util.UUID.randomUUID().toString());
+        Files.writeString(gcode.toPath(), "G28\n");
+        Files.write(photo.toPath(), new byte[]{(byte) 0xff, (byte) 0xd8});
+        File directory = new File(new File(TaskBroker.ROOT, "tasks"), "401");
+        check(directory.mkdirs(), "task folder");
+        JSONObject request = new JSONObject().put("id", "401").put("conversationId", THREAD).put("prompt", "owned:completed")
+                .put("attachments", new JSONArray()
+                        .put(new JSONObject().put("path", gcode.getPath()).put("name", "benchy.gcode").put("mime", "application/octet-stream"))
+                        .put(new JSONObject().put("path", photo.getPath()).put("name", "photo.jpg").put("mime", "image/jpeg")));
+        try {
+            NativeBridge.setPhonePermission(THREAD, "readOnly");
+            CodexAppServer.run(directory, request);
+            check(TaskBroker.read(new File(directory, "done")).equals("completed"), "The background task completed");
+            check(NativeBridge.phonePermission(THREAD).equals("full"), "Other phone tools keep full access for a request without permissionMode");
+            String printerMode = NativeBridge.recordedPhonePermission(THREAD);
+            check(printerMode == null && LanPrinterTools.refusal(printerMode, "print").contains("no confirmed permission mode"),
+                    "lan_printer finds no chosen permission mode for a request without permissionMode");
+            check(NativeBridge.submittedAttachments(THREAD).equals(java.util.Map.of(gcode.getPath(), "benchy.gcode")),
+                    "The task's turn records the file it attached, not the picture: " + NativeBridge.submittedAttachments(THREAD));
+            check(NativeBridge.submittedAttachments(OTHER).isEmpty(), "Another conversation never sees the file");
+        } finally {
+            if (CodexAppServer.shared != null) CodexAppServer.shared.close();
+            CodexAppServer.shared = null;
+            NativeBridge.threadAvailability(THREAD, "archived");
+            NativeBridge.inbox.clear(); NativeBridge.requests.clear(); NativeBridge.state.clear(); NativeBridge.phonePermissions.clear();
+            try (var paths = Files.walk(TaskBroker.ROOT.toPath())) {
+                for (java.nio.file.Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(path);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if(args.length>0&&args[0].equals("runtime")){runtime();return;}
         failureDiagnostics();
@@ -634,6 +674,7 @@ public final class CodexTaskOwnershipTest {
         fixedExecutionBudget(false, false, true);
         fixedExecutionBudget(true, false);
         fixedExecutionBudget(true, true);
+        backgroundTaskPermissionAndAttachments();
         System.out.println("CodexTaskOwnershipTest: "+checks+" ownership assertions passed");
     }
 }

@@ -197,6 +197,7 @@ class Handler(BaseHTTPRequestHandler):
                     printer.files[name] = {'data': data, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
                                            'sha1': hashlib.sha1(data).hexdigest(), 'date': int(time.time())}
                 printer.start(name, by_api=False)
+                printer.job['printed'] = float(command.get('printed', 0))
             elif action == 'finish':
                 printer.finish('complete')
             elif action == 'klippy':

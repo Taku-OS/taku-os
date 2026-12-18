@@ -101,7 +101,7 @@ public final class NativeBridgeRoutingTest {
         JSONObject steer = new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
                 .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path",path)));
         NativeBridge.Call call = new NativeBridge.Call("turn/steer", steer);
-        if (userWords) call.fromUser();
+        if (userWords) call.fromUser(null);
         NativeBridge.calls.put(id,call);
         NativeBridge.complete(new JSONObject().put("id",id).put(accepted ? "result" : "error", new JSONObject()));
     }
