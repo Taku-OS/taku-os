@@ -14,9 +14,11 @@ pricing, native confirmation and recovery rules. Use the signed-in Taku service 
 this thread lacks the required phone or service tools, ask for a new conversation before
 charging.
 
-## Check the app builder before charging
+## Check View and the app builder before charging
 
-Check `capabilities.nativeCompilerPrepared`, then run preflight in the build shell:
+The figurine is delivered only through **View**, which needs both this system (`figurine/read`,
+`figurine/view`, `figurine/island`) and the chat app's figurine card. Check
+`capabilities.nativeCompilerPrepared`, then run preflight in the build shell:
 
 ```sh
 sh /system_ext/etc/taku/app-kit/figurine-app/build.sh --check-env
@@ -24,8 +26,14 @@ sh /system_ext/etc/taku/app-kit/figurine-app/build.sh --check-env
 
 On ARM64, exit 69 lists missing build files. For missing compiler tools, run
 `sh /system_ext/etc/taku/app-kit/install-toolchain.sh --install` once and repeat preflight.
-Continue only on exit 0 (`APP_KIT_STATUS=ready`). Otherwise tell the user the figurine app
-cannot be built on this phone yet and do not submit a paid generation.
+
+Continue only when all three hold: exit 0, a `FIGURINE_VIEW_STATUS=ready` line (this system and
+the chat app can show and install the figurine) and an `APP_KIT_STATUS=ready` line (the builder
+and installer are ready). Any other exit (76 View unsupported, 78 installer unavailable, 69 and
+the rest) or a missing line, as an older builder prints, means stop: submit no `/rodin` or other
+paid call and promise no View. Tell the user this system or chat app version cannot show 3D
+figurines yet, or the phone cannot build the app yet, and offer a plain GLB file instead. Only
+when they accept, follow `taku-hyper3d` to deliver the GLB file.
 
 ## Prepare one clean reference
 

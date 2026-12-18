@@ -18,9 +18,12 @@ sh "$kit/figurine-app/build.sh" --title 'Nailong' \
   --reference '/data/local/agentos/work/3d/input/<crop>.jpg'
 ```
 
-Preflight exit codes match the menu builder: 0 prints `APP_KIT_STATUS=ready`, 69 missing build
-files, 78 installer unavailable, 77 execution denied, 70 native tool failure, 75 lock conflict;
-exit 2 is a usage error. The title takes 1 to 40 visible characters; the reference is optional.
+Preflight passes only on exit 0 with both `FIGURINE_VIEW_STATUS=ready` (this system and the chat
+app can show and install figurines through View) and `APP_KIT_STATUS=ready`. Otherwise build
+nothing and promise no View: 76 View unsupported, 69 missing build files, 78 installer
+unavailable, 77 execution denied, 70 native tool failure, 75 lock conflict, 2 usage error; an
+older builder that omits either line counts as unsupported. The title takes 1 to 40 visible
+characters; the reference is optional.
 The model must be Hyper3D's self-contained GLB of at most 56 MiB whose textures are each at most
 4096×4096 and together at most 16 megapixels; anything else exits 1 with the reason on stderr.
 
