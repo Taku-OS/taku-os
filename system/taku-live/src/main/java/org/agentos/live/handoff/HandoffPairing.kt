@@ -53,6 +53,8 @@ internal object HandoffPairing {
     }
 }
 
+internal const val HANDOFF_TITLE = "多设备交接"
+
 internal fun HandoffState.statusText(): String =
     when (role) {
         "host" -> "本机控制"
@@ -61,7 +63,7 @@ internal fun HandoffState.statusText(): String =
         "transferring" -> "正在交接"
         "paused" -> "已暂停"
         "waiting" -> if (error == "disconnected") "正在重连" else "正在连接"
-        else -> "设备"
+        else -> HANDOFF_TITLE
     }
 
 internal fun handoffError(error: String): String? =

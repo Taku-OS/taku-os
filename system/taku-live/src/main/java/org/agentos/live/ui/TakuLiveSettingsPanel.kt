@@ -44,6 +44,7 @@ import org.agentos.live.data.SettingsSnapshot
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.data.Spending
 import org.agentos.live.data.ThemeMode
+import org.agentos.live.handoff.HANDOFF_TITLE
 import org.agentos.live.local.LocalEndpoint
 import org.agentos.live.recording.RecordingFile
 import org.agentos.live.recording.RecordingState
@@ -61,7 +62,7 @@ internal const val LONG_PRESS_TITLE = "长按电源键直接开始"
 /** What the user agrees to. It is the consent for every later start, so it names what is shared, the cost and what it replaces. */
 internal fun longPressNotice(backend: LiveBackend) =
     "长按后立即把主屏画面和${backend.voice}发送给${backend.spacedRecipient}，${backend.cost.removeSuffix("。")}，不再逐次确认，也不再打开助手浮层（手势导航下双击底部导航条仍可打开）。" +
-        "要关闭时，从 Android 无障碍设置的「Taku Live」或会话通知回到这里。"
+        "要关闭此选项，打开系统设置里的「Taku Live」，再点右上角的设置按钮。"
 
 private val EFFORT_LABELS = mapOf("none" to "关闭", "xlow" to "极低", "low" to "低", "medium" to "中", "high" to "高")
 private val THEME_LABELS = mapOf(ThemeMode.SYSTEM to "跟随系统", ThemeMode.LIGHT to "浅色", ThemeMode.DARK to "深色")
@@ -90,6 +91,14 @@ internal fun TakuLiveSettingsPanel(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = TakuSpacing.sm, bottom = TakuSpacing.xl),
                 verticalArrangement = Arrangement.spacedBy(TakuSpacing.xl),
             ) {
+                Group {
+                    PanelRow(
+                        HANDOFF_TITLE,
+                        detail = "配对 Mac，切换当前操作的设备",
+                        value = state.handoffLabel.takeUnless { it == HANDOFF_TITLE },
+                        onClick = actions::openHandoff,
+                    ) { Disclosure(open = false) }
+                }
                 Backend(state, actions)
                 Group("开始", footnote = longPressNotice(settings.backend) + if (settings.liveMic) "" else "需要先打开麦克风。") {
                     SwitchRow("麦克风", settings.liveMic, actions::setLiveMic, detail = if (settings.liveMic) null else "关闭时仍可打字，或用系统听写")

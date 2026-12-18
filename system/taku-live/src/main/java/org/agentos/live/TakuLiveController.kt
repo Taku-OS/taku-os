@@ -259,11 +259,11 @@ class TakuLiveController(
             return
         }
         if (Handoff.state.value.enabled && Handoff.state.value.role != "host") {
-            showProblem("请先在设备中连接 Mac 并切回本机，或断开协同。")
+            showProblem("请点右上角的设备状态，连接 Mac 并切回本机，或断开连接。")
             return
         }
         if (Handoff.state.value.enabled && settings.current.backend != LiveBackend.SKYDIVE) {
-            showProblem("多设备协同需要在设置中选用 Skydive。")
+            showProblem("多设备交接需要在设置中选用 Skydive。")
             return
         }
         if (!hasAccount) {
