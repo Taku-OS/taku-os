@@ -191,8 +191,9 @@ export default function ConfirmTouchShot({variant}: {variant: 'bill' | 'batch'})
             onScrollEndDrag={event => { onScroll(event); markScroll('dragEnd'); }}
             onMomentumScrollBegin={() => markScroll('momentumBegin')}
             onMomentumScrollEnd={event => { onScroll(event); markScroll('momentumEnd'); }}/>
+          {/* As on the chat: above the navigation bar, and on the keyboard while it is up (space.bottom). */}
           <TextInput accessibilityLabel="Probe: message" placeholder="Message" placeholderTextColor={chatInk.muted}
-            onFocus={() => { void showKeyboard().catch(() => {}); }} style={styles.composer}/>
+            onFocus={() => { void showKeyboard().catch(() => {}); }} style={[styles.composer, {marginBottom: 8 + (keyboard ? 0 : insets.bottom)}]}/>
         </Animated.View>
         {layer && <Animated.View pointerEvents={layer.closing ? 'none' : 'auto'}
           style={[StyleSheet.absoluteFill, styles.sidebar, {transform: [{translateX: drawer.interpolate({inputRange: [0, 1], outputRange: [-width, 0]})}]}]}>
@@ -245,7 +246,7 @@ const styles = themedStyles(() => StyleSheet.create({
   control: {minHeight: 48, justifyContent: 'center', paddingHorizontal: 16, borderRadius: 24, backgroundColor: chatInk.control},
   rows: {paddingHorizontal: chatMetrics.side, gap: chatMetrics.itemGap, paddingBottom: chatMetrics.itemGap},
   row: {color: chatInk.secondary},
-  composer: {height: 56, marginHorizontal: chatMetrics.side, marginVertical: 8, paddingHorizontal: 16, borderRadius: 28,
+  composer: {height: 56, marginHorizontal: chatMetrics.side, marginTop: 8, paddingHorizontal: 16, borderRadius: 28,
     backgroundColor: chatInk.surface, color: chatInk.ink},
   sidebar: {backgroundColor: chatInk.surface, paddingTop: 64, paddingHorizontal: chatMetrics.side},
 }));
