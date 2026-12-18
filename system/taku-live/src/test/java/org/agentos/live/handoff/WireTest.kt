@@ -64,6 +64,11 @@ class WireTest {
                             assertEquals("交接成功", greeting)
                             Handoff.state.first { it.role == "paused" }
                             assertFalse(Handoff.canAct)
+                            // The fixture closes its socket after acknowledging the pause. Drain
+                            // that callback before dismantling the JVM main dispatcher.
+                            Handoff.state.first { !it.connected }
+                            assertEquals("waiting", Handoff.state.value.role)
+                            assertFalse(Handoff.canAct)
                         }
                     } finally {
                         Handoff.disable()
