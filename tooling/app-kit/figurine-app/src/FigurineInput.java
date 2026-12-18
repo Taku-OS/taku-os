@@ -2,6 +2,7 @@ package org.agentos.generated.figurine;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -13,17 +14,23 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
  * Validates one generated figurine on the phone and writes everything a build packages for it:
- * the model and reference under assets/figurine and the launcher label.
+ * the model and reference under assets/figurine, the launcher label and the icon's figure.
  */
 public final class FigurineInput {
     // The local app installer accepts APKs up to 64 MiB; the viewer and reference need the rest.
@@ -38,6 +45,9 @@ public final class FigurineInput {
     // output is three 2048×2048 maps, 12.6 megapixels.
     private static final long TEXTURE_PIXELS = (long) TEXTURE_EDGE * TEXTURE_EDGE;
     private static final int TITLE_LIMIT = 40;
+    // Allow about twice the 2.51 s measured for 500k triangles on one Pixel 9 efficiency core.
+    private static final int ICON_TIMEOUT_SECONDS = 5;
+    static final String ICON_SUBJECT = "res/drawable-nodpi/figurine_icon_subject.png";
 
     public static void main(String[] args) {
         try {
@@ -54,7 +64,7 @@ public final class FigurineInput {
         Path assets = Files.createDirectories(project.resolve("assets/figurine"));
         require(Files.isRegularFile(model) && Files.size(model) <= MODEL_LIMIT, "Expected a GLB of at most 56 MiB");
         Path packaged = Files.copy(model, assets.resolve("model.glb"));
-        checkModel(packaged);
+        GlbScene scene = checkModel(packaged);
         if (reference != null) {
             Bitmap picture = decode(reference);
             try {
@@ -66,6 +76,7 @@ public final class FigurineInput {
         Files.write(assets.resolve("figurine.json"), new JSONObject().put("title", title)
                 .put("reference", reference != null).toString().getBytes(StandardCharsets.UTF_8));
         writeLabel(project, title);
+        writeIcon(project, () -> render(scene));
     }
 
     static String title(String raw) {
@@ -78,9 +89,10 @@ public final class FigurineInput {
     /**
      * Only the form Hyper3D produces and the viewer shows is accepted, whatever else glTF allows: a
      * self-contained glTF 2 binary (one embedded buffer, embedded textures) holding one static,
-     * untransformed triangle mesh, tightly packed, with integer fields and no extensions.
+     * untransformed triangle mesh, tightly packed, with integer fields and no extensions. Returns the
+     * validated scene for the launcher icon.
      */
-    static void checkModel(Path file) throws IOException {
+    static GlbScene checkModel(Path file) throws IOException {
         require(Files.isRegularFile(file), "The model is not a regular file");
         try (RandomAccessFile f = new RandomAccessFile(file.toFile(), "r")) {
             require(f.length() >= 32 && f.length() <= MODEL_LIMIT, "The model must be a GLB of at most 56 MiB");
@@ -110,6 +122,7 @@ public final class FigurineInput {
             JSONArray meshes = gltf.getJSONArray("meshes");
             for (int m = 0; m < meshes.length(); m++) checkMesh(gltf, meshes.getJSONObject(m), data);
             checkBounds(gltf, shown, data);
+            return new GlbScene(file, gltf, size + 28L);
         } catch (JSONException invalid) {
             throw new IllegalArgumentException("Invalid GLB description", invalid);
         }
@@ -391,6 +404,48 @@ public final class FigurineInput {
             write(scaled, file, Bitmap.CompressFormat.JPEG, 90);
         } finally {
             if (scaled != picture) scaled.recycle();
+        }
+    }
+
+    private static byte[] render(GlbScene scene) throws IOException, JSONException {
+        int[] pixels = new FigurineIcon().render(scene.load());
+        Bitmap icon = Bitmap.createBitmap(pixels, FigurineIcon.SIZE, FigurineIcon.SIZE, Bitmap.Config.ARGB_8888);
+        try {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            require(icon.compress(Bitmap.CompressFormat.PNG, 100, output), "Icon PNG encoding failed");
+            return output.toByteArray();
+        } finally {
+            icon.recycle();
+        }
+    }
+
+    /**
+     * Replaces the template's blank figure with [render]'s within the time budget. A render that
+     * fails or runs late leaves the blank figure and never fails the build. Only this waiting
+     * thread writes, so a render that returns after the budget cannot replace the blank later.
+     */
+    static void writeIcon(Path project, Callable<byte[]> render) {
+        long start = System.nanoTime(), budget = TimeUnit.SECONDS.toNanos(ICON_TIMEOUT_SECONDS);
+        FutureTask<byte[]> task = new FutureTask<>(render);
+        try {
+            Thread worker = new Thread(task, "figurine-icon");
+            worker.setDaemon(true);
+            worker.start();
+            byte[] png = task.get(budget, TimeUnit.NANOSECONDS);
+            if (System.nanoTime() - start > budget) throw new TimeoutException();
+            Path staged = Files.write(project.resolve("subject.png"), png);
+            Files.move(staged, project.resolve(ICON_SUBJECT),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            System.err.println("Figurine icon rendered in " + (System.nanoTime() - start) / 1_000_000 + " ms");
+        } catch (TimeoutException timeout) {
+            System.err.println("Figurine icon fallback: render took over " + ICON_TIMEOUT_SECONDS + " seconds");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            System.err.println("Figurine icon fallback: interrupted");
+        } catch (ExecutionException | IOException | RuntimeException | OutOfMemoryError error) {
+            System.err.println("Figurine icon fallback: " + (error instanceof ExecutionException ? error.getCause() : error));
+        } finally {
+            task.cancel(true);
         }
     }
 
