@@ -344,7 +344,7 @@ public final class FigurineInput {
     }
 
     /** Bytes of the mapped model, read in place. */
-    private static final class BufferInput extends InputStream {
+    static final class BufferInput extends InputStream {
         private final ByteBuffer bytes;
 
         BufferInput(ByteBuffer bytes) {
