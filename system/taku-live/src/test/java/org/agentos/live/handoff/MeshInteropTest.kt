@@ -61,7 +61,14 @@ class MeshInteropTest {
             phones[listener].listen(null, true, names[listener])
             waitFor("show invitation") { state(listener).inviteCode.isNotBlank() }
             phones[scanner].join(null, state(listener).inviteCode, true, names[scanner])
-            waitFor("direct phone link") { state(listener).peers.any { it.id == state(scanner).selfId } }
+            // The listener may publish the peer before the scanner has finished joining.
+            // The next scan can use that scanner as its listener only after both sides settle.
+            waitFor("direct phone link") {
+                val a = state(listener)
+                val b = state(scanner)
+                !a.inviting && !b.connecting && a.meshReady && b.meshReady &&
+                    a.peers.any { it.id == b.selfId } && b.peers.any { it.id == a.selfId }
+            }
         }
         fun owner(index: Int) = if (index == 3) MAC_ID else state(index).selfId
         suspend fun synced(index: Int) = waitFor("host $index") {
