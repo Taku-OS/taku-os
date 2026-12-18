@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class HandoffLabelsTest {
+    @Test fun idleLabelNamesTheFeatureBeforeFirstPairing() {
+        assertEquals("多设备交接", HandoffState().statusText())
+    }
+
     @Test fun roleRemainsLegibleForLongNames() {
         val remote = HandoffState(enabled = true, connected = true, role = "standby", peer = "A".repeat(48))
         assertEquals("Mac 控制", remote.statusText())

@@ -69,6 +69,7 @@ import org.agentos.live.data.LiveBackend
 import org.agentos.live.data.SettingsSnapshot
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.data.ThemeMode
+import org.agentos.live.handoff.HANDOFF_TITLE
 import org.agentos.live.skydive.SessionPhase
 import org.agentos.agent.home.design.ButtonStyle
 import org.agentos.agent.home.design.TakuButton
@@ -92,7 +93,7 @@ internal data class PanelState(
     val starting: Boolean = false,
     val previewing: Boolean = false,
     val recording: RecordingState = RecordingState.Off,
-    val handoffLabel: String = "设备",
+    val handoffLabel: String = HANDOFF_TITLE,
 ) {
     /** The chosen backend has what it bills, if it bills anything. */
     val hasAccount get() =

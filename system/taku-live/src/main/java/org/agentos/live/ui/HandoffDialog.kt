@@ -52,6 +52,7 @@ import org.agentos.agent.home.design.TakuRadius
 import org.agentos.agent.home.design.TakuSpacing
 import org.agentos.agent.home.design.TakuTheme
 import org.agentos.live.handoff.Handoff
+import org.agentos.live.handoff.HANDOFF_TITLE
 import org.agentos.live.handoff.HandoffPairing
 import org.agentos.live.handoff.HandoffState
 import org.agentos.live.handoff.Wire
@@ -63,6 +64,7 @@ import org.agentos.live.handoff.statusText
 internal fun HandoffDialog(
     state: HandoffState,
     live: Boolean,
+    endSession: () -> Unit,
     connect: (String, Boolean) -> Unit,
     dismiss: () -> Unit,
 ) {
@@ -86,15 +88,16 @@ internal fun HandoffDialog(
             verticalArrangement = Arrangement.spacedBy(TakuSpacing.md),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                PanelText("多设备协同", TakuTheme.type.headingLg, Modifier.weight(1f))
+                PanelText(HANDOFF_TITLE, TakuTheme.type.headingLg, Modifier.weight(1f))
                 GlyphButton(TakuIcons.Close, "关闭设备面板", dismiss)
             }
             if (!state.enabled) {
                 if (live) {
-                    PanelText("请先结束会话，再配对设备。", TakuTheme.type.bodyMd)
+                    PanelText("配对前需要结束当前 Live 会话。配对后可重新开始。", TakuTheme.type.bodyMd)
+                    PanelButton("结束会话并进入配对", endSession, Modifier.fillMaxWidth())
                 } else {
                     PanelText(
-                        "请扫描自己的 Mac。开始 Live 后，Taku 可以在局域网交接任务，并按你的要求打开手机相机。一次只操作一台设备。",
+                        "让手机和 Mac 连接同一局域网。在 Mac 的 Taku Dive 准备共享时，点右上角的设备图标，选择「开始配对」。只扫描自己的 Mac。配对后可交接操作，按你的要求打开手机相机。",
                         TakuTheme.type.bodyMd, color = colors.textTertiary,
                     )
                     if (scan) {
@@ -167,7 +170,7 @@ internal fun HandoffDialog(
                 if (state.connected && state.role != "paused") PanelButton(
                     "全部停止", Handoff::stop, Modifier.fillMaxWidth(), PanelButtonStyle.QUIET,
                 )
-                PanelRow("断开协同", ink = colors.accentDestructive, onClick = { HandoffPairing.disconnect(app) })
+                PanelRow("断开连接", ink = colors.accentDestructive, onClick = { HandoffPairing.disconnect(app) })
             }
             (issue.ifBlank { handoffError(state.error).orEmpty() }).takeIf { it.isNotEmpty() }?.let {
                 PanelText(it, TakuTheme.type.bodyMd, color = colors.accentDestructive)

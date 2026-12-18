@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <string name="assistant_taku_live_open">Taku Live</string>
+  <string name="taku_live_settings_summary">Device handoff, screen sharing and voice</string>
   <string name="assistant_taku_live_open_a11y">Open Taku Live</string>
   <string name="assistant_taku_live_ended">Taku Live session ended.</string>
   <string name="assistant_taku_live_starting">Connecting. Talk after the double buzz</string>

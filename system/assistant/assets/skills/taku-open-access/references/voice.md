@@ -352,9 +352,11 @@ conversation, and only the user turns it on. Locking the phone never ends the co
 ## Taku Live real-time screen and voice control
 
 All five methods on `$A` require `taku.root`, including status. They share the
-controller and settings used by the **Taku Live** panel in the
-power-button overlay. During a session, long-pressing the power button ends it
-instead of opening the overlay, and so does locking the phone.
+controller and settings used by the **Taku Live** panel. On Taku OS, open
+**Settings → Taku Live** or use the **Taku Live** launcher icon. Both open the
+panel even when a power-button long press starts Live directly. During a
+session, tapping the Taku Live notification opens the panel, whereas a
+long press of the power button or locking the phone ends the session.
 It runs inside the system assistant and needs no separate app.
 By default it speaks OpenAI's Skydive protocol without an official Android SDK.
 In the panel's settings the user can switch to Alibaba Cloud's Qwen Omni, with
@@ -384,6 +386,10 @@ taku_call "$A" assistant/taku-live-set-mic '{"sessionId":"SESSION_ID","muted":tr
 taku_call "$A" assistant/taku-live-stop '{"sessionId":"SESSION_ID"}'
 ```
 
+In the panel, choose **多设备交接** in the header or the first row of its settings.
+The header displays the owner or status once connected. If Live is already
+running without a paired Mac, the dialog offers an explicit button to end
+the session before pairing. Opening the dialog alone never ends it.
 For a paired Mac on the LAN, read `result.handoff` from `assistant/taku-live-get`.
 `enabled`, `saved`, `connected`, `peer`, `role`, `relayAllowed` and `error` are the
 same state displayed in the Devices panel. Possible roles are `off`, `waiting`,

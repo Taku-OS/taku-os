@@ -154,6 +154,7 @@ class TakuLivePanelActivity : ComponentActivity() {
                 if (devicesOpen) {
                     HandoffDialog(
                         handoff, session.active,
+                        endSession = actions::end,
                         connect = { code, mic ->
                             val connect = {
                                 if (!LanPermission.granted(this)) toast("连接设备需要允许访问本地网络。")
