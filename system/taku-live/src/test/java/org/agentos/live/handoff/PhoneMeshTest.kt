@@ -132,6 +132,11 @@ class PhoneMeshTest {
             val joined = phones.filter { it.state.enabled }
             // Complete on the first introduction, before the 17-second repair retry.
             until("full mesh after ${scanner.name} scanned ${display.name}", 14000) { meshed(joined) }
+            // A new group starts stopped. Live begins where the user starts it.
+            if (joined.size == 2) {
+                until("a new group is stopped") { joined.all { it.state.role == "paused" } && owners().isEmpty() }
+                phones[1].node.reclaim()
+            }
             awaitOwner(phones[1])
         }
 

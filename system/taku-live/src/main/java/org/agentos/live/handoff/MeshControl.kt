@@ -242,7 +242,8 @@ internal class MeshControl(
     private fun succeed(now: Boolean = false) {
         succession?.cancel()
         succession = null
-        if (!gone || fallback != null) return node.publish("")
+        // With no link left there is nobody to tell. The greeting settles it when one comes back.
+        if (!gone || fallback != null || node.members.isEmpty()) return node.publish("")
         val lost = holder
         val line = line()
         val place = line.indexOf(self).coerceAtLeast(0)
