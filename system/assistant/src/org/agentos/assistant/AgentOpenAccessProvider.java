@@ -74,6 +74,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     ? "UI_INSPECT_UNAVAILABLE" : "SOURCE_UNAVAILABLE").toString());
             return out;
         }
+        if (AppBudgetAccess.OWNER_QUERY.equals(method))
+            return AppBudgetAccess.ownerPolicy(caller, getCallingPackage());
         if ("live/cleanupDeletedThread".equals(method)) {
             // Private acknowledgement to the root Broker's durable removal worker.
             if (caller != 0) {

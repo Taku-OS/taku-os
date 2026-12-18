@@ -1,6 +1,7 @@
 package org.agentos.lab;
 
 import android.app.usage.UsageEvents;
+import android.app.usage.UsageEvents.Event;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.os.Looper;
@@ -69,16 +70,58 @@ public final class AppUsageProbe {
         if (start >= now) return start;
         UsageEvents events=context.getSystemService(UsageStatsManager.class).queryEvents(start, now);
         if (events == null) return start;
-        UsageEvents.Event event=new UsageEvents.Event();
+        Recovery recovery = new Recovery(pkg, start);
+        Event event = new Event();
         for (int count=0; events.hasNextEvent(); count++) {
             if (count >= 200_000) return start;
-            events.getNextEvent(event);
-            int type=event.getEventType();
-            if (AppUsageWindow.endsSession(type) || type == UsageEvents.Event.SCREEN_NON_INTERACTIVE
-                    || (pkg.equals(event.getPackageName()) && (type == UsageEvents.Event.ACTIVITY_PAUSED
-                    || type == UsageEvents.Event.ACTIVITY_STOPPED))) return event.getTimeStamp();
+            if (!events.getNextEvent(event)) return start;
+            if (!recovery.accept(event.getTimeStamp(), event.getPackageName(),
+                    event.getClassName(), event.getEventType())) break;
         }
-        return stillTop ? now : start;
+        return recovery.until(now, stillTop);
+    }
+
+    /** Only extend the interval that the main-display observer opened. A normal navigation
+     * sequence is pause A, resume B, stop A. A later resume after an exit cannot reopen it. */
+    static final class Recovery {
+        private static final long NAVIGATION_MS = 1_000;
+        private static final int USER_STOPPED = 29; // UsageEvents.Event, platform only
+        private final String pkg;
+        private final long start;
+        private long last, pause = -1;
+        private String resumed;
+
+        Recovery(String pkg, long start) {
+            this.pkg = pkg;
+            this.start = last = start;
+        }
+
+        // False means we have reached a definitive boundary. Do not examine subsequent resumes.
+        boolean accept(long at, String owner, String activity, int type) {
+            if (at < last) { pause = start; return false; }
+            last = at;
+            if (pause >= 0 && at - pause > NAVIGATION_MS) return false;
+            if (AppUsageWindow.endsSession(type) || type == Event.SCREEN_NON_INTERACTIVE
+                    || type == USER_STOPPED || type == Event.ACTIVITY_RESUMED && !pkg.equals(owner)) {
+                if (pause < 0) pause = at;
+                return false;
+            }
+            if (!pkg.equals(owner)) return true;
+            if (type == Event.ACTIVITY_RESUMED) {
+                resumed = activity;
+                pause = -1;
+            } else if ((type == Event.ACTIVITY_PAUSED || type == Event.ACTIVITY_STOPPED)
+                    && (resumed == null || activity == null || resumed.equals(activity))) {
+                if (pause < 0) pause = at;
+                if (type == Event.ACTIVITY_STOPPED) return false;
+            }
+            return true;
+        }
+
+        long until(long now, boolean stillTop) {
+            if (pause >= 0) return Math.min(now, pause);
+            return stillTop ? now : start;
+        }
     }
 
     private static int currentUser() throws Exception {

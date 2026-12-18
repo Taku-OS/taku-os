@@ -25,28 +25,39 @@ final class AppBudgetClock {
         String previous = clock.optString("active");
         String active = foreground != null && rules.has(foreground) ? foreground : "";
         boolean sameDay = day.equals(clock.optString("day"));
-        if (!sameDay) {
-            // Keep the last day's receipts when crossing a time zone and back. Don't retain
-            // yesterday's foreground history or grant another alert for the same calendar date.
-            JSONObject sent = day.equals(clock.optString("previousDay"))
-                    ? clock.getJSONObject("previousSent") : new JSONObject();
-            clock.put("previousDay", clock.optString("day")).put("previousSent", clock.optJSONObject("sent"));
-            clock.put("day", day).put("used", new JSONObject()).put("sent", sent);
-        }
         if (!clock.has("installedAt")) clock.put("installedAt", now); // Migration of pre-monitor rules.
         boolean sameBoot = boot >= 0 && boot == clock.optInt("boot", -1);
         long delta = sameBoot ? Math.max(0, elapsed - clock.optLong("elapsed", elapsed)) : 0;
-        // Clip a delayed midnight callback to the new civil day, including on DST transitions.
         long end = Math.min(now, recoveredUntil);
-        long credit = Math.max(0, Math.min(delta - (now - end), end - midnight));
-        if (rules.has(previous)) {
-            clock.getJSONObject("used").put(previous, Math.min(now - midnight, used(previous) + credit));
+        long credit = Math.max(0, delta - (now - end));
+        if (!sameDay) {
+            // A zone change can move midnight behind the last observation. Finish the open
+            // interval in its original zone, splitting at midnight only if it actually passed.
+            long boundary = clock.optLong("nextMidnight", midnight);
+            long after = Math.min(credit, Math.max(0, end - boundary));
+            if (rules.has(previous) && credit > after) add(previous, credit - after);
+            credit = Math.min(after, Math.max(0, end - midnight));
+
+            // Swap one previous date's totals and receipts. Old stores only have previousSent.
+            boolean returning = day.equals(clock.optString("previousDay"));
+            JSONObject used = returning ? clock.optJSONObject("previousUsed") : null;
+            JSONObject sent = returning ? clock.optJSONObject("previousSent") : null;
+            clock.put("previousDay", clock.optString("day")).put("previousUsed", clock.optJSONObject("used"))
+                    .put("previousSent", clock.optJSONObject("sent"));
+            clock.put("day", day).put("used", used == null ? new JSONObject() : used)
+                    .put("sent", sent == null ? new JSONObject() : sent);
         }
+        clock.put("nextMidnight", nextMidnight);
+        if (rules.has(previous) && credit > 0) add(previous, credit);
         long session = sameDay && previous.equals(active) && sameBoot && end == now
                 ? clock.optLong("sessionMs") : 0;
         clock.put("sessionMs", !active.isEmpty() && previous.equals(active) && end == now
                 ? Math.min(used(active), session + credit) : 0);
         clock.put("active", active).put("wall", now).put("elapsed", elapsed).put("boot", boot);
+    }
+
+    private void add(String pkg, long duration) throws Exception {
+        clock.getJSONObject("used").put(pkg, used(pkg) + duration);
     }
 
     long used(String pkg) throws Exception { return clock.getJSONObject("used").optLong(pkg); }

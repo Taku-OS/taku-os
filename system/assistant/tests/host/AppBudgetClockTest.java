@@ -31,6 +31,60 @@ public final class AppBudgetClockTest {
                 .put("dailyLimitMinutes", limit), "full", true, NOW);
     }
 
+    static AppBudgetClock travel(AppBudgetStore store, int seconds, ZoneId zone) throws Exception {
+        long elapsed = seconds * 1000L;
+        long now = Instant.parse("2026-12-18T15:05:00Z").toEpochMilli() + elapsed; // Shanghai 23:05
+        var snapshot = store.snapshot();
+        var clock = new AppBudgetClock(snapshot.rules(), snapshot.clock(), now, zone);
+        clock.advance(now, elapsed, 1, IG, now);
+        store.checkpoint(snapshot);
+        return clock;
+    }
+
+    static void dateRoundTrip(AppBudgetStore store) throws Exception {
+        var sh = ZoneId.of("Asia/Shanghai");
+        var jp = ZoneId.of("Asia/Tokyo");
+        set(store, IG, 30);
+        travel(store, 0, sh);
+        travel(store, 1500, sh);
+        var clock = travel(store, 1501, jp);
+        check(!clock.sent(IG) && !clock.due(IG), "new date has no reminder");
+        clock = travel(store, 1502, sh);
+        check(clock.used(IG) == 1501000 && clock.remaining(IG) == 299000, "restore usage on date return");
+        clock = travel(store, 1802, sh);
+        check(clock.used(IG) == 1801000 && clock.due(IG), "25 minutes plus five minutes after zone change");
+        var snapshot = store.snapshot();
+        new AppBudgetClock(snapshot.rules(), snapshot.clock(), snapshot.clock().getLong("wall"), sh).markSent(IG);
+        store.checkpoint(snapshot);
+        clock = travel(store, 1803, jp);
+        check(clock.used(IG) == 1000 && !clock.sent(IG), "only the second spent in Tokyo counts for tomorrow");
+        clock = travel(store, 1804, sh);
+        check(clock.sent(IG) && !clock.due(IG) && clock.used(IG) == 1802000, "restore receipt and usage together");
+        travel(store, 1805, jp);
+        store.change(new JSONObject().put("packageName", IG).put("action", "clear_budget"), "ask", true, NOW);
+        set(store, IG, 30);
+        clock = travel(store, 1806, sh);
+        check(clock.used(IG) == 0 && clock.sent(IG), "clearing erases both counters but preserves receipts");
+
+        // No checkpoint for the 20 minutes before a time-zone event. Do not move that interval
+        // into the new calendar date just because Tokyo's midnight was earlier than the start.
+        clock = travel(store, 3006, jp);
+        check(clock.used(IG) == 0, "time before the zone change stays on the old date");
+        clock = travel(store, 3007, sh);
+        check(clock.used(IG) == 1200000, "pending interval saved before changing dates");
+        clock = travel(store, 32100, ZoneId.of("UTC")); // Dec 19 at midnight
+        check(clock.used(IG) == 1000 && !clock.sent(IG), "restore only the second spent in Tokyo after clearing");
+        travel(store, 35700, ZoneId.of("UTC"));
+        clock = travel(store, 35701, ZoneId.of("-01:00")); // Dec 19 at 00:00:01
+        check(clock.used(IG) == 3602000, "same-date zone change preserves elapsed progress");
+
+        snapshot = store.snapshot();
+        snapshot.clock().remove("previousUsed"); // Previous version only stored receipts.
+        store.checkpoint(snapshot);
+        clock = travel(store, 35702, ZoneId.of("America/Los_Angeles"));
+        check(clock.used(IG) == 0 && clock.sent(IG), "previous-day receipts migrate without usage");
+    }
+
     public static void main(String[] args) throws Exception {
         var dir = Files.createTempDirectory("budget-clock");
         try {
@@ -85,6 +139,13 @@ public final class AppBudgetClockTest {
                 throw new AssertionError("more than 32 rules");
             } catch (IllegalArgumentException expected) {
                 check("BUDGET_LIMIT".equals(expected.getMessage()), "rule limit retained");
+            }
+            var travelDir = Files.createDirectory(dir.resolve("travel"));
+            try {
+                dateRoundTrip(new AppBudgetStore(travelDir.toFile()));
+            } finally {
+                Files.deleteIfExists(travelDir.resolve("app-budgets.json"));
+                Files.delete(travelDir);
             }
             System.out.println("AppBudgetClockTest: " + checks + " checks passed");
         } finally {

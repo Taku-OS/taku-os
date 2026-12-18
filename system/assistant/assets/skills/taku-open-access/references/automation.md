@@ -69,8 +69,12 @@ gives `CONTENT_BUDGET_READ_ONLY`, missing approval gives
 32-rule store is full. For `INVALID_APP_PACKAGE` or `APP_NOT_INSTALLED`, check the exact installed ID.
 `USAGE_USER_LOCKED` requires an unlocked user. `USAGE_CURRENT_USER_ONLY`
 and `ANDROID_USER_CHANGED` require checking the current profile again.
-Report `APP_NOT_ALLOWED` or `USAGE_ACCESS_UNAVAILABLE` without changing
-permissions or substituting another user.
+Blocking an app in Taku's app access settings pauses its reminder and
+prevents reading or setting its budget. No usage from the blocked period
+is imported when access returns. The user can still confirm `clear_budget`
+for that exact package without re-enabling it. This also works if the
+policy is unreadable. Do not bypass `APP_NOT_ALLOWED` or
+`USAGE_ACCESS_UNAVAILABLE` by changing permissions or using another user.
 
 ### Proactive events
 

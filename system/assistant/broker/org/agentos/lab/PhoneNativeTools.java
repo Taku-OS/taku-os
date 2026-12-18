@@ -220,7 +220,7 @@ final class PhoneNativeTools {
   tools.put(FoodDeliveryBridge.definition());
   tools.put(MatterBridge.definition());
   tools.put(ProactiveEvents.definition());
-  tools.put(tool("content_wellbeing","Daily app usage reminders for the current Android user. Resolve packageName with apps. set_budget requires dailyLimitMinutes and automatically reminds once a day at the cumulative foreground limit on the unlocked main screen, even after chat closes. Never blocks the app. evaluate reads progress. set_budget and clear_budget require native approval even in full mode. See taku-open-access.",
+  tools.put(tool("content_wellbeing","Daily app usage reminders for the current Android user. Resolve packageName with apps. set_budget requires dailyLimitMinutes and automatically reminds once a day at the cumulative foreground limit on the unlocked main screen, even after chat closes. Never blocks the app. evaluate reads progress. Blocking app access pauses monitoring. Only clear_budget remains available for blocked apps. set_budget and clear_budget require native approval even in full mode. See taku-open-access.",
     new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("set_budget").put("clear_budget").put("evaluate")))
     .put("packageName",string(120)).put("dailyLimitMinutes",new JSONObject().put("type","integer").put("minimum",1).put("maximum",1440))
     .put("warnAtPercent",new JSONObject().put("type","integer").put("minimum",1).put("maximum",99).put("description","Status threshold for evaluate only. Defaults to 80."))

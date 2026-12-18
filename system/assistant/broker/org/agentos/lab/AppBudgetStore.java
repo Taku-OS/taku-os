@@ -72,6 +72,7 @@ public final class AppBudgetStore {
                     // Drop observations on cancellation, but retain today's receipt across re-creation.
                     if (pkg.equals(clock.optString("active"))) clock.remove("active");
                     if (clock.has("used")) clock.getJSONObject("used").remove(pkg);
+                    if (clock.has("previousUsed")) clock.getJSONObject("previousUsed").remove(pkg);
                 }
                 save(all); return new JSONObject().put("cleared",true).put("packageName",pkg);
             }

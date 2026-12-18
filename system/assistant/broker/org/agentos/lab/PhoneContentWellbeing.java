@@ -8,16 +8,26 @@ import org.json.JSONObject;
 
 /** Screen-free bridge. Confirmation comes from the native approval receipt, never JSON arguments. */
 final class PhoneContentWellbeing {
+    interface Gateway { JSONObject call(JSONObject args,int user) throws Exception; }
+
     static JSONObject execute(JSONObject call,boolean approved) throws Exception {
+        return execute(call,approved,PhoneContentWellbeing::gateway);
+    }
+
+    static JSONObject execute(JSONObject call,boolean approved,Gateway gateway) throws Exception {
         JSONObject args=new JSONObject(call.getJSONObject("arguments").toString());
         String mode=NativeBridge.phonePermission(call.optString("threadId"));
         boolean read=ContentWellbeingPolicy.observation(args);
         if(!read)ContentWellbeingPolicy.gate(mode,approved);
         String pkg=ContentSignals.usagePackage(args);
-        WorkspacePolicy.requireAppAllowed(pkg);
+        // Revoking app access must never trap its existing rule. Only confirmed removal
+        // bypasses the package check. Approval ownership and revision checks still apply.
+        if(!"clear_budget".equals(args.opt("action")))WorkspacePolicy.requireAppAllowed(pkg);
         args.put("permissionMode",mode).put("confirmed",approved);
-        int user=read ? PhoneAppCatalog.currentUser() : call.getInt("_budgetUser");
-        JSONObject result=gateway(args,user);
+        int user=PhoneAppCatalog.currentUser();
+        if(!read && user!=call.optInt("_budgetUser",-1))throw new IOException("ANDROID_USER_CHANGED");
+        JSONObject result=gateway.call(args,user);
+        if(user!=PhoneAppCatalog.currentUser())throw new IOException("ANDROID_USER_CHANGED");
         if(read)WorkspacePolicy.requireAppAllowed(pkg);
         return result;
     }
@@ -36,7 +46,6 @@ final class PhoneContentWellbeing {
             if(process.exitValue()!=0||start<0||end<start)throw new IOException("CONTENT_BUDGET_UNAVAILABLE");
             JSONObject envelope=new JSONObject(output.substring(start+7,end).trim());
             if(!envelope.optBoolean("ok"))throw new IOException(envelope.optString("code","CONTENT_BUDGET_UNAVAILABLE"));
-            if(user!=PhoneAppCatalog.currentUser())throw new IOException("ANDROID_USER_CHANGED");
             return envelope.getJSONObject("result");
         } finally {process.destroyForcibly();read.cancel(true);}
     }

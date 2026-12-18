@@ -22,6 +22,8 @@ import org.json.JSONObject;
 public final class ContentBudgetManager {
     // True only after this process has reconciled the last persisted session.
     private static boolean observing;
+    static final long CHECKPOINT_MS = 15_000;
+    private static AppBudgetAccess lastAccess;
     private static AppBudgetStore store(Context context) { return new AppBudgetStore(context.getFilesDir()); }
 
     public static synchronized JSONObject execute(Context context, JSONObject in) throws Exception {
@@ -32,14 +34,25 @@ public final class ContentBudgetManager {
         if (!users.isUserForeground()) throw new SecurityException("USAGE_CURRENT_USER_ONLY");
         if (!users.isUserUnlocked()) throw new IllegalStateException("USAGE_USER_LOCKED");
         AppBudgetStore store = store(context);
-        if ("evaluate".equals(action)) return evaluate(context, store.snapshot(), pkg);
+        if ("evaluate".equals(action)) {
+            var access = AppBudgetAccess.read(context);
+            access.require(pkg);
+            return evaluate(context, store, pkg, access);
+        }
         ContentWellbeingPolicy.gate(mode, confirmed);
+        // Deleting the user's own rule must remain possible after revocation, even on policy errors.
         if ("set_budget".equals(action)) {
+            var access = AppBudgetAccess.read(context);
+            access.require(pkg);
             try { context.getPackageManager().getPackageInfo(pkg, 0); }
             catch (PackageManager.NameNotFoundException missing) {
                 throw new IllegalArgumentException("APP_NOT_INSTALLED");
             }
+            if (!access.equals(AppBudgetAccess.read(context))) throw new SecurityException("APP_NOT_ALLOWED");
+        } else if (!"clear_budget".equals(action)) {
+            throw new IllegalArgumentException("BUDGET_ACTION_INVALID");
         }
+        if (!users.isUserForeground()) throw new SecurityException("USAGE_CURRENT_USER_ONLY");
         JSONObject result = store.change(in, mode, confirmed, System.currentTimeMillis());
         AppBudgetNotification.cancel(context, pkg);
         AppBudgetService.start(context);
@@ -68,38 +81,49 @@ public final class ContentBudgetManager {
     }
 
     private static AppBudgetClock advance(Context context, AppBudgetStore.Snapshot snapshot,
-            long now, ZoneId zone, boolean recover, boolean close) throws Exception {
+            long now, ZoneId zone, boolean recover, String top, AppBudgetAccess access) throws Exception {
         JSONObject saved = snapshot.clock();
-        String top = close ? null : foreground(context);
+        access.reconcile(saved);
+        if (top != null && !access.allows(top)) top = null;
         int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT);
         long until = now;
         String previous = saved.optString("active");
         if (recover && !previous.isEmpty() && boot == saved.optInt("boot", -1)) {
             long start = saved.getLong("wall");
-            until = AppUsageProbe.continuousUntil(context, previous, start, now, previous.equals(top));
+            until = context.getSystemService(UserManager.class).isUserForeground()
+                    ? AppUsageProbe.continuousUntil(context, previous, start, now, previous.equals(top)) : start;
         }
         AppBudgetClock clock = new AppBudgetClock(snapshot.rules(), saved, now, zone);
         clock.advance(now, SystemClock.elapsedRealtime(), boot, top, until);
         return clock;
     }
 
-    // A read projects the live interval onto a detached snapshot. It never posts or checkpoints.
-    private static JSONObject evaluate(Context context, AppBudgetStore.Snapshot snapshot, String pkg) throws Exception {
+    // Reads never change rules, open sessions or send reminders. Preserve the observed progress
+    // of an already open interval before reporting it, even if the process dies immediately.
+    private static JSONObject evaluate(Context context, AppBudgetStore store, String pkg, AppBudgetAccess access) throws Exception {
+        var snapshot = store.snapshot();
         JSONObject row = snapshot.rules().optJSONObject(pkg);
         if (row == null) throw new IllegalArgumentException("BUDGET_NOT_FOUND");
         long now = System.currentTimeMillis();
         ZoneId zone = ZoneId.systemDefault();
-        AppBudgetClock clock = advance(context, snapshot, now, zone, !observing, false);
-        long from = Math.min(now - 1, clock.midnight);
+        boolean active = pkg.equals(snapshot.clock().optString("active"));
+        String top = foreground(context);
+        AppBudgetClock clock = advance(context, snapshot, now, zone, !observing, top, access);
+        long from = Math.min(now - Math.max(1L, clock.used(pkg)), clock.midnight);
         JSONObject usage = new JSONObject().put("packageName", pkg).put("from", from).put("to", now)
                 .put("observedAt", now).put("userId", context.getApplicationInfo().uid / 100000)
                 .put("foregroundMs", clock.used(pkg)).put("sessionMs", clock.session(pkg))
                 .put("coverage", "lower_bound").put("source", "android.app.ActivityManager")
                 .put("scope", "Observed foreground time on the unlocked default display since monitoring began.");
-        return ContentWellbeingPolicy.evaluate(row, usage, now).put("timeZone", zone.getId())
+        JSONObject result = ContentWellbeingPolicy.evaluate(row, usage, now).put("timeZone", zone.getId())
                 .put("from", from).put("to", now).put("monitoringSince", clock.since(pkg))
                 .put("remindedToday", clock.sent(pkg))
                 .put("systemSuspended", context.getPackageManager().isPackageSuspended(pkg));
+        if (!context.getSystemService(UserManager.class).isUserForeground())
+            throw new SecurityException("USAGE_CURRENT_USER_ONLY");
+        if (!access.equals(AppBudgetAccess.read(context))) throw new SecurityException("APP_NOT_ALLOWED");
+        if (active && pkg.equals(top)) store.checkpoint(snapshot);
+        return result;
     }
 
     /** Returns the next deadline delay, Long.MAX_VALUE while idle, or -1 after the last removal. */
@@ -109,34 +133,62 @@ public final class ContentBudgetManager {
         var snapshot = store.snapshot();
         if (snapshot.rules().length() == 0) {
             observing = false;
+            lastAccess = null;
             return -1;
         }
         JSONObject saved = snapshot.clock();
         String previous = saved.optString("active");
-        String day = saved.optString("day");
+        long boundary = saved.optLong("nextMidnight");
         long checkpoint = saved.optLong("elapsed");
+        var access = AppBudgetAccess.read(context);
+        if (recover || !access.equals(lastAccess)) {
+            for (Iterator<String> it = snapshot.rules().keys(); it.hasNext();) {
+                String pkg = it.next();
+                if (!access.allows(pkg)) AppBudgetNotification.cancel(context, pkg);
+            }
+            lastAccess = access;
+        }
         long now = System.currentTimeMillis();
         long started = SystemClock.elapsedRealtime();
-        AppBudgetClock clock = advance(context, snapshot, now, ZoneId.systemDefault(), recover, close);
-        if (!previous.equals(saved.optString("active")) || !clock.day.equals(day) || recover
-                || !previous.isEmpty() && saved.getLong("elapsed") - checkpoint >= 60_000) {
+        String top = close ? null : foreground(context);
+        long revision = saved.optLong("policyRevision", -1);
+        AppBudgetClock clock = advance(context, snapshot, now, ZoneId.systemDefault(), recover, top, access);
+        String active = saved.optString("active");
+        long age = Math.max(0, saved.getLong("elapsed") - checkpoint);
+        if (!previous.equals(active) || clock.nextMidnight != boundary || recover || close
+                || revision != access.revision() || !active.isEmpty() && age >= CHECKPOINT_MS) {
             store.checkpoint(snapshot);
+            age = 0;
         }
         observing = !close;
-        long delay = clock.delay(now);
+        if (access == AppBudgetAccess.UNAVAILABLE) return 10_000;
+        long delay = nextWakeup(clock.delay(now), age, !active.isEmpty());
+        // A secondary Android user cannot watch the owner's directory. If the visible app is
+        // currently denied, allow an eventual policy recheck without recording the blocked interval.
+        if (top != null && snapshot.rules().has(top) && !access.allows(top)) delay = CHECKPOINT_MS;
         if (!close && interactive(context)) {
             for (Iterator<String> it = snapshot.rules().keys(); it.hasNext();) {
                 String pkg = it.next();
-                if (!clock.due(pkg)) continue;
+                if (!access.allows(pkg) || !clock.due(pkg)) continue;
+                if (!access.equals(AppBudgetAccess.read(context)) || !interactive(context)) return 1;
                 int minutes = snapshot.rules().getJSONObject(pkg).getInt("dailyLimitMinutes");
                 if (AppBudgetNotification.post(context, pkg, clock.day, minutes)) {
                     clock.markSent(pkg);
                     store.checkpoint(snapshot);
+                    if (!AppBudgetAccess.read(context).allows(pkg)
+                            || !context.getSystemService(UserManager.class).isUserForeground()) {
+                        AppBudgetNotification.cancel(context, pkg);
+                        return 1;
+                    }
                 } else {
                     delay = Math.min(delay, 60_000);
                 }
             }
         }
         return delay == Long.MAX_VALUE ? delay : Math.max(1, delay - (SystemClock.elapsedRealtime() - started));
+    }
+
+    static long nextWakeup(long deadline, long age, boolean active) {
+        return active ? Math.min(deadline, Math.max(1, CHECKPOINT_MS - age)) : deadline;
     }
 }

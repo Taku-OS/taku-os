@@ -7,15 +7,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Binder;
+import android.os.FileObserver;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.util.Log;
+import org.agentos.lab.WorkspaceAccess;
 
-/** A single sticky observer for the user's budgets. No work is scheduled between foreground events
- * except the current app's deadline (or local midnight). */
+/** Single observer per user. Only active sessions need periodic durability checkpoints. */
 public final class AppBudgetService extends Service {
     private static final String TAG = "TakuAppBudget";
     private final HandlerThread worker = new HandlerThread("app-usage-reminders");
@@ -54,6 +55,14 @@ public final class AppBudgetService extends Service {
                 enable ? "registerTaskStackListener" : "unregisterTaskStackListener", type).invoke(service, callback);
         listener = enable ? callback : null;
     }
+
+    // The broker atomically replaces the file. Watching the old inode would miss later edits.
+    private final FileObserver policyChanges = new FileObserver(WorkspaceAccess.POLICY_FILE.getParentFile(),
+            FileObserver.MOVED_TO | FileObserver.CLOSE_WRITE | FileObserver.DELETE | FileObserver.MOVED_FROM) {
+        @Override public void onEvent(int event, String name) {
+            if (WorkspaceAccess.FILE_NAME.equals(name)) handler.post(refresh);
+        }
+    };
 
     private final Runnable deadline = this::update;
     private final Runnable refresh = this::update;
@@ -100,6 +109,7 @@ public final class AppBudgetService extends Service {
         super.onCreate();
         worker.start();
         handler = new Handler(worker.getLooper());
+        if (android.os.Process.myUid() == android.os.Process.SYSTEM_UID) policyChanges.startWatching();
         IntentFilter filter = new IntentFilter();
         for (String action : new String[]{Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_USER_PRESENT, Intent.ACTION_USER_FOREGROUND, Intent.ACTION_USER_BACKGROUND,
@@ -124,6 +134,7 @@ public final class AppBudgetService extends Service {
     @Override public void onDestroy() {
         if (watchingKeyguard)
             getSystemService(KeyguardManager.class).removeKeyguardLockedStateListener(keyguard);
+        policyChanges.stopWatching();
         unregisterReceiver(state);
         handler.removeCallbacksAndMessages(null);
         handler.post(() -> {
