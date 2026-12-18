@@ -663,9 +663,10 @@ final class LanPrinter {
 
     /**
      * Streams the printer's stored copy of this action's file from the address the card named and hashes
-     * it as it arrives, in chunks and never whole in memory. Connecting, waiting for the answer and every
-     * read share one deadline, [readBackLimitMs] from now: the read-back fails as soon as it passes,
-     * wherever it is waiting. Only a complete HTTP 200 counts; the print is never started otherwise.
+     * it as it arrives, in chunks and never whole in memory. Connecting, waiting for the answer, every
+     * read and closing the connection share one deadline, [readBackLimitMs] from now: the read-back fails
+     * as soon as it passes, wherever it is waiting, and a read-back that ends past it fails too. Only a
+     * complete HTTP 200 counts; the print is never started otherwise.
      */
     private void readBack(Prepared prepared, BooleanSupplier cancelled) throws Failure {
         Staged staged = prepared.staged;
@@ -1274,7 +1275,8 @@ final class LanPrinter {
      * [deadline] the exchange runs here within the fixed timeouts. With one, the timeouts are cut to the
      * time left, the exchange runs on {@link #DEADLINED}, and this thread waits for it only until the
      * deadline: then the connection is closed from yet another thread (on Android that ends a read blocked
-     * on it at once; a host JVM's read ends at its own timeout) and the deadline's failure is thrown.
+     * on it at once; a host JVM's read ends at its own timeout) and the deadline's failure is thrown. An
+     * exchange that ends past the deadline, its closing or a deep sleep included, fails the same way.
      */
     private <T> T send(Target target, String method, String path, String contentType, long length, Body body,
                        String accept, Answer<T> answer, Deadline deadline, BooleanSupplier cancelled) throws Failure {
@@ -1292,9 +1294,13 @@ final class LanPrinter {
         connection.setConnectTimeout((int) Math.min(connectTimeoutMs, remaining));
         connection.setReadTimeout((int) Math.min(readTimeoutMs, remaining));
         if (deadline == Deadline.NONE) return exchange(connection, checked, contentType, length, body, accept, answer, deadline);
+        // Opening the connection took time too: the wait is cut to what is left now, not when it began.
+        long left = remaining(deadline);
         Future<T> running = DEADLINED.submit(() -> exchange(connection, checked, contentType, length, body, accept, answer, deadline));
         try {
-            return running.get(remaining, TimeUnit.MILLISECONDS);
+            T answered = running.get(left, TimeUnit.MILLISECONDS);
+            remaining(deadline);
+            return answered;
         } catch (TimeoutException late) {
             throw deadline.passed().get();
         } catch (InterruptedException stopped) {

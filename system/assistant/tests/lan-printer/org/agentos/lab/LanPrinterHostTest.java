@@ -714,8 +714,16 @@ public final class LanPrinterHostTest {
     private static void readBackDeadline(String mode) throws Exception {
         Path model = write(work.resolve("deadline-" + mode + ".gcode"), GCODE.repeat(20));
         long limit = 2000;
+        // The read-back's exchange is the only one off the calling thread: its first clock read times the
+        // read-back alone, without the upload and state reads before it.
+        Thread caller = Thread.currentThread();
+        AtomicLong readingSince = new AtomicLong();
         LanPrinter p = new LanPrinter(files, staging, LanPrinter.SESSION_STAGING_BUDGET, LanPrinter.TOTAL_STAGING_BUDGET, true, Set::of,
-                2000, 15000, limit, LanPrinter.BOOT_CLOCK);
+                2000, 15000, limit, () -> {
+                    long now = LanPrinter.BOOT_CLOCK.getAsLong();
+                    if (Thread.currentThread() != caller) readingSince.compareAndSet(0, now);
+                    return now;
+                });
         // The body stall comes 1.2 s in: a read timeout cut to the time left when the connection opened would end it only at 3.2 s.
         for (JSONObject stall : List.of(control("stall_next_download").put("phase", "headers").put("seconds", 10),
                 control("stall_next_download").put("phase", "body").put("lead", 1.2).put("seconds", 10))) {
@@ -723,15 +731,48 @@ public final class LanPrinterHostTest {
             try (PrinterSim sim = PrinterSim.start(mode)) {
                 LanPrinter.Prepared print = p.prepare("print", file(sim, model, ""), THREAD, SENT, LIVE);
                 sim.control(stall);
-                long began = System.nanoTime();
+                readingSince.set(0);
+                long began = LanPrinter.BOOT_CLOCK.getAsLong();
                 refused("PRINTER_UPLOAD_UNVERIFIED", how, () -> print.run(LIVE, ALLOWED));
-                long tookMs = (System.nanoTime() - began) / 1_000_000;
+                long failed = LanPrinter.BOOT_CLOCK.getAsLong();
                 print.release();
-                check(tookMs >= limit && tookMs < limit + 700, how + ": the print failed at the read-back's deadline, after " + tookMs + " ms");
+                check(readingSince.get() > 0 && failed - began >= limit && failed - readingSince.get() < limit + 1000,
+                        how + ": the print failed at the read-back's deadline, " + (failed - readingSince.get()) + " ms into it");
                 check(count(sim, "uploads") == 1 && count(sim, "start_requests") == 0 && count(sim, "starts") == 0, how + ": no start was sent");
             }
         }
         check(staged() == 0, "every read-back snapshot was released");
+    }
+
+    /**
+     * A read-back whose last read came in time but that ended past its deadline, here because the device
+     * slept while the connection closed, proves nothing about the card: the print is never started.
+     */
+    private static void readBackEndsLate(String mode) throws Exception {
+        Path model = write(work.resolve("late-" + mode + ".gcode"), GCODE.repeat(20));
+        long limit = 60_000;
+        // Every read of the file happens off the calling thread, so the calling thread's first clock read
+        // after one of them is the check once the exchange closed: the clock jumps past the deadline there.
+        Thread caller = Thread.currentThread();
+        AtomicBoolean read = new AtomicBoolean();
+        AtomicLong slept = new AtomicLong();
+        LanPrinter p = new LanPrinter(files, staging, LanPrinter.SESSION_STAGING_BUDGET, LanPrinter.TOTAL_STAGING_BUDGET, true, Set::of,
+                2000, 5000, limit, () -> {
+                    if (Thread.currentThread() != caller) read.set(true);
+                    else if (read.get()) slept.compareAndSet(0, limit);
+                    return LanPrinter.BOOT_CLOCK.getAsLong() + slept.get();
+                });
+        try (PrinterSim sim = PrinterSim.start(mode)) {
+            LanPrinter.Prepared print = p.prepare("print", file(sim, model, ""), THREAD, SENT, LIVE);
+            LanPrinter.Failure late = refused("PRINTER_UPLOAD_UNVERIFIED", mode + ": the read-back ended past its deadline",
+                    () -> print.run(LIVE, ALLOWED));
+            print.release();
+            check(read.get() && slept.get() == limit && late.getMessage().contains("took longer than"),
+                    mode + ": the whole file was read before the clock passed the deadline: " + late.getMessage());
+            check(count(sim, "uploads") == 1 && count(sim, "start_requests") == 0 && count(sim, "starts") == 0,
+                    mode + ": a read-back that ended late started nothing");
+        }
+        check(staged() == 0, "the late read-back's snapshot was released");
     }
 
     /**
@@ -1003,6 +1044,7 @@ public final class LanPrinterHostTest {
                 remoteNames(mode);
                 replacedBeforeStart(mode);
                 readBackDeadline(mode);
+                readBackEndsLate(mode);
                 stoppedDuringReadBack(mode);
                 writeAnswers(mode);
             }
