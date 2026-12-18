@@ -19,6 +19,9 @@ import {languageFor, textFor, type Language, type TextKey} from '../i18n';
 import {list, projectWorkspaces, record, sentImageId, string, type Json, type LiveCallRecord, type MessagePart, type PendingQuestion, type SessionView, type ThreadSummary, type WorkspaceView} from '../model/session';
 import {Icon, IconButton} from './Icon';
 import {chatPresentation, type ChatMessageBlock} from '../model/chatPresentation';
+import {confirmPressedIn, confirmPressGoesThrough, confirmTouchEnded, serviceConfirm, type ConfirmTouch, type ServiceConfirm} from '../model/serviceConfirm';
+import {useDetailsFold} from '../chat/useDetailsFold';
+import {Button, Divider, hitSlopFor, size, space, TakuIcon, TakuText, TakuThemeProvider, useTakuTheme} from '../design-system';
 import {turnError, turnErrorKey} from '../model/turnError';
 import {runtimeFailureMessage, taskMessage} from '../model/taskMessage';
 import {FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
@@ -33,7 +36,7 @@ import {presentationRequest} from '../model/genui';
 import {QuoteChip, SentQuote} from '../chat/QuoteViews';
 import {EdgeBlur} from '../native/EdgeBlur';
 import {ChatIcon} from '../chat/ChatIcon';
-import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatMotion, chatTitle, chatType, themed, themedStyles} from '../chat/chatTheme';
+import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatMotion, chatTitle, chatType, themed, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
 import {MenuAppCard} from '../chat/MenuAppCard';
 import {WebAppCard} from '../chat/WebAppCard';
@@ -416,6 +419,74 @@ function PendingCard({question, language, busy, onAnswer, onOpenRequest}: {quest
   </View>;
 }
 
+interface ServiceConfirmCardProps {
+  question: PendingQuestion;
+  card: ServiceConfirm;
+  language: Language;
+  busy: boolean;
+  /** When the rows last moved on screen; only [markMoved] writes it. */
+  movedAt: React.RefObject<number>;
+  markMoved: () => void;
+  onBrowse: () => void;
+  onAnswer: (key: string, response: Json) => void;
+}
+
+/**
+ * A taku_service confirmation, as a bill: the service and what the call sends and saves, its
+ * Details folded under them, then the estimate right above Confirm. Every row the broker showed is
+ * in Details, with Edit details at their end. The card takes its opened or folded height at once
+ * and only the details fade (useDetailsFold). Touching Details stops the list following
+ * ([onBrowse]) and marks a move, so a touch on Confirm during the fade-out is refused; the card's
+ * own layout marks one too. Confirm takes a touch only once the card has held still on screen
+ * (confirmPressedIn); Edit details and Cancel spend nothing and take any touch.
+ */
+function ServiceConfirmCard(props: ServiceConfirmCardProps) {
+  return <TakuThemeProvider appearance={useChatAppearance()}><ServiceConfirmBill {...props}/></TakuThemeProvider>;
+}
+
+function ServiceConfirmBill({question, card, language, busy, movedAt, markMoved, onBrowse, onAnswer}: ServiceConfirmCardProps) {
+  const t = textFor(language), {colors: theme} = useTakuTheme(), {open, laidOut, toggle, opacity, chevron} = useDetailsFold();
+  const answer = (decision: 'confirm' | 'modify' | 'cancel') => onAnswer(question.key, {decision});
+  // The fingers' verdict lives from the first finger down to the last one up, or a cancel.
+  const touch = useRef<ConfirmTouch>(null);
+  return <View style={styles.question} onLayout={markMoved}>
+    <View style={styles.questionEyebrow}><View style={[styles.statusDot, {backgroundColor: colors.brand}]}/><TakuText variant="caption/12-compact" color="secondary">{t('needsYou')}</TakuText></View>
+    <TakuText variant="label/16">{card.service}{!!card.tier && <TakuText variant="body/14" color="tertiary">{`  ${card.tier}`}</TakuText>}</TakuText>
+    {!!card.effects && <TakuText variant="body/14" color="secondary">{card.effects}</TakuText>}
+    <View>
+      <Pressable accessibilityRole="button" accessibilityLabel={t(open ? 'hideDetails' : 'showDetails')} accessibilityState={{expanded: open}}
+        hitSlop={{top: hitSlopFor(size.button.compact), bottom: hitSlopFor(size.button.compact)}}
+        onPress={() => { markMoved(); onBrowse(); toggle(); }} style={styles.detailsToggle}>
+        <TakuText variant="caption/12-compact" color="tertiary">{t('details')}</TakuText>
+        <Animated.View style={chevron}><TakuIcon name="chevronDown" size={16} color={theme.icons.tertiary}/></Animated.View>
+      </Pressable>
+      {laidOut && <Animated.View pointerEvents={open ? 'auto' : 'none'} accessibilityElementsHidden={!open}
+        importantForAccessibility={open ? 'auto' : 'no-hide-descendants'} style={[styles.serviceDetails, {opacity}]}>
+        <TakuText variant="body/14" color="secondary" style={styles.serviceLead}>{card.summary}</TakuText>
+        {card.details.map((row, i) => <TakuText key={i} variant="caption/12-compact" color="tertiary">
+          {row.label}{' '}<TakuText variant="caption/12-compact" style={styles.serviceValue}>{row.value}</TakuText>
+        </TakuText>)}
+        <Button label={t('editDetails')} hierarchy="secondary" size="compact" disabled={busy} onPress={() => answer('modify')} style={styles.editDetails}/>
+      </Animated.View>}
+    </View>
+    <Divider/>
+    <View style={styles.settlement}>
+      <TakuText variant="caption/12-compact" color="secondary">{card.estimate.label}</TakuText>
+      <TakuText variant="label/16" style={styles.tabular}>{card.estimate.credits}{!!card.estimate.usd && <TakuText variant="body/14" color="tertiary" style={styles.tabular}>{`  ${card.estimate.usd}`}</TakuText>}</TakuText>
+      <View style={styles.serviceActions}>
+        <View style={styles.confirmSlot}
+          onTouchStart={event => { touch.current = confirmPressedIn(touch.current, event.nativeEvent.timestamp, movedAt.current); }}
+          onTouchEnd={event => { touch.current = confirmTouchEnded(touch.current, event.nativeEvent.touches.length); }}
+          onTouchCancel={() => { touch.current = null; }}>
+          <Button label={card.confirmLabel || t('confirm')} hierarchy="primary" size="comfortable" fill disabled={busy}
+            onPress={() => { if (confirmPressGoesThrough(touch.current)) answer('confirm'); }}/>
+        </View>
+        <Button label={t('cancel')} hierarchy="secondary" size="comfortable" fill disabled={busy} onPress={() => answer('cancel')}/>
+      </View>
+    </View>
+  </View>;
+}
+
 /** [opens] is the outside-open count when the layer was shown; a later outside open hides it. */
 type Layer = {kind: 'sidebar'; opens: number; closing?: boolean};
 
@@ -484,6 +555,11 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const pinSettleUntil = useRef<number>(0);
   const preSendRef = useRef<KnownUsers>(knownUsers([]));
   const scrollMetrics = useRef({contentHeight: 0, viewportHeight: 0, offsetY: 0});
+  // When the rows last moved on screen: any scroll, a resize of the list or of its content, a
+  // confirmation card's own layout or its Details. On performance.now(), the clock a touch's
+  // nativeEvent.timestamp is on (confirmPressedIn).
+  const movedAt = useRef(0);
+  const markMoved = useCallback(() => { movedAt.current = performance.now(); }, []);
   const [turnHeights, setTurnHeights] = useState({key: '', user: 0, assistant: 0, footer: 0});
   const input = useRef<React.ComponentRef<typeof TextInput>>(null);
   const [demandBand, setDemandBand] = useState<RowBand | null>(null);
@@ -748,6 +824,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const composerHint = ct(isMainChat ? 'messageTaku' : 'replyInTask');
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const {contentOffset, contentSize, layoutMeasurement} = event.nativeEvent;
+    markMoved();
     scrollMetrics.current = {contentHeight: contentSize.height, viewportHeight: layoutMeasurement.height, offsetY: contentOffset.y};
     if (restoreY.current !== null) return;
     const dist = distanceFromBottom(contentSize.height, layoutMeasurement.height, contentOffset.y);
@@ -778,6 +855,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     positions.current[viewKey] = {y: 0, follow: true};
     dispatchScroll({type: 'tappedToBottom'});
   };
+  const browse = () => dispatchScroll({type: 'browse'});
   const answer = (key: string, response: Json) => { void answerAndFollow(() => props.onAnswer(key, response), dispatchScroll); };
   const collapseChat = () => { cancelDictation(); stopReading(); (props.onCollapse ?? props.onClose)(); };
   const openSidebar = () => {
@@ -1100,6 +1178,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       onLayout={event => {
         const height = event.nativeEvent.layout.height;
         if (Math.abs(height - scrollMetrics.current.viewportHeight) < 1) return;
+        markMoved();
         scrollMetrics.current.viewportHeight = height;
         if (restoreY.current !== null) return;
         const {contentHeight, offsetY} = scrollMetrics.current;
@@ -1115,6 +1194,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       extraData={demandBand} onViewableItemsChanged={viewability.onViewableItemsChanged}
       viewabilityConfig={viewability.viewabilityConfig}
       keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" onContentSizeChange={(_w, height) => {
+        markMoved();
         scrollMetrics.current.contentHeight = height;
         if (restoreY.current !== null && blocks.length) { scrollIntent.current = createScrollIntent(); scroll.current?.scrollToOffset({offset: restoreY.current, animated: false}); restoreY.current = null; return; }
         const {viewportHeight, offsetY} = scrollMetrics.current;
@@ -1181,7 +1261,12 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           onView={own || !thread ? undefined : () => selectTaskThread(view.threadId)}
           onManage={() => router.push('/proactive-events')}/>;
       })}
-      {props.session?.questions.map(question => <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={answer} onOpenRequest={() => openRequests(question.key)}/>)}
+      {props.session?.questions.map(question => {
+        const service = serviceConfirm(question);
+        return service ? <ServiceConfirmCard key={question.key} question={question} card={service} language={language} busy={props.busy}
+          movedAt={movedAt} markMoved={markMoved} onBrowse={browse} onAnswer={answer}/>
+          : <PendingCard key={question.key} question={question} language={language} busy={props.busy} onAnswer={answer} onOpenRequest={() => openRequests(question.key)}/>;
+      })}
       {!!props.session?.nativeOnlyRequests && <View style={styles.question}><Label role="label">{t('needsYou')}</Label><Pressable accessibilityRole="button" onPress={() => openRequests()} style={styles.answerButton}><Label role="meta">{language === 'zh' ? '查看待处理请求' : 'Review pending requests'}</Label></Pressable></View>}
       {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={props.busy || props.loading} draftReady={draftReady} onRestore={props.onRestoreFailedTask}
         afresh={isMainChat && sessionId && onStartMainAfresh ? {label: ct('continueAfresh'), hint: ct('continueAfreshHint'), run: () => onStartMainAfresh(taskFailure.prompt, taskFailure.taskId)} : undefined}/>}
@@ -1393,7 +1478,16 @@ const styles = themedStyles(() => StyleSheet.create({
   fact: {gap: 4, paddingVertical: 8, borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth},
   notice: {paddingHorizontal: 10, backgroundColor: colors.subtle, borderRadius: 8}, selectedOption: {borderColor: colors.brand, backgroundColor: colors.subtle},
   answerButton: {minHeight: 48, paddingHorizontal: 16, paddingVertical: 12, justifyContent: 'center', alignItems: 'center', borderRadius: 6, backgroundColor: colors.control, marginTop: 4},
-  primaryButton: {backgroundColor: chatColors.inverse}, questionInput: {gap: 8, marginTop: 8}, option: {minHeight: 48, justifyContent: 'center', borderColor: colors.border, borderWidth: 1, borderRadius: 8, padding: 12, gap: 4},
+  primaryButton: {backgroundColor: chatColors.inverse},
+  // The taku_service card: a 32 dp Details row (48 dp with its hit slop), one line per detail
+  // (caption key, monospace value), and the estimate over Confirm and Cancel side by side.
+  detailsToggle: {minHeight: size.button.compact, flexDirection: 'row', alignItems: 'center', gap: space.tight},
+  serviceDetails: {gap: space.tight, paddingBottom: space.tight}, serviceLead: {marginBottom: space.tight},
+  serviceValue: {fontFamily: 'TakuCode', letterSpacing: 0}, editDetails: {marginTop: space.tight},
+  settlement: {gap: space.extraTight}, serviceActions: {flexDirection: 'row', gap: space.small, marginTop: space.small},
+  // A row of its own, so the filled Confirm stretches across it at its 48 dp.
+  confirmSlot: {flex: 1, flexDirection: 'row'}, tabular: {fontVariant: ['tabular-nums']},
+  questionInput: {gap: 8, marginTop: 8}, option: {minHeight: 48, justifyContent: 'center', borderColor: colors.border, borderWidth: 1, borderRadius: 8, padding: 12, gap: 4},
   answerInput: {color: chatColors.textPrimary, minHeight: 48, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 6},
   error: {flexDirection: 'row', minHeight: 56, paddingLeft: 16, alignItems: 'center'}, errorText: {flex: 1, color: colors.error},
   errorToggle: {width: 32, height: 48, alignItems: 'center', justifyContent: 'center'},
