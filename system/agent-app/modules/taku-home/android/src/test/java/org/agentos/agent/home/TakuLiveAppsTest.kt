@@ -19,6 +19,25 @@ class TakuLiveAppsTest {
   private val googleCalendar = app("com.google.android.calendar", "Calendar", "日历", "ri li")
   private val maps = app("com.google.android.apps.maps", "Maps", "地图", "de tu")
   private val google = app("com.google.android.googlequicksearchbox", "Google")
+  @Test fun transferOnlyAfterConfirmedLocalAbsence() {
+    assertEquals(false, TakuLiveApps.missing("Codex", emptyList()))
+    assertEquals(true, TakuLiveApps.missing("Codex", listOf(google)))
+    assertEquals(false, TakuLiveApps.missing("Calendar", listOf(calendar, googleCalendar)))
+    assertEquals(false, TakuLiveApps.missing("...", listOf(google)))
+    assertEquals(false, TakuLiveApps.missing("Calculator", listOf(calculator)))
+  }
+
+  @Test fun peerRequiresOneExactAllowedAppAndUnderstandsCameraAliases() {
+    val camera = app("com.android.camera2", "Camera")
+    for (name in listOf("camera", "相機", "相机")) {
+      assertEquals(camera, TakuLiveApps.peerApp(name, listOf(camera)))
+    }
+    assertEquals(null, TakuLiveApps.peerApp("Camera", listOf(camera, app("another.camera", "Camera"))))
+    assertEquals(null, TakuLiveApps.peerApp("Camera", listOf(app("com.android.systemui", "Camera"))))
+    assertEquals(null, TakuLiveApps.peerApp("Cam", listOf(camera)))
+    assertEquals(null, TakuLiveApps.peerApp("Calendar", listOf(calendar)))
+    assertEquals(null, TakuLiveApps.peerApp("com.android.camera2", listOf(camera)))
+  }
   private val googleHome = app("com.google.android.apps.chromecast.app", "Google Home")
   private val whatsapp = app("com.whatsapp", "WhatsApp")
   private val outlook = app("com.microsoft.office.outlook", "Outlook")

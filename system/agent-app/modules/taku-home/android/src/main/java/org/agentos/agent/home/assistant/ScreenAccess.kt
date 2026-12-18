@@ -45,6 +45,8 @@ internal object ScreenAccess {
 
     fun systemUi() = focused?.let(owners::get) == SYSTEM_UI
 
+    fun focusedPackage() = focused?.let(owners::get)
+
     fun permissionDialog() = focused?.let(owners::get)?.endsWith(".permissioncontroller") == true
   }
 

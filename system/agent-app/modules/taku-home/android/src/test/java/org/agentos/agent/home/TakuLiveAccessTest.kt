@@ -12,6 +12,7 @@ class TakuLiveAccessTest {
   private val methods = listOf(
     "assistant/taku-live-open",
     "assistant/taku-live-get",
+    "assistant/taku-live-handoff",
     "assistant/taku-live-set-mic",
     "assistant/taku-live-stop",
   )

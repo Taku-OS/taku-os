@@ -386,6 +386,34 @@ taku_call "$A" assistant/taku-live-set-mic '{"sessionId":"SESSION_ID","muted":tr
 taku_call "$A" assistant/taku-live-stop '{"sessionId":"SESSION_ID"}'
 ```
 
+For a paired Mac on the LAN, read `result.handoff` from `assistant/taku-live-get`.
+`enabled`, `saved`, `connected`, `peer`, `role`, `relayAllowed` and `error` are the
+same state displayed in the Devices panel. Possible roles are `off`, `waiting`,
+`host`, `transferring`, `standby` and `paused`. `HANDOFF` as pauseReason means
+local screen control is suspended. A separately authorized microphone can still
+forward audio in standby. Check `micMuted` for the live mute state.
+
+```sh
+taku_call "$A" assistant/taku-live-handoff '{"action":"panel"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"connect"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"transfer","sessionId":"SESSION_ID"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"reclaim","sessionId":"SESSION_ID"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"stop","sessionId":"SESSION_ID"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"disconnect"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"forget"}'
+```
+
+Only the secure local panel accepts pairing codes and consent to forward voice.
+The paired Mac can request Camera during a user-started session. A peer cannot
+start Live. `connect` reconnects a saved peer with relay off while idle. Associate
+every mutation during Live with a current `sessionId`, except opening the panel.
+Omit the ID while idle. Re-read after a transfer or reclaim to verify the role.
+`stop` pauses both sides and ends Live, `disconnect` keeps encrypted enrollment,
+and `forget` removes it. An old ID returns `SESSION_CHANGED`, an unknown field
+or action `INVALID_ARGUMENT`, missing consent or credentials `PAIRING_REQUIRED`,
+and an invalid transfer state `UNAVAILABLE`. The existing assistant permission
+check applies. Never pass pairing material, prompts or input commands over IPC.
+
 On success, `result` contains `active`, `sessionId` (null when idle), `panelVisible`,
 `phase`, `paused`, `screenReady`, `micMuted`, `micSignal`, `marks` and `completedActions`.
 The last three fields describe nonzero mic samples, drawn marks and acknowledged

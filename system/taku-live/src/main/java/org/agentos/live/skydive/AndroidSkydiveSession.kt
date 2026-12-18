@@ -1,5 +1,7 @@
 package org.agentos.live.skydive
 
+import org.agentos.live.handoff.Handoff
+
 import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -66,6 +68,8 @@ internal class AndroidSkydiveSession(
     private val microphone: () -> String? = { "This session has no microphone." },
     private val unavailable: () -> String?,
     private val onMuteChanged: (Boolean) -> Unit = {},
+    initiallyMuted: Boolean = false,
+    private val resumed: Boolean = false,
 ) : SkydiveSession {
     private val keyguard = checkNotNull(context.getSystemService(KeyguardManager::class.java))
     private val power = checkNotNull(context.getSystemService(PowerManager::class.java))
@@ -87,7 +91,7 @@ internal class AndroidSkydiveSession(
     val hasMicSignal get() = model.level.hasSignal && frameFor != null && !isMicrophoneMuted
     // Decided once: the model is told at the start what this session can do.
     private val speech = settings.current.speech && TakuLiveVoice.unavailable(app) == null
-    override val abilities get() = SkydiveAbilities(localActions = true, speech = speech)
+    override val abilities get() = SkydiveAbilities(localActions = true, speech = speech, handoff = Handoff.state.value.role == "host")
     override val notices = Channel<String>(Channel.UNLIMITED)
 
     // Main thread.
@@ -95,7 +99,7 @@ internal class AndroidSkydiveSession(
     private var tasks: TakuLiveTasks? = null
     private var lastSpoken = ""
     private var lastSpokenAt = 0L
-    @Volatile private var userMuted = false
+    @Volatile private var userMuted = initiallyMuted
 
     @Volatile override var streamProblem: String? = null
         private set
@@ -119,7 +123,7 @@ internal class AndroidSkydiveSession(
         backgroundSince.value?.takeIf { it == frameFor }?.let { start ->
             screen.currentWindowSince?.let { maxOf(start, it) }
         }
-    override val sharing get() = backgroundSince.value?.let { it == frameFor } == true
+    override val sharing get() = Handoff.canAct && backgroundSince.value?.let { it == frameFor } == true
     override val overlayProblem get() = "画面暂停，暂时无法标注".takeIf { visibleSinceMillis == null }
     override val requiresFrameTime get() = true
     override val aimedWithinMs get() = model.aimedWithinMs
@@ -291,10 +295,24 @@ internal class AndroidSkydiveSession(
         withContext(Dispatchers.Main.immediate) {
             checkScreen()
             val host = screen.overlayHost() ?: throw SkydiveRejected("the screen is not shared right now")
+            if (abilities.handoff && TakuLiveApps.missing(name)) {
+                handoff(name, "")
+                return@withContext
+            }
             TakuLiveApps.open(host, name)?.let { throw SkydiveRejected(it) }
         }
         clearModelView()
         inputGeneration++
+    }
+
+    override suspend fun handoff(app: String, context: String) {
+        withContext(Dispatchers.Main.immediate) {
+            checkScreen()
+            if (!sharing || screen.overlayHost() == null || !abilities.handoff || !Handoff.transfer(app, context)) {
+                throw SkydiveRejected("the Mac is not available to take over")
+            }
+            note("Transfer requested. Wait for acceptance and do not issue more actions.")
+        }
     }
 
     override suspend fun startTask(prompt: String) {
@@ -342,6 +360,7 @@ internal class AndroidSkydiveSession(
     }
 
     private fun checkScreen() {
+        if (!Handoff.canAct) throw SkydiveFailure("操作权已移交。")
         unavailable()?.let { throw SkydiveFailure(it) }
         if (keyguard.isKeyguardLocked || !power.isInteractive) throw SkydiveFailure("请先解锁手机。")
     }
@@ -350,7 +369,7 @@ internal class AndroidSkydiveSession(
         withContext(Dispatchers.Default) {
             checkScreen()
             silent = microphone()
-            if (goal.isBlank()) silent?.let { throw SkydiveFailure("$it 可输入文字发起会话。") }
+            if (goal.isBlank() && !resumed) silent?.let { throw SkydiveFailure("$it 可输入文字发起会话。") }
             withContext(Dispatchers.Main.immediate) {
                 // Both need seconds the first time: reading the app names, and starting the speech engine.
                 TakuLiveApps.prepare(app)
