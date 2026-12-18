@@ -1,5 +1,7 @@
 package org.agentos.agent.home.assistant
 
+import org.agentos.localapp.LocalAppReceipt
+import org.agentos.localapp.localAppReply
 import org.json.JSONArray
 import org.json.JSONObject
 

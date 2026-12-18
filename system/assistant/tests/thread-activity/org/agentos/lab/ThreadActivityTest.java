@@ -1,12 +1,21 @@
 package org.agentos.lab;
 
+import org.agentos.localapp.LocalAppReceipt;
+import org.agentos.localapp.LocalAppReplies;
+import org.agentos.localapp.LocalAppReply;
 import org.json.JSONArray;
 import org.json.JSONObject;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /** The conversation list's activity record: latest request, unread replies, read marks and titles. */
 public final class ThreadActivityTest {
     private static final String A = "0f0e0d0c-0b0a-4908-8706-050403020100";
     private static final String B = "1f0e0d0c-0b0a-4908-8706-050403020100";
+    private static final String FIGURINE = "taku-figurine-app:org.agentos.localapp.figurine.f" + "0123456789abcdef".repeat(2);
+    private static final String MENU = "taku-menu-app:org.agentos.localapp.menu.m" + "0123456789abcdef".repeat(2);
 
     private static void check(boolean ok, String what) {
         if (!ok) throw new AssertionError(what);
@@ -25,7 +34,30 @@ public final class ThreadActivityTest {
         return ThreadActivity.fields(thread, new JSONObject().put("id", thread).put("name", ""));
     }
 
+    /**
+     * The Agent UI's receipt cases (`localAppReply.cases.json`, [args] 0), which the chat and the Home
+     * island run too: the broker's copy of the rule answers them alike, and the list hides exactly
+     * the receipt a finished reply's card takes.
+     */
+    private static void sharedReceiptCases(Path file) throws Exception {
+        JSONArray cases = new JSONObject(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).getJSONArray("cases");
+        for (int i = 0; i < cases.length(); i++) {
+            JSONObject c = cases.getJSONObject(i);
+            String name = c.getString("name"), text = c.getString("text");
+            JSONObject expect = c.getJSONObject("expect");
+            LocalAppReply reply = LocalAppReplies.localAppReply(text, c.getBoolean("active"), c.getBoolean("interrupted"));
+            check(expect.getString("text").equals(reply.getText()), name + ": text " + reply.getText());
+            LocalAppReceipt app = reply.getLocalApp();
+            JSONObject named = expect.optJSONObject("localApp");
+            check(named == null ? app == null : app != null && named.getString("kind").equals(app.getKind().name().toLowerCase(java.util.Locale.ROOT))
+                    && named.getString("packageName").equals(app.getPackageName()), name + ": app " + app);
+            if (!c.getBoolean("active"))
+                check(ThreadActivity.readable(text).equals(ThreadActivity.readable(expect.getString("text"))), name + ": list text " + ThreadActivity.readable(text));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        sharedReceiptCases(Path.of(args[0]));
         ThreadActivity.reset(new JSONObject());
         check(!row(A).has("lastUserText") && !row(A).getBoolean("unread"), "a thread seen before the record starts read");
 
@@ -69,10 +101,14 @@ public final class ThreadActivityTest {
 
         ThreadActivity.reset(new JSONObject());
         ThreadActivity.event("item/completed", new JSONObject().put("threadId", A).put("item", new JSONObject().put("type", "agentMessage")
-                .put("phase", "final_answer").put("text", "Your figurine is ready.\ntaku-figurine-app:org.x")), true, 9_500);
+                .put("phase", "final_answer").put("text", "Your figurine is ready.\n" + FIGURINE + "\n")), true, 9_500);
         check("Your figurine is ready.".equals(row(A).getString("lastReplyText")), "a figurine receipt is not reply text");
+        // Only a receipt the chat makes a card is left out: anything else that starts like one stays as written.
+        check("Ready.\ntaku-figurine-app:org.x".equals(ThreadActivity.readable("Ready.\ntaku-figurine-app:org.x")), "keep a receipt that names no local app");
+        check(ThreadActivity.readable("Ready.\n" + MENU + "0").endsWith(MENU + "0"), "keep a receipt with a 33-digit ID");
+        check(ThreadActivity.readable(MENU + "\nMore").startsWith(MENU), "keep a receipt that is not the last line");
         JSONObject reply = new JSONObject().put("threadId", A).put("item", new JSONObject().put("type", "agentMessage")
-                .put("phase", "final_answer").put("text", "## Done\n**The overall layout** is ready for review.\ntaku-menu-app:org.x"));
+                .put("phase", "final_answer").put("text", "## Done\n**The overall layout** is ready for review.\n" + MENU));
         ThreadActivity.event("item/completed", reply, true, 10_000);
         check("Done The overall layout is ready for review.".equals(row(A).getString("lastReplyText")), "the final answer, plain: " + row(A).optString("lastReplyText"));
         String web = "taku-web-app:my-project@" + "d".repeat(64);

@@ -1,6 +1,7 @@
 package org.agentos.agent.home.island
 
 import org.agentos.agent.home.assistant.*
+import org.agentos.localapp.LocalAppKind
 
 /** A retained hold page can show a completed reply; it is not itself a listening state. */
 fun assistantCardListening(s: AssistantState, v: VoiceState): Boolean =

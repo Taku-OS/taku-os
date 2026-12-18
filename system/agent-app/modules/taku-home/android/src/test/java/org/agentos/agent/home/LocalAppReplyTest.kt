@@ -1,10 +1,10 @@
 package org.agentos.agent.home
 
 import java.io.File
-import org.agentos.agent.home.assistant.LocalAppKind
-import org.agentos.agent.home.assistant.LocalAppReceipt
-import org.agentos.agent.home.assistant.LocalAppReply
-import org.agentos.agent.home.assistant.localAppReply
+import org.agentos.localapp.LocalAppKind
+import org.agentos.localapp.LocalAppReceipt
+import org.agentos.localapp.LocalAppReply
+import org.agentos.localapp.localAppReply
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test

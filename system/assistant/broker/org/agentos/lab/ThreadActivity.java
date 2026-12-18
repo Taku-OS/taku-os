@@ -1,5 +1,6 @@
 package org.agentos.lab;
 
+import org.agentos.localapp.LocalAppReplies;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -205,11 +206,12 @@ final class ThreadActivity {
     /**
      * A reply as the list shows it: its Markdown marks and app receipts left out, and nothing at all
      * for the reply protocol's raw text (`@taku.reply/1` with its card JSON), whose readable text the
-     * chat's reply pipeline supplies instead.
+     * chat's reply pipeline supplies instead. A menu or figurine app receipt goes by the chat's own
+     * rule (the shared LocalAppReply.kt), so the list hides exactly the receipt the chat makes a card.
      */
     static String readable(String raw) {
         if (raw == null || isProtocol(raw)) return "";
-        String text = raw.replaceAll("(?m)^taku-(?:menu|figurine)-app:\\S+\\s*$", "")
+        String text = LocalAppReplies.localAppReply(raw, false, false).getText()
                 .replaceAll("(?m)^taku-web-app:[a-z][a-z0-9-]{0,47}@[0-9a-f]{64}\\s*\\z", "")
                 .replaceAll("(?m)^\\s{0,3}(#{1,6}|[-*+]|\\d+[.)]|>)\\s+", "")
                 // Emphasis and code marks only, in pairs around words: report_2026_q4.csv and a*b stay as they are.

@@ -7,6 +7,7 @@ if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--apk-only" ]; }; then
 fi
 source ../../scripts/android-env.sh
 source ../../scripts/compile-jvm.sh
+source ../../scripts/task-broker.sh
 if [ "${1:-}" = "--apk-only" ]; then
   bash ./build-audio-client.sh
 else
@@ -58,12 +59,13 @@ cp out/resources.apk out/unsigned.apk
 "$TOOLS/zipalign" -f 4 out/unsigned.apk out/aligned.apk
 JAVA_HOME="$JDK" "$TOOLS/apksigner" sign --key "$SIGNING/platform.pk8" --cert "$SIGNING/platform.x509.pem" --out out/AgentOSAssistant.apk out/aligned.apk
 if [ "${1:-}" = "--apk-only" ]; then exit 0; fi
-compile_jvm out/broker-classes "$ANDROID_JAR" broker/org/agentos/lab/*.java broker/org/agentos/lab/*.kt \
- src/org/agentos/assistant/ClawJobs.java src/org/agentos/assistant/ClawIdentity.java \
- ../ai/client/org/agentos/ai/NotebookSocialSource.java \
- ../../tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java
+compile_jvm out/broker-classes "$ANDROID_JAR:$TASK_BROKER_LIBRARIES" "${TASK_BROKER_SOURCES[@]}"
 "$JDK/bin/jar" --create --file out/broker-classes.jar -C out/broker-classes .
 # javac resolves java.* from JDK 17: fail on platform members ART lacks (e.g. Redirect.DISCARD).
 python3 scripts/check-android-api.py "$ANDROID_JAR" out/broker-classes.jar
-JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output out/broker-dex out/broker-classes.jar "$KOTLIN_LIB/kotlin-stdlib.jar"
-"$JDK/bin/jar" --create --file out/task-broker.jar -C out/broker-dex classes.dex -C assets licenses/Kotlin-LICENSE.txt -C assets licenses/Kotlin-NOTICE.txt
+JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output out/broker-dex out/broker-classes.jar "$KOTLIN_LIB/kotlin-stdlib.jar" \
+ "${TASK_BROKER_LIBRARY_JARS[@]}"
+"$JDK/bin/jar" --create --file out/task-broker.jar -C out/broker-dex classes.dex \
+ -C assets licenses/Kotlin-LICENSE.txt -C assets licenses/Kotlin-NOTICE.txt -C assets licenses/commonmark.txt
+# The parser reads its HTML entity table as a classpath resource; the dex step drops it.
+python3 ../../scripts/package-markdown-resources.py out/task-broker.jar

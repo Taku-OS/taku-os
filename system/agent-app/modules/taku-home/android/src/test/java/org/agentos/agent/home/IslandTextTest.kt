@@ -1,9 +1,9 @@
 package org.agentos.agent.home
 
-import org.agentos.agent.home.assistant.LocalAppKind
-import org.agentos.agent.home.assistant.LocalAppReceipt
 import org.agentos.agent.home.assistant.SessionStreamState
 import org.agentos.agent.home.assistant.ThreadProjection
+import org.agentos.localapp.LocalAppKind
+import org.agentos.localapp.LocalAppReceipt
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

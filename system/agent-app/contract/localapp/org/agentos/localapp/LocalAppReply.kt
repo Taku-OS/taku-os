@@ -1,4 +1,6 @@
-package org.agentos.agent.home.assistant
+@file:JvmName("LocalAppReplies")
+
+package org.agentos.localapp
 
 import org.commonmark.node.AbstractVisitor
 import org.commonmark.node.FencedCodeBlock
@@ -14,8 +16,9 @@ import org.commonmark.parser.Parser
  * namespace with a 32-digit hexadecimal ID, and the Agent ends its reply with that line. The chat
  * turns it into the app's card; no other surface shows it as text.
  *
- * Kotlin port of the Agent UI's receipt rule (`src/model/localAppReply.ts`). Both run the shared
- * cases in `src/model/localAppReply.cases.json`.
+ * Kotlin port of the Agent UI's receipt rule (`src/model/localAppReply.ts`), the one copy the Home
+ * island (taku-home) and the task broker's conversation list (`ThreadActivity`) compile. All three
+ * run the shared cases in `src/model/localAppReply.cases.json`.
  */
 enum class LocalAppKind(val tag: String, val prefix: String, val remindsOnIsland: Boolean) {
   Menu("taku-menu-app:", "taku-menu-app:org.agentos.localapp.menu.m", remindsOnIsland = false),

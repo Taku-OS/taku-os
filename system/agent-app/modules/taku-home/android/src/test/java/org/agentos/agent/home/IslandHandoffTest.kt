@@ -1,6 +1,8 @@
 package org.agentos.agent.home
 
 import org.agentos.agent.home.assistant.*
+import org.agentos.localapp.LocalAppKind
+import org.agentos.localapp.LocalAppReceipt
 import org.junit.Assert.*
 import org.junit.Test
 

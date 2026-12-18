@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 repo=../..
 source "$repo/scripts/android-env.sh"
 source "$repo/scripts/compile-jvm.sh"
+source "$repo/scripts/task-broker.sh"
 
 JSON_JAR="$repo/out/jev-magpie-host/json-20240303.jar"
 if [ ! -f "$JSON_JAR" ] && [ -f "$repo/out/ime-replies-host/json-20240303.jar" ]; then
@@ -34,5 +35,5 @@ trap 'rm -rf "$work"' EXIT
 compile_jvm "$work/classes" "$JSON_JAR:$ANDROID_JAR:out/broker-classes.jar" \
   "-Xfriend-paths=$PWD/out/broker-classes.jar" tests/multi-runtime/MultiRuntimeHostTest.kt
 
-"$JDK/bin/java" -cp "$work/classes:$JSON_JAR:out/broker-classes.jar:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR" \
+"$JDK/bin/java" -cp "$work/classes:$JSON_JAR:out/broker-classes.jar:$TASK_BROKER_LIBRARIES:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR" \
   org.agentos.lab.MultiRuntimeHostTest "$@"
