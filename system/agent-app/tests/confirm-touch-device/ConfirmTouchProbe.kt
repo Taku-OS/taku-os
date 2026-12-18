@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
@@ -39,6 +40,7 @@ class ConfirmTouchProbe : Instrumentation() {
   private var variant = "bill"
   private var metro = "http://127.0.0.1:8081"
   private var runId = ""
+  private var metroHostSaved = false
   private val report = JSONObject()
   private val scenarios = JSONArray()
   private lateinit var folder: File
@@ -49,6 +51,11 @@ class ConfirmTouchProbe : Instrumentation() {
     variant = arguments?.getString("variant") ?: variant
     metro = arguments?.getString("metro") ?: metro
     runId = arguments?.getString("runId") ?: "manual-${System.currentTimeMillis()}"
+    // React Native's DevSupport loads the bundle from the host in the app's default preferences.
+    // Instrumentation.onCreate runs before the app's Application.onCreate, so it is set before
+    // anything in the app reads it.
+    metroHostSaved = targetContext.getSharedPreferences("${targetContext.packageName}_preferences", Context.MODE_PRIVATE)
+      .edit().putString(DEBUG_HOST_KEY, Uri.parse(metro).authority).commit()
     start()
   }
 
@@ -407,6 +414,7 @@ class ConfirmTouchProbe : Instrumentation() {
     check(targetContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
       "The target is not a debug build: install the assembleDebug TakuAgent from build.sh"
     }
+    check(metroHostSaved) { "Could not set the app's $DEBUG_HOST_KEY to $metro" }
     // Remove animations would drop the Details fade, which the fade scenario needs.
     check((0 until scales.length()).all { scales.getDouble(scales.names()!!.getString(it)) > 0 }) {
       "Animations are off ($scales): set animator_duration_scale and transition_animation_scale to 1"
@@ -416,11 +424,9 @@ class ConfirmTouchProbe : Instrumentation() {
     uiAutomation.serviceInfo = info
   }
 
-  /** Opens the shot through the dev client: JS from Metro, no dev menu FAB or onboarding over it. */
+  /** Opens the shot, its JS loaded from the Metro set in onCreate. */
   private fun launch() {
-    val url = Uri.parse("taku-agent://components").buildUpon().appendQueryParameter("confirm", variant)
-      .appendQueryParameter("__expo_url", metro).appendQueryParameter("__expo_disable_fab", "1")
-      .appendQueryParameter("__expo_disable_onboarding", "1").appendQueryParameter("__expo_disable_auto_launch", "1").build()
+    val url = Uri.parse("taku-agent://components").buildUpon().appendQueryParameter("confirm", variant).build()
     targetContext.startActivity(Intent(Intent.ACTION_VIEW, url).setClassName(targetContext, "${targetContext.packageName}.MainActivity")
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
     val first = awaitShot("the shot from Metro", LAUNCH_TIMEOUT_MS) { true }
@@ -617,6 +623,7 @@ class ConfirmTouchProbe : Instrumentation() {
     const val POLL_MS = 60L
     const val WAIT_MS = 15_000L
     const val LAUNCH_TIMEOUT_MS = 240_000L
+    const val DEBUG_HOST_KEY = "debug_http_host"
     const val FADE_TOUCH_DELAY_MS = 20L
     const val SLIDE_TOUCH_DELAY_MS = 60L
     const val SIDEBAR_SETTLE_MS = 500L

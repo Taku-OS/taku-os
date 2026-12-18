@@ -32,14 +32,16 @@ device install -r -t "$OUT/ConfirmTouchProbe.apk"
 settings=(global:animator_duration_scale global:transition_animation_scale secure:show_ime_with_hard_keyboard)
 previous=()
 for entry in "${settings[@]}"; do previous+=("$(device shell settings get "${entry%%:*}" "${entry#*:}" | tr -d '\r')"); done
+# Only what this run set up is undone: a refused port leaves another run's reverse in place.
 METRO=
+REVERSED=
 restore() {
   for i in "${!settings[@]}"; do
     entry=${settings[$i]}
     if [ "${previous[$i]}" = null ]; then device shell settings delete "${entry%%:*}" "${entry#*:}" >/dev/null
     else device shell settings put "${entry%%:*}" "${entry#*:}" "${previous[$i]}"; fi
   done
-  device reverse --remove "tcp:$PORT" 2>/dev/null || true
+  [ -z "$REVERSED" ] || device reverse --remove "tcp:$PORT" 2>/dev/null || true
   [ -z "$METRO" ] || kill "$METRO" 2>/dev/null || true
 }
 trap restore EXIT
@@ -50,7 +52,7 @@ for entry in "${settings[@]}"; do device shell settings put "${entry%%:*}" "${en
 listening() { { lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null || true; } | sort -u | tr '\n' ' ' | sed 's/ $//'; }
 holder=$(listening)
 [ -z "$holder" ] || { echo "Port $PORT is held by PID $holder: free it or set METRO_PORT to a free port." >&2; exit 1; }
-(cd "$APP" && CI=1 EXPO_NO_TELEMETRY=1 exec node node_modules/expo/bin/cli start --dev-client --localhost --port "$PORT") > "$OUT/metro.log" 2>&1 &
+(cd "$APP" && CI=1 EXPO_NO_TELEMETRY=1 exec node node_modules/expo/bin/cli start --localhost --port "$PORT") > "$OUT/metro.log" 2>&1 &
 METRO=$!
 ready=
 for _ in $(seq 120); do
@@ -66,6 +68,7 @@ root=$(curl -fsS -D - -o /dev/null "http://127.0.0.1:$PORT/status" | tr -d '\r' 
 root=$(python3 -c 'import os, sys, urllib.parse; print(os.path.realpath(urllib.parse.unquote(sys.argv[1])) if sys.argv[1] else "")' "$root")
 [ "$root" = "$APP_ROOT" ] || { echo "Metro on port $PORT serves '${root:-unknown}', not $APP_ROOT." >&2; exit 1; }
 device reverse "tcp:$PORT" "tcp:$PORT"
+REVERSED=1
 
 failed=0
 for variant in "${variants[@]}"; do

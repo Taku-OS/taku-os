@@ -10,7 +10,7 @@ counter. No gateway, account, broker or paid service is involved.
 
 The shot exists only in development builds. A release bundle folds `__DEV__` to false and
 drops it (`src/app/components.tsx`), so the probe needs the **debug** TakuAgent
-(`assembleDebug`). It loads its JavaScript from Metro through the dev client.
+(`assembleDebug`). It loads its JavaScript from Metro through React Native's own DevSupport.
 
 ## What it checks
 
@@ -53,6 +53,10 @@ acceptance.
   a debug-keystore build cannot replace it. `run.sh` refuses such a device.
 - A phone profile at least about 900 dp tall (for example Pixel 9: 1080 × 2424 at 420 dpi).
   The bill card with Details open must fit between the probe line and the composer.
+- `system/agent-app/node_modules` installed with its install scripts (`npm ci`):
+  `react-native-enriched-markdown` downloads its tree-sitter grammars at install, and the build
+  stops without them. If they were skipped, run `npm rebuild react-native-enriched-markdown` in
+  `system/agent-app`.
 - Kotlin compiler, as `scripts/kotlin-env.sh` finds it: `TAKU_KOTLINC`, `kotlinc` on the
   path, or `kotlin-compiler-2.3.20.zip` extracted to `out/toolchains/kotlin-2.3.20/`.
 - No network service. Metro runs on the host and reaches the emulator through `adb reverse`.
@@ -67,20 +71,24 @@ SERIAL=emulator-5560 bash system/agent-app/tests/confirm-touch-device/run.sh
 ```
 
 `build.sh` runs the release script's preparation and the Expo prebuild, then builds
-`:app:assembleDebug`. Gradle signs the APK with the Expo template's
-`android/app/debug.keystore`. It then compiles the probe and signs it with that same
-keystore, and fails if the two certificates differ, because Android instruments an app only
-from an APK with the app's certificate. `build.sh app` and `build.sh probe` build one part.
+`:app:assembleDebug` without Expo's dev client (`without-dev-client.init.gradle` excludes
+`expo-dev-client`, `expo-dev-launcher`, `expo-dev-menu` and `expo-dev-menu-interface` from
+autolinking). The dev client's launcher and dev menu read the app's ReactHost by reflection as
+React Native's `ReactHostImpl`; the app's ReactHost is `TakuReactHost`, which wraps one, so the
+dev menu throws as soon as `MainActivity` starts. The release build is not touched. Gradle signs
+the APK with the Expo template's `android/app/debug.keystore`. `build.sh` then compiles the probe
+and signs it with that same keystore, and fails if the two certificates differ, because Android
+instruments an app only from an APK with the app's certificate. `build.sh app` and `build.sh probe` build one part.
 
 `run.sh` installs both APKs on `$SERIAL`. It turns animations on and lets the soft keyboard
 show beside a hardware one, restoring the previous values on exit. The Details fade needs
 animations; with Remove animations on, the shot would have no fade. It starts Metro
-(`expo start --dev-client --localhost`) on a free port, or on `METRO_PORT` if set, and refuses
+(`expo start --localhost`) on a free port, or on `METRO_PORT` if set, and refuses
 a port that something else already holds. Before the app loads anything it checks that the port's
 only listener is the Metro it started and that `/status` names this worktree's
 `system/agent-app` in `X-React-Native-Project-Root`, so another worktree's Metro never serves the
-shot. It then reverses that port and runs the bill and batch cards (or the ones named:
-`run.sh bill`), each under a fresh run id:
+shot. It then reverses that port (on exit it removes only a reverse it made itself) and runs the
+bill and batch cards (or the ones named: `run.sh bill`), each under a fresh run id:
 
 ```sh
 adb -s $SERIAL shell am instrument -w -e variant bill -e metro http://127.0.0.1:$PORT \
@@ -94,11 +102,10 @@ and an `INSTRUMENTATION_CODE`. The report's `runId` and card must match, and the
 with the report (`-1` exactly when every check passed), so an earlier run's report never passes
 for this one.
 
-The probe opens
-`taku-agent://components?confirm=bill&__expo_url=…&__expo_disable_fab=1&__expo_disable_onboarding=1&__expo_disable_auto_launch=1`.
-The dev client loads JavaScript from Metro without its launcher, floating button or onboarding
-sheet over the shot, and hands the app `taku-agent://components?confirm=bill`. The first load
-waits up to 240 s for Metro's first bundle.
+Before the app's own `onCreate`, the probe sets the app's `debug_http_host` preference to that
+Metro (`127.0.0.1:$PORT`), where React Native's DevSupport looks for the bundle. It then opens
+`taku-agent://components?confirm=bill`. The first load waits up to 240 s for Metro's first
+bundle.
 
 ## Results
 

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds what the Confirm touch probe runs, into out/confirm-touch/:
-#   app    TakuAgent-debug.apk: `assembleDebug`, so __DEV__ is on and the dev client loads its JS
-#          from Metro; Gradle signs it with the Expo template's android/app/debug.keystore.
+#   app    TakuAgent-debug.apk: `assembleDebug` without Expo's dev client (without-dev-client.init.gradle),
+#          so __DEV__ is on and React Native's DevSupport loads its JS from Metro; Gradle signs it
+#          with the Expo template's android/app/debug.keystore.
 #   probe  ConfirmTouchProbe.apk: the instrumentation for org.agentos.agent, signed with that same
 #          debug keystore (Android instruments an app only from an APK with the app's certificate).
 # With no argument it builds both, app first.
@@ -18,7 +19,8 @@ build_app() {
   (cd "$APP" && node scripts/export-reply-contract.ts && node scripts/build-voice-effects.cjs && node scripts/patch-enriched-markdown.cjs \
     && CI=1 EXPO_NO_TELEMETRY=1 node node_modules/expo/bin/cli prebuild --platform android --no-install)
   printf 'sdk.dir=%s\n' "$SDK" > "$APP/android/local.properties"
-  (cd "$APP/android" && ./gradlew :app:assembleDebug -PreactNativeArchitectures="${TAKU_AGENT_ARCHITECTURES:-arm64-v8a}" --console=plain)
+  (cd "$APP/android" && ./gradlew --init-script ../tests/confirm-touch-device/without-dev-client.init.gradle :app:assembleDebug \
+    -PreactNativeArchitectures="${TAKU_AGENT_ARCHITECTURES:-arm64-v8a}" --console=plain)
   mkdir -p "$OUT"
   cp "$APP/android/app/build/outputs/apk/debug/app-debug.apk" "$OUT/TakuAgent-debug.apk"
 }
