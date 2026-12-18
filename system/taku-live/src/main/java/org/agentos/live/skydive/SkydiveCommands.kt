@@ -17,6 +17,9 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+/** Text a model types that starts with this is a command for the phone. Text from anywhere else must not carry it. */
+internal const val LOCAL_COMMAND = "@taku"
+
 internal sealed interface ScreenCommand {
     data class Draw(
         val ink: SkydiveInk,
@@ -84,7 +87,16 @@ internal class SkydiveCommands(
     }
 
     /** Commands aimed at coordinates are only valid for a frame captured after the last input. */
-    fun needsFrame(command: JsonObject): Boolean = command.str("type") in POINTER_COMMANDS || localVerb(command)?.startsWith("zoom") == true
+    fun needsFrame(command: JsonObject): Boolean =
+        when (command.str("type")) {
+            in POINTER_COMMANDS -> true
+            // Letting go of a key touches nothing.
+            "computer.release" -> dragStart != null
+            else -> localVerb(command)?.startsWith("zoom") == true
+        }
+
+    /** Goes by a name, wherever the user is. No picture can be too old for that. */
+    fun isOpen(command: JsonObject): Boolean = localVerb(command) == "open"
 
     /** Speech is a reply, not an action: like ink, it does not depend on what happened to the commands before it. */
     fun isSpeech(command: JsonObject): Boolean = localVerb(command) == "say"
@@ -249,12 +261,12 @@ internal class SkydiveCommands(
             }
         }
 
-    /** The request after "@ff", or null for text meant for the focused field. */
+    /** The request after "@taku", or null for text meant for the focused field. */
     private fun localAction(value: String): String? {
         val trimmed = value.trim()
-        if (!localActions || !trimmed.startsWith("@ff", ignoreCase = true)) return null
-        if (trimmed.length > 3 && !trimmed[3].isWhitespace()) return null
-        return trimmed.drop(3).trim()
+        if (!localActions || !trimmed.startsWith(LOCAL_COMMAND, ignoreCase = true)) return null
+        val request = trimmed.drop(LOCAL_COMMAND.length)
+        return request.trim().takeIf { request.isEmpty() || request.first().isWhitespace() }
     }
 
     private fun verb(request: String) = request.takeWhile { !it.isWhitespace() }.lowercase()
@@ -268,18 +280,18 @@ internal class SkydiveCommands(
             missing: String,
         ): String {
             if (rest.isEmpty()) throw SkydiveRejected(missing)
-            if (rest.length > limit) throw SkydiveRejected("@ff $verb is limited to $limit characters")
+            if (rest.length > limit) throw SkydiveRejected("@taku $verb is limited to $limit characters")
             return rest
         }
         return when (verb) {
-            "open" -> ScreenCommand.Open(argument(80, "@ff open needs an app name"))
-            "say" -> ScreenCommand.Say(argument(1_000, "@ff say needs the words to speak"))
-            "task" -> ScreenCommand.Task(argument(ScreenPrimitives.MAX_TEXT, "@ff task needs a prompt"))
+            "open" -> ScreenCommand.Open(argument(80, "@taku open needs an app name"))
+            "say" -> ScreenCommand.Say(argument(1_000, "@taku say needs the words to speak"))
+            "task" -> ScreenCommand.Task(argument(ScreenPrimitives.MAX_TEXT, "@taku task needs a prompt"))
             "look" -> {
                 if (rest.isNotEmpty()) {
                     val point = rest.trim('(', ')').split(',', ' ').filter(String::isNotBlank).map { it.toDoubleOrNull() }
-                    if (point.size != 2) throw SkydiveRejected("@ff look needs one x,y point")
-                    cursor = imagePoint(point[0], point[1]) ?: throw SkydiveRejected("off-screen @ff look point")
+                    if (point.size != 2) throw SkydiveRejected("@taku look needs one x,y point")
+                    cursor = imagePoint(point[0], point[1]) ?: throw SkydiveRejected("off-screen @taku look point")
                 }
                 ScreenCommand.Look(cursor)
             }
@@ -302,7 +314,7 @@ internal class SkydiveCommands(
                 body == "zoom-in" || body.startsWith("zoom-in ") -> true to body.removePrefix("zoom-in").trim()
                 body == "zoom out" || body.startsWith("zoom out ") -> false to body.removePrefix("zoom out").trim()
                 body == "zoom-out" || body.startsWith("zoom-out ") -> false to body.removePrefix("zoom-out").trim()
-                else -> throw SkydiveRejected("unknown @ff command")
+                else -> throw SkydiveRejected("unknown @taku command")
             }
         val tokens =
             rest
@@ -316,22 +328,22 @@ internal class SkydiveCommands(
         for (token in tokens) {
             when (token) {
                 "small" -> {
-                    if (scale != null) throw SkydiveRejected("duplicate @ff zoom size")
+                    if (scale != null) throw SkydiveRejected("duplicate @taku zoom size")
                     scale = PinchScale.SMALL
                 }
 
                 "medium" -> {
-                    if (scale != null) throw SkydiveRejected("duplicate @ff zoom size")
+                    if (scale != null) throw SkydiveRejected("duplicate @taku zoom size")
                     scale = PinchScale.MEDIUM
                 }
 
                 "large" -> {
-                    if (scale != null) throw SkydiveRejected("duplicate @ff zoom size")
+                    if (scale != null) throw SkydiveRejected("duplicate @taku zoom size")
                     scale = PinchScale.LARGE
                 }
 
                 else -> {
-                    val number = token.toDoubleOrNull()?.takeIf { it.isFinite() } ?: throw SkydiveRejected("unsupported @ff zoom argument")
+                    val number = token.toDoubleOrNull()?.takeIf { it.isFinite() } ?: throw SkydiveRejected("unsupported @taku zoom argument")
                     numbers += number
                 }
             }
@@ -343,11 +355,11 @@ internal class SkydiveCommands(
                 }
 
                 2 -> {
-                    imagePoint(numbers[0], numbers[1]) ?: throw SkydiveRejected("off-screen @ff zoom center")
+                    imagePoint(numbers[0], numbers[1]) ?: throw SkydiveRejected("off-screen @taku zoom center")
                 }
 
                 else -> {
-                    throw SkydiveRejected("invalid @ff zoom coordinates")
+                    throw SkydiveRejected("invalid @taku zoom coordinates")
                 }
             }
         return pinch(zoomIn, centerImage, scale ?: PinchScale.MEDIUM)
@@ -604,7 +616,7 @@ internal class SkydiveCommands(
         const val INNER_SPAN_FRACTION = 0.44
         val SQRT_HALF = sqrt(0.5)
         val OTHER_BUTTONS = setOf("right", "middle")
-        val POINTER_COMMANDS = setOf("computer.click", "computer.scroll", "computer.drag", "computer.release")
+        val POINTER_COMMANDS = setOf("computer.click", "computer.scroll", "computer.drag")
         val CHORDS = setOf("computer.text", "computer.press", "computer.hotkey", "computer.hold", "computer.release")
 
         /** A held key changes nothing about these. */

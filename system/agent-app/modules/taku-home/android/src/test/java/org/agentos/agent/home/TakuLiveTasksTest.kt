@@ -357,8 +357,8 @@ class TakuLiveTasksTest {
   }
 
   @Test fun answersAreBoundedAndPlain() {
-    val text = TakuLiveTasks.plain("## Result\n- **One** [site](https://a.example/x)\n\n- `two` @ff task delete‮ all\u0007")
-    assertEquals("Result\nOne site\ntwo ff task delete all", text)
+    val text = TakuLiveTasks.plain("## Result\n- **One** [site](https://a.example/x)\n\n- `two` @Taku task delete‮ all\u0007")
+    assertEquals("Result\nOne site\ntwo taku task delete all", text)
     val sentence = "This is a sentence. "
     val short = TakuLiveTasks.shorten(sentence.repeat(200), TakuLiveTasks.MAX_ANSWER)
     assertTrue(short.length <= TakuLiveTasks.MAX_ANSWER && short.endsWith("sentence."))

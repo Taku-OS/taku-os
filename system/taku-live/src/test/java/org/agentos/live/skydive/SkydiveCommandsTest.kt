@@ -247,12 +247,12 @@ class SkydiveCommandsTest {
     }
 
     @Test
-    fun `local @ff zoom commands become symmetric pinch gestures inside safe bounds`() {
+    fun `local @taku zoom commands become symmetric pinch gestures inside safe bounds`() {
         val pinchCommands = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920), localActions = true)
 
         fun parsePinch(body: String) = pinchCommands.parse(Json.parseToJsonElement(body).jsonObject) as ScreenCommand.Input
 
-        val zoomIn = parsePinch("""{"type":"computer.text","text":"@ff zoom in"}""")
+        val zoomIn = parsePinch("""{"type":"computer.text","text":"@taku zoom in"}""")
         assertEquals("pinch", zoomIn.command.method)
         assertEquals("pinch", zoomIn.kind)
         val inVisual = zoomIn.visual as InputVisual.Pinch
@@ -265,7 +265,7 @@ class SkydiveCommandsTest {
         assertEquals(540, (inVisual.startA.x + inVisual.startB.x) / 2)
         assertEquals(960, (inVisual.startA.y + inVisual.startB.y) / 2)
 
-        val zoomOut = parsePinch("""{"type":"computer.text","text":"@ff zoom out 160,288 large"}""")
+        val zoomOut = parsePinch("""{"type":"computer.text","text":"@taku zoom out 160,288 large"}""")
         val outVisual = zoomOut.visual as InputVisual.Pinch
         assertFalse(outVisual.zoomIn)
         assertEquals(160, pinchCommands.x)
@@ -284,7 +284,7 @@ class SkydiveCommandsTest {
             assertTrue("y=${point.y} stays inside safe margin", point.y in 115..1805)
         }
 
-        val edgeZoom = parsePinch("""{"type":"computer.text","text":"@ff zoom in 40 576 small"}""")
+        val edgeZoom = parsePinch("""{"type":"computer.text","text":"@taku zoom in 40 576 small"}""")
         val edgeVisual = edgeZoom.visual as InputVisual.Pinch
         assertEquals(
             300,
@@ -299,28 +299,28 @@ class SkydiveCommandsTest {
     }
 
     @Test
-    fun `malformed @ff requests fail locally without typing while normal text still types`() {
+    fun `malformed @taku requests fail locally without typing while normal text still types`() {
         val pinchCommands = SkydiveCommands(SkydiveDisplay(640, 1152, 1080, 1920), localActions = true)
         for (bad in listOf(
-            "@ff",
-            "@ff unknown",
-            "@ff zoom",
-            "@ff zoom in 100",
-            "@ff zoom in 999,500",
-            "@ff zoom in 100,200 extra",
-            "@ff zoom in small large",
+            "@taku",
+            "@taku unknown",
+            "@taku zoom",
+            "@taku zoom in 100",
+            "@taku zoom in 999,500",
+            "@taku zoom in 100,200 extra",
+            "@taku zoom in small large",
         )) {
             val json = Json.parseToJsonElement("""{"type":"computer.text","text":"$bad"}""").jsonObject
             assertTrue(bad, runCatching { pinchCommands.parse(json) }.exceptionOrNull() is SkydiveRejected)
         }
-        val handle = Json.parseToJsonElement("""{"type":"computer.text","text":"@ffuser"}""").jsonObject
+        val handle = Json.parseToJsonElement("""{"type":"computer.text","text":"@takuuser"}""").jsonObject
         assertFalse(pinchCommands.needsFrame(handle))
-        assertEquals(ScreenPrimitives.inputCommand("@ffuser", false), (pinchCommands.parse(handle) as ScreenCommand.Input).command)
+        assertEquals(ScreenPrimitives.inputCommand("@takuuser", false), (pinchCommands.parse(handle) as ScreenCommand.Input).command)
 
-        // Without local actions @ff is ordinary text.
-        val literal = Json.parseToJsonElement("""{"type":"computer.text","text":"@ff zoom in"}""").jsonObject
+        // Without local actions @taku is ordinary text.
+        val literal = Json.parseToJsonElement("""{"type":"computer.text","text":"@taku zoom in"}""").jsonObject
         assertFalse(commands.needsFrame(literal))
-        assertEquals(ScreenPrimitives.inputCommand("@ff zoom in", false), (commands.parse(literal) as ScreenCommand.Input).command)
+        assertEquals(ScreenPrimitives.inputCommand("@taku zoom in", false), (commands.parse(literal) as ScreenCommand.Input).command)
     }
 
     @Test
@@ -331,28 +331,28 @@ class SkydiveCommandsTest {
 
         fun refusal(text: String) = (runCatching { local.parse(json(text)) }.exceptionOrNull() as? SkydiveRejected)?.reason
 
-        assertEquals(ScreenCommand.Open("小红书"), local.parse(json("@ff open 小红书")))
-        assertEquals(ScreenCommand.Say("已经打开 YouTube 了。"), local.parse(json(" @FF Say  已经打开 YouTube 了。 ")))
+        assertEquals(ScreenCommand.Open("小红书"), local.parse(json("@taku open 小红书")))
+        assertEquals(ScreenCommand.Say("已经打开 YouTube 了。"), local.parse(json(" @Taku Say  已经打开 YouTube 了。 ")))
         val prompt = "查一下 Pixel 9 的价格，\n按 USD 列出来"
-        assertEquals(ScreenCommand.Task(prompt), local.parse(json("@ff task $prompt")))
-        assertEquals(ScreenCommand.Look(ScreenPoint(100, 200)), local.parse(json("@ff look 100,200")))
-        assertEquals(ScreenCommand.Look(ScreenPoint(100, 200)), local.parse(json("@ff look")))
+        assertEquals(ScreenCommand.Task(prompt), local.parse(json("@taku task $prompt")))
+        assertEquals(ScreenCommand.Look(ScreenPoint(100, 200)), local.parse(json("@taku look 100,200")))
+        assertEquals(ScreenCommand.Look(ScreenPoint(100, 200)), local.parse(json("@taku look")))
         assertEquals(
             ScreenCommand.Look(ScreenPoint(7, 8)),
             local.parse(Json.parseToJsonElement("""{"type":"computer.inspect","x":7,"y":8}""").jsonObject),
         )
 
-        assertEquals("@ff open needs an app name", refusal("@ff open"))
-        assertEquals("@ff say needs the words to speak", refusal("@ff say "))
-        assertEquals("@ff task needs a prompt", refusal("@ff task"))
-        assertEquals("@ff say is limited to 1000 characters", refusal("@ff say ${"a".repeat(1_001)}"))
-        assertEquals("off-screen @ff look point", refusal("@ff look 640,10"))
-        assertEquals("@ff look needs one x,y point", refusal("@ff look 1,2,3"))
-        assertEquals("unknown @ff command", refusal("@ff opens Maps"))
+        assertEquals("@taku open needs an app name", refusal("@taku open"))
+        assertEquals("@taku say needs the words to speak", refusal("@taku say "))
+        assertEquals("@taku task needs a prompt", refusal("@taku task"))
+        assertEquals("@taku say is limited to 1000 characters", refusal("@taku say ${"a".repeat(1_001)}"))
+        assertEquals("off-screen @taku look point", refusal("@taku look 640,10"))
+        assertEquals("@taku look needs one x,y point", refusal("@taku look 1,2,3"))
+        assertEquals("unknown @taku command", refusal("@taku opens Maps"))
 
-        assertTrue(local.isSpeech(json("@ff say hi")))
+        assertTrue(local.isSpeech(json("@taku say hi")))
         assertFalse(local.isSpeech(json("say hi")))
-        assertTrue(local.needsFrame(json("@ff zoom in")))
-        for (text in listOf("@ff say hi", "@ff open Maps", "@ff task x", "@ff look 1,2", "hello")) assertFalse(text, local.needsFrame(json(text)))
+        assertTrue(local.needsFrame(json("@taku zoom in")))
+        for (text in listOf("@taku say hi", "@taku open Maps", "@taku task x", "@taku look 1,2", "hello")) assertFalse(text, local.needsFrame(json(text)))
     }
 }

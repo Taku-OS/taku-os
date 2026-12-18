@@ -98,7 +98,7 @@
     "system/audio-engine/src/org/agentos/audio/LiveScreenPolicySource.kt": "2b454bf066d344ea128d72bd26c1ea928168b817f7bfa5d7cf4df8f97e34b25f",
     "system/audio-engine/src/org/agentos/audio/LiveSecureMask.kt": "a26a5a69f0e6e88d24f681c40c5cfb2fcb5456c9094ce91edb2778b1cec1fee2",
     "system/audio-engine/src/org/agentos/audio/LiveVideoIo.kt": "cf02512d890eb19bc33a2d03aa40fb227760433617d843457f0253485ce6f8e4",
-    "system/audio-engine/src/org/agentos/audio/LocalSynthesizer.kt": "287ff6118a4be3337cdd36fe60d59d0d405cb4823c4399b0767bd95c8fb55012",
+    "system/audio-engine/src/org/agentos/audio/LocalSynthesizer.kt": "770c1346de03a53cbc94684999b927880ebf582807b83238b1f78d8ca5e8ea83",
     "system/audio-engine/src/org/agentos/audio/MediaTranslationActivity.kt": "c3b5fc0bc1b963f30bd9ee3d49cd0f1c753ed2589e3724ad0789650309986caa",
     "system/audio-engine/src/org/agentos/audio/MediaTranslationController.kt": "626a46476a9b2828ae2fc29db38e3d6a1c9a00d800b63afbb24630b532d38baf",
     "system/audio-engine/src/org/agentos/audio/MediaTranslationDriver.kt": "bd336e590558a21367754b8c03f1ab62dc7f6a6edf93c3201852368f1b9fc355",
@@ -117,6 +117,7 @@
     "system/audio-engine/src/org/agentos/audio/StreamingPlayback.kt": "890b8e5a72ecaaaf64281872895f6a447a16cc1f087ce5b364e85716ef42bb31",
     "system/audio-engine/src/org/agentos/audio/StreamingRecognizer.kt": "ae7f223ca15caa8b0df75c5b566a2be9e2b0b8850646791d3609d35a334c9665",
     "system/audio-engine/src/org/agentos/audio/StreamingTranslation.kt": "a4549a0764c38acb97337ec24c614fb416aed83bd7148e44e0622c0a1bc83480",
+    "system/audio-engine/src/org/agentos/audio/TimeStretch.kt": "bd2e6cfa75394c936842934f659342e972c9454520d66b5da1cd02e3dc767f35",
     "system/audio-engine/src/org/agentos/audio/TranslationEntryOverlay.kt": "450942d8ed6fd186557184dbe36607494e29113adf2125e6b27adb084531b5dd",
     "system/audio-engine/src/org/agentos/audio/TranslationOverlayService.kt": "be85331248ba542d12e36f72a59041fd7ebce5651593838687d9524581409629",
     "system/audio-engine/src/org/agentos/audio/Uninterruptible.kt": "3ba34977f2456dced91e3d71598ea4cc95b4f6dcf67750eeb48bc69d8772b794",
@@ -135,7 +136,7 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "75dcb930a44d963f3b7e3a3b1aaea15e35059aeabe3cd15f9b6df37774c9ff72",
+      "sha256": "6eefa632695d078d05b4179152ff1bc9acd6834dd2d68afed53d3e4538b5ee42",
       "bytes": 165120643
     },
     {
@@ -2137,7 +2138,7 @@
     "assets/matcha/phone-zh.fst": "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7",
     "assets/matcha/tokens.txt": "77fee8e5e5dd96b3547119e6159292c648e99e065c54c97777722e3ce710b9a4",
     "assets/matcha/vocos-16khz-univ.onnx": "b599142a1fb8ff03de3e84ac35ff537c619e56f4267a6fe894851a42844acf9e",
-    "classes.dex": "7f05dc918044c698449f71a810f1889c72f5e8558e6be47d1f9c9fb13288c24f",
+    "classes.dex": "bc4f93ce197d8abaad93bf61e0d9c8eb39ef5dd830dff960af5a09efc33b63fb",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",

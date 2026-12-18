@@ -52,7 +52,7 @@ class SkydiveSignalingTest {
                 .contains("\"ink\""),
         )
         assertTrue(session.str("context").orEmpty().contains(SkydivePrompts.LIVE_IN_APP))
-        assertFalse(session.str("context").orEmpty().contains("@ff zoom in"))
+        assertFalse(session.str("context").orEmpty().contains("@taku zoom in"))
     }
 
     @Test
@@ -68,17 +68,17 @@ class SkydiveSignalingTest {
                 .orEmpty()
 
         val bare = context(SkydiveAbilities())
-        assertFalse(bare.contains("@ff"))
+        assertFalse(bare.contains("@taku"))
         assertTrue(bare.contains(SkydivePrompts.LIVE_MUTE))
         assertTrue(bare.contains(SkydivePrompts.LIVE_OVERLAY))
 
         val mute = context(SkydiveAbilities(localActions = true))
-        for (request in listOf("@ff open", "@ff look", "@ff task", "@ff zoom in", "@ff zoom out")) assertTrue(request, mute.contains(request))
-        assertFalse(mute.contains("@ff say"))
+        for (request in listOf("@taku open", "@taku look", "@taku task", "@taku zoom in", "@taku zoom out")) assertTrue(request, mute.contains(request))
+        assertFalse(mute.contains("@taku say"))
         assertTrue(mute.contains(SkydivePrompts.LIVE_MUTE))
 
         val full = context(SkydiveAbilities(localActions = true, speech = true))
-        assertTrue(full.contains("@ff say"))
+        assertTrue(full.contains("@taku say"))
         assertTrue(full.contains(SkydivePrompts.LIVE_DRAWING))
         assertTrue(full.contains("be quiet by default"))
         // Speech has its own rules for when to answer.

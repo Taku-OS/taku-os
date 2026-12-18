@@ -57,6 +57,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.net.toUri
+import android.text.format.DateUtils
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.delay
+import org.agentos.live.recording.RecordingState
 import org.agentos.live.SessionUiState
 import org.agentos.live.auth.ChatGptAccount
 import org.agentos.live.auth.SignInState
@@ -86,6 +91,7 @@ internal data class PanelState(
     /** Agreed; waiting out a second tap. */
     val starting: Boolean = false,
     val previewing: Boolean = false,
+    val recording: RecordingState = RecordingState.Off,
 ) {
     /** The chosen backend has what it bills, if it bills anything. */
     val hasAccount get() =
@@ -151,6 +157,10 @@ internal interface PanelActions {
     /** In yuan, 0 for none. */
     fun setDailyLimit(yuan: Int)
 
+    fun setRecordSession(on: Boolean)
+
+    fun setFishWhole(on: Boolean)
+
     fun togglePreview()
 
     fun setEffort(effort: String)
@@ -191,7 +201,7 @@ internal fun TakuLivePanel(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     when {
-                        state.session.active -> Running(state.session, actions)
+                        state.session.active -> Running(state, actions)
                         !state.hasAccount || !state.screenReady -> Setup(state, actions)
                         else -> Ready(state, actions)
                     }
@@ -244,9 +254,10 @@ private fun Ready(
 
 @Composable
 private fun Running(
-    session: SessionUiState,
+    state: PanelState,
     actions: PanelActions,
 ) {
+    val session = state.session
     val connecting = session.phase == SessionPhase.CONNECTING
     StartOrb(
         mode = if (connecting) OrbMode.BUSY else OrbMode.PAUSED,
@@ -257,9 +268,29 @@ private fun Running(
         title = if (connecting) "正在连接" else "已暂停",
         detail = if (connecting) "连震两下后就可以说话" else "点一下回到应用，继续共享画面和声音",
     )
+    (state.recording as? RecordingState.Running)?.let { Filming(it.since) }
     Spacer(Modifier.size(TakuSpacing.xl))
     PanelButton("结束会话", actions::end, style = PanelButtonStyle.QUIET)
     Outcome(session)
+}
+
+/** The session is being filmed, and for how long. */
+@Composable
+private fun Filming(since: Long) {
+    val seconds by produceState(0L, since) {
+        while (true) {
+            value = maxOf(0, System.currentTimeMillis() - since) / 1_000
+            delay(1_000)
+        }
+    }
+    Row(
+        Modifier.padding(top = TakuSpacing.lg),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm),
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(TakuTheme.colors.accentDestructive))
+        PanelText("录屏中 ${DateUtils.formatElapsedTime(seconds)}", TakuTheme.type.bodyMd, color = TakuTheme.colors.textTertiary)
+    }
 }
 
 @Composable

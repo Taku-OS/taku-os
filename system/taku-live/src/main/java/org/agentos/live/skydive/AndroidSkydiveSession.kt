@@ -78,10 +78,12 @@ internal class AndroidSkydiveSession(
     private var glow: WorkingGlowOverlay? = null
 
     @Volatile private var detail: ScreenDetail? = null
-    private lateinit var display: SkydiveDisplay
+    @Volatile private lateinit var display: SkydiveDisplay
     @Volatile private lateinit var peer: ModelLink
     var markCount = 0
         private set
+    /** What a recording of the session can hear. */
+    val sound: SoundTap? get() = model.sound
     val hasMicSignal get() = model.level.hasSignal && frameFor != null && !isMicrophoneMuted
     // Decided once: the model is told at the start what this session can do.
     private val speech = settings.current.speech && TakuLiveVoice.unavailable(app) == null
@@ -122,6 +124,8 @@ internal class AndroidSkydiveSession(
     override val requiresFrameTime get() = true
     override val aimedWithinMs get() = model.aimedWithinMs
 
+    override fun phoneTime(captured: Long) = peer.phoneTime(captured)
+
     @Volatile private var inputGeneration = 0L
 
     @Volatile private var sentGeneration = -1L
@@ -158,6 +162,7 @@ internal class AndroidSkydiveSession(
     }
 
     override val touches = Channel<Long>(Channel.CONFLATED)
+    override val turns = Channel<ScreenTurn>(Channel.UNLIMITED)
 
     override fun takenOver() = peer.takenOver()
 
@@ -244,7 +249,9 @@ internal class AndroidSkydiveSession(
 
     /** Main thread. */
     private fun applyMicrophone() {
-        if (::peer.isInitialized) peer.listen(frameFor != null && microphoneProblem == null)
+        val listening = frameFor != null && microphoneProblem == null
+        model.sound?.open = listening
+        if (::peer.isInitialized) peer.listen(listening)
     }
 
     private fun voice(): TakuLiveVoice =
@@ -412,7 +419,7 @@ internal class AndroidSkydiveSession(
 
     override suspend fun stream(): Unit =
         withContext(Dispatchers.Default) {
-            val video = ScreenVideo(display)
+            var video = ScreenVideo(display)
             withContext(Dispatchers.Main.immediate) { screen.watch { touches.trySend(it) } }
             val pauses =
                 launch(Dispatchers.Main.immediate) {
@@ -422,7 +429,7 @@ internal class AndroidSkydiveSession(
                         }
                     }
                 }
-            var missedFrame = false
+            var blindSince: Long? = null
             try {
                 while (isActive) {
                     val background = backgroundSince.value ?: backgroundSince.filterNotNull().first()
@@ -438,12 +445,13 @@ internal class AndroidSkydiveSession(
                             throw error
                         } catch (error: CaptureRejected) {
                             if (backgroundSince.value != background) {
-                                missedFrame = false
+                                blindSince = null
                                 continue
                             }
                             if (error.secure) throw SkydiveFailure("此应用不允许共享画面。")
-                            if (missedFrame) throw SkydiveFailure("系统连续两次无法获取画面。")
-                            missedFrame = true
+                            // A window that opens or a phone that turns spoils every picture until it is done.
+                            val since = blindSince ?: started.also { blindSince = it }
+                            if (started - since > BLIND_MS) throw SkydiveFailure("系统一直无法提供画面。")
                             frameFor = null
                             delay(400)
                             continue
@@ -451,11 +459,15 @@ internal class AndroidSkydiveSession(
                             if (backgroundSince.value != background) continue
                             throw SkydiveFailure("无法继续读取主屏，会话已停止。")
                         }
-                    missedFrame = false
+                    blindSince = null
                     frame.use {
                         currentCoroutineContext().ensureActive()
                         checkScreen()
-                        if (it.display != display) throw SkydiveFailure("显示尺寸已改变，请重新开始会话。")
+                        if (it.display != display) {
+                            turned(it.display, takenAt)
+                            video.close()
+                            video = ScreenVideo(it.display)
+                        }
                         if (backgroundSince.value == background && inputGeneration == generation) {
                             val closeUp = it.closeUp?.let { image -> looking?.to(image) }
                             val (cells, columns) = it.cells()
@@ -484,6 +496,27 @@ internal class AndroidSkydiveSession(
                 }
             }
         }
+
+    /** Everything that was measured on the screen before is void, the session is not. The next picture has the new size. */
+    private suspend fun turned(
+        next: SkydiveDisplay,
+        takenAt: Long,
+    ) {
+        Log.i("TakuLive", "the screen is now ${next.screenWidth} x ${next.screenHeight}")
+        withContext(Dispatchers.Main.immediate) {
+            if (Build.VERSION.SDK_INT >= 26) inkOverlay?.close()
+            inkOverlay = null
+            inked.clear()
+            display = next
+        }
+        detail = null
+        cursor = null
+        aim = null
+        clearModelView()
+        synchronized(scenes) { scenes.clear() }
+        inputGeneration++
+        turns.trySend(ScreenTurn(next, takenAt, peer.turned(next)))
+    }
 
     override fun send(event: String) = peer.send(event)
 
@@ -632,6 +665,8 @@ internal class AndroidSkydiveSession(
 
         /** Touches refused one after the other because something moved. */
         const val MOST_LATE = 2
+
+        const val BLIND_MS = 5_000L
 
         /** For an app to describe itself, before a touch and while the finger is down. */
         const val FIRST_LOOK_MS = 400L

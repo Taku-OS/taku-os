@@ -45,6 +45,8 @@ import org.agentos.live.data.SpeechVoice
 import org.agentos.live.data.Spending
 import org.agentos.live.data.ThemeMode
 import org.agentos.live.local.LocalEndpoint
+import org.agentos.live.recording.RecordingFile
+import org.agentos.live.recording.RecordingState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.agentos.agent.home.design.TakuIcon
@@ -95,6 +97,9 @@ internal fun TakuLiveSettingsPanel(
                     SwitchRow(LONG_PRESS_TITLE, settings.longPressStart, actions::setLongPressStart)
                 }
                 Voice(state, actions)
+                Group("录屏", footnote = recordingStatus(state)) {
+                    SwitchRow("会话自动录屏（含人声）", settings.recordSession, actions::setRecordSession)
+                }
                 if (settings.backend == LiveBackend.SKYDIVE) {
                     Group("助手", footnote = "下次会话生效。") {
                         ChoiceRow("思考深度", TakuLiveSettings.EFFORTS.map { it to EFFORT_LABELS.getValue(it) }, settings.effort, actions::setEffort)
@@ -151,6 +156,9 @@ private fun Voice(
         Hairline()
         if (local) {
             ChoiceRow("语速", TakuLiveSettings.SPEECH_SPEEDS.map { it to "$it×" }, settings.speechSpeed, actions::setSpeechSpeed)
+            Hairline()
+        } else {
+            SwitchRow("整句缓冲防卡顿", settings.fishWhole, actions::setFishWhole, detail = "收完整句再播放，开口会晚一点")
             Hairline()
         }
         PanelRow(if (state.previewing) "停止试听" else "试听", onClick = actions::togglePreview) {
@@ -346,6 +354,20 @@ internal fun backendStatus(state: PanelState): String {
         }
     val sent = if (state.settings.liveMic) "主屏画面和${backend.voice}" else "主屏画面"
     return "${missing}会话时，${sent}会发送给${backend.spacedRecipient}。切换后下次会话生效。"
+}
+
+internal fun recordingStatus(state: PanelState): String {
+    val settings = state.settings
+    val last = state.recording
+    val problem =
+        when {
+            !settings.recordSession -> null
+            last is RecordingState.Failed -> "上次没有录成：${last.reason}。会话不受影响。"
+            last is RecordingState.Saved -> "上一段：${last.path.substringAfterLast('/')}。"
+            else -> null
+        }
+    val voice = if (settings.backend == LiveBackend.LOCAL) "用局域网模型时，麦克风由系统语音引擎使用，录不到任何声音。" else ""
+    return "${problem.orEmpty()}下次会话生效。每次开始时，系统会先问一次是否允许录屏，拒绝也不影响会话。录下整个屏幕、标注和你说的话，助手的声音只有麦克风收到的部分。结束后存到相册的 ${RecordingFile.DIRECTORY}，不会上传。$voice"
 }
 
 internal fun speechVoiceStatus(settings: SettingsSnapshot): String {

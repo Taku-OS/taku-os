@@ -13,6 +13,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import org.agentos.live.TakuLiveHost
 import org.agentos.live.TakuLivePanelActivity
+import org.agentos.live.recording.RecordingState
 import org.agentos.live.data.TakuLiveSettings
 import org.agentos.live.service.TakuLiveService
 import org.agentos.live.service.SessionNotice
@@ -249,6 +250,9 @@ internal object SystemTakuLive {
       // Read only: the user decides in the panel who receives the screen and the microphone.
       put("backend", settings.backend.name)
       put("qwenKeySaved", settings.qwenKeySavedAt != 0L)
+      // The film stays on the phone, but it is the user who is in it.
+      put("recordSession", settings.recordSession)
+      put("recording", host?.controller?.recording?.value is RecordingState.Running)
       put("longPressStart", settings.longPressStart)
       put("longPressConsent", settings.longPressConsent)
       put("speech", settings.speech)

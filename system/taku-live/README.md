@@ -2,7 +2,7 @@
 
 系统内置的实时语音与屏幕操作：看得见主屏，听得到用户说话，也能替用户操作手机。它和系统助手里较早的「Live Talk」（Gemini、Grok 的实时通话）是两个功能。代码里的 `Skydive` 只指默认后端所用的 OpenAI 协议及其客户端，其余一律叫 Taku Live。背后的模型可以在设置里换，见[模型后端](#模型后端)。
 
-入口在系统助手的快捷浮层。长按电源键，在文字输入框旁选「Taku Live」。打开面板不会开始会话。原有 Live Talk、听写和普通对话继续使用原来的入口和供应商。
+入口有三个，都只打开面板，不会开始会话：桌面上的「Taku Live」图标（Taku 桌面之外的启动器）；系统助手的快捷浮层，长按电源键，在文字输入框旁选「Taku Live」；Android 设置 → 无障碍 → Taku Live → 设置。原有 Live Talk、听写和普通对话继续使用原来的入口和供应商。
 
 也可以让长按电源键直接开始，见[长按电源键直接开始](#长按电源键直接开始)。此项默认关闭。
 
@@ -10,7 +10,7 @@
 
 ## 组成与来源
 
-- 本目录是系统组件的 Kotlin 源码与单测，包名 `org.agentos.live`，没有独立的 Application、桌面图标、安装包或应用悬浮窗权限。画笔、文字标注和手势反馈接入本机已授权的屏幕服务（[TakuLiveScreenService](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLiveScreenService.kt)），边缘光环由系统助手的 WorkingGlowOverlay 显示。
+- 本目录是系统组件的 Kotlin 源码与单测，包名 `org.agentos.live`，没有独立的 Application、安装包或应用悬浮窗权限；桌面图标只是打开面板的别名。画笔、文字标注和手势反馈接入本机已授权的屏幕服务（[TakuLiveScreenService](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLiveScreenService.kt)），边缘光环由系统助手的 WorkingGlowOverlay 显示。
 - [taku-home](../agent-app/modules/taku-home/android/build.gradle) 将本目录源码编入 `org.agentos.agent`。入口、锁屏、会话仲裁、屏幕授权和执行由系统助手模块管理。WebRTC SDK Android 150.7871.10 与声明见 [SDK 许可](src/main/assets/webrtc-sdk-LICENSE.txt)和 [WebRTC 声明](src/main/assets/webrtc-NOTICES.md)。保留 R8 所需 JNI 名称。
 - 此模式是非官方客户端，未获得 OpenAI 官方 Android Skydive SDK 支持。没有将 Mac 或其他客户端上的身份迁入系统组件，系统面板需单独登录。实时服务可用性及额度取决于账户和服务端，不能从构建成功推断。
 - UI 和 Agent 共用 [SystemTakuLive](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/SystemTakuLive.kt)。[系统接口](../assistant/assets/skills/taku-open-access/references/voice.md#taku-live-real-time-screen-and-voice-control)仅在权限中心允许后开放。入口只带出用户面板，不代替用户确认，不提供原始屏幕、文本、远程指令或登录数据。
@@ -119,7 +119,7 @@ Realtime 每回答一次，都把会话里还留着的图片、声音和文字�
 一次启动要等三件事：本机准备、与服务端握手、媒体连接。能提前做的都提前做，代价是内存：
 
 - 打开面板或长按电源键的瞬间，[EarlyConnection](src/main/java/org/agentos/live/skydive/EarlyConnection.kt) 先建好到 `chatgpt.com` 的 HTTPS 连接，会话请求直接复用。经 VPN 时单是 TLS 握手就要 1～3 秒。这个请求不带账号和内容。平时解锁手机不会联网。
-- 首帧截图和媒体连接同时进行。服务端只需要画面尺寸，由屏幕尺寸直接算出；如果前台应用转了屏，按实际尺寸重连一次。画面和声音仍然要等两者都完成才发送。
+- 首帧截图和媒体连接同时进行。服务端只需要画面尺寸，由屏幕尺寸直接算出；如果连接期间前台应用转了屏，按实际尺寸重连一次。会话中途转屏或展开折叠屏不断开：换成新尺寸的画面继续，按旧画面决定的点按作废；截屏连续失败 5 秒内（例如转屏动画、弹出窗口）只跳过这几帧，不结束会话。画面和声音仍然要等两者都完成才发送。
 - 打开了「长按电源键直接开始」时，屏幕服务启用 5 秒后就载入 WebRTC 和应用名称。
 - 会话一开始就让音频引擎载入本机声音，并保留到会话结束，第一句话不用等模型。
 
@@ -139,6 +139,7 @@ system/taku-live/session-log.py --list     # 全部文件名，--name 选一份�
 | `session_start` | 后端、模型、`prompt_version`（提示词加工具定义的 SHA-256 前 8 位，不含当天日期）、朗读引擎、`connect_ms`、`ready_ms`、单价 |
 | `turn_record` | 模型每回答一次一行：各模态 token、会话里还留着的图片数和历史条数、费用；画面是清晰图、小图还是没发，画面代际，控件清单的条数和变化数；耗时；触发来源、用户的话、原始工具调用、兼容修复、空 `say`、直出文字、执行结果、打断原因 |
 | `error` | 服务报错、断线、没有完成的回答 |
+| `service_event` | 服务端不常见的事件原文（例如 `invalid_event`、安全检查），每次会话最多 200 行，便于分清是谁断开的 |
 | `session_summary` | 总量、P50/P95、违规率、报错和断线次数、拦下的过期动作和用户接管的次数 |
 
 - `null` 表示没有人测得到，不等于 0。默认后端不提供 token 用量、转写和触发来源，也没有公开单价，所以只有打字的轮次有端到端耗时。百炼不报告 `cached_tokens`。
@@ -148,6 +149,15 @@ system/taku-live/session-log.py --list     # 全部文件名，--name 选一份�
 - 不存画面、录音和控件清单的文字，只记条数。已保存的 Key、业务空间 ID 和任何像 Key 的长串写成 `[hidden]`。输入到密码框的文字不留；用户提到密码、验证码、卡号等时，那次要求里的数字和字母串也不留。用户念出密码却没有说明它是密码，这句转写仍会留下。
 - 日志含有用户说过的话。其他应用读不到，经 `content://org.agentos.agent.home-assistant/taku-live-logs` 读取需要 `taku.root`。另存到电脑的文件请自行删除。
 
+## 会话录屏
+
+面板设置「录屏 → 会话自动录屏（含人声）」，默认关闭，下次会话生效。每次会话开始时，Android 会先问一次是否允许录屏；拒绝、超时或录制出错都不影响会话，只提示「未录屏」和原因。录制期间，面板和会话通知显示「录屏中」和时长。
+
+- 会话结束或关掉开关时，存为 `Movies/TakuLive/taku_live_<时间戳>.mp4`（H.264，短边不超过 1080，AAC），相册里直接可见，不上传。没有连上的会话不留文件。
+- 录下整个屏幕、标注和用户的声音。声音取自会话自己的麦克风，不另开一路；静音时不录。助手的声音只有麦克风收到的部分。用局域网模型时麦克风由系统语音引擎使用，录不到声音。
+- 用 MediaProjection（[recording](src/main/java/org/agentos/live/recording/)）。应用用 `FLAG_SECURE` 保护的窗口在录像里是黑的。
+- 录像含有屏幕上的私人内容，分享前请先看一遍。
+
 ## 授权、操作和限制
 
 仅用户手动开启 Android 设置 → 无障碍 → Taku Live。Android 框架以 BIND_ACCESSIBILITY_SERVICE 绑定内置服务。平时它只使用窗口编号、焦点和事件所属包名，来判断哪个窗口在最前面。会话共享屏幕期间，它还会接收滚动和内容变化事件；后端需要控件清单时，读取前台应用可见控件的名称、状态和位置。密码框的内容不读，权限弹窗、安装弹窗和系统界面不读，会话结束就停止。用户确认本次会话，或打开过「长按电源键直接开始」并亲自长按电源键后，才能共享主屏。在会话中可将屏幕画面、控件清单及已启用的麦克风声音发给当前后端的服务商（OpenAI 或阿里云百炼），使用账号额度。服务端收到的画面可能包括屏幕上显示的私人数据。请先关闭敏感内容。建议优先在无私人账号的隔离设备上验证。
@@ -155,19 +165,21 @@ system/taku-live/session-log.py --list     # 全部文件名，--name 选一份�
 - 自有执行器接受点按（含双击、三击）、长按、滑动、拖动、双指缩放、返回和主页，以及下一节的键盘操作。任意命令和白名单以外的键码不开放。主屏画面与手势使用同一显示器，不能跨用后台工作区坐标。
 - 用户已放开 Android 系统设置和密码框。权限弹窗和安装弹窗由用户自己点。Android 14 起权限弹窗不透露所属应用，所以归属不明的窗口超过 350 ms 就暂停会话，回到普通应用后自动继续。安装弹窗会结束会话。
 - 仅主屏、已解锁、当前会话和有效窗口才可操作。以持有输入焦点的窗口为准，未知窗口和已列入保护的系统界面阻断。麦克风绿点、音量条和横幅通知不取得焦点，不会暂停会话，横幅内容会随主屏画面一起共享。系统的安全图层可能在整屏截图里被遮黑，不能保证识别每个应用的敏感页面。相同窗口内的内容更替由画面代际检查。
-- 正常条件下屏幕请求最小间隔 425 ms，约每秒 2.35 帧上限，不等于视频编码的帧率保证。没有时间戳、过期、未来时间或跨窗口的手势会被拒绝。可以对手机说话，回复通过屏幕标注、面板或通知显示。「让助手开口」打开时，助手可以用 `@ff say` 开口；标注和文字始终不出声。
+- 正常条件下屏幕请求最小间隔 425 ms，约每秒 2.35 帧上限，不等于视频编码的帧率保证。没有时间戳、过期、未来时间或跨窗口的手势会被拒绝。画面时间先按 WebRTC 时钟与手机时钟的差校正（[CaptureClock](src/main/java/org/agentos/live/skydive/CaptureClock.kt)），手机睡过一夜后不会把每张画面都当成过期；点按允许 5 秒内的画面，按名称打开应用不看画面时间。可以对手机说话，回复通过屏幕标注、面板或通知显示。「让助手开口」打开时，助手可以用 `@taku say` 开口；标注和文字始终不出声。
 - 屏幕画笔和标签通过不接收触摸的无障碍浮层绘制。Android 13 及以上在共享首帧后点亮边缘光环，暂停或结束会释放。光环表示屏幕共享状态，麦克风状态另看系统通知。共享屏幕可能包含标注。
 - 返回面板或展开通知栏时暂停画面和音频发送。主动继续才恢复。权限弹窗是例外，处理完会自动继续。会话中再次长按电源键会直接结束会话，不打开快捷浮层，也不截屏，要回到面板请点会话通知。长按电源键、离开暂停面板、锁屏、服务断开或点击通知结束会话时，停止后续派发，已交给系统的手势可能仍然完成。通知与录音权限须由用户按需许可。打开浮层或面板本身不会开始计费会话。
 
 ## 打字、朗读和本机指令
 
-下面的 `@ff` 指令和画面反馈只用于默认后端。Qwen 改用工具 `phone`，动作清单在 [QwenTools](src/main/java/org/agentos/live/qwen/QwenTools.kt)，并以文字得知结果。
+下面的 `@taku` 指令和画面反馈只用于默认后端。Qwen 改用工具 `phone`，动作清单在 [QwenTools](src/main/java/org/agentos/live/qwen/QwenTools.kt)，并以文字得知结果。
 
 - **打字**：Android 13 及以上。[ScreenKeyboard](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/ScreenKeyboard.kt) 通过无障碍输入连接写入当前焦点输入框，与用户的键盘并存，不读取输入框内容。支持任意语言、Enter、退格、Tab、方向键、Cmd+A/C/X/V/Z，Ctrl 组合按原键发送，终端里 Ctrl+C 是中断。终端这类没有文本类型的输入框逐字发送，因为系统一次只把一个字符转成按键。
-- **`@ff` 指令**：Skydive 协议没有自定义命令，本机扩展借用 `computer.text` 里以 `@ff` 开头的短语：`open` 按名称打开应用，`look` 放大局部画面，`say` 朗读，`task` 派给后台 Agent，`zoom` 双指缩放。模型只会得知本机实际可用的指令。
+- **`@taku` 指令**：Skydive 协议没有自定义命令，本机扩展借用 `computer.text` 里以 `@taku` 开头的短语：`open` 按名称打开应用，`look` 放大局部画面，`say` 朗读，`task` 派给后台 Agent，`zoom` 双指缩放。模型只会得知本机实际可用的指令。
 - **反馈**：协议不接受失败原因，所以原因和放大画面都画进发出的视频，用户屏幕上看不到。
 - **朗读**：[TakuLiveVoice](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLiveVoice.kt) 使用本机音频引擎的中英双语女声（Matcha，`zh-CN-local-200`，引擎版本 3 起自带）；旧引擎上改用 Taku Audio 里选好的朗读声音。这是默认声音，语速默认 1.2 倍，可在「设置 → 语速」里改。朗读期间上传的是静音，否则模型会把手机的声音当成用户。
+- **念出来的文字**：字幕保持原样，念的文字由 [SpokenChinese](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/SpokenChinese.kt) 另外写成汉字，规则参照 [WeTextProcessing](https://github.com/wenet-e2e/WeTextProcessing)：小数、单位、正负号、范围、分数、比分、日期时间、金额、百分比，电话和验证码逐位念，单个字母念字母名。本地语音会直接跳过没有读音的字符，所以有意义的符号都要先写成字；书名号、表情等有意不念，日文、韩文等念作「外文」。
 - **联网朗读**：默认不用。用户在「设置 → 声音」里选了 Fish Audio 的声音、存了 API Key 且手机联网时，回复先由 [FishSpeech](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/FishSpeech.kt) 朗读：`POST https://api.fish.audio/v1/tts`，模型 `s2-pro`，24 kHz 单声道 PCM，边收边播。没有 Key、没有网络、3 秒内没有首段声音、HTTP 4xx/5xx 或中途断流时，剩下的内容从被切断的分句起交给本机 Matcha，Matcha 读不了再交给 Kokoro。出错后 30 秒内只用本机声音；401、402、403 之后不再使用这个 Key，直到换一个。
+- **整句缓冲**：「设置 → 声音 → 整句缓冲防卡顿」只用于 Fish Audio，默认打开。整句声音收进内存后才开始播放，网络抖动只会让开口晚一点，不会断音。收的过程中被打断或会话结束，下载立即取消。5 秒没有新数据、总共超过 15 秒或中途断流时，收到的部分不播，整句改由本机声音读，所以一句话不会中途换声音。Pixel 9 走代理时，5 秒的声音要 2 到 6 秒收完。关闭后边收边播，开口更早。
 - **Fish Audio API Key**：只能在面板的「设置 → 声音」里选了 Fish Audio 的声音后填写，由 Android Keystore 中的密钥加密保存，不进备份，不再显示。Agent 和 `assistant/taku-live-*` 接口只能看到有没有 Key，不能读取或写入。回复的文字会发送给 Fish Audio。
 - **什么时候开口**：提示词要求以屏幕标注为主，只在需要用户回答、标注说不清楚、或耗时任务结束时说一句短话。一句念完才念下一句。
 - **开口打断**：只用于 Fish Audio 的声音。本机 Matcha 的回声在 Pixel 9 上和真人一样响（8 次播放 8 次误触发），所以本机朗读一定会念完，期间听不到用户。Fish Audio 朗读时 [SpeechGate](src/main/java/org/agentos/live/skydive/SpeechGate.kt) 在本机比较麦克风音量和扬声器回声，开播一秒后，持续约 0.4 秒的人声会立刻停止朗读并恢复上传。这 0.4 秒本身不会上传。门槛来自 Pixel 9 在三档音量下的回声实测。

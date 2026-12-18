@@ -56,6 +56,12 @@ internal interface ModelLink : Closeable {
 
     fun send(event: String): Boolean
 
+    /** The next [frame] is the first of another size. Returns what to tell the model, if it has to know. */
+    fun turned(display: SkydiveDisplay): String?
+
+    /** When the service says [captured], by the phone's clock. */
+    fun phoneTime(captured: Long): Long = captured
+
     fun sampleMedia()
 
     /** The phone is about to speak. Returns once nothing of this link is in the way of that. */
@@ -74,8 +80,11 @@ internal interface ModelBackend {
     val gate: SpeechGate
     val microphoneFailed: Boolean
 
+    /** The same microphone, for a recording of the session. Null when another process listens. */
+    val sound: SoundTap? get() = null
+
     /** How old the picture behind a tap may be. */
-    val aimedWithinMs: Long get() = 2_000
+    val aimedWithinMs: Long get() = 5_000
 
     /** Its links listen with the Audio Engine, see [Ears]. */
     val sharesVoice: Boolean get() = false
@@ -98,6 +107,7 @@ internal class SkydiveBackend(
     override val level get() = factory.screenLevel
     override val gate get() = factory.speechGate
     override val microphoneFailed get() = factory.screenMicrophoneFailed
+    override val sound get() = factory.screenSound
 
     override fun link(
         listening: Boolean,

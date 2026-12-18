@@ -31,6 +31,7 @@ class ScreenWebRtcFactory(
 
     internal val screenLevel = MicrophoneLevel()
     internal val speechGate = SpeechGate()
+    internal val screenSound = SoundTap(48_000)
 
     @Volatile internal var screenMicrophoneFailed = false
         private set
@@ -71,6 +72,7 @@ class ScreenWebRtcFactory(
                 .setAudioBufferCallback { buffer, format, _, _, bytes, timestamp ->
                     if (format == AudioFormat.ENCODING_PCM_16BIT) {
                         screenLevel.observePcm16(buffer, bytes)
+                        screenSound.pass(buffer, bytes)
                         speechGate.filter(buffer, bytes)
                     }
                     timestamp

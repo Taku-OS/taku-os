@@ -48,6 +48,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.ZonedDateTime
+import android.content.Intent
+import android.os.Build
+import org.agentos.live.local.LanPermission
+import org.agentos.live.recording.FilmConsent
+import org.agentos.live.recording.RecordingState
+import org.agentos.live.recording.SessionRecorder
 
 data class SessionUiState(
     val active: Boolean = false,
@@ -91,6 +97,67 @@ class TakuLiveController(
 
     /** The session that already told the user to talk. Pausing and resuming it stays quiet. */
     private var cued: AndroidSkydiveSession? = null
+
+    private val mutableRecording = MutableStateFlow<RecordingState>(RecordingState.Off)
+
+    /** The last film, or the one being made. */
+    val recording: StateFlow<RecordingState> = mutableRecording.asStateFlow()
+    private var recorder: SessionRecorder? = null
+    private var films = 0
+
+    /** The user's switch. Android has to be asked before a session, so on counts from the next one. Off ends the film now. */
+    fun setRecordSession(on: Boolean) {
+        settings.setRecordSessionByUser(on)
+        if (!on) stopFilm(keep = true)
+    }
+
+    /** Null when there will be no film. Then the user has been told why, unless they did not want one. */
+    private suspend fun askToFilm(): Intent? {
+        if (!settings.current.recordSession) return null
+        // The film before may still be on its way to the gallery. From here on it is only good for its notice.
+        val number = ++films
+        mutableRecording.value = RecordingState.Off
+        val consent = if (Build.VERSION.SDK_INT >= 30) FilmConsent.ask(app) else null
+        val problem =
+            when {
+                Build.VERSION.SDK_INT < 30 -> "需要 Android 11 或更新的系统"
+                consent == null -> "没有录屏授权"
+                !TakuLiveService.film() -> "系统不允许在后台录屏"
+                else -> return consent
+            }
+        filmed(number, RecordingState.Failed(problem))
+        return null
+    }
+
+    private fun film(
+        session: AndroidSkydiveSession,
+        consent: Intent,
+    ) {
+        if (Build.VERSION.SDK_INT < 30) return
+        val number = films
+        recorder = SessionRecorder.start(app, session.sound, consent) { state -> scope.launch { filmed(number, state) } }
+    }
+
+    private fun stopFilm(keep: Boolean) {
+        recorder?.stop(keep)
+        recorder = null
+    }
+
+    private fun filmed(
+        number: Int,
+        state: RecordingState,
+    ) {
+        if (number == films) mutableRecording.value = state
+        when (state) {
+            is RecordingState.Saved -> SessionNotice.show(app, (state.cut?.let { "$it。" } ?: "") + "录屏已保存到 ${state.path}", SessionNotice.LONG_MS)
+            is RecordingState.Failed -> SessionNotice.show(app, "未录屏：${state.reason}", SessionNotice.LONG_MS)
+            else -> return
+        }
+        if (number != films) return
+        recorder = null
+        // The next change of the notification must not ask for what has ended.
+        TakuLiveService.filmed()
+    }
 
     fun refreshScreenReady() {
         mutableScreenReady.value = TakuLiveScreenService.available()
@@ -212,6 +279,7 @@ class TakuLiveController(
         activeJob =
             scope.launch {
                 var ended: SessionResult? = null
+                var ready = false
                 try {
                     val promoted = TakuLiveService.ensureStarted(app)
                     if (!promoted) {
@@ -222,12 +290,13 @@ class TakuLiveController(
                             )
                         return@launch
                     }
+                    val consent = askToFilm()
                     val session = createSession(log)
                     val agent = SkydiveAgent(session, log = log)
                     activeSession = session
                     activeAgent = agent
+                    consent?.let { film(session, it) }
                     returnToSharedApp()
-                    var ready = false
                     val result =
                         agent.run(clean) { progress ->
                             if (!ready && progress.phase == SessionPhase.LISTENING) {
@@ -267,6 +336,7 @@ class TakuLiveController(
                 } finally {
                     log.close(ended?.outcome?.name ?: "NOT_STARTED", ended?.summary ?: mutableSession.value.errorBanner.orEmpty(), ended?.effects)
                     tellFailedStart()
+                    stopFilm(keep = ready)
                     activeSession = null
                     activeAgent = null
                     activeJob = null
@@ -352,6 +422,7 @@ class TakuLiveController(
             pausedInApp = paused,
             micMuted = state.micMuted,
             canToggleMic = settings.current.liveMic && hasMicPermission(),
+            recordingSince = (recording.value as? RecordingState.Running)?.since,
         )
     }
 
@@ -410,7 +481,13 @@ class TakuLiveController(
                         ),
                     )
                 LiveBackend.QWEN -> QwenBackend(settings, webRtcFactory::load)
-                LiveBackend.LOCAL -> LocalBackend(current.localUrl, { listener, speaking -> TakuLiveEars(app, listener, speaking) }, webRtcFactory::load)
+                LiveBackend.LOCAL ->
+                    LocalBackend(
+                        current.localUrl,
+                        { listener, speaking -> TakuLiveEars(app, listener, speaking) },
+                        { LanPermission.granted(app) },
+                        webRtcFactory::load,
+                    )
             }
         return AndroidSkydiveSession(
             context = app,

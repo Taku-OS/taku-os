@@ -191,6 +191,11 @@ class SkydiveAgent(
                             while (result == null) {
                                 result =
                                     select {
+                                        // First: what follows was decided on pictures of the new size.
+                                        session.turns.onReceive {
+                                            turned(it)
+                                            null
+                                        }
                                         corrections.onReceive { correction ->
                                             steer(correction)
                                             null
@@ -317,6 +322,14 @@ class SkydiveAgent(
         progress(SessionPhase.THINKING, "正在发送…")
     }
 
+    /** Nothing that was aimed at the old picture may touch the new screen. */
+    private fun turned(turn: ScreenTurn) {
+        commands = SkydiveCommands(turn.display, localActions = session.abilities.localActions)
+        lastInputNtpMillis = maxOf(lastInputNtpMillis, turn.at + NTP_EPOCH_MILLIS)
+        // Not a correction from the user: the task goes on.
+        turn.words?.let(::append)
+    }
+
     private suspend fun receive(event: JsonObject): SessionResult? {
         when (event.str("type")) {
             "input.accepted" -> {
@@ -394,7 +407,8 @@ class SkydiveAgent(
                 continue
             }
             val command = item.obj("command") ?: return failure("收到无法识别的指令，会话已停止。")
-            val capture = (item["input_video_capture_ntp_ms"] as? JsonPrimitive)?.longOrNull ?: 0
+            val sent = (item["input_video_capture_ntp_ms"] as? JsonPrimitive)?.longOrNull ?: 0
+            val capture = if (sent > 0) session.phoneTime(sent - NTP_EPOCH_MILLIS) + NTP_EPOCH_MILLIS else 0
             val visibleSince = session.visibleSinceMillis
             if (lastVisibleSince != visibleSince) {
                 commands.discardDrag()
@@ -411,10 +425,10 @@ class SkydiveAgent(
                 if (aimed) {
                     visibleSince == null || (capture > 0 && capture < maxOf(precedingBatch, visibleSince + NTP_EPOCH_MILLIS))
                 } else {
-                    // Ending the session needs no screen.
-                    (!session.sharing && type != "computer.hangup") || (capture > 0 && capture < precedingBatch)
+                    // Ending the session needs no screen. What was planned together may arrive in pieces.
+                    (!session.sharing && type != "computer.hangup") ||
+                        (!commands.isOpen(command) && capture > 0 && capture < precedingBatch - PLAN_MS)
                 }
-            var output: String? = null
             var succeeded = false
             val ready = !aimed || (fresh && previousEffects == effects)
             val drawing = type.isSkydiveDrawing()
@@ -438,7 +452,7 @@ class SkydiveAgent(
                         is ScreenCommand.Input -> {
                             session.moveCursor(commands.x, commands.y)
                             action.kind?.let { kind = it }
-                            why = OUTDATED.takeUnless { timely(capture, aimed) } ?: BY_HAND.takeIf { byHand } ?: late(capture, action.visual)
+                            why = outdated(capture, sent).takeUnless { timely(capture, aimed) } ?: BY_HAND.takeIf { byHand } ?: late(capture, action.visual)
                             succeeded = why == null &&
                                 act(kind, action.detail, visibleSince.takeIf { aimed }, action.visual) {
                                     session.perform(action.command)
@@ -447,7 +461,7 @@ class SkydiveAgent(
 
                         is ScreenCommand.Open -> {
                             kind = "open"
-                            why = OUTDATED.takeUnless { timely(capture, aimed) } ?: BY_HAND.takeIf { byHand }
+                            why = BY_HAND.takeIf { byHand }
                             succeeded = why == null && act("open", "Open ${action.app}") { session.openApp(action.app) }
                         }
 
@@ -466,7 +480,6 @@ class SkydiveAgent(
                         is ScreenCommand.Look -> {
                             kind = "look"
                             session.look(action.at)
-                            output = "Android (${commands.x}, ${commands.y})"
                         }
 
                         is ScreenCommand.Wait -> {
@@ -522,7 +535,7 @@ class SkydiveAgent(
                         pending.isNotEmpty() || sentRevision != revision -> CORRECTED
                         broken -> "an earlier command did not work"
                         !ready -> "no new picture since the last action"
-                        stale -> OUTDATED
+                        stale && session.sharing && visibleSince != null -> outdated(capture, sent)
                         else -> "the screen is not shared right now"
                     }
             }
@@ -535,11 +548,9 @@ class SkydiveAgent(
                     put("command_id", id)
                     put("status", if (succeeded) "succeeded" else "failed")
                     put("timestamp", (nanoTime() - startNanos) / 1000)
-                    if (succeeded) {
-                        output?.let { put("output", it) }
-                    } else {
-                        put("code", "execution_failed")
-                    }
+                    // The service ends the session with invalid_event when a receipt has any other field. What else
+                    // there is to say goes into the pictures, see [SkydiveSession.note].
+                    if (!succeeded) put("code", "execution_failed")
                 }
             acknowledged[id] = receipt
             results += receipt
@@ -554,7 +565,7 @@ class SkydiveAgent(
         return terminal
     }
 
-    /** Drawing makes no sound: only `@ff say` does. */
+    /** Drawing makes no sound: only `@taku say` does. */
     private suspend fun deliver(ink: SkydiveInk) {
         val mark = ink as? SkydiveInk.Mark
         mark?.label?.let {
@@ -594,7 +605,17 @@ class SkydiveAgent(
     ): Boolean {
         if (!session.requiresFrameTime) return true
         val now = currentTimeMillis() + NTP_EPOCH_MILLIS
-        return capture > 0 && capture in (now - session.aimedWithinMs * if (aimed) 1 else 3)..now
+        return capture > 0 && capture in (now - session.aimedWithinMs * if (aimed) 1 else 3)..now + CaptureClock.SLACK_MS
+    }
+
+    /** With what it takes to tell from the log alone whether the connection or a clock was to blame. [sent] by the service. */
+    private fun outdated(
+        capture: Long,
+        sent: Long,
+    ): String {
+        if (sent == 0L) return "$OUTDATED (it came without a time)"
+        val now = currentTimeMillis()
+        return "$OUTDATED (capture=${capture - NTP_EPOCH_MILLIS} now=$now delta_ms=${now + NTP_EPOCH_MILLIS - capture} service_behind_ms=${capture - sent})"
     }
 
     /** The model gets the reason with a new picture, and decides again. */
@@ -681,6 +702,9 @@ class SkydiveAgent(
         const val OUTDATED = "the picture was too old"
         const val CORRECTED = "the user said something else"
         const val BY_HAND = "the user is touching the screen"
+
+        /** How long after one action the next may still come from the same picture, if it goes to the focused field. */
+        const val PLAN_MS = 2_000L
 
         /** Between two touches of somebody who is using the phone. */
         const val BY_HAND_MS = 1_500L

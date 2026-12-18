@@ -74,6 +74,10 @@ internal class SkydivePeer(
     private val log: SessionLog,
 ) : ModelLink {
     private val turns = SkydiveTurns(log)
+    private val clock = CaptureClock.shared.also { it.connecting() }
+
+    /** When the first picture was sent. */
+    @Volatile private var first = Long.MAX_VALUE
     private val gathered = CompletableDeferred<Unit>()
     private val opened = CompletableDeferred<Unit>()
     private val created = CompletableDeferred<Unit>()
@@ -227,6 +231,7 @@ internal class SkydivePeer(
             "connected in ${done - started} ms: offer ${ready - started}, service ${answered - ready}, " +
                 "media ${linked - answered}, greeting ${done - linked}",
         )
+        if (clock.behind() != 0L) Log.i("TakuLive", "WebRTC's clock is ${clock.behind()} ms behind the phone's")
         log.connected(done - started, Sensitive.fingerprint(signaler.instructions(display, abilities)))
         source.capturerObserver.onCapturerStarted(true)
     }
@@ -241,8 +246,14 @@ internal class SkydivePeer(
         takenAt: Long,
         closeUp: Boolean,
     ) {
+        if (first == Long.MAX_VALUE) first = takenAt
         source.capturerObserver.onFrameCaptured(frame)
     }
+
+    /** Its coordinates are pixels of the picture, whose size it was told at the start. */
+    override fun turned(display: SkydiveDisplay) = SkydivePrompts.turned(display)
+
+    override fun phoneTime(captured: Long) = clock.phoneTime(captured, first)
 
     override fun send(event: String): Boolean {
         (Json.parseToJsonElement(event) as? JsonObject)?.let(turns::sent)

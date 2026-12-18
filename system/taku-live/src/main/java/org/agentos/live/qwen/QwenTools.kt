@@ -51,7 +51,8 @@ internal sealed interface QwenAction {
  * tokens, more than everything else in a turn. This and [GUIDE] take 750.
  */
 internal class QwenTools(
-    private val display: SkydiveDisplay,
+    /** Changes when the phone is turned. */
+    @Volatile var display: SkydiveDisplay,
 ) {
     /** What the last translation had to read in another way than the tool asks for. */
     var repairs: List<String> = emptyList()
@@ -313,7 +314,7 @@ internal class QwenTools(
     ) = QwenAction.Run(listOf(localCommand(request)), ends)
 
     /** The phone's own extensions travel as text, see `SkydiveCommands`. */
-    private fun localCommand(request: String) = command("computer.text") { put("text", "@ff $request") }
+    private fun localCommand(request: String) = command("computer.text") { put("text", "@taku $request") }
 
     private fun one(
         type: String,

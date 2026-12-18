@@ -8,6 +8,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Process
 import org.agentos.live.skydive.MicrophoneLevel
+import org.agentos.live.skydive.SoundTap
 import org.agentos.live.skydive.SpeechGate
 import java.nio.ByteBuffer
 
@@ -15,6 +16,7 @@ import java.nio.ByteBuffer
 internal class QwenMicrophone(
     private val level: MicrophoneLevel,
     private val gate: SpeechGate,
+    private val sound: SoundTap,
     private val listener: SpeechTurns.Listener,
     private val onFailed: (Boolean) -> Unit,
 ) {
@@ -80,6 +82,7 @@ internal class QwenMicrophone(
                 if (!recording.on) break
                 val buffer = ByteBuffer.wrap(pcm)
                 level.observePcm16(buffer, pcm.size)
+                sound.pass(buffer, pcm.size)
                 gate.filter(buffer, pcm.size)
                 blocks++
                 if (held) {

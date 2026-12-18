@@ -40,8 +40,8 @@ class SkydiveAgentTest {
             peer.batch(tap)
             peer.batch(tap)
             peer.batch(ready("late", """"type":"computer.click"""", 2_208_988_800_990L))
-            peer.batch(ready("say", """"type":"computer.text","text":"@ff say hi""""))
-            peer.batch(ready("odd", """"type":"computer.text","text":"@ff zoom sideways""""), ready("after", """"type":"computer.click""""))
+            peer.batch(ready("say", """"type":"computer.text","text":"@taku say hi""""))
+            peer.batch(ready("odd", """"type":"computer.text","text":"@taku zoom sideways""""), ready("after", """"type":"computer.click""""))
             peer.batch(done)
             SkydiveAgent(peer, currentTimeMillis = { 1_000 }, log = log).run("Tap") {}
             val results = lines.last().getValue("results").jsonArray.map { it.jsonObject }
@@ -51,7 +51,7 @@ class SkydiveAgentTest {
             )
             val reasons = results.map { it.getValue("reason").jsonPrimitive.content }
             assertEquals("null", reasons[0])
-            assertEquals("the picture was too old", reasons[1])
+            assertEquals("the picture was too old (capture=990 now=1000 delta_ms=10 service_behind_ms=0)", reasons[1])
             assertEquals("Speech is off.", reasons[2])
             assertEquals("an earlier command did not work", reasons[4])
         }
@@ -162,22 +162,22 @@ class SkydiveAgentTest {
         }
 
     @Test
-    fun `local @ff zoom executes pinch, requires fresh frame, and rejects malformed @ff without typing`() =
+    fun `local @taku zoom executes pinch, requires fresh frame, and rejects malformed @taku without typing`() =
         runTest {
             peer.abilities = SkydiveAbilities(localActions = true)
             peer.execute = { peer.frameAfterInput = false }
             peer.batch(
-                ready("z1", """"type":"computer.text","text":"@ff zoom in 250,500""""),
-                ready("z2", """"type":"computer.text","text":"@ff zoom in""""),
+                ready("z1", """"type":"computer.text","text":"@taku zoom in 250,500""""),
+                ready("z2", """"type":"computer.text","text":"@taku zoom in""""),
             )
-            peer.batch(ready("z3", """"type":"computer.text","text":"@ff zoom out""""))
+            peer.batch(ready("z3", """"type":"computer.text","text":"@taku zoom out""""))
             val result = async { agent.run("Zoom in on the map") {} }
             runCurrent()
             assertEquals(1, peer.inputs.size)
             assertEquals("pinch", peer.inputs.single().method)
             assertTrue(peer.visuals.single() is InputVisual.Pinch)
             peer.frameAfterInput = true
-            peer.batch(ready("bad", """"type":"computer.text","text":"@ff bogus""""))
+            peer.batch(ready("bad", """"type":"computer.text","text":"@taku bogus""""))
             peer.batch(done)
             val ended = result.await()
             assertEquals(SessionOutcome.COMPLETED, ended.outcome)
@@ -237,7 +237,7 @@ class SkydiveAgentTest {
     fun `nothing is typed once sharing has stopped`() =
         runTest {
             peer.sharing = false
-            peer.batch(ready("type", """"type":"computer.text","text":"hello""""), ready("open", """"type":"computer.text","text":"@ff open Maps""""))
+            peer.batch(ready("type", """"type":"computer.text","text":"hello""""), ready("open", """"type":"computer.text","text":"@taku open Maps""""))
             peer.batch(done)
             agent.run("Type") {}
             assertEquals(emptyList<ScreenCommandRequest>(), peer.inputs)
@@ -248,9 +248,9 @@ class SkydiveAgentTest {
     fun `speech, apps and close look reach the phone without counting as typing`() =
         runTest {
             peer.batch(
-                ready("open", """"type":"computer.text","text":"@ff open 小红书""""),
-                ready("look", """"type":"computer.text","text":"@ff look 20,30""""),
-                ready("say", """"type":"computer.text","text":"@ff say 打开了""""),
+                ready("open", """"type":"computer.text","text":"@taku open 小红书""""),
+                ready("look", """"type":"computer.text","text":"@taku look 20,30""""),
+                ready("say", """"type":"computer.text","text":"@taku say 打开了""""),
             )
             peer.batch(done)
             val replies = mutableListOf<String>()
@@ -265,13 +265,58 @@ class SkydiveAgentTest {
         }
 
     @Test
+    fun `a receipt has only the fields that the service knows`() =
+        runTest {
+            // With any other field the service answers invalid_event and ends the session. A look once had one.
+            peer.batch(
+                ready("look", """"type":"computer.text","text":"@taku look 390,50""""),
+                ready("inspect", """"type":"computer.inspect","x":{"absolute":20},"y":{"absolute":30}"""),
+                ready("open", """"type":"computer.text","text":"@taku open Maps""""),
+                ready("say", """"type":"computer.text","text":"@taku say hi""""),
+                ready("odd", """"type":"computer.text","text":"@taku zoom sideways""""),
+            )
+            peer.batch(done)
+            agent.run("Look") {}
+            assertEquals(listOf("succeeded", "succeeded", "succeeded", "succeeded", "failed", "succeeded"), peer.statuses())
+            for (receipt in peer.sent.flatMap { it["results"]?.jsonArray.orEmpty() }.map { it.jsonObject }) {
+                val failed = receipt.getValue("status").jsonPrimitive.content == "failed"
+                assertEquals(setOf("command_id", "status", "timestamp") + if (failed) setOf("code") else emptySet(), receipt.keys)
+            }
+        }
+
+    @Test
+    fun `turning the phone does not end the session, and old coordinates are refused`() =
+        runTest {
+            fun at(millis: Long) = 2_208_988_800_000L + millis
+            peer.turns.trySend(ScreenTurn(SkydiveDisplay(1000, 500, 2000, 1000), at = 995, words = "[Taku] The phone was turned."))
+            peer.batch(ready("old", """"type":"computer.click","x":{"absolute":100},"y":{"absolute":400}""", at(990)))
+            peer.batch(ready("move", """"type":"computer.move","x":{"absolute":900},"y":{"absolute":400}""", at(996)), ready("new", """"type":"computer.click"""", at(996)))
+            peer.batch(done)
+            val ended = agent.run("Tap") {}
+            assertEquals(SessionOutcome.COMPLETED, ended.outcome)
+            assertEquals(listOf("failed", "succeeded", "succeeded", "succeeded"), peer.statuses())
+            assertEquals("""{"x":1800,"y":800}""", peer.inputs.single().params.toString())
+            val told = peer.sent.single { it["type"]?.jsonPrimitive?.content == "input.text.append" }
+            assertEquals("[Taku] The phone was turned.", told["text"]?.jsonPrimitive?.content)
+        }
+
+    @Test
+    fun `a model that counts in shares of the picture is not told that the phone was turned`() =
+        runTest {
+            peer.turns.trySend(ScreenTurn(SkydiveDisplay(1000, 500, 2000, 1000), at = 995, words = null))
+            peer.batch(done)
+            assertEquals(SessionOutcome.COMPLETED, agent.run("Wait") {}.outcome)
+            assertTrue(peer.sent.none { it["type"]?.jsonPrimitive?.content == "input.text.append" })
+        }
+
+    @Test
     fun `a spoken answer still arrives after a failed action, and is drawn when speech is off`() =
         runTest {
             peer.refusal = "no app is called Foo"
             peer.speechProblem = "Speech is off."
             peer.batch(
-                ready("open", """"type":"computer.text","text":"@ff open Foo""""),
-                ready("say", """"type":"computer.text","text":"@ff say 没找到""""),
+                ready("open", """"type":"computer.text","text":"@taku open Foo""""),
+                ready("say", """"type":"computer.text","text":"@taku say 没找到""""),
             )
             peer.batch(done)
             agent.run("打开 Foo") {}
@@ -283,7 +328,7 @@ class SkydiveAgentTest {
     @Test
     fun `a task goes to the background and its answer comes back without voiding input`() =
         runTest {
-            peer.batch(ready("task", """"type":"computer.text","text":"@ff task 查一下明天上海的天气""""))
+            peer.batch(ready("task", """"type":"computer.text","text":"@taku task 查一下明天上海的天气""""))
             val result = async { agent.run("天气") {} }
             runCurrent()
             assertEquals(listOf("查一下明天上海的天气"), peer.tasks)
@@ -314,7 +359,7 @@ class SkydiveAgentTest {
         runTest {
             peer.requiresFrameTime = true
             val now = 2_208_988_801_000L
-            val later = SkydiveAgent(peer, currentTimeMillis = { 4_000 })
+            val later = SkydiveAgent(peer, currentTimeMillis = { 7_000 })
             peer.batch(ready("old-tap", """"type":"computer.click"""", now))
             peer.batch(ready("typed", """"type":"computer.text","text":"a"""", now))
             peer.batch(ready("untimed", """"type":"computer.text","text":"b""""))
@@ -322,6 +367,72 @@ class SkydiveAgentTest {
             later.run("Type") {}
             assertEquals(listOf("keyboard/input"), peer.inputs.map { it.method })
             assertEquals(listOf("failed", "succeeded", "failed", "succeeded"), peer.statuses())
+        }
+
+    @Test
+    fun `an app opens by its name, however old the picture`() =
+        runTest {
+            peer.requiresFrameTime = true
+            val agent = SkydiveAgent(peer, currentTimeMillis = { 90_000 })
+            peer.batch(ready("old", """"type":"computer.text","text":"@taku open Maps"""", 2_208_988_801_000L))
+            peer.batch(ready("untimed", """"type":"computer.text","text":"@taku open Clock""""))
+            peer.batch(done)
+            agent.run("Open") {}
+            assertEquals(listOf("Maps", "Clock"), peer.opened)
+            assertEquals(listOf("succeeded", "succeeded", "succeeded"), peer.statuses())
+        }
+
+    @Test
+    fun `no app opens while the screen is not shared`() =
+        runTest {
+            peer.sharing = false
+            peer.batch(ready("open", """"type":"computer.text","text":"@taku open Maps""""))
+            peer.batch(done)
+            agent.run("Open") {}
+            assertEquals(emptyList<String>(), peer.opened)
+            assertEquals(listOf("failed", "succeeded"), peer.statuses())
+        }
+
+    @Test
+    fun `a service whose clock stood still for hours can still tap`() =
+        runTest {
+            val slept = 6 * 3_600_000L
+            peer.requiresFrameTime = true
+            peer.serviceBehind = slept
+            val agent = SkydiveAgent(peer, currentTimeMillis = { slept + 2_000 })
+            peer.visibleSinceMillis = slept
+            peer.batch(ready("tap", """"type":"computer.click"""", 2_208_988_801_000L))
+            peer.batch(done)
+            agent.run("Tap") {}
+            assertEquals(1, peer.inputs.size)
+            assertEquals("and the screen is compared with the right picture", slept + 1_000, peer.comparedWith)
+        }
+
+    @Test
+    fun `a slow connection may tap, and a clock that is a little behind`() =
+        runTest {
+            peer.requiresFrameTime = true
+            val agent = SkydiveAgent(peer, currentTimeMillis = { 6_000 })
+            peer.visibleSinceMillis = 0
+            peer.batch(ready("slow", """"type":"computer.scroll","dy":10""", 2_208_988_801_500L))
+            peer.batch(ready("ahead", """"type":"computer.click"""", 2_208_988_806_400L))
+            peer.batch(done)
+            agent.run("Tap") {}
+            assertEquals(listOf("succeeded", "succeeded", "succeeded"), peer.statuses())
+        }
+
+    @Test
+    fun `what was planned together may arrive in pieces`() =
+        runTest {
+            peer.requiresFrameTime = true
+            val seen = 2_208_988_800_500L
+            peer.execute = { peer.frameAfterInput = false }
+            peer.batch(ready("hold", """"type":"computer.hold","key":"cmd"""", seen), ready("all", """"type":"computer.press","key":"a"""", seen), ready("up", """"type":"computer.release"""", seen))
+            peer.batch(ready("type", """"type":"computer.text","text":"ToDesk"""", seen))
+            peer.batch(ready("tap", """"type":"computer.click"""", seen))
+            peer.batch(done)
+            agent.run("Search") {}
+            assertEquals("only the tap needs a new picture", listOf("succeeded", "succeeded", "succeeded", "succeeded", "failed", "succeeded"), peer.statuses())
         }
 
     @Test
@@ -387,7 +498,7 @@ class SkydiveAgentTest {
             assertEquals("nothing was going on", 0, peer.handedOver)
             now += 300
             peer.stops = true
-            peer.batch(ready("a", """"type":"computer.click""""), ready("b", """"type":"computer.text","text":"@ff open Maps""""))
+            peer.batch(ready("a", """"type":"computer.click""""), ready("b", """"type":"computer.text","text":"@taku open Maps""""))
             runCurrent()
             assertEquals(emptyList<ScreenCommandRequest>(), peer.inputs)
             assertEquals(emptyList<String>(), peer.opened)
@@ -408,7 +519,7 @@ class SkydiveAgentTest {
             peer.stops = false
             peer.touch()
             runCurrent()
-            peer.batch(ready("say", """"type":"computer.text","text":"@ff say A clock.""""))
+            peer.batch(ready("say", """"type":"computer.text","text":"@taku say A clock.""""))
             peer.batch(done)
             result.await()
             assertEquals(listOf("A clock."), peer.said)
@@ -483,6 +594,7 @@ class SkydiveAgentTest {
         }
 
         override val touches = Channel<Long>(Channel.CONFLATED)
+        override val turns = Channel<ScreenTurn>(Channel.UNLIMITED)
 
         /** What the link of this backend answers when the user takes over. */
         var stops: Boolean? = null
@@ -497,10 +609,19 @@ class SkydiveAgentTest {
             handedOver++
         }
 
+        var comparedWith = 0L
+
         override suspend fun late(
             captureMillis: Long,
             at: ScreenPoint,
-        ) = late(at)
+        ): String? {
+            comparedWith = captureMillis
+            return late(at)
+        }
+
+        var serviceBehind = 0L
+
+        override fun phoneTime(captured: Long) = captured + serviceBehind
 
         override var streamProblem: String? = null
         override var visibleSinceMillis: Long? = 0L

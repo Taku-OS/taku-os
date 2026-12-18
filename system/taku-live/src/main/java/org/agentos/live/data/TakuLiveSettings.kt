@@ -28,7 +28,7 @@ data class SettingsSnapshot(
     val longPressStart: Boolean = false,
     /** The user agreed on the phone to unconfirmed starts, so an Agent may switch [longPressStart] back on. */
     val longPressConsent: Boolean = false,
-    /** The assistant may talk, with `@ff say`. Marks and labels are always silent. */
+    /** The assistant may talk, with `@taku say`. Marks and labels are always silent. */
     val speech: Boolean = true,
     val speechVoice: SpeechVoice = SpeechVoice.PHONE,
     /** Of the phone's own voice. */
@@ -37,6 +37,8 @@ data class SettingsSnapshot(
     val fishKeySavedAt: Long = 0,
     /** Why the last online reply was read by the phone's own voice instead. Not kept across restarts. */
     val fishProblem: String? = null,
+    /** An online reply is only heard once all of it has arrived: later, but without gaps on a poor connection. */
+    val fishWhole: Boolean = true,
     val backend: LiveBackend = LiveBackend.SKYDIVE,
     /** When the Model Studio key was saved, 0 without one. The key itself never leaves [TakuLiveSettings.qwenKey]. */
     val qwenKeySavedAt: Long = 0,
@@ -46,6 +48,8 @@ data class SettingsSnapshot(
     val localUrl: String = LocalEndpoint.DEFAULT,
     /** What a day may cost with a service that bills the user per token, in yuan. 0 is no limit. */
     val dailyLimit: Int = Spending.LIMIT,
+    /** Every session is filmed, with the user's voice, for the phone's own gallery. */
+    val recordSession: Boolean = false,
     val spending: Spending = Spending(),
 ) {
     /** Why the chosen service may cost nothing more today. Null while it may, and for one that does not bill per token. */
@@ -122,6 +126,11 @@ class TakuLiveSettings(
         return true
     }
 
+    fun setFishWhole(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_FISH_WHOLE, enabled) }
+        mutable.update { it.copy(fishWhole = enabled) }
+    }
+
     /** When it was saved, 0 for none, null when this cannot be a key. */
     private fun saveKey(
         key: String?,
@@ -181,6 +190,12 @@ class TakuLiveSettings(
         mutable.update { it.copy(dailyLimit = yuan) }
     }
 
+    /** Only the panel may call this: the film shows the user's screen and has their voice. */
+    fun setRecordSessionByUser(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_RECORD_SESSION, enabled) }
+        mutable.update { it.copy(recordSession = enabled) }
+    }
+
     /** From any thread. */
     fun spend(
         billionths: Long,
@@ -232,11 +247,13 @@ class TakuLiveSettings(
             speechVoice = SpeechVoice.named(prefs.getString(KEY_SPEECH_VOICE, null)) ?: SpeechVoice.PHONE,
             speechSpeed = prefs.getFloat(KEY_SPEECH_SPEED, SPEECH_SPEED).takeIf { it in SPEECH_SPEEDS } ?: SPEECH_SPEED,
             fishKeySavedAt = prefs.getLong(KEY_FISH_KEY_SAVED_AT, 0),
+            fishWhole = prefs.getBoolean(KEY_FISH_WHOLE, true),
             backend = LiveBackend.named(prefs.getString(KEY_BACKEND, null)) ?: LiveBackend.SKYDIVE,
             qwenKeySavedAt = prefs.getLong(KEY_QWEN_KEY_SAVED_AT, 0),
             qwenWorkspace = prefs.getString(KEY_QWEN_WORKSPACE, null).orEmpty(),
             localUrl = prefs.getString(KEY_LOCAL_URL, null)?.let(LocalEndpoint::url) ?: LocalEndpoint.DEFAULT,
             dailyLimit = prefs.getInt(KEY_DAILY_LIMIT, Spending.LIMIT).takeIf { it in Spending.LIMITS } ?: Spending.LIMIT,
+            recordSession = prefs.getBoolean(KEY_RECORD_SESSION, false),
             spending =
                 if (KEY_SPENT_ON in prefs) {
                     Spending(LocalDate.ofEpochDay(prefs.getLong(KEY_SPENT_ON, 0)), prefs.getLong(KEY_SPENT, 0))
@@ -263,12 +280,14 @@ class TakuLiveSettings(
         private const val KEY_SPEECH_SPEED = "speech_speed"
         private const val KEY_FISH_KEY_SAVED_AT = "fish_key_saved_at"
         private const val SECRET_FISH_KEY = "fish_audio_key"
+        private const val KEY_FISH_WHOLE = "fish_whole"
         private const val KEY_BACKEND = "backend"
         private const val KEY_QWEN_KEY_SAVED_AT = "qwen_key_saved_at"
         private const val KEY_QWEN_WORKSPACE = "qwen_workspace"
         private const val SECRET_QWEN_KEY = "qwen_key"
         private const val KEY_LOCAL_URL = "local_url"
         private const val KEY_DAILY_LIMIT = "daily_limit"
+        private const val KEY_RECORD_SESSION = "record_session"
         private const val KEY_SPENT_ON = "spent_on"
         private const val KEY_SPENT = "spent"
 

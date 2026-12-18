@@ -38,7 +38,7 @@ class SkydiveTurnsTest {
         clock += 900
         commands("a", """"type":"computer.click","x":5""")
         execute("a")
-        commands("b", """"type":"computer.text","text":"@ff say 好了"""")
+        commands("b", """"type":"computer.text","text":"@taku say 好了"""")
         execute("b")
         turns.sent(Json.parseToJsonElement("""{"type":"input.text.append","text":"[Background agent] 找到了"}""").jsonObject)
         commands("c", """"type":"computer.done"""")
@@ -51,17 +51,26 @@ class SkydiveTurnsTest {
         assertEquals("""[{"name":"click","arguments":{"x":5}}]""", typed.raw("tool_calls"))
         assertEquals("null", unknown.raw("trigger"))
         assertEquals("null", unknown.raw("user_text"))
-        assertEquals("""[{"name":"say","arguments":{"text":"@ff say 好了"}}]""", unknown.raw("tool_calls"))
+        assertEquals("""[{"name":"say","arguments":{"text":"@taku say 好了"}}]""", unknown.raw("tool_calls"))
         assertEquals("background_agent", report.text("trigger"))
         assertEquals("[Background agent] 找到了", report.text("phone_text"))
     }
 
-    @Test fun anErrorIsWrittenAndOtherEventsAreNot() {
+    @Test fun whatHoldsUpOrEndsASessionIsWrittenWordForWord() {
         log.ready(1)
-        turns.received(Json.parseToJsonElement("""{"type":"computer.safety.started"}""").jsonObject)
+        turns.received(Json.parseToJsonElement("""{"type":"computer.label.updated","text":"x"}""").jsonObject)
+        val blocked = """{"type":"computer.safety.finished","outcome":"blocked","explanation":"This pays."}"""
+        turns.received(Json.parseToJsonElement(blocked).jsonObject)
+        val event = lines.drop(1).single()
+        assertEquals("service_event", event.text("type"))
+        assertEquals(blocked, event.raw("event"))
+    }
+
+    @Test fun anErrorIsWrittenAndOrdinaryEventsAreNot() {
+        log.ready(1)
         turns.received(Json.parseToJsonElement("""{"type":"computer.commands","updates":[]}""").jsonObject)
         turns.received(Json.parseToJsonElement("""{"type":"error","error":{"code":"rate_limit","message":"slow down"}}""").jsonObject)
-        assertEquals(2, lines.size)
+        assertEquals(listOf("session_start", "error", "service_event"), lines.map { it.text("type") })
         assertTrue("rate_limit slow down" in lines[1].text("message"))
     }
 }

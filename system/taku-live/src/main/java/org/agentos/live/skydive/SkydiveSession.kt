@@ -5,7 +5,7 @@ import org.agentos.live.control.ScreenPoint
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 
-/** One fixed mapping for a session. Rotation or folding requires a new offer and cursor. */
+/** How the pictures map to the screen. Another one takes over when the phone is turned, see [ScreenTurn]. */
 data class SkydiveDisplay(
     val width: Int,
     val height: Int,
@@ -19,10 +19,19 @@ data class SkydiveDisplay(
 
 /** What this phone adds to the service's own commands. The model is only told about what is really there. */
 data class SkydiveAbilities(
-    /** The "@ff" requests sent through computer.text. */
+    /** The "@taku" requests sent through computer.text. */
     val localActions: Boolean = false,
     /** Replies can be spoken aloud. */
     val speech: Boolean = false,
+)
+
+/** The phone was turned, or unfolded. */
+class ScreenTurn(
+    val display: SkydiveDisplay,
+    /** Wall clock. Pictures from before are of the old size. */
+    val at: Long,
+    /** For a model that has to be told. */
+    val words: String?,
 )
 
 fun interface SkydiveSignaler {
@@ -128,6 +137,9 @@ interface SkydiveSession {
     /** Show [text] to the model in the next frames. The service accepts no reason with a failed command. */
     fun note(text: String) {}
 
+    /** The shared screen has another size from now on. Comes before the first picture of that size. */
+    val turns: ReceiveChannel<ScreenTurn> get() = NO_TURNS
+
     /** The user's own touches on the shared screen, as milliseconds since boot. */
     val touches: ReceiveChannel<Long> get() = NO_TOUCHES
 
@@ -154,7 +166,10 @@ interface SkydiveSession {
     val requiresFrameTime: Boolean get() = false
 
     /** How old the picture behind a pointer action may be. Other actions get three times as long. */
-    val aimedWithinMs: Long get() = 2_000
+    val aimedWithinMs: Long get() = 5_000
+
+    /** When the service says [captured], by the phone's clock. */
+    fun phoneTime(captured: Long): Long = captured
 
     /** Returns why nothing was drawn, or null once the mark is on screen. */
     suspend fun draw(ink: SkydiveInk): String? = "Drawing is unavailable."
@@ -179,6 +194,7 @@ interface SkydiveSession {
         const val BACKGROUND_AGENT = "[Background agent]"
         private val NO_NOTICES = Channel<String>()
         private val NO_TOUCHES = Channel<Long>()
+        private val NO_TURNS = Channel<ScreenTurn>()
     }
 }
 
