@@ -213,6 +213,47 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":{},\"threadId\":\"" + THREAD + "\"}"));
         rejectsWithCode("INVALID_operation", () -> AgentGatewayProtocol.request("events", "{\"operation\":7,\"args\":{}}"));
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\"}"));
+        // The chat's figurine card names one generated figurine package and nothing else.
+        String figurine = "org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef";
+        for (String action : new String[]{"figurine/read", "figurine/view"}) {
+            check(AgentGatewayProtocol.request(action, new JSONObject().put("package", figurine).toString()).getString("package").equals(figurine));
+            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request(action,
+                    new JSONObject().put("package", figurine).put("apk", "/data/local/tmp/other.apk").toString()));
+            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request(action,
+                    new JSONObject().put("package", figurine).put("owner", "thread-1").toString()));
+            for (Object name : new Object[]{"org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef", figurine.toUpperCase(java.util.Locale.ROOT),
+                    figurine + "0", "../" + figurine, "com.android.settings", 7})
+                rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request(action, new JSONObject().put("package", name).toString()));
+            rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request(action, "{}"));
+            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request(action,
+                    new JSONObject().put("package", figurine).put("claim", true).toString()));
+            check(!AgentGatewayProtocol.TAKU_AI_ACTIONS.contains(action));
+        }
+        // Home asks where the island stands with the figurine, and may claim it with a boolean, nothing else.
+        check(AgentGatewayProtocol.request("figurine/island", new JSONObject().put("package", figurine).toString()).getString("package").equals(figurine));
+        check(AgentGatewayProtocol.request("figurine/island", new JSONObject().put("package", figurine).put("claim", true).toString()).getBoolean("claim"));
+        for (Object claim : new Object[]{"true", 1, JSONObject.NULL})
+            rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("figurine/island",
+                    new JSONObject().put("package", figurine).put("claim", claim).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("figurine/island",
+                new JSONObject().put("package", figurine).put("claim", true).put("owner", "thread-1").toString()));
+        rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request("figurine/island", "{\"claim\":true}"));
+        check(!AgentGatewayProtocol.TAKU_AI_ACTIONS.contains("figurine/island"));
+        // nativeFigurineDelivery: ready only when the chat passes the client rules and declares the figurine receipt.
+        JSONObject delivered = AgentGatewayProtocol.figurineDelivery(null, "taku-menu-app\n taku-figurine-app ", null);
+        check(delivered.similar(new JSONObject().put("ready", true).put("contractVersion", 1)
+                .put("actions", new org.json.JSONArray().put("figurine/read").put("figurine/view").put("figurine/island")).put("chatCard", true)));
+        check(AgentGatewayProtocol.ACTIONS.containsAll(AgentGatewayProtocol.FIGURINE_ACTIONS));
+        for (String receipts : new String[]{null, "", "taku-menu-app", "taku-figurine-apps", "taku-figurine-app,taku-menu-app"}) {
+            JSONObject undeclared = AgentGatewayProtocol.figurineDelivery(null, receipts, null);
+            check(!undeclared.getBoolean("ready") && !undeclared.getBoolean("chatCard") && "CHAT_CARD_UNSUPPORTED".equals(undeclared.getString("reason")));
+        }
+        for (String problem : new String[]{"CHAT_NOT_INSTALLED", "CHAT_DISABLED", "CHAT_UNTRUSTED", "CHAT_UNAUTHORIZED"}) {
+            JSONObject refused = AgentGatewayProtocol.figurineDelivery(problem, "taku-figurine-app", null);
+            check(!refused.getBoolean("ready") && !refused.getBoolean("chatCard") && problem.equals(refused.getString("reason")));
+        }
+        JSONObject locked = AgentGatewayProtocol.figurineDelivery(null, "taku-figurine-app", "USER_LOCKED");
+        check(!locked.getBoolean("ready") && locked.getBoolean("chatCard") && "USER_LOCKED".equals(locked.getString("reason")));
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":[]}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("events/list", "{}"));
         check(AgentGatewayProtocol.request("reorderSystemAi", "{\"group\":\"memory\",\"members\":[\"a\",\"b\"]}").getJSONArray("members").length()==2);

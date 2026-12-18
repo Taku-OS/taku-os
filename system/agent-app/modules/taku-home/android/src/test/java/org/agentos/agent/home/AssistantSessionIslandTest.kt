@@ -54,12 +54,12 @@ class AssistantSessionIslandTest {
     input.close()
   }
 
-  private fun snapshot(seq: Int, status: String = "completed", id: String = "last") {
+  private fun snapshot(seq: Int, status: String = "completed", id: String = "last", answer: String = "Answer") {
     val message = """{"schema":"taku.session-events/1","brokerEpoch":"epoch","threadId":"chat","seq":$seq,
       "method":"session/snapshot","params":{"thread":{"id":"chat","turns":[
         {"id":"first","status":"completed","items":[{"id":"a","type":"agentMessage","text":"Earlier"}]},
         {"id":"$id","status":"$status","items":[{"id":"q","type":"userMessage","text":"Question"},
-          {"id":"b","type":"agentMessage","text":"Answer"}]}
+          {"id":"b","type":"agentMessage","text":${JSONObject.quote(answer)}}]}
       ]}}}"""
     events.write((JSONObject(message).toString() + "\n").toByteArray())
     events.flush()
@@ -151,6 +151,25 @@ class AssistantSessionIslandTest {
     assertEquals(IslandMode.Expanded, state.island)
   }
 
+  // Retest of Astra R1 #1: a request Home sends in the handed-off conversation ends the wait for the
+  // earlier figurine reply. That wait neither claims the island for the old app nor opens its card.
+  @Test fun aNewRequestInTheSameConversationEndsTheReminderWait() {
+    val figurine = "org.agentos.localapp.figurine.f${"ab".repeat(16)}"
+    session.handoff("chat", "fig", "job")
+    snapshot(1, id = "fig", answer = "Your figurine is ready.\ntaku-figurine-app:$figurine")
+    await { state.handoff?.reminder?.packageName == figurine && gateway.islandCalls.isNotEmpty() }
+    session.send("Make another")
+    assertNull(state.handoff)
+    // Well past the 10 s reminder deadline and every claim retry.
+    repeat(20) {
+      shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+      Thread.sleep(10)
+    }
+    assertTrue(gateway.islandCalls.none { it.optBoolean("claim") })
+    assertFalse(state.revealPending)
+    assertNull(state.handoff)
+  }
+
   @Test fun openingInputStillShowsApprovalCards() {
     gateway.task = "needs_user"
     showReply()
@@ -174,10 +193,16 @@ class AssistantSessionIslandTest {
 
   class ChatGateway : ContentProvider() {
     @Volatile var task = "completed"
+    /** Every `figurine/island` call's params; the reminder stays pending, and a claim would get the card. */
+    val islandCalls = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
     override fun onCreate() = true
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
       val result = when (method) {
         "subscribeSession" -> """{"streamUri":"$STREAM"}"""
+        "figurine/island" -> {
+          val params = JSONObject(arg ?: "{}").also { islandCalls += it }
+          """{"island":"${if (params.optBoolean("claim")) "card" else "pending"}"}"""
+        }
         "readSession" -> """{"task":{"id":"job","state":"$task"}}"""
         "composer/read" -> """{"threadId":"chat","revision":"1","text":"draft","attachments":[],"pendingReceipts":[]}"""
         else -> return null

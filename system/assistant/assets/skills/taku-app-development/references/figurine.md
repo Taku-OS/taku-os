@@ -35,6 +35,29 @@ the local app installer's approval card and opens the app once installed. The st
 removed once the app is installed; after a declined or failed install it stays for another View
 until a later build removes staged APKs over a day old whose package is not installed.
 
+## Check delivery and open the app
+
+Root, system, ADB shell and trusted platform components can call these methods for the unlocked owner.
+Use the package from the build receipt. Check delivery before any paid step.
+
+```sh
+G=content://org.agentos.assistant.open-access
+content call --user 0 --uri "$G" --method nativeFigurineDelivery --arg '{}'
+# P is the package from taku-figurine-app:<package>.
+args=$(printf '{"package":"%s"}' "$P")
+content call --user 0 --uri "$G" --method figurine/read --arg "$args"
+content call --user 0 --uri "$G" --method figurine/island --arg "$args"
+# Only on an explicit request to view. The user must approve the exact APK before installation.
+content call --user 0 --uri "$G" --method figurine/view --arg "$args"
+```
+
+If delivery reports `ready:false`, stop and report the reason. The builder calls `nativeFigurineReady`
+with the same package argument to request the island reminder. An island query with `"claim":true`
+reserves the completion card for Home. An ordinary read leaves the reminder alone.
+After View, read again for `opening` and any `outcome:failed` with an error such as `INSTALLER_BUSY`
+or `APPROVAL_TIMEOUT`. Report the error and let the user retry. A declined approval is not a failure.
+For `FIGURINE_APP_MISSING`, check the package and stage the app again. Ordinary apps receive `PERMISSION_DENIED`.
+
 ## Read and change the settings
 
 Every figurine answers at its own authority, `content://<package>.agent`. List the installed

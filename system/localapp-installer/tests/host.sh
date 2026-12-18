@@ -21,5 +21,7 @@ for identity in a b; do
 done
 mkdir "$scratch/classes"
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR:$lib" -d "$scratch/classes" \
-    "$module"/src/org/agentos/localinstaller/{ApkPolicy,DeviceIdentity}.java "$module/tests/ApkPolicyTest.java"
+    "$module"/src/org/agentos/localinstaller/{ApkPolicy,ApprovalDecision,DeviceIdentity}.java \
+    "$module"/tests/{ApkPolicyTest,ApprovalDecisionTest}.java
 "$JDK/bin/java" -cp "$scratch/classes:$lib:$ANDROID_JAR" org.agentos.localinstaller.ApkPolicyTest "$scratch"
+"$JDK/bin/java" -cp "$scratch/classes" org.agentos.localinstaller.ApprovalDecisionTest

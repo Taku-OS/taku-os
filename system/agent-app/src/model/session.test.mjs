@@ -171,37 +171,39 @@ test('menu context stays out of the user bubble and preview while keeping the ph
   assert.equal(projectThreads({data: [thread]})[0].preview, ordinary);
 });
 
-test('an installed menu app receipt stays out of reply text and appears only after the answer completes', () => {
-  const packageName = `org.agentos.localapp.menu.m${'0123456789abcdef'.repeat(2)}`;
-  const receipt = `taku-menu-app:${packageName}`;
-  const input = (text, status) => ({thread: {id: 't', turns: [{id: '1', status, items: [
-    {id: 'a', type: 'agentMessage', phase: 'final_answer', text},
-  ]}]}});
-  for (let length = 0; length <= receipt.length; length++) {
-    const [block] = projectSession(input(`Your menu is ready.\n\n${receipt.slice(0, length)}`, 'inProgress')).blocks;
-    assert.equal(block.text, 'Your menu is ready.\n\n');
-    assert.equal(block.parts[0].menuAppPackage, undefined);
+test('a local app receipt stays out of reply text and appears only after the answer completes', () => {
+  for (const [kind, packageName] of [['menu', `org.agentos.localapp.menu.m${'0123456789abcdef'.repeat(2)}`],
+    ['figurine', `org.agentos.localapp.figurine.f${'0123456789abcdef'.repeat(2)}`]]) {
+    const receipt = `taku-${kind}-app:${packageName}`;
+    const input = (text, status) => ({thread: {id: 't', turns: [{id: '1', status, items: [
+      {id: 'a', type: 'agentMessage', phase: 'final_answer', text},
+    ]}]}});
+    for (let length = 0; length <= receipt.length; length++) {
+      const [block] = projectSession(input(`Your app is ready.\n\n${receipt.slice(0, length)}`, 'inProgress')).blocks;
+      assert.equal(block.text, 'Your app is ready.\n\n');
+      assert.equal(block.parts[0].localApp, undefined);
+    }
+    const [final] = projectSession(input(`Your app is ready.\r\n\r\n${receipt}\n`, 'completed')).blocks;
+    assert.equal(final.text, 'Your app is ready.');
+    assert.deepEqual(final.parts[0], {id: '1/a', text: 'Your app is ready.', active: false, localApp: {kind, packageName}});
+    const [interrupted] = projectSession(input(`Your app is ready.\n${receipt}`, 'interrupted')).blocks;
+    assert.equal(interrupted.parts[0].localApp, undefined);
+    assert.equal(interrupted.text, 'Your app is ready.');
+    const unfinished = `Your app is ready.\n${receipt.slice(0, -4)}`;
+    const [cut] = projectSession(input(unfinished, 'interrupted')).blocks;
+    assert.equal(cut.parts[0].localApp, undefined);
+    assert.equal(cut.text, unfinished, 'an interrupted partial receipt is shown as written');
   }
-  const [final] = projectSession(input(`Your menu is ready.\r\n\r\n${receipt}\n`, 'completed')).blocks;
-  assert.equal(final.text, 'Your menu is ready.');
-  assert.deepEqual(final.parts[0], {id: '1/a', text: 'Your menu is ready.', active: false, menuAppPackage: packageName});
-  const [interrupted] = projectSession(input(`Your menu is ready.\n${receipt}`, 'interrupted')).blocks;
-  assert.equal(interrupted.parts[0].menuAppPackage, undefined);
-  assert.equal(interrupted.text, 'Your menu is ready.');
-  const unfinished = `Your menu is ready.\n${receipt.slice(0, -4)}`;
-  const [cut] = projectSession(input(unfinished, 'interrupted')).blocks;
-  assert.equal(cut.parts[0].menuAppPackage, undefined);
-  assert.equal(cut.text, unfinished, 'an interrupted partial receipt is shown as written');
 });
 
-test('a reply card never shows a menu receipt: what the reply shows binds no hidden text', () => {
-  const packageName = `org.agentos.localapp.menu.m${'0123456789abcdef'.repeat(2)}`;
-  const receipt = `taku-menu-app:${packageName}`;
+test('a reply card never shows an app receipt: what the reply shows binds no hidden text', () => {
+  const packageName = `org.agentos.localapp.figurine.f${'0123456789abcdef'.repeat(2)}`;
+  const receipt = `taku-figurine-app:${packageName}`;
   // A text reply's card carries the readable text in its blocks, the receipt line included.
   const project = (tail, phase, status) => {
-    const base = request(`menu-${phase}`);
+    const base = request(`app-${phase}`);
     const data = {...base, title: '', summary: '', actions: [], blocks: [block('body', 'text', {text: 'Ready.'}), ...(tail ? [block('tail', 'text', {text: tail})] : [])]};
-    const reply = mainReply('t', `menu-${phase}`, 1, phase, {request: data, readableText: tail ? `Ready.\n${tail}` : 'Ready.',
+    const reply = mainReply('t', `app-${phase}`, 1, phase, {request: data, readableText: tail ? `Ready.\n${tail}` : 'Ready.',
       provenance: {...mainReply('t', 'x').provenance, turnId: '1'}});
     return projectSession({thread: {id: 't', turns: [{id: '1', status, items: replyItems(reply), mainReplies: {[reply.id]: reply}}]}}).blocks[0].parts[0];
   };
@@ -219,13 +221,13 @@ test('a reply card never shows a menu receipt: what the reply shows binds no hid
   }
   const done = project(receipt, 'completed', 'completed');
   assert.equal(done.card, undefined);
-  assert.deepEqual([done.text, done.menuAppPackage], ['Ready.', packageName]);
+  assert.deepEqual([done.text, done.localApp], ['Ready.', {kind: 'figurine', packageName}]);
 
   for (const [tail, phase, status] of [['t', 'completed', 'completed'], ['taku-', 'interrupted', 'interrupted'], ['taku-', 'interrupted', 'inProgress']]) {
     const part = project(tail, phase, status);
     assert.equal(part.card?.kind, 'primary', `an ended reply keeps its card and its text: ${tail} ${phase}/${status}`);
     assert.deepEqual(shown(part), ['Ready.', tail]);
-    assert.equal(part.menuAppPackage, undefined);
+    assert.equal(part.localApp, undefined);
   }
 });
 
@@ -241,7 +243,7 @@ test('ordinary replies, plans, and user text do not create menu app cards', () =
   ]}]}});
   assert.equal(result.blocks[0].text, receipt);
   assert.deepEqual(result.blocks[1].parts.map(part => part.text), [receipt, ...examples]);
-  assert.ok(result.blocks[1].parts.every(part => !part.menuAppPackage));
+  assert.ok(result.blocks[1].parts.every(part => !part.localApp));
 });
 
 test('tools-only, streaming and completed snapshots retain one reply identity and its activity', () => {
@@ -405,11 +407,11 @@ test('stream reconciliation discards a stale menu App identity after failure and
     {id: 'a', type: 'agentMessage', text: `Your menu is ready.\n\ntaku-menu-app:${packageName}`},
   ]}]}});
   const complete = make('completed');
-  assert.equal(complete.blocks[0].parts[0].menuAppPackage, packageName);
+  assert.deepEqual(complete.blocks[0].parts[0].localApp, {kind: 'menu', packageName});
   for (const status of ['failed', 'interrupted']) {
     const next = retainSessionBlocks(make(status), complete);
-    assert.equal(next.blocks[0].parts[0].menuAppPackage, undefined);
-    assert.equal(retainSessionBlocks(make('completed'), next).blocks[0].parts[0].menuAppPackage, packageName);
+    assert.equal(next.blocks[0].parts[0].localApp, undefined);
+    assert.deepEqual(retainSessionBlocks(make('completed'), next).blocks[0].parts[0].localApp, {kind: 'menu', packageName});
   }
 });
 
