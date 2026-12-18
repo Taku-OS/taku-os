@@ -20,11 +20,12 @@ internal object AssistantRequests {
         val isPhoneCard: Boolean get() = method in phoneCards
         val trustedOnly: Boolean get() = isPhoneCard || secret || method in AgentGatewayProtocol.QUESTIONS || method in approvals
         /**
-         * A Taku service confirmation card spends credits or writes files and may only be answered
-         * through a trusted first-party UI channel, never over OpenAccess (even by system/shell).
+         * A broker card (a Taku service call that spends credits or writes files, or a local-network
+         * printer upload, print or cancel) may only be answered through a trusted first-party UI
+         * channel, never over OpenAccess (even by system/shell).
          */
         val uiOnly: Boolean
-            get() = method == "phone/confirmAction" && params.has("takuService")
+            get() = method == "phone/confirmAction" && brokerMarkers.any(params::has)
         fun questions(): List<JSONObject> {
             val rows = params.getJSONArray("questions")
             if (rows.length() !in 1..32) throw IOException("REQUEST_UNAVAILABLE")
@@ -40,6 +41,8 @@ internal object AssistantRequests {
     private val approvals = legacyApproval + setOf("item/commandExecution/requestApproval",
         "item/fileChange/requestApproval", "item/permissions/requestApproval")
     private val phoneCards = setOf("phone/askUser", "phone/confirmAction", "phone/action/requestApproval")
+    /** The markers the broker puts on the cards it queues for actions it runs itself (NativeBridge.BROKER_MARKERS). */
+    private val brokerMarkers = listOf("takuService", "lanPrinter")
 
     /**
      * The gateway or open-access provider determines [trusted] from the original caller.
