@@ -5,6 +5,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
 source scripts/android-env.sh
 source scripts/compile-jvm.sh
+source scripts/task-broker.sh
 serial=${TAKU_SERIAL:-emulator-5634}
 avd=${TAKU_AVD:-Taku_ImageIntegration_20261010}
 [[ "$serial" =~ ^emulator-[0-9]+$ && "$("$ADB" -s "$serial" emu avd name | head -1 | tr -d '\r')" == "$avd" ]] || {
@@ -17,14 +18,12 @@ test_source=system/assistant/tests/org/agentos/tests
 result=out/harness-regression
 rm -rf "$result/store/classes" "$result/store/dex"
 mkdir -p "$result/store/classes" "$result/store/dex" "$result/panel/classes" "$result/panel/dex"
-compile_jvm "$result/store/classes" "$ANDROID_JAR" \
-  system/assistant/broker/org/agentos/lab/*.java system/assistant/broker/org/agentos/lab/*.kt \
- system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
-  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
-  tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
+compile_jvm "$result/store/classes" "$ANDROID_JAR:$TASK_BROKER_LIBRARIES" \
+  "${TASK_BROKER_SOURCES[@]}" \
   system/assistant/tests/org/agentos/lab/HarnessStoreTest.java
 "$JDK/bin/jar" cf "$result/store/classes.jar" -C "$result/store/classes" .
-JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$result/store/dex" "$result/store/classes.jar" "$KOTLIN_LIB/kotlin-stdlib.jar"
+JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$result/store/dex" "$result/store/classes.jar" "$KOTLIN_LIB/kotlin-stdlib.jar" \
+  "${TASK_BROKER_LIBRARY_JARS[@]}"
 "$JDK/bin/jar" cf "$result/store/test.jar" -C "$result/store/dex" classes.dex
 "$ADB" -s "$serial" push "$result/store/test.jar" /data/local/tmp/taku-harness-store-tests.jar
 "$ADB" -s "$serial" shell 'CLASSPATH=/data/local/tmp/taku-harness-store-tests.jar app_process /system/bin org.agentos.lab.HarnessStoreTest /data/local/agentos/home/.codex/skills/taku-app-development/SKILL.md' > "$result/store/result.txt"

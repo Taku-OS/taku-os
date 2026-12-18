@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
 source scripts/compile-jvm.sh
+source scripts/task-broker.sh
 task_out="$(mktemp -d "${TMPDIR:-/tmp}/taku-native-routing.XXXXXX")"
 trap 'rm -rf "$task_out"' EXIT
 task_json="$task_out/json.jar"
@@ -167,24 +168,20 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
 "$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/task-ownership:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.CodexModelDefaultTest | tee -a "$task_out/task-ownership-result.txt"
 
 # Compile the production broker to catch drift in the native screen lease and callback adapters.
-compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR" \
- system/assistant/broker/org/agentos/lab/*.java \
- system/assistant/src/org/agentos/assistant/{ClawJobs,ClawIdentity}.java \
- system/assistant/broker/org/agentos/lab/*.kt \
- system/ai/client/org/agentos/ai/NotebookSocialSource.java \
- tooling/app-kit/apk-shell/src/org/agentos/runtime/AppApiClient.java \
+compile_jvm "$task_out/dining" "$task_json:$ANDROID_JAR:$TASK_BROKER_LIBRARIES" \
+ "${TASK_BROKER_SOURCES[@]}" \
  system/assistant/src/org/agentos/assistant/DiningPollBookingFlow.java \
  system/assistant/src/org/agentos/assistant/DiningRestaurantIdentity.java \
  system/assistant/tests/native-routing/org/agentos/assistant/DiningWatchFixture.java \
  system/assistant/tests/native-routing/org/agentos/lab/DiningBrokerTest.java
-"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES" \
  org.agentos.lab.DiningBrokerTest | tee "$task_out/dining-result.txt"
 
 mkdir -p "$task_out/observed-action"
 
 # Reuse the compiled production broker with an isolated Android playback state double.
 mkdir -p "$task_out/spotify"
-spotify_cp="$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar"
+spotify_cp="$task_out/dining:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES"
 "$JDK/bin/javac" --release 17 -cp "$spotify_cp" -d "$task_out/spotify" \
  system/assistant/tests/native-routing/android/media/session/PlaybackState.java \
  system/assistant/tests/native-routing/org/agentos/lab/SpotifyPlaybackTest.java

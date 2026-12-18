@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
 source scripts/compile-jvm.sh
+source scripts/task-broker.sh
 mkdir -p "$PWD/out"
 task_out="$(mktemp -d "$PWD/out/main-reply-host.XXXXXX")"
 trap 'rm -rf "$task_out"' EXIT
@@ -29,7 +30,8 @@ else:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
 PY
-compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
+compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR:$TASK_BROKER_LIBRARIES" \
+ "${TASK_BROKER_SHARED_SOURCES[@]}" \
  system/assistant/broker/org/agentos/lab/AgentSessionReducer.java \
  system/assistant/broker/org/agentos/lab/SessionEvents.java \
  system/assistant/broker/org/agentos/lab/UiCardRequest.kt \
@@ -46,12 +48,12 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/tests/main-reply/org/agentos/lab/MainReplyHostTest.java \
  system/assistant/tests/org/agentos/lab/UiCardRequestTest.java
 "$JDK/bin/java" -Dmain.reply.test.root="$task_out/state" \
- -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR" \
+ -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES:$ANDROID_JAR" \
  org.agentos.lab.MainReplyHostTest "$task_contract"
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.lab.UiCardRequestTest
 
 # Exercise the recorder with an isolated provider double and the production reply parser built above.
-chat_cp="$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar"
+chat_cp="$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar:$TASK_BROKER_LIBRARIES"
 "$JDK/bin/javac" --release 17 -cp "$chat_cp" -d "$task_out/chat" \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
