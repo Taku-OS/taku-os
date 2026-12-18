@@ -209,6 +209,19 @@ public final class NativeTurnSkillsTest {
                                 && !app.contains("Never replace this workflow with a template"),
                         "generic app development agrees with the sticker skill");
             }
+            if (FIGURINE.equals(name)) {
+                int gate = installed.indexOf("FIGURINE_VIEW_STATUS=ready");
+                check(gate > 0 && installed.indexOf("APP_KIT_STATUS=ready") > 0
+                                && installed.contains("submit no `/rodin` or other\npaid call and promise no View")
+                                && gate < installed.indexOf("POST `/rodin`"),
+                        "figurine charging waits for both View and the app builder to be ready");
+            }
+            if (HYPER3D.equals(name)) {
+                int route = installed.indexOf("switch to the built-in `taku-figurine-3d` skill before submitting `/rodin`");
+                check(route > 0 && route < installed.indexOf("3. **Submit generation")
+                                && installed.contains("When delivering the GLB file itself, report the exact saved file paths"),
+                        "figurine requests route to the View preflight before any paid generation");
+            }
             check(installed.equals(document(name)), "the packaged " + name + " skill is installed before the first turn");
             check(skill.getBoolean("enabled") && skill.getString("path").equals(body.getPath()),
                     "first native turn receives the discovered " + name + " metadata without a selected skill");
