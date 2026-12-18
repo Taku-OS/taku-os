@@ -1,8 +1,8 @@
 import {fromMarkdown} from 'mdast-util-from-markdown';
-import {menuAppReply} from './menuAppReply.ts';
+import {localAppReply, type LocalAppReceipt} from './localAppReply.ts';
 
 export interface WebAppReceipt {project: string; revision: string}
-interface AppReply {text: string; menuAppPackage?: string; webApp?: WebAppReceipt}
+interface AppReply {text: string; localApp?: LocalAppReceipt; webApp?: WebAppReceipt}
 
 const tag = 'taku-web-app:';
 const receipt = /^([a-z][a-z0-9-]{0,47})@([0-9a-f]{64})$/;
@@ -16,7 +16,7 @@ export function appReply(text: string, active: boolean, interrupted: boolean, we
   const value = line.startsWith(tag) ? line.slice(tag.length) : '';
   const match = receipt.exec(value);
   const partial = (active || (interrupted && line.startsWith(tag))) && !!line && (tag.startsWith(line) || prefix.test(value));
-  if (!match && !partial) return menuAppReply(text, active, interrupted);
+  if (!match && !partial) return localAppReply(text, active, interrupted);
   const body = text.slice(0, start);
   // The native reader joins blocks with a single newline. Parse the receipt as its own block
   // so a preceding list cannot swallow it as a continuation. An unclosed code fence still wins.

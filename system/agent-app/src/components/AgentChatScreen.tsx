@@ -35,7 +35,8 @@ import {EdgeBlur} from '../native/EdgeBlur';
 import {ChatIcon} from '../chat/ChatIcon';
 import {chatBlur, chatColors, getChatAppearance, homeColors, chatMetrics, chatMotion, chatTitle, chatType, themed, themedStyles} from '../chat/chatTheme';
 import {chatText} from '../chat/chatText';
-import {MenuAppCard} from '../chat/MenuAppCard';
+import {TakuThemeProvider} from '../design-system';
+import {LocalAppCard} from '../chat/LocalAppCard';
 import {WebAppCard} from '../chat/WebAppCard';
 import {useDictation, type DictationFailure} from '../chat/useDictation';
 import {failureOf, insertDictation, type DraftSelection} from '../chat/dictationText';
@@ -223,7 +224,7 @@ const statusKey: Record<string, TextKey> = {running: 'working', completed: 'comp
 
 type ViewHandle = React.ComponentRef<typeof View>;
 
-const hasBody = (block: ChatMessageBlock) => !!block.text || !!block.parts?.some(part => part.card || part.menuAppPackage || part.webApp || part.replyState);
+const hasBody = (block: ChatMessageBlock) => !!block.text || !!block.parts?.some(part => part.card || part.localApp || part.webApp || part.replyState);
 
 
 function MessageBody({block, language, renderMarkdown, renderCard, demand}: {block: ChatMessageBlock; language: Language; renderMarkdown?: AgentChatScreenProps['renderMarkdown']; renderCard?: AgentChatScreenProps['renderCard']; demand: CardDemand}) {
@@ -235,7 +236,7 @@ function MessageBody({block, language, renderMarkdown, renderCard, demand}: {blo
         {part.replyState && <Label role="meta" style={styles.secondary}>{textFor(language)(part.replyState.phase === 'interrupted' ? 'cardReplyInterrupted'
           : part.replyState.phase === 'failed' ? 'cardPresentationFailed' : 'cardUpdating')}</Label>}
       </>)}
-      {part.menuAppPackage && <MenuAppCard key={part.menuAppPackage} packageName={part.menuAppPackage} language={language}/>}
+      {part.localApp && <LocalAppCard key={part.localApp.packageName} app={part.localApp} language={language}/>}
       {part.webApp && <WebAppCard key={`${part.webApp.project}@${part.webApp.revision}`} app={part.webApp} language={language}/>}
     </React.Fragment>)}
   </View>;
@@ -1072,7 +1073,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         beginLiveTalk();
       }} style={styles.composerAction}><ChromeIcon name="voice" size={18}/></Pressable>}
   </>;
-  return <KeyboardAvoidingView style={styles.flex} behavior="padding" enabled={!nativeIme && keyboardVisible}
+  // Design-system components in the chat follow its own appearance setting, not the device's.
+  return <TakuThemeProvider appearance={getChatAppearance()}><KeyboardAvoidingView style={styles.flex} behavior="padding" enabled={!nativeIme && keyboardVisible}
     onLayout={event => {if (nativeIme) setMeasuredHostHeight(event.nativeEvent.layout.height);}}>
     <StatusBar style={live.fullscreen || getChatAppearance() === 'dark' ? 'light' : 'dark'}/>
     <View style={[styles.host, nativeIme && {paddingBottom: space.bottom}]}
@@ -1338,7 +1340,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
         }}/>
     </Animated.View>}
     </View>
-  </KeyboardAvoidingView>;
+  </KeyboardAvoidingView></TakuThemeProvider>;
 }
 
 /** Slides the sidebar out to the left and the conversation back, then calls [done]. */
