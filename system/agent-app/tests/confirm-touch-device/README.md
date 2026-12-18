@@ -30,11 +30,12 @@ received:
 | Card | Scenario | Expected |
 | --- | --- | --- |
 | bill | `hold-edge` | T - 1 refused, T taken; confirm counted once |
+| bill | `two-fingers` | first finger at T - 1, second at T, first up, then second (`ACTION_POINTER_DOWN`/`ACTION_POINTER_UP`): JS receives `touchStart`, `touchStart`, `touchEnd` (one finger left, refusal kept), `press` refused, `touchEnd` (no finger left, verdict cleared); confirm never counted. A one-finger tap at T right after is taken |
 | bill | `cancel-right-after-a-move` | Cancel within the hold answers at once |
 | bill | `drag-takes-the-touch` | a would-be-taken touch dragged by the list: `touchCancel`, no press |
 | bill | `accessibility-click` | accessibility click path (`ACTION_CLICK`) within the hold: press goes through |
-| bill | `details-fade` | Edit details answers at once. A Confirm touch while Details fade out (logged `details: fading`) is refused, judged against the Details tap. The folded layout after the 100 ms fade marks a move, and the hold restarts there (T - 1 refused, T taken) |
-| bill | `sidebar-return` | a touch during the slide-out reaches nothing; the hold starts when the sidebar is gone (T - 1 refused, T taken) |
+| bill | `details-fade` | Edit details answers at once. A Confirm touch while Details fade out (logged `details: fading`, down no earlier than the Details tap's mark and before the folded layout) is refused, judged against the Details tap. The folded layout after the 100 ms fade marks a move, and the hold restarts there (T - 1 refused, T taken) |
+| bill | `sidebar-return` | a touch during the slide-out (down no earlier than JS began the close, up before the sidebar is gone) reaches nothing; the hold starts when the sidebar is gone (T - 1 refused, T taken) |
 | bill | `keyboard` | the keyboard resizes the list and marks a move; T - 1 refused, T taken with the keyboard up |
 | batch | `column-layout` | Confirm keeps the column's full width, stacked over Edit details and Not now |
 | batch | `hold-edge`, `drag-takes-the-touch`, `accessibility-click` | as for the bill |
@@ -74,13 +75,24 @@ from an APK with the app's certificate. `build.sh app` and `build.sh probe` buil
 `run.sh` installs both APKs on `$SERIAL`. It turns animations on and lets the soft keyboard
 show beside a hardware one, restoring the previous values on exit. The Details fade needs
 animations; with Remove animations on, the shot would have no fade. It starts Metro
-(`expo start --dev-client --localhost`, port `METRO_PORT`, default 8081), reverses that
-port, and runs the bill and batch cards (or the ones named: `run.sh bill`):
+(`expo start --dev-client --localhost`) on a free port, or on `METRO_PORT` if set, and refuses
+a port that something else already holds. Before the app loads anything it checks that the port's
+only listener is the Metro it started and that `/status` names this worktree's
+`system/agent-app` in `X-React-Native-Project-Root`, so another worktree's Metro never serves the
+shot. It then reverses that port and runs the bill and batch cards (or the ones named:
+`run.sh bill`), each under a fresh run id:
 
 ```sh
-adb -s $SERIAL shell am instrument -w -e variant bill -e metro http://127.0.0.1:8081 \
-  org.agentos.agent.confirmtouch/.ConfirmTouchProbe
+adb -s $SERIAL shell am instrument -w -e variant bill -e metro http://127.0.0.1:$PORT \
+  -e runId $RUN_ID org.agentos.agent.confirmtouch/.ConfirmTouchProbe
 ```
+
+The probe writes the run id into its report and result bundle and names its files by it
+(`files/confirm-touch/<card>-<runId>.json`, `<card>-<runId>-<scenario>.png`). `run.sh` reads a
+card's report only if `am instrument` exited 0 and printed `INSTRUMENTATION_RESULT: runId=<runId>`
+and an `INSTRUMENTATION_CODE`. The report's `runId` and card must match, and the code must agree
+with the report (`-1` exactly when every check passed), so an earlier run's report never passes
+for this one.
 
 The probe opens
 `taku-agent://components?confirm=bill&__expo_url=…&__expo_disable_fab=1&__expo_disable_onboarding=1&__expo_disable_auto_launch=1`.
@@ -93,7 +105,7 @@ waits up to 240 s for Metro's first bundle.
 `run.sh` prints `PASS`/`FAIL` per scenario with each failed check, and exits non-zero if any
 check failed. It copies these files into `out/confirm-touch/`:
 
-- `bill.json` and `batch.json`: the full report. This includes the environment, every check
+- `bill.json` and `batch.json`: the full report of this run. This includes its `runId`, the environment, every check
   with its detail, and for each timed touch the `movedAt` read, `T`, the injected time and the
   shot's log entries.
 - `<card>-<scenario>.png`: a screenshot after each scenario.
@@ -101,7 +113,7 @@ check failed. It copies these files into `out/confirm-touch/`:
 - `metro.log`: Metro's output.
 
 Inspect the screenshots before quoting them. The report and the screenshots also remain in
-the app's `files/confirm-touch/` (`adb -s $SERIAL shell run-as org.agentos.agent ls files/confirm-touch`).
+the app's `files/confirm-touch/`, under their run id (`adb -s $SERIAL shell run-as org.agentos.agent ls files/confirm-touch`).
 
 ## Limits
 

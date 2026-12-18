@@ -31,10 +31,14 @@ import java.io.File
  * its own time, judged against the movedAt read, in the order onTouchStart, onPress, onTouchEnd.
  * The accessibility case uses the accessibility click path (ACTION_CLICK); it is not a TalkBack
  * gesture acceptance. Answers go to the shot's counter; nothing reaches a service.
+ *
+ * Each run is named by the `runId` argument: the report carries it, in the result bundle too, and
+ * its files are named by it, so a reader never takes an earlier run's report for this one.
  */
 class ConfirmTouchProbe : Instrumentation() {
   private var variant = "bill"
   private var metro = "http://127.0.0.1:8081"
+  private var runId = ""
   private val report = JSONObject()
   private val scenarios = JSONArray()
   private lateinit var folder: File
@@ -44,12 +48,13 @@ class ConfirmTouchProbe : Instrumentation() {
     super.onCreate(arguments)
     variant = arguments?.getString("variant") ?: variant
     metro = arguments?.getString("metro") ?: metro
+    runId = arguments?.getString("runId") ?: "manual-${System.currentTimeMillis()}"
     start()
   }
 
   override fun onStart() {
     folder = File(targetContext.filesDir, "confirm-touch").apply { mkdirs() }
-    report.put("variant", variant).put("passed", false).put("scenarios", scenarios)
+    report.put("runId", runId).put("variant", variant).put("passed", false).put("scenarios", scenarios)
       .put("accessibility", "accessibility click path (ACTION_CLICK), not a TalkBack gesture acceptance")
     var code = Activity.RESULT_CANCELED
     try {
@@ -63,8 +68,8 @@ class ConfirmTouchProbe : Instrumentation() {
       report.put("error", error.toString())
       screenshot("error")
     } finally {
-      File(folder, "$variant.json").writeText(report.toString(2))
-      finish(code, Bundle().apply { putString("report", report.toString()) })
+      File(folder, "$variant-$runId.json").writeText(report.toString(2))
+      finish(code, Bundle().apply { putString("runId", runId); putString("report", report.toString()) })
     }
   }
 
@@ -75,6 +80,7 @@ class ConfirmTouchProbe : Instrumentation() {
       edge(s, "T-1", CONFIRM, taken = false) { tapNow(NUDGE) }
       edge(s, "T", CONFIRM, taken = true) { tapNow(NUDGE) }
     }
+    scenario("two-fingers") { s -> twoFingers(s) }
     scenario("cancel-right-after-a-move") { s -> unguarded(s, CANCEL, "cancel") }
     scenario("drag-takes-the-touch") { s -> dragOff(s, CONFIRM) }
     scenario("accessibility-click") { s -> accessibilityClick(s, CONFIRM) }
@@ -111,28 +117,89 @@ class ConfirmTouchProbe : Instrumentation() {
    * Returns the movedAt the touch was judged against.
    */
   private fun edge(s: Scenario, name: String, label: String, taken: Boolean, move: () -> Unit): Double {
+    val (still, after, events, touch) = onStillRows(s, name, move, { list -> list.any { it.type == "touchEnd" } }) { t ->
+      val (x, y) = center(label)
+      val downAt = if (taken) t else t - 1
+      tapAt(x, y, downAt)
+      JSONObject().put("downAt", downAt)
+    }
+    val downAt = touch.getLong("downAt")
+    confirmTap(s, name, events, downAt, still.movedAt, taken)
+    s.check("$name: confirm counted ${if (taken) "once" else "never"}",
+      after.count("confirm") - still.count("confirm") == if (taken) 1 else 0, after.json.getJSONObject("counts"))
+    return still.movedAt
+  }
+
+  /**
+   * [move] moves the rows; once they hold still, [touch] lands relative to T = ceil(movedAt + 500)
+   * and returns what it injected. Waits for the events [done] asks for and records the attempt that
+   * counts: if the rows moved between the read and the touch, it measures again from a new move.
+   */
+  private fun onStillRows(s: Scenario, name: String, move: () -> Unit, done: (List<Event>) -> Boolean,
+    touch: (t: Long) -> JSONObject): Timed {
     for (attempt in 1..3) {
       move()
       val still = settle()
-      val (x, y) = center(label)
       val t = Math.ceil(still.movedAt + STILL_MS).toLong()
-      val downAt = if (taken) t else t - 1
-      tapAt(x, y, downAt)
-      val (after, events) = awaitEvents(still.seq) { list -> list.any { it.type == "touchEnd" } }
+      val injected = touch(t)
+      val (after, events) = awaitEvents(still.seq, done)
       val start = events.firstOrNull { it.type == "touchStart" }
       if (start != null && start.getDouble("movedAt") != still.movedAt && attempt < 3) {
-        // The rows moved between the read and the touch: measure again from a new move.
         s.note("$name attempt $attempt: rows moved after the read (${still.movedAt} -> ${start.getDouble("movedAt")})")
         continue
       }
-      s.record(name, JSONObject().put("movedAt", still.movedAt).put("T", t).put("downAt", downAt)
+      s.record(name, JSONObject().put("movedAt", still.movedAt).put("T", t).put("touch", injected)
         .put("events", JSONArray(events.map { it.json })))
-      confirmTap(s, name, events, downAt, still.movedAt, taken)
-      s.check("$name: confirm counted ${if (taken) "once" else "never"}",
-        after.count("confirm") - still.count("confirm") == if (taken) 1 else 0, after.json.getJSONObject("counts"))
-      return still.movedAt
+      return Timed(still, after, events, injected)
     }
     error("$name: rows kept moving")
+  }
+
+  /**
+   * Two fingers on Confirm: the first lands inside the hold (T - 1), the second once it is over (T),
+   * then the first lifts and the second. The verdict is the first finger's for both and holds until
+   * the last one is up, so the release presses refused and nothing confirms. A one-finger tap past
+   * the hold right after is taken: the two fingers left no verdict behind.
+   */
+  private fun twoFingers(s: Scenario) {
+    val (still, after, events, touch) = onStillRows(s, "two fingers", { tapNow(NUDGE) },
+      { list -> list.any { it.type == "touchEnd" && it.json.getInt("fingersLeft") == 0 } }) { t ->
+      val area = bounds(CONFIRM)
+      val first = Finger(0, area.left + area.width() * 0.3f, area.exactCenterY())
+      val second = Finger(1, area.left + area.width() * 0.7f, area.exactCenterY())
+      val firstDown = t - 1
+      val secondDown = t
+      val firstUp = t + HOLD_MS
+      val secondUp = firstUp + HOLD_MS
+      while (SystemClock.uptimeMillis() < secondUp) SystemClock.sleep(1)
+      inject(MotionEvent.ACTION_DOWN, firstDown, firstDown, first)
+      inject(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), firstDown, secondDown, first, second)
+      inject(pointerAction(MotionEvent.ACTION_POINTER_UP, 0), firstDown, firstUp, first, second)
+      inject(MotionEvent.ACTION_UP, firstDown, secondUp, second)
+      JSONObject().put("firstDown", firstDown).put("secondDown", secondDown).put("firstUp", firstUp).put("secondUp", secondUp)
+    }
+    val firstDown = touch.getLong("firstDown")
+    val secondDown = touch.getLong("secondDown")
+    s.check("first finger inside the hold, second past it",
+      firstDown - still.movedAt < STILL_MS && secondDown - still.movedAt >= STILL_MS, "${firstDown - still.movedAt} / ${secondDown - still.movedAt} ms after the move")
+    val guard = events.filter { it.type in GUARD_EVENTS || it.type == "answer" }
+    s.check("JS received touchStart, touchStart, touchEnd, press, touchEnd",
+      guard.map { it.type } == listOf("touchStart", "touchStart", "touchEnd", "press", "touchEnd"), guard.map { it.type })
+    if (guard.size != 5) return
+    val (start1, start2, end1, press, end2) = guard
+    s.check("first finger judged at its own time and refused",
+      start1.getDouble("at") == firstDown.toDouble() && start1.getDouble("movedAt") == still.movedAt
+        && !start1.json.isNull("verdict") && !start1.json.getBoolean("verdict"), start1.json)
+    s.check("second finger at its own time keeps the first one's refusal",
+      start2.getDouble("at") == secondDown.toDouble() && !start2.json.isNull("verdict") && !start2.json.getBoolean("verdict"), start2.json)
+    s.check("first finger up: one finger left, the refusal kept",
+      end1.getDouble("at") == touch.getLong("firstUp").toDouble() && end1.json.getInt("fingersLeft") == 1
+        && !end1.json.isNull("verdict") && !end1.json.getBoolean("verdict"), end1.json)
+    s.check("the release presses refused", !press.json.getBoolean("goesThrough"), press.json)
+    s.check("last finger up: no finger left, the verdict cleared",
+      end2.getDouble("at") == touch.getLong("secondUp").toDouble() && end2.json.getInt("fingersLeft") == 0 && end2.json.isNull("verdict"), end2.json)
+    s.check("confirm never counted", after.count("confirm") == still.count("confirm"), after.json.getJSONObject("counts"))
+    edge(s, "one finger after two T", CONFIRM, taken = true) { tapNow(NUDGE) }
   }
 
   /** What JS received for one tap on Confirm: its own time, the move it was judged against, the order. */
@@ -237,6 +304,9 @@ class ConfirmTouchProbe : Instrumentation() {
       // Against the rows' last move before Details, the same touch would have been taken.
       s.check("the settled rows alone would have taken it", downAt - open.movedAt >= STILL_MS, downAt - open.movedAt)
     }
+    s.check("the touch went down after the fold's tap and before the fade ended",
+      tapMark != null && laidOut != null && downAt >= tapMark.getDouble("movedAt") && downAt < laidOut.getDouble("movedAt"),
+      "tap ${tapMark?.getDouble("movedAt")}, down $downAt, folded ${laidOut?.getDouble("movedAt")}")
     if (tapMark != null && laidOut != null) {
       val fade = laidOut.getDouble("movedAt") - tapMark.getDouble("movedAt")
       s.check("the folded layout came after the 100 ms fade and marked a move", fade >= FADE_OUT_MS, "$fade ms after the tap")
@@ -267,8 +337,9 @@ class ConfirmTouchProbe : Instrumentation() {
     s.record("slide", JSONObject().put("downAt", downAt).put("events", JSONArray(events.map { it.json })))
     val closing = events.firstOrNull { it.type == "sidebar" && it.json.getString("state") == "closing" }
     val closed = events.firstOrNull { it.type == "sidebar" && it.json.getString("state") == "closed" }
-    s.check("touched during the slide out", closing != null && closed != null && downAt + HOLD_MS < closed.getDouble("movedAt"),
-      "${closed?.getDouble("movedAt")} vs up at ${downAt + HOLD_MS}")
+    s.check("touched during the slide out: down after it began, up before it ended",
+      closing != null && closed != null && closing.getDouble("js") <= downAt && downAt + HOLD_MS < closed.getDouble("movedAt"),
+      "closing ${closing?.getDouble("js")}, down $downAt, up ${downAt + HOLD_MS}, closed ${closed?.getDouble("movedAt")}")
     s.check("the touch reached nothing", events.none { it.type in GUARD_EVENTS || it.type == "answer" }, events.map { it.type })
     s.check("confirm never counted", after.count("confirm") == before.count("confirm"), after.json.getJSONObject("counts"))
     val judged = edge(s, "after slide T-1", CONFIRM, taken = false) {}
@@ -303,6 +374,9 @@ class ConfirmTouchProbe : Instrumentation() {
     val type: String = json.getString("type")
     fun getDouble(key: String) = json.getDouble(key)
   }
+
+  /** A touch on still rows: the shot it was timed from, the shot after, the events since, the injected times. */
+  private data class Timed(val still: Shot, val after: Shot, val events: List<Event>, val touch: JSONObject)
 
   private class Shot(val json: JSONObject) {
     val movedAt = json.getDouble("movedAt")
@@ -423,9 +497,22 @@ class ConfirmTouchProbe : Instrumentation() {
 
   // ---- Input --------------------------------------------------------------------------------
 
-  private fun inject(action: Int, x: Float, y: Float, downAt: Long, at: Long) {
+  /** A finger by its pointer id, at a point on screen. */
+  private class Finger(val id: Int, val x: Float, val y: Float)
+
+  private fun pointerAction(action: Int, index: Int) = action or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+
+  /** One touchscreen event carrying the [fingers] down at [at]; the gesture began at [downAt]. */
+  private fun inject(action: Int, downAt: Long, at: Long, vararg fingers: Finger) {
     check(at >= lastEventTime) { "event times must only rise: $at after $lastEventTime" }
-    val event = MotionEvent.obtain(downAt, at, action, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+    val properties = fingers.map { finger ->
+      MotionEvent.PointerProperties().apply { id = finger.id; toolType = MotionEvent.TOOL_TYPE_FINGER }
+    }.toTypedArray()
+    val coords = fingers.map { finger ->
+      MotionEvent.PointerCoords().apply { x = finger.x; y = finger.y; pressure = 1f; size = 1f }
+    }.toTypedArray()
+    val event = MotionEvent.obtain(downAt, at, action, fingers.size, properties, coords, 0, 0, 1f, 1f, 0, 0,
+      InputDevice.SOURCE_TOUCHSCREEN, 0)
     try {
       check(uiAutomation.injectInputEvent(event, true)) { "injection refused: $event" }
     } finally {
@@ -438,8 +525,9 @@ class ConfirmTouchProbe : Instrumentation() {
   private fun tapAt(x: Float, y: Float, downAt: Long) {
     val upAt = downAt + HOLD_MS
     while (SystemClock.uptimeMillis() < upAt) SystemClock.sleep(1)
-    inject(MotionEvent.ACTION_DOWN, x, y, downAt, downAt)
-    inject(MotionEvent.ACTION_UP, x, y, downAt, upAt)
+    val finger = Finger(0, x, y)
+    inject(MotionEvent.ACTION_DOWN, downAt, downAt, finger)
+    inject(MotionEvent.ACTION_UP, downAt, upAt, finger)
   }
 
   private fun tapNow(label: String) {
@@ -450,16 +538,16 @@ class ConfirmTouchProbe : Instrumentation() {
   /** A finger drags from [fromY] to [toY], then holds still before lifting, so nothing flings. */
   private fun drag(x: Float, fromY: Float, toY: Float) {
     val downAt = maxOf(SystemClock.uptimeMillis(), lastEventTime + 1)
-    inject(MotionEvent.ACTION_DOWN, x, fromY, downAt, downAt)
+    inject(MotionEvent.ACTION_DOWN, downAt, downAt, Finger(0, x, fromY))
     for (step in 1..DRAG_STEPS) {
       SystemClock.sleep(FRAME_MS)
-      inject(MotionEvent.ACTION_MOVE, x, fromY + (toY - fromY) * step / DRAG_STEPS, downAt, SystemClock.uptimeMillis())
+      inject(MotionEvent.ACTION_MOVE, downAt, SystemClock.uptimeMillis(), Finger(0, x, fromY + (toY - fromY) * step / DRAG_STEPS))
     }
     repeat(DRAG_HOLD_FRAMES) {
       SystemClock.sleep(FRAME_MS)
-      inject(MotionEvent.ACTION_MOVE, x, toY, downAt, SystemClock.uptimeMillis())
+      inject(MotionEvent.ACTION_MOVE, downAt, SystemClock.uptimeMillis(), Finger(0, x, toY))
     }
-    inject(MotionEvent.ACTION_UP, x, toY, downAt, SystemClock.uptimeMillis())
+    inject(MotionEvent.ACTION_UP, downAt, SystemClock.uptimeMillis(), Finger(0, x, toY))
   }
 
   /** Drags the list to its end, where it follows again, and waits until it holds still. */
@@ -501,7 +589,7 @@ class ConfirmTouchProbe : Instrumentation() {
 
   private fun screenshot(name: String) {
     uiAutomation.takeScreenshot()?.let { bitmap ->
-      File(folder, "$variant-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+      File(folder, "$variant-$runId-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
       bitmap.recycle()
     }
   }
