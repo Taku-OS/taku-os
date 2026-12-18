@@ -56,7 +56,8 @@ internal object HandoffPairing {
 internal fun HandoffState.statusText(): String =
     when (role) {
         "host" -> "本机控制"
-        "standby" -> "${peer.take(14)} 控制"
+        // Never truncate the ownership verb behind a long machine name. The panel lists the full name.
+        "standby" -> "Mac 控制"
         "transferring" -> "正在交接"
         "paused" -> "已暂停"
         "waiting" -> if (error == "disconnected") "正在重连" else "正在连接"
