@@ -451,16 +451,24 @@ test('every outside open is counted, reopening the selected conversation include
   const host = mount(); await flush(host);
   assert.equal(host.result.draftSessionId, 'thread-a');
   assert.equal(host.result.externalOpens, 0);
+  // The chat hears of each open as it arrives, before the count renders.
+  let heard = 0;
+  const stopHearing = host.result.onExternalOpen(() => { heard += 1; });
   // The island card reopens the conversation that is already selected: no thread change to watch.
   runtime.threadId = 'thread-a';
   for (const listener of runtime.openListeners) listener('thread-a', null);
+  assert.equal(heard, 1);
   await flush(host);
   assert.equal(host.result.draftSessionId, 'thread-a');
   assert.equal(host.result.externalOpens, 1);
   // A refused Panel route still asks the chat to come forward and show its error.
   for (const listener of runtime.openListeners) listener('thread-a', null, new Error('Panel target unavailable'));
+  assert.equal(heard, 2);
   await flush(host);
   assert.equal(host.result.externalOpens, 2);
+  stopHearing();
+  for (const listener of runtime.openListeners) listener('thread-a', null);
+  assert.equal(heard, 2);
 });
 
 test('a deliberate same-panel reopen remains a fresh continuation after acceptance', async t => {
