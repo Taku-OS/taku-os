@@ -1,5 +1,6 @@
 #!/bin/bash
-# Figurine apps: the island reminder, and View opening an installed app or installing the staged one first.
+# Figurine apps: the island reminder, and View opening an installed app or installing the staged one first;
+# and the installer upload's failure codes, over host stand-ins for Bundle and SystemClock.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
@@ -14,3 +15,10 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
   system/assistant/broker/org/agentos/lab/LocalAppUpload.java \
   system/assistant/tests/figurine-island/org/agentos/assistant/FigurineAppTest.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" org.agentos.assistant.FigurineAppTest "$task_out"
+upload="$task_out/upload"
+mkdir -p "$upload"
+"$JDK/bin/javac" --release 17 -d "$upload" \
+  system/assistant/tests/local-app-upload/android/os/{Bundle,SystemClock}.java \
+  system/assistant/broker/org/agentos/lab/LocalAppUpload.java \
+  system/assistant/tests/local-app-upload/org/agentos/lab/LocalAppUploadTest.java
+"$JDK/bin/java" -cp "$upload" org.agentos.lab.LocalAppUploadTest "$task_out"

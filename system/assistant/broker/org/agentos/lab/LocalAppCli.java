@@ -35,8 +35,13 @@ public final class LocalAppCli {
             if (holder == null) throw new IOException("Local app installer unavailable");
             provider = holder.getClass().getField("provider").get(holder);
         }
+        /** The installer's own exception, as a direct provider call would throw it. */
         Bundle call(String method, String arg, Bundle extras) throws Exception {
-            return (Bundle) call.invoke(provider, identity, SERVICE, method, arg, extras);
+            try {
+                return (Bundle) call.invoke(provider, identity, SERVICE, method, arg, extras);
+            } catch (java.lang.reflect.InvocationTargetException thrown) {
+                throw thrown.getCause() instanceof Exception cause ? cause : thrown;
+            }
         }
         @Override public void close() throws Exception {
             managerType.getMethod("removeContentProviderExternalAsUser", String.class, IBinder.class, int.class)
@@ -89,7 +94,7 @@ public final class LocalAppCli {
         } catch (Exception failure) {
             Throwable cause = failure instanceof java.lang.reflect.InvocationTargetException && failure.getCause() != null
                     ? failure.getCause() : failure;
-            System.err.println("INSTALL_STATUS=failed " + cause);
+            System.err.println("INSTALL_STATUS=failed " + (cause instanceof LocalAppUpload.Failure coded ? coded.getMessage() : cause));
             System.exit(1);
         }
     }
