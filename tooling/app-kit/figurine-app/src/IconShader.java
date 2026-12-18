@@ -1,5 +1,6 @@
 package org.agentos.generated.figurine;
 
+import org.agentos.generated.figurine.GlbScene.Image;
 import org.agentos.generated.figurine.GlbScene.Mesh;
 import org.agentos.generated.figurine.GlbScene.Texture;
 
@@ -22,16 +23,18 @@ final class IconShader {
     private final double[] sample = new double[3], diffuse = new double[3], f0 = new double[3];
     private final double[] spec = new double[3], rgb = new double[3];
 
+    // Bilinear, as WebGL filters: each of the four neighbouring texels wraps along its own axis.
     private void sample(Texture map, double u, double v, double[] decode) {
-        double x = (u - Math.floor(u))*map.w - .5, y = (v - Math.floor(v))*map.h - .5;
-        int left = (int) Math.floor(x), top = (int) Math.floor(y);
-        x -= left;
-        y -= top;
-        if (left < 0) left += map.w;
-        if (top < 0) top += map.h;
-        int right = left+1 == map.w ? 0 : left+1, bottom = top+1 == map.h ? 0 : top+1;
-        int a = map.pixels[top*map.w+left], b = map.pixels[top*map.w+right];
-        int c = map.pixels[bottom*map.w+left], d = map.pixels[bottom*map.w+right];
+        Image image = map.image;
+        int w = image.w, h = image.h;
+        double x = map.s.fold(u)*w - .5, y = map.t.fold(v)*h - .5;
+        int column = (int) Math.floor(x), row = (int) Math.floor(y);
+        x -= column;
+        y -= row;
+        int left = map.s.texel(column, w), right = map.s.texel(column+1, w);
+        int top = map.t.texel(row, h)*w, bottom = map.t.texel(row+1, h)*w;
+        int a = image.pixels[top+left], b = image.pixels[top+right];
+        int c = image.pixels[bottom+left], d = image.pixels[bottom+right];
         for (int i = 0; i < 3; i++) {
             int shift = 16 - 8*i;
             sample[i] = (1-y)*((1-x)*decode[a>>shift & 255] + x*decode[b>>shift & 255])

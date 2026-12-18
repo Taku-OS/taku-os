@@ -24,7 +24,8 @@ import org.json.JSONObject;
  * The opaque triangles of a model {@link FigurineInput#checkModel} accepted, for the launcher icon.
  * Validation already holds the scene to one untransformed node tree over tightly packed accessors
  * inside the buffer, so positions are read as they are. This fails only on what the icon needs
- * beyond that: normals, opaque materials, and textures and meshes within the render's memory budget.
+ * beyond that: normals, opaque materials, glTF's texture wraps, and textures and meshes within the
+ * render's memory budget.
  */
 final class GlbScene {
     // Hyper3D places the figure on a print base; the icon puts it on the template's dish instead.
@@ -34,7 +35,7 @@ final class GlbScene {
     private final JSONObject doc;
     private final long offset;
     private ByteBuffer data;
-    private final Map<Integer, Texture> textures = new HashMap<>();
+    private final Map<Integer, Image> images = new HashMap<>();
     // 600k vertices take 18 MiB interleaved, 3M indices 12 MiB, 4M texels 16 MiB; a primitive's
     // projection costs a little more, so their number is bounded too.
     private int verticesLeft = 600_000, indicesLeft = 3_000_000, texelsLeft = 4 * 1024 * 1024;
@@ -186,14 +187,20 @@ final class GlbScene {
         return new Mesh(v, faces, material, pbr, color, orm, normal);
     }
 
-    /** Decodes a texture at most 1024 pixels on its longer edge, straight from the mapped buffer. */
+    /** The texture [key] names, wrapping along each axis as its sampler says. */
     private Texture texture(JSONObject source, String key) throws JSONException {
         if (Thread.interrupted()) throw new CancellationException();
         if (!source.has(key)) return null;
         JSONObject info = source.getJSONObject(key);
         check(info.optInt("texCoord") == 0, "Unsupported texture coordinates");
-        int image = item("textures", info.getInt("index")).getInt("source");
-        if (textures.containsKey(image)) return textures.get(image);
+        JSONObject texture = item("textures", info.getInt("index"));
+        JSONObject sampler = texture.has("sampler") ? item("samplers", texture.getInt("sampler")) : new JSONObject();
+        return new Texture(image(texture.getInt("source")), Wrap.of(sampler, "wrapS"), Wrap.of(sampler, "wrapT"));
+    }
+
+    /** Decodes an image at most 1024 pixels on its longer edge, straight from the mapped buffer, once. */
+    private Image image(int image) throws JSONException {
+        if (images.containsKey(image)) return images.get(image);
         JSONObject view = item("bufferViews", item("images", image).getInt("bufferView"));
         int start = view.optInt("byteOffset"), size = view.getInt("byteLength");
         BitmapFactory.Options options = new BitmapFactory.Options();
@@ -210,23 +217,76 @@ final class GlbScene {
         Bitmap bitmap = BitmapFactory.decodeStream(new FigurineInput.BufferInput(data.slice(start, size)), null, options);
         check(bitmap != null, "Texture decode failed");
         try {
-            Texture texture = new Texture(bitmap);
-            textures.put(image, texture);
-            return texture;
+            Image decoded = new Image(bitmap);
+            images.put(image, decoded);
+            return decoded;
         } finally {
             bitmap.recycle();
         }
     }
 
-    static final class Texture {
+    static final class Image {
         final int w, h;
         final int[] pixels;
 
-        Texture(Bitmap image) {
-            w = image.getWidth();
-            h = image.getHeight();
+        Image(Bitmap bitmap) {
+            w = bitmap.getWidth();
+            h = bitmap.getHeight();
             pixels = new int[w*h];
-            image.getPixels(pixels, 0, w, 0, 0, w, h);
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h);
+        }
+    }
+
+    /** An image as a material samples it: [s] wraps U across its width, [t] wraps V down its height. */
+    static final class Texture {
+        final Image image;
+        final Wrap s, t;
+
+        Texture(Image image, Wrap s, Wrap t) {
+            this.image = image;
+            this.s = s;
+            this.t = t;
+        }
+    }
+
+    /** glTF's sampler wrap modes, as the viewer's loader hands them to WebGL; any other value is refused. */
+    enum Wrap {
+        REPEAT(10497), CLAMP_TO_EDGE(33071), MIRRORED_REPEAT(33648);
+
+        private final int code;
+
+        Wrap(int code) {
+            this.code = code;
+        }
+
+        static Wrap of(JSONObject sampler, String axis) {
+            Object code = sampler.opt(axis);
+            if (code == null) return REPEAT;
+            for (Wrap wrap : values()) {
+                if (Integer.valueOf(wrap.code).equals(code)) return wrap;
+            }
+            throw new IllegalArgumentException("Unsupported texture wrap " + code);
+        }
+
+        /** [u] moved by whole periods, or onto the edge it clamps to, so texel coordinates stay small. */
+        double fold(double u) {
+            return switch (this) {
+                case REPEAT -> u - Math.floor(u);
+                case CLAMP_TO_EDGE -> Math.max(0, Math.min(1, u));
+                case MIRRORED_REPEAT -> u - 2 * Math.floor(u / 2);
+            };
+        }
+
+        /** The texel WebGL reads for integer coordinate [i] along an axis of [size] texels. */
+        int texel(int i, int size) {
+            return switch (this) {
+                case REPEAT -> Math.floorMod(i, size);
+                case CLAMP_TO_EDGE -> Math.max(0, Math.min(size - 1, i));
+                case MIRRORED_REPEAT -> {
+                    int period = Math.floorMod(i, 2 * size);
+                    yield period < size ? period : 2 * size - 1 - period;
+                }
+            };
         }
     }
 
