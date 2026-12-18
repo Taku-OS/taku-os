@@ -323,7 +323,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 // A granted third-party app sees sign-in progress, not the one-time code or its page.
                 result = AssistantAccounts.command(context, method, input, extras, agent);
             }
-            else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, trusted);
+            else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, trusted, null, context);
             else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, management, extras);
             else if (method.equals("readTaskDetail")) {
                 String taskId = AgentGatewayProtocol.request(method, arg).getString("taskId");

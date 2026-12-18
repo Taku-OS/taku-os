@@ -548,7 +548,8 @@ class AgentGatewayProvider : ContentProvider() {
         // A first frame with saved history to show waits for the runtime only briefly (readSession firstFrame).
         val quick = firstFrame && projection.isFile
         val session = AgentGatewayProtocol.sessionState(quick) {
-            if (quick) NativeClient.state(threadId, AgentGatewayProtocol.FIRST_FRAME_STATE_MS) else NativeClient.state(threadId)
+            val raw = if (quick) NativeClient.state(threadId, AgentGatewayProtocol.FIRST_FRAME_STATE_MS) else NativeClient.state(threadId)
+            AppBudgetApproval.forDisplay(context!!, threadId, raw)
         }
         session.failure?.let { android.util.Log.w("AgentGateway", "native state unavailable for $threadId: ${it.message}") }
         val nativeState = session.state
