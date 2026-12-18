@@ -47,7 +47,109 @@ for prerequisite in "$@" "$KIT/AndroidManifest.xml" "$KIT/src/MainActivity.java"
   "$KIT/template/vendor/three/addons/exporters/STLExporter.js" "$FONTS/HankenGrotesk.woff2" "$FONTS/HankenGrotesk-OFL.txt" "$THREE_LICENSE" "$BUILDER"; do
   [ -f "$prerequisite" ] && [ -r "$prerequisite" ] || missing_path rom_file "$prerequisite"
 done
+
+figurine_view_unsupported() {
+  echo "FIGURINE_VIEW_STATUS=$1_unsupported" >&2
+  exit 76
+}
+
+# Before anything is paid for, the Assistant must serve figurine apps to the chat's card (delivery
+# contract 1: figurine/read, figurine/view and figurine/island) and the chat must show that card,
+# or the figurine would have nowhere to appear. A missing tool, an older Assistant, a timeout or
+# any other answer counts as an Assistant that cannot.
+check_figurine_delivery() {
+  command -v content >/dev/null && command -v timeout >/dev/null || figurine_view_unsupported assistant
+  reply=$(timeout 5 content call --user 0 --uri content://org.agentos.assistant.open-access \
+    --method nativeFigurineDelivery --arg '{}' </dev/null 2>/dev/null) || figurine_view_unsupported assistant
+  # The gateway's envelope is one line of JSON. It is parsed whole, so a name only counts as an
+  # action inside result.actions, and anything that is not one JSON object answers "assistant".
+  delivery=$(printf '%s\n' "$reply" | sed -n 's/^Result: Bundle\[{result=\(.*\)}\]$/\1/p' | awk '
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    function space() { while (pos <= n && index(" \t\r\n", substr(s, pos, 1))) pos++ }
+    # Decodes one JSON string; Android writes each slash as \/. Other escapes stay as written, so
+    # they never equal an expected name.
+    function string_at(   out, c, e) {
+      pos++
+      while (pos <= n) {
+        c = substr(s, pos, 1)
+        if (c == "\"") { pos++; return out }
+        if (c != "\\") { out = out c; pos++; continue }
+        e = substr(s, pos + 1, 1)
+        if (e == "/" || e == "\"" || e == "\\") { out = out e; pos += 2 }
+        else if (e != "" && index("bfnrt", e)) { out = out "\\" e; pos += 2 }
+        else if (e == "u" && substr(s, pos + 2, 4) ~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) {
+          out = out "\\u" substr(s, pos + 2, 4); pos += 6
+        } else break
+      }
+      bad = 1
+    }
+    # Records each value at its path (keys and indexes joined by SUBSEP) as kind[path] and text[path].
+    function value_at(path,   c, key, member, i) {
+      space(); c = substr(s, pos, 1)
+      if (c == "{") {
+        kind[path] = "object"; pos++; space()
+        if (substr(s, pos, 1) == "}") { pos++; space(); return }
+        while (!bad) {
+          if (substr(s, pos, 1) != "\"") { bad = 1; return }
+          key = string_at(); member = path SUBSEP key
+          if (bad || index(key, SUBSEP) || (member in kind)) { bad = 1; return }
+          space(); if (substr(s, pos, 1) != ":") { bad = 1; return }
+          pos++; value_at(member); if (bad) return
+          c = substr(s, pos, 1); pos++
+          if (c == "}") { space(); return }
+          if (c != ",") { bad = 1; return }
+          space()
+        }
+      } else if (c == "[") {
+        kind[path] = "array"; size[path] = 0; pos++; space()
+        if (substr(s, pos, 1) == "]") { pos++; space(); return }
+        while (!bad) {
+          value_at(path SUBSEP (++i)); if (bad) return
+          size[path] = i; c = substr(s, pos, 1); pos++
+          if (c == "]") { space(); return }
+          if (c != ",") { bad = 1; return }
+        }
+      } else if (c == "\"") {
+        text[path] = string_at(); kind[path] = "string"
+      } else if (substr(s, pos, 4) == "true" || substr(s, pos, 4) == "null") {
+        kind[path] = substr(s, pos, 4); pos += 4
+      } else if (substr(s, pos, 5) == "false") {
+        kind[path] = "false"; pos += 5
+      } else if (match(substr(s, pos), /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?/)) {
+        kind[path] = "number"; text[path] = substr(s, pos, RLENGTH); pos += RLENGTH
+      } else bad = 1
+      space()
+    }
+    function has_action(name,   list, i) {
+      list = SUBSEP "result" SUBSEP "actions"
+      for (i = 1; i <= size[list]; i++) if (kind[list SUBSEP i] == "string" && text[list SUBSEP i] == name) return 1
+      return 0
+    }
+    END {
+      n = length(s); pos = 1
+      if (n) value_at("")
+      result = SUBSEP "result"
+      if (!n || bad || pos <= n || kind[""] != "object" || kind[SUBSEP "ok"] != "true" || kind[result] != "object") {
+        print "assistant"
+      } else if (kind[result SUBSEP "chatCard"] == "false") {
+        print "chat"
+      } else if (kind[result SUBSEP "chatCard"] == "true" && kind[result SUBSEP "contractVersion"] == "number" &&
+        text[result SUBSEP "contractVersion"] == "1" && kind[result SUBSEP "ready"] == "true" &&
+        kind[result SUBSEP "actions"] == "array" &&
+        has_action("figurine/read") && has_action("figurine/view") && has_action("figurine/island")) {
+        print "ready"
+      } else print "assistant"
+    }') || figurine_view_unsupported assistant
+  case "$delivery" in
+    ready) echo 'FIGURINE_VIEW_STATUS=ready';;
+    chat) figurine_view_unsupported chat;;
+    *) figurine_view_unsupported assistant;;
+  esac
+}
+
 if [ "$MODE" = check ]; then
+  reject_directory_overrides
+  check_figurine_delivery
   check_build_environment "$KIT/.." -n
   report_build_ready
   exit 0
@@ -95,8 +197,9 @@ PACKAGE="$PACKAGE_PREFIX$ID"
 umask 077
 READY="$root/light-app-lab/figurine"
 mkdir -p "$root/light-app-lab/generated" "$READY"
-# A staged APK nobody installed within a day goes; an installed figurine keeps its copy. While the
-# installed packages cannot be read, every staged APK stays.
+# A staged APK nobody installed within a day goes, with its owner record and the Assistant's island
+# record; an installed figurine keeps its copy. While the installed packages cannot be read, every
+# staged APK stays.
 if INSTALLED=$(pm list packages "$PACKAGE_PREFIX" 2>/dev/null); then
   find "$READY" -maxdepth 1 -type f -name "$PACKAGE_PREFIX*.apk" -mtime +0 | while IFS= read -r staged; do
     name=${staged##*/}
@@ -105,7 +208,7 @@ if INSTALLED=$(pm list packages "$PACKAGE_PREFIX" 2>/dev/null); then
     # grep exits 1 only when the package is not installed; any other failure keeps the APK.
     status=0
     printf '%s\n' "$INSTALLED" | grep -qxF "package:$name" || status=$?
-    if [ "$status" -eq 1 ]; then rm -f "$staged"; fi
+    if [ "$status" -eq 1 ]; then rm -f "$staged" "$READY/$name.owner" "$READY/$name.island" "$READY/$name.island.new"; fi
   done
 fi
 PROJECT="$root/light-app-lab/generated/$PACKAGE"
@@ -145,5 +248,23 @@ if [ "$APK_PACKAGE" != "$PACKAGE" ]; then
   echo 'The generated APK package does not match' >&2
   exit 1
 fi
+# The installer records the building thread as the app's owner, whichever View installs it.
+case "${CODEX_THREAD_ID:-}" in
+  ''|*[!A-Za-z0-9_.:/-]*) ;;
+  *) printf '%s' "$CODEX_THREAD_ID" > "$READY/$PACKAGE.owner";;
+esac
 mv "$PROJECT/build/aligned.apk" "$READY/$PACKAGE.apk"
 printf 'taku-figurine-app:%s\n' "$PACKAGE"
+
+# Installation waits for the user's View on the chat card. The island only reminds them, so the
+# receipt never waits on the reminder: it runs on its own for a bounded time, with no input and no
+# output of its own, and a device without the tools for it simply shows none. Its shell rebinds its
+# own standard streams before running it: a redirection on the command alone lets a shell such as
+# dash keep a saved copy of the caller's pipes until the command ends, holding the caller open.
+if command -v content >/dev/null && command -v timeout >/dev/null; then
+  (
+    exec </dev/null >/dev/null 2>&1
+    timeout 20 content call --user 0 --uri content://org.agentos.assistant.open-access \
+      --method nativeFigurineReady --arg "{\"package\":\"$PACKAGE\"}"
+  ) &
+fi
