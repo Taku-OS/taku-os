@@ -78,7 +78,8 @@ conversation does not have `lan_printer`, ask the user to start a new conversati
   in error or not ready; `PRINTER_CHECKSUM_MISMATCH`, `PRINTER_UPLOAD_UNVERIFIED` or
   `PRINTER_FILE_CHANGED` (the printer's copy changed before the start): the printer did not hold the
   exact file, so nothing was printed.
-- `STORAGE_FULL`: files waiting on cards fill the staging space (128 MiB per conversation, 256 MiB in
-  all); answer or cancel those cards first.
+- `PRINTER_CALLS_BUSY`: too many printer calls are running (two per conversation, six in all); wait
+  for one to finish. `STORAGE_FULL`: files waiting on cards fill the staging space (128 MiB per
+  conversation, 256 MiB in all); answer or cancel those cards first.
 - Report the printer's state in plain words. Keep remote paths, hashes and job ids out of the reply
   unless the user asks.

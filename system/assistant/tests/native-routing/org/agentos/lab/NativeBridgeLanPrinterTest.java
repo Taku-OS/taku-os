@@ -13,12 +13,13 @@ import org.json.JSONObject;
 /**
  * lan_printer through the real NativeBridge: cards are confirmed only with a trusted UI voucher and
  * consumed once, the card marker must match the broker's private table, permission changes are
- * honoured at confirmation, every end of a card deletes its staged file, and a conversation reaches
- * only its own files.
+ * honoured at confirmation, every end of a card deletes its staged file, a conversation reaches only
+ * its own files, printer workers are limited per conversation and in all, and ACP never reaches it.
  */
 public final class NativeBridgeLanPrinterTest {
     private static int checks;
     private static final String THREAD = "thread-printer";
+    private static final Set<String> CONFIRMING = Set.of(THREAD, "thread-printer-other");
     private static Path staging;
     private static int nextId = 900;
 
@@ -64,13 +65,33 @@ public final class NativeBridgeLanPrinterTest {
     }
 
     private static JSONObject pending() throws Exception {
+        return pending(THREAD);
+    }
+
+    private static JSONObject pending(String thread) throws Exception {
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < end) {
-            JSONArray requests = NativeBridge.state(THREAD).getJSONArray("requests");
+            JSONArray requests = NativeBridge.state(thread).getJSONArray("requests");
             if (requests.length() > 0) return requests.getJSONObject(0);
             Thread.sleep(10);
         }
         throw new AssertionError("no confirmation card was queued");
+    }
+
+    /** Waits until [n] workers are parked on the printer's write lock the test holds. */
+    private static void queued(java.util.concurrent.locks.ReentrantLock lock, int n) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (lock.getQueueLength() < n && System.nanoTime() < end) Thread.sleep(10);
+        check(lock.getQueueLength() == n, n + " printer workers wait for the write lock: " + lock.getQueueLength());
+    }
+
+    /** Waits until no printer worker slot is held and no staged byte is counted. */
+    private static void idle() throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while ((NativeBridge.printerCalls.running() > 0 || LanPrinter.shared().budget().used() > 0) && System.nanoTime() < end) Thread.sleep(10);
+        check(NativeBridge.printerCalls.running() == 0 && LanPrinter.shared().budget().used() == 0 && staged() == 0,
+                "every printer slot and staged byte is given back: " + NativeBridge.printerCalls.running() + " slots, "
+                        + LanPrinter.shared().budget().used() + " bytes");
     }
 
     private static JSONObject file(JSONObject target, Path path, String displayName) throws Exception {
@@ -135,7 +156,7 @@ public final class NativeBridgeLanPrinterTest {
         NativeBridge.UiVoucherVerifier previous = NativeBridge.uiVoucherVerifier;
         AtomicReference<String> voucher = new AtomicReference<>("");
         NativeBridge.uiVoucherVerifier = (key, thread, turn, decision, supplied) ->
-                !supplied.isEmpty() && decision.equals("confirm") && THREAD.equals(thread) && supplied.equals(voucher.getAndSet(""));
+                !supplied.isEmpty() && decision.equals("confirm") && CONFIRMING.contains(thread) && supplied.equals(voucher.getAndSet(""));
         try (PrinterSim sim = PrinterSim.start("moonraker")) {
             JSONObject target = new JSONObject().put("host", "127.0.0.1").put("port", sim.port);
             JSONObject file = new JSONObject(target.toString()).put("path", model.toString()).put("display_name", "");
@@ -378,6 +399,75 @@ public final class NativeBridgeLanPrinterTest {
                     "each conversation uploads its own workspace files and attachments");
             JSONObject status = reply(call(other, otherTurn, "status", target));
             check(status.toString().contains(files.printerWorkspace(other).toString()), "status tells the conversation its own workspace");
+
+            // ACP runtimes are not offered lan_printer: a call by that name is refused, never routed by its prefix.
+            for (String tool : new String[]{"lan_printer.upload", "lan_printer__print", "lan_printer/cancel"}) {
+                JSONObject acp = NativeBridge.acpTool(new JSONObject().put("threadId", THREAD).put("turnId", background)
+                        .put("tool", tool).put("arguments", file(target, model, "")));
+                check(!acp.getBoolean("success") && acp.toString().contains("UNKNOWN_TOOL"), "ACP " + tool + " is refused: " + acp);
+            }
+            check(sim.state().getInt("uploads") == uploadsBeforeAttachments + 5 && stagedNow() == 0, "ACP reached no printer");
+            idle();
+
+            // Worker slots: two per conversation, six in all. Uploads with full permission wait on the write lock.
+            String third = "thread-printer-third", thirdTurn = "turn-third-1", fourth = "thread-printer-fourth", fourthTurn = "turn-fourth-1";
+            start(third, thirdTurn);
+            start(fourth, fourthTurn);
+            for (String thread : new String[]{third, fourth}) NativeBridge.setPhonePermission(thread, "full");
+            Path thirdModel = Files.writeString(Files.createDirectories(files.printerWorkspace(third)).resolve("benchy.gcode"), "G28\nG1 X6\n");
+            int uploadsBeforeLimits = sim.state().getInt("uploads");
+            java.util.List<Integer> waiting = new java.util.ArrayList<>();
+            writes.lock();
+            try {
+                waiting.add(call(THREAD, background, "upload", file(target, model, "")));
+                waiting.add(call(THREAD, background, "upload", file(target, model, "")));
+                queued(writes, 2);
+                JSONObject busy = reply(call(THREAD, background, "upload", file(target, model, "")));
+                check(!busy.getBoolean("success") && busy.toString().contains("PRINTER_CALLS_BUSY")
+                        && NativeBridge.printerCalls.running(THREAD) == 2 && NativeBridge.workspaceRuntime(THREAD).getInt("workers") == 2,
+                        "a third call in one conversation is refused without a thread: " + busy);
+                JSONObject otherStatus = reply(call(other, otherTurn, "status", target));
+                int otherPrint = call(other, otherTurn, "print", file(target, otherModel, ""));
+                String otherKey = pending(other).getString("key");
+                check(otherStatus.getBoolean("success") && NativeBridge.requests.containsKey(otherKey),
+                        "meanwhile another conversation reads the printer and prepares a card");
+                long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (NativeBridge.printerCalls.running(other) > 0 && System.nanoTime() < end) Thread.sleep(10);
+                check(NativeBridge.printerCalls.running(other) == 0 && LanPrinter.shared().budget().used(other) > 0,
+                        "a waiting card holds no worker slot, only its staged bytes");
+                waiting.add(call(other, otherTurn, "upload", file(target, otherModel, "")));
+                waiting.add(call(other, otherTurn, "upload", file(target, otherModel, "")));
+                waiting.add(call(third, thirdTurn, "upload", file(target, thirdModel, "")));
+                waiting.add(call(third, thirdTurn, "upload", file(target, thirdModel, "")));
+                queued(writes, 6);
+                JSONObject full = reply(call(fourth, fourthTurn, "status", target));
+                check(!full.getBoolean("success") && full.toString().contains("PRINTER_CALLS_BUSY") && NativeBridge.printerCalls.running() == 6,
+                        "a seventh call is refused while six run: " + full);
+                // Confirming the card needs a slot too: none is free, so it is refused and its file released.
+                long cardBytes = LanPrinter.shared().budget().used(other);
+                voucher.set("limit-voucher");
+                NativeBridge.respond(otherKey, new JSONObject().put("decision", "confirm"), "limit-voucher");
+                JSONObject refusedCard = reply(otherPrint);
+                check(!refusedCard.getBoolean("success") && refusedCard.toString().contains("PRINTER_CALLS_BUSY")
+                        && LanPrinter.shared().budget().used(other) == cardBytes - Files.size(otherModel) && stagedNow() == 6
+                        && !NativeBridge.requests.containsKey(otherKey), "a confirmation over the limit is refused and releases its file");
+            } finally {
+                writes.unlock();
+            }
+            for (int id : waiting) check(reply(id).getBoolean("success"), "each admitted upload ran once the lock was free");
+            check(sim.state().getInt("uploads") == uploadsBeforeLimits + 6 && sim.state().getInt("starts") == 1, "six uploads and no print");
+            idle();
+
+            // An interrupted worker gives its slot and its staged bytes back.
+            writes.lock();
+            try {
+                call(THREAD, background, "upload", file(target, model, ""));
+                queued(writes, 1);
+                NativeBridge.cancelPhoneWorkers(THREAD, background);
+            } finally {
+                writes.unlock();
+            }
+            idle();
             NativeBridge.threadAvailability(THREAD, "archived");
             check(NativeBridge.submittedAttachments(THREAD).isEmpty(), "archiving the conversation forgets its attachments");
             steer(THREAD, background, new JSONArray().put(attachment(benchy, "benchy.gcode", "text/x-gcode")), true, true);

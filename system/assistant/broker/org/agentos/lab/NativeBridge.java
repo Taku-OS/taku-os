@@ -244,6 +244,11 @@ final class NativeBridge {
   abstract JSONObject run(BooleanSupplier cancelled)throws Exception;
   /** Frees what the action holds (staged files). Every end of the card calls it; it may run more than once. */
   abstract void release();
+  /**
+   * Admits the confirmed run before its worker thread exists (caller holds the lock): throws the refusal,
+   * or returns what gives the admission back once the run ends.
+   */
+  Runnable admit()throws Exception{return ()->{};}
   abstract String failure(Throwable error);
   abstract String declined(boolean modify);
  }
@@ -295,6 +300,7 @@ final class NativeBridge {
   private final String thread;
   PrinterAction(LanPrinter.Prepared prepared,String thread){super("lanPrinter","lan-printer-tool");this.prepared=prepared;this.thread=thread;}
   @Override String liveRefusal(String thread){return LanPrinterTools.refusal(chosenPhonePermission(thread),prepared.action);}
+  @Override Runnable admit()throws LanPrinter.Failure{return printerCalls.acquire(thread)::release;}
   @Override JSONObject run(BooleanSupplier cancelled)throws Exception{
    return prepared.run(cancelled,LanPrinterTools.permit(()->recordedPhonePermission(thread),prepared.action,true));
   }
@@ -302,6 +308,8 @@ final class NativeBridge {
   @Override String failure(Throwable error){return LanPrinterTools.failure(error);}
   @Override String declined(boolean modify){return LanPrinterTools.declined(prepared.action,modify);}
  }
+ /** The lan_printer worker slots: every printer call takes one before its thread is created. */
+ static final LanPrinterTools.Calls printerCalls=new LanPrinterTools.Calls(LanPrinterTools.Calls.PER_CONVERSATION,LanPrinterTools.Calls.TOTAL);
  private static final List<String> BROKER_MARKERS=List.of("takuService","lanPrinter");
  // Keyed by confirmation key, so nothing a card runs (nested request bodies, staged paths) enters a snapshot.
  // Always accessed under lock().
@@ -913,6 +921,9 @@ final class NativeBridge {
   String id = "acp-" + UUID.randomUUID();
   AcpReply reply = new AcpReply(call);
   JSONObject params = new JSONObject(call.toString()).put("namespace","taku_phone");
+  // ACP runtimes are offered the phone tools only; a lan_printer name must not reach printerTool by its prefix.
+  if (LanPrinterTools.handles(params))
+   return PhoneNativeTools.failure("UNKNOWN_TOOL: lan_printer is not available in this runtime; the printer was not contacted");
   try {
    try (CleanupWork.Held held=lock()) {
     if (!phoneTurnActive(params)) throw new IOException("TURN_NOT_ACTIVE");
@@ -1355,7 +1366,7 @@ final class NativeBridge {
   String name=TakuServiceTools.name(params),mode=phonePermissions.getOrDefault(threadId,"full");
   JSONObject input=params.optJSONObject("arguments")==null?new JSONObject():params.getJSONObject("arguments");
   java.util.function.BooleanSupplier cancelled=()->Thread.currentThread().isInterrupted()||!isTurnActiveNow(params);
-  brokerWorker(server,id,params,"taku-service-tool",TakuServiceTools::failure,()->{
+  brokerWorker(server,id,params,"taku-service-tool",TakuServiceTools::failure,()->{},()->{
    if("claw_status".equals(name)){
     return PhoneNativeTools.text(ClawPipeline.status(TakuServices.shared(),
       java.nio.file.Path.of("/data/local/agentos/work"),input,cancelled).toString());
@@ -1434,16 +1445,21 @@ final class NativeBridge {
   * A lan_printer call (caller holds the lock). Probe and status only read the printer. Upload, print and
   * cancel are prepared off-lock (target checked, file staged, running job identified), then run at once
   * (upload with full permission) or wait on a native card and run only after trusted UI confirmation.
-  * The permission mode is checked before preparing and again before the card is queued.
+  * The permission mode is checked before preparing and again before the card is queued. Every call holds a
+  * printerCalls slot for as long as its worker runs; a call over the limit gets PRINTER_CALLS_BUSY and no thread.
   */
  static void printerTool(ToolReply server,Object id,JSONObject params)throws Exception {
   if(!phoneTurnActive(params)){server.nativeReply(id,PhoneNativeTools.failure("This turn has stopped; the printer was not contacted"));return;}
   String threadId=params.optString("threadId");
+  if(threadId.isBlank()){server.nativeReply(id,PhoneNativeTools.failure("INVALID_ARGUMENT: lan_printer needs the conversation's id; the printer was not contacted"));return;}
+  LanPrinterTools.Calls.Slot slot;
+  try{slot=printerCalls.acquire(threadId);}
+  catch(LanPrinter.Failure busy){server.nativeReply(id,PhoneNativeTools.failure(LanPrinterTools.failure(busy)));return;}
   String name=LanPrinterTools.name(params),mode=recordedPhonePermission(threadId);
   Map<String,String> attachments=submittedAttachments(threadId);
   JSONObject input=params.optJSONObject("arguments")==null?new JSONObject():params.getJSONObject("arguments");
   BooleanSupplier cancelled=()->Thread.currentThread().isInterrupted()||!isTurnActiveNow(params);
-  brokerWorker(server,id,params,"lan-printer-tool",LanPrinterTools::failure,()->{
+  brokerWorker(server,id,params,"lan-printer-tool",LanPrinterTools::failure,slot::release,()->{
    String refusal=LanPrinterTools.refusal(mode,name);
    if(refusal!=null)return PhoneNativeTools.failure(refusal);
    if(!LanPrinterTools.changesPrinter(name)){
@@ -1482,10 +1498,20 @@ final class NativeBridge {
    }
   });
  }
- /** The user confirmed a broker card via trusted UI: run exactly the action the card showed, then release it. */
- static void brokerActionConfirmed(ToolReply server,Object id,JSONObject params,PendingBrokerAction action,JSONObject note) {
+ /**
+  * The user confirmed a broker card via trusted UI: run exactly the action the card showed, then release it
+  * (caller holds the lock). A run the action does not admit now (no free printer worker) is released unrun.
+  */
+ static void brokerActionConfirmed(ToolReply server,Object id,JSONObject params,PendingBrokerAction action,JSONObject note)throws Exception {
+  Runnable admitted;
+  try{admitted=action.admit();}
+  catch(Exception refused){
+   action.release();
+   server.nativeReply(id,PhoneNativeTools.failure(handedOver(action.failure(refused),note)));
+   return;
+  }
   BooleanSupplier cancelled=()->Thread.currentThread().isInterrupted()||!isTurnActiveNow(params);
-  brokerWorker(server,id,params,action.worker,action::failure,()->{
+  brokerWorker(server,id,params,action.worker,action::failure,()->{action.release();admitted.run();},()->{
    try{
     String thread=params.optString("threadId");
     String liveRefusal;
@@ -1497,35 +1523,53 @@ final class NativeBridge {
     JSONObject result=action.run(cancelled);
     return PhoneNativeTools.text((note==null?result:result.put("handedOver",note)).toString());
    }catch(Exception error){return PhoneNativeTools.failure(handedOver(action.failure(error),note));}
-   finally{action.release();}
   });
  }
  /** A tool reply text with the note that the session's Apps were handed over while the card waited. */
  private static String handedOver(String text,JSONObject note){return note==null?text:text+"\nhandedOver: "+note;}
- /** Runs broker tool work off the bridge lock while tracking the thread in phoneWorkers for cancellation. */
+ /**
+  * Runs broker tool work off the bridge lock while tracking the thread in phoneWorkers for cancellation (caller
+  * holds the lock). [ended] runs once: in the worker, off the lock, when the work is over; or, if the thread
+  * cannot be created or started, at once under the caller's lock, leaving no entry in phoneWorkers.
+  */
  private static void brokerWorker(ToolReply server,Object id,JSONObject params,String name,
-                                  java.util.function.Function<Throwable,String> failure,java.util.concurrent.Callable<JSONObject> work) {
+                                  java.util.function.Function<Throwable,String> failure,Runnable ended,java.util.concurrent.Callable<JSONObject> work) {
   String owner=params.optString("threadId")+"\n"+params.optString("turnId");
-  Thread worker=new Thread(()->{
-   JSONObject result=null;
-   try{result=work.call();}
-   catch(Exception error){
-    if(!Thread.currentThread().isInterrupted()){
-     try{result=PhoneNativeTools.failure(failure.apply(error));}catch(Exception impossible){result=null;}
+  Thread worker=null;
+  boolean started=false;
+  try{
+   worker=new Thread(()->{
+    JSONObject result=null;
+    try{result=work.call();}
+    catch(Exception error){
+     if(!Thread.currentThread().isInterrupted()){
+      try{result=PhoneNativeTools.failure(failure.apply(error));}catch(Exception impossible){result=null;}
+     }
+    }finally{
+     try(CleanupWork.Held held=lock()){
+      Set<Thread> workers=phoneWorkers.get(owner);
+      if(workers!=null){workers.remove(Thread.currentThread());if(workers.isEmpty())phoneWorkers.remove(owner);}
+     }catch(Exception ignored){}
+     endWorker(name,ended);
     }
-   }finally{
-    try(CleanupWork.Held held=lock()){
-     Set<Thread> workers=phoneWorkers.get(owner);
-     if(workers!=null){workers.remove(Thread.currentThread());if(workers.isEmpty())phoneWorkers.remove(owner);}
-    }catch(Exception ignored){}
+    if(result==null||Thread.currentThread().isInterrupted())return;
+    try(CleanupWork.Held held=lock()){if(phoneTurnActive(params))server.nativeReply(id,result);}
+    catch(Exception deliveryError){System.err.println(name+" reply delivery failed: "+deliveryError.getMessage());}
+   },name);
+   worker.setDaemon(true);
+   phoneWorkers.computeIfAbsent(owner,k->new HashSet<>()).add(worker);
+   worker.start();
+   started=true;
+  }finally{
+   if(!started){
+    Set<Thread> workers=phoneWorkers.get(owner);
+    if(workers!=null&&worker!=null){workers.remove(worker);if(workers.isEmpty())phoneWorkers.remove(owner);}
+    endWorker(name,ended);
    }
-   if(result==null||Thread.currentThread().isInterrupted())return;
-   try(CleanupWork.Held held=lock()){if(phoneTurnActive(params))server.nativeReply(id,result);}
-   catch(Exception deliveryError){System.err.println(name+" reply delivery failed: "+deliveryError.getMessage());}
-  },name);
-  worker.setDaemon(true);
-  phoneWorkers.computeIfAbsent(owner,k->new HashSet<>()).add(worker);
-  worker.start();
+  }
+ }
+ private static void endWorker(String name,Runnable ended){
+  try{ended.run();}catch(RuntimeException failed){System.err.println(name+" cleanup failed: "+failed.getMessage());}
  }
  static boolean matchesTool(String tool,String name){return tool.equals(name)||tool.endsWith("."+name)||tool.endsWith("/"+name)||tool.endsWith("__"+name);}
  /** A frozen thread can still call the retired namespace; answer it with a real failure, never an approval card. */

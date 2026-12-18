@@ -1,7 +1,9 @@
 package org.agentos.lab;
 
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import org.json.JSONArray;
@@ -151,6 +153,59 @@ final class LanPrinterTools {
         return action.equals("probe") ? printer.probe(input, thread, cancelled) : printer.status(input, thread, cancelled);
     }
 
+    /**
+     * How many lan_printer calls run at once: [perConversation] in one conversation and [total] in all,
+     * so one conversation can neither hold every printer worker nor fill the broker with threads. A call
+     * takes its slot before its worker thread exists and gives it back when the worker ends; a card that
+     * waits for the user holds no slot (its staged file still counts against the staging budget), and
+     * its confirmed run takes a new one. The monitor is a leaf lock that only counts.
+     */
+    static final class Calls {
+        static final int PER_CONVERSATION = 2, TOTAL = 6;
+        private final int perConversation, total;
+        private final Map<String, Integer> running = new HashMap<>();
+        private int all;
+
+        Calls(int perConversation, int total) {
+            this.perConversation = perConversation;
+            this.total = total;
+        }
+
+        /** A held slot; giving it back more than once does nothing. */
+        final class Slot {
+            private final String thread;
+            private boolean released;
+
+            private Slot(String thread) { this.thread = thread; }
+
+            void release() {
+                synchronized (Calls.this) {
+                    if (released) return;
+                    released = true;
+                    all--;
+                    int left = running.get(thread) - 1;
+                    if (left == 0) running.remove(thread);
+                    else running.put(thread, left);
+                }
+            }
+        }
+
+        synchronized Slot acquire(String thread) throws LanPrinter.Failure {
+            int mine = running.getOrDefault(thread, 0);
+            if (mine >= perConversation)
+                throw new LanPrinter.Failure("PRINTER_CALLS_BUSY", perConversation + " lan_printer calls are already running in this conversation; "
+                        + "wait for one to finish, then try again");
+            if (all >= total)
+                throw new LanPrinter.Failure("PRINTER_CALLS_BUSY", "Taku is already running " + total + " lan_printer calls; wait a moment, then try again");
+            running.put(thread, mine + 1);
+            all++;
+            return new Slot(thread);
+        }
+
+        synchronized int running(String thread) { return running.getOrDefault(thread, 0); }
+
+        synchronized int running() { return all; }
+    }
 
     /** The card for a prepared write: at most eight facts, every one taken from what will run. */
     static JSONObject card(LanPrinter.Prepared prepared) throws Exception {

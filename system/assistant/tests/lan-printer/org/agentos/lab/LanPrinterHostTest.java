@@ -902,6 +902,21 @@ public final class LanPrinterHostTest {
                 "declining a stop card keeps the print running");
         check(definition.toString().contains("workspace") && definition.toString().contains("/data/local/agentos/tmp are refused"),
                 "the tools tell the model where its files belong and what is refused");
+
+        // Worker slots: two per conversation, six in all, each given back once.
+        LanPrinterTools.Calls calls = new LanPrinterTools.Calls(LanPrinterTools.Calls.PER_CONVERSATION, LanPrinterTools.Calls.TOTAL);
+        check(LanPrinterTools.Calls.PER_CONVERSATION == 2 && LanPrinterTools.Calls.TOTAL == 6, "2 calls per conversation, 6 in all");
+        List<LanPrinterTools.Calls.Slot> held = new ArrayList<>(List.of(calls.acquire("a"), calls.acquire("a")));
+        refused("PRINTER_CALLS_BUSY", "a third call in one conversation", () -> calls.acquire("a"));
+        for (String thread : List.of("b", "b", "c", "c")) held.add(calls.acquire(thread));
+        refused("PRINTER_CALLS_BUSY", "a seventh call in all", () -> calls.acquire("d"));
+        check(calls.running() == 6 && calls.running("a") == 2 && calls.running("d") == 0, "the limits count every held slot");
+        held.get(0).release();
+        held.get(0).release();
+        check(calls.running() == 5 && calls.running("a") == 1, "a slot is given back once");
+        held.add(calls.acquire("d"));
+        for (LanPrinterTools.Calls.Slot slot : held) slot.release();
+        check(calls.running() == 0 && calls.running("a") == 0, "every slot given back");
     }
 
     public static void main(String[] args) throws Exception {
