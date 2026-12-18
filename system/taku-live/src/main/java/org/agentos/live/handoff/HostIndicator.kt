@@ -20,10 +20,12 @@ internal class HostIndicator(private val app: Context) {
 
     fun render(state: HandoffState?) {
         if (state == null || !state.connected) return close()
-        val label = when (state.role) {
-            "host" -> "✦  本机操作中"
-            "transferring" -> "→  正在交接"
-            "standby" -> "○  ${state.peer.take(18)} 操作中"
+        val label = when {
+            state.error == "uncertain" -> "○  控制权待确认"
+            !state.meshReady -> "○  正在连接设备"
+            state.role == "host" -> "✦  ${state.localName().take(28)} · 本机操作中"
+            state.role == "transferring" -> "→  正在交接"
+            state.role == "standby" -> "○  ${state.ownerName().take(28).ifBlank { "其他设备" }} 操作中"
             else -> return close()
         }
         if (last == label) return

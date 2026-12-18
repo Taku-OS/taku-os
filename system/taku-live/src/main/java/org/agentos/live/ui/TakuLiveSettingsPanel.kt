@@ -94,7 +94,7 @@ internal fun TakuLiveSettingsPanel(
                 Group {
                     PanelRow(
                         HANDOFF_TITLE,
-                        detail = "配对 Mac，切换当前操作的设备",
+                        detail = "配对手机或 Mac，切换当前操作的设备",
                         value = state.handoffLabel.takeUnless { it == HANDOFF_TITLE },
                         onClick = actions::openHandoff,
                     ) { Disclosure(open = false) }

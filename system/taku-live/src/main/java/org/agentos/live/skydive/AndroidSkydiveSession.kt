@@ -1,7 +1,10 @@
 package org.agentos.live.skydive
 
 import org.agentos.live.handoff.Handoff
-
+import org.agentos.live.handoff.HandoffPeer
+import org.agentos.live.handoff.missingAppTarget
+import org.agentos.live.handoff.voiceDevices
+import org.agentos.live.handoff.voiceTarget
 import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -91,7 +94,14 @@ internal class AndroidSkydiveSession(
     val hasMicSignal get() = model.level.hasSignal && frameFor != null && !isMicrophoneMuted
     // Decided once: the model is told at the start what this session can do.
     private val speech = settings.current.speech && TakuLiveVoice.unavailable(app) == null
-    override val abilities get() = SkydiveAbilities(localActions = true, speech = speech, handoff = Handoff.state.value.role == "host")
+    override val abilities get() = Handoff.state.value.let { state ->
+        SkydiveAbilities(
+            localActions = true,
+            speech = speech,
+            handoff = state.role == "host",
+            devices = if (state.role == "host") state.voiceDevices() else "Only this phone",
+        )
+    }
     override val notices = Channel<String>(Channel.UNLIMITED)
 
     // Main thread.
@@ -296,7 +306,7 @@ internal class AndroidSkydiveSession(
             checkScreen()
             val host = screen.overlayHost() ?: throw SkydiveRejected("the screen is not shared right now")
             if (abilities.handoff && TakuLiveApps.missing(name)) {
-                handoff(name, "")
+                requestTransfer(Handoff.state.value.missingAppTarget(name), name, "")
                 return@withContext
             }
             TakuLiveApps.open(host, name)?.let { throw SkydiveRejected(it) }
@@ -305,14 +315,19 @@ internal class AndroidSkydiveSession(
         inputGeneration++
     }
 
-    override suspend fun handoff(app: String, context: String) {
+    override suspend fun handoff(target: String, app: String, context: String) {
         withContext(Dispatchers.Main.immediate) {
             checkScreen()
-            if (!sharing || screen.overlayHost() == null || !abilities.handoff || !Handoff.transfer(app, context)) {
-                throw SkydiveRejected("the Mac is not available to take over")
-            }
-            note("Transfer requested. Wait for acceptance and do not issue more actions.")
+            requestTransfer(Handoff.state.value.voiceTarget(target), app, context)
         }
+    }
+
+    private fun requestTransfer(peer: HandoffPeer?, app: String, context: String) {
+        if (peer == null) throw SkydiveRejected("no unique available device. Check @taku devices and ask the user which one")
+        if (!sharing || screen.overlayHost() == null || !abilities.handoff || !Handoff.transfer(app, context, peer.id)) {
+            throw SkydiveRejected("the selected device is not available to take over")
+        }
+        note("Transfer requested. Wait for acceptance and do not issue more actions.")
     }
 
     override suspend fun startTask(prompt: String) {
