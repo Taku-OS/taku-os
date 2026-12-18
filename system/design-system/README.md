@@ -114,7 +114,11 @@ What it cannot do: read another window. Glass in a dialog or sheet window gets i
 window (`TakuWindows.glass`, `WindowBackdrop`, `<Scrim window />`) and refracts only its own
 window's content. `TakuPopupMenu.show` places the menu in the anchor's own window, over its
 content (the root's top layer, modal to touch, Back and accessibility), so its glass frosts and
-refracts the app behind it; it returns a `TakuShownMenu` to `dismiss()`. A panel window's background
+refracts the app behind it; it returns a `TakuShownMenu` to `dismiss()`. It stays inside the
+window's visible area (clear of the system bars, cutout and keyboard): below the anchor, else above
+it, else on the roomier side cut to fit, and the actions scroll when the menu is shorter than they
+are (`TakuPopupMenu.placement`). A window shows one menu at a time; showing another closes the open
+one first, so accessibility is restored exactly once. A panel window's background
 blur did not reliably take effect, so where the root cannot hold the menu it opens in a panel window
 with an opaque surface. The surface is translucent only where the glass frosts
 (`TakuPopupMenu.frosted`: the host's window, hardware drawing, Android 13+). Placing
