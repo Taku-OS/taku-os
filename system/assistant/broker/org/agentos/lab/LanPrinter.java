@@ -1,0 +1,913 @@
+package org.agentos.lab;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.Proxy;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.nio.channels.Channels;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+/**
+ * A 3D printer on the phone's local network, reached through Moonraker (Klipper) or OctoPrint without
+ * an API key. Every connection goes to an address that passed {@link #validateTarget}: a private
+ * RFC 1918 IPv4 address the user gave, never this phone, never a host name, never a redirect.
+ *
+ * <p>A file is read from the agent's workspace or a composer attachment through {@link GeneratedFiles}
+ * and streamed into broker-private staging, hashed as it is copied. The printer always receives that
+ * snapshot under a name Taku chose, so a later change to the original never reaches the printer.
+ * Writes (upload, print, cancel) to one printer run one at a time.
+ */
+final class LanPrinter {
+    static final long WORK_FILE_LIMIT = 100_000_000L;
+    static final long ATTACHMENT_LIMIT = 20_000_000L;
+    static final long DEFAULT_STAGING_BUDGET = 256L << 20;
+    private static final int RESPONSE_LIMIT = 256 * 1024;
+    private static final int SNIFF_BYTES = 64 * 1024;
+    private static final Set<String> GCODE = Set.of("gcode", "gco", "g");
+    private static final Pattern DOTTED_DECIMAL =
+            Pattern.compile("(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})");
+    private static final Pattern GCODE_COMMAND = Pattern.compile("^[ \\t]*[GMT][0-9]{1,4}\\b.*");
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    /** A refusal or failure with a stable code; its message never carries a printer's raw reply. */
+    static final class Failure extends IOException {
+        final String code;
+
+        Failure(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
+
+    record Target(String host, int port) {
+        String label() { return host + ":" + port; }
+    }
+
+    enum Protocol {
+        MOONRAKER("Moonraker"), OCTOPRINT("OctoPrint");
+
+        final String label;
+
+        Protocol(String label) { this.label = label; }
+    }
+
+    enum Kind { GCODE, STL }
+
+    /**
+     * The print a printer reports. [id] and [started] identify it as the protocol allows: Moonraker's
+     * history job id and start time; OctoPrint's file upload date, with [elapsed] print seconds.
+     */
+    record Job(String file, String id, double started, double elapsed, double progress) {
+        JSONObject json() throws JSONException {
+            JSONObject out = new JSONObject().put("file", file);
+            if (!id.isEmpty()) out.put("id", id);
+            if (started >= 0) out.put("started", Instant.ofEpochMilli((long) (started * 1000)).toString());
+            if (elapsed >= 0) out.put("elapsedSeconds", Math.round(elapsed));
+            if (progress >= 0) out.put("progress", Math.round(progress * 100) + "%");
+            return out;
+        }
+    }
+
+    /** [state]: standby, printing, paused, cancelling, complete, cancelled, error, offline or unknown. */
+    record State(String state, String text, Job job) {
+        boolean running() { return state.equals("printing") || state.equals("paused"); }
+    }
+
+    private record Reply(int status, JSONObject json) {}
+
+    private interface Body { void write(OutputStream out) throws IOException; }
+
+    private static volatile LanPrinter shared;
+
+    static LanPrinter shared() {
+        LanPrinter current = shared;
+        if (current == null) {
+            synchronized (LanPrinter.class) {
+                current = shared;
+                if (current == null) {
+                    shared = current = new LanPrinter(GeneratedFiles.DEVICE,
+                            Paths.get("/data/local/agentos/private/printer-uploads"), DEFAULT_STAGING_BUDGET,
+                            false, LanPrinter::interfaceAddresses, 3000, 15000);
+                }
+            }
+        }
+        return current;
+    }
+
+    static void setSharedForTest(LanPrinter printer) {
+        synchronized (LanPrinter.class) {
+            shared = printer;
+        }
+    }
+
+    private final GeneratedFiles files;
+    private final Path stagingRoot;
+    private final long stagingBudget;
+    private final boolean allowLoopbackForTest;
+    private final Supplier<Set<String>> localAddresses;
+    private final int connectTimeoutMs, readTimeoutMs;
+    private final AtomicLong stagedBytes = new AtomicLong();
+    private final Set<Staged> live = ConcurrentHashMap.newKeySet();
+    private final Map<String, ReentrantLock> writeLocks = new ConcurrentHashMap<>();
+
+    /**
+     * [allowLoopbackForTest] admits exactly 127.0.0.1 so host tests can reach a local printer
+     * simulator; it is a constructor argument only, never read from the environment.
+     */
+    LanPrinter(GeneratedFiles files, Path stagingRoot, long stagingBudget, boolean allowLoopbackForTest,
+               Supplier<Set<String>> localAddresses, int connectTimeoutMs, int readTimeoutMs) {
+        this.files = files;
+        this.stagingRoot = stagingRoot;
+        this.stagingBudget = stagingBudget;
+        this.allowLoopbackForTest = allowLoopbackForTest;
+        this.localAddresses = localAddresses;
+        this.connectTimeoutMs = connectTimeoutMs;
+        this.readTimeoutMs = readTimeoutMs;
+    }
+
+    // ---------------------------------------------------------------- the one network guard
+
+    /**
+     * The only way to name a printer: a canonical dotted-decimal private IPv4 address (10/8,
+     * 172.16/12, 192.168/16) that is not one of this phone's addresses or a subnet broadcast address,
+     * and a port 1..65535. Host names (including .local), IPv6, URLs and other notations are refused,
+     * so nothing is resolved through DNS.
+     */
+    Target validateTarget(Object rawHost, Object rawPort) throws Failure {
+        if (!(rawHost instanceof String host) || !DOTTED_DECIMAL.matcher(host).matches())
+            throw new Failure("INVALID_TARGET", "host must be the printer's private IPv4 address written like 192.168.1.50");
+        String[] parts = host.split("\\.");
+        int[] octets = new int[4];
+        for (int i = 0; i < 4; i++) {
+            octets[i] = Integer.parseInt(parts[i]);
+            if (octets[i] > 255) throw new Failure("INVALID_TARGET", "host is not a valid IPv4 address");
+        }
+        if (!(rawPort instanceof Integer) && !(rawPort instanceof Long))
+            throw new Failure("INVALID_TARGET", "port must be a whole number from 1 to 65535");
+        long port = ((Number) rawPort).longValue();
+        if (port < 1 || port > 65535) throw new Failure("INVALID_TARGET", "port must be from 1 to 65535");
+        if (allowLoopbackForTest && host.equals("127.0.0.1")) return new Target(host, (int) port);
+        String reserved = reservedRange(octets);
+        if (reserved != null) throw new Failure("INVALID_TARGET", host + " is a " + reserved + " address, not a printer on the local network");
+        if (!privateRange(octets))
+            throw new Failure("INVALID_TARGET", host + " is not a private local-network address (10.x, 172.16-31.x or 192.168.x)");
+        Set<String> own = localAddresses.get();
+        if (own == null) throw new Failure("INVALID_TARGET", "This phone's network addresses cannot be read, so the printer address cannot be checked");
+        if (own.contains(host)) throw new Failure("INVALID_TARGET", host + " belongs to this phone or its network's broadcast, not a printer");
+        return new Target(host, (int) port);
+    }
+
+    private static String reservedRange(int[] o) {
+        if (o[0] == 0) return "\"this network\"";
+        if (o[0] == 127) return "loopback";
+        if (o[0] == 169 && o[1] == 254) return "link-local";
+        if (o[0] == 100 && (o[1] & 0xC0) == 64) return "shared (carrier NAT)";
+        if (o[0] >= 224 && o[0] <= 239) return "multicast";
+        if (o[0] >= 240) return "broadcast or reserved";
+        return null;
+    }
+
+    private static boolean privateRange(int[] o) {
+        return o[0] == 10 || o[0] == 172 && o[1] >= 16 && o[1] <= 31 || o[0] == 192 && o[1] == 168;
+    }
+
+    /** This phone's IPv4 addresses and their broadcast addresses; null when they cannot be read. */
+    static Set<String> interfaceAddresses() {
+        Set<String> out = new HashSet<>();
+        try {
+            for (NetworkInterface network : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                for (InterfaceAddress address : network.getInterfaceAddresses()) {
+                    if (address.getAddress() instanceof Inet4Address) out.add(address.getAddress().getHostAddress());
+                    if (address.getBroadcast() != null) out.add(address.getBroadcast().getHostAddress());
+                }
+            }
+        } catch (Exception unreadable) {
+            return null;
+        }
+        return out;
+    }
+
+    // ---------------------------------------------------------------- reads
+
+    JSONObject probe(JSONObject args, BooleanSupplier cancelled) throws Failure {
+        exact(args, Set.of("host", "port"));
+        Target target = validateTarget(args.opt("host"), args.opt("port"));
+        Reply moonraker = send(target, "GET", "/server/info", null, cancelled);
+        JSONObject server = moonraker.status() == 200 ? result(moonraker.json()) : null;
+        if (server != null && server.has("klippy_state")) {
+            return describe(target, Protocol.MOONRAKER).put("version", plain(server.optString("moonraker_version"), 60))
+                    .put("klippyState", plain(server.optString("klippy_state"), 30));
+        }
+        Reply octoprint = send(target, "GET", "/api/version", null, cancelled);
+        JSONObject version = octoprint.status() == 200 ? octoprint.json() : null;
+        if (version != null && version.has("api") && version.has("server")) {
+            return describe(target, Protocol.OCTOPRINT).put("version", plain(version.optString("server"), 60));
+        }
+        throw new Failure("PRINTER_UNSUPPORTED", "No Moonraker or OctoPrint interface answered at " + target.label());
+    }
+
+    JSONObject status(JSONObject args, BooleanSupplier cancelled) throws Failure {
+        exact(args, Set.of("host", "port"));
+        Target target = validateTarget(args.opt("host"), args.opt("port"));
+        Protocol protocol = detect(target, cancelled);
+        State state = state(target, protocol, cancelled);
+        JSONObject out = describe(target, protocol).put("state", state.state()).put("stateText", state.text());
+        if (state.job() != null) out.put("job", state.job().json());
+        return out;
+    }
+
+    private Protocol detect(Target target, BooleanSupplier cancelled) throws Failure {
+        Reply moonraker = send(target, "GET", "/server/info", null, cancelled);
+        JSONObject server = moonraker.status() == 200 ? result(moonraker.json()) : null;
+        if (server != null && server.has("klippy_state")) return Protocol.MOONRAKER;
+        Reply octoprint = send(target, "GET", "/api/version", null, cancelled);
+        if (octoprint.status() == 200 && octoprint.json() != null && octoprint.json().has("api")) return Protocol.OCTOPRINT;
+        throw new Failure("PRINTER_UNSUPPORTED", "No Moonraker or OctoPrint interface answered at " + target.label());
+    }
+
+    private static JSONObject describe(Target target, Protocol protocol) throws JSONException {
+        return new JSONObject().put("protocol", protocol.label).put("printer", target.label());
+    }
+
+    private State state(Target target, Protocol protocol, BooleanSupplier cancelled) throws Failure {
+        return protocol == Protocol.MOONRAKER ? moonrakerState(target, cancelled) : octoprintState(target, cancelled);
+    }
+
+    private State moonrakerState(Target target, BooleanSupplier cancelled) throws Failure {
+        JSONObject info = result(okJson(send(target, "GET", "/printer/info", null, cancelled), "printer info"));
+        String klippy = info == null ? "" : info.optString("state");
+        if (!klippy.equals("ready"))
+            return new State(klippy.equals("startup") ? "offline" : klippy.isEmpty() ? "unknown" : "error", plain("Klipper " + klippy, 60), null);
+        JSONObject query = result(okJson(send(target, "GET", "/printer/objects/query?print_stats&virtual_sdcard", null, cancelled), "print status"));
+        JSONObject status = query == null ? null : query.optJSONObject("status");
+        JSONObject stats = status == null ? null : status.optJSONObject("print_stats");
+        if (stats == null) throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer did not report print_stats");
+        String raw = stats.optString("state");
+        String state = Set.of("standby", "printing", "paused", "complete", "cancelled", "error").contains(raw) ? raw : "unknown";
+        Job job = null;
+        if (state.equals("printing") || state.equals("paused")) {
+            JSONObject sdcard = status.optJSONObject("virtual_sdcard");
+            job = moonrakerJob(target, stats, sdcard == null ? -1 : sdcard.optDouble("progress", -1), cancelled);
+        }
+        return new State(state, plain(raw, 30), job);
+    }
+
+    // Moonraker's job history names the running print; without it the job cannot be told from a reprint.
+    private Job moonrakerJob(Target target, JSONObject stats, double progress, BooleanSupplier cancelled) throws Failure {
+        String file = plain(stats.optString("filename"), 200);
+        double elapsed = stats.optDouble("total_duration", -1);
+        Reply history = send(target, "GET", "/server/history/list?limit=1&order=desc", null, cancelled);
+        JSONObject list = history.status() == 200 ? result(history.json()) : null;
+        if (list != null && list.optJSONArray("jobs") != null && list.getJSONArray("jobs").length() > 0) {
+            JSONObject latest = list.getJSONArray("jobs").optJSONObject(0);
+            if (latest != null && "in_progress".equals(latest.optString("status")) && file.equals(latest.optString("filename"))
+                    && !latest.optString("job_id").isEmpty() && latest.optDouble("start_time", -1) > 0)
+                return new Job(file, plain(latest.optString("job_id"), 40), latest.getDouble("start_time"), elapsed, progress);
+        }
+        return new Job(file, "", -1, elapsed, progress);
+    }
+
+    private State octoprintState(Target target, BooleanSupplier cancelled) throws Failure {
+        Reply printer = send(target, "GET", "/api/printer", null, cancelled);
+        if (printer.status() == 409) return new State("offline", "Printer not connected", null);
+        JSONObject state = okJson(printer, "printer state").optJSONObject("state");
+        JSONObject flags = state == null ? null : state.optJSONObject("flags");
+        if (flags == null) throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer did not report its state flags");
+        JSONObject jobReply = okJson(send(target, "GET", "/api/job", null, cancelled), "job");
+        String text = plain(state.optString("text"), 60);
+        String normalized;
+        if (flags.optBoolean("cancelling")) normalized = "cancelling";
+        else if (flags.optBoolean("paused") || flags.optBoolean("pausing")) normalized = "paused";
+        else if (flags.optBoolean("printing")) normalized = "printing";
+        else if (flags.optBoolean("error") || flags.optBoolean("closedOrError")) normalized = "error";
+        else if (flags.optBoolean("operational") && flags.optBoolean("ready") && "Operational".equals(jobReply.optString("state"))) normalized = "standby";
+        else normalized = "unknown";
+        Job job = null;
+        if (normalized.equals("printing") || normalized.equals("paused")) {
+            JSONObject current = jobReply.optJSONObject("job");
+            JSONObject file = current == null ? null : current.optJSONObject("file");
+            JSONObject progress = jobReply.optJSONObject("progress");
+            String name = file == null ? "" : plain(file.optString("origin") + "/" + file.optString("path"), 200);
+            String uploaded = file == null || file.isNull("date") ? "" : String.valueOf(file.optLong("date", 0));
+            double elapsed = progress == null || progress.isNull("printTime") ? -1 : progress.optDouble("printTime", -1);
+            double completion = progress == null || progress.isNull("completion") ? -1 : progress.optDouble("completion", -1) / 100;
+            job = new Job(name, uploaded.equals("0") ? "" : uploaded, -1, elapsed, completion);
+        }
+        return new State(normalized, text, job);
+    }
+
+    // ---------------------------------------------------------------- prepared writes
+
+    /**
+     * A write the broker staged and may hold behind a confirmation card. It runs at most once and is
+     * released (its staged file deleted) on every end, whether it ran or not.
+     */
+    final class Prepared {
+        final String action;
+        final Target target;
+        final Protocol protocol;
+        final Staged staged;
+        final State observed;
+        private final long boundNanos = System.nanoTime();
+        private boolean ran;
+
+        private Prepared(String action, Target target, Protocol protocol, Staged staged, State observed) {
+            this.action = action;
+            this.target = target;
+            this.protocol = protocol;
+            this.staged = staged;
+            this.observed = observed;
+        }
+
+        /** The printer's own path for the uploaded file, as its interface names it. */
+        String remotePath() {
+            if (staged == null) return observed.job() == null ? "" : observed.job().file();
+            return (protocol == Protocol.MOONRAKER ? "gcodes/" : "local/") + staged.remoteName();
+        }
+
+        JSONObject run(BooleanSupplier cancelled) throws Exception {
+            synchronized (this) {
+                if (ran) throw new Failure("STALE_TARGET", "This printer action already ran");
+                ran = true;
+            }
+            ReentrantLock lock = writeLocks.computeIfAbsent(target.label(), key -> new ReentrantLock());
+            try {
+                lock.lockInterruptibly();
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                throw new Failure("CANCELLED", "The turn stopped; nothing was sent to the printer");
+            }
+            try {
+                switch (action) {
+                    case "upload": return upload(this, cancelled);
+                    case "print": return print(this, cancelled);
+                    case "cancel": return cancel(this, cancelled);
+                    default: throw new Failure("INVALID_ARGUMENT", "Unknown printer action");
+                }
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        void release() {
+            if (staged != null) staged.release();
+        }
+    }
+
+    Prepared prepare(String action, JSONObject args, BooleanSupplier cancelled) throws Failure {
+        switch (action) {
+            case "upload":
+            case "print": {
+                exact(args, Set.of("host", "port", "path", "display_name"));
+                Target target = validateTarget(args.opt("host"), args.opt("port"));
+                Source source = source(args.opt("path"), args.opt("display_name"));
+                if (action.equals("print") && source.kind() != Kind.GCODE)
+                    throw new Failure("PRINTER_NEEDS_GCODE", "Only sliced G-code (.gcode, .gco, .g) can be printed; slice the STL first");
+                Protocol protocol = detect(target, cancelled);
+                if (protocol == Protocol.MOONRAKER && source.kind() == Kind.STL)
+                    throw new Failure("PRINTER_NEEDS_GCODE", "Moonraker printers accept sliced G-code only; slice the STL first");
+                State state = state(target, protocol, cancelled);
+                if (action.equals("print")) requireIdle(protocol, state);
+                return new Prepared(action, target, protocol, stage(source, cancelled), state);
+            }
+            case "cancel": {
+                exact(args, Set.of("host", "port"));
+                Target target = validateTarget(args.opt("host"), args.opt("port"));
+                Protocol protocol = detect(target, cancelled);
+                State state = state(target, protocol, cancelled);
+                if (!state.running()) throw new Failure("PRINTER_NOT_PRINTING", "The printer is " + state.state() + "; there is no print to cancel");
+                if (!identifiable(protocol, state.job()))
+                    throw new Failure("STALE_TARGET", "The running print cannot be identified reliably, so Taku will not cancel it");
+                return new Prepared(action, target, protocol, null, state);
+            }
+            default:
+                throw new Failure("INVALID_ARGUMENT", "Unknown printer action");
+        }
+    }
+
+    private static void requireIdle(Protocol protocol, State state) throws Failure {
+        Set<String> idle = protocol == Protocol.MOONRAKER ? Set.of("standby", "complete", "cancelled") : Set.of("standby");
+        if (idle.contains(state.state())) return;
+        if (Set.of("printing", "paused", "cancelling").contains(state.state()))
+            throw new Failure("PRINTER_BUSY", "The printer is " + state.state() + "; wait until it is idle");
+        throw new Failure("PRINTER_STATE_UNKNOWN", "The printer is not ready to print (" + state.text() + ")");
+    }
+
+    private static boolean identifiable(Protocol protocol, Job job) {
+        if (job == null || job.file().isEmpty() || job.id().isEmpty()) return false;
+        return protocol == Protocol.MOONRAKER ? job.started() > 0 : job.elapsed() >= 0;
+    }
+
+    // Moonraker names the job; OctoPrint has no job id, so the same upload must still be printing with
+    // a print time that only moved forward, by no more than the time since the card was made.
+    private static boolean sameJob(Protocol protocol, Job bound, Job now, long elapsedNanos) {
+        if (now == null || !identifiable(protocol, now) || !bound.file().equals(now.file()) || !bound.id().equals(now.id())) return false;
+        if (protocol == Protocol.MOONRAKER) return bound.started() == now.started();
+        double waited = TimeUnit.NANOSECONDS.toSeconds(elapsedNanos) + 5;
+        return now.elapsed() >= bound.elapsed() && now.elapsed() <= bound.elapsed() + waited;
+    }
+
+    private JSONObject upload(Prepared prepared, BooleanSupplier cancelled) throws Exception {
+        String verified = transfer(prepared, cancelled);
+        if (verified.equals("mismatch"))
+            throw new Failure("PRINTER_CHECKSUM_MISMATCH", "The printer holds different bytes than Taku sent");
+        return receipt(prepared).put("uploaded", true).put("verified", verified.equals("verified"));
+    }
+
+    private JSONObject print(Prepared prepared, BooleanSupplier cancelled) throws Exception {
+        requireIdle(prepared.protocol, state(prepared.target, prepared.protocol, cancelled));
+        String verified = transfer(prepared, cancelled);
+        if (verified.equals("mismatch"))
+            throw new Failure("PRINTER_CHECKSUM_MISMATCH", "The printer holds different bytes than Taku sent; the print was not started");
+        if (!verified.equals("verified"))
+            throw new Failure("PRINTER_UPLOAD_UNVERIFIED", "The printer did not confirm the uploaded file's size and hash; the print was not started");
+        requireIdle(prepared.protocol, state(prepared.target, prepared.protocol, cancelled));
+        if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped before the print started");
+        String name = prepared.staged.remoteName();
+        Reply reply;
+        try {
+            reply = prepared.protocol == Protocol.MOONRAKER
+                    ? sendJson(prepared.target, "/printer/print/start", new JSONObject().put("filename", name), cancelled)
+                    : sendJson(prepared.target, "/api/files/local/" + name, new JSONObject().put("command", "select").put("print", true), cancelled);
+        } catch (Failure failure) {
+            if (failure.code.equals("PRINTER_TIMEOUT")) throw outcomeUnknown(prepared, "Starting the print", cancelled);
+            throw failure;
+        }
+        if (reply.status() == 409) throw new Failure("PRINTER_BUSY", "The printer refused to start because it is busy");
+        if (reply.status() != 200 && reply.status() != 204) throw unexpected(reply.status(), "start the print");
+        return receipt(prepared).put("started", true);
+    }
+
+    private JSONObject cancel(Prepared prepared, BooleanSupplier cancelled) throws Exception {
+        State now = state(prepared.target, prepared.protocol, cancelled);
+        if (!now.running() || !sameJob(prepared.protocol, prepared.observed.job(), now.job(), System.nanoTime() - prepared.boundNanos))
+            throw new Failure("STALE_TARGET", "The print on the card is no longer the one running; nothing was cancelled");
+        if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped before the cancel was sent");
+        Reply reply;
+        try {
+            reply = prepared.protocol == Protocol.MOONRAKER
+                    ? sendJson(prepared.target, "/printer/print/cancel", new JSONObject(), cancelled)
+                    : sendJson(prepared.target, "/api/job", new JSONObject().put("command", "cancel"), cancelled);
+        } catch (Failure failure) {
+            if (failure.code.equals("PRINTER_TIMEOUT")) throw outcomeUnknown(prepared, "Cancelling the print", cancelled);
+            throw failure;
+        }
+        if (reply.status() == 409) throw new Failure("STALE_TARGET", "The printer had no print to cancel any more");
+        if (reply.status() != 200 && reply.status() != 204) throw unexpected(reply.status(), "cancel the print");
+        return receipt(prepared).put("cancelRequested", true);
+    }
+
+    // A write whose answer never came may still have happened: report what the printer shows once, never retry.
+    private Failure outcomeUnknown(Prepared prepared, String what, BooleanSupplier cancelled) {
+        String seen;
+        try {
+            seen = "The printer now reports " + state(prepared.target, prepared.protocol, cancelled).state() + ".";
+        } catch (Failure unreadable) {
+            seen = "Its state could not be read.";
+        }
+        return new Failure("PRINT_OUTCOME_UNKNOWN", what + " was not confirmed in time. " + seen
+                + " Taku did not retry; check the printer before trying again");
+    }
+
+    private static JSONObject receipt(Prepared prepared) throws JSONException {
+        JSONObject out = describe(prepared.target, prepared.protocol).put("action", prepared.action);
+        if (!prepared.remotePath().isEmpty()) out.put("remotePath", prepared.remotePath());
+        if (prepared.staged != null) out.put("size", prepared.staged.size).put("sha256", prepared.staged.sha256);
+        return out;
+    }
+
+    /** Uploads the staged snapshot; answers verified, unverified or mismatch. */
+    private String transfer(Prepared prepared, BooleanSupplier cancelled) throws Exception {
+        Staged staged = prepared.staged;
+        Multipart form = new Multipart();
+        if (prepared.protocol == Protocol.MOONRAKER) {
+            form.field("root", "gcodes").field("checksum", staged.sha256);
+            form.file("file", staged, cancelled);
+            Reply reply = send(prepared.target, "POST", "/server/files/upload", form, cancelled);
+            if (reply.status() == 422) return "mismatch";
+            if (reply.status() == 409) throw new Failure("PRINTER_BUSY", "The printer refused the upload because it is busy");
+            if (reply.status() != 200 && reply.status() != 201) throw unexpected(reply.status(), "upload the file");
+            JSONObject item = result(reply.json()) == null ? null : result(reply.json()).optJSONObject("item");
+            if (item == null || !staged.remoteName().equals(item.optString("path")))
+                throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer did not confirm the uploaded file name");
+            // Moonraker compared our SHA-256 with what it stored and would have answered 422 otherwise.
+            return "verified";
+        }
+        form.file("file", staged, cancelled).field("select", "false").field("print", "false");
+        Reply reply = send(prepared.target, "POST", "/api/files/local", form, cancelled);
+        if (reply.status() == 415) {
+            if (staged.kind == Kind.STL)
+                throw new Failure("PRINTER_SLICER_UNAVAILABLE", "This OctoPrint has no slicer for STL files; slice it into G-code first");
+            throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer refused this file type");
+        }
+        if (reply.status() == 409) throw new Failure("PRINTER_BUSY", "The printer refused the upload because it is busy");
+        if (reply.status() != 200 && reply.status() != 201) throw unexpected(reply.status(), "upload the file");
+        Reply metadata = send(prepared.target, "GET", "/api/files/local/" + staged.remoteName(), null, cancelled);
+        JSONObject file = metadata.status() == 200 ? metadata.json() : null;
+        if (file == null || !file.has("size") || file.optString("hash").isEmpty()) return "unverified";
+        boolean same = file.optLong("size", -1) == staged.size && staged.sha1.equalsIgnoreCase(file.optString("hash"));
+        return same ? "verified" : "mismatch";
+    }
+
+    private static Failure unexpected(int status, String what) {
+        return new Failure("PRINTER_PROTOCOL_ERROR", "The printer answered HTTP " + status + " when asked to " + what);
+    }
+
+    // ---------------------------------------------------------------- staged files
+
+    private record Source(GeneratedFiles.FileRef file, Kind kind, String name) {}
+
+    /** A snapshot of the user's file in broker-private storage, with the hashes the printers check. */
+    final class Staged {
+        final Path path;
+        final Kind kind;
+        final String name, sourcePath, sha256, sha1;
+        final long size;
+        private boolean released;
+
+        private Staged(Path path, Kind kind, String name, String sourcePath, long size, String sha256, String sha1) {
+            this.path = path;
+            this.kind = kind;
+            this.name = name;
+            this.sourcePath = sourcePath;
+            this.size = size;
+            this.sha256 = sha256;
+            this.sha1 = sha1;
+        }
+
+        /** A name Taku controls: printers never see the user's file name. */
+        String remoteName() {
+            return "taku-" + sha256.substring(0, 16) + (kind == Kind.STL ? ".stl" : ".gcode");
+        }
+
+        synchronized void release() {
+            if (released) return;
+            released = true;
+            try {
+                Files.deleteIfExists(path);
+            } catch (IOException ignored) {
+                // Startup removes anything left behind.
+            }
+            stagedBytes.addAndGet(-size);
+            live.remove(this);
+        }
+    }
+
+    private Source source(Object rawPath, Object rawDisplayName) throws Failure {
+        if (!(rawPath instanceof String path) || !(rawDisplayName instanceof String displayName))
+            throw new Failure("INVALID_ARGUMENT", "path and display_name must be strings");
+        GeneratedFiles.FileRef file;
+        try {
+            file = files.agentFile(path, WORK_FILE_LIMIT, ATTACHMENT_LIMIT);
+        } catch (NoSuchFileException missing) {
+            throw new Failure("FILE_NOT_FOUND", "The file does not exist");
+        } catch (IOException refused) {
+            String code = refused.getMessage() != null && refused.getMessage().matches("[A-Z_]+") ? refused.getMessage() : "PATH_NOT_ALLOWED";
+            throw new Failure(code, code.equals("INVALID_FILE_SIZE")
+                    ? "The file is empty or larger than the limit (attachments 20 MB, workspace files 100 MB)"
+                    : "The file must be a regular file under /data/local/agentos/work, /data/local/agentos/tmp or a chat attachment");
+        }
+        String name = file.path().getFileName().toString();
+        String extension = extension(name);
+        // An attachment is stored under an opaque name; only then does the user's original name supply the type.
+        if (extension.isEmpty() && files.attached(file) && !displayName.isBlank()) {
+            name = plain(displayName, 120);
+            extension = extension(name);
+        }
+        Kind kind = GCODE.contains(extension) ? Kind.GCODE : extension.equals("stl") ? Kind.STL : null;
+        if (kind == null) throw new Failure("FILE_TYPE_UNSUPPORTED", "Only G-code (.gcode, .gco, .g) or STL files can be sent to a printer");
+        return new Source(file, kind, name);
+    }
+
+    private static String extension(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot <= 0 || dot == name.length() - 1 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private Staged stage(Source source, BooleanSupplier cancelled) throws Failure {
+        long size = source.file().size();
+        if (stagedBytes.addAndGet(size) > stagingBudget) {
+            stagedBytes.addAndGet(-size);
+            throw new Failure("STORAGE_FULL", "Too many printer files are waiting for confirmation; answer or cancel them first");
+        }
+        Path dest = null;
+        boolean kept = false;
+        try {
+            dest = stagingDirectory().resolve(UUID.randomUUID() + ".part");
+            MessageDigest sha256 = MessageDigest.getInstance("SHA-256"), sha1 = MessageDigest.getInstance("SHA-1");
+            ByteArrayOutputStream head = new ByteArrayOutputStream();
+            boolean nul = false;
+            long total = 0;
+            try (InputStream in = files.read(source.file());
+                 OutputStream out = Channels.newOutputStream(Files.newByteChannel(dest,
+                         Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS),
+                         PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))))) {
+                byte[] buffer = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buffer)) != -1) {
+                    if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped while the file was being prepared");
+                    total += n;
+                    if (total > size) throw new Failure("FILE_CHANGED", "The file changed while it was being read; try again");
+                    sha256.update(buffer, 0, n);
+                    sha1.update(buffer, 0, n);
+                    if (head.size() < SNIFF_BYTES) head.write(buffer, 0, Math.min(n, SNIFF_BYTES - head.size()));
+                    for (int i = 0; i < n && !nul; i++) nul = buffer[i] == 0;
+                    out.write(buffer, 0, n);
+                }
+            }
+            if (total != size) throw new Failure("FILE_CHANGED", "The file changed while it was being read; try again");
+            files.unchanged(source.file());
+            checkContent(source.kind(), head.toByteArray(), nul, size);
+            HexFormat hex = HexFormat.of();
+            Staged staged = new Staged(dest, source.kind(), source.name(), source.file().path().toString(), size,
+                    hex.formatHex(sha256.digest()), hex.formatHex(sha1.digest()));
+            live.add(staged);
+            kept = true;
+            return staged;
+        } catch (Failure failure) {
+            throw failure;
+        } catch (IOException changed) {
+            String code = changed.getMessage() != null && changed.getMessage().equals("ARTIFACT_CHANGED") ? "FILE_CHANGED" : "STORAGE_ERROR";
+            throw new Failure(code, code.equals("FILE_CHANGED") ? "The file changed while it was being read; try again" : "The file could not be prepared for the printer");
+        } catch (Exception unavailable) {
+            throw new Failure("STORAGE_ERROR", "The file could not be prepared for the printer");
+        } finally {
+            if (!kept) {
+                stagedBytes.addAndGet(-size);
+                if (dest != null) try { Files.deleteIfExists(dest); } catch (IOException ignored) { /* Startup cleans up. */ }
+            }
+        }
+    }
+
+    // G-code is text with G/M/T commands; binary data named .gcode is refused. STL is binary or ASCII "solid".
+    private static void checkContent(Kind kind, byte[] head, boolean nul, long size) throws Failure {
+        if (kind == Kind.GCODE) {
+            if (nul) throw new Failure("FILE_NOT_GCODE", "The file is binary data, not G-code text");
+            String text = new String(head, StandardCharsets.ISO_8859_1);
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c < 0x20 && c != '\n' && c != '\r' && c != '\t') throw new Failure("FILE_NOT_GCODE", "The file is not G-code text");
+            }
+            for (String line : text.split("\r?\n")) {
+                int comment = line.indexOf(';');
+                if (GCODE_COMMAND.matcher(comment < 0 ? line : line.substring(0, comment)).matches()) return;
+            }
+            throw new Failure("FILE_NOT_GCODE", "The file has no G-code commands near its start; slice the model into G-code first");
+        }
+        if (size >= 84 && head.length >= 84) {
+            long triangles = (head[80] & 0xFFL) | (head[81] & 0xFFL) << 8 | (head[82] & 0xFFL) << 16 | (head[83] & 0xFFL) << 24;
+            if (84 + 50 * triangles == size && triangles > 0) return;
+        }
+        String text = new String(head, StandardCharsets.ISO_8859_1).stripLeading();
+        if (!nul && text.startsWith("solid") && text.contains("facet")) return;
+        throw new Failure("FILE_NOT_STL", "The file is not an STL model");
+    }
+
+    private Path stagingDirectory() throws IOException {
+        if (!Files.exists(stagingRoot, LinkOption.NOFOLLOW_LINKS)) {
+            Files.createDirectories(stagingRoot.getParent());
+            try {
+                Files.createDirectory(stagingRoot, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            } catch (java.nio.file.FileAlreadyExistsException concurrent) {
+                // Checked below.
+            }
+        }
+        if (!Files.isDirectory(stagingRoot, LinkOption.NOFOLLOW_LINKS) || !stagingRoot.toRealPath().equals(stagingRoot))
+            throw new IOException("STORAGE_ERROR");
+        return stagingRoot;
+    }
+
+    /** Deletes every staged file: the runtime closed, so no card that held one can be confirmed. */
+    void releaseAll() {
+        for (Staged staged : new ArrayList<>(live)) staged.release();
+    }
+
+    /** Deletes files a previous broker process staged: no card that held them survives a restart. */
+    void removeLeftovers() {
+        if (!Files.isDirectory(stagingRoot, LinkOption.NOFOLLOW_LINKS)) return;
+        try (DirectoryStream<Path> children = Files.newDirectoryStream(stagingRoot)) {
+            for (Path child : children) if (Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(child);
+        } catch (IOException ignored) {
+            // A later stage still refuses a directory it cannot use.
+        }
+    }
+
+    // ---------------------------------------------------------------- HTTP
+
+    /** A multipart/form-data body with a known length, so the file streams without buffering. */
+    private static final class Multipart {
+        private final String boundary;
+        private final List<byte[]> before = new ArrayList<>(), after = new ArrayList<>();
+        private Staged file;
+        private BooleanSupplier cancelled;
+        private byte[] fileHeader;
+
+        Multipart() {
+            byte[] random = new byte[12];
+            RANDOM.nextBytes(random);
+            boundary = "taku-" + HexFormat.of().formatHex(random);
+        }
+
+        Multipart field(String name, String value) {
+            (file == null ? before : after).add(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name
+                    + "\"\r\n\r\n" + value + "\r\n").getBytes(StandardCharsets.UTF_8));
+            return this;
+        }
+
+        Multipart file(String name, Staged staged, BooleanSupplier cancelled) {
+            this.file = staged;
+            this.cancelled = cancelled;
+            fileHeader = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"; filename=\""
+                    + staged.remoteName() + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
+            return this;
+        }
+
+        String contentType() { return "multipart/form-data; boundary=" + boundary; }
+
+        private byte[] closing() { return ("--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII); }
+
+        long length() {
+            long total = fileHeader.length + file.size + 2 + closing().length;
+            for (byte[] part : before) total += part.length;
+            for (byte[] part : after) total += part.length;
+            return total;
+        }
+
+        void write(OutputStream out) throws IOException {
+            for (byte[] part : before) out.write(part);
+            out.write(fileHeader);
+            long written = 0;
+            try (InputStream in = Files.newInputStream(file.path, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] buffer = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buffer)) != -1) {
+                    if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped during the upload");
+                    written += n;
+                    if (written > file.size) throw new Failure("FILE_CHANGED", "The staged file changed");
+                    out.write(buffer, 0, n);
+                }
+            }
+            if (written != file.size) throw new Failure("FILE_CHANGED", "The staged file changed");
+            out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
+            for (byte[] part : after) out.write(part);
+            out.write(closing());
+        }
+    }
+
+    private Reply send(Target target, String method, String path, Multipart form, BooleanSupplier cancelled) throws Failure {
+        return form == null ? send(target, method, path, null, 0, null, cancelled)
+                : send(target, method, path, form.contentType(), form.length(), form::write, cancelled);
+    }
+
+    private Reply sendJson(Target target, String path, JSONObject body, BooleanSupplier cancelled) throws Failure {
+        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        return send(target, "POST", path, "application/json", bytes.length, out -> out.write(bytes), cancelled);
+    }
+
+    private Reply send(Target target, String method, String path, String contentType, long length, Body body,
+                       BooleanSupplier cancelled) throws Failure {
+        // Every connection passes the one guard again: no request reaches an address it did not admit.
+        Target checked = validateTarget(target.host(), target.port());
+        if (cancelled.getAsBoolean()) throw new Failure("CANCELLED", "The turn stopped; nothing more was sent to the printer");
+        HttpURLConnection connection;
+        try {
+            connection = (HttpURLConnection) new URL("http", checked.host(), checked.port(), path).openConnection(Proxy.NO_PROXY);
+            connection.setRequestMethod(method);
+        } catch (IOException invalid) {
+            throw new Failure("PRINTER_UNREACHABLE", "The printer address cannot be opened");
+        }
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setConnectTimeout(connectTimeoutMs);
+            connection.setReadTimeout(readTimeoutMs);
+            connection.setRequestProperty("Accept", "application/json");
+            if (body != null) {
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(length);
+                connection.setRequestProperty("Content-Type", contentType);
+            }
+            try {
+                connection.connect();
+            } catch (IOException unreachable) {
+                throw new Failure("PRINTER_UNREACHABLE", "The printer at " + checked.label() + " did not accept a connection");
+            }
+            int status;
+            try {
+                if (body != null) try (OutputStream out = connection.getOutputStream()) { body.write(out); }
+                status = connection.getResponseCode();
+            } catch (Failure failure) {
+                throw failure;
+            } catch (SocketTimeoutException slow) {
+                throw new Failure("PRINTER_TIMEOUT", "The printer at " + checked.label() + " did not answer in time");
+            } catch (IOException lost) {
+                throw new Failure("PRINTER_UNREACHABLE", "The connection to the printer at " + checked.label() + " was lost");
+            }
+            if (status >= 300 && status < 400)
+                throw new Failure("PRINTER_REDIRECT_REFUSED", "The printer answered with a redirect, which Taku does not follow");
+            if (status == 401 || status == 403)
+                throw new Failure("PRINTER_AUTH_REQUIRED", "This printer requires an API key. Taku only works with printers on the local network that need no key; never paste a key into the chat");
+            String text;
+            try (InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
+                text = in == null ? "" : bounded(in);
+            } catch (SocketTimeoutException slow) {
+                throw new Failure("PRINTER_TIMEOUT", "The printer at " + checked.label() + " did not finish its answer in time");
+            } catch (Failure failure) {
+                throw failure;
+            } catch (IOException lost) {
+                throw new Failure("PRINTER_UNREACHABLE", "The connection to the printer at " + checked.label() + " was lost");
+            }
+            if (text.isBlank()) return new Reply(status, null);
+            try {
+                return new Reply(status, strictObject(text));
+            } catch (Failure notJson) {
+                if (status >= 200 && status < 300) throw notJson;
+                return new Reply(status, null);
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static String bounded(InputStream in) throws IOException {
+        byte[] data = in.readNBytes(RESPONSE_LIMIT + 1);
+        if (data.length > RESPONSE_LIMIT) throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer's answer was too large");
+        return new String(data, StandardCharsets.UTF_8);
+    }
+
+    // One JSON object and nothing after it.
+    private static JSONObject strictObject(String text) throws Failure {
+        try {
+            JSONTokener tokener = new JSONTokener(text);
+            Object value = tokener.nextValue();
+            if (!(value instanceof JSONObject object) || tokener.nextClean() != 0) throw new JSONException("not one object");
+            return object;
+        } catch (JSONException invalid) {
+            throw new Failure("PRINTER_PROTOCOL_ERROR", "The printer's answer was not valid JSON");
+        }
+    }
+
+    private static JSONObject okJson(Reply reply, String what) throws Failure {
+        if (reply.status() != 200 || reply.json() == null) throw unexpected(reply.status(), "report its " + what);
+        return reply.json();
+    }
+
+    // Moonraker wraps its HTTP answers in {"result": ...}.
+    private static JSONObject result(JSONObject json) {
+        if (json == null) return null;
+        JSONObject wrapped = json.optJSONObject("result");
+        return wrapped != null ? wrapped : json;
+    }
+
+    private static void exact(JSONObject args, Set<String> keys) throws Failure {
+        if (args == null || !args.keySet().equals(keys))
+            throw new Failure("INVALID_ARGUMENT", "Expected exactly these arguments: " + String.join(", ", keys.stream().sorted().toList()));
+    }
+
+    /** Printer-supplied text, cut to [max] printable characters before it reaches a card or the model. */
+    static String plain(String text, int max) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < text.length() && out.length() < max; i++) {
+            char c = text.charAt(i);
+            if (!Character.isISOControl(c)) out.append(c);
+        }
+        return out.toString();
+    }
+}
