@@ -220,10 +220,12 @@ final class PhoneNativeTools {
   tools.put(FoodDeliveryBridge.definition());
   tools.put(MatterBridge.definition());
   tools.put(ProactiveEvents.definition());
-  tools.put(tool("content_wellbeing","Instagram daily usage limit. Read with evaluate. set_budget and clear_budget need native approval even in full mode. Usage comes only from Android. See taku-instagram.",
+  tools.put(tool("content_wellbeing","Daily app usage reminders for the current Android user. Resolve packageName with apps. set_budget requires dailyLimitMinutes and automatically reminds once a day at the cumulative foreground limit on the unlocked main screen, even after chat closes. Never blocks the app. evaluate reads progress. set_budget and clear_budget require native approval even in full mode. See taku-open-access.",
     new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("set_budget").put("clear_budget").put("evaluate")))
-    .put("packageName",string(120)).put("dailyLimitMinutes",new JSONObject().put("type","integer")).put("warnAtPercent",new JSONObject().put("type","integer")),"action","packageName"));
-  tools.put(tool("app_usage","Read current-user Android UsageStatsManager foreground activity time for Instagram (com.instagram.android) in [from,to), epoch ms, at most 31 days. Retention can undercount; coverage lower_bound and zero never prove no use. This is cross-display app activity, not attention or video watch time.",new JSONObject().put("packageName",string(120)).put("from",new JSONObject().put("type","integer")).put("to",new JSONObject().put("type","integer"))));
+    .put("packageName",string(120)).put("dailyLimitMinutes",new JSONObject().put("type","integer").put("minimum",1).put("maximum",1440))
+    .put("warnAtPercent",new JSONObject().put("type","integer").put("minimum",1).put("maximum",99).put("description","Status threshold for evaluate only. Defaults to 80."))
+    .put("expectedRevision",string(36)),"action","packageName"));
+  tools.put(tool("app_usage","Read current-user Android foreground activity for an installed package in [from,to), epoch ms, at most 31 days. Retention can undercount. Zero never proves no use. Includes virtual displays. For daily reminder progress use content_wellbeing with evaluate.",new JSONObject().put("packageName",string(120)).put("from",new JSONObject().put("type","integer")).put("to",new JSONObject().put("type","integer"))));
   tools.put(tool("content_assess","Check quoted Instagram post labels for proposed product, place, restaurant, music and knowledge routes. Caller supplies types and evidence. No actions taken. See taku-instagram.",
     new JSONObject().put("action",new JSONObject().put("type","string").put("enum",new JSONArray().put("entities"))).put("input",new JSONObject().put("type","object")),"action","input"));
   tools.put(AudioBridge.definition());

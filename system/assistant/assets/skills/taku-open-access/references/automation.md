@@ -2,6 +2,76 @@
 
 Use the [shell helpers and access rules](../SKILL.md) for these commands.
 
+### Daily app usage reminders
+
+Use `taku_phone.apps` to resolve the exact installed package for the current
+Android user. Respect `agentAllowed`. If multiple packages match, clarify
+which one the user means. Use `taku_phone.content_wellbeing` for each app.
+For example, to remind the user after 15 minutes of YouTube each day, send
+
+```json
+{"action":"set_budget","packageName":"com.google.android.youtube","dailyLimitMinutes":15}
+```
+
+- `set_budget` creates or replaces that package's rule. Supply an integer
+  `dailyLimitMinutes` from 1 to 1440. Optional `warnAtPercent` (1–99, default 80)
+  only changes the warning state in `evaluate`.
+- `evaluate` reads the rule and today's progress. Supply only `action` and
+  `packageName`. Check `usedMinutes`, `limitMinutes`, `percentUsed`, `coverage`,
+  `monitoringSince` (epoch ms), `remindedToday` and `state`. States are
+  `within_budget`, `warning_80` (at the configured `warnAtPercent`) and
+  `limit_reached`. Reading the rule does not trigger a reminder.
+- `clear_budget` removes that package's rule. Both changes require native
+  confirmation, even in full mode. Read-only conversations cannot make changes.
+  Never pass approval flags to the model tool or bypass a decline through the
+  shell. To avoid overwriting a newer rule, pass its last known `revision` as
+  `expectedRevision` on a change.
+
+Taku adds up foreground sessions on the unlocked main screen across app
+switches, excluding background and virtual displays. Counting starts when
+monitoring is enabled, including on upgrade of an existing limit. Earlier
+activity cannot reliably be attributed to a display. At the limit, Taku sends
+one reminder per app per local day, even with chat closed. Android notification
+settings control visibility. Editing a rule preserves today's count. Clearing
+it stops monitoring and removes its count. Neither editing nor re-adding a rule
+allows a second reminder that day. The app stays available. Do not schedule
+repeated checks or suspend the app.
+
+For historical usage, `taku_phone.app_usage` takes `packageName`, `from` and
+`to` (epoch ms, start inclusive and end exclusive, up to 31 days). Android
+usage events include activities on other displays, including agent work.
+This can differ from reminder progress. Limited retention or missing events
+can undercount usage. Zero with `coverage:"lower_bound"` does not prove no use.
+Neither counter measures attention or video watch time.
+
+Trusted callers (root, system, ADB shell or platform-signed components) use
+the same rules through `nativeContentWellbeing`. Run in the current unlocked
+Android user. Select the command for the requested action. A shell change
+has no approval card. Only after approval for that exact change, include
+`permissionMode:"ask"` or `"full"` and JSON boolean `confirmed:true`.
+
+```sh
+android_user="$(am get-current-user)"
+D=content://org.agentos.assistant.open-access
+content call --user "$android_user" --uri "$D" --method nativeContentWellbeing \
+  --arg '{"action":"set_budget","packageName":"com.instagram.android","dailyLimitMinutes":30,"permissionMode":"full","confirmed":true}'
+content call --user "$android_user" --uri "$D" --method nativeContentWellbeing \
+  --arg '{"action":"evaluate","packageName":"com.instagram.android"}'
+content call --user "$android_user" --uri "$D" --method nativeContentWellbeing \
+  --arg '{"action":"clear_budget","packageName":"com.instagram.android","permissionMode":"full","confirmed":true}'
+```
+
+Check `ok` and `code` in the Bundle's JSON result. `PERMISSION_DENIED` rejects
+ordinary apps even with a delegated scope. Missing or read-only permission
+gives `CONTENT_BUDGET_READ_ONLY`, missing approval gives
+`CONTENT_BUDGET_CONFIRMATION_REQUIRED`. `BUDGET_NOT_FOUND` means no rule,
+`BUDGET_REVISION_CHANGED` means read it again, and `BUDGET_LIMIT` means the
+32-rule store is full. For `INVALID_APP_PACKAGE` or `APP_NOT_INSTALLED`, check the exact installed ID.
+`USAGE_USER_LOCKED` requires an unlocked user. `USAGE_CURRENT_USER_ONLY`
+and `ANDROID_USER_CHANGED` require checking the current profile again.
+Report `APP_NOT_ALLOWED` or `USAGE_ACCESS_UNAVAILABLE` without changing
+permissions or substituting another user.
+
 ### Proactive events
 
 The event bus routes events to conversations through bindings (`source` × `matchKey`, `*` = any key). Design notes live in the source repository at `docs/proactive-event-bus.md`. On the unlocked owner profile, root, system, ADB shell (UID 0/1000/2000) and trusted platform-signed components can call `$D` with `events/<action>`. An untrusted caller receives `PERMISSION_DENIED`. A trusted caller on a different Android user or a locked device receives `USER_UNAVAILABLE` or `USER_LOCKED`, respectively. Unknown fields return `UNSUPPORTED_PARAMETER`.

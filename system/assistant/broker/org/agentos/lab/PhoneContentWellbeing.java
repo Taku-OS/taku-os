@@ -13,12 +13,15 @@ final class PhoneContentWellbeing {
         String mode=NativeBridge.phonePermission(call.optString("threadId"));
         boolean read=ContentWellbeingPolicy.observation(args);
         if(!read)ContentWellbeingPolicy.gate(mode,approved);
-        if(args.has("packageName"))WorkspacePolicy.requireAppAllowed(ContentSignals.pkg(args));
+        String pkg=ContentSignals.usagePackage(args);
+        WorkspacePolicy.requireAppAllowed(pkg);
         args.put("permissionMode",mode).put("confirmed",approved);
-        return gateway(args);
+        int user=read ? PhoneAppCatalog.currentUser() : call.getInt("_budgetUser");
+        JSONObject result=gateway(args,user);
+        if(read)WorkspacePolicy.requireAppAllowed(pkg);
+        return result;
     }
-    static JSONObject gateway(JSONObject args) throws Exception {
-        int user=PhoneAppCatalog.currentUser();
+    private static JSONObject gateway(JSONObject args,int user) throws Exception {
         Process process=new ProcessBuilder("/system/bin/content","call","--user",Integer.toString(user),"--uri",
             "content://org.agentos.assistant.open-access","--method","nativeContentWellbeing","--arg",args.toString()).redirectErrorStream(true).start();
         FutureTask<String> read=new FutureTask<>(()->{

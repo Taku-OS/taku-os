@@ -22,7 +22,7 @@ public final class AppUsageProbe {
     }
     static JSONObject read(int user,String pkg,long from,long to) throws Exception {
             if(currentUser()!=user) throw new SecurityException("USAGE_CURRENT_USER_ONLY");
-            ContentSignals.pkg(new JSONObject().put("packageName",pkg));
+            ContentSignals.usagePackage(new JSONObject().put("packageName",pkg));
             if (from<1 || to<=from || to>System.currentTimeMillis() || to-from>31*ContentSignals.DAY) throw new IllegalArgumentException("INVALID_USAGE_WINDOW");
             Looper.prepareMainLooper();
             Object thread=Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
@@ -34,7 +34,7 @@ public final class AppUsageProbe {
     }
     public static JSONObject readContext(Context context,int user,String pkg,long from,long to) throws Exception {
             if(currentUser()!=user) throw new SecurityException("USAGE_CURRENT_USER_ONLY");
-            ContentSignals.pkg(new JSONObject().put("packageName",pkg));
+            ContentSignals.usagePackage(new JSONObject().put("packageName",pkg));
             if(from<1 || to<=from || to>System.currentTimeMillis() || to-from>31*ContentSignals.DAY) throw new IllegalArgumentException("INVALID_USAGE_WINDOW");
             if (!context.getSystemService(UserManager.class).isUserUnlocked()) throw new IllegalStateException("USAGE_USER_LOCKED");
             context.getPackageManager().getPackageInfo(pkg,0);
@@ -63,6 +63,24 @@ public final class AppUsageProbe {
                     .put("matchedEvents",matched).put("missingPauseStart",window.missingPauseStart())
                     .put("scope","Resumed-activity union across displays, not attention or video watch time. Event retention and missing boundary events can undercount; zero does not prove no use.");
     }
+    /** Bound a previously observed primary-display session after the monitor process died.
+     * UsageEvents has no reliable display identity. Never start a session from this stream. */
+    public static long continuousUntil(Context context, String pkg, long start, long now, boolean stillTop) {
+        if (start >= now) return start;
+        UsageEvents events=context.getSystemService(UsageStatsManager.class).queryEvents(start, now);
+        if (events == null) return start;
+        UsageEvents.Event event=new UsageEvents.Event();
+        for (int count=0; events.hasNextEvent(); count++) {
+            if (count >= 200_000) return start;
+            events.getNextEvent(event);
+            int type=event.getEventType();
+            if (AppUsageWindow.endsSession(type) || type == UsageEvents.Event.SCREEN_NON_INTERACTIVE
+                    || (pkg.equals(event.getPackageName()) && (type == UsageEvents.Event.ACTIVITY_PAUSED
+                    || type == UsageEvents.Event.ACTIVITY_STOPPED))) return event.getTimeStamp();
+        }
+        return stillTop ? now : start;
+    }
+
     private static int currentUser() throws Exception {
         return (Integer)Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);
     }

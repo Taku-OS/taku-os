@@ -1,6 +1,6 @@
 ---
 name: taku-open-access
-description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, the phone photo library, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
+description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, the phone photo library, daily app usage reminders, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
 ---
 
 # TakuOS open access
@@ -27,6 +27,7 @@ Start with the caller rules and shell helpers in this file. Open **only the rele
 | Verify Yelp results, share a WhatsApp poll, book through OpenTable, add a Calendar event or prepare an Uber ride | [Dining and follow-up actions](references/services.md#share-dining-options-as-a-whatsapp-poll) |
 | <a name="background-workspace-app-access"></a>Configure background screens, observe input, inspect controls, edit Chrome fields, preview a lease or close a workspace | [Background workspace App access](references/workspaces.md#background-workspace-app-access) |
 | Archive or delete a session, hand a screen to the user or diagnose a retained display | [Session cleanup](references/workspaces.md#delete-or-archive-a-session-and-track-cleanup) · [Turn-end cleanup](references/workspaces.md#turn-end-cleanup) |
+| Check Android app usage or set, change or remove a daily reminder with `content_wellbeing` | [Daily app usage reminders](references/automation.md#daily-app-usage-reminders) |
 | <a name="proactive-events"></a>Subscribe, emit, wait, authorize, check proposals or monitor an arrival | [Proactive events](references/automation.md#proactive-events) · [Location arrival events](references/automation.md#location-arrival-events) |
 | Record or repair app actions, compile a shortcut, configure triggers or inspect execution state | [Shortcuts and Action Recorder](references/automation.md#shortcuts-and-action-recorder) |
 | Walk the setup cards, replay onboarding or check ChatGPT and Jev connections | [First-run onboarding](references/home.md#first-run-onboarding) · [Onboarding accounts and Jev](references/home.md#onboarding-accounts-and-jev) |

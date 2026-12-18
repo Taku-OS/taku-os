@@ -30,13 +30,35 @@ public final class AppBudgetStore {
             Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally { Files.deleteIfExists(temp.toPath()); }
     }
+    // Keep existing package rows intact. The reserved key cannot be a valid package name.
+    private static final String CLOCK = "_clock";
+
+    public record Snapshot(JSONObject rules, JSONObject clock) {}
+
+    public Snapshot snapshot() throws Exception {
+        synchronized (LOCK) {
+            JSONObject rules = load();
+            JSONObject clock = rules.has(CLOCK) ? rules.getJSONObject(CLOCK) : new JSONObject();
+            rules.remove(CLOCK);
+            return new Snapshot(rules, clock);
+        }
+    }
+
+    public void checkpoint(Snapshot snapshot) throws Exception {
+        synchronized (LOCK) {
+            JSONObject data = load();
+            data.put(CLOCK, snapshot.clock());
+            save(data);
+        }
+    }
+
     public JSONObject get(String pkg) throws Exception {
         synchronized (LOCK) { JSONObject row=load().optJSONObject(pkg);
             if(row==null) throw new IllegalArgumentException("BUDGET_NOT_FOUND"); return row; }
     }
     public JSONObject change(JSONObject in, String mode, boolean confirmed, long now) throws Exception {
         ContentWellbeingPolicy.gate(mode, confirmed);
-        String pkg=ContentSignals.pkg(in), action=in.getString("action");
+        String pkg=ContentSignals.usagePackage(in), action=in.getString("action");
         synchronized (LOCK) {
             JSONObject all=load(), old=all.optJSONObject(pkg), row;
             if (!"set_budget".equals(action) && old==null) throw new IllegalArgumentException("BUDGET_NOT_FOUND");
@@ -44,12 +66,21 @@ public final class AppBudgetStore {
                 throw new IllegalStateException("BUDGET_REVISION_CHANGED");
             if ("clear_budget".equals(action)) {
                 if(old.optBoolean("pausedByTaku")) throw new IllegalStateException("APP_RESUME_REQUIRED");
-                all.remove(pkg); save(all); return new JSONObject().put("cleared",true).put("packageName",pkg);
+                all.remove(pkg);
+                JSONObject clock = all.optJSONObject(CLOCK);
+                if (clock != null) {
+                    // Drop observations on cancellation, but retain today's receipt across re-creation.
+                    if (pkg.equals(clock.optString("active"))) clock.remove("active");
+                    if (clock.has("used")) clock.getJSONObject("used").remove(pkg);
+                }
+                save(all); return new JSONObject().put("cleared",true).put("packageName",pkg);
             }
             if ("set_budget".equals(action)) {
                 row=ContentWellbeingPolicy.budget(in);
+                long migrated = all.has(CLOCK) ? all.getJSONObject(CLOCK).optLong("installedAt", now) : now;
+                row.put("monitoringSince", old == null ? now : old.optLong("monitoringSince", migrated));
                 if(old!=null && old.optBoolean("pausedByTaku")) throw new IllegalStateException("APP_RESUME_REQUIRED");
-                if(old==null && all.length()>=32) throw new IllegalArgumentException("BUDGET_LIMIT");
+                if(old==null && all.length()-(all.has(CLOCK)?1:0)>=32) throw new IllegalArgumentException("BUDGET_LIMIT");
             } else throw new IllegalArgumentException("BUDGET_ACTION_INVALID");
             row.put("revision",UUID.randomUUID().toString()).put("updatedAt",now);
             all.put(pkg,row);save(all);return row;
