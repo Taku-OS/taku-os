@@ -10,6 +10,9 @@ const receipts: readonly {kind: LocalAppKind; tag: string; prefix: string}[] = [
   {kind: 'figurine', tag: 'taku-figurine-app:', prefix: 'taku-figurine-app:org.agentos.localapp.figurine.f'},
 ];
 
+/** The receipt tags this chat reads; its manifest declares them (`org.agentos.agent.LOCAL_APP_RECEIPTS`). */
+export const localAppReceiptTags = receipts.map(({tag}) => tag);
+
 function receiptOf(line: string): LocalAppReceipt | undefined {
   for (const {kind, tag, prefix} of receipts) {
     if (line.startsWith(prefix) && /^[a-f0-9]{32}$/.test(line.slice(prefix.length))) return {kind, packageName: line.slice(tag.length)};
