@@ -148,18 +148,23 @@ public class FigurineInputTest {
     }
 
     // Hyper3D's print base sits under the figure; the icon leaves it out, so it changes neither size nor place.
+    // Named on its node it goes with its subtree; named only on its mesh, the node's children still show.
     @Test public void leavesThePrintBaseOutOfTheIcon() throws Exception {
         FigurineInput.prepare("Nailong", model, null, project);
         byte[] alone = Files.readAllBytes(project.resolve(SUBJECT));
-        Path withBase = temp.newFolder("with base").toPath();
-        copyTree(template().resolve("res"), withBase.resolve("res"));
-        Files.write(model, withPrintBase());
-        FigurineInput.prepare("Nailong", model, null, withBase);
-        assertArrayEquals(alone, Files.readAllBytes(withBase.resolve(SUBJECT)));
+        byte[][] bases = {withPrintBase("DishBase_1", "Stand", false), withPrintBase("Stand", "DishBase", true)};
+        for (int i = 0; i < bases.length; i++) {
+            Path withBase = temp.newFolder("with base " + i).toPath();
+            copyTree(template().resolve("res"), withBase.resolve("res"));
+            Files.write(model, bases[i]);
+            FigurineInput.prepare("Nailong", model, null, withBase);
+            assertArrayEquals("base " + i, alone, Files.readAllBytes(withBase.resolve(SUBJECT)));
+        }
     }
 
-    // The triangle, plus a large print base below it as a second mesh in a root node of its own.
-    private static byte[] withPrintBase() throws Exception {
+    // The triangle, plus a large print base below it as a second mesh: in a root node of its own, or
+    // in the root node that [holdsFigure] as its child.
+    private static byte[] withPrintBase(String nodeName, String meshName, boolean holdsFigure) throws Exception {
         JSONObject scene = scene();
         at(scene, "buffers", 0).put("byteLength", 160);
         JSONArray views = scene.getJSONArray("bufferViews"), accessors = scene.getJSONArray("accessors");
@@ -168,11 +173,17 @@ public class FigurineInputTest {
             views.put(view.put("byteOffset", view.optInt("byteOffset") + 80));
             accessors.put(new JSONObject(accessors.getJSONObject(i).toString()).put("bufferView", i + 3));
         }
-        scene.getJSONArray("meshes").put(new JSONObject().put("name", "DishBase").put("primitives", new JSONArray()
+        scene.getJSONArray("meshes").put(new JSONObject().put("name", meshName).put("primitives", new JSONArray()
                 .put(new JSONObject(primitive(scene).toString()).put("attributes",
                         new JSONObject().put("POSITION", 3).put("NORMAL", 4)).put("indices", 5))));
-        scene.getJSONArray("nodes").put(new JSONObject().put("name", "DishBase_1").put("mesh", 1));
-        at(scene, "scenes", 0).getJSONArray("nodes").put(2);
+        JSONObject base = new JSONObject().put("name", nodeName).put("mesh", 1);
+        scene.getJSONArray("nodes").put(base);
+        if (holdsFigure) {
+            base.put("children", new JSONArray().put(0));
+            at(scene, "scenes", 0).put("nodes", new JSONArray().put(2));
+        } else {
+            at(scene, "scenes", 0).getJSONArray("nodes").put(2);
+        }
         byte[] bytes = glb(scene, 160), figure = triangle();
         System.arraycopy(figure, figure.length - 80, bytes, bytes.length - 160, 80);
         ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);

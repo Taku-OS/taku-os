@@ -66,7 +66,10 @@ final class GlbScene {
         return doc.getJSONArray(name).getJSONObject(index);
     }
 
-    /** The meshes the scene's tree shows, each once, leaving out any print base subtree. */
+    /**
+     * The meshes the scene's tree shows, each once. A node named as the print base is left out with
+     * its subtree; a print base mesh under a node named otherwise is left out alone.
+     */
     private Set<Integer> shownMeshes() throws JSONException {
         Set<Integer> shown = new LinkedHashSet<>();
         ArrayDeque<Integer> pending = new ArrayDeque<>();
@@ -74,13 +77,16 @@ final class GlbScene {
         for (int i = 0; i < roots.length(); i++) pending.push(roots.getInt(i));
         while (!pending.isEmpty()) {
             JSONObject node = item("nodes", pending.pop());
-            JSONObject mesh = node.has("mesh") ? item("meshes", node.getInt("mesh")) : null;
-            if (DISH.matcher(node.optString("name", mesh == null ? "" : mesh.optString("name"))).find()) continue;
-            if (mesh != null) shown.add(node.getInt("mesh"));
+            if (isPrintBase(node)) continue;
+            if (node.has("mesh") && !isPrintBase(item("meshes", node.getInt("mesh")))) shown.add(node.getInt("mesh"));
             JSONArray children = node.optJSONArray("children");
             for (int i = 0; children != null && i < children.length(); i++) pending.push(children.getInt(i));
         }
         return shown;
+    }
+
+    private static boolean isPrintBase(JSONObject named) {
+        return DISH.matcher(named.optString("name")).find();
     }
 
     private final class Accessor {
