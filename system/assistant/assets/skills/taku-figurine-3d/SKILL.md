@@ -112,3 +112,5 @@ cannot be built on this phone yet and do not submit a paid generation.
    Keep it out of commentary, code blocks and Markdown links. Keep package names, paths and job
    IDs out of the rest of the reply. Give file details on request and report any actual charge
    concisely. For printing, point to STL export in the app. Do not initiate printing.
+6. An STL must be sliced before a printer can run it. To send a sliced `.gcode` to a printer on the
+   local network, or stage a file on an OctoPrint printer, use the `taku-3d-printer` skill.
