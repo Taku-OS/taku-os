@@ -174,16 +174,20 @@ from when it first sees the reply finished (`assistant/get` reports the package 
 | --- | --- |
 | `reminder` or `viewed` | Shows nothing; `handoff` clears |
 | `card` | Reveals the reply card |
-| `pending`, or `BUSY` / `GATEWAY_UNAVAILABLE`, before 10 s | Asks again |
-| `pending`, `BUSY` or `GATEWAY_UNAVAILABLE` at 10 s | Claims the island: `figurine/island` with `{package, claim: true}` makes the Assistant settle it for good and answers as above, so a reminder posted at that moment still wins |
+| `pending`, or `BUSY` / `GATEWAY_UNAVAILABLE` / `FIGURINE_ISLAND_UNAVAILABLE`, before 10 s | Asks again |
+| `pending`, `BUSY`, `GATEWAY_UNAVAILABLE` or `FIGURINE_ISLAND_UNAVAILABLE` at 10 s | Claims the island: `figurine/island` with `{package, claim: true}` makes the Assistant settle it for good and answers as above, so a reminder posted at that moment still wins |
 | `UNSUPPORTED_ACTION` or `UNKNOWN_METHOD` (an Assistant without the method), or any other answer | Reveals the reply card at once |
 
 The 10 s run on Home's own clock, so a reminder that stays `pending` cannot keep Home waiting. A claim
-the gateway could not take (`BUSY`, `GATEWAY_UNAVAILABLE`) is tried again after 0.5, 1 and 2 s;
+the gateway could not take (`BUSY`, `GATEWAY_UNAVAILABLE`), or that the Assistant could not write yet
+(`FIGURINE_ISLAND_UNAVAILABLE`), is tried again after 0.5, 1 and 2 s;
 if the fourth also fails, Home reveals its card although the Assistant never recorded the claim, and
 an Assistant that comes back may still post its reminder: two messages for one reply rather than
 none. A menu reply is any other reply: its card opens at once. A wait ends with the handoff, so a
-reclaim, new Home input or another handoff stops it, and a late answer changes nothing.
+reclaim, new Home input, a new Home request (`assistant/ask`) or another handoff stops it, and a late
+answer changes nothing. Home checks before every question, the claim included, and again before it
+applies an answer, that it still shows the conversation, the finished turn and the app it waits for;
+if not, the handoff ends and opens nothing.
 
 The reveal sets `island = Expanded` and increments `expansionRequest`, the same explicit
 expansion Home already uses. It does **not** use the protocol's `alert` flag: an alert card

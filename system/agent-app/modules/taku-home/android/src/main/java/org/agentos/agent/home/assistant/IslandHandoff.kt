@@ -104,9 +104,12 @@ object IslandHandoff {
    * A reply whose app the Assistant reminds the user of on the island ([LocalAppKind.remindsOnIsland])
    * waits for that reminder instead, at most [REMINDER_GRACE_MS]: the reminder is the island's one
    * message for it, which a reply card would otherwise replace. [reminder] and [claim] settle it.
+   * Once that wait has started, a view that no longer shows the reply it waits for ([awaitsReminder])
+   * ends the handoff with nothing opened: the user or the thread has moved on from that reply.
    */
   fun step(handoff: Handoff, threadId: String?, turn: TurnView?, task: String?, taskId: String?, error: String?, now: Long): Step {
     if (threadId != handoff.threadId) return Step(Outcome.DROP, null)
+    if (handoff.reminder != null && !awaitsReminder(handoff, threadId, turn)) return Step(Outcome.DROP, null)
     val known = handoff.knownTurnIds
     val awaited = turn?.takeIf { if (known != null) it.turnId !in known else it.active }
     val armed = if (handoff.turnId == null && awaited != null) handoff.copy(turnId = awaited.turnId) else handoff
@@ -118,10 +121,21 @@ object IslandHandoff {
     if (armed.turnId != null && turn != null && turn.turnId == armed.turnId && !turn.active) {
       val app = turn.localApp?.takeIf { it.kind.remindsOnIsland } ?: return Step(Outcome.REVEAL, null)
       // The deadline is set once, when the reply is first seen finished; later states keep it.
-      if (armed.reminder?.packageName == app.packageName) return Step(Outcome.WAIT, armed)
+      if (armed.reminder != null) return Step(Outcome.WAIT, armed)
       return Step(Outcome.WAIT, armed.copy(reminder = IslandReminder(app.packageName, now + REMINDER_GRACE_MS)))
     }
     return Step(Outcome.WAIT, armed)
+  }
+
+  /**
+   * Whether the session's view ([threadId], [turn]) still shows the reply [handoff] waits for a
+   * reminder of: its thread, its turn finished, and the same app. A new request clears the turn, and
+   * another turn or app replaces it; then neither a question nor a claim may still act for it.
+   */
+  fun awaitsReminder(handoff: Handoff, threadId: String?, turn: TurnView?): Boolean {
+    val reminder = handoff.reminder ?: return false
+    return threadId == handoff.threadId && turn != null && turn.turnId == handoff.turnId && !turn.active &&
+      turn.localApp?.packageName == reminder.packageName
   }
 
   /** How long a handed-off figurine reply waits for the Assistant to post its ready reminder. */
@@ -139,8 +153,11 @@ object IslandHandoff {
     data class Failure(val code: String) : IslandAnswer
   }
 
-  /** Gateway failures a later call may get past: the Assistant is busy or its gateway reconnecting. */
-  private val transientFailures = setOf("BUSY", "GATEWAY_UNAVAILABLE")
+  /**
+   * Failures a later call may get past: the Assistant is busy or its gateway reconnecting, or it could
+   * not write the island's state yet (`FIGURINE_ISLAND_UNAVAILABLE`), which it records on a later call.
+   */
+  private val transientFailures = setOf("BUSY", "GATEWAY_UNAVAILABLE", "FIGURINE_ISLAND_UNAVAILABLE")
 
   /**
    * The outcome an answer settles, or null while the Assistant cannot tell yet: the reminder is

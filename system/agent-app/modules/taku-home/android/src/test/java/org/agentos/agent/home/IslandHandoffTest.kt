@@ -97,6 +97,30 @@ class IslandHandoffTest {
     assertEquals(Outcome.REVEAL, step(Handoff("chat", turnId = "t2"), "chat", turn("t2", false), "completed", "9", null).outcome)
   }
 
+  // Retest of Astra R1 #1: a new request in the same conversation must end the wait for the old reply.
+  @Test fun aWaitForTheReminderEndsOnceTheSessionNoLongerShowsThatReply() {
+    val waiting = step(Handoff("chat", turnId = "t2"), "chat", figurineReply, "completed", "9", null, now = 5_000).handoff!!
+    assertTrue(IslandHandoff.awaitsReminder(waiting, "chat", figurineReply))
+    val otherFigurine = figurineReply.copy(localApp = LocalAppReceipt(LocalAppKind.Figurine, "org.agentos.localapp.figurine.f${"cd".repeat(16)}"))
+    val moved = listOf(
+      "a new request cleared the turn" to Pair("chat", null),
+      "the next turn is running" to Pair("chat", turn("t3", true)),
+      "the next turn finished with the same app" to Pair("chat", figurineReply.copy(turnId = "t3")),
+      "the reply now names another app" to Pair("chat", otherFigurine),
+      "the reply is running again" to Pair("chat", figurineReply.copy(active = true)),
+      "another conversation" to Pair("other", figurineReply),
+    )
+    for ((why, view) in moved) {
+      assertFalse(why, IslandHandoff.awaitsReminder(waiting, view.first, view.second))
+      // Even a question or a new failure no longer opens the old reply's card.
+      for ((task, error) in listOf("running" to null, "needs_user" to null, "failed" to "TASK_FAILED")) {
+        val next = step(waiting, view.first, view.second, task, "10", error, now = 6_000)
+        assertEquals("$why, $task", Outcome.DROP, next.outcome)
+        assertNull(why, next.handoff)
+      }
+    }
+  }
+
   @Test fun theAssistantsAnswerSettlesTheWait() {
     val deadline = 15_000L
     fun answer(value: String, now: Long = 6_000) = IslandHandoff.reminder(IslandAnswer.Island(value), deadline, now)
@@ -113,7 +137,9 @@ class IslandHandoffTest {
     assertEquals(Outcome.REVEAL, failure("UNKNOWN_METHOD"))
     assertEquals(Outcome.WAIT, failure("BUSY"))
     assertEquals(Outcome.WAIT, failure("GATEWAY_UNAVAILABLE"))
+    assertEquals(Outcome.WAIT, failure("FIGURINE_ISLAND_UNAVAILABLE"))
     assertEquals(Outcome.CLAIM, failure("GATEWAY_UNAVAILABLE", now = deadline))
+    assertEquals(Outcome.CLAIM, failure("FIGURINE_ISLAND_UNAVAILABLE", now = deadline))
   }
 
   @Test fun aClaimTheGatewayCannotTakeIsRetriedAFewTimes() {
@@ -124,16 +150,26 @@ class IslandHandoffTest {
     for (attempt in 1 until IslandHandoff.CLAIM_ATTEMPTS)
       assertEquals(Outcome.CLAIM, IslandHandoff.claim(IslandAnswer.Failure("BUSY"), attempt))
     assertEquals(Outcome.REVEAL, IslandHandoff.claim(IslandAnswer.Failure("BUSY"), IslandHandoff.CLAIM_ATTEMPTS))
+    // The Assistant could not write the island's state yet (#296): a later claim records it.
+    for (attempt in 1 until IslandHandoff.CLAIM_ATTEMPTS)
+      assertEquals(Outcome.CLAIM, IslandHandoff.claim(IslandAnswer.Failure("FIGURINE_ISLAND_UNAVAILABLE"), attempt))
+    assertEquals(Outcome.REVEAL,
+      IslandHandoff.claim(IslandAnswer.Failure("FIGURINE_ISLAND_UNAVAILABLE"), IslandHandoff.CLAIM_ATTEMPTS))
   }
 
-  /** One wait for a reminder against a scripted Assistant, on a clock only the wait advances. */
-  private class Wait(private val answers: (claim: Boolean, now: Long) -> IslandAnswer, private val callTime: Long = 0) {
+  /**
+   * One wait for a reminder against a scripted Assistant, on a clock only the wait advances, while
+   * [awaited] says the session still shows the reply.
+   */
+  private class Wait(private val answers: (claim: Boolean, now: Long) -> IslandAnswer, private val callTime: Long = 0,
+                     private val awaited: (now: Long) -> Boolean = { true }) {
     var now = 0L
     val asks = mutableListOf<Pair<Boolean, Long>>()
     val sleeps = mutableListOf<Long>()
     fun run(): Outcome = runBlocking {
       awaitIslandReminder(IslandReminder("org.agentos.localapp.figurine.f${"ab".repeat(16)}", IslandHandoff.REMINDER_GRACE_MS),
-        { claim -> asks += claim to now; answers(claim, now).also { now += callTime } }, { now }, { sleeps += it; now += it })
+        { awaited(now) }, { claim -> asks += claim to now; answers(claim, now).also { now += callTime } }, { now },
+        { sleeps += it; now += it })
     }
     val polls get() = asks.count { !it.first }
     val claims get() = asks.filter { it.first }.map { it.second }
@@ -187,6 +223,46 @@ class IslandHandoffTest {
     assertEquals(Outcome.REVEAL, down.run())
     assertEquals(10, down.polls)
     assertEquals(listOf(10_000L, 10_500L, 11_500L, 13_500L), down.claims)
+  }
+
+  @Test fun aClaimTheAssistantCouldNotWriteIsRetriedUntilItIsRecorded() {
+    var unwritten = 2
+    val recovered = Wait({ claim, _ ->
+      if (!claim) IslandAnswer.Island("pending")
+      else if (unwritten-- > 0) IslandAnswer.Failure("FIGURINE_ISLAND_UNAVAILABLE") else IslandAnswer.Island("card")
+    })
+    assertEquals(Outcome.REVEAL, recovered.run())
+    assertEquals(listOf(10_000L, 10_500L, 11_500L), recovered.claims)
+    // Unwritten while Home asks too, then the retried claim finds the reminder posted.
+    var claims = 0
+    val reminded = Wait({ claim, _ ->
+      if (claim && ++claims > 1) IslandAnswer.Island("reminder") else IslandAnswer.Failure("FIGURINE_ISLAND_UNAVAILABLE")
+    })
+    assertEquals(Outcome.DROP, reminded.run())
+    assertEquals(10, reminded.polls)
+    assertEquals(listOf(10_000L, 10_500L), reminded.claims)
+  }
+
+  @Test fun onlyTheFourthClaimTheAssistantCouldNotWriteGetsTheCard() {
+    val unwritten = Wait({ claim, _ ->
+      if (claim) IslandAnswer.Failure("FIGURINE_ISLAND_UNAVAILABLE") else IslandAnswer.Island("pending")
+    })
+    assertEquals(Outcome.REVEAL, unwritten.run())
+    assertEquals(listOf(10_000L, 10_500L, 11_500L, 13_500L), unwritten.claims)
+  }
+
+  // Retest of Astra R1 #1: a wait whose reply the session no longer shows asks nothing more and
+  // never claims the island for the old app.
+  @Test fun aWaitForAReplyTheSessionLeftNeitherAsksNorClaims() {
+    val moved = Wait({ _, _ -> IslandAnswer.Island("pending") }, awaited = { now -> now < 3_000 })
+    assertEquals(Outcome.DROP, moved.run())
+    assertEquals(listOf(0L, 1_000L, 2_000L), moved.asks.map { it.second })
+    assertTrue(moved.claims.isEmpty())
+    // Left between the deadline and a retried claim: that claim is not sent.
+    val beforeRetry = Wait({ claim, _ -> if (claim) IslandAnswer.Failure("BUSY") else IslandAnswer.Island("pending") },
+      awaited = { now -> now < 10_500 })
+    assertEquals(Outcome.DROP, beforeRetry.run())
+    assertEquals(listOf(10_000L), beforeRetry.claims)
   }
 
   @Test fun aQueuedTaskWaitsForTheFirstTurnThatStarts() {

@@ -369,20 +369,29 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
-  /** Ends [handoff] with [outcome] (drop or reveal) unless another handoff, or none, replaced it meanwhile. */
+  /**
+   * Ends [handoff] with [outcome] (drop or reveal) unless another handoff, or none, replaced it
+   * meanwhile. A handoff waiting for a reminder reveals only while the session still shows the reply
+   * it waits for; otherwise it ends with nothing opened.
+   */
   private fun settleHandoff(handoff: Handoff, outcome: IslandHandoff.Outcome) = flow.update { current ->
     when {
       current.handoff != handoff -> current
-      outcome == IslandHandoff.Outcome.REVEAL -> current.copy(handoff = null, revealPending = true,
-        island = IslandMode.Expanded, expansionRequest = ++expansionSequence)
+      outcome == IslandHandoff.Outcome.REVEAL && (handoff.reminder == null || current.awaitsReminder(handoff)) ->
+        current.copy(handoff = null, revealPending = true, island = IslandMode.Expanded, expansionRequest = ++expansionSequence)
       else -> current.copy(handoff = null)
     }
   }
 
+  private fun AssistantState.awaitsReminder(handoff: Handoff) =
+    this.handoff == handoff && IslandHandoff.awaitsReminder(handoff, threadId, turn)
+
   /**
    * Starts waiting for [handoff]'s figurine reminder once it has one, and stops the wait of any
-   * handoff that is no longer the session's. The wait's answer settles only the exact handoff (thread,
-   * turn and package) it started for, so a late one changes nothing after a reclaim or a new handoff.
+   * handoff that is no longer the session's. The wait asks, and claims, only while the session still
+   * holds that exact handoff (thread, turn and package) and shows its finished reply, and its answer
+   * settles only that handoff, so a late one changes nothing after a reclaim, a new request or a new
+   * handoff.
    */
   private fun followReminder(handoff: Handoff?) {
     val waiting = handoff?.takeIf { it.reminder != null }
@@ -391,8 +400,8 @@ class AssistantSession private constructor(private val context: Context, private
     reminderHandoff = waiting
     val reminder = waiting?.reminder ?: return
     reminderJob = scope.launch {
-      val outcome = awaitIslandReminder(reminder, { claim -> askIsland(reminder.packageName, claim) },
-        android.os.SystemClock::elapsedRealtime)
+      val outcome = awaitIslandReminder(reminder, { flow.value.awaitsReminder(waiting) },
+        { claim -> askIsland(reminder.packageName, claim) }, android.os.SystemClock::elapsedRealtime)
       settleHandoff(waiting, outcome)
     }
   }
@@ -1787,7 +1796,9 @@ class AssistantSession private constructor(private val context: Context, private
       activityId = if (steerTurn == null && !(keepVoiceEntry && it.entry == EntryMode.Voice)) UUID.randomUUID().toString() else it.activityId,
       island = if (it.voiceContinuous) IslandMode.Hidden else if (it.island == IslandMode.Full) IslandMode.Full else IslandMode.Expanded,
       task = if (menu == null && steerTurn == null) null else it.task,
-      turn = if (menu == null && steerTurn == null) null else it.turn) }
+      turn = if (menu == null && steerTurn == null) null else it.turn,
+      // A Home request is the user moving on: a handed-off reply no longer opens, nor claims the island.
+      handoff = null) }
     scope.launch {
       var target = current
       try {
