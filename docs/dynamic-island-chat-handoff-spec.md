@@ -161,6 +161,7 @@ most once; `handoff` clears when it does.
 | Needs the user (question or approval) | The existing "Taku needs your confirmation" card |
 | Failed | The existing "Taku couldn't finish" card, with Try again when available |
 | Cancelled or stopped outside the card | Nothing; `handoff` clears |
+| Completed with a reply whose app the island reminds the user of (a figurine receipt) | Nothing; `handoff` clears. The app kit's own island reminder, with **View**, is the island's message, and the chat card the way to the app |
 
 The reveal sets `island = Expanded` and increments `expansionRequest`, the same explicit
 expansion Home already uses. It does **not** use the protocol's `alert` flag: an alert card
