@@ -25,7 +25,8 @@ It prints `LISTENING <port>` once it accepts connections; `--port 0` picks a fre
 `GET /_sim/state` returns the printer's state, files with their SHA-256 and SHA-1, and how many starts,
 cancels and uploads arrived through the API. `POST /_sim/control` changes the printer as someone
 standing at it would: `{"action":"start","file":"name.gcode"}`, `{"action":"finish"}`,
-`{"action":"klippy","state":"shutdown"}` or `{"action":"connected","value":false}`.
+`{"action":"klippy","state":"shutdown"}`, `{"action":"connected","value":false}` or, for OctoPrint,
+`{"action":"job_origin","hidden":true}` (the running job is reported without its origin and path).
 
 ## Trying it with a phone
 

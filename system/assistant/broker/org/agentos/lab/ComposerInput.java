@@ -3,6 +3,8 @@ package org.agentos.lab;
 import java.io.File;
 import java.io.IOException;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -28,7 +30,7 @@ public final class ComposerInput {
             "The user attached the plugin \".*\" \\(id: [A-Za-z0-9_.@:-]{1,128}\\) to this message\\.( Prefer this plugin's tools for this request: .*\\.)?");
     /** {@link #turnParams}'s note for a file that is not an image (the older Chinese wording included). */
     private static final Pattern ATTACHMENT_NOTE = Pattern.compile(
-            "(?:User-selected attachment: |用户选择的附件：)[^\n]*\n(?:Local path: |本机路径：)/[^\n]*/composer-attachments/[^\n]*");
+            "(?:User-selected attachment: |用户选择的附件：)([^\n]*)\n(?:Local path: |本机路径：)(/[^\n]*/composer-attachments/[^\n]*)");
     private static final Pattern UUID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private static final Pattern MATTER = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[a-z0-9-]{1,64}");
 
@@ -192,6 +194,18 @@ public final class ComposerInput {
             }
             input.put(new JSONObject().put("type", "text").put("text", text.toString()));
         }
+    }
+
+    /** The original file name {@link #turnParams}'s note gave each non-image attachment in [input], by stored path. */
+    public static Map<String, String> attachmentNames(JSONArray input) {
+        Map<String, String> names = new LinkedHashMap<>();
+        for (int index = 0; input != null && index < input.length(); index++) {
+            JSONObject item = input.optJSONObject(index);
+            if (item == null || !"text".equals(item.opt("type")) || !(item.opt("text") instanceof String text)) continue;
+            Matcher note = ATTACHMENT_NOTE.matcher(text);
+            if (note.matches() && !note.group(1).isBlank()) names.put(note.group(2), note.group(1));
+        }
+        return names;
     }
 
     /** Materialize the selected files and their model-only context from the same frozen attachment list. */
