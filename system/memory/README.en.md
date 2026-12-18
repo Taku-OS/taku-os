@@ -26,6 +26,8 @@ The source line under a reply opens the original quote, origin and capture time.
 
 After installing the test APK below, run `adb shell am instrument -w -e suite immediate org.agentos.memorytests/org.agentos.memory.StoreTests` for this path. See [training and evaluation](tools/recall/README.md) for the data and limitations.
 
+[Emulator screenshots and citation checks](../../docs/reviews/taku-memory-citations-2026-12-16/README.md)
+
 From the repository root, run the following against an isolated emulator. The test uses a separate app data directory.
 
 The explicit suite checks that an ordinary caller cannot write or revoke grants through the installed Memory provider. Install the matching app before the test APK. Set `ANDROID_SERIAL` to the disposable emulator. The default suite also requires the matching Assistant APK for its gateway check.

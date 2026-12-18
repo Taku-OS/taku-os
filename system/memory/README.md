@@ -24,6 +24,8 @@
 
 下方安装测试包后，再运行 `adb shell am instrument -w -e suite immediate org.agentos.memorytests/org.agentos.memory.StoreTests` 验证召回。[训练和评测说明](tools/recall/README.md)列出模型、数据和已知限制。
 
+[查看模拟器上的引用、更正和撤权过程](../../docs/reviews/taku-memory-citations-2026-12-16/README.md)
+
 可信接口 `explicitSave` 只接受 `allowUse:false`。要允许模型使用该条记忆，需要用户在聊天确认卡或本机编辑器中选择授权。
 
 在仓库根目录对隔离模拟器运行以下测试。测试使用独立应用的数据目录。
