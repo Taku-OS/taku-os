@@ -292,6 +292,58 @@ test('reads that keep failing back off and stop after five, and the card is free
   assert.deepEqual(timers.delays, [1500], 'another View waits again');
 });
 
+// Retest of Astra R1 #2: failures from before the chat left do not count against the read on return.
+test('coming back to the chat after four failed reads starts their count over', async () => {
+  let failing = false;
+  runtime.read = async () => { if (failing) throw new Error('BUSY'); return {title: 'Nailong', opening: true}; };
+  const card = mount({app: figurine, language: 'en'});
+  let tree = await card.settle();
+  failing = true;
+  for (const ms of [1500, 3000, 6000, 12_000]) {
+    timers.fire(ms);
+    tree = await card.settle();
+  }
+  assert.deepEqual(timers.delays, [12_000], 'four failed reads in a row, the fifth due');
+  appStateChange('active');
+  assert.deepEqual(timers.delays, [], 'the return cancels the poll still due, at once');
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, true, 'a failed read on return is the first of five, not the fifth');
+  assert.deepEqual(timers.delays, [3000]);
+  failing = false;
+  timers.fire(3000);
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, true, 'the View is still in progress');
+  assert.deepEqual(timers.delays, [1500]);
+});
+
+// Retest of Astra R1 #2: a poll due when the chat comes back must not replace the read the return starts.
+test('no poll runs while the read on return is on its way, so its answer is the one that counts', async () => {
+  const reads = [];
+  runtime.read = () => new Promise((resolve, reject) => reads.push({resolve, reject}));
+  const card = mount({app: figurine, language: 'en'});
+  card.render();
+  reads[0].resolve({title: 'Nailong'});
+  let tree = await card.settle();
+  assert.equal(button(tree).props.disabled, false);
+  runtime.open = async () => true;
+  button(tree).props.onPress();
+  tree = await card.settle();
+  reads[1].reject(new Error('BUSY'));
+  tree = await card.settle();
+  assert.deepEqual(timers.delays, [3000], 'the View waits for its result');
+
+  appStateChange('active');
+  assert.deepEqual(timers.delays, [], 'the poll that was due is gone');
+  tree = await card.settle();
+  assert.deepEqual(timers.delays, [], 'and none starts while the read on return is unanswered');
+  assert.equal(button(tree).props.disabled, true);
+  reads[2].resolve({title: 'Nailong', opening: true});
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, true, 'the read on return shows the View still in progress');
+  assert.deepEqual(timers.delays, [1500], 'and polls again from its answer');
+  assert.equal(reads.length, 3, 'no other read was sent');
+});
+
 test('an app found gone ends the wait, whatever the card read before', async () => {
   let present = true;
   runtime.read = async () => present ? {title: 'Nailong', opening: true} : null;

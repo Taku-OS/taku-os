@@ -23,17 +23,20 @@ const MAX_FAILURES = 5;
  * gateway reconnecting, a figurine APK that does not parse yet, a menu app whose certificate cannot
  * be read yet) keeps it and counts in [failures]. [missing]: the app is gone for good, which no
  * later read changes and which wins over [info]. [pendingOpen]: a View was accepted and no read
- * has told since whether it is still in progress.
+ * has told since whether it is still in progress. [reading]: the latest read has not answered yet.
  */
-interface CardState {info?: LocalAppInfo; missing: boolean; pendingOpen: boolean; failures: number}
-type CardEvent = {type: 'read'; info: LocalAppInfo} | {type: 'missing'} | {type: 'unreadable'} | {type: 'opened'};
+interface CardState {info?: LocalAppInfo; missing: boolean; pendingOpen: boolean; failures: number; reading: boolean}
+type CardEvent = {type: 'reading'; fresh: boolean} | {type: 'read'; info: LocalAppInfo} | {type: 'missing'} |
+  {type: 'unreadable'} | {type: 'opened'};
 
 function cardReducer(state: CardState, event: CardEvent): CardState {
   if (state.missing) return state;
   switch (event.type) {
-    case 'read': return {info: event.info, missing: false, pendingOpen: false, failures: 0};
-    case 'missing': return {...state, missing: true, pendingOpen: false};
-    case 'unreadable': return {...state, failures: state.failures + 1};
+    // A fresh read (the chat back in the foreground) counts its failures from the start again.
+    case 'reading': return {...state, reading: true, failures: event.fresh ? 0 : state.failures};
+    case 'read': return {info: event.info, missing: false, pendingOpen: false, failures: 0, reading: false};
+    case 'missing': return {...state, missing: true, pendingOpen: false, reading: false};
+    case 'unreadable': return {...state, failures: state.failures + 1, reading: false};
     // A fresh View waits for its own result, however many reads failed before it.
     case 'opened': return {...state, pendingOpen: true, failures: 0};
   }
@@ -46,7 +49,8 @@ const readEvent = (receipt: LocalAppReceipt): Promise<CardEvent> => readLocalApp
 /** The app an app kit receipt names: its title, picture and the button that opens it. */
 export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; language: Language}) {
   const t = chatText(language), text = copy[receipt.kind];
-  const [{info, missing, pendingOpen, failures}, dispatch] = useReducer(cardReducer, {missing: false, pendingOpen: false, failures: 0});
+  const [{info, missing, pendingOpen, failures, reading}, dispatch] =
+    useReducer(cardReducer, {missing: false, pendingOpen: false, failures: 0, reading: false});
   const [coverFailed, setCoverFailed] = useState(false);
   const [launchState, setLaunchState] = useState<'idle' | 'opening' | 'failed'>('idle');
   const opening = useRef(false);
@@ -54,10 +58,15 @@ export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; la
   const {kind, packageName} = receipt;
 
   // Only the latest read may show: an earlier one that answers late would bring back a state already gone.
+  // Every read first cancels the poll still due, at once, so no poll can start a read that would
+  // replace it; and none is scheduled again until it answers.
   const latestRead = useRef(0);
+  const poll = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dropReads = useCallback(() => {latestRead.current++;}, []);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async ({fresh = false} = {}) => {
+    clearTimeout(poll.current);
     const read = ++latestRead.current;
+    dispatch({type: 'reading', fresh});
     const event = await readEvent({kind, packageName});
     if (read === latestRead.current) dispatch(event);
   }, [kind, packageName]);
@@ -72,10 +81,10 @@ export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; la
   }, [dropReads, refresh]);
 
   // The chat stays mounted in the background, where the island's View can start or finish, so
-  // coming back to it reads the app again.
+  // coming back to it reads the app again, as a fresh start: failures from before do not count.
   useEffect(() => {
     if (missing) return;
-    const lifecycle = AppState.addEventListener('change', state => {if (state === 'active') void refresh();});
+    const lifecycle = AppState.addEventListener('change', state => {if (state === 'active') void refresh({fresh: true});});
     return () => lifecycle.remove();
   }, [missing, refresh]);
 
@@ -83,10 +92,10 @@ export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; la
   // failure replaces the timer, so neither a View, a return to the chat nor a retry leaves an old one.
   const waiting = !missing && failures < MAX_FAILURES && (pendingOpen || !!info?.opening);
   useEffect(() => {
-    if (!waiting) return;
-    const poll = setTimeout(() => void refresh(), Math.min(POLL_MS * 2 ** failures, MAX_POLL_MS));
-    return () => clearTimeout(poll);
-  }, [waiting, info, failures, pendingOpen, missing, refresh]);
+    if (!waiting || reading) return;
+    const due = poll.current = setTimeout(() => void refresh(), Math.min(POLL_MS * 2 ** failures, MAX_POLL_MS));
+    return () => clearTimeout(due);
+  }, [waiting, reading, info, failures, pendingOpen, refresh]);
 
   async function open() {
     if (opening.current) return;
