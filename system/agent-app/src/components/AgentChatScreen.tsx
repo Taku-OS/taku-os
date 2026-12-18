@@ -66,7 +66,7 @@ import {proposalsFor} from '../model/proactiveEvents';
 import {sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
 import {emptyPreview, PREVIEW_FRESH_MS, PREVIEW_LOAD_TIMEOUT_MS, PREVIEW_REFRESH_MS, previewReducer} from '../model/preview';
 import {rowDemand, sameBand, visibleBand, type CardDemand, type RowBand} from '../chat/cardDemand';
-import {answerAndFollow, createChatScrollState, createScrollIntent, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
+import {answerAndFollow, createChatScrollState, createScrollIntent, followTicket, nextScrollIntent, distanceFromBottom, findPinnedTurn, findSentUser, knownUsers, type KnownUsers, PIN_SETTLE_MS, pinnedSpacerHeight, reduceChatScroll, sameChatScrollState, type ChatScrollEffect, type ChatScrollEvent, type ChatScrollState, type ScrollIntentEvent} from '../chat/chatScroll';
 import {ATTACH_MENU_RADIUS, AttachMenu, PluginChip, PluginSuggestions, type AttachChoice} from '../chat/ComposerMenus';
 import {ComposerInput} from '../chat/ComposerInput';
 import {ChromeIcon} from '../chat/ChromeIcon';
@@ -548,7 +548,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     const browsing = !!(position && !position.follow);
     pinSettleUntil.current = 0;
     scrollIntent.current = createScrollIntent();
-    dispatchScroll({type: 'reset', browsing});
+    dispatchScroll({type: 'reset', browsing, view: viewKey});
     restoreY.current = browsing && position ? position.y : null;
     if (browsing && position) requestAnimationFrame(() => {
       if (restoreY.current === position.y && scrollStateRef.current.mode === 'browsing') {
@@ -558,6 +558,9 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     });
     if (panelLaunch) requestAnimationFrame(() => { if (scrollStateRef.current.mode === 'following') scrollToEnd(false); });
   }, [viewKey, panelLaunch, dispatchScroll, scrollToEnd]);
+  // Opened again from outside, the conversation on screen keeps its place; an answer given before
+  // no longer hands the list back to following.
+  useEffect(() => { dispatchScroll({type: 'reopened'}); }, [externalOpens, dispatchScroll]);
   const activeTurnHeights = turnHeights.key === viewKey ? turnHeights : {key: viewKey, user: 0, assistant: 0, footer: 0};
   const workspaces = useMemo(() => props.workspaces.filter(w => w.threadId === sessionId), [props.workspaces, sessionId]);
   const blocks = props.session?.blocks || [];
@@ -742,7 +745,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     dispatchScroll({type: 'tappedToBottom'});
   };
   const browse = () => dispatchScroll({type: 'browse'});
-  const answer = (key: string, response: Json) => { void answerAndFollow(() => props.onAnswer(key, response), dispatchScroll); };
+  // The ticket is taken as the answer goes, from the latest state: what the user does until its receipt counts.
+  const answer = (key: string, response: Json) => {
+    void answerAndFollow(followTicket(scrollStateRef.current), () => props.onAnswer(key, response), dispatchScroll);
+  };
   const collapseChat = () => { cancelDictation(); stopReading(); (props.onCollapse ?? props.onClose)(); };
   const openSidebar = () => {
     cancelDictation();
@@ -1073,7 +1079,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       }}
       // An unmeasured pinned row (rare: it is the newest row) falls back to the content end.
       onScrollToIndexFailed={() => { scrollIntent.current = createScrollIntent(); scrollToEnd(true); }}
-      onScrollBeginDrag={() => {markScroll('dragBegin'); pinSettleUntil.current = 0;}}
+      // A drag spends an answer's ticket as it starts, before its first scroll reaches onScroll.
+      onScrollBeginDrag={() => {markScroll('dragBegin'); pinSettleUntil.current = 0; dispatchScroll({type: 'dragBegin'});}}
       onScrollEndDrag={event => {onScroll(event); markScroll('dragEnd');}}
       onMomentumScrollBegin={() => markScroll('momentumBegin')}
       onMomentumScrollEnd={event => {onScroll(event); markScroll('momentumEnd');}}

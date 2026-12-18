@@ -4,6 +4,7 @@ import {
   answerAndFollow,
   createChatScrollState,
   createScrollIntent,
+  followTicket,
   nextScrollIntent,
   findPinnedTurn,
   findSentUser,
@@ -144,31 +145,90 @@ test('touching a card in place: following or pinned, the list browses and nothin
   assert.equal(reduceChatScroll(sent, {type: 'browse'}).state.pendingSend, false);
 });
 
-test('answering a card hands a browsing list back to following, so the reply after it is followed', () => {
-  let state = reduceChatScroll(createChatScrollState(), {type: 'browse'}).state;
-  state = reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 260}).state;
-  assert.equal(state.showToBottom, true);
-  let step = reduceChatScroll(state, {type: 'answered'});
-  // The answer itself moves nothing.
-  assert.deepEqual([step.state.mode, step.state.showToBottom, step.effect], ['following', false, 'none']);
+/** Runs [events] through the reducer and returns the state they lead to. */
+const after = (state, ...events) => events.reduce((current, event) => reduceChatScroll(current, event).state, state);
+
+/** The list on conversation [view], browsing a card's Details with the to-bottom button showing. */
+function browsingCard(view = 'A/chat') {
+  const state = after(createChatScrollState(), {type: 'reset', browsing: false, view}, {type: 'browse'},
+    {type: 'contentResized', withinPinSettle: false, distance: 260});
+  assert.deepEqual([state.mode, state.showToBottom], ['browsing', true]);
+  return state;
+}
+
+/** Answers with the ticket taken as the user answers; [meanwhile] is what happens before the receipt. */
+async function answered(state, taken, ...meanwhile) {
+  const ticket = followTicket(state);
+  let current = after(state, ...meanwhile);
+  await answerAndFollow(ticket, async () => taken, event => { current = reduceChatScroll(current, event).state; });
+  return current;
+}
+
+test('a taken answer hands a browsing list back to following, so the reply after it is followed', async () => {
+  const state = await answered(browsingCard(), true);
+  // The receipt itself moves nothing.
+  assert.deepEqual([state.mode, state.showToBottom], ['following', false]);
   // The card leaving and the reply streaming in are followed from the end.
-  step = reduceChatScroll(step.state, {type: 'contentResized', withinPinSettle: false, distance: 180});
+  const step = reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 180});
   assert.deepEqual([step.state.mode, step.effect], ['following', 'toBottomInstant']);
   // Following and a pinned turn stay as they were, as answers always left them.
   const pinned = reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state;
   for (const start of [createChatScrollState(), pinned]) {
-    assert.deepEqual(reduceChatScroll(start, {type: 'answered'}), {state: start, effect: 'none'});
+    assert.deepEqual(reduceChatScroll(start, {type: 'answered', ticket: followTicket(start)}), {state: start, effect: 'none'});
   }
 });
 
 test('a failed answer leaves a browsing list where it was, its error shown in place', async () => {
-  for (const [taken, mode, effect] of [[false, 'browsing', 'none'], [true, 'following', 'toBottomInstant']]) {
-    let state = reduceChatScroll(createChatScrollState(), {type: 'browse'}).state;
-    await answerAndFollow(async () => taken, event => { state = reduceChatScroll(state, event).state; });
-    // The error row (or, once taken, the card leaving) resizes the content.
-    const step = reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 260});
-    assert.deepEqual([step.state.mode, step.effect], [mode, effect]);
+  const state = await answered(browsingCard(), false);
+  assert.equal(state.mode, 'browsing');
+  // The error row resizes the content: the list stays.
+  assert.equal(reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 260}).effect, 'none');
+});
+
+test('a receipt after the user moved on leaves them where they are', async () => {
+  const moves = {
+    // A finger lands on the list: its first scroll event can come after the receipt.
+    'a drag starting': [{type: 'dragBegin'}],
+    'a scroll by hand that stays browsing': [{type: 'scrolled', distance: 400, byUser: true, spacerActive: false}],
+    'Details opened or folded again': [{type: 'browse'}],
+    'the same conversation opened from outside': [{type: 'reopened'}],
+    'another conversation': [{type: 'reset', browsing: true, view: 'B/chat'}],
+    'another conversation and back': [{type: 'reset', browsing: true, view: 'B/chat'}, {type: 'reset', browsing: true, view: 'A/chat'}],
+  };
+  for (const [move, events] of Object.entries(moves)) {
+    const before = after(browsingCard(), ...events);
+    const state = await answered(browsingCard(), true, ...events);
+    assert.equal(state.mode, 'browsing', move);
+    assert.deepEqual(state, before, `${move}: the receipt changes nothing`);
+    // What arrives next resizes the content and never scrolls.
+    assert.equal(reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 200}).effect, 'none', move);
   }
+});
+
+test('only the user spends a ticket: streaming, layout and the list\'s own scrolls do not', async () => {
+  const state = await answered(browsingCard(), true,
+    {type: 'contentResized', withinPinSettle: false, distance: 320},
+    {type: 'scrolled', distance: 320, byUser: false, spacerActive: false});
+  assert.equal(state.mode, 'following');
+});
+
+test('every step keeps the conversation and its count; reset starts the next one past every ticket', () => {
+  let state = after(createChatScrollState(), {type: 'reset', browsing: false, view: 'A/chat'}, {type: 'browse'});
+  const ticket = followTicket(state);
+  for (const event of [{type: 'sent'}, {type: 'anchorBound', userId: 'u1', turnId: 't1'}, {type: 'tappedToBottom'},
+    {type: 'contentResized', withinPinSettle: true, distance: 0}, {type: 'scrolled', distance: 80, byUser: false, spacerActive: true}]) {
+    state = reduceChatScroll(state, event).state;
+    assert.deepEqual(followTicket(state), ticket, event.type);
+  }
+  // A reopen keeps the list exactly where it is: mode, button and pin.
+  const reopened = reduceChatScroll(state, {type: 'reopened'});
+  assert.deepEqual({...reopened.state, browseVersion: state.browseVersion}, state);
+  assert.equal(reopened.effect, 'none');
+  // A drag starting decides nothing about the mode; its scrolls do.
+  const dragged = reduceChatScroll(state, {type: 'dragBegin'});
+  assert.deepEqual([dragged.state.mode, dragged.effect], [state.mode, 'none']);
+  const away = reduceChatScroll(state, {type: 'reset', browsing: false, view: 'B/chat'}).state;
+  assert.deepEqual([away.view, away.browseVersion > state.browseVersion], ['B/chat', true]);
 });
 
 test('scroll intent: Android momentum from a programmatic smooth scroll is not the user', () => {
