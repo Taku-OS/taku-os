@@ -242,10 +242,7 @@ class AgentGatewayProvider : ContentProvider() {
         val thread = input.optString("threadId")
         when (action) {
             "diningPoll" -> return DiningPollAccess.execute(context!!, "dining/poll/send-${input.getString("action")}", input.getJSONObject("args"))
-            "nativeContentWellbeing" -> {
-                ContentBudgetManager.normalizeLegacyWarning(input)
-                return ContentBudgetManager.execute(context!!, input)
-            }
+            "nativeContentWellbeing" -> return ContentBudgetManager.executeLegacy(context!!, input)
             "nativeMatter" -> return matters.nativeAction(input)
             "nativeFigurineReady" -> return FigurineAppHost.remind(context!!, input)
             "figurine/read" -> return FigurineAppHost.read(context!!, input)

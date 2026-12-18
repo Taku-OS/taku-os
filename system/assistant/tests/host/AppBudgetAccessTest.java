@@ -69,6 +69,14 @@ public final class AppBudgetAccessTest {
 
     public static void main(String[] args) throws Exception {
         legacyWarning();
+        var poll = new JSONObject().put("action", "poll");
+        var result = ContentBudgetManager.legacyPoll(poll);
+        check(result.length() == 2 && result.getJSONArray("evaluations").length() == 0
+                && result.getJSONArray("errors").length() == 0, "empty legacy poll response");
+        check(ContentBudgetManager.legacyPoll(poll.put("packageName", IG)) == null, "no per-app poll");
+        check(ContentBudgetManager.legacyPoll(new JSONObject().put("action", "evaluate")) == null,
+                "no empty evaluation for missing package");
+
         check(ContentBudgetManager.nextWakeup(60_000, 0, true) == 15_000, "bounded checkpoint");
         check(ContentBudgetManager.nextWakeup(60_000, 14_999, true) == 1, "task callbacks cannot defer a checkpoint");
         check(ContentBudgetManager.nextWakeup(900, 0, true) == 900, "deadline wins");

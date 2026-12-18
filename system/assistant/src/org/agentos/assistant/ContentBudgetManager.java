@@ -16,6 +16,7 @@ import org.agentos.lab.AppBudgetStore;
 import org.agentos.lab.AppUsageProbe;
 import org.agentos.lab.ContentSignals;
 import org.agentos.lab.ContentWellbeingPolicy;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Provider calls and observer events share one lock, including cancellation and notification. */
@@ -37,13 +38,34 @@ public final class ContentBudgetManager {
         }
     }
 
+    private static UserManager currentUser(Context context) {
+        UserManager users = context.getSystemService(UserManager.class);
+        if (!users.isUserForeground()) throw new SecurityException("USAGE_CURRENT_USER_ONLY");
+        if (!users.isUserUnlocked()) throw new IllegalStateException("USAGE_USER_LOCKED");
+        return users;
+    }
+
+    // The old broker polls every minute. Only the observer delivers reminders now.
+    static JSONObject legacyPoll(JSONObject in) throws Exception {
+        if (in.length() != 1 || !"poll".equals(in.opt("action"))) return null;
+        return new JSONObject().put("evaluations", new JSONArray()).put("errors", new JSONArray());
+    }
+
+    static JSONObject executeLegacy(Context context, JSONObject in) throws Exception {
+        JSONObject empty = legacyPoll(in);
+        if (empty != null) {
+            currentUser(context);
+            return empty;
+        }
+        normalizeLegacyWarning(in);
+        return execute(context, in);
+    }
+
     public static synchronized JSONObject execute(Context context, JSONObject in) throws Exception {
         String action = in.getString("action"), mode = in.optString("permissionMode", "readOnly");
         boolean confirmed = Boolean.TRUE.equals(in.opt("confirmed"));
         String pkg = ContentSignals.usagePackage(in);
-        UserManager users = context.getSystemService(UserManager.class);
-        if (!users.isUserForeground()) throw new SecurityException("USAGE_CURRENT_USER_ONLY");
-        if (!users.isUserUnlocked()) throw new IllegalStateException("USAGE_USER_LOCKED");
+        UserManager users = currentUser(context);
         AppBudgetStore store = store(context);
         if ("evaluate".equals(action)) {
             var access = AppBudgetAccess.read(context);
