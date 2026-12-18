@@ -14,7 +14,19 @@ In chat, try “Please remember that I prefer quiet restaurants.” The `memory_
 
 You can confirm several distinct excerpts from one message and choose a different permission for each. Saves and edits preserve internal spaces. Trusted manual `explicitSave` calls require `allowUse:false`. Granting access requires a choice in chat or in the local editor. Trusted callers can use `explicitRevokeAll` to withdraw all individual grants in one operation. It returns the count and preserves local entries and the general history setting.
 
-Individual consent allows first-party Agent retrieval and may share that entry with your chosen model for relevant answers. It leaves automatic capture, conversation recording and general history access unchanged. Switching off general access also revokes current individual grants. Switching it on keeps private entries private. Saved entries use keyword search and stay outside automatic organization. The [preinstalled Agent guide](../assistant/assets/skills/taku-open-access/references/assistant.md#memory) documents commands, parameters and errors.
+Individual consent allows first-party Agent retrieval and may share that entry with your chosen model for relevant answers. It leaves automatic capture, conversation recording and general history access unchanged. Switching off general access also revokes current individual grants. Switching it on keeps private entries private. Saved entries stay outside automatic organization. First-party search returns literal matches first and adds semantically related shared entries. The [preinstalled Agent guide](../assistant/assets/skills/taku-open-access/references/assistant.md#memory) documents commands, parameters and errors.
+
+### Immediate recall before a reply
+
+The Broker reads one `context` snapshot before responding to a direct user message. A new conversation can use individually shared entries immediately. With general history and the assistant card both enabled, the selector also considers card preferences and up to 400 user chat records from the past seven days after the last card update. Without a card it uses the same time window. Capture and conversation recording still govern new writes. The board has its own sharing switch.
+
+Selected preferences and verbatim evidence share a limit of two whole entries and 300 Unicode code points. Board duplicates are skipped. Unrelated requests may receive no evidence. People, upcoming plans and the board retain their separate budgets. After an edit, withdrawal or deletion, the next turn replaces or clears the affected modules, including in an existing thread. Previously delivered messages cannot be recalled. Selection alone does not establish use in the answer.
+
+The source line under a reply opens the original quote, origin and capture time. You can edit or forget a cited entry there, or stop sharing an individually saved entry. The reply remains after an edit. Old references become unavailable. Sources can come from automatic selection or eligible tool results in the same turn. With the assistant card off, history search can still find your messages if allowed, but those messages cannot be cited. Individually shared entries remain eligible. Opening a quote requires current access to its original revision. The context audit retains selection metadata and revisions. Upgrading removes memory excerpts from earlier snapshots and injection receipts. The [preinstalled Agent guide](../assistant/assets/skills/taku-open-access/references/assistant.md#memory-cited-by-a-reply) documents the corresponding commands.
+
+After installing the test APK below, run `adb shell am instrument -w -e suite immediate org.agentos.memorytests/org.agentos.memory.StoreTests` for this path. See [training and evaluation](tools/recall/README.md) for the data and limitations.
+
+[Emulator screenshots and citation checks](../../docs/reviews/taku-memory-citations-2026-12-16/README.md)
 
 From the repository root, run the following against an isolated emulator. The test uses a separate app data directory.
 

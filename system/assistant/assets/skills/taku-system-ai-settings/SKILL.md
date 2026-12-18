@@ -114,7 +114,7 @@ GPU blur) the window shows an opaque fallback instead: `#121212` for Dark, `#E3E
 
 ## Taku Account (Taku Credits fallback)
 
-The built-in `taku-credits` provider is a secondary fallback channel for already-registered `taku.ai` users to spend Taku Credits. Configured BYOK providers and personal subscriptions (such as ChatGPT subscription) retain strictly higher priority. Signing in or out of Taku Credits never overwrites existing BYOK keys, ChatGPT connection mode, or Taku Audio voice settings.
+The built-in `taku-credits` provider is a secondary fallback channel for already-registered `taku.ai` users to spend Taku Credits (covering unified catalog Responses/Messages models, legacy Claude/OpenAI/Gemini models, and the `taku-credits/jev-latest` decision model via `/decide`). Configured BYOK providers and personal subscriptions (such as ChatGPT subscription) retain strictly higher priority. Signing in or out of Taku Credits never overwrites existing BYOK keys, ChatGPT connection mode, or Taku Audio voice settings.
 
 Non-secret account status is mirrored in `Settings.Global` (updated by the same `TakuAuthManager` owner as the Taku Credits UI):
 

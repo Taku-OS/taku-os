@@ -21,6 +21,9 @@ internal class MainReplyStream(
     private var total = 0
     private var count = 0
     private val records = ArrayList<String>()
+    // Claims stay local to the parser. Only the session knows what was actually supplied.
+    internal var memoryIds: List<String> = emptyList()
+        private set
     private var sealed = false
     private var terminal = false
     private var phase = "streaming"
@@ -262,7 +265,11 @@ internal class MainReplyStream(
                 }
                 "done" -> {
                     require(begun)
-                    exact(record, setOf("n", "type"))
+                    exact(record, setOf("n", "type", "memoryIds"))
+                    val ids = record.optJSONArray("memoryIds")
+                    if (ids != null && ids.length() in 1..2) {
+                        memoryIds = (0 until ids.length()).mapNotNull { ids.opt(it) as? String }.distinct()
+                    }
                     settle(readiness, false)
                 }
                 else -> error("unknown record")

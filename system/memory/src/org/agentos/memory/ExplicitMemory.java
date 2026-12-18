@@ -176,6 +176,7 @@ final class ExplicitMemory {
         } finally {
             db.endTransaction();
         }
+        if (allow) store.immediate.indexLater(receipt.getString("id"));
         store.changed();
         return receipt;
     }
@@ -243,8 +244,11 @@ final class ExplicitMemory {
         store.getWritableDatabase().update(TABLE, fields, "id=?", new String[]{id});
         store.markRevoked();
         store.changed();
-        return action.equals("forget") ? new JSONObject().put("id", id)
-                .put("revision", revision + 1).put("forgotten", true) : get(id, true, false);
+        if (action.equals("forget")) return new JSONObject().put("id", id)
+                .put("revision", revision + 1).put("forgotten", true);
+        JSONObject receipt = get(id, true, false);
+        if (receipt.getBoolean("allowUse")) store.immediate.indexLater(id);
+        return receipt;
     }
 
     int revokeAll() {

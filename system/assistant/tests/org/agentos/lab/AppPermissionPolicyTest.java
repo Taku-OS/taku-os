@@ -44,7 +44,7 @@ public final class AppPermissionPolicyTest {
         }
         for (String method : new String[]{"panels/list", "panels/get", "panels/navigation", "panels/open",
                 "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",
-                "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read",
+                "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read", "reply/memory",
                 "panels/future", "card-view/future", "matter/future", "workspaces/frame",
                 "interrupt", "cancelQueued", "readTaskDetail", "nativeFigurineDelivery", "nativeFigurineReady",
                 "figurine/read", "figurine/view", "figurine/island"}) {
