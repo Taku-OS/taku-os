@@ -79,6 +79,7 @@ public final class TakuProxyRelayTest {
                                                                 .put("taku-credits/minimax/minimax-m4")
                                                                 .put("taku-credits/claude-opus-4-5")
                                                                 .put("taku-credits/claude-sonnet-4-5:medium")
+                                                                .put("taku-credits/gpt-5.5:low")
                                                                 .put("byok-openrouter/deepseek/deepseek-v4-pro"))
                                                         .put("routing", "weight")
                                                         .put("pick", "taku-credits/deepseek/deepseek-v4-pro:high")
@@ -183,8 +184,8 @@ public final class TakuProxyRelayTest {
             // 1. Default gateway origin & synced model catalog verification
             check("https://worker.taku.ai".equals(TakuProxyRelay.DEFAULT_AI_PROXY_BASE),
                     "DEFAULT_AI_PROXY_BASE must point to https://worker.taku.ai");
-            check(TakuCreditsCatalog.ALL_REGISTERED_MODELS.size() == 24,
-                    "expected 24 registered models, got " + TakuCreditsCatalog.ALL_REGISTERED_MODELS.size());
+            check(TakuCreditsCatalog.ALL_REGISTERED_MODELS.size() == 23,
+                    "expected 23 registered models, got " + TakuCreditsCatalog.ALL_REGISTERED_MODELS.size());
             // Unified Model Catalog Responses (9)
             for (String m : new String[]{
                     "glm-5.3", "doubao-seed-turbo", "doubao-seed-pro", "gpt-5.6-luna", "gpt-5.6-sol",
@@ -216,16 +217,16 @@ public final class TakuProxyRelayTest {
                 check(TakuCreditsCatalog.resolveResponsesUpstreamPath(m) == null,
                         m + " must reject responses locally");
             }
-            // Legacy Responses (3)
-            for (String m : new String[]{"gpt-5.5", "gpt-5.6-terra", "glm-5.2"}) {
+            // Legacy Responses (2; gpt-5.5 retired due to missing retail price -> uniapi_fallback)
+            for (String m : new String[]{"gpt-5.6-terra", "glm-5.2"}) {
                 check(TakuCreditsCatalog.isRegisteredModel(m), m + " must be registered");
                 check("/openai/v1/responses".equals(TakuCreditsCatalog.resolveResponsesUpstreamPath(m)),
                         m + " must dispatch to /openai/v1/responses");
             }
             check("/claude/v1/messages".equals(TakuCreditsCatalog.resolveMessagesUpstreamPath("glm-5.2")),
                     "glm-5.2 also supports /claude/v1/messages");
-            check(TakuCreditsCatalog.resolveMessagesUpstreamPath("gpt-5.5") == null,
-                    "gpt-5.5 must reject messages locally");
+            check(TakuCreditsCatalog.resolveMessagesUpstreamPath("gpt-5.6-terra") == null,
+                    "gpt-5.6-terra must reject messages locally");
             // Legacy Claude Messages (7, with corrected 4.5 dated IDs)
             for (String m : new String[]{
                     "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6",
@@ -254,7 +255,7 @@ public final class TakuProxyRelayTest {
                     "jev-latest must reject messages locally");
             // Pending, retired, or unaccepted IDs must stay unregistered
             for (String excluded : new String[]{
-                    "gpt-6.1-sol", "glm-latest", "claude-opus-4-5", "claude-sonnet-4-5",
+                    "gpt-6.1-sol", "glm-latest", "gpt-5.5", "claude-opus-4-5", "claude-sonnet-4-5",
                     "doubao-seed-2.1-pro"}) {
                 check(!TakuCreditsCatalog.isRegisteredModel(excluded), excluded + " must NOT be registered");
                 check(!TakuCreditsCatalog.isAllowedModel(excluded), excluded + " must NOT be allowed");
@@ -294,8 +295,8 @@ public final class TakuProxyRelayTest {
                     "taku-credits decide base must point to /decide");
 
             JSONArray registeredModels = configObj.getJSONObject("models").getJSONArray("taku-credits");
-            check(registeredModels.length() == 24,
-                    "taku-credits models array must contain 24 models, got " + registeredModels.length());
+            check(registeredModels.length() == 23,
+                    "taku-credits models array must contain 23 models, got " + registeredModels.length());
             java.util.Set<String> registeredSet = new java.util.HashSet<>();
             for (int i = 0; i < registeredModels.length(); i++) registeredSet.add(registeredModels.getString(i));
             check(registeredSet.contains("jev-latest")
@@ -330,14 +331,15 @@ public final class TakuProxyRelayTest {
                     && "weight".equals(legacyGroup.getString("routing")),
                     "group id and routing strategy must be preserved");
             JSONArray migratedMembers = legacyGroup.getJSONArray("members");
-            check(migratedMembers.length() == 7, "member count preserved, got " + migratedMembers);
+            check(migratedMembers.length() == 8, "member count preserved, got " + migratedMembers);
             check("taku-credits/deepseek-v4-pro:high".equals(migratedMembers.getString(0))
                     && "taku-credits/deepseek-v4-flash".equals(migratedMembers.getString(1))
                     && "taku-credits/kimi-k2.7-code:low+high".equals(migratedMembers.getString(2))
                     && "taku-credits/minimax-m4".equals(migratedMembers.getString(3))
                     && "taku-credits/claude-opus-4-5-20251101".equals(migratedMembers.getString(4))
                     && "taku-credits/claude-sonnet-4-5-20250929:medium".equals(migratedMembers.getString(5))
-                    && "byok-openrouter/deepseek/deepseek-v4-pro".equals(migratedMembers.getString(6)),
+                    && "taku-credits/gpt-5.6-luna:low".equals(migratedMembers.getString(6))
+                    && "byok-openrouter/deepseek/deepseek-v4-pro".equals(migratedMembers.getString(7)),
                     "group members must preserve order, effort suffixes, and BYOK refs: " + migratedMembers);
             check("taku-credits/deepseek-v4-pro:high".equals(legacyGroup.getString("pick")),
                     "group pick migrated");
@@ -459,7 +461,7 @@ public final class TakuProxyRelayTest {
             }
 
             HttpRes legacyRespRes = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
-                    null, "{\"model\":\"gpt-5.5\",\"input\":\"hi\"}");
+                    null, "{\"model\":\"gpt-5.6-terra\",\"input\":\"hi\"}");
             check(legacyRespRes.status == 200
                     && "/openai/v1/responses".equals(lastUpstreamPath.get())
                     && legacyRespRes.body.contains("response.output_text.delta"),
@@ -556,7 +558,7 @@ public final class TakuProxyRelayTest {
             check("text/event-stream".equals(lastUpstreamAccept.get()),
                     "streaming /openai/v1/responses must send Accept: text/event-stream, got " + lastUpstreamAccept.get());
             HttpRes nonStreamLegacyRes = callHttp("POST", relayBase + "/openai/v1/responses", relayToken, false,
-                    Map.of("Accept", "application/json, text/event-stream"), "{\"model\":\"gpt-5.5\",\"input\":\"hi\"}");
+                    Map.of("Accept", "application/json, text/event-stream"), "{\"model\":\"gpt-5.6-terra\",\"input\":\"hi\"}");
             check(nonStreamLegacyRes.status == 200 && "application/json".equals(lastUpstreamAccept.get()),
                     "non-streaming /openai/v1/responses must send Accept: application/json, got " + lastUpstreamAccept.get());
 
@@ -567,12 +569,19 @@ public final class TakuProxyRelayTest {
             check(res503.status == 503, "503 passed through");
             check(forceRefreshCalls.get() == refreshesBefore503, "503 must NOT trigger forceRefresh");
 
-            // 8. Upstream 401 triggers forceRefresh once and replays bounded body cleanly
+            // 8. Upstream 401 triggers forceRefresh once and replays canonicalized body & Accept cleanly
             upstreamMode.set(2);
-            HttpRes resRecovered = callHttp("POST", relayBase + "/openai/v1/chat/completions", relayToken, false, null, "{\"retry\":\"ok\"}");
+            HttpRes resRecovered = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
+                    Map.of("Accept", "application/json, text/event-stream"),
+                    "{\"model\":\"deepseek/deepseek-v4-pro\",\"input\":\"retry-ok\"}");
             check(resRecovered.status == 200, "401 should recover on single retry");
             check(forceRefreshCalls.get() == refreshesBefore503 + 1, "401 triggers forceRefresh exactly once");
-            check("{\"retry\":\"ok\"}".equals(lastUpstreamBody.get()), "POST body preserved cleanly on retry");
+            JSONObject retriedBody = new JSONObject(lastUpstreamBody.get());
+            check("deepseek-v4-pro".equals(retriedBody.getString("model"))
+                    && "retry-ok".equals(retriedBody.getString("input")),
+                    "POST body canonicalization preserved cleanly on 401 retry: " + retriedBody);
+            check("application/json".equals(lastUpstreamAccept.get()),
+                    "normalized Accept header preserved cleanly on 401 retry: " + lastUpstreamAccept.get());
 
             // 9. Persistent upstream 401 must cap at 1 retry (no loop)
             upstreamMode.set(3);
