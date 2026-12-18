@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createChatScrollState, reduceChatScroll} from '../chat/chatScroll.ts';
+import {DETAILS_FADE, FOLDED, reduceDetailsFold} from '../chat/detailsFold.ts';
 import {CONFIRM_STILL_MS, confirmPressedIn, confirmPressGoesThrough, confirmTouchAccepted, confirmTouchEnded, serviceConfirm} from './serviceConfirm.ts';
 
 const SHA = 'fc189be2f38abbd6da37186f21fa6f9a94ca74c12cbb9417fc2a0f14981f6e23';
@@ -62,6 +64,76 @@ test('Confirm takes a touch only once the card has held still for 500 ms, a card
   assert.equal(confirmTouchAccepted(1000, movedAt), false, 'the card appeared under the finger');
   assert.equal(confirmTouchAccepted(1499, movedAt), false);
   assert.equal(confirmTouchAccepted(1500, movedAt), true);
+});
+
+/**
+ * The card on screen as AgentChatScreen wires it, on the touch clock in ms: every markMoved (a
+ * scroll, a resize of the list or of its content, the card's own layout, a tap on Details) sets
+ * [movedAt]; [scrolls] counts the list's own scrolls.
+ */
+const onScreen = (scroll, at) => ({scroll, fold: FOLDED, movedAt: at, scrolls: 0});
+
+function resized(card, at, distance) {
+  const {state, effect} = reduceChatScroll(card.scroll, {type: 'contentResized', withinPinSettle: false, distance});
+  return {...card, scroll: state, movedAt: at, scrolls: card.scrolls + (effect === 'none' ? 0 : 1)};
+}
+
+function dragged(card, at, distance) {
+  const {state} = reduceChatScroll(card.scroll, {type: 'scrolled', distance, byUser: true, spacerActive: false});
+  return {...card, scroll: state, movedAt: at};
+}
+
+/** A tap on Details at [at]: the list browses, the tap marks a move, and the fold toggles. */
+function tappedDetails(card, at, still) {
+  const browsed = reduceChatScroll(card.scroll, {type: 'browse'});
+  assert.equal(browsed.effect, 'none');
+  return {...card, scroll: browsed.state, fold: reduceDetailsFold(card.fold, {type: 'toggle', still}), movedAt: at};
+}
+
+/** The card takes its new height: at once when opening or with no fade, after the 100 ms fade-out when folding. */
+function laidOut(card, at, distance) {
+  const fading = !card.fold.open && card.fold.laidOut;
+  const fold = fading ? reduceDetailsFold(card.fold, {type: 'fadedOut'}) : card.fold;
+  return resized({...card, fold}, fading ? at + DETAILS_FADE.outMs : at, distance);
+}
+
+test('a touch that begins while the folding details fade out is refused, before the card takes its new height', () => {
+  let card = onScreen(createChatScrollState(), 0);
+  card = laidOut(tappedDetails(card, 1000, false), 1000, 260);
+  assert.equal(card.fold.open, true);
+  // Folding at 3000: the details fade out over 100 ms in their room, so nothing has resized yet.
+  card = tappedDetails(card, 3000, false);
+  assert.deepEqual(card.fold, {open: false, laidOut: true});
+  // Judged against the last resize alone (the opening at 1000) the touch would have gone through.
+  assert.equal(confirmTouchAccepted(3050, 1000), true);
+  assert.equal(confirmPressedIn(null, 3050, card.movedAt), false);
+  // The fade ends and the card takes its folded height: the hold starts again from there.
+  card = laidOut(card, 3000, 0);
+  assert.equal(card.movedAt, 3000 + DETAILS_FADE.outMs);
+  assert.equal(confirmPressedIn(null, 3000 + DETAILS_FADE.outMs + CONFIRM_STILL_MS - 1, card.movedAt), false);
+  assert.equal(confirmPressedIn(null, 3000 + DETAILS_FADE.outMs + CONFIRM_STILL_MS, card.movedAt), true);
+});
+
+test('the review sequence: Details folded, the keyboard opens, a second tap where Confirm now is does nothing', () => {
+  for (const still of [false, true]) {
+    // Details opened (the list browses), then the user scrolled back to the end: following again.
+    let card = laidOut(tappedDetails(onScreen(createChatScrollState(), 0), 1000, still), 1000, 260);
+    card = dragged(card, 2000, 0);
+    assert.equal(card.scroll.mode, 'following');
+    // Folding them only stops the list following; their room goes with no scroll.
+    card = laidOut(tappedDetails(card, 5000, still), 5000, 0);
+    assert.deepEqual([card.scroll.mode, card.scrolls], ['browsing', 0]);
+    // The keyboard opens: browsing, the list does not scroll to its end, yet the rows moved.
+    card = resized(card, 5180, 0);
+    assert.deepEqual([card.scroll.mode, card.scrolls], ['browsing', 0]);
+    assert.equal(confirmTouchAccepted(5300, card.movedAt), false);
+    // Had the list still been following, the keyboard's scroll to the end is a move all the same.
+    const following = resized({...card, scroll: createChatScrollState()}, 5180, 0);
+    assert.equal(following.scrolls, 1);
+    assert.equal(confirmTouchAccepted(5300, following.movedAt), false);
+    // Once nothing has moved for 500 ms the same touch goes through.
+    assert.equal(confirmTouchAccepted(5180 + CONFIRM_STILL_MS, card.movedAt), true);
+  }
 });
 
 /**

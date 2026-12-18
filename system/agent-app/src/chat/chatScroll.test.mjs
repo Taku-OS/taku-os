@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  answerAndFollow,
   createChatScrollState,
   createScrollIntent,
   nextScrollIntent,
@@ -120,6 +121,54 @@ test('pinned: while the spacer is open late layout re-pins and never shows the t
   state = step.state;
   assert.equal(step.effect, 'none');
   assert.equal(state.showToBottom, true);
+});
+
+test('touching a card in place: following or pinned, the list browses and nothing the card does moves it', () => {
+  const pinned = reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state;
+  for (const [start, spacerActive] of [[createChatScrollState(), false], [pinned, true]]) {
+    let step = reduceChatScroll(start, {type: 'browse'});
+    assert.deepEqual([step.state.mode, step.effect], ['browsing', 'none']);
+    // A pinned turn stays bound, so its spacer stays until the reply fills the screen.
+    assert.equal(step.state.anchor, start.anchor);
+    // The details opening, folding, the spacer catching up, the keyboard: no scroll, so the Details
+    // row stays where it is; only the to-bottom button follows the distance.
+    let state = step.state;
+    for (const [distance, showToBottom] of [[260, true], [SCROLL_LEAVE_DISTANCE, false], [0, false]]) {
+      step = reduceChatScroll(state, {type: 'contentResized', withinPinSettle: true, distance, spacerActive});
+      assert.deepEqual([step.state.mode, step.state.showToBottom, step.effect], ['browsing', showToBottom, 'none']);
+      state = step.state;
+    }
+  }
+  // A send still waiting for its row is not pinned when the row lands.
+  const sent = reduceChatScroll(createChatScrollState(), {type: 'sent'}).state;
+  assert.equal(reduceChatScroll(sent, {type: 'browse'}).state.pendingSend, false);
+});
+
+test('answering a card hands a browsing list back to following, so the reply after it is followed', () => {
+  let state = reduceChatScroll(createChatScrollState(), {type: 'browse'}).state;
+  state = reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 260}).state;
+  assert.equal(state.showToBottom, true);
+  let step = reduceChatScroll(state, {type: 'answered'});
+  // The answer itself moves nothing.
+  assert.deepEqual([step.state.mode, step.state.showToBottom, step.effect], ['following', false, 'none']);
+  // The card leaving and the reply streaming in are followed from the end.
+  step = reduceChatScroll(step.state, {type: 'contentResized', withinPinSettle: false, distance: 180});
+  assert.deepEqual([step.state.mode, step.effect], ['following', 'toBottomInstant']);
+  // Following and a pinned turn stay as they were, as answers always left them.
+  const pinned = reduceChatScroll(createChatScrollState(), {type: 'anchorBound', userId: 'u1', turnId: 't1'}).state;
+  for (const start of [createChatScrollState(), pinned]) {
+    assert.deepEqual(reduceChatScroll(start, {type: 'answered'}), {state: start, effect: 'none'});
+  }
+});
+
+test('a failed answer leaves a browsing list where it was, its error shown in place', async () => {
+  for (const [taken, mode, effect] of [[false, 'browsing', 'none'], [true, 'following', 'toBottomInstant']]) {
+    let state = reduceChatScroll(createChatScrollState(), {type: 'browse'}).state;
+    await answerAndFollow(async () => taken, event => { state = reduceChatScroll(state, event).state; });
+    // The error row (or, once taken, the card leaving) resizes the content.
+    const step = reduceChatScroll(state, {type: 'contentResized', withinPinSettle: false, distance: 260});
+    assert.deepEqual([step.state.mode, step.effect], [mode, effect]);
+  }
 });
 
 test('scroll intent: Android momentum from a programmatic smooth scroll is not the user', () => {

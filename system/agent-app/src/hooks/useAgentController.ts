@@ -646,20 +646,22 @@ export function useAgentController() {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [selected, visible, refreshRevision]);
 
-  const run = useCallback(async (operation: () => Promise<void>, action: Action = 'busy') => {
-    if (actionRunning.current) return;
+  /** Resolves true once [operation] completed; false when another action held it off or it threw. */
+  const run = useCallback(async (operation: () => Promise<void>, action: Action = 'busy'): Promise<boolean> => {
+    if (actionRunning.current) return false;
     const nav = navigationRevision.current;
     actionRunning.current = action; setActivity(action);
     if (action !== 'creatingTask') setError('');
-    try { await operation(); }
+    try { await operation(); return true; }
     catch (e) {
-      if (!mounted.current) return;
+      if (!mounted.current) return false;
       if (action === 'creatingTask') {
         if (isNavigationCurrent(nav)) setTaskCreationFailed(true);
-        return;
+        return false;
       }
       setError(message(e));
       if (e instanceof AgentGatewayError && ['TURN_STARTED', 'THREAD_BUSY', 'THREAD_QUEUED'].includes(e.code)) setRefreshRevision(v => v + 1);
+      return false;
     }
     finally {
       actionRunning.current = null;
@@ -1124,7 +1126,7 @@ export function useAgentController() {
     onCreateTaskThread: createTaskThread,
     onRefresh: () => { void refresh(); },
     onOpenHistory: refreshThreads,
-    onAnswer: (key: string, response: Json) => { void run(async () => { await callAgent('answer', {threadId: selectedRef.current, key, response}); setRefreshRevision(v => v + 1); }); },
+    onAnswer: (key: string, response: Json) => run(async () => { await callAgent('answer', {threadId: selectedRef.current, key, response}); setRefreshRevision(v => v + 1); }),
     onOpenWorkspace: (screen: WorkspaceView) => { void run(async () => { await callAgent('openWorkspace', {threadId: screen.threadId, screenKey: screen.screenKey, generation: screen.generation}); }); },
     onClose: hide,
   };

@@ -45,7 +45,11 @@ export type ChatScrollEvent =
   | {type: 'anchorBound'; userId: string; turnId: string}
   | {type: 'scrolled'; distance: number; byUser: boolean; spacerActive: boolean}
   | {type: 'contentResized'; withinPinSettle: boolean; distance?: number; spacerActive?: boolean}
-  | {type: 'tappedToBottom'};
+  | {type: 'tappedToBottom'}
+  /** The user works on a card in place (its Details): the list stops following and stays where it is. */
+  | {type: 'browse'}
+  /** A card's answer was taken: the reply it lets through is followed again. */
+  | {type: 'answered'};
 
 export function createChatScrollState(browsing = false): ChatScrollState {
   return {
@@ -216,7 +220,26 @@ export function reduceChatScroll(
         state: {...state, mode: 'following', pendingSend: false, showToBottom: false},
         effect: 'toBottomAnimated',
       };
+
+    case 'browse':
+      // No scroll, no re-pin, and a send still waiting for its row is no longer pinned when it lands;
+      // the card's own resize then reaches the list as browsing and only updates the to-bottom button.
+      return {state: {...state, mode: 'browsing', pendingSend: false}, effect: 'none'};
+
+    case 'answered':
+      // Only browsing is handed back; a pinned turn keeps its pin, as with any answer before.
+      return state.mode === 'browsing'
+        ? {state: {...state, mode: 'following', showToBottom: false}, effect: 'none'}
+        : {state, effect: 'none'};
   }
+}
+
+/**
+ * Answers a card. The list follows again only once the runtime took the answer: a refused or
+ * failed one leaves it where the user was, its error shown in place.
+ */
+export async function answerAndFollow(answer: () => Promise<boolean>, dispatch: (event: ChatScrollEvent) => void): Promise<void> {
+  if (await answer()) dispatch({type: 'answered'});
 }
 
 /**
