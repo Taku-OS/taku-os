@@ -122,6 +122,9 @@ class TakuLiveLongPressTest {
 
   @Test fun configureTakesEitherSettingOrBoth() {
     assertEquals(TakuLiveOptions(false, null), TakuLiveOptions.parse(JSONObject("""{"longPressStart":false}""")))
+    assertEquals(TakuLiveOptions(null, null, continuity = true), TakuLiveOptions.parse(JSONObject("""{"continuity":true}""")))
+    assertEquals(TakuLiveOptions(null, null, continuity = false), TakuLiveOptions.parse(JSONObject("""{"continuity":false}""")))
+    assertThrows(AssistantException::class.java) { TakuLiveOptions.parse(JSONObject("""{"continuity":"on"}""")) }
     assertEquals(TakuLiveOptions(null, true), TakuLiveOptions.parse(JSONObject("""{"speech":true}""")))
     assertEquals(TakuLiveOptions(null, null, SpeechVoice.ANDY_LAU), TakuLiveOptions.parse(JSONObject("""{"speechVoice":"ANDY_LAU"}""")))
     assertEquals(TakuLiveOptions(true, false), TakuLiveOptions.parse(JSONObject("""{"longPressStart":true,"speech":false,"content":true}""")))

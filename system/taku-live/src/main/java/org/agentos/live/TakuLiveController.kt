@@ -451,7 +451,7 @@ class TakuLiveController(
                     activeSession = null
                     activeAgent = null
                     activeJob = null
-                    handoff.finish()
+                    handoff.finish(failed = last?.outcome == SessionOutcome.FAILED || last?.outcome == SessionOutcome.UNKNOWN)
                     SystemTakuLive.changed(false)
                     SessionNotice.drop(app.getString(R.string.assistant_taku_live_starting))
                     mutableSession.value = mutableSession.value.copy(active = false)

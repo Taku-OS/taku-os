@@ -287,6 +287,8 @@ class TakuLivePanelActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // With 多设备接续 on, the remembered Mac is looked for again whenever the panel is opened.
+        if (!live.controller.isSessionActive()) runCatching { HandoffPairing.restore(applicationContext) }
         if (Handoff.state.value.connected) HandoffConnectionService.start(applicationContext)
         if (live.controller.isSessionActive() && requireSessionNotification()) {
             TakuLiveService.retryUpgrade(this)
