@@ -18,14 +18,15 @@ internal class HostIndicator(private val app: Context) {
     private var badge: Badge? = null
     private var last = ""
 
-    fun render(state: HandoffState?) {
+    /** [relaying]: this phone's microphone is being forwarded, so "not listening" would be untrue. */
+    fun render(state: HandoffState?, relaying: Boolean = false) {
         if (state == null || !state.connected) return close()
         val label = when {
             state.error == "uncertain" -> "○  控制权待确认"
             !state.meshReady -> "○  正在连接设备"
             state.role == "host" -> "✦  ${state.localName().take(28)} · 本机操作中"
             state.role == "transferring" -> "→  正在交接"
-            state.role == "standby" -> "○  ${state.ownerName().take(28).ifBlank { "其他设备" }} 操作中"
+            state.role == "standby" -> "○  ${state.ownerName().take(22).ifBlank { "其他设备" }} 操作中${if (relaying) " · 转发麦克风" else " · 本机不收音"}"
             else -> return close()
         }
         if (last == label) return

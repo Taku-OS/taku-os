@@ -66,7 +66,9 @@ import org.agentos.live.handoff.HandoffPairing
 import org.agentos.live.handoff.HandoffState
 import org.agentos.live.handoff.canAddPeer
 import org.agentos.live.handoff.displayName
-import org.agentos.live.handoff.handoffError
+import org.agentos.live.handoff.errorText
+import org.agentos.live.handoff.LiveFacts
+import org.agentos.live.handoff.quiet
 import org.agentos.live.handoff.localName
 import org.agentos.live.handoff.readyForStandby
 import org.agentos.live.handoff.readyForTransfer
@@ -120,7 +122,7 @@ internal fun HandoffDialog(
                     }
                 }
             }
-            handoffError(state.error)?.let {
+            state.errorText()?.let {
                 PanelText(it, TakuTheme.type.bodyMd, color = colors.accentDestructive)
             }
             if (state.enabled && !state.inviting && (!adding || !hasPeers || state.connecting)) {
@@ -152,6 +154,8 @@ private fun DeviceControls(state: HandoffState, live: Boolean, joinStandby: () -
             PanelRow("向 Mac 转发本机语音", value = if (state.mic) "已允许" else "已关闭")
         }
     }
+    val quiet = state.quiet(LiveFacts(live = live, waiting = live && state.role == "standby"))
+    if (quiet.code in setOf("NOT_HOST", "STANDBY_NOT_JOINED", "PAUSED")) PanelText(quiet.detail, TakuTheme.type.bodyMd)
     if (state.connected && !state.meshReady && state.error != "uncertain") {
         PanelText("正在和其他设备建立直连。请保持所有设备在线，无需重新扫码。", TakuTheme.type.bodyMd)
     }

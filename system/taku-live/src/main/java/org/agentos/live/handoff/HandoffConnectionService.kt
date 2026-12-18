@@ -21,6 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.agentos.agent.home.R
+import org.agentos.live.TakuLiveHost
 import org.agentos.live.TakuLivePanelActivity
 
 /** Keep only the user-selected LAN session alive when its panel loses focus.
@@ -81,7 +82,12 @@ class HandoffConnectionService : Service() {
             state.inviting -> "等待新设备加入"
             state.connecting -> "正在连接新设备"
             !state.connected -> "正在等待设备"
-            else -> "${state.peers.size + 1} 台设备 · ${state.statusText()}"
+            else -> {
+                // A linked phone that is not in control looks idle. Say that it will not hear anything.
+                val quiet = TakuLiveHost.current?.controller?.quiet() ?: state.quiet(LiveFacts())
+                val detail = quiet.detail.takeIf { quiet.code in SILENT }
+                "${state.peers.size + 1} 台设备 · ${detail ?: state.statusText()}"
+            }
         }
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_taku_live)
@@ -105,6 +111,7 @@ class HandoffConnectionService : Service() {
     companion object {
         private const val ID = 0x534B60
         private const val CHANNEL = "taku.live.handoff"
+        private val SILENT = setOf("NOT_HOST", "STANDBY_NOT_JOINED", "PAUSED", "UNCERTAIN", "MESH_INCOMPLETE")
         private const val DISCONNECT = "org.agentos.live.handoff.DISCONNECT"
 
         internal fun start(app: Context) {

@@ -57,7 +57,7 @@ class PhoneMeshTest {
                 node.onPrepare = { app, context ->
                     observe()
                     prepares += app to context
-                    allow
+                    "screen_locked".takeUnless { allow }
                 }
                 node.onRevoke = {
                     observe()
@@ -206,10 +206,28 @@ class PhoneMeshTest {
         d.allow = false
         assertTrue(b.node.transfer("Camera", "denied", d.id))
         until("decline") { b.declines.isNotEmpty() }
+        // The holder learns why, in the refusing device's words, and both journals keep it.
+        assertEquals("denied:screen_locked", b.declines.single())
+        assertEquals("denied" to "screen_locked", b.state.error to b.state.refusal)
+        fun kinds(device: Device) = device.node.journal.recent(300).let { all ->
+            (0 until all.length()).map { all.getJSONObject(it) }
+        }
+        val rejected = kinds(b).last { it.getString("kind") == "transfer_rejected" }
+        assertEquals("screen_locked", rejected.getString("detail"))
+        assertEquals(d.id.take(4), rejected.getString("by"))
+        val refused = kinds(d).last { it.getString("kind") == "prepare_received" }
+        assertFalse(refused.getBoolean("ok"))
+        assertEquals("screen_locked", refused.getString("why"))
+        assertEquals("Camera", refused.getString("app"))
+        // The task's words never reach a journal, only their length.
+        assertTrue(phones.none { kinds(it).toString().contains("only ") || kinds(it).toString().contains("\"denied\",\"context") })
+        assertEquals(6, refused.getInt("context_chars"))
         assertEquals(released, b.releases)
         awaitOwner(b)
         d.allow = true
         move(b, d, "retry after denial")
+        assertEquals("a success clears the old refusal", "" to "", d.state.error to d.state.refusal)
+        assertTrue(kinds(b).any { it.getString("kind") == "commit" } && kinds(d).any { it.getString("kind") == "accept" })
         // A witness can stop the entire group.
         a.node.stop()
         paused()
