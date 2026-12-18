@@ -15,7 +15,9 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/UiCardRequest.kt \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/broker/org/agentos/lab/MailArgumentPrivacy.java \
+ system/assistant/src/org/agentos/assistant/ConnectorsRequest.kt \
  system/assistant/src/org/agentos/assistant/AgentGatewayProtocol.kt \
+ system/assistant/src/org/agentos/assistant/FigurinePackage.java \
  system/assistant/src/org/agentos/assistant/AgentGatewaySubmissions.kt \
  system/assistant/src/org/agentos/assistant/LegacyMenuFrame.kt \
  system/assistant/src/org/agentos/assistant/ComposerState.kt \

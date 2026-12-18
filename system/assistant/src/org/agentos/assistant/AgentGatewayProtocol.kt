@@ -67,6 +67,7 @@ internal class AgentGatewayProtocol private constructor() {
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "connectors", "readAccount", "openAssistantConnection",
             "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
+            "figurine/read", "figurine/view", "figurine/island",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
@@ -102,6 +103,31 @@ internal class AgentGatewayProtocol private constructor() {
             "phone/action/requestApproval", "item/tool/requestUserInput")
         private val SECRET_KEYS: Set<String> = java.util.Set.of("accesstoken", "refreshtoken", "idtoken",
             "apikey", "authorization", "password", "authurl", "encryptedcontent")
+        /** The figurine delivery contract: its version and the chat card's actions, all in [ACTIONS]. */
+        const val FIGURINE_CONTRACT = 1
+        @JvmField val FIGURINE_ACTIONS: List<String> = listOf("figurine/read", "figurine/view", "figurine/island")
+        /** Chat manifest meta-data: the app kit receipts the chat shows as app cards, separated by whitespace. */
+        const val LOCAL_APP_RECEIPTS = "org.agentos.agent.LOCAL_APP_RECEIPTS"
+        const val FIGURINE_RECEIPT = "taku-figurine-app"
+
+        /**
+         * nativeFigurineDelivery's answer: whether a figurine app built now reaches the user as the
+         * chat's card. [chatProblem] is null when the chat package passes the gateway's client rules,
+         * [receipts] its LOCAL_APP_RECEIPTS value and [userProblem] null when the owner user can use it.
+         */
+        @JvmStatic
+        fun figurineDelivery(chatProblem: String?, receipts: String?, userProblem: String?): JSONObject {
+            val declared = receipts?.trim()?.split(Regex("\\s+"))?.contains(FIGURINE_RECEIPT) == true
+            val chatCard = chatProblem == null && declared
+            val reason = when {
+                chatProblem != null -> chatProblem
+                !declared -> "CHAT_CARD_UNSUPPORTED"
+                else -> userProblem
+            }
+            val answer = JSONObject().put("ready", reason == null).put("contractVersion", FIGURINE_CONTRACT)
+                .put("actions", JSONArray(FIGURINE_ACTIONS)).put("chatCard", chatCard)
+            return if (reason == null) answer else answer.put("reason", reason)
+        }
 
         @JvmStatic
         @Throws(Exception::class)
@@ -357,6 +383,8 @@ internal class AgentGatewayProtocol private constructor() {
                 "setAppPermissionMode" -> java.util.Set.of("mode", "allowRootInYolo")
                 "setAppPermissionScope" -> java.util.Set.of("packageName", "scope", "allowed")
                 "resetAppPermission" -> java.util.Set.of("packageName")
+                "figurine/read", "figurine/view" -> java.util.Set.of("package")
+                "figurine/island" -> java.util.Set.of("package", "claim")
                 "connectJev" -> java.util.Set.of("key")
                 // The password is the secret field's descriptor, never a JSON field.
                 "relayControl" -> setOf("operation", "args")
@@ -388,6 +416,8 @@ internal class AgentGatewayProtocol private constructor() {
                             input.optString("source") != "home" || !input.has("allocationId")))
                     throw IOException("INVALID_WORKSPACE_ACTION")
             }
+            if (action == "figurine/read" || action == "figurine/view") FigurinePackage.of(input)
+            if (action == "figurine/island") FigurinePackage.island(input)
             if (action == "takuAccountLogin") text(input, "email", 320)
             if (action == "decide") decision(input)
             if (action == "generateUi") {
