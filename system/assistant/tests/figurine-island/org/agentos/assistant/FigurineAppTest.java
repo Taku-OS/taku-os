@@ -45,7 +45,7 @@ public final class FigurineAppTest implements FigurineApp.Host {
     private File installedApk;
     private int installedAfterLookup;
     private int lookups;
-    private int parses;
+    private int parses, covers;
     private RuntimeException installedFailure;
     private Exception installFailure;
     private RuntimeException openFailure;
@@ -70,9 +70,10 @@ public final class FigurineAppTest implements FigurineApp.Host {
         throw new AssertionError("Accepted " + code);
     }
 
-    @Override public FigurineApp.Card card(String packageName, File apk) {
+    @Override public FigurineApp.Card card(String packageName, File apk, boolean includeCover) {
         if (apk == null) return alreadyInstalled ? new FigurineApp.Card(packageName, "Installed Nailong", "data:installed") : null;
         parses++;
+        if (includeCover) covers++;
         if (parseEntered != null) {
             parseEntered.countDown();
             await(parseRelease, "The parse was never released");
@@ -84,7 +85,7 @@ public final class FigurineAppTest implements FigurineApp.Host {
         }
         try {
             String declared = Files.readString(apk.toPath());
-            return declared.startsWith("org.agentos.") ? new FigurineApp.Card(declared.strip(), "Nailong", "data:staged") : null;
+            return declared.startsWith("org.agentos.") ? new FigurineApp.Card(declared.strip(), "Nailong", includeCover ? "data:staged" : null) : null;
         } catch (IOException gone) {
             return null;
         }
@@ -265,6 +266,9 @@ public final class FigurineAppTest implements FigurineApp.Host {
         check(views.remind(host, ready, REQUEST).similar(new JSONObject().put("package", PACKAGE).put("reminded", true)),
                 "Reminder reply");
         check(host.events.equals(List.of(REMINDER)), "The reminder names the APK's label");
+        check(host.covers == 0, "An island reminder reads only the label");
+        check("data:staged".equals(views.read(host, ready, REQUEST).optString("coverUri")) && host.covers == 1,
+                "Chat still loads the cover after an island title lookup");
         check(names(ready).equals(STAGED), "Reminding leaves the staged package where the app kit put it");
     }
 
@@ -697,6 +701,13 @@ public final class FigurineAppTest implements FigurineApp.Host {
         fixture.runAll();
         check(host.events.equals(List.of(CANCEL, OPEN)), "Installed while queued: the app opens without asking the installer");
 
+        FigurineAppTest racing = new FigurineAppTest();
+        racing.installedApk = FigurineApp.apk(ready, PACKAGE);
+        racing.installedAfterLookup = 2;
+        fixture.views.view(racing, ready, PACKAGE);
+        fixture.runAll();
+        check(racing.events.equals(List.of(CANCEL, OPEN)), "Install finishing during the queued lookup opens the app");
+        stage(ready, PACKAGE, "thread-1");
         FigurineAppTest late = new FigurineAppTest();
         fixture.views.view(late, ready, PACKAGE);
         Files.delete(FigurineApp.apk(ready, PACKAGE).toPath());

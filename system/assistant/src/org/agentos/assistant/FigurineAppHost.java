@@ -4,6 +4,7 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -12,6 +13,7 @@ import android.content.pm.PackageManager;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.util.Base64;
 import android.util.Log;
 import java.io.File;
@@ -78,7 +80,7 @@ final class FigurineAppHost implements FigurineApp.Host {
         return true;
     }
 
-    @Override public FigurineApp.Card card(String packageName, File apk) {
+    @Override public FigurineApp.Card card(String packageName, File apk, boolean includeCover) {
         PackageManager manager = context.getPackageManager();
         PackageInfo info;
         try {
@@ -90,7 +92,7 @@ final class FigurineAppHost implements FigurineApp.Host {
         ApplicationInfo app = info.applicationInfo;
         // Resources of an uninstalled APK resolve from its own file.
         if (apk != null) app.sourceDir = app.publicSourceDir = apk.getPath();
-        return new FigurineApp.Card(info.packageName, app.loadLabel(manager).toString(), cover(app));
+        return new FigurineApp.Card(info.packageName, app.loadLabel(manager).toString(), includeCover ? cover(app) : null);
     }
 
     private String cover(ApplicationInfo app) {
@@ -152,10 +154,31 @@ final class FigurineAppHost implements FigurineApp.Host {
     }
 
     @Override public LocalAppUpload.Result install(File apk, String owner, String packageName) throws Exception {
-        try (FileChannel staged = FileChannel.open(apk.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
-            return LocalAppUpload.submit((method, arg, extras) -> context.getContentResolver().call(INSTALLER, method, arg, extras),
+        try (FileChannel staged = FileChannel.open(apk.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+             ContentProviderClient installer = connectInstaller()) {
+            return LocalAppUpload.submit(installer::call,
                     staged, owner, packageName, name -> Log.i(TAG, "Waiting for the user to approve " + name));
         }
+    }
+
+    // Android can drop a cached installer on its first call after freezing it. Reconnect only
+    // during the read-only check. Never replay an upload or an approval after a Binder failure.
+    private ContentProviderClient connectInstaller() throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            ContentProviderClient client = context.getContentResolver().acquireUnstableContentProviderClient(INSTALLER);
+            if (client == null) throw new IOException("Local installer unavailable");
+            try {
+                Bundle check = client.call("check", null, null);
+                if (check != null && check.getBoolean("ready")) return client;
+            } catch (DeadObjectException gone) {
+                // The resolver invalidated this client. Acquire the new instance below.
+            } catch (Exception failure) {
+                client.close();
+                throw failure;
+            }
+            client.close();
+        }
+        throw new IOException("Local installer unavailable");
     }
 
     @Override public void open(String packageName) throws IOException {

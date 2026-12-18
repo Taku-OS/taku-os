@@ -118,7 +118,7 @@ final class FigurineApp {
     /** The Android side: island notices, app labels and icons, the installer and the launcher. */
     interface Host {
         /** The card [apk] declares, or the installed app's when [apk] is null; null when there is none. */
-        Card card(String packageName, File apk);
+        Card card(String packageName, File apk, boolean includeCover);
         /** The installed app's version, null when it is not installed. */
         String installedVersion(String packageName);
         /**
@@ -221,6 +221,7 @@ final class FigurineApp {
         String failure;
         Card card;
         Source cardSource;
+        boolean coverRequested;
         long cardReads, cardRead;
 
         Entry(String name) {
@@ -313,34 +314,35 @@ final class FigurineApp {
          * [source]'s card, read only when the last one cached came from elsewhere. A slower read of an
          * older source never replaces what a newer read cached.
          */
-        private Card card(Host host, Entry entry, Source source) {
+        private Card card(Host host, Entry entry, Source source, boolean includeCover) {
             long read;
             synchronized (this) {
-                if (source.equals(entry.cardSource)) return entry.card;
+                if (source.equals(entry.cardSource) && (!includeCover || entry.coverRequested)) return entry.card;
                 read = ++entry.cardReads;
             }
-            Card card = host.card(entry.name, source.apk());
+            Card card = host.card(entry.name, source.apk(), includeCover);
             if (card != null) synchronized (this) {
                 if (read > entry.cardRead) {
                     entry.cardRead = read;
                     entry.cardSource = source;
+                    entry.coverRequested = includeCover;
                     entry.card = card;
                 }
             }
             return card;
         }
 
-        private Card installedCard(Host host, Entry entry) {
+        private Card installedCard(Host host, Entry entry, boolean includeCover) {
             String version = host.installedVersion(entry.name);
-            return version == null ? null : card(host, entry, new Source(null, version));
+            return version == null ? null : card(host, entry, new Source(null, version), includeCover);
         }
 
-        private Card card(Host host, File ready, Entry entry) throws IOException {
-            Card installed = installedCard(host, entry);
+        private Card card(Host host, File ready, Entry entry, boolean includeCover) throws IOException {
+            Card installed = installedCard(host, entry, includeCover);
             if (installed != null) return installed;
             File apk = apk(ready, entry.name);
             Source source = Source.staged(apk);
-            Card staged = source == null ? null : card(host, entry, source);
+            Card staged = source == null ? null : card(host, entry, source, includeCover);
             if (staged != null) {
                 if (!entry.name.equals(staged.packageName())) throw new IOException(MISSING);
                 return staged;
@@ -348,7 +350,7 @@ final class FigurineApp {
             // A View installs the app before it removes the APK: settle whether the APK is gone, then look
             // for the app a last time, so an install finishing in between never reads as missing.
             boolean stillStaged = staged(apk);
-            installed = installedCard(host, entry);
+            installed = installedCard(host, entry, includeCover);
             if (installed != null) return installed;
             throw new IOException(stillStaged ? UNREADABLE : MISSING);
         }
@@ -367,7 +369,7 @@ final class FigurineApp {
                 load(entry, ready);
             }
             if (island(entry) != Island.PENDING || host.installedVersion(name) != null) return skipped;
-            Notice notice = Notice.reminder(card(host, ready, entry).title());
+            Notice notice = Notice.reminder(card(host, ready, entry, false).title());
             synchronized (entry) {
                 long token;
                 synchronized (this) {
@@ -438,7 +440,7 @@ final class FigurineApp {
          */
         JSONObject read(Host host, File ready, JSONObject request) throws Exception {
             Entry entry = entry(FigurinePackage.of(request));
-            Card card = card(host, ready, entry);
+            Card card = card(host, ready, entry, true);
             JSONObject reply = new JSONObject().put("title", card.title());
             synchronized (this) {
                 reply.put("opening", entry.running);
@@ -506,7 +508,11 @@ final class FigurineApp {
                 if (host.installedVersion(name) != null) open(host, name);
                 else {
                     File apk = apk(ready, name);
-                    if (!staged(apk)) throw new IOException(MISSING);
+                    if (!staged(apk)) {
+                        if (host.installedVersion(name) == null) throw new IOException(MISSING);
+                        open(host, name);
+                        return;
+                    }
                     installs.execute(() -> install(host, ready, entry, apk));
                     queued = true;
                 }
@@ -527,7 +533,12 @@ final class FigurineApp {
                     open(host, entry.name);
                     return;
                 }
-                if (!staged(apk)) throw new IOException(MISSING);
+                if (!staged(apk)) {
+                    // A concurrent installer can finish between the lookup and the file check.
+                    if (host.installedVersion(entry.name) == null) throw new IOException(MISSING);
+                    open(host, entry.name);
+                    return;
+                }
                 File ownerFile = ownerFile(ready, entry.name);
                 if (!host.install(apk, owner(ownerFile), entry.name).installed()) return;
                 // The installed app opens even if its staged copy cannot be removed.
@@ -574,7 +585,7 @@ final class FigurineApp {
             }
             if (title == null) {
                 try {
-                    title = card(host, ready, entry).title();
+                    title = card(host, ready, entry, false).title();
                 } catch (IOException unreadable) {
                     // The notice says the figurine without its name.
                 }
