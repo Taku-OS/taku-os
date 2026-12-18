@@ -1,0 +1,481 @@
+package org.agentos.lab;
+
+import java.io.RandomAccessFile;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Drives the production LanPrinter and LanPrinterTools against tooling/printer-sim over loopback: the
+ * network guard, file staging, both protocols, confirmation cards and every refusal the tools promise.
+ */
+public final class LanPrinterHostTest {
+    private static int checks;
+    private static Path root, work, tmp, attachments, staging;
+    private static GeneratedFiles files;
+    private static final BooleanSupplier LIVE = () -> false;
+    private static final String GCODE = "; sliced by a test\nG28 ; home\nG1 X10 Y10 Z0.2 F1500\nM104 S0\n";
+
+    interface Step { void run() throws Exception; }
+
+    private static void check(boolean value, String message) {
+        checks++;
+        if (!value) throw new AssertionError(message);
+    }
+
+    private static LanPrinter.Failure refused(String code, String message, Step step) throws Exception {
+        try {
+            step.run();
+        } catch (LanPrinter.Failure failure) {
+            check(failure.code.equals(code), message + ": expected " + code + ", got " + failure.code + " (" + failure.getMessage() + ")");
+            return failure;
+        }
+        throw new AssertionError(message + ": expected " + code);
+    }
+
+    private static LanPrinter printer(boolean loopback, Set<String> local, long budget, int readTimeoutMs) {
+        return new LanPrinter(files, staging, budget, loopback, () -> local, 2000, readTimeoutMs);
+    }
+
+    private static LanPrinter simPrinter() {
+        return printer(true, Set.of(), LanPrinter.DEFAULT_STAGING_BUDGET, 5000);
+    }
+
+    private static JSONObject target(String host, Object port) throws Exception {
+        return new JSONObject().put("host", host).put("port", port);
+    }
+
+    private static JSONObject file(PrinterSim sim, Path path, String displayName) throws Exception {
+        return target("127.0.0.1", sim.port).put("path", path.toString()).put("display_name", displayName);
+    }
+
+    private static Path write(Path path, String text) throws Exception {
+        Files.writeString(path, text, StandardCharsets.ISO_8859_1);
+        return path;
+    }
+
+    private static String sha256(byte[] data) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+
+    private static long staged() throws Exception {
+        if (!Files.isDirectory(staging)) return 0;
+        try (var children = Files.list(staging)) { return children.count(); }
+    }
+
+    private static void waitFor(PrinterSim sim, String state) throws Exception {
+        long end = System.nanoTime() + 5_000_000_000L;
+        while (System.nanoTime() < end && !sim.state().getString("state").equals(state)) Thread.sleep(50);
+        check(sim.state().getString("state").equals(state), "simulator reaches " + state);
+    }
+
+    // ------------------------------------------------------------------ network guard
+
+    private static void guard() throws Exception {
+        LanPrinter strict = printer(false, Set.of("192.168.50.7", "192.168.50.255"), 1 << 20, 1000);
+        for (String host : List.of("10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.1.50", "192.168.0.0"))
+            check(strict.validateTarget(host, 7125).host().equals(host), "private address accepted: " + host);
+        check(strict.validateTarget("192.168.1.50", 80L).port() == 80, "a Long port is a whole number");
+        check(strict.validateTarget("10.0.0.2", 1).port() == 1 && strict.validateTarget("10.0.0.2", 65535).port() == 65535, "port range ends");
+        Object[] hosts = {"127.0.0.1", "127.1.2.3", "169.254.10.1", "100.64.0.1", "100.127.255.1", "0.0.0.0", "0.1.2.3",
+                "224.0.0.251", "239.255.255.250", "255.255.255.255", "240.0.0.1", "8.8.8.8", "1.1.1.1", "172.15.0.1",
+                "172.32.0.1", "192.169.1.1", "11.0.0.1", "010.0.0.1", "10.0.0.01", "012.1.1.1", "0x0a.0.0.1", "10.1",
+                "10.0.0", "10.0.0.1.5", "10.0.0.256", "10.0.0.999", " 10.0.0.1", "10.0.0.1 ", "printer.local", "localhost",
+                "octopi", "::1", "fe80::1", "[::1]", "::ffff:192.168.1.5", "http://192.168.1.5", "user@192.168.1.5",
+                "192.168.1.5:80", "192.168.1.5/", "", null, 42, "192.168.50.7", "192.168.50.255", "１９２.168.1.5"};
+        for (Object host : hosts)
+            refused("INVALID_TARGET", "refused host " + host, () -> strict.validateTarget(host, 80));
+        for (Object port : new Object[]{0, 65536, -1, "80", 80.5, null, 1L << 33})
+            refused("INVALID_TARGET", "refused port " + port, () -> strict.validateTarget("192.168.1.50", port));
+        LanPrinter blind = new LanPrinter(files, staging, 1 << 20, false, () -> null, 1000, 1000);
+        refused("INVALID_TARGET", "unreadable phone addresses fail closed", () -> blind.validateTarget("192.168.1.50", 80));
+
+        LanPrinter loopback = printer(true, Set.of(), 1 << 20, 1000);
+        check(loopback.validateTarget("127.0.0.1", 7125).host().equals("127.0.0.1"), "the test constructor admits exactly 127.0.0.1");
+        for (String host : List.of("127.0.0.2", "localhost", "127.1"))
+            refused("INVALID_TARGET", "the test constructor still refuses " + host, () -> loopback.validateTarget(host, 7125));
+
+        Set<String> own = LanPrinter.interfaceAddresses();
+        check(own != null && own.contains("127.0.0.1"), "this host's addresses are readable");
+        LanPrinter real = new LanPrinter(files, staging, 1 << 20, false, LanPrinter::interfaceAddresses, 1000, 1000);
+        int ownPrivate = 0;
+        for (String address : own) {
+            String[] parts = address.split("\\.");
+            int a = Integer.parseInt(parts[0]), b = Integer.parseInt(parts[1]);
+            if (a == 10 || a == 172 && b >= 16 && b <= 31 || a == 192 && b == 168) {
+                ownPrivate++;
+                refused("INVALID_TARGET", "this host's own address " + address, () -> real.validateTarget(address, 80));
+            }
+        }
+        System.out.println("LanPrinterHostTest: refused " + ownPrivate + " private address(es) of this host");
+    }
+
+    // ------------------------------------------------------------------ files before any network
+
+    private static void localFiles() throws Exception {
+        LanPrinter offline = printer(false, Set.of(), 1 << 20, 1000);
+        Path stl = write(work.resolve("model.stl"), "solid cube\n facet normal 0 0 1\nendsolid cube\n");
+        JSONObject stlAsGcode = target("192.168.1.50", 7125).put("path", stl.toString()).put("display_name", "cube.gcode");
+        refused("PRINTER_NEEDS_GCODE", "an STL is never printed, whatever display_name says", () -> offline.prepare("print", stlAsGcode, LIVE));
+        Path empty = Files.createFile(work.resolve("empty.gcode"));
+        refused("INVALID_FILE_SIZE", "an empty file is refused", () -> offline.prepare("print", target("192.168.1.50", 7125)
+                .put("path", empty.toString()).put("display_name", ""), LIVE));
+        Path target = write(work.resolve("real.gcode"), GCODE);
+        Path link = Files.createSymbolicLink(work.resolve("link.gcode"), target);
+        refused("PATH_NOT_ALLOWED", "a symbolic link is refused", () -> offline.prepare("print", target("192.168.1.50", 7125)
+                .put("path", link.toString()).put("display_name", ""), LIVE));
+        Path linkedDir = Files.createSymbolicLink(work.resolve("linked"), tmp);
+        write(tmp.resolve("inside.gcode"), GCODE);
+        refused("PATH_NOT_ALLOWED", "a linked directory is refused", () -> offline.prepare("print", target("192.168.1.50", 7125)
+                .put("path", linkedDir.resolve("inside.gcode").toString()).put("display_name", ""), LIVE));
+        Path secret = write(Files.createDirectories(root.resolve("private")).resolve("broker.gcode"), GCODE);
+        for (String path : List.of(secret.toString(), "/etc/hosts", "work/real.gcode", work + "/../private/broker.gcode", work.toString()))
+            refused("PATH_NOT_ALLOWED", "outside the workspace: " + path, () -> offline.prepare("upload", target("192.168.1.50", 7125)
+                    .put("path", path).put("display_name", ""), LIVE));
+        refused("FILE_NOT_FOUND", "a missing file", () -> offline.prepare("upload", target("192.168.1.50", 7125)
+                .put("path", work.resolve("missing.gcode").toString()).put("display_name", ""), LIVE));
+        Path obj = write(work.resolve("model.obj"), "v 0 0 0\n");
+        refused("FILE_TYPE_UNSUPPORTED", "an OBJ is neither G-code nor STL", () -> offline.prepare("upload", target("192.168.1.50", 7125)
+                .put("path", obj.toString()).put("display_name", "model.gcode"), LIVE));
+        Path big = work.resolve("big.gcode");
+        try (RandomAccessFile sparse = new RandomAccessFile(big.toFile(), "rw")) { sparse.setLength(LanPrinter.WORK_FILE_LIMIT + 1); }
+        refused("INVALID_FILE_SIZE", "a workspace file over 100 MB", () -> offline.prepare("upload", target("192.168.1.50", 7125)
+                .put("path", big.toString()).put("display_name", ""), LIVE));
+        Path bigAttachment = attachments.resolve(UUID.randomUUID().toString());
+        try (RandomAccessFile sparse = new RandomAccessFile(bigAttachment.toFile(), "rw")) { sparse.setLength(LanPrinter.ATTACHMENT_LIMIT + 1); }
+        refused("INVALID_FILE_SIZE", "an attachment over 20 MB", () -> offline.prepare("upload", target("192.168.1.50", 7125)
+                .put("path", bigAttachment.toString()).put("display_name", "big.gcode"), LIVE));
+        Path unnamed = write(attachments.resolve(UUID.randomUUID().toString()), GCODE);
+        refused("FILE_TYPE_UNSUPPORTED", "an attachment without display_name has no type", () -> offline.prepare("upload",
+                target("192.168.1.50", 7125).put("path", unnamed.toString()).put("display_name", ""), LIVE));
+        refused("INVALID_ARGUMENT", "unknown arguments are refused", () -> offline.prepare("print", target("192.168.1.50", 7125)
+                .put("path", target.toString()).put("display_name", "").put("api_key", "k"), LIVE));
+        refused("INVALID_ARGUMENT", "missing arguments are refused", () -> offline.prepare("cancel", new JSONObject().put("host", "192.168.1.50"), LIVE));
+        refused("INVALID_TARGET", "the guard runs before any file is read", () -> offline.prepare("print", target("8.8.8.8", 80)
+                .put("path", target.toString()).put("display_name", ""), LIVE));
+        check(staged() == 0, "nothing was staged by refused calls");
+    }
+
+    // ------------------------------------------------------------------ Moonraker
+
+    private static void moonraker() throws Exception {
+        Path model = write(work.resolve("benchy.gcode"), GCODE);
+        byte[] original = Files.readAllBytes(model);
+        try (PrinterSim sim = PrinterSim.start("moonraker", "--print-seconds", "600")) {
+            LanPrinter p = simPrinter();
+            JSONObject probe = p.probe(target("127.0.0.1", sim.port), LIVE);
+            check(probe.getString("protocol").equals("Moonraker") && probe.getString("klippyState").equals("ready"), "probe names Moonraker");
+            check(p.status(target("127.0.0.1", sim.port), LIVE).getString("state").equals("standby"), "status reads standby");
+
+            Path stl = write(work.resolve("cube.stl"), "solid cube\n facet normal 0 0 1\nendsolid cube\n");
+            refused("PRINTER_NEEDS_GCODE", "Moonraker refuses an STL upload before staging", () -> p.prepare("upload", file(sim, stl, ""), LIVE));
+            Path binary = work.resolve("binary.gcode");
+            Files.write(binary, new byte[]{'G', '2', '8', '\n', 0, 1, 2, 3});
+            refused("FILE_NOT_GCODE", "binary data named .gcode", () -> p.prepare("upload", file(sim, binary, ""), LIVE));
+            Path tail = work.resolve("binary-tail.gcode");
+            byte[] text = GCODE.repeat(2000).getBytes(StandardCharsets.US_ASCII);
+            byte[] padded = java.util.Arrays.copyOf(text, text.length + 16);
+            Files.write(tail, padded);
+            refused("FILE_NOT_GCODE", "binary data after the first 64 KB of G-code", () -> p.prepare("upload", file(sim, tail, ""), LIVE));
+            Path prose = write(work.resolve("notes.gcode"), "These are not printer commands.\nJust text.\n");
+            refused("FILE_NOT_GCODE", "text without G-code commands", () -> p.prepare("upload", file(sim, prose, ""), LIVE));
+            check(staged() == 0, "refused content leaves nothing staged");
+
+            LanPrinter.Prepared print = p.prepare("print", file(sim, model, ""), LIVE);
+            check(staged() == 1 && print.staged.sha256.equals(sha256(original)), "print stages a hashed snapshot");
+            check(print.remotePath().equals("gcodes/taku-" + sha256(original).substring(0, 16) + ".gcode"), "a controlled remote name");
+            JSONObject card = PhoneConfirmation.validate(PhoneConfirmation.Origin.STANDARD, LanPrinterTools.card(print));
+            check(card.getJSONArray("fields").length() <= 8 && card.toString().contains(print.remotePath())
+                    && card.toString().contains(print.staged.sha256), "the print card fits STANDARD and names the remote file and hash");
+            Files.writeString(model, GCODE + "G1 X200 ; changed after confirmation\n");
+            check(sim.state().getInt("starts") == 0 && sim.state().getInt("uploads") == 0, "preparing sends nothing to the printer");
+            JSONObject started = print.run(LIVE);
+            print.release();
+            JSONObject stored = sim.state().getJSONObject("files").getJSONObject("taku-" + sha256(original).substring(0, 16) + ".gcode");
+            check(started.getBoolean("started") && stored.getString("sha256").equals(sha256(original)),
+                    "the printer received the snapshot, not the file changed afterwards");
+            check(sim.state().getInt("starts") == 1 && sim.state().getString("state").equals("printing") && staged() == 0,
+                    "one start; the snapshot is released");
+            refused("STALE_TARGET", "a prepared action runs once", () -> print.run(LIVE));
+
+            refused("PRINTER_BUSY", "a busy printer refuses another print before staging", () -> p.prepare("print", file(sim, model, ""), LIVE));
+            check(staged() == 0, "a busy refusal stages nothing");
+
+            // Cancel is bound to the job on the card: a different job by then is never cancelled.
+            LanPrinter.Prepared cancel = p.prepare("cancel", target("127.0.0.1", sim.port), LIVE);
+            JSONObject cancelCard = PhoneConfirmation.validate(PhoneConfirmation.Origin.STANDARD, LanPrinterTools.card(cancel));
+            check(cancelCard.toString().contains("Job 000001") && cancelCard.getString("confirmLabel").equals("Stop print"), "the cancel card names the job");
+            sim.control(new JSONObject().put("action", "finish"));
+            sim.control(new JSONObject().put("action", "start").put("file", print.staged.remoteName()));
+            refused("STALE_TARGET", "a new job of the same file is not the one confirmed", () -> cancel.run(LIVE));
+            check(sim.state().getInt("cancels") == 0, "no cancel reached the printer");
+            LanPrinter.Prepared current = p.prepare("cancel", target("127.0.0.1", sim.port), LIVE);
+            check(current.run(LIVE).getBoolean("cancelRequested") && sim.state().getInt("cancels") == 1
+                    && sim.state().getString("state").equals("cancelled"), "the confirmed job is cancelled once");
+            refused("PRINTER_NOT_PRINTING", "nothing to cancel", () -> p.prepare("cancel", target("127.0.0.1", sim.port), LIVE));
+
+            // The state is checked again under the write lock: a print started at the printer meanwhile wins.
+            LanPrinter.Prepared late = p.prepare("print", file(sim, model, ""), LIVE);
+            sim.control(new JSONObject().put("action", "start").put("file", "external.gcode"));
+            refused("PRINTER_BUSY", "a printer that became busy after the card is not started", () -> late.run(LIVE));
+            late.release();
+            check(sim.state().getInt("starts") == 1, "the late print sent no start");
+            sim.control(new JSONObject().put("action", "finish"));
+
+            sim.control(new JSONObject().put("action", "klippy").put("state", "shutdown"));
+            refused("PRINTER_STATE_UNKNOWN", "Klipper not ready", () -> p.prepare("print", file(sim, model, ""), LIVE));
+            check(p.status(target("127.0.0.1", sim.port), LIVE).getString("state").equals("error"), "status reports a shut-down Klipper as error");
+            sim.control(new JSONObject().put("action", "klippy").put("state", "ready"));
+
+            // Writes to one printer run one at a time: of two prints confirmed together, one starts.
+            LanPrinter.Prepared first = p.prepare("print", file(sim, model, ""), LIVE);
+            LanPrinter.Prepared second = p.prepare("print", file(sim, model, ""), LIVE);
+            CountDownLatch go = new CountDownLatch(1);
+            List<String> outcomes = java.util.Collections.synchronizedList(new ArrayList<>());
+            List<Thread> runners = new ArrayList<>();
+            for (LanPrinter.Prepared prepared : List.of(first, second)) {
+                Thread runner = new Thread(() -> {
+                    try {
+                        go.await();
+                        prepared.run(LIVE);
+                        outcomes.add("started");
+                    } catch (LanPrinter.Failure failure) {
+                        outcomes.add(failure.code);
+                    } catch (Exception unexpected) {
+                        outcomes.add(unexpected.toString());
+                    } finally {
+                        prepared.release();
+                    }
+                });
+                runner.start();
+                runners.add(runner);
+            }
+            go.countDown();
+            for (Thread runner : runners) runner.join(20_000);
+            check(outcomes.contains("started") && outcomes.contains("PRINTER_BUSY") && sim.state().getInt("starts") == 2,
+                    "concurrent prints to one printer run in turn: " + outcomes);
+            check(staged() == 0, "both snapshots are released");
+        }
+
+        try (PrinterSim corrupt = PrinterSim.start("moonraker", "--corrupt-upload")) {
+            LanPrinter p = simPrinter();
+            LanPrinter.Prepared print = p.prepare("print", file(corrupt, model, ""), LIVE);
+            refused("PRINTER_CHECKSUM_MISMATCH", "Moonraker's 422 checksum mismatch stops the print", () -> print.run(LIVE));
+            print.release();
+            check(corrupt.state().getInt("starts") == 0 && corrupt.state().getJSONObject("files").length() == 0, "nothing printed or kept");
+        }
+
+        try (PrinterSim slow = PrinterSim.start("moonraker", "--start-delay", "3")) {
+            LanPrinter p = printer(true, Set.of(), LanPrinter.DEFAULT_STAGING_BUDGET, 1000);
+            LanPrinter.Prepared print = p.prepare("print", file(slow, model, ""), LIVE);
+            LanPrinter.Failure unknown = refused("PRINT_OUTCOME_UNKNOWN", "a start without an answer", () -> print.run(LIVE));
+            print.release();
+            check(unknown.getMessage().contains("printing") && unknown.getMessage().contains("did not retry"), "the one status read is reported");
+            Thread.sleep(3500);
+            check(slow.state().getInt("starts") == 1, "the start was sent exactly once");
+        }
+
+        try (PrinterSim locked = PrinterSim.start("moonraker", "--api-key", "sk-printer-secret-123")) {
+            LanPrinter.Failure auth = refused("PRINTER_AUTH_REQUIRED", "Moonraker 401", () -> simPrinter().probe(target("127.0.0.1", locked.port), LIVE));
+            check(!auth.getMessage().contains("sk-printer-secret") && auth.getMessage().contains("never paste a key"), "the refusal names no key");
+        }
+
+        try (PrinterSim redirect = PrinterSim.start("moonraker", "--redirect-once")) {
+            LanPrinter p = simPrinter();
+            refused("PRINTER_REDIRECT_REFUSED", "a 302 is never followed", () -> p.probe(target("127.0.0.1", redirect.port), LIVE));
+            check(p.probe(target("127.0.0.1", redirect.port), LIVE).getString("protocol").equals("Moonraker"), "later requests are answered");
+        }
+
+        int closed;
+        try (ServerSocket socket = new ServerSocket(0)) { closed = socket.getLocalPort(); }
+        refused("PRINTER_UNREACHABLE", "a closed port", () -> simPrinter().probe(target("127.0.0.1", closed), LIVE));
+        refused("CANCELLED", "a stopped turn contacts nothing", () -> simPrinter().probe(target("127.0.0.1", closed), () -> true));
+    }
+
+    // ------------------------------------------------------------------ OctoPrint
+
+    private static void octoprint() throws Exception {
+        Path model = write(work.resolve("octo.gco"), GCODE + "G1 X20\n");
+        Path cube = write(tmp.resolve("cube.stl"), "solid cube\n facet normal 0 0 1\n  outer loop\n  endloop\n endfacet\nendsolid cube\n");
+        byte[] binary = new byte[84 + 50];
+        binary[80] = 1;
+        Path binaryStl = Files.write(work.resolve("binary.stl"), binary);
+        Path attachment = write(attachments.resolve(UUID.randomUUID().toString()), GCODE);
+        try (PrinterSim sim = PrinterSim.start("octoprint")) {
+            LanPrinter p = simPrinter();
+            check(p.probe(target("127.0.0.1", sim.port), LIVE).getString("protocol").equals("OctoPrint"), "probe names OctoPrint");
+            LanPrinter.Prepared upload = p.prepare("upload", file(sim, model, ""), LIVE);
+            JSONObject uploaded = upload.run(LIVE);
+            upload.release();
+            check(uploaded.getBoolean("verified") && uploaded.getString("remotePath").matches("local/taku-[0-9a-f]{16}[.]gcode"),
+                    "an OctoPrint upload is checked against the remote size and SHA-1");
+            check(sim.state().getInt("starts") == 0, "upload never prints");
+            for (Path stl : List.of(cube, binaryStl)) {
+                LanPrinter.Prepared stlUpload = p.prepare("upload", file(sim, stl, ""), LIVE);
+                JSONObject stored = stlUpload.run(LIVE);
+                stlUpload.release();
+                check(stored.getString("remotePath").endsWith(".stl") && stored.getBoolean("verified"), "OctoPrint keeps an STL as .stl: " + stl.getFileName());
+            }
+            refused("PRINTER_NEEDS_GCODE", "OctoPrint never prints an STL", () -> p.prepare("print", file(sim, cube, ""), LIVE));
+            Path fakeStl = write(work.resolve("fake.stl"), "not a mesh");
+            refused("FILE_NOT_STL", "text that is no STL", () -> p.prepare("upload", file(sim, fakeStl, ""), LIVE));
+
+            LanPrinter.Prepared fromChat = p.prepare("print", file(sim, attachment, "Benchy.GCODE"), LIVE);
+            check(fromChat.staged.name.equals("Benchy.GCODE") && LanPrinterTools.card(fromChat).toString().contains("Benchy.GCODE"),
+                    "an attachment's display name gives its type and is shown on the card");
+            JSONObject started = fromChat.run(LIVE);
+            fromChat.release();
+            check(started.getBoolean("started") && sim.state().getInt("starts") == 1, "OctoPrint selects and prints the verified file");
+            refused("PRINTER_BUSY", "a printing OctoPrint refuses a print", () -> p.prepare("print", file(sim, model, ""), LIVE));
+
+            Thread.sleep(1200);
+            LanPrinter.Prepared cancel = p.prepare("cancel", target("127.0.0.1", sim.port), LIVE);
+            check(PhoneConfirmation.validate(PhoneConfirmation.Origin.STANDARD, LanPrinterTools.card(cancel)).toString().contains("Uploaded"),
+                    "the OctoPrint cancel card names the upload and print time");
+            sim.control(new JSONObject().put("action", "finish"));
+            sim.control(new JSONObject().put("action", "start").put("file", fromChat.staged.remoteName()));
+            refused("STALE_TARGET", "a restarted print of the same file is a different job", () -> cancel.run(LIVE));
+            LanPrinter.Prepared other = p.prepare("cancel", target("127.0.0.1", sim.port), LIVE);
+            sim.control(new JSONObject().put("action", "finish"));
+            sim.control(new JSONObject().put("action", "start").put("file", "external.gcode"));
+            refused("STALE_TARGET", "a different file is a different job", () -> other.run(LIVE));
+            check(sim.state().getInt("cancels") == 0, "no stale cancel reached OctoPrint");
+            LanPrinter.Prepared current = p.prepare("cancel", target("127.0.0.1", sim.port), LIVE);
+            check(current.run(LIVE).getBoolean("cancelRequested") && sim.state().getInt("cancels") == 1, "the current job is cancelled");
+            waitFor(sim, "standby");
+
+            sim.control(new JSONObject().put("action", "connected").put("value", false));
+            check(p.status(target("127.0.0.1", sim.port), LIVE).getString("state").equals("offline"), "a disconnected OctoPrint is offline");
+            refused("PRINTER_STATE_UNKNOWN", "an offline printer cannot print", () -> p.prepare("print", file(sim, model, ""), LIVE));
+        }
+
+        try (PrinterSim noSlicer = PrinterSim.start("octoprint", "--no-slicer")) {
+            LanPrinter.Prepared stl = simPrinter().prepare("upload", file(noSlicer, cube, ""), LIVE);
+            refused("PRINTER_SLICER_UNAVAILABLE", "OctoPrint 415 for an STL", () -> stl.run(LIVE));
+            stl.release();
+        }
+
+        try (PrinterSim corrupt = PrinterSim.start("octoprint", "--corrupt-upload")) {
+            LanPrinter p = simPrinter();
+            LanPrinter.Prepared print = p.prepare("print", file(corrupt, model, ""), LIVE);
+            refused("PRINTER_CHECKSUM_MISMATCH", "a remote SHA-1 that differs stops the print", () -> print.run(LIVE));
+            print.release();
+            LanPrinter.Prepared upload = p.prepare("upload", file(corrupt, model, ""), LIVE);
+            refused("PRINTER_CHECKSUM_MISMATCH", "and fails the upload", () -> upload.run(LIVE));
+            upload.release();
+            check(corrupt.state().getInt("starts") == 0, "the unverified file was never selected for printing");
+        }
+
+        try (PrinterSim locked = PrinterSim.start("octoprint", "--api-key", "octo-secret-key")) {
+            LanPrinter.Failure auth = refused("PRINTER_AUTH_REQUIRED", "OctoPrint 403", () -> simPrinter().status(target("127.0.0.1", locked.port), LIVE));
+            check(!auth.getMessage().contains("octo-secret"), "the refusal names no key");
+        }
+        check(staged() == 0, "every OctoPrint snapshot was released");
+    }
+
+    // ------------------------------------------------------------------ staging budget and cleanup
+
+    private static void stagingLifecycle() throws Exception {
+        Path model = write(work.resolve("budget.gcode"), GCODE.repeat(40));
+        try (PrinterSim sim = PrinterSim.start("moonraker")) {
+            LanPrinter small = printer(true, Set.of(), Files.size(model) + 10, 5000);
+            LanPrinter.Prepared held = small.prepare("upload", file(sim, model, ""), LIVE);
+            refused("STORAGE_FULL", "staged files share one budget", () -> small.prepare("upload", file(sim, model, ""), LIVE));
+            check(staged() == 1, "a refused stage leaves only the held snapshot");
+            small.releaseAll();
+            check(staged() == 0, "releaseAll deletes every snapshot");
+            held.release();
+            LanPrinter.Prepared again = small.prepare("upload", file(sim, model, ""), LIVE);
+            again.release();
+            check(staged() == 0, "released bytes return to the budget exactly once");
+            AtomicReference<Boolean> stop = new AtomicReference<>(false);
+            Path large = write(work.resolve("large.gcode"), GCODE.repeat(200_000));
+            Thread stopper = new Thread(() -> { try { Thread.sleep(5); } catch (InterruptedException ignored) {} stop.set(true); });
+            stopper.start();
+            try {
+                simPrinter().prepare("upload", file(sim, large, ""), stop::get).release();
+            } catch (LanPrinter.Failure stopped) {
+                check(stopped.code.equals("CANCELLED"), "a stopped turn ends staging: " + stopped.code);
+            }
+            stopper.join();
+            check(staged() == 0, "a stopped stage leaves no partial file");
+        }
+        Files.createDirectories(staging);
+        write(staging.resolve("left-over.part"), "x");
+        simPrinter().removeLeftovers();
+        check(staged() == 0, "a starting broker removes staged files a previous process left");
+    }
+
+    // ------------------------------------------------------------------ tool surface
+
+    private static void tools() throws Exception {
+        JSONObject definition = LanPrinterTools.definition();
+        JSONArray tools = definition.getJSONArray("tools");
+        check(definition.getString("name").equals("lan_printer") && tools.length() == 5, "five lan_printer tools");
+        for (int i = 0; i < tools.length(); i++) {
+            JSONObject schema = tools.getJSONObject(i).getJSONObject("inputSchema");
+            check(!schema.getBoolean("additionalProperties")
+                    && schema.getJSONArray("required").length() == schema.getJSONObject("properties").length(),
+                    "strict schema for " + tools.getJSONObject(i).getString("name"));
+            check(!schema.toString().toLowerCase().contains("api_key") && !schema.toString().toLowerCase().contains("apikey"),
+                    "no schema takes an API key");
+        }
+        check(LanPrinterTools.name(new JSONObject().put("tool", "lan_printer.print")).equals("print")
+                && LanPrinterTools.name(new JSONObject().put("tool", "lan_printer__cancel")).equals("cancel")
+                && LanPrinterTools.name(new JSONObject().put("namespace", "lan_printer").put("tool", "status")).equals("status")
+                && LanPrinterTools.name(new JSONObject().put("tool", "lan_printer.delete")).isEmpty()
+                && !LanPrinterTools.handles(new JSONObject().put("tool", "taku_service.call")), "tool names");
+        for (String action : List.of("upload", "print", "cancel")) {
+            check(LanPrinterTools.refusal("readOnly", action) != null, "readOnly refuses " + action);
+            check(LanPrinterTools.refusal("", action) != null, "an unknown mode refuses " + action);
+            check(LanPrinterTools.refusal("ask", action) == null && LanPrinterTools.refusal("full", action) == null, "ask and full allow " + action);
+        }
+        for (String action : List.of("probe", "status"))
+            check(LanPrinterTools.refusal("readOnly", action) == null && !LanPrinterTools.changesPrinter(action), action + " only reads");
+        check(LanPrinterTools.refusal("full", "") != null, "an unknown tool is refused");
+        check(!LanPrinterTools.requiresConfirmation("full", "upload") && LanPrinterTools.requiresConfirmation("ask", "upload"),
+                "upload asks unless the conversation has full permission");
+        for (String mode : List.of("full", "ask"))
+            check(LanPrinterTools.requiresConfirmation(mode, "print") && LanPrinterTools.requiresConfirmation(mode, "cancel"),
+                    "print and cancel always ask in " + mode);
+        check(LanPrinterTools.failure(new RuntimeException(new LanPrinter.Failure("PRINTER_BUSY", "busy"))).equals("PRINTER_BUSY: busy")
+                && LanPrinterTools.failure(new IllegalStateException("raw printer body")).startsWith("PRINTER_ERROR:"),
+                "failures carry codes, never raw errors");
+        check(LanPrinterTools.declined("cancel", false).contains("keeps printing") && LanPrinterTools.declined("print", false).contains("Nothing was sent"),
+                "declining a stop card keeps the print running");
+    }
+
+    public static void main(String[] args) throws Exception {
+        root = Files.createTempDirectory("taku-lan-printer").toRealPath();
+        work = Files.createDirectories(root.resolve("work"));
+        tmp = Files.createDirectories(root.resolve("tmp"));
+        attachments = Files.createDirectories(root.resolve("runtime/composer-attachments"));
+        staging = root.resolve("private/printer-uploads");
+        files = new GeneratedFiles(root, 4, 1 << 20);
+        try {
+            guard();
+            localFiles();
+            moonraker();
+            octoprint();
+            stagingLifecycle();
+            tools();
+            System.out.println("LanPrinterHostTest: " + checks + " checks passed (loopback printer simulator)");
+        } finally {
+            try (var walk = Files.walk(root)) {
+                for (Path path : walk.sorted((a, b) -> b.compareTo(a)).toList()) Files.deleteIfExists(path);
+            }
+        }
+    }
+}

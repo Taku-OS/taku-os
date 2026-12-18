@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""A local-network 3D printer simulator speaking Moonraker or OctoPrint over HTTP (Python 3 stdlib only).
+
+It stands in for a real printer when testing Taku's lan_printer tools on a computer or VM. Files are kept
+in memory, prints advance in real time, and /_sim/* lets a test read counters or change the printer's
+state from outside (as someone at the printer would). It prints "LISTENING <port>" once it accepts
+connections.
+"""
+import argparse
+import hashlib
+import json
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
+
+GCODE = ('.gcode', '.gco', '.g')
+
+
+class Printer:
+    """Printer state shared by all request threads; every access holds `lock`."""
+
+    def __init__(self, args):
+        self.args = args
+        self.lock = threading.Lock()
+        self.files = {}
+        self.job = None
+        self.history = []
+        self.state = 'standby'
+        self.klippy = 'ready'
+        self.connected = True
+        self.starts = self.cancels = self.uploads = 0
+        self.redirect_pending = args.redirect_once
+
+    def advance(self):
+        """A running print completes once it has printed for --print-seconds."""
+        job = self.job
+        if job and self.state == 'printing' and time.monotonic() - job['resumed'] + job['printed'] >= self.args.print_seconds:
+            self.finish('complete')
+
+    def finish(self, outcome):
+        job = self.job
+        if job:
+            job['printed'] = self.print_time()
+            job['status'] = 'completed' if outcome == 'complete' else 'cancelled'
+            job['end_time'] = time.time()
+        self.state = outcome if self.args.mode == 'moonraker' else 'standby'
+        self.job = None
+
+    def print_time(self):
+        job = self.job
+        if not job:
+            return 0
+        running = time.monotonic() - job['resumed'] if self.state == 'printing' else 0
+        return job['printed'] + running
+
+    def start(self, name, by_api=True):
+        """Starts a print: through the API, or (by_api False) at the printer itself."""
+        stored = self.files[name]
+        self.job = {
+            'job_id': '%06X' % (len(self.history) + 1), 'filename': name, 'status': 'in_progress',
+            'start_time': time.time(), 'end_time': None, 'printed': 0.0, 'resumed': time.monotonic(),
+            'size': stored['size'], 'date': stored['date'],
+        }
+        self.history.insert(0, self.job)
+        self.state = 'printing'
+        if by_api:
+            self.starts += 1
+
+    def store(self, name, data):
+        if self.args.corrupt_upload and data:
+            data = bytes([data[0] ^ 0xFF]) + data[1:]
+        self.files[name] = {
+            'data': data, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
+            'sha1': hashlib.sha1(data).hexdigest(), 'date': int(time.time()),
+        }
+        self.uploads += 1
+        return self.files[name]
+
+    def snapshot(self):
+        return {
+            'mode': self.args.mode, 'state': self.state, 'klippy': self.klippy, 'connected': self.connected,
+            'starts': self.starts, 'cancels': self.cancels, 'uploads': self.uploads,
+            'job': None if not self.job else {k: self.job[k] for k in ('job_id', 'filename', 'start_time')},
+            'files': {name: {k: f[k] for k in ('size', 'sha256', 'sha1')} for name, f in self.files.items()},
+        }
+
+
+def multipart(body, content_type):
+    match = re.search(r'boundary="?([^";]+)"?', content_type or '')
+    if not match:
+        raise ValueError('multipart boundary missing')
+    delimiter = b'--' + match.group(1).encode('ascii')
+    fields, files = {}, {}
+    for part in body.split(delimiter)[1:]:
+        if part.startswith(b'--'):
+            break
+        part = part[2:] if part.startswith(b'\r\n') else part
+        head, _, data = part.partition(b'\r\n\r\n')
+        data = data[:-2] if data.endswith(b'\r\n') else data
+        disposition = next((line for line in head.decode('utf-8').split('\r\n')
+                            if line.lower().startswith('content-disposition:')), '')
+        name = re.search(r'\bname="([^"]*)"', disposition)
+        filename = re.search(r'\bfilename="([^"]*)"', disposition)
+        if not name:
+            raise ValueError('multipart part without a name')
+        if filename:
+            files[name.group(1)] = (filename.group(1), data)
+        else:
+            fields[name.group(1)] = data.decode('utf-8')
+    return fields, files
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    printer: Printer = None
+
+    def log_message(self, fmt, *args):
+        if self.printer.args.verbose:
+            sys.stderr.write('printer-sim: ' + (fmt % args) + '\n')
+
+    # ---- plumbing
+
+    def reply(self, status, body=None):
+        data = b'' if body is None else json.dumps(body).encode('utf-8')
+        self.send_response(status)
+        if body is not None:
+            self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        # A refused request may leave its body unread: never reuse the connection.
+        self.send_header('Connection', 'close')
+        self.close_connection = True
+        self.end_headers()
+        self.wfile.write(data)
+
+    def moonraker_error(self, status, message):
+        self.reply(status, {'error': {'code': status, 'message': message}})
+
+    def body(self):
+        length = int(self.headers.get('Content-Length') or 0)
+        return self.rfile.read(length) if length else b''
+
+    def json_body(self):
+        raw = self.body()
+        return json.loads(raw) if raw else {}
+
+    def handle_any(self, method):
+        url = urlsplit(self.path)
+        path, query = unquote(url.path), parse_qs(url.query, keep_blank_values=True)
+        printer = self.printer
+        if path.startswith('/_sim/'):
+            return self.control(method, path)
+        with printer.lock:
+            redirect, printer.redirect_pending = printer.redirect_pending, False
+        if redirect:
+            self.send_response(302)
+            self.send_header('Location', 'http://198.51.100.7/elsewhere')
+            self.send_header('Content-Length', '0')
+            self.send_header('Connection', 'close')
+            self.close_connection = True
+            self.end_headers()
+            return None
+        key = printer.args.api_key
+        if key and self.headers.get('X-Api-Key') != key:
+            return self.reply(401 if printer.args.mode == 'moonraker' else 403, {'error': 'Unauthorized'})
+        routes = MOONRAKER if printer.args.mode == 'moonraker' else OCTOPRINT
+        for route_method, pattern, action in routes:
+            match = re.fullmatch(pattern, path)
+            if route_method == method and match:
+                return action(self, query, *match.groups())
+        return self.reply(404, {'error': 'Not found'})
+
+    def do_GET(self):
+        self.handle_any('GET')
+
+    def do_POST(self):
+        self.handle_any('POST')
+
+    def control(self, method, path):
+        printer = self.printer
+        with printer.lock:
+            printer.advance()
+            if method == 'GET' and path == '/_sim/state':
+                return self.reply(200, printer.snapshot())
+            if method != 'POST' or path != '/_sim/control':
+                return self.reply(404, {'error': 'Not found'})
+            command = self.json_body()
+            action = command.get('action')
+            if action == 'start':
+                name = command.get('file') or 'external.gcode'
+                if name not in printer.files:
+                    data = b'G28\nG1 X10\n'
+                    printer.files[name] = {'data': data, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
+                                           'sha1': hashlib.sha1(data).hexdigest(), 'date': int(time.time())}
+                printer.start(name, by_api=False)
+            elif action == 'finish':
+                printer.finish('complete')
+            elif action == 'klippy':
+                printer.klippy = command['state']
+            elif action == 'connected':
+                printer.connected = bool(command['value'])
+            else:
+                return self.reply(400, {'error': 'Unknown control action'})
+            return self.reply(200, printer.snapshot())
+
+    # ---- Moonraker
+
+    def mr_server_info(self, query):
+        with self.printer.lock:
+            self.reply(200, {'result': {'klippy_connected': True, 'klippy_state': self.printer.klippy,
+                                        'components': ['file_manager', 'history'], 'moonraker_version': 'v0.9.3-sim',
+                                        'api_version': [1, 5, 0]}})
+
+    def mr_printer_info(self, query):
+        with self.printer.lock:
+            self.reply(200, {'result': {'state': self.printer.klippy, 'state_message': 'Printer is ' + self.printer.klippy,
+                                        'hostname': 'printer-sim', 'software_version': 'v0.12.0-sim'}})
+
+    def mr_objects(self, query):
+        printer = self.printer
+        with printer.lock:
+            printer.advance()
+            job = printer.job
+            status = {}
+            if 'print_stats' in query:
+                status['print_stats'] = {'state': printer.state, 'filename': job['filename'] if job else '',
+                                         'print_duration': printer.print_time(), 'total_duration': printer.print_time()}
+            if 'virtual_sdcard' in query:
+                progress = min(1.0, printer.print_time() / printer.args.print_seconds) if job else 0.0
+                status['virtual_sdcard'] = {'progress': progress, 'is_active': printer.state == 'printing'}
+            self.reply(200, {'result': {'eventtime': time.monotonic(), 'status': status}})
+
+    def mr_history(self, query):
+        printer = self.printer
+        with printer.lock:
+            printer.advance()
+            limit = int(query.get('limit', ['50'])[0])
+            jobs = [{k: job[k] for k in ('job_id', 'filename', 'status', 'start_time', 'end_time')}
+                    for job in printer.history[:limit]]
+            self.reply(200, {'result': {'count': len(printer.history), 'jobs': jobs}})
+
+    def mr_upload(self, query):
+        printer = self.printer
+        try:
+            fields, files = multipart(self.body(), self.headers.get('Content-Type'))
+        except ValueError as error:
+            return self.moonraker_error(400, str(error))
+        if 'file' not in files or fields.get('root', 'gcodes') != 'gcodes':
+            return self.moonraker_error(400, 'A gcodes file upload is required')
+        name, data = files['file']
+        if not name.lower().endswith(GCODE):
+            return self.moonraker_error(400, 'Invalid file extension for the gcodes root')
+        with printer.lock:
+            stored = printer.store(name, data)
+            if 'checksum' in fields and fields['checksum'] != stored['sha256']:
+                del printer.files[name]
+                return self.moonraker_error(422, 'File checksum mismatch')
+            self.reply(201, {'result': {'item': {'path': name, 'root': 'gcodes', 'size': stored['size']},
+                                        'print_started': False, 'action': 'create_file'}})
+
+    def mr_start(self, query):
+        printer = self.printer
+        body = self.json_body()
+        name = body.get('filename') or query.get('filename', [''])[0]
+        with printer.lock:
+            printer.advance()
+            if name not in printer.files:
+                return self.moonraker_error(404, 'File does not exist')
+            if printer.klippy != 'ready' or printer.state in ('printing', 'paused'):
+                return self.moonraker_error(409, 'Printer is busy')
+            printer.start(name)
+        time.sleep(printer.args.start_delay)
+        self.reply(200, {'result': 'ok'})
+
+    def mr_cancel(self, query):
+        printer = self.printer
+        self.body()
+        with printer.lock:
+            printer.advance()
+            if printer.state not in ('printing', 'paused'):
+                return self.moonraker_error(409, 'No print in progress')
+            printer.finish('cancelled')
+            printer.cancels += 1
+        time.sleep(printer.args.start_delay)
+        self.reply(200, {'result': 'ok'})
+
+    # ---- OctoPrint
+
+    def op_version(self, query):
+        self.reply(200, {'api': '0.1', 'server': '1.10.3', 'text': 'OctoPrint 1.10.3 (sim)'})
+
+    def op_flags(self):
+        state = self.printer.state
+        return {'operational': True, 'printing': state == 'printing', 'paused': state == 'paused', 'pausing': False,
+                'cancelling': False, 'error': False, 'closedOrError': False, 'ready': state == 'standby',
+                'sdReady': False, 'finishing': False, 'resuming': False}
+
+    def op_text(self):
+        return {'printing': 'Printing', 'paused': 'Paused'}.get(self.printer.state, 'Operational')
+
+    def op_printer(self, query):
+        printer = self.printer
+        with printer.lock:
+            printer.advance()
+            if not printer.connected:
+                return self.reply(409, {'error': 'Printer is not operational'})
+            self.reply(200, {'state': {'text': self.op_text(), 'flags': self.op_flags()}, 'temperature': {}})
+
+    def op_job(self, query):
+        printer = self.printer
+        with printer.lock:
+            printer.advance()
+            if not printer.connected:
+                return self.reply(200, {'job': {'file': {'name': None}}, 'progress': {}, 'state': 'Offline'})
+            job = printer.job
+            if not job:
+                return self.reply(200, {'job': {'file': {'name': None, 'path': None, 'origin': None, 'date': None}},
+                                        'progress': {'completion': None, 'printTime': None}, 'state': 'Operational'})
+            printed = printer.print_time()
+            self.reply(200, {'job': {'file': {'name': job['filename'], 'path': job['filename'], 'origin': 'local',
+                                              'date': job['date'], 'size': job['size']}},
+                             'progress': {'completion': min(100.0, 100 * printed / printer.args.print_seconds),
+                                          'printTime': int(printed), 'printTimeLeft': None},
+                             'state': self.op_text()})
+
+    def op_upload(self, query):
+        printer = self.printer
+        try:
+            fields, files = multipart(self.body(), self.headers.get('Content-Type'))
+        except ValueError as error:
+            return self.reply(400, {'error': str(error)})
+        if 'file' not in files:
+            return self.reply(400, {'error': 'No file included'})
+        name, data = files['file']
+        lower = name.lower()
+        if not lower.endswith(GCODE + ('.stl',)) or lower.endswith('.stl') and printer.args.no_slicer:
+            return self.reply(415, {'error': 'Could not upload the file, unsupported type or no slicer'})
+        with printer.lock:
+            printer.advance()
+            if fields.get('print') == 'true' and printer.state in ('printing', 'paused'):
+                return self.reply(409, {'error': 'Printer is busy'})
+            printer.store(name, data)
+            self.reply(201, {'done': True, 'files': {'local': {'name': name, 'origin': 'local', 'path': name}}})
+
+    def op_file(self, query, name):
+        printer = self.printer
+        with printer.lock:
+            stored = printer.files.get(name)
+            if not stored:
+                return self.reply(404, {'error': 'File not found'})
+            self.reply(200, {'name': name, 'display': name, 'path': name, 'origin': 'local', 'size': stored['size'],
+                             'hash': stored['sha1'], 'date': stored['date'],
+                             'type': 'model' if name.lower().endswith('.stl') else 'machinecode'})
+
+    def op_file_command(self, query, name):
+        printer = self.printer
+        command = self.json_body()
+        with printer.lock:
+            printer.advance()
+            if name not in printer.files:
+                return self.reply(404, {'error': 'File not found'})
+            if command.get('command') != 'select':
+                return self.reply(400, {'error': 'Unknown command'})
+            if name.lower().endswith('.stl') or printer.state in ('printing', 'paused') or not printer.connected:
+                return self.reply(409, {'error': 'Printer is not operational or the file cannot be printed'})
+            if command.get('print'):
+                printer.start(name)
+        time.sleep(printer.args.start_delay)
+        self.reply(204)
+
+    def op_job_command(self, query):
+        printer = self.printer
+        command = self.json_body()
+        with printer.lock:
+            printer.advance()
+            if command.get('command') != 'cancel':
+                return self.reply(400, {'error': 'Unknown command'})
+            if printer.state not in ('printing', 'paused'):
+                return self.reply(409, {'error': 'Printer is not printing'})
+            printer.finish('cancelled')
+            printer.cancels += 1
+        time.sleep(printer.args.start_delay)
+        self.reply(204)
+
+
+MOONRAKER = [
+    ('GET', r'/server/info', Handler.mr_server_info),
+    ('GET', r'/printer/info', Handler.mr_printer_info),
+    ('GET', r'/printer/objects/query', Handler.mr_objects),
+    ('GET', r'/server/history/list', Handler.mr_history),
+    ('POST', r'/server/files/upload', Handler.mr_upload),
+    ('POST', r'/printer/print/start', Handler.mr_start),
+    ('POST', r'/printer/print/cancel', Handler.mr_cancel),
+]
+OCTOPRINT = [
+    ('GET', r'/api/version', Handler.op_version),
+    ('GET', r'/api/printer', Handler.op_printer),
+    ('GET', r'/api/job', Handler.op_job),
+    ('POST', r'/api/files/local', Handler.op_upload),
+    ('GET', r'/api/files/local/([^/]+)', Handler.op_file),
+    ('POST', r'/api/files/local/([^/]+)', Handler.op_file_command),
+    ('POST', r'/api/job', Handler.op_job_command),
+]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--mode', choices=('moonraker', 'octoprint'), required=True)
+    parser.add_argument('--host', default='127.0.0.1', help='address to listen on (default 127.0.0.1)')
+    parser.add_argument('--port', type=int, default=0, help='port to listen on (default: any free port)')
+    parser.add_argument('--api-key', default='', help='require this X-Api-Key (Moonraker answers 401, OctoPrint 403)')
+    parser.add_argument('--no-slicer', action='store_true', help='OctoPrint refuses STL uploads with 415')
+    parser.add_argument('--redirect-once', action='store_true', help='answer the first API request with a 302')
+    parser.add_argument('--corrupt-upload', action='store_true', help='store each upload with its first byte flipped')
+    parser.add_argument('--start-delay', type=float, default=0, help='seconds to wait before answering start/cancel')
+    parser.add_argument('--print-seconds', type=float, default=600, help='how long a print runs before it completes')
+    parser.add_argument('--verbose', action='store_true', help='log each request to stderr')
+    args = parser.parse_args(argv)
+
+    Handler.printer = Printer(args)
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server.daemon_threads = True
+    print('LISTENING %d' % server.server_address[1], flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == '__main__':
+    main()

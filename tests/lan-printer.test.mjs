@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {createInterface} from 'node:readline';
+import test from 'node:test';
+import {fileURLToPath} from 'node:url';
+
+// The protocol contract tooling/printer-sim keeps for the lan_printer host tests: each test starts its own
+// simulator on a free loopback port and stops it, so tests run in any order and in parallel.
+const simulator = fileURLToPath(new URL('../tooling/printer-sim/printer_sim.py', import.meta.url));
+const GCODE = 'G28\nG1 X10 Y10 F1500\n';
+
+async function printer(t, mode, ...options) {
+  const child = spawn('python3', ['-B', simulator, '--mode', mode, '--port', '0', ...options], {stdio: ['ignore', 'pipe', 'inherit']});
+  t.after(() => new Promise(resolve => {
+    if (child.exitCode !== null) return resolve();
+    child.once('exit', resolve);
+    child.kill();
+  }));
+  const lines = createInterface({input: child.stdout});
+  const first = await new Promise((resolve, reject) => {
+    lines.once('line', resolve);
+    child.once('exit', code => reject(new Error(`simulator exited ${code}`)));
+  });
+  lines.close();
+  const port = Number(/^LISTENING (\d+)$/.exec(first)?.[1]);
+  assert.ok(port > 0, first);
+  const base = `http://127.0.0.1:${port}`;
+  const call = async (method, path, {json, form, headers = {}} = {}) => {
+    const response = await fetch(base + path, {
+      method, redirect: 'manual', headers: json ? {'Content-Type': 'application/json', ...headers} : headers,
+      body: json ? JSON.stringify(json) : form,
+    });
+    const text = await response.text();
+    return {status: response.status, headers: response.headers, body: text ? JSON.parse(text) : null};
+  };
+  return {call, state: async () => (await call('GET', '/_sim/state')).body, control: json => call('POST', '/_sim/control', {json})};
+}
+
+function upload(name, text, fields = {}) {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) form.append(key, value);
+  form.append('file', new Blob([text]), name);
+  return form;
+}
+
+const sha256 = text => createHash('sha256').update(text).digest('hex');
+const sha1 = text => createHash('sha1').update(text).digest('hex');
+
+test('Moonraker: info, checksum-verified upload, start, busy and cancel', async t => {
+  const sim = await printer(t, 'moonraker');
+  const info = await sim.call('GET', '/server/info');
+  assert.equal(info.status, 200);
+  assert.equal(info.body.result.klippy_state, 'ready');
+  assert.equal((await sim.call('GET', '/printer/info')).body.result.state, 'ready');
+
+  const wrong = await sim.call('POST', '/server/files/upload', {form: upload('a.gcode', GCODE, {root: 'gcodes', checksum: '0'.repeat(64)})});
+  assert.equal(wrong.status, 422);
+  assert.deepEqual(Object.keys((await sim.state()).files), []);
+  const stl = await sim.call('POST', '/server/files/upload', {form: upload('a.stl', 'solid x', {root: 'gcodes'})});
+  assert.equal(stl.status, 400);
+
+  const stored = await sim.call('POST', '/server/files/upload', {form: upload('taku-a.gcode', GCODE, {root: 'gcodes', checksum: sha256(GCODE)})});
+  assert.equal(stored.status, 201);
+  assert.equal(stored.body.result.item.path, 'taku-a.gcode');
+  assert.equal((await sim.state()).files['taku-a.gcode'].sha256, sha256(GCODE));
+
+  assert.equal((await sim.call('POST', '/printer/print/start', {json: {filename: 'taku-a.gcode'}})).status, 200);
+  const query = await sim.call('GET', '/printer/objects/query?print_stats&virtual_sdcard');
+  assert.equal(query.body.result.status.print_stats.state, 'printing');
+  assert.equal(query.body.result.status.print_stats.filename, 'taku-a.gcode');
+  const history = (await sim.call('GET', '/server/history/list?limit=1&order=desc')).body.result.jobs[0];
+  assert.equal(history.status, 'in_progress');
+  assert.equal(history.job_id, '000001');
+  assert.equal((await sim.call('POST', '/printer/print/start', {json: {filename: 'taku-a.gcode'}})).status, 409);
+
+  assert.equal((await sim.call('POST', '/printer/print/cancel', {json: {}})).status, 200);
+  assert.equal((await sim.call('GET', '/printer/objects/query?print_stats')).body.result.status.print_stats.state, 'cancelled');
+  assert.equal((await sim.call('POST', '/printer/print/cancel', {json: {}})).status, 409);
+  const state = await sim.state();
+  assert.equal(state.starts, 1);
+  assert.equal(state.cancels, 1);
+});
+
+test('Moonraker prints complete on their own', async t => {
+  const sim = await printer(t, 'moonraker', '--print-seconds', '0.3');
+  await sim.call('POST', '/server/files/upload', {form: upload('quick.gcode', GCODE, {root: 'gcodes'})});
+  await sim.call('POST', '/printer/print/start', {json: {filename: 'quick.gcode'}});
+  await new Promise(resolve => setTimeout(resolve, 500));
+  assert.equal((await sim.call('GET', '/printer/objects/query?print_stats')).body.result.status.print_stats.state, 'complete');
+  assert.equal((await sim.call('GET', '/server/history/list?limit=1')).body.result.jobs[0].status, 'completed');
+});
+
+test('OctoPrint: version, upload metadata with SHA-1, select and print, busy and cancel', async t => {
+  const sim = await printer(t, 'octoprint');
+  const version = await sim.call('GET', '/api/version');
+  assert.equal(version.body.api, '0.1');
+  assert.equal((await sim.call('GET', '/api/printer')).body.state.text, 'Operational');
+  assert.equal((await sim.call('GET', '/api/job')).body.state, 'Operational');
+
+  const stored = await sim.call('POST', '/api/files/local', {form: upload('taku-b.gcode', GCODE, {select: 'false', print: 'false'})});
+  assert.equal(stored.status, 201);
+  const metadata = await sim.call('GET', '/api/files/local/taku-b.gcode');
+  assert.equal(metadata.body.size, GCODE.length);
+  assert.equal(metadata.body.hash, sha1(GCODE));
+  assert.equal((await sim.call('GET', '/api/files/local/missing.gcode')).status, 404);
+  assert.equal((await sim.call('POST', '/api/files/local', {form: upload('model.stl', 'solid x\n facet')})).status, 201);
+  assert.equal((await sim.call('POST', '/api/files/local/model.stl', {json: {command: 'select', print: true}})).status, 409);
+
+  assert.equal((await sim.call('POST', '/api/files/local/taku-b.gcode', {json: {command: 'select', print: true}})).status, 204);
+  const job = (await sim.call('GET', '/api/job')).body;
+  assert.equal(job.state, 'Printing');
+  assert.equal(job.job.file.path, 'taku-b.gcode');
+  assert.equal(typeof job.progress.printTime, 'number');
+  assert.equal((await sim.call('GET', '/api/printer')).body.state.flags.printing, true);
+  assert.equal((await sim.call('POST', '/api/files/local/taku-b.gcode', {json: {command: 'select', print: true}})).status, 409);
+
+  assert.equal((await sim.call('POST', '/api/job', {json: {command: 'cancel'}})).status, 204);
+  assert.equal((await sim.call('GET', '/api/job')).body.state, 'Operational');
+  assert.equal((await sim.call('POST', '/api/job', {json: {command: 'cancel'}})).status, 409);
+  assert.equal((await sim.state()).starts, 1);
+});
+
+test('OctoPrint without a slicer refuses STL with 415; a disconnected printer answers 409', async t => {
+  const sim = await printer(t, 'octoprint', '--no-slicer');
+  assert.equal((await sim.call('POST', '/api/files/local', {form: upload('model.stl', 'solid x')})).status, 415);
+  assert.equal((await sim.call('POST', '/api/files/local', {form: upload('part.gco', GCODE)})).status, 201);
+  await sim.control({action: 'connected', value: false});
+  assert.equal((await sim.call('GET', '/api/printer')).status, 409);
+});
+
+test('a corrupting printer stores different bytes: Moonraker 422, OctoPrint a different SHA-1', async t => {
+  const moonraker = await printer(t, 'moonraker', '--corrupt-upload');
+  const refused = await moonraker.call('POST', '/server/files/upload', {form: upload('c.gcode', GCODE, {root: 'gcodes', checksum: sha256(GCODE)})});
+  assert.equal(refused.status, 422);
+  const octoprint = await printer(t, 'octoprint', '--corrupt-upload');
+  await octoprint.call('POST', '/api/files/local', {form: upload('c.gcode', GCODE)});
+  assert.notEqual((await octoprint.call('GET', '/api/files/local/c.gcode')).body.hash, sha1(GCODE));
+});
+
+test('API keys: Moonraker answers 401 and OctoPrint 403 without the key', async t => {
+  const moonraker = await printer(t, 'moonraker', '--api-key', 'k1');
+  assert.equal((await moonraker.call('GET', '/server/info')).status, 401);
+  assert.equal((await moonraker.call('GET', '/server/info', {headers: {'X-Api-Key': 'k1'}})).status, 200);
+  const octoprint = await printer(t, 'octoprint', '--api-key', 'k2');
+  assert.equal((await octoprint.call('GET', '/api/version')).status, 403);
+  assert.equal((await octoprint.call('GET', '/api/version', {headers: {'X-Api-Key': 'wrong'}})).status, 403);
+});
+
+test('--redirect-once answers the first request with a 302 elsewhere, then serves normally', async t => {
+  const sim = await printer(t, 'moonraker', '--redirect-once');
+  const first = await sim.call('GET', '/server/info');
+  assert.equal(first.status, 302);
+  assert.match(first.headers.get('location'), /^http:\/\/198\.51\.100\.7\//);
+  assert.equal((await sim.call('GET', '/server/info')).status, 200);
+});
+
+test('a print started at the printer is a new job, and not counted as an API start', async t => {
+  const sim = await printer(t, 'moonraker');
+  await sim.control({action: 'start', file: 'external.gcode'});
+  await sim.control({action: 'finish'});
+  await sim.control({action: 'start', file: 'external.gcode'});
+  const jobs = (await sim.call('GET', '/server/history/list?limit=2')).body.result.jobs;
+  assert.deepEqual(jobs.map(job => job.job_id), ['000002', '000001']);
+  assert.equal((await sim.state()).starts, 0);
+});
