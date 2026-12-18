@@ -42,8 +42,11 @@ internal open class HandoffNode(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val view = MutableStateFlow(HandoffState())
     val state = view.asStateFlow()
-    /** Alone, or the one holding control. A member that is not the holder never acts. */
-    val canAct: Boolean get() = control?.acting ?: true
+    /**
+     * May touch this phone's own screen: alone, the holder while its own screen is the one in use, or the phone
+     * the holder operates. A member that is neither never acts.
+     */
+    val canAct: Boolean get() = body.here || ((control?.acting ?: true) && !body.away)
 
     /** Null accepts. Anything else is the short reason this device cannot take over, see [refusalText]. */
     var onPrepare: ((String, String) -> String?)? = null
@@ -76,6 +79,23 @@ internal open class HandoffNode(
     internal var slot = -1
         private set
     internal val members: Set<String> get() = links.keys.toSet()
+
+    /** Which phone the model sees and operates, while the holder keeps the one connection. See [BodyHub]. */
+    internal val body = BodyHub(this, scope, platform)
+    internal val selfId: String get() = localId
+    /** This device holds control, Live is on and it is fit to use it. */
+    internal val holding: Boolean get() = control?.let { it.holder == localId && !it.paused && it.acting } == true
+    /** A transfer of control itself is under way. */
+    internal val moving: Boolean get() = control?.let { it.busy || it.awaitingListener } == true || revoking
+    /** [id] holds control, Live is on and it is linked to this device. */
+    internal fun heldBy(id: String): Boolean = id in links && control?.let { it.holder == id && !it.paused } == true
+    internal fun phoneLinked(id: String): Boolean = links[id]?.let { it.phone != null && it.peer != null } == true
+    internal fun slotOf(id: String): Int = links[id]?.peer?.slot ?: -1
+    internal fun stamped(msg: JSONObject): JSONObject = control?.stamp(msg) ?: msg
+    /** [msg] is about this group and this term. */
+    internal fun current(msg: JSONObject): Boolean =
+        control?.let { msg.optString("group") == it.group && msg.optInt("epoch") == it.term } == true
+    internal fun claimAnswered() { control?.claimAnswered() }
     internal val revoking: Boolean get() = revocation?.isActive == true
     internal val ready: Boolean get() = links.isNotEmpty() &&
         links.all { (id, link) -> link.neighbors == members - id + localId }
@@ -438,6 +458,8 @@ internal open class HandoffNode(
                 if (moved) announce() else repair()
             }
             "bridge", "offer", "dial" -> introduce(peer.id, msg)
+            // Between phones only. The Mac neither sends nor is sent these.
+            "embody", "embodied", "disembody" -> if (link.phone != null) body.receive(peer.id, msg)
             else -> control?.receive(peer.id, msg)
         }
     }
@@ -499,6 +521,8 @@ internal open class HandoffNode(
         links.size + pending.size < 3 && pending.none { it.expected == id }
 
     internal fun publish(error: String = view.value.error) {
+        // A body exists only under the holder that asked for it, and while the two are linked.
+        body.check()
         val current = control
         val connected = links.isNotEmpty()
         // Without a group this device is on its own. With one, its role holds even while every link is down.
@@ -510,6 +534,7 @@ internal open class HandoffNode(
         view.value = view.value.copy(
             connected = connected, peer = peer?.name.orEmpty(), peers = peers,
             role = role, ownerId = owner, meshReady = ready, selfSlot = slot,
+            bodyId = body.bodyId, bodyAsked = body.asking,
             takingOver = current?.owing == true && role == "host",
             holderLost = current?.orphaned == true && role == "transferring",
             error = error,
@@ -542,12 +567,24 @@ internal open class HandoffNode(
         }
     }
 
-    fun transfer(app: String = "", context: String = "", targetId: String? = null): Boolean =
-        control?.transfer(app, context, targetId) == true
+    /**
+     * The user wants another device to be the one in use. Between phones only the body moves and the holder keeps
+     * listening. Otherwise control itself moves, and the phone that was operated is let go first.
+     */
+    fun transfer(app: String = "", context: String = "", targetId: String? = null): Boolean {
+        val to = targetId ?: members.singleOrNull()
+        if (to != null) {
+            body.switchTo(to, app, context)?.let { return it }
+            if (body.away) body.home("control_moving")
+        }
+        return control?.transfer(app, context, targetId) == true
+    }
 
     /** Ask for control here. An old refusal must not read as the answer to this request. */
     fun reclaim() {
         if (view.value.error.isNotEmpty()) publish("")
+        // This phone listens already and another one is being operated: the user wants this screen back.
+        if (holding && body.away) return body.home("switched_back")
         control?.reclaim()
     }
     fun result(ok: Boolean) { control?.result(ok) }
@@ -570,6 +607,7 @@ internal open class HandoffNode(
     fun disable() {
         // Leaving as an idle witness does not interrupt a transfer between the
         // remaining devices. A local Live session is always closed on departure.
+        body.dispose()
         val current = control
         if (view.value.enabled) journal.note("disabled", "role" to current?.role, "links" to links.size)
         when {

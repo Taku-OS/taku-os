@@ -339,6 +339,14 @@ internal class MeshControl(
         }
     }
 
+    /** The holder answered a request for control in another way, by making this device the body. */
+    fun claimAnswered() {
+        if (claim == null) return
+        claim?.cancel()
+        claim = null
+        log("reclaim_answered", "how" to "body")
+    }
+
     private fun valid(app: String, context: String) = app.length <= 80 && context.length <= 1500 &&
         app.none { it.code < 32 }
 
@@ -691,7 +699,14 @@ internal class MeshControl(
         if (type == "revert") return reverted(from, msg)
         if (msg.optInt("epoch") != term) return
         when (type) {
-            "reclaim" -> if (self == holder && !begin(from, "", "")) send(from, "busy")
+            "reclaim" -> if (self == holder) {
+                // A phone that wants to be the one in use becomes the body. Control only moves when that is not possible.
+                when (node.body.switchTo(from, "", "")) {
+                    true -> Unit
+                    false -> send(from, "busy")
+                    null -> if (!begin(from, "", "")) send(from, "busy")
+                }
+            }
             "busy" -> if (holder == from && claim != null) {
                 claim?.cancel()
                 claim = null

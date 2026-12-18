@@ -31,6 +31,8 @@ internal class LiveHandoff(
     private val backgroundSince: StateFlow<Long?>,
     /** Null when this phone could start a Live session now, otherwise the short reason it cannot. */
     private val problem: () -> String?,
+    /** The same for a phone that is only to be seen and operated: it needs no microphone. */
+    private val bodyProblem: () -> String?,
     private val continuity: () -> Boolean,
     /** The running session hears the user right now. */
     private val hearing: () -> Boolean,
@@ -53,6 +55,17 @@ internal class LiveHandoff(
     private var stopped = ""
     private var claiming = false
     private var failure = ""
+    /** The holder asked to see and operate this phone. The session that starts for it takes this. */
+    private var bodyOffer: BodyClient? = null
+    /** This session shows this phone's screen to the holder's connection and has none of its own. */
+    var asBody = false
+        private set
+    val bodyPending get() = bodyOffer != null
+
+    fun takeBody(): BodyClient? = bodyOffer?.also {
+        bodyOffer = null
+        asBody = true
+    }
 
     /** Why the group ended this phone's session, empty when it did not. Read once the session is over. */
     val endedBy get() = stopped
@@ -149,6 +162,41 @@ internal class LiveHandoff(
             val why = reason.substringAfter("denied:", "")
             SessionNotice.show(app, refusalText(why) ?: handoffError(reason.substringBefore(':')) ?: "未能交接。", SessionNotice.LONG_MS)
         }
+        Handoff.body.onPrepare = {
+            // A request for control this phone made itself was checked when the user started it.
+            val own = claiming && returning?.isCompleted == false
+            val why = when {
+                !continuity() -> "continuity_off"
+                own -> null
+                else -> bodyProblem()
+            }
+            if (why != null) journal.note("prepare_refused", "why" to why, "as" to "body")
+            why
+        }
+        Handoff.body.onStart = { client ->
+            bodyOffer = client
+            failure = ""
+            val pending = returning
+            val started = when {
+                // The session that asked for control is waiting. It gets this phone's part instead.
+                pending != null && !pending.isCompleted -> pending.complete(Return("", "", null))
+                participating -> false
+                else -> launch()
+            }
+            if (!started) bodyOffer = null
+            started
+        }
+        Handoff.body.onEnd = { why ->
+            if (participating && (asBody || bodyOffer != null)) {
+                stopped = "body_ended"
+                journal.note("session_ended_by_group", "why" to "body_ended", "detail" to why)
+                endFromPeer()
+            }
+        }
+        Handoff.body.onRefused = { _, why ->
+            if (participating) rejected()
+            SessionNotice.show(app, refusalText(why) ?: "未能切到那台设备，仍由本机操作。", SessionNotice.LONG_MS)
+        }
         Handoff.onResult = { ok ->
             val target = Handoff.state.value.ownerName().ifBlank { "对方" }
             SessionNotice.show(app, if (ok) "已确认 $target 打开应用" else "未能确认 $target 打开应用")
@@ -168,6 +216,7 @@ internal class LiveHandoff(
         released = false
         claimProblem = null
         failure = ""
+        asBody = false
         val given = arriving
         arriving = null
         claiming = given == null && claim
@@ -255,13 +304,13 @@ internal class LiveHandoff(
         backgroundSince.filterNotNull().first()
         // Wait for the application in front to announce itself before testing permission to control its screen.
         withTimeoutOrNull(1_500) {
-            while (!ready() && Handoff.state.value.role == "host" && SystemTakuLive.acceptingInput() &&
+            while (!ready() && Handoff.canAct && SystemTakuLive.acceptingInput() &&
                 ScreenState.usable(app) && backgroundSince.value != null) delay(50)
         }
         returning = null
         if (!ready()) {
             return gaveUp(when {
-                Handoff.state.value.role != "host" -> "not_holder"
+                !Handoff.canAct -> "not_holder"
                 SystemTakuLive.permit() == null -> "screen_not_shared"
                 !ScreenState.usable(app) -> "screen_locked"
                 else -> "window_" + TakuLiveScreenService.front().name.lowercase()
@@ -307,7 +356,7 @@ internal class LiveHandoff(
         }
     }
 
-    private fun ready() = Handoff.state.value.role == "host" && SystemTakuLive.permit() != null &&
+    private fun ready() = Handoff.canAct && SystemTakuLive.permit() != null &&
         ScreenState.usable(app) && TakuLiveScreenService.front() == ScreenAccess.Front.CLEAR
 
     /** [failed]: the session broke rather than being ended. Then someone else should listen, not nobody. */
@@ -327,6 +376,10 @@ internal class LiveHandoff(
         prepared = null
         muted = false
         claiming = false
+        // The holder shows its own screen again, or whichever phone the user names next.
+        if (asBody || bodyOffer != null) Handoff.body.leave(failure.ifEmpty { stopped.ifEmpty { "session_ended" } })
+        asBody = false
+        bodyOffer = null
         val state = Handoff.state.value
         when {
             // Given control and never heard the user: hand it back rather than hold it deaf.

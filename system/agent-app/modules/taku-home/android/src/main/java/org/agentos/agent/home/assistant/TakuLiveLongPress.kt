@@ -55,20 +55,22 @@ internal data class TakuLiveOptions(
   val speech: Boolean?,
   val speechVoice: SpeechVoice? = null,
   val continuity: Boolean? = null,
+  val singleSession: Boolean? = null,
 ) {
   companion object {
     private const val LONG_PRESS_START = "longPressStart"
     private const val SPEECH = "speech"
     private const val SPEECH_VOICE = "speechVoice"
     private const val CONTINUITY = "continuity"
-    private val KNOWN = setOf(LONG_PRESS_START, SPEECH, SPEECH_VOICE, CONTINUITY, "content")
+    private const val SINGLE_SESSION = "singleSession"
+    private val KNOWN = setOf(LONG_PRESS_START, SPEECH, SPEECH_VOICE, CONTINUITY, SINGLE_SESSION, "content")
 
     fun parse(args: JSONObject): TakuLiveOptions {
       val unknown = args.keys().asSequence().filter { it !in KNOWN }.toList()
       if (unknown.isNotEmpty()) throw AssistantException("INVALID_ARGUMENT", "Unknown setting ${unknown.first()}")
-      val options = TakuLiveOptions(args.flag(LONG_PRESS_START), args.flag(SPEECH), args.voice(), args.flag(CONTINUITY))
+      val options = TakuLiveOptions(args.flag(LONG_PRESS_START), args.flag(SPEECH), args.voice(), args.flag(CONTINUITY), args.flag(SINGLE_SESSION))
       if (options == TakuLiveOptions(null, null))
-        throw AssistantException("INVALID_ARGUMENT", "longPressStart, speech, speechVoice or continuity required")
+        throw AssistantException("INVALID_ARGUMENT", "longPressStart, speech, speechVoice, continuity or singleSession required")
       return options
     }
 

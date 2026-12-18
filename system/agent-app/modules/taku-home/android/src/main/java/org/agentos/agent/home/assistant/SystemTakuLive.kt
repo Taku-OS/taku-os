@@ -248,6 +248,7 @@ internal object SystemTakuLive {
       throw AssistantException("CONSENT_REQUIRED", "The user must turn 多设备接续 on once in the Taku Live panel on the phone")
     options.speech?.let(settings::setSpeech)
     options.speechVoice?.let(settings::setSpeechVoice)
+    options.singleSession?.let(settings::setSingleSession)
   }
 
   private fun snapshot(context: Context): JSONObject {
@@ -286,6 +287,7 @@ internal object SystemTakuLive {
       put("longPressStart", settings.longPressStart)
       put("longPressConsent", settings.longPressConsent)
       put("continuity", settings.continuity)
+      put("singleSession", settings.singleSession)
       put("speech", settings.speech)
       put("speechVoice", settings.speechVoice.name)
       // Whether there is one, never the key. It can only be entered in the panel.

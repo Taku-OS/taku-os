@@ -460,7 +460,8 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   private fun interruptVoiceForScreenOff() {
-    if (SystemTakuLive.active.value) SystemTakuLive.stop()
+    // While another phone of the group is the one in use, this one only listens, and goes on listening with its screen off.
+    if (SystemTakuLive.active.value && !org.agentos.live.handoff.Handoff.body.away) SystemTakuLive.stop()
     val hadCharacterInput = activeCharacterInvocation != null || flow.value.characterTryOn != null
     clearCharacterInvocation()
     ChatVoiceSession.interrupt()
