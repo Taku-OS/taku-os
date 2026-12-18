@@ -24,8 +24,12 @@ const MAX_FAILURES = 5;
  * be read yet) keeps it and counts in [failures]. [missing]: the app is gone for good, which no
  * later read changes and which wins over [info]. [pendingOpen]: a View was accepted and no read
  * has told since whether it is still in progress. [reading]: the latest read has not answered yet.
+ * [reads]: how many reads have answered, whatever they said, so every answer is a change of state
+ * even when a read starts and fails before the card renders again, leaving all else as it was.
  */
-interface CardState {info?: LocalAppInfo; missing: boolean; pendingOpen: boolean; failures: number; reading: boolean}
+interface CardState {
+  info?: LocalAppInfo; missing: boolean; pendingOpen: boolean; failures: number; reading: boolean; reads: number;
+}
 type CardEvent = {type: 'reading'; fresh: boolean} | {type: 'read'; info: LocalAppInfo} | {type: 'missing'} |
   {type: 'unreadable'} | {type: 'opened'};
 
@@ -34,9 +38,9 @@ function cardReducer(state: CardState, event: CardEvent): CardState {
   switch (event.type) {
     // A fresh read (the chat back in the foreground) counts its failures from the start again.
     case 'reading': return {...state, reading: true, failures: event.fresh ? 0 : state.failures};
-    case 'read': return {info: event.info, missing: false, pendingOpen: false, failures: 0, reading: false};
-    case 'missing': return {...state, missing: true, pendingOpen: false, reading: false};
-    case 'unreadable': return {...state, failures: state.failures + 1, reading: false};
+    case 'read': return {info: event.info, missing: false, pendingOpen: false, failures: 0, reading: false, reads: state.reads + 1};
+    case 'missing': return {...state, missing: true, pendingOpen: false, reading: false, reads: state.reads + 1};
+    case 'unreadable': return {...state, failures: state.failures + 1, reading: false, reads: state.reads + 1};
     // A fresh View waits for its own result, however many reads failed before it.
     case 'opened': return {...state, pendingOpen: true, failures: 0};
   }
@@ -49,8 +53,8 @@ const readEvent = (receipt: LocalAppReceipt): Promise<CardEvent> => readLocalApp
 /** The app an app kit receipt names: its title, picture and the button that opens it. */
 export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; language: Language}) {
   const t = chatText(language), text = copy[receipt.kind];
-  const [{info, missing, pendingOpen, failures, reading}, dispatch] =
-    useReducer(cardReducer, {missing: false, pendingOpen: false, failures: 0, reading: false});
+  const [{info, missing, pendingOpen, failures, reading, reads}, dispatch] =
+    useReducer(cardReducer, {missing: false, pendingOpen: false, failures: 0, reading: false, reads: 0});
   const [coverFailed, setCoverFailed] = useState(false);
   const [launchState, setLaunchState] = useState<'idle' | 'opening' | 'failed'>('idle');
   const opening = useRef(false);
@@ -88,14 +92,15 @@ export function LocalAppCard({app: receipt, language}: {app: LocalAppReceipt; la
     return () => lifecycle.remove();
   }, [missing, refresh]);
 
-  // Every answer schedules the next read afresh: a new [info] (even one still opening) or another
-  // failure replaces the timer, so neither a View, a return to the chat nor a retry leaves an old one.
+  // Every answer schedules the next read afresh, keyed on [reads]: a read on return that fails before
+  // the next render leaves [failures] and [info] as they were, and must still bring back the retry it
+  // cancelled. Rescheduling replaces the timer, so neither a View, a return nor a retry leaves an old one.
   const waiting = !missing && failures < MAX_FAILURES && (pendingOpen || !!info?.opening);
   useEffect(() => {
     if (!waiting || reading) return;
     const due = poll.current = setTimeout(() => void refresh(), Math.min(POLL_MS * 2 ** failures, MAX_POLL_MS));
     return () => clearTimeout(due);
-  }, [waiting, reading, info, failures, pendingOpen, refresh]);
+  }, [waiting, reading, reads, failures, pendingOpen, refresh]);
 
   async function open() {
     if (opening.current) return;

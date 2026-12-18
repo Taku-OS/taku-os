@@ -344,6 +344,30 @@ test('no poll runs while the read on return is on its way, so its answer is the 
   assert.equal(reads.length, 3, 'no other read was sent');
 });
 
+// Retest of Astra R2: a read on return that fails before the card renders again leaves the same
+// failures and app as before it started; the card must still schedule the retry.
+test('a read on return that fails at once still schedules the retry', async () => {
+  const answers = [{title: 'Nailong', opening: true}, new Error('BUSY'), new Error('GATEWAY_UNAVAILABLE'), {title: 'Nailong', opening: false}];
+  runtime.read = async () => { const answer = answers.shift(); if (answer instanceof Error) throw answer; return answer; };
+  const card = mount({app: figurine, language: 'en'});
+  let tree = await card.settle();
+  timers.fire(1500);
+  tree = await card.settle();
+  assert.deepEqual(timers.delays, [3000], 'one failed read, the retry due');
+
+  appStateChange('active');
+  assert.deepEqual(timers.delays, [], 'the return cancels the retry');
+  for (let i = 0; i < 4; i++) await nextTurn();
+  tree = card.render();
+  assert.deepEqual(timers.delays, [3000], 'the failed read on return schedules the retry again');
+  assert.equal(button(tree).props.disabled, true);
+
+  timers.fire(3000);
+  tree = await card.settle();
+  assert.equal(button(tree).props.disabled, false, 'the retry finds the View over');
+  assert.deepEqual(timers.delays, []);
+});
+
 test('an app found gone ends the wait, whatever the card read before', async () => {
   let present = true;
   runtime.read = async () => present ? {title: 'Nailong', opening: true} : null;
