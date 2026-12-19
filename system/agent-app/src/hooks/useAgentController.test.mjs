@@ -37,7 +37,11 @@ await replaceModules(import.meta.url, [
     export const onOpenThread = listener => {runtime.openListeners.add(listener); return {remove() {runtime.openListeners.delete(listener);}};};
     export const selectConversation = id => {runtime.events.push(['selectConversation', id]); runtime.target = null; runtime.threadId = id || '';};
     export const setHandoffCandidate = report => {runtime.handoffs.push(report.threadId || null); runtime.sending = report.sending;};
-    export const subscribeSession = () => ({remove() {}});
+    export const subscribeSession = (threadId, cursor, listener) => {
+      const subscriber = {threadId, listener};
+      runtime.subscribers.add(subscriber);
+      return {remove() {runtime.subscribers.delete(subscriber);}};
+    };
     export const watchConversationVisible = listener => {
       runtime.visibility.add(listener); listener(true);
       return {remove() {runtime.visibility.delete(listener);}};
@@ -57,7 +61,7 @@ const deferred = () => {let resolve; const promise = new Promise(yes => {resolve
 
 function reset(t) {
   Object.assign(runtime, {sequence: 0, storage: new Map(), drafts: new Map(), receipts: new Map(), consumed: new Set(),
-    events: [], calls: [], lookups: [], completed: [], handoffs: [], openListeners: new Set(), attachmentListeners: new Set(), visibility: new Set(), target: {...target}, threadId: 'thread-a',
+    events: [], calls: [], lookups: [], completed: [], handoffs: [], subscribers: new Set(), openListeners: new Set(), attachmentListeners: new Set(), visibility: new Set(), target: {...target}, threadId: 'thread-a',
     failConsumption: false, mounts: [], receipt: async (args, panelId) => accepted(args, panelId), panelVersion: undefined, panelUpdate: undefined});
   runtime.callAgent = async (action, params = {}) => {
     const threadId = params.threadId;
@@ -1579,6 +1583,76 @@ test('an unconfirmed request in an existing conversation is neither retried nor 
   host.result.onRetrySubmission(); await flush(host);
   assert.deepEqual(submits(), [['thread-a', 'request-old']]);
   assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
+});
+
+/** A streamed snapshot of [threadId] with one earlier answer, as the session relay sends it on subscribing. */
+function streamSnapshot(threadId) {
+  const turns = [{id: 'turn-old', status: 'completed', items: [{id: 'old', type: 'agentMessage', text: 'Earlier answer'}]}];
+  const events = [{schema: 'taku.session-events/1', brokerEpoch: 'epoch', threadId, seq: 0, method: 'session/snapshot', params: {thread: {id: threadId, turns}}}];
+  for (const {threadId: subscribed, listener} of runtime.subscribers) if (subscribed === threadId) listener({events});
+}
+/** An existing conversation whose first session read waits for [firstRead]: actions shows each gateway call. */
+function firstReadWaits(t, firstRead) {
+  reset(t); runtime.target = null;
+  const gateway = runtime.callAgent;
+  let reads = 0;
+  return recordCalls((action, params) => action === 'readSession' && reads++ === 0 ? firstRead.promise.then(() => gateway(action, params)) : undefined);
+}
+
+test('a streamed snapshot before the first session read shows the history but sends nothing until that read returns', async t => {
+  const firstRead = deferred();
+  const actions = firstReadWaits(t, firstRead);
+  const host = mount(); await flush(host);
+  assert.equal(host.result.onDraftChange('Reply now'), true); await flush(host);
+  streamSnapshot('thread-a'); await flush(host);
+  assert.equal(host.result.session.blocks[0].text, 'Earlier answer');
+  assert.deepEqual([host.result.loading, host.result.session.ready, host.result.deliveryHeld], [false, false, true]);
+  host.result.onSend(); await flush(host);
+  assert.equal(count(actions, 'composer/submit'), 0, 'the snapshot carries no runtime state');
+  firstRead.resolve(); await flush(host);
+  assert.equal(host.result.deliveryHeld, false);
+  host.result.onSend(); await flush(host);
+  assert.equal(count(actions, 'composer/submit'), 1);
+});
+
+test('a streamed snapshot before the first session read neither retries nor releases an unconfirmed request', async t => {
+  const firstRead = deferred();
+  const actions = firstReadWaits(t, firstRead);
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'a', text: 'Book a table', attachments: []});
+  const unconfirmed = JSON.stringify({threadId: 'thread-a', text: 'Book a table', requestId: 'request-old', action: 'sendMessage', draftRevision: 'a', attachmentIds: []});
+  runtime.storage.set(pendingKey('thread-a'), unconfirmed);
+  const host = mount(); await flush(host);
+  streamSnapshot('thread-a'); await flush(host);
+  assert.deepEqual([host.result.loading, host.result.session.ready, host.result.deliveryHeld], [false, false, true]);
+  host.result.onRetrySubmission(); await flush(host);
+  host.result.onContinueWithoutResending(); await flush(host);
+  assert.deepEqual([count(actions, 'composer/submit'), count(actions, 'composer/release')], [0, 0]);
+  assert.equal(host.result.pendingSubmission?.requestId, 'request-old');
+  assert.equal(runtime.storage.get(pendingKey('thread-a')), unconfirmed);
+  firstRead.resolve(); await flush(host);
+  assert.equal(host.result.deliveryHeld, false);
+  host.result.onRetrySubmission(); await flush(host);
+  assert.deepEqual(actions.filter(([action]) => action === 'composer/submit').map(([, params]) => params.requestId), ['request-old']);
+});
+
+test('without a route or a copy of TAKU, a sidebar listing that settles on no TAKU thread takes Home text and a plugin before the startup listing returns', async t => {
+  plainChat(t);
+  const lists = [deferred(), deferred()];
+  let listings = 0;
+  const actions = recordCalls(action => action === 'listThreads' ? lists[listings++].promise : undefined);
+  const host = mount(); await flush(host);
+  host.result.onIncomingDraft('Plan dinner');
+  host.result.onIncomingPlugin('figma');
+  host.result.onOpenHistory(); await flush(host);
+  assert.equal(host.result.deliveryHeld, true);
+  const none = {data: [{id: 'thread-a'}], mainThread: ''};
+  lists[1].resolve(none); await flush(host);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId, host.result.draftReady, host.result.deliveryHeld], ['', '', true, false]);
+  assert.equal(host.result.draft, 'Plan dinner');
+  assert.deepEqual(host.result.plugins, [{id: 'figma', name: 'FIGMA'}]);
+  lists[0].resolve(none); await flush(host);
+  assert.deepEqual([host.result.draftSessionId, host.result.draft], ['', 'Plan dinner'], 'the startup listing opens nothing again');
+  assert.equal(count(actions, 'composer/plugin/add'), 1);
 });
 
 test('without a route or a copy of TAKU, Home text and a plugin wait through a superseded startup listing and go into the conversation the latest listing names', async t => {
