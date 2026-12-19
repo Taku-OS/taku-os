@@ -13,19 +13,26 @@ public final class NativeAnswerTest {
         if (!condition) throw new AssertionError(message);
     }
 
-    /** The runtime's answer: each piece (null for EOF) arrives at its time in milliseconds after the request. */
+    /**
+     * The runtime's answer: each piece (null for EOF) arrives at its time in milliseconds after the
+     * request, and reading it takes its own time on the clock.
+     */
     private static final class Runtime extends InputStream implements NativeAnswer.Readiness, NativeAnswer.Clock {
         private final ArrayDeque<Object[]> pieces = new ArrayDeque<>();
         long nowMs;
         private boolean arrived;
 
         Runtime piece(long atMs, String text) {
-            pieces.add(new Object[] {atMs, text});
+            pieces.add(new Object[] {atMs, text, 0L});
             return this;
         }
 
         Runtime eof(long atMs) {
-            pieces.add(new Object[] {atMs, null});
+            return eof(atMs, 0);
+        }
+
+        Runtime eof(long atMs, long readMs) {
+            pieces.add(new Object[] {atMs, null, readMs});
             return this;
         }
 
@@ -48,7 +55,9 @@ public final class NativeAnswerTest {
         @Override public int read(byte[] buffer, int offset, int length) {
             check(arrived, "read only after the piece arrived");
             arrived = false;
-            String text = (String) pieces.poll()[1];
+            Object[] piece = pieces.poll();
+            nowMs += (Long) piece[2];
+            String text = (String) piece[1];
             if (text == null) return -1;
             byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
             System.arraycopy(bytes, 0, buffer, offset, bytes.length);
@@ -76,6 +85,11 @@ public final class NativeAnswerTest {
         timesOut(new Runtime().piece(100, "{\"ok\":true,\"result\":{}}").eof(700), 500, 500, "a late EOF");
     }
 
+    /** The EOF arrives in time, but reading it crosses the deadline. */
+    private static void endReadPastTheDeadline() throws IOException {
+        timesOut(new Runtime().piece(100, "{\"ok\":true,\"result\":{}}").eof(450, 100), 500, 550, "an EOF read past the deadline");
+    }
+
     /** An ordinary read waits up to its limit for each piece, however long the whole answer takes. */
     private static void ordinaryReadTakesEachPieceInTime() throws Exception {
         Runtime runtime = new Runtime().piece(400, "{\"ok\":tr").piece(800, "ue,\"result\":{\"id\":7}}").eof(1200);
@@ -94,6 +108,7 @@ public final class NativeAnswerTest {
     public static void main(String[] args) throws Exception {
         piecesPastTheDeadline();
         endPastTheDeadline();
+        endReadPastTheDeadline();
         ordinaryReadTakesEachPieceInTime();
         wholeAnswerInTime();
         System.out.println("NativeAnswerTest passed");

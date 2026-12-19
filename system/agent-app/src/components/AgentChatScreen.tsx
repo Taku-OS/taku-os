@@ -122,7 +122,7 @@ export interface AgentChatScreenProps {
   onExternalOpen?: (listener: () => void) => () => void;
   optimisticSubmissions?: readonly OptimisticSubmission[];
   pendingSubmission?: {threadId: string; text: string; requestId: string; action: 'sendMessage' | 'steer' | 'continue'} | null;
-  /** The open conversation takes no message yet, new or retried: TAKU's conversation before it is confirmed, or a pending first frame. */
+  /** The open conversation takes no message yet, new, retried or released: TAKU's conversation before it is confirmed, or its runtime state on its way. */
   deliveryHeld?: boolean;
   onRetrySubmission: () => void;
   onContinueWithoutResending: () => void;
@@ -180,18 +180,20 @@ function OriginalRequestPreview({text, language}: {text: string; language: Langu
   </>;
 }
 
-function PendingSubmissionCard({text, language, retryHeld, onRetry, onContinue}: {text: string; language: Language; retryHeld: boolean; onRetry: () => void; onContinue: () => void}) {
+/** [held]: the conversation takes no message yet, so its unconfirmed one can be neither retried nor released. */
+function PendingSubmissionCard({text, language, held, onRetry, onContinue}: {text: string; language: Language; held: boolean; onRetry: () => void; onContinue: () => void}) {
   const t = textFor(language);
   return <View style={styles.pendingSubmission}>
     <Label role="meta">{t('deliveryUnconfirmed')}</Label>
     <Label role="caption" style={styles.secondary}>{t('retryOriginalExplanation')}</Label>
     <OriginalRequestPreview text={text} language={language}/>
-    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t('retryOriginalRequest')} accessibilityState={{disabled: retryHeld}}
-      disabled={retryHeld} onPress={onRetry} style={[styles.pendingRetry, retryHeld && styles.sendDisabled]}>
+    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t('retryOriginalRequest')} accessibilityState={{disabled: held}}
+      disabled={held} onPress={onRetry} style={[styles.pendingRetry, held && styles.sendDisabled]}>
       <Icon name="refresh" size={16} color={chatColors.icon}/><Label role="meta">{t('retryOriginalRequest')}</Label>
     </Pressable>
     <Label role="caption" style={styles.secondary}>{t('continueUnconfirmedExplanation')}</Label>
-    <Pressable testID="continue-unconfirmed" accessibilityRole="button" accessibilityLabel={t('continueWithoutResending')} onPress={onContinue} style={styles.pendingRetry}>
+    <Pressable testID="continue-unconfirmed" accessibilityRole="button" accessibilityLabel={t('continueWithoutResending')} accessibilityState={{disabled: held}}
+      disabled={held} onPress={onContinue} style={[styles.pendingRetry, held && styles.sendDisabled]}>
       <Label role="meta">{t('continueWithoutResending')}</Label>
     </Pressable>
   </View>;
@@ -807,7 +809,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Only a send in flight or a queued task holds the send button back, and a conversation whose
   // history or draft has not arrived: what it sends (a message or a steer) depends on both.
   const sendHeld = composerHeld || props.loading || !!props.session?.queued;
-  // An open conversation that takes no message yet (TAKU unconfirmed, or its runtime state on its way).
+  // An open conversation that takes no message yet (TAKU unconfirmed, or its first read or runtime state on its way).
   const sendBlocked = sendHeld || !!props.deliveryHeld;
   const [insertedCaret, setInsertedCaret] = useState<{threadId: string; text: string; caret: number} | null>(null);
   const selection = useRef<{threadId: string; range: DraftSelection} | null>(null);
@@ -1191,7 +1193,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       </View>)}
       {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}
       {pendingSubmission && !props.busy && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
-        retryHeld={!!props.deliveryHeld} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
+        held={!!props.deliveryHeld} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
       </View>
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>

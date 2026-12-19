@@ -37,13 +37,19 @@ internal object NativeAnswer {
         val buffer = ByteArray(4096)
         while (true) {
             val wait = if (whole) remainingMs(deadline, clock.nanoTime()) else timeoutMs
-            if (wait <= 0 || !readiness.await(wait)) throw SocketTimeoutException("Native service did not answer in time")
+            if (wait <= 0 || !readiness.await(wait)) throw timedOut()
             val count = input.read(buffer)
-            if (count == -1) return output.toByteArray()
+            if (count == -1) {
+                // An EOF whose read ran past the deadline ends the answer too late, like any later byte.
+                if (whole && remainingMs(deadline, clock.nanoTime()) <= 0) throw timedOut()
+                return output.toByteArray()
+            }
             output.write(buffer, 0, count)
             if (output.size() > LIMIT) throw IOException("Native result exceeds the limit")
         }
     }
+
+    private fun timedOut() = SocketTimeoutException("Native service did not answer in time")
 
     /** What is left until [deadline], rounded up so a wait never ends before it. */
     private fun remainingMs(deadline: Long, now: Long): Int {
