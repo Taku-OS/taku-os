@@ -12,6 +12,7 @@ import org.taku.tryon.common.IslandPublisher;
 /** Business callbacks shared by the normal notification and an optional host-issued presentation. */
 final class LiveFrameProgress implements AutoCloseable {
     private static final String ID = "live-observer";
+    static final String CHANNEL = "live_outfit";
     private final Context context;
     private final IslandPublisher publisher;
     private final LiveFrameProgressHost host;
@@ -27,7 +28,7 @@ final class LiveFrameProgress implements AutoCloseable {
     }
     LiveFrameProgress(Context context, LiveFrameProgressHost.Session session, Runnable cancel) {
         this.context = context; this.cancel = cancel;
-        publisher = new IslandPublisher(context, "live_outfit", "Live outfit recognition");
+        publisher = new IslandPublisher(context, CHANNEL, "Live outfit recognition");
         host = LiveFrameProgressHost.create(context, session, new LiveFrameProgressHost.Listener() {
             public void action(String id) { dispatch(id, callbackRevision); }
             public void event(String type) {
@@ -45,7 +46,7 @@ final class LiveFrameProgress implements AutoCloseable {
     void showConfirmation(Runnable start) {
         if (closed) return;
         post("Try on?", "Try on this LIVE outfit?", ReminderConnection.CONSENT_SUMMARY
-                + ". The current LIVE image and front-camera video are sent to cloud AI only after Try on.", false,
+                + ". Try on sends the outfit reference and front-camera video to cloud AI. XMax may retain the reference.", false,
             Map.of("try_on", start, "cancel", this::requestCancel),
             List.of(new String[]{"try_on", "Try on"}, new String[]{"cancel", "Cancel"}));
     }
@@ -86,7 +87,7 @@ final class LiveFrameProgress implements AutoCloseable {
         post(title, title, failure + (!retryEnabled && retry != null ? " Finishing the previous check…" : ""),
             false, callbacks, labels);
     }
-    private void post(String compact, String title, String body, boolean ongoing,
+    private void post(String compact, String title, String body, boolean working,
                       Map<String, Runnable> callbacks, List<String[]> labels) {
         ObserverActions.clear(callbackKey); callbackKey = null;
         this.callbacks = Map.copyOf(callbacks); final long revision = ++callbackRevision;
@@ -97,7 +98,7 @@ final class LiveFrameProgress implements AutoCloseable {
                     String[] label = labels.get(i);
                     hostActions.add(new LiveFrameProgressHost.Action(label[0], label[1], i == 0));
                 }
-                host.show(new LiveFrameProgressHost.Card(compact, title, body, ongoing, hostActions));
+                host.show(new LiveFrameProgressHost.Card(compact, title, body, working, hostActions));
                 return;
             }
             var guarded = new java.util.HashMap<String, Runnable>();
@@ -108,7 +109,10 @@ final class LiveFrameProgress implements AutoCloseable {
                 actions.add(new IslandPublisher.Action(label[0], label[1], ObserverActions.pending(context, callbackKey, label[0])));
             PendingIntent open = PendingIntent.getActivity(context, 0, new Intent(context, MainActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            if (!publisher.post(ID, compact, title, body, ongoing, actions, labels.get(0)[0], open, !ongoing)) requestCancel();
+            // An explicit choice is still part of the bounded LIVE attempt, even when it isn't busy.
+            boolean ongoing = working || callbacks.containsKey("try_on") || callbacks.containsKey("select")
+                || callbacks.containsKey("retry");
+            if (!publisher.post(ID, compact, title, body, ongoing, actions, labels.get(0)[0], open, !working)) requestCancel();
         } catch (RuntimeException unavailable) {
             requestCancel();
         }

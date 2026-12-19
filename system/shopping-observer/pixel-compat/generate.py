@@ -12,7 +12,7 @@ ns='{http://schemas.android.com/apk/res/android}'
 ET.register_namespace('android',ns[1:-1])
 tree=ET.parse(ROOT/'system/shopping-observer/AndroidManifest.xml')
 tree.getroot().set(ns+'versionCode',os.environ.get('TAKU_OBSERVER_VERSION_CODE',tree.getroot().get(ns+'versionCode')))
-tree.getroot().set(ns+'versionName','0.13.8-pixel-live-layout48')
+tree.getroot().set(ns+'versionName','0.13.10-pixel-live-layout4824')
 tree.getroot().find('application').set(ns+'name','org.agentos.shopping.PixelObserverApplication')
 tree.write(HERE/'AndroidManifest.xml',encoding='utf-8',xml_declaration=True)
 
@@ -47,8 +47,11 @@ client=replace_once(client,'if(!bound)throw new IllegalStateException("Proactivi
 client=replace_once(client,'JSONObject arguments = new JSONObject().put("spec", ProactivityWire.spec(spec));',
     'JSONObject arguments = new JSONObject().put("spec", PixelLegacyProactivity.spec(spec, hostVersion, hostVersionName, surfacesVersion));')
 client=replace_once(client,'if (!subscribe) arguments.put("subscribe", false);',
-    '''// The development host may not support setup-only registration.
-        if (!subscribe && org.agentos.shopping.ShoppingObserverService.hasReminderPeer()) return inspect(spec.id());''')
+    '''// Older Pixel hosts do not implement setup-only registration.
+        if (!subscribe) {
+            if (hostVersion >= 11 || hostVersion == 9) arguments.put("subscribe", false);
+            else if (org.agentos.shopping.ShoppingObserverService.hasReminderPeer()) return inspect(spec.id());
+        }''')
 client=replace_once(client,'return request("register", arguments);',
     'ObserverLinkDiagnostic.stage("register_send_begin");\n        try { String result=request("register",arguments);ObserverLinkDiagnostic.stage("register_send_success");return result; }\n        catch(Exception error){ObserverLinkDiagnostic.failure("register_send",error);throw error;}')
 client=replace_once(client,'    private static void main() {','''    private long surfacesVersion() {
@@ -66,13 +69,13 @@ client=replace_once(client,'main();if(remote!=null)try{request("disconnect",new 
 
 reminder=(ROOT/'system/shopping-observer/src/org/agentos/shopping/ReminderConnection.java').read_text()
 reminder=replace_once(reminder,'public void onConnected() {','public void onConnected() {\n                ObserverLinkDiagnostic.stage("reminder_connected");')
-reminder=replace_once(reminder,'catch (Exception unavailable) { connected = false; listener.state(false, "Reminder service is unavailable"); }',
-    'catch (Exception unavailable) { ObserverLinkDiagnostic.failure("reminder_register",unavailable);connected = false; listener.state(false, "Reminder service is unavailable"); }')
+reminder=replace_once(reminder,'catch (Exception unavailable) { stateCode="registration_failed"; connected = false; listener.state(false, "Reminder service is unavailable"); }',
+    'catch (Exception unavailable) { ObserverLinkDiagnostic.failure("reminder_register",unavailable);stateCode="registration_failed"; connected = false; listener.state(false, "Reminder service is unavailable"); }')
 reminder=replace_once(reminder,'public void onMessage(JSONObject message) {',
     'public void onMessage(JSONObject message) {\n                ObserverLinkDiagnostic.receipt("reminder_receipt",message,true);')
 reminder=replace_once(reminder,'public void onDisconnected() {',
     'public void onDisconnected() {\n                ObserverLinkDiagnostic.stage("reminder_disconnected");')
-reminder=replace_once(reminder,'void connect() { try { client.connect(); } catch (Exception e) { listener.state(false, "Install the Taku Proactivity component first"); } }',
-    'void connect() { ObserverLinkDiagnostic.stage("reminder_connect");try { client.connect(); } catch (Exception e) { ObserverLinkDiagnostic.failure("reminder_connect",e);listener.state(false, "Install the Taku Proactivity component first"); } }')
+reminder=replace_once(reminder,'void connect() { try { client.connect(); } catch (Exception e) { stateCode="disconnected"; listener.state(false, "Install the Taku Proactivity component first"); } }',
+    'void connect() { ObserverLinkDiagnostic.stage("reminder_connect");try { client.connect(); } catch (Exception e) { ObserverLinkDiagnostic.failure("reminder_connect",e);stateCode="disconnected"; listener.state(false, "Install the Taku Proactivity component first"); } }')
 for relative,source in [('org/agentos/proactivity/api/ProactivityClient.java',client),('org/agentos/shopping/ReminderConnection.java',reminder)]:
     target=HERE/'src'/relative;target.parent.mkdir(parents=True,exist_ok=True);target.write_text(source)

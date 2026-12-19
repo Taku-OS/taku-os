@@ -21,8 +21,13 @@ public final class PreferencesTest {
             public Editor putLong(String k,long v) { next.put(k,v);return this; }
             public Editor putString(String k,String v) { next.put(k,v);return this; }
             public Editor putBoolean(String k,boolean v) { next.put(k,v);return this; }
+            public Editor remove(String key) { next.put(key, null); return this; }
             public void apply() { commit(); }
-            public boolean commit() { if (fail) return false; values.putAll(next); return true; }
+            public boolean commit() {
+                if (fail) return false;
+                next.forEach((key, value) -> { if (value == null) values.remove(key); else values.put(key, value); });
+                return true;
+            }
         }; }
     }
     private static void invalid(Context context, Bundle changes) {
@@ -38,6 +43,23 @@ public final class PreferencesTest {
         check(!Preferences.enabled(context) && !Preferences.classification(context) && !Preferences.vision(context), "all automatic behavior defaults off");
         Preferences.set(context, Preferences.ENABLED, true);
         check(Preferences.read(context).getBoolean("enabled") && !Preferences.classification(context), "GUI change is immediately Agent-readable without enabling AI");
+        // Old versions asked about rooms with no product card. A visible card can lack a title.
+        store.values.put("classification", true);
+        store.values.put("vision", true);
+        Bundle upgraded = Preferences.read(context);
+        check(upgraded.getBoolean("enabled") && upgraded.getBoolean("classification"), "upgrade keeps the independent switches");
+        check(!upgraded.getBoolean("vision") && !Preferences.vision(context), "old consent cannot authorize the wider screenshot scope");
+        Bundle privateKey = new Bundle(); privateKey.putBoolean("vision_no_readable_title_v2", true);
+        invalid(context, privateKey);
+        Preferences.set(context, Preferences.CLASSIFICATION, false);
+        check(!Preferences.vision(context) && !store.values.containsKey("vision"), "other settings cannot revive legacy vision");
+        Preferences.set(context, Preferences.VISION, true);
+        check(Preferences.read(context).getBoolean("vision"), "explicit GUI opt-in is visible through status");
+        Bundle revoke = new Bundle(); revoke.putBoolean("vision", false);
+        check(Preferences.configure(context, revoke) && !Preferences.vision(context), "Agent revocation disables image checks");
+        store.values.put("vision", true);
+        Preferences.set(context, Preferences.VISION, false);
+        check(!store.values.containsKey("vision") && !Preferences.vision(context), "GUI revocation also clears legacy consent");
         Bundle api = new Bundle(); api.putBoolean("classification", true); api.putBoolean("vision", true);
         check(Preferences.configure(context, api) && Preferences.classification(context) && Preferences.vision(context), "Agent writes use the same settings read by GUI/runtime");
         Bundle invalidKey = new Bundle(); invalidKey.putBoolean("enabled", false); invalidKey.putBoolean("camera", true);
