@@ -386,7 +386,7 @@ public final class ShoppingObserverService extends AccessibilityService {
             if(reminders.notificationProgress && !"ready".equals(progressNotifications())){
                 phase="needs_progress_notifications";displayStatus="Enable Live Try-On notifications first";return;
             }
-            phase = "watching"; displayStatus = page.hostName() + (page.hasProduct() ? " · Viewing a product" : " · No product card yet");
+            phase = "watching"; displayStatus = page.hostName() + (page.hasProduct() ? " · Viewing a product" : " · No readable product title");
             if (ObservationHistory.suppressed(this)) return;
             if (!page.hasProduct() && ObservationHistory.visionCoolingDown(this)) return;
             if (page.hasProduct()) {
@@ -1201,9 +1201,11 @@ public final class ShoppingObserverService extends AccessibilityService {
             if (failedLiveFrame != session) { progress.close(); return; }
             liveProgress = progress;
         }
-        if (liveProgress == null) { dismissLiveFrameFailure(); return; }
+        LiveFrameProgress progress = liveProgress;
         renderLiveFailure(session);
-        if (outfitPicker == null) liveProgress.setRetryEnabled(!decisionBusy && !captureBusy && !MODEL_CALL_ACTIVE.get());
+        // A blocked notification can synchronously cancel this attempt during publication.
+        if (failedLiveFrame != session || liveProgress != progress || outfitPicker != null) return;
+        progress.setRetryEnabled(!decisionBusy && !captureBusy && !MODEL_CALL_ACTIVE.get());
     }
     private synchronized void traceLiveFrame(LiveFrameCapturePolicy session, String stage, String code) {
         if (diagnosticLiveFrame == session && !liveDiagnosticTerminal) {
@@ -1282,13 +1284,17 @@ public final class ShoppingObserverService extends AccessibilityService {
         return result;
     }
     private void updateLiveFrameFailure() {
-        if (failedLiveFrame == null) return;
-        LiveFrameContinuity.Result room = failedLiveRoom(failedLiveFrame);
+        LiveFrameCapturePolicy session = failedLiveFrame;
+        if (session == null) return;
+        LiveFrameContinuity.Result room = failedLiveRoom(session);
+        if (failedLiveFrame != session) return;
         if (now() >= liveFailureExpiresAt || room == LiveFrameContinuity.Result.CANCEL) { dismissLiveFrameFailure(); return; }
-        if (liveProgress != null && outfitPicker == null) {
-            boolean canSelect = selectable(failedLiveFrame) && !decisionBusy && !captureBusy && !MODEL_CALL_ACTIVE.get();
-            if (canSelect != liveProgress.hasSelectionAction()) renderLiveFailure(failedLiveFrame);
-            liveProgress.setRetryEnabled(room == LiveFrameContinuity.Result.VERIFIED
+        LiveFrameProgress progress = liveProgress;
+        if (progress != null && outfitPicker == null) {
+            boolean canSelect = selectable(session) && !decisionBusy && !captureBusy && !MODEL_CALL_ACTIVE.get();
+            if (canSelect != progress.hasSelectionAction()) renderLiveFailure(session);
+            if (failedLiveFrame != session || liveProgress != progress || outfitPicker != null) return;
+            progress.setRetryEnabled(room == LiveFrameContinuity.Result.VERIFIED
                 && !decisionBusy && !captureBusy && !MODEL_CALL_ACTIVE.get());
         }
     }
@@ -1305,8 +1311,10 @@ public final class ShoppingObserverService extends AccessibilityService {
         if (room == LiveFrameContinuity.Result.CANCEL) { retryState = "source_unverified"; dismissLiveFrameFailure(); return; }
         if (room != LiveFrameContinuity.Result.VERIFIED || decisionBusy || captureBusy || MODEL_CALL_ACTIVE.get()) {
             retryState = room != LiveFrameContinuity.Result.VERIFIED ? "waiting_page" : "waiting_model";
-            if (liveProgress != null) liveProgress.showFailure(lastLiveFrameFailure, () -> retryLiveFrame(session));
-            updateLiveFrameFailure(); return;
+            LiveFrameProgress progress = liveProgress;
+            if (progress != null) progress.showFailure(lastLiveFrameFailure, () -> retryLiveFrame(session));
+            if (failedLiveFrame == session && liveProgress == progress) updateLiveFrameFailure();
+            return;
         }
         // This method is called only by a fresh user click / authenticated command.
         // A retry never re-registers with Proactivity or runs an automatic paid loop.

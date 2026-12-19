@@ -54,6 +54,12 @@ public class ProactivityClient implements AutoCloseable {
  public void close(){closed=true;}
 }''',
 }
+# Compile the service's actual failure transitions against the same notification fake.
+service=(sources/'ShoppingObserverService.java').read_text()
+def service_method(signature):
+    start=service.index('    private void '+signature)
+    return service[start:service.index('\n    }', start)+6]
+
 main_test=r'''package org.agentos.shopping;
 import android.content.Context;import org.json.JSONObject;import java.util.*;import org.taku.tryon.common.IslandPublisher;
 public final class LiveFrameProgressTest {
@@ -62,6 +68,69 @@ public final class LiveFrameProgressTest {
  static final class Session implements LiveFrameProgressHost.Session {}
  static final class Host implements LiveFrameProgressHost {Listener listener;Card card;int shows,closes;boolean throwShow;public void show(Card card){if(throwShow)throw new IllegalStateException("presentation_unavailable");this.card=card;shows++;}public void close(){closes++;}}
  static Host host;
+ static final class FailureService extends Context {
+  static final class LiveFrameCapturePolicy {
+   static final long DEADLINE_MS=20000;
+   void cancel(){} Object source(){return this;}
+  }
+  record LiveFrameContinuity(Object source,long start,long end){enum Result {VERIFIED,CANCEL}}
+  static final class ObservationPolicy {
+   static final long ACCEPTED_RETRY_TTL_MS=120000;
+   void dismiss(Object candidate,long time){}
+  }
+  static final class Frame {long expiresAt=90000;}
+  final ObservationPolicy policy=new ObservationPolicy();
+  final java.util.concurrent.atomic.AtomicBoolean MODEL_CALL_ACTIVE=new java.util.concurrent.atomic.AtomicBoolean();
+  LiveFrameCapturePolicy liveFrame,failedLiveFrame;
+  Object liveFrameCandidate,failedLiveCandidate,liveContinuity,outfitPicker;
+  LiveFrameProgressHost.Session failedPresentationSession,livePresentationSession;
+  LiveFrameProgress liveProgress,confirmation;
+  LiveFrameContinuity failureContinuity;
+  Frame capturedOutfit;
+  String liveFrameEventId,phase,liveAnalysisStage,displayStatus,lastLiveFrameFailure;
+  boolean destroyed,captureBusy,decisionBusy;
+  long liveAcceptedAt,liveFailureExpiresAt;
+  int releases;
+  long now(){return 1000;}
+  boolean unlocked(){return true;}
+  void clearCapturedOutfit(){capturedOutfit=null;}
+  void closeAcceptedReminder(){releases++;}
+  void finishLiveDiagnostic(LiveFrameCapturePolicy s,String stage,String code){}
+  boolean selectable(LiveFrameCapturePolicy s){return capturedOutfit!=null;}
+  void retryLiveFrame(LiveFrameCapturePolicy s){throw new AssertionError("unexpected retry");}
+  void openOutfitPicker(LiveFrameCapturePolicy s){throw new AssertionError("unexpected selection");}
+  LiveFrameContinuity.Result failedLiveRoom(LiveFrameCapturePolicy s){return LiveFrameContinuity.Result.VERIFIED;}
+  // SERVICE_METHODS
+  void channelDisabled(boolean duringRefresh){
+   var attempt=new LiveFrameCapturePolicy();
+   liveFrame=attempt;liveFrameCandidate=new Object();capturedOutfit=new Frame();
+   liveProgress=new LiveFrameProgress(this,()->cancelLiveFrame(attempt));
+   liveProgress.show();
+   Runnable stale=ObserverActions.latest.get("cancel");
+   check(stale!=null,"Matching appeared before channel was disabled");
+   if(duringRefresh){
+    failLiveFrame(attempt,"model_unclear","Choose");
+    stale=ObserverActions.latest.get("retry");
+    check(stale!=null,"failure offered a retry before refresh");
+    capturedOutfit=null; // selection expired, so refresh must republish
+   }
+   IslandPublisher.postResult=false;
+   if(duringRefresh)updateLiveFrameFailure();
+   else failLiveFrame(attempt,"recognition_timeout","Timed out");
+   check(liveFrame==null&&failedLiveFrame==null&&liveProgress==null&&capturedOutfit==null&&releases==1,
+         "unpublishable failure releases the original attempt exactly once");
+   check(ObserverActions.latest.isEmpty(),"no invisible actions after synchronous cancellation");
+   IslandPublisher.postResult=true;
+   var next=new LiveFrameCapturePolicy();
+   liveFrame=next;
+   LiveFrameProgress replacement=new LiveFrameProgress(this,()->cancelLiveFrame(next));
+   liveProgress=replacement;replacement.show();
+   stale.run();cancelLiveFrame(attempt);
+   check(liveFrame==next&&liveProgress==replacement&&ObserverActions.latest.containsKey("cancel")&&releases==1,
+         "late callbacks cannot cancel the replacement");
+   replacement.close();
+  }
+ }
  public static void main(String[] ignored){
   Context context=new Context();LiveFrameProgressHost.installFactory(null);
   check(LiveFrameProgressHost.session(new JSONObject())==null,"normal build never parses optional capabilities");
@@ -104,9 +173,14 @@ public final class LiveFrameProgressTest {
   check(cancelled==5&&started==1&&ObserverActions.latest.isEmpty(),"undisplayable confirmation cancels without granting a start");progress.close();
   IslandPublisher.postResult=true;IslandPublisher.throwPost=true;progress=new LiveFrameProgress(context,()->cancelled++);progress.showFailure("Not found",()->retried++,()->selected++);
   check(cancelled==6&&ObserverActions.latest.isEmpty()&&retried==1&&selected==1,"notification exception cancels failure UI without exposing retry/select work");progress.close();IslandPublisher.throwPost=false;
+  new FailureService().channelDisabled(false);
+  new FailureService().channelDisabled(true);
   System.out.println("LiveFrameProgress production transport/callback checks: "+checks);
  }
 }'''
+main_test=main_test.replace('// SERVICE_METHODS','\n'.join(service_method(sig) for sig in (
+    'failLiveFrame(LiveFrameCapturePolicy session, String code', 'renderLiveFailure(', 'updateLiveFrameFailure(',
+    'cancelLiveFrame(', 'dismissLiveFrameFailure()', 'dismissLiveFrameFailure(boolean', 'closeLiveProgress(')))
 pixel_test=r'''package org.agentos.shopping;
 import android.content.Context;import android.os.SystemClock;import java.util.*;import org.json.*;import org.agentos.proactivity.api.ProactivityClient;
 public final class PixelProgressHostTest {

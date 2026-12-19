@@ -2,6 +2,8 @@
 
 Tested the in-place updates from `01b17e243` and `d35a4e77a` on TakuOS 1.4.4 userdebug (Android 17), TikTok 48.2.4, Proactivity 11, Pixel Observer 41 and the installed Try-On 119. The ROM and Try-On were unchanged. The participant authorized cloud image recognition and paid generation, tapped Try on personally and confirmed the returned outfit matched the presenter's top.
 
+This device run predates the consent migration. The current build leaves image recognition off after upgrading from the old no-card policy until the user opts in again. The migration has host test coverage only.
+
 ## Reproduction and observations
 
 1. With Observer 40, two real apparel search results opened TikTok LivePlayActivity. Both stayed idle with zero image requests. The new native header, close, audience and composer IDs differed from the 48.0.4 layout. The 48.2.4 fixture failed before the change. With the new mapping the window suite passed 206 assertions, including rejection of mixed layouts. The LIVE and Pixel suites, both observer builds, structure and raw-interface checks passed.

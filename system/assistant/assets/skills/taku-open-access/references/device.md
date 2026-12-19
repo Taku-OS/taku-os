@@ -249,9 +249,11 @@ check for `connecting`, `ready`, `pending_approval`, `not_authorized`,
 (`notifications_disabled`, `channel_disabled`, `notification_unavailable`).
 Review updated observer approval and both apps' notification permissions.
 A publication receipt does not establish that SystemUI displayed the choice.
-If vision is enabled, a room without a readable title can send one image to
-system AI before Try on. Ask before entering. Closing XMax does not remove
-the uploaded outfit reference from provider storage.
+When a product title is unreadable, vision can send a LIVE screenshot to
+system AI before Try on, even with a visible product card. Upgrading from the
+older no-card policy leaves `vision` off and keeps the other two settings.
+Explain this scope and obtain fresh consent before setting `vision=true`.
+Closing XMax does not remove the uploaded outfit reference from provider storage.
 
 `configure` only
 changes the actual boolean switches `enabled`, `classification` and `vision`.
