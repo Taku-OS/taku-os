@@ -8,9 +8,6 @@ Pass --pixel-adapter to additionally exercise an ignored phone-only source file.
 from pathlib import Path
 import argparse,os,subprocess,tempfile
 
-parser=argparse.ArgumentParser()
-parser.add_argument('--pixel-adapter',type=Path)
-args=parser.parse_args()
 module=Path(__file__).resolve().parents[1]
 sources=module/'src/org/agentos/shopping'
 stubs={
@@ -226,15 +223,20 @@ public final class PixelProgressHostTest {
   System.out.println("Pixel raw presentation protocol checks: "+checks);
  }
 }'''
-home=os.environ.get('JAVA_HOME');javac=str(Path(home)/'bin/javac') if home else 'javac';java=str(Path(home)/'bin/java') if home else 'java'
-with tempfile.TemporaryDirectory(prefix='taku-live-progress-') as temporary:
-    target=Path(temporary);files=[]
-    stubs['org/agentos/shopping/LiveFrameProgressTest.java']=main_test
-    if args.pixel_adapter:stubs['org/agentos/shopping/PixelProgressHostTest.java']=pixel_test
-    for name,source in stubs.items():
-        path=target/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(source);files.append(str(path))
-    files.extend(str(sources/name) for name in ['LiveFrameProgress.java','LiveFrameProgressHost.java'])
-    if args.pixel_adapter:files.append(str(args.pixel_adapter.resolve(strict=True)))
-    subprocess.run([javac,'--release','17','-encoding','UTF-8','-d',temporary,*files],check=True)
-    subprocess.run([java,'-cp',temporary,'org.agentos.shopping.LiveFrameProgressTest'],check=True,timeout=15)
-    if args.pixel_adapter:subprocess.run([java,'-cp',temporary,'org.agentos.shopping.PixelProgressHostTest'],check=True,timeout=15)
+
+if __name__ == '__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--pixel-adapter',type=Path)
+    args=parser.parse_args()
+    home=os.environ.get('JAVA_HOME');javac=str(Path(home)/'bin/javac') if home else 'javac';java=str(Path(home)/'bin/java') if home else 'java'
+    with tempfile.TemporaryDirectory(prefix='taku-live-progress-') as temporary:
+        target=Path(temporary);files=[]
+        stubs['org/agentos/shopping/LiveFrameProgressTest.java']=main_test
+        if args.pixel_adapter:stubs['org/agentos/shopping/PixelProgressHostTest.java']=pixel_test
+        for name,source in stubs.items():
+            path=target/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(source);files.append(str(path))
+        files.extend(str(sources/name) for name in ['LiveFrameProgress.java','LiveFrameProgressHost.java'])
+        if args.pixel_adapter:files.append(str(args.pixel_adapter.resolve(strict=True)))
+        subprocess.run([javac,'--release','17','-encoding','UTF-8','-d',temporary,*files],check=True)
+        subprocess.run([java,'-cp',temporary,'org.agentos.shopping.LiveFrameProgressTest'],check=True,timeout=15)
+        if args.pixel_adapter:subprocess.run([java,'-cp',temporary,'org.agentos.shopping.PixelProgressHostTest'],check=True,timeout=15)
