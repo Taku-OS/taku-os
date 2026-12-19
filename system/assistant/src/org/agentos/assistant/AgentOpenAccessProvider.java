@@ -85,6 +85,10 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 LiveCallStore.INSTANCE.deleteThread(ctx, input.getString("threadId"));
                 long identity = Binder.clearCallingIdentity();
                 try { TaskNotifications.cancelForThread(ctx, input.getString("threadId")); }
+                catch (Exception failure) {
+                    // The call history was already removed. A notification error must not retry deletion.
+                    android.util.Log.w("AgentOSNotify", "Thread notification cleanup deferred", failure);
+                }
                 finally { Binder.restoreCallingIdentity(identity); }
                 out.putString("result", "{\"ok\":true}");
             } catch (Exception failed) {
