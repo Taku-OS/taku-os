@@ -204,9 +204,8 @@ internal object ComposerOptions {
         resolved(prefs, thread, Field.RESPONSE_STYLE) ?: "concise"
     }
 
-    @JvmStatic
-    @Throws(Exception::class)
-    fun captureSubmission(prefs: SharedPreferences, thread: String, request: JSONObject) {
+    /** Only [SubmissionOptions.apply] captures a send's options, after its connection check. */
+    private fun captureSubmission(prefs: SharedPreferences, thread: String, request: JSONObject) {
         synchronized(monitor) {
             for (field in Field.entries) {
                 val value = resolved(prefs, thread, field)
@@ -249,35 +248,50 @@ internal object ComposerOptions {
         }
     }
 
+    /**
+     * Switches the Broker's model connection. The connection lock is held throughout, so no send is
+     * prepared meanwhile; the composer [monitor] only around the local steps, so drafts stay
+     * readable during the RPC. The Broker changes mode before select returns, so the connection is
+     * marked uncertain before the RPC: every send prepared earlier, or applied meanwhile, is refused
+     * ([SubmissionOptions.apply]). It stays uncertain unless the reply is committed: a lost reply may
+     * still mean that the remote switch took effect, and the next preparation reads it again.
+     */
     @JvmStatic
     @Throws(Exception::class)
     fun switchConnection(context: Context, mode: String, model: String): JSONObject = synchronized(connectionLock) {
         if (mode !in setOf("openai", "magpie") || (mode == "magpie") != model.isNotBlank() || model.length > 256)
             invalid()
         synchronized(monitor) {
-            // Broker changes mode before select returns. Exclude send reservation throughout
-            // that RPC and preference commit, not just while changing the local generation.
-            // Invalidate first: a lost reply may still mean that the remote switch took effect.
             connectionGeneration++
             cachedCatalog = null
             connectionUncertain = true
-            val selected = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "select")
-                .put("mode", mode).put("model", model))
-            syncConnection(context, selected, resetModel = true)
-            connectionUncertain = false
-            selected
         }
+        val selected = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "select")
+            .put("mode", mode).put("model", model))
+        commitConnection(context, selected, resetModel = true)
+        selected
     }
 
+    /**
+     * Reads the Broker's model connection into the composer preferences, under the connection lock
+     * and outside the composer [monitor] for the RPC. A plain read changes nothing sends depend on
+     * unless the connection really changed ([syncConnection] then advances the generation). A read
+     * that settles an uncertain connection advances it too; one that fails leaves it uncertain.
+     */
     @JvmStatic
     @Throws(Exception::class)
     fun readConnection(context: Context): JSONObject = synchronized(connectionLock) {
-        synchronized(monitor) {
-            val state = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "read"))
-            syncConnection(context, state, resetModel = false)
-            connectionUncertain = false
-            state
-        }
+        val state = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "read"))
+        commitConnection(context, state, resetModel = false)
+        state
+    }
+
+    /** Commits the Broker's answer [state]; only a commit that succeeds clears the uncertainty. */
+    private fun commitConnection(context: Context, state: JSONObject, resetModel: Boolean) = synchronized(monitor) {
+        val settling = connectionUncertain
+        syncConnection(context, state, resetModel)
+        if (settling) connectionGeneration++
+        connectionUncertain = false
     }
 
     private fun syncConnection(context: Context, state: JSONObject, resetModel: Boolean) = synchronized(monitor) {
@@ -329,7 +343,7 @@ internal object ComposerOptions {
 
     private class CachedCatalog(val models: String, val readAt: Long, val generation: Long)
     @Volatile private var cachedCatalog: CachedCatalog? = null
-    // Guarded by monitor for sends and connectionLock for preparation/settings access.
+    // Changed under connectionLock and monitor together; sends read it under monitor.
     @Volatile private var connectionUncertain = false
 
     /**
