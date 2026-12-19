@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -70,7 +71,17 @@ final class ProactiveEvents {
         catch (Exception failure) { System.err.println("Event bus tick: " + failure.getMessage()); }
     }
 
-    synchronized int tick() throws Exception {
+    int tick() throws Exception {
+        List<String> notices = new ArrayList<>();
+        try { return tickLocked(notices); }
+        finally {
+            // am broadcast can wait behind an alarm that is reading proposals via control().
+            // Release the monitor first, including when a later job failed during this tick.
+            for (String id : notices) jobs.notifyUser(id);
+        }
+    }
+
+    private synchronized int tickLocked(List<String> notices) throws Exception {
         long now = clock.getAsLong();
         if (lastTick != Long.MIN_VALUE && now - lastTick < 1000) return 0;
         lastTick = now;
@@ -84,23 +95,25 @@ final class ProactiveEvents {
         }
         // Snoozed proposals whose time came ask the user again; settled device transitions become events.
         for (JSONObject wake : bus.resurfaceDue()) {
-            try { jobs.resurfaced(wake, now); }
+            try { if (jobs.resurfaced(wake, now)) notices.add(wake.getString("taskId")); }
             catch (Exception failure) { System.err.println("Snoozed proposal not refreshed: " + failure.getMessage()); }
         }
         ProactiveEventSources.publishSettled(bus, deviceContext, now);
         int created = 0;
-        for (JSONObject wake : bus.unmaterialized()) created += materialize(wake, now);
+        for (JSONObject wake : bus.unmaterialized()) created += materialize(wake, now, notices);
         List<JSONObject> due = bus.flushDue(at -> {
             try { return jobs.allocate(at); } catch (IOException full) { throw new UncheckedIOException(full); }
         });
-        for (JSONObject wake : due) created += materialize(wake, now);
+        for (JSONObject wake : due) created += materialize(wake, now, notices);
         return created;
     }
 
-    private int materialize(JSONObject wake, long now) {
+    private int materialize(JSONObject wake, long now, List<String> notices) {
         try {
-            jobs.materialize(wake, now);
-            bus.materialized(wake.getString("taskId"));
+            boolean notify = jobs.materialize(wake, now);
+            String id = wake.getString("taskId");
+            bus.materialized(id);
+            if (notify) notices.add(id);
             return 1;
         } catch (Exception failure) {
             // The wake stays `materializing` and is retried on the next tick with the same task ID.

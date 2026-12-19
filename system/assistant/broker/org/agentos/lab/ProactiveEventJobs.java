@@ -62,8 +62,10 @@ final class ProactiveEventJobs {
                         .put("eventIds", wake.getJSONArray("eventIds")));
     }
 
-    /** Create the job for a committed wake. A wake is queued at once; a proposal waits for the user. */
-    void materialize(JSONObject wake, long now) throws Exception {
+    void notifyUser(String taskId) { notify.accept(taskId); }
+
+    /** Create the job and return whether a proposal needs a notification after commit. */
+    boolean materialize(JSONObject wake, long now) throws Exception {
         File directory = directory(wake.getString("taskId"));
         File request = new File(directory, "request.json");
         if (!request.isFile()) write(request, request(wake, now).toString());
@@ -73,7 +75,8 @@ final class ProactiveEventJobs {
         // TaskBroker announces a queued job itself when it starts; only a proposal needs the user now.
         if (auto) {
             if (!new File(directory, "ready").exists()) write(new File(directory, "ready"), "1");
-        } else notify.accept(wake.getString("taskId"));
+        }
+        return !auto;
     }
 
     /** Show the user's binding label on the confirmation card/notification without interpreting event data. */
@@ -113,13 +116,13 @@ final class ProactiveEventJobs {
     }
 
     /** A snoozed proposal's time came: it asks the user again exactly like a new proposal. */
-    void resurfaced(JSONObject wake, long now) throws Exception {
+    boolean resurfaced(JSONObject wake, long now) throws Exception {
         File directory = directory(wake.getString("taskId"));
         File request = new File(directory, "request.json");
         JSONObject saved = request.isFile() ? new JSONObject(read(request)) : request(wake, now);
-        if (new File(directory, "ready").exists() || new File(directory, "done").exists()) return;
+        if (new File(directory, "ready").exists() || new File(directory, "done").exists()) return false;
         state(directory, saved, "needs_user", proposalMessage(wake));
-        notify.accept(wake.getString("taskId"));
+        return true;
     }
 
     /** The job's terminal marker, or null while it has not finished. */

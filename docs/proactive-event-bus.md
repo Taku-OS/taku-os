@@ -96,6 +96,9 @@ A non-wakeup alarm checks active task notices every minute
 expired proposals and direct native-broker edits. It stops when no task notices remain.
 Ordinary task updates leave the deadline in place. The broker posts the same slot again
 when the proposal resurfaces. Notification handling does not rewrite task or bus records.
+The updated broker sends proposal broadcasts after committing the batch and releasing the
+event lock. This allows a pending notification check to read proposals even when Android
+queues the new task broadcast behind that check.
 
 On archive or deletion, the root thread's availability record suppresses late updates.
 Once a family removal completes, the updated broker also writes a small

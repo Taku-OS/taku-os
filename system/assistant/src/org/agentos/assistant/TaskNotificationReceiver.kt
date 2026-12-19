@@ -47,8 +47,8 @@ class TaskNotificationReceiver : BroadcastReceiver() {
             worker.execute {
                 try {
                     if (!screenOwned) {
-                        // Broker notifyUser waits for this broadcast while holding the bus lock.
-                        // Never call back into that bus before finishing a task-update broadcast.
+                        // Older brokers may wait for this broadcast while holding the bus lock.
+                        // Never call back into that bus during a task-update broadcast.
                         try {
                             if (id == null) TaskNotifications.onAlarm(context)
                             else TaskNotifications.reconcile(context, id, refreshBus = false)

@@ -7,6 +7,8 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -55,6 +57,7 @@ public final class ProactiveEventsTest {
         try {
             preauthorizedWakeBecomesQueuedJob(new File(root, "wake"));
             agentProposalAwaitsUser(new File(root, "proposal"));
+            serializedBroadcasts(new File(root, "broadcasts"));
             silentBufferRidesTheNextTurn(new File(root, "buffer"));
             restartAndCrashRecovery(new File(root, "restart"));
             toolSurface(new File(root, "tool"));
@@ -110,6 +113,32 @@ public final class ProactiveEventsTest {
         JSONObject truncated = big.getJSONArray("events").getJSONObject(0);
         check(truncated.getBoolean("truncated") && truncated.getString("payload").length() == ProactiveEventContext.MAX_PAYLOAD_CHARS, "Large payloads are truncated with a marker");
         check(events.context(new JSONObject().put("conversationId", B)) == null, "An untouched conversation gets no module");
+    }
+
+    static void serializedBroadcasts(File root) throws Exception {
+        ProactiveEventBus bus = new ProactiveEventBus(new ProactiveEventStore(new File(root, "events")), clock::get, ZoneId.of("UTC"));
+        CompletableFuture<String> queued = new CompletableFuture<>();
+        CompletableFuture<Void> alarmFinished = new CompletableFuture<>();
+        ProactiveEventJobs jobs = new ProactiveEventJobs(new File(root, "tasks"), id -> {
+            // Android delivers the pending task broadcast only after the alarm receiver finishes.
+            queued.complete(id);
+            try { alarmFinished.get(3, TimeUnit.SECONDS); }
+            catch (Exception e) { throw new AssertionError("Task broadcast waited on a blocked alarm", e); }
+        });
+        ProactiveEvents events = new ProactiveEvents(bus, jobs, clock::get);
+        events.tool(A, new JSONObject().put("action", "subscribe").put("source", "agenda").put("matchKey", "*"));
+        events.control(new JSONObject().put("action", "publish").put("source", "agenda").put("matchKey", "work").put("payload", new JSONObject()));
+        CompletableFuture<Integer> dispatch = CompletableFuture.supplyAsync(() -> {
+            try { return tick(events); }
+            catch (Exception e) { throw new AssertionError(e); }
+        });
+        String id = queued.get(3, TimeUnit.SECONDS);
+        try {
+            JSONArray rows = events.control(new JSONObject().put("action", "proposals")).getJSONArray("proposals");
+            check(rows.length() == 1 && rows.getJSONObject(0).getString("taskId").equals(id),
+                    "Alarm can read the committed proposal while task broadcast delivery is blocked");
+        } finally { alarmFinished.complete(null); }
+        check(dispatch.get(3, TimeUnit.SECONDS) == 1, "Task broadcast completed after the alarm");
     }
 
     static void agentProposalAwaitsUser(File root) throws Exception {
