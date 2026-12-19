@@ -5,10 +5,16 @@ import android.net.LocalSocketAddress
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -50,6 +56,7 @@ internal object NativeClient {
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(4096)
         while (true) {
+            awaitAnswer(socket, timeoutMs)
             val count = input.read(buffer)
             if (count == -1) break
             output.write(buffer, 0, count)
@@ -96,6 +103,11 @@ internal object NativeClient {
     @JvmStatic
     @Throws(Exception::class)
     fun state(id: String?): JSONObject = exchange(JSONObject().put("op", "state").put("threadId", id))
+
+    /** [state] that gives up with [SocketTimeoutException] once the runtime has been silent for [timeoutMs]. */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun state(id: String?, timeoutMs: Int): JSONObject = exchange(JSONObject().put("op", "state").put("threadId", id), timeoutMs)
 
     @JvmStatic
     @Throws(Exception::class)
@@ -157,6 +169,27 @@ internal object NativeClient {
         val request = JSONObject().put("op", "rpc").put("method", method)
         if (params != null) request.put("params", params)
         return request
+    }
+
+    /**
+     * Waits for the runtime's next bytes. Silence for [timeoutMs] is a [SocketTimeoutException]: a
+     * busy runtime, which a caller may tell apart from a broken connection (a socket read timeout
+     * would only surface as a generic I/O error).
+     */
+    private fun awaitAnswer(socket: LocalSocket, timeoutMs: Int) {
+        val poll = StructPollfd()
+        poll.fd = socket.fileDescriptor
+        poll.events = OsConstants.POLLIN.toShort()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (true) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0) throw SocketTimeoutException("Native service did not answer in time")
+            try {
+                if (Os.poll(arrayOf(poll), remaining.toInt()) > 0) return
+            } catch (interrupted: ErrnoException) {
+                if (interrupted.errno != OsConstants.EINTR) throw IOException("Native service unavailable", interrupted)
+            }
+        }
     }
 
     private fun LocalSocket.send(request: JSONObject) {
