@@ -3,7 +3,7 @@
 A home-screen panel that tracks job applications, built by the Taku agent from one prompt and updated through conversation. No code written by hand.
 
 **Created by:** [Hemant Pandey](https://www.linkedin.com/in/hemant-pandey) ([@hemant_careerbytes](https://www.instagram.com/hemant_careerbytes))
-**Video walkthrough:** _[add link once live]_
+**Video walkthrough:** [Watch on LinkedIn](https://lnkd.in/p/d4iTMPyS)
 
 ## What it does
 
