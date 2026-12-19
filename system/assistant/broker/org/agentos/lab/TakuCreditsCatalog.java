@@ -55,7 +55,6 @@ final class TakuCreditsCatalog {
 
     /** Legacy models not in the unified Model Catalog, served at POST /openai/v1/responses. */
     static final Set<String> LEGACY_RESPONSES_MODELS = unmodifiableSet(
-            "gpt-5.5",
             "gpt-5.6-terra",
             "glm-5.2");
 
@@ -429,6 +428,7 @@ final class TakuCreditsCatalog {
         Map<String, String> map = new LinkedHashMap<>(CATALOG_RESPONSES_ALIAS_TARGETS);
         map.put("claude-opus-4-5", "claude-opus-4-5-20251101");
         map.put("claude-sonnet-4-5", "claude-sonnet-4-5-20250929");
+        map.put("gpt-5.5", "gpt-5.6-luna");
         return Collections.unmodifiableMap(map);
     }
 
