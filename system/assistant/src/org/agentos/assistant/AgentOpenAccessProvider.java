@@ -120,7 +120,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean agent = caller == 0 || caller == android.os.Process.SYSTEM_UID || caller == android.os.Process.SHELL_UID;
         boolean composer = method.startsWith("composer/") && !AgentGatewayProtocol.COMPOSER_IMPORT.equals(method);
         Context context = getContext();
-        if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
+        if (composer || AgentGatewayProtocol.FIGURINE_ACTIONS.contains(method) || method.equals("nativeFigurineReady") ||
+                method.equals("nativeFigurineDelivery") || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
                 method.startsWith("runtime/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
                 method.startsWith("connectors/") || method.startsWith("taku_service/") || method.startsWith("events/") ||
@@ -158,6 +159,22 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         long identity = Binder.clearCallingIdentity();
         JSONObject envelope;
         try {
+            // The chat gateway requires a signature permission that adb shell cannot hold.
+            // Reuse its two native methods after the trusted-caller and owner checks above.
+            if (method.equals("nativeFigurineReady") || method.equals("nativeFigurineDelivery")) {
+                return context.getContentResolver().call(android.net.Uri.parse("content://org.agentos.assistant.agent-gateway"),
+                        method, arg, null);
+            }
+            if (AgentGatewayProtocol.FIGURINE_ACTIONS.contains(method)) {
+                JSONObject input = AgentGatewayProtocol.request(method, arg);
+                JSONObject result = switch (method) {
+                    case "figurine/read" -> FigurineAppHost.read(context, input);
+                    case "figurine/view" -> FigurineAppHost.view(context, input);
+                    case "figurine/island" -> FigurineAppHost.island(context, input);
+                    default -> throw new java.io.IOException("UNKNOWN_METHOD");
+                };
+                return transport(out, new JSONObject().put("ok", true).put("result", result), caller);
+            }
             if (composer) {
                 JSONObject input = AgentGatewayProtocol.request(method, arg);
                 JSONObject result;
@@ -223,6 +240,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             } else if (method.equals("matter/dispatch")) {
                 PanelProtocol.parse(method, input);
                 result = MatterRuntime.get(getContext()).dispatch(input);
+            } else if (method.equals("reply/memory")) {
+                JSONObject params = AgentGatewayProtocol.request("memoryCitation", arg);
+                result = NativeClient.exchange(params.put("op", "memoryCitation"));
             } else if (method.equals("reply/read")) {
                 envelope = AgentGatewayProtocol.replyRead(input, NativeClient::exchange);
                 if (!envelope.optBoolean("ok")) {

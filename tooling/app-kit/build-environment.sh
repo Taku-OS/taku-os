@@ -9,14 +9,19 @@ local_app_installer() {
   CLASSPATH=/system_ext/framework/agentos-task-broker.jar app_process /system/bin org.agentos.lab.LocalAppCli "$@"
 }
 
-check_build_environment() {
-  kit=$1
-  . "$kit/toolchain.sh"
-  shift
+# Builders use only the toolchain they verify themselves: any directory override is refused.
+reject_directory_overrides() {
   if [ -n "${TOOLCHAIN_DIR:-}${APP_KIT_TOOLCHAIN_DIR:-}${APP_KIT_NATIVE_DIR:-}${APP_KIT_LIB_DIR:-}${APP_KIT_SIGNING_DIR:-}" ]; then
     echo 'APP_KIT_STATUS=unsupported_directory' >&2
     exit 2
   fi
+}
+
+check_build_environment() {
+  kit=$1
+  . "$kit/toolchain.sh"
+  shift
+  reject_directory_overrides
   if [ "$missing" = true ]; then echo 'APP_KIT_STATUS=missing_files' >&2; exit 69; fi
   lock_toolchain "$kit" -s "$@"
   select_toolchain || { echo 'APP_KIT_STATUS=invalid_toolchain' >&2; exit 69; }

@@ -1,0 +1,9 @@
+// Gradle init script for the probe's debug TakuAgent (build.sh): leaves Expo's dev client out of
+// autolinking. Its launcher and dev menu read the app's ReactHost by reflection as React Native's
+// ReactHostImpl, but the app's ReactHost is TakuReactHost, which wraps one; the dev menu throws on
+// MainActivity's first start. React Native's own DevSupport then loads the bundle from Metro.
+beforeSettings { settings ->
+  settings.pluginManager.withPlugin('expo-autolinking-settings') {
+    settings.expoAutolinking.exclude = ['expo-dev-client', 'expo-dev-launcher', 'expo-dev-menu', 'expo-dev-menu-interface']
+  }
+}

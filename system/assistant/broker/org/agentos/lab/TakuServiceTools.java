@@ -78,7 +78,7 @@ final class TakuServiceTools {
                         .put("description", "JSON array of 1-4 absolute PNG, JPEG or WebP paths in the private workspace; each <=4 MiB. Saves under <source>.vinyl-v1/."))));
         tools.put(tool("rodin_batch",
                 "Use for a set of independent 3D toys: one Hyper3D GLB per distinct image, in order. "
-                        + "One native confirmation covers 1-6 images at 108 credits each. Stops on the first error. "
+                        + "One native confirmation covers 1-6 images at an estimated 108 credits each. Stops on the first error. "
                         + "Use items[].data.uuid and items[].data.jobs.subscription_key with call for download and status. "
                         + "An accepted download_only item has a verified task UUID but no usable polling key. "
                         + "Wait for generation, then check /download by task_uuid. Skip /status for such items. "
@@ -88,7 +88,7 @@ final class TakuServiceTools {
         tools.put(tool("call",
                 "Call an endpoint on https://worker.taku.ai/service/<service><path> using the phone owner's Taku account. "
                         + "Read docs first. Free read endpoints (hyper3d /status) run immediately; hyper3d /download requires save_dir and downloads artifacts directly to disk without exposing signed URLs; "
-                        + "billable endpoints (such as hyper3d /rodin, estimated at 108 credits for tier Gen-2.5-High without addons or query; other tiers and addons have no estimate) show a native confirmation card with the estimate and every executed argument in full and run only after the user taps Confirm; report the charge the response or receipt states, not the estimate. "
+                        + "billable endpoints (such as hyper3d /rodin, estimated at 108 credits for tier Gen-2.5-High without addons or query; other tiers and addons have no estimate) show a native confirmation card with the estimate and every executed argument in full and run only after the user taps Confirm; report a charge only as the amount the response or receipt states; when neither states one, say the call was billed in Taku credits and never quote the estimate as the charge. "
                         + "Pass either json_body (max 32 KiB UTF-8) OR fields_json/files_json (for multipart/form-data uploads from allowed phone paths). "
                         + "Pass save_dir to save artifact manifests or raw binary responses directly into an allowed workspace directory. "
                         + "Never retry a billable call after OUTCOME_UNKNOWN or PAID_SAVE_FAILED without checking status/receipts first.",
@@ -790,10 +790,6 @@ final class TakuServiceTools {
             rows.add(row(part == 1 ? name : name + " (" + part + ")", body.substring(start, end), "fact"));
             start = end;
         }
-    }
-
-    static String handedOver(String text, JSONObject note) {
-        return note == null ? text : text + "\nhandedOver: " + note;
     }
 
     static String failure(Throwable error) {

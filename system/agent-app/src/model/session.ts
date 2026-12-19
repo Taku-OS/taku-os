@@ -3,6 +3,7 @@ import {phoneToolKeys, phoneToolResultText} from './phoneTools.ts';
 import {isStateCardItem, parseUiRequest, type CardPresentation, type MainReply, type UiRequest} from './genui.ts';
 import {parseMainReply} from './genuiCompose.ts';
 import {appReply, type WebAppReceipt} from './appReply.ts';
+import type {LocalAppReceipt} from './localAppReply.ts';
 
 import {mcpPresentation, mcpTool} from './mcpTools.ts';
 import {parseWakeFrame, type WakeFrame} from './proactiveEvents.ts';
@@ -23,7 +24,7 @@ export interface MessagePart {
   text: string;
   active: boolean;
   card?: CardPresentation;
-  menuAppPackage?: string;
+  localApp?: LocalAppReceipt;
   webApp?: WebAppReceipt;
   replyState?: MainReply['lifecycle'];
   superseded?: boolean;
@@ -118,6 +119,8 @@ export interface TaskFailure {
   /** False means no positive start evidence; it never proves the request was not executed. */
   turnStarted: boolean;
 }
+/** readSession's `nativeStatus` for a first frame whose runtime state did not arrive in time. */
+export const NATIVE_PENDING = 'pending';
 export interface SessionView {
   id: string;
   title: string;
@@ -128,6 +131,8 @@ export interface SessionView {
   /** Every native turn in order, including turns that produced no visible block. */
   turnIds: string[];
   ready: boolean;
+  /** The saved history is shown but the runtime state has not arrived yet (readSession firstFrame): not ready, not sendable. */
+  nativePending: boolean;
   error: string;
   historyComplete: boolean;
   knownEmpty: boolean;
@@ -399,11 +404,11 @@ export function projectSession(value: unknown): SessionView {
           if (reply && reply.id === replyId) {
             const replyActive = reply.lifecycle.phase === 'streaming' || reply.lifecycle.phase === 'sealed';
             // Only render the original card while its full readable text is still visible.
-            // An installed menu can still use a proven text receipt if rich rendering failed.
+            // An installed local app can still use a proven text receipt if rich rendering failed.
             const app = appReply(reply.readableText, replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted',
               reply.lifecycle.phase === 'completed');
             parts.push({id: `${turnId}/reply/${reply.id}`, ...app,
-              active: replyActive, ...(!app.menuAppPackage && !app.webApp ? {replyState: reply.lifecycle} : {}),
+              active: replyActive, ...(!app.localApp && !app.webApp ? {replyState: reply.lifecycle} : {}),
               ...(app.text === reply.readableText && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});
           }
           else {
@@ -412,7 +417,7 @@ export function projectSession(value: unknown): SessionView {
             const safeText = carrier && !readableText.startsWith('@taku.reply') ? readableText : '';
             const app = appReply(safeText, active, status !== 'completed', false);
             parts.push({id: `${turnId}/reply/${replyId}`, ...app, active: false,
-              ...(!app.menuAppPackage && !app.webApp ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
+              ...(!app.localApp && !app.webApp ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
           }
           return;
         }
@@ -435,7 +440,7 @@ export function projectSession(value: unknown): SessionView {
             ? appReply(rawText, itemActive, [status, statusOfItem].some(value => value === 'failed' || value === 'stopped'),
               !active && status === 'completed' && (statusOfItem === 'completed' || item.status == null && item._streamCompleted !== false))
             : {text: rawText};
-          if (reply.text || reply.menuAppPackage || reply.webApp) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, active: itemActive, ...reply});
+          if (reply.text || reply.localApp || reply.webApp) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, active: itemActive, ...reply});
         }
       });
       // A finished reply never ends up empty: without an answer, its last progress message is the reply.
@@ -500,7 +505,7 @@ export function projectSession(value: unknown): SessionView {
     id, title: label(thread.name) || label(thread.preview), blocks,
     questions: list(native.requests).map(record).filter(q => label(q.key) && id && record(q.params).threadId === id)
       .map(q => ({key: string(q.key), method: string(q.method), params: record(q.params)})),
-    running, activeTurnId, ready: native.ready === true,
+    running, activeTurnId, ready: native.ready === true, nativePending: root.nativeStatus === NATIVE_PENDING,
     turnIds: turns.map((raw, turnIndex) => label(record(raw).id) || `turn-${turnIndex}`),
     error: string(native.error), historyComplete: complete, knownEmpty,
     historyStatus: complete ? 'complete' : root.historyStatus === 'partial' || blocks.length ? 'partial' : 'unknown',

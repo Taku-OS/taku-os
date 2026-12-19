@@ -39,18 +39,20 @@
 ```mermaid
 flowchart TD
     Prio["路由优先级：1) BYOK (OpenRouter/fal/自定义) > 2) 个人订阅 > 3) taku-credits"]
-    Magpie["Magpie Runtime (:3425 / :3430)<br/>provider: taku-credits"]
-    Relay["taku_broker: TakuProxyRelay (:3426)<br/>校验 TAKU_PROXY_RELAY_TOKEN · SO_PEERCRED (uid 0|1000) 拉取最新 JWT<br/>单飞提前 5min 刷新 + 401 强制重试"]
-    OpenAI["OpenAI Chat / Responses<br/>https://worker.taku.ai/openai/v1/*"]
-    Claude["Anthropic Messages<br/>https://worker.taku.ai/claude/v1/*"]
-    Catalog["Catalog Models<br/>https://worker.taku.ai/models/v1/*"]
-    Decide["Jev Decision<br/>https://worker.taku.ai/typesafe/v1/*"]
+    Magpie["Magpie Runtime (:3425 / :3430) — provider: taku-credits"]
+    Relay["taku_broker: TakuProxyRelay (:3426) — 校验本地令牌 · 拉取最新 JWT · 单飞刷新 + 401 重试"]
+    Catalog["Unified Model Catalog — https://worker.taku.ai/models/v1/{responses,messages}"]
+    OpenAI["Legacy OpenAI Responses — https://worker.taku.ai/openai/v1/*"]
+    Claude["Legacy Anthropic Messages — https://worker.taku.ai/claude/v1/*"]
+    Gemini["Legacy Gemini Native — https://worker.taku.ai/gemini/v1beta/*"]
+    Decide["Jev Decision — https://worker.taku.ai/typesafe/v1/*"]
 
     Prio -->|"仅当选中 taku-credits"| Magpie
-    Magpie -->|"Bearer / x-api-key · http://127.0.0.1:3426/{openai,claude,models,decide}"| Relay
+    Magpie -->|"Bearer / x-api-key / x-goog-api-key · http://127.0.0.1:3426/{models,gemini,decide}"| Relay
+    Relay --> Catalog
     Relay --> OpenAI
     Relay --> Claude
-    Relay --> Catalog
+    Relay --> Gemini
     Relay --> Decide
 ```
 
@@ -59,9 +61,11 @@ flowchart TD
 - **Supabase Auth URL**：`https://auth.taku.ai`
 - **Publishable Key**：见 `TakuAccountClient.DEFAULT_PUBLISHABLE_KEY`（`sb_publishable_*` 公开 Key）
 - **AI Gateway Base URL**：`https://worker.taku.ai/`
-  - **OpenAI Chat / Responses**：`http://127.0.0.1:3426/openai/v1/*` → `https://worker.taku.ai/openai/v1/chat/completions`、`https://worker.taku.ai/openai/v1/responses`
-  - **Anthropic Messages**：`http://127.0.0.1:3426/claude/v1/*` → `https://worker.taku.ai/claude/v1/messages`（以及 `/claude/v1/models`、`/claude/v1/messages/count_tokens`）
-  - **Catalog Models Gateway**：`http://127.0.0.1:3426/models/v1/*` → `https://worker.taku.ai/models/v1/responses`、`/models/v1/messages`
+  - **Unified Model Catalog（默认 Responses / Messages 入口）**：
+    - `http://127.0.0.1:3426/models/v1/responses` → 统一目录模型转发至 `https://worker.taku.ai/models/v1/responses`（对旧前缀别名 `deepseek/deepseek-v4-*`、`moonshotai/kimi-k2.7-code`、`minimax/minimax-m4` 在出站前将请求体 `model` 规范化为标准 ID，并按 `body.stream` 将出站 `Accept` 头对齐为 `text/event-stream` 或 `application/json` 以避免上游将非流式 JSON 标成 SSE），Legacy-only Responses 模型（`gpt-5.6-terra`、`glm-5.2`）自动分流至 `https://worker.taku.ai/openai/v1/responses`；不兼容协议的已知模型本地立即返回 `400 unsupported_api_for_model`，触发 Magpie 自动切换协议。
+    - `http://127.0.0.1:3426/models/v1/messages` → Claude 5 系列转发至 `https://worker.taku.ai/models/v1/messages`，Legacy Claude 4.x 与 `glm-5.2` 自动分流至 `https://worker.taku.ai/claude/v1/messages`；`/models/v1/messages/count_tokens` 与 `/models/v1/models` 映射至 `/claude/v1/*`。
+  - **Legacy Gemini Native**：`http://127.0.0.1:3426/gemini/v1beta/*` → `https://worker.taku.ai/gemini/v1beta/models/{model}:{generateContent,streamGenerateContent}`（入站接受 `x-goog-api-key` 或 `Bearer`，出站剥离 `x-goog-api-key` 并注入 `Authorization: Bearer <taku_access_token>`；注：上游 Gemini `:countTokens` 当前固定返回 `503 provider_unavailable`）
+  - **Legacy 直连兼容路由**：`http://127.0.0.1:3426/openai/v1/*` → `https://worker.taku.ai/openai/v1/*`；`http://127.0.0.1:3426/claude/v1/*` → `https://worker.taku.ai/claude/v1/*`
 - **Worker Origin（Jev Decision）**：`http://127.0.0.1:3426/decide/*` → `https://worker.taku.ai/typesafe/v1/models`、`https://worker.taku.ai/typesafe/v1/systemone`（注入 `Authorization: Bearer <taku_access_token>` 并透传 `Idempotency-Key` / `X-Request-Id`）
 
 #### 环回安全隔离与凭据投影
@@ -86,11 +90,12 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 3. **三道入站验证（Fail-Closed）**：
    - **第一道（内核网络层）**：`iptables` `taku_ai` 链限制 `-o lo -p tcp --dport 3426` 仅 `--uid-owner 0` / `--uid-owner 1000` 可达，其余应用 UID 直接 `TCP RST`。
    - **第二道（协议头提取与冲突拒绝）**：
-     - `/openai/v1/*` 与 `/decide/*`：**仅接受** `Authorization: Bearer <token>`（`Bearer ` 后非空、无空白/控制字符）。
-     - `/claude/*`（适配 Anthropic SDK / Magpie 客户端行为）：接受 `x-api-key: <token>` **或** `Authorization: Bearer <token>`。
-     - **Fail-Closed 拒绝条件**：缺少对应认证头、格式不合法、或请求**同时**携带 `Authorization` 与 `x-api-key` 且两者令牌不一致时，一律返回 `401 Unauthorized`（响应体脱敏，绝不回显请求头内容）。
+     - `/openai/v1/*`、`/models/v1/responses` 与 `/decide/*`：**仅接受** `Authorization: Bearer <token>`（`Bearer ` 后非空、无空白/控制字符，且拒绝附带 `x-api-key` / `x-goog-api-key`）。
+     - `/claude/*` 与 `/models/v1/messages*`（含 `/models/v1/messages/count_tokens`、`/models/v1/models`）：接受 `x-api-key: <token>` **或** `Authorization: Bearer <token>`（拒绝附带 `x-goog-api-key`）。
+     - `/gemini/v1beta/*`（适配 Magpie Gemini 客户端行为）：接受 `x-goog-api-key: <token>` **或** `Authorization: Bearer <token>`（拒绝附带 `x-api-key`）。
+     - **Fail-Closed 拒绝条件**：缺少对应认证头、格式不合法、携带跨协议认证头、或请求**同时**携带两种允许头且令牌不一致时，一律返回 `401 Unauthorized`（响应体脱敏，绝不回显请求头内容）。
    - **第三道（常量时间比对与会话门禁）**：使用 `MessageDigest.isEqual(presentedBytes, activeBytes)` 做常量时间比较；若当前未登录、未解锁或处于 `expired` 态（`activeBytes` 为空），一律拒返 `401`。
-4. **出站清头与令牌注入**：入站校验通过后、转发至上游前，强制剥离全部入站认证相关头（`Authorization`、`x-api-key`、`Cookie`、`Proxy-Authorization`、`User-Agent`），再按上游要求统一注入 `Authorization: Bearer <taku_access_token>` 与固定 `User-Agent: taku-os-relay/1`（防止 Cloudflare Bot 规则以 `1010` 拦截非标准客户端 UA）；`/decide/*` 同步透传 `Idempotency-Key` 与 `X-Request-Id`。
+4. **出站清头与令牌注入**：入站校验通过后、转发至上游前，强制剥离全部入站认证相关头（`Authorization`、`x-api-key`、`x-goog-api-key`、`Cookie`、`Proxy-Authorization`、`User-Agent`），再按上游要求统一注入 `Authorization: Bearer <taku_access_token>` 与固定 `User-Agent: taku-os-relay/1`（防止 Cloudflare Bot 规则以 `1010` 拦截非标准客户端 UA）；`/decide/*` 同步透传 `Idempotency-Key` 与 `X-Request-Id`。
 5. **即时吊销与擦除**：触发 `Logout` 或 `400 invalid_grant` 迁入 `expired` 时，先在内存中 `Arrays.fill(activeBytes, (byte) 0)` 立即令旧令牌失效，随后移除 `taku_system_ai_config` 与 `taku-credentials.json` 中的 `taku-credits` 条目并调用 `MagpieSettings.sync()` 同步擦除投影。
 
 #### 2.3.2 跨进程本机令牌通道（`taku_broker` ↔ `org.agentos.assistant`）
@@ -109,7 +114,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 结合上游两个服务端仓库的现网代码，客户端必须按各自不同的鉴权语义处理响应：
 
 1. **公共入口 `https://worker.taku.ai`（统一公共 AI Gateway 模型路由）**：
-   - 所有公开模型路由（含 `/openai/v1/chat/completions`、`/openai/v1/responses`、`/claude/v1/messages`、`/models/v1/responses`）均经 `worker.taku.ai` 入口鉴权：**仅从 `Authorization: Bearer <token>` 读取 JWT**（不认 `x-api-key`），`TakuProxyRelay` 同时固定出站 `User-Agent: taku-os-relay/1`。
+   - 所有公开模型路由（含 `/models/v1/responses`、`/models/v1/messages`、`/openai/v1/chat/completions`、`/openai/v1/responses`、`/claude/v1/messages`、`/gemini/v1beta/*`）均经 `worker.taku.ai` 入口鉴权：**仅从 `Authorization: Bearer <token>` 读取 JWT**（不认 `x-api-key` 或 `x-goog-api-key`），`TakuProxyRelay` 同时固定出站 `User-Agent: taku-os-relay/1`。
    - **验证机制**：不采用本地 JWKS 离线验签，而是经网关 15s 短缓存 + Supabase `GET /auth/v1/user` 实时向 Supabase GoTrue 校验。
    - **错误返回分化**：仅当 GoTrue 返回 `400/401/403` 且 JSON `error_code` 为 `bad_jwt`、`no_authorization`、`user_not_found`、`session_not_found`、`user_banned` 时返回 `401 Unauthorized`；若上游执行器不可达返回 **`503 Service Unavailable`**（避免将上游故障误判为客户端凭证失效）。
 2. **`https://worker.taku.ai/typesafe/v1/*`（Jev Decision 路由）**：
@@ -132,31 +137,28 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 
 ---
 
-## 3. `worker.taku.ai` Legacy 兼容模型白名单（已核实）
+## 3. `worker.taku.ai` 同步模型目录与协议矩阵（已核实）
 
-因 v2 砍掉了 `Execution Policy v3`，`TakuProxyRelay` 发起的请求不带 `X-Taku-Execution-Policy` / `session-bindings` 头，因此**只允许注册 `Status: "legacy"` 且对应协议显式放行的模型**。
+`taku-credits` Provider 向 Magpie 注册 `responses`（`http://127.0.0.1:3426/models/v1`）、`anthropic`（`http://127.0.0.1:3426/models`）、`gemini`（`http://127.0.0.1:3426/gemini/v1beta`）与 `decide`（`http://127.0.0.1:3426/decide`）四组端点，省略旧 `chat` 端点以避免 Magpie 将统一目录模型打回 legacy Chat Completions 路径。所有已放行模型均无需 `Execution Policy v3` 头，仅需 `Authorization: Bearer <taku_access_token>`。
 
-数据来源：公共 AI Gateway 当前允许的 legacy 兼容模型目录。
+数据来源：`taku-workers` 统一模型目录（`MODEL_CATALOG`）、`taku-ai-proxy-go` Legacy 兼容目录与 `/typesafe/v1` 决策路由，共注册 **23** 个模型（见 [TakuCreditsCatalog.java](../system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java)）。
 
-### 3.1 允许注册到 `taku-credits` 的模型与协议矩阵
+### 3.1 注册到 `taku-credits` 的模型与协议矩阵
 
-| 公开模型 ID / 系列 | `LegacyRequestIDs` 允许协议 | 别名兼容性 / 路由说明 | 是否可用于 Codex (`wire_api=responses`) |
+| 类别 / 上游路由 | 注册模型 ID | 协议与兼容说明 | 是否可用于 Codex (`wire_api=responses`) |
 | :--- | :--- | :--- | :--- |
-| **`glm-5.2`** | `OpenAIChat`、`Responses`、`Messages` | 支持 `"glm-5.2"`、`"zai/glm-5.2"`、`"z-ai/glm-5.2"`；`DiscoverableOn: {Messages: true}` | **是**（支持 `Responses`） |
-| **`glm-5.3`** | **仅 `OpenAIChat`** | 使用 `AgentPlan` 队列调度（`WaitForCapacity: true`）；**未放行** `Responses` 与 `Messages` | **否**（不可挂到 Codex/Anthropic 接口） |
-| **Claude Legacy 系列**：`claude-opus-4-8`、`claude-opus-4-7`、`claude-opus-4-6`、`claude-sonnet-4-6`、`claude-opus-4-5`、`claude-sonnet-4-5`、`claude-haiku-4-5-20251001` | `OpenAIChat`、`Messages` | 同时兼容 `anthropic/claude-*` 对应请求别名；`DiscoverableOn: {Messages: true}` | **否**（未放行 `Responses`） |
-| **`gpt-5.5`** | `Responses`、`OpenAIChat` | `Responses` 支持 `gpt-5.5` / `openai/gpt-5.5` / `openai.gpt-5.5`；`OpenAIChat` 支持前两者 | **是**（支持 `Responses`） |
-| **`gpt-5.6-luna` / `gpt-5.6-terra` / `gpt-5.6-sol`** | `Responses`、`OpenAIChat` | 非主动发现模型（`DiscoverableOn: {}`），需显式配置模型 ID | **是**（支持 `Responses`） |
-| **`deepseek/deepseek-v4-pro`** / **`deepseek/deepseek-v4-flash`** | **仅 `OpenAIChat`** | `AgentPlan` 队列调度（`WaitForCapacity: true`） | **否** |
-| **`moonshotai/kimi-k2.7-code`** | **仅 `OpenAIChat`** | `AgentPlan` 队列调度（`WaitForCapacity: true`） | **否** |
-| **Gemini Legacy**：`MainGeminiG31ProID`（Gemini 3.1 Pro）、**`gemini-3.5-flash`** | **仅 `Gemini`** | 仅 Gemini 原生协议；若 Magpie 仅接 OpenAI/Claude 协议则不注册 | **否** |
+| **Unified Catalog Responses**<br>(`POST /models/v1/responses`) | `glm-5.3`、`doubao-seed-turbo`、`doubao-seed-pro`、`gpt-5.6-luna`、`gpt-5.6-sol`、`deepseek-v4-pro`、`deepseek-v4-flash`、`kimi-k2.7-code`、`minimax-m4` | 全员原生支持 Responses API；升级注册时自动迁移已有分组及 Provider fallback 中的旧 `taku-credits/*` 成员引用（保留顺序、`:effort` 后缀、权重与规则），且 `TakuProxyRelay` 在转发前将旧前缀别名的请求体 `model` 改写为标准 ID | **是** |
+| **Unified Catalog Messages**<br>(`POST /models/v1/messages`) | `claude-opus-5`、`claude-sonnet-5` | 必须走 `/models/v1/messages`（统一目录计费，不可回退 `/claude/v1/messages`）；Magpie 对非 Anthropic 客户端自动翻译 | 经 Magpie 翻译可用（原生 Messages） |
+| **Legacy Responses**<br>(`POST /openai/v1/responses`) | `gpt-5.6-terra`、`glm-5.2` | `TakuProxyRelay` 在 `/models/v1/responses` 自动分流至 `/openai/v1/responses`；`glm-5.2` 在 `/models/v1/messages` 同步分流至 `/claude/v1/messages` | **是** |
+| **Legacy Claude Messages**<br>(`POST /claude/v1/messages`) | `claude-opus-4-8`、`claude-opus-4-7`、`claude-opus-4-6`、`claude-sonnet-4-6`、`claude-opus-4-5-20251101`、`claude-sonnet-4-5-20250929`、`claude-haiku-4-5-20251001` | `TakuProxyRelay` 在 `/models/v1/messages` 自动分流至 `/claude/v1/messages`；Claude 4.5 必须使用带日期的精确 ID | 经 Magpie 翻译可用（原生 Messages） |
+| **Legacy Gemini Native**<br>(`POST /gemini/v1beta/models/{model}:{action}`) | `gemini-3.1-pro-preview`、`gemini-3.5-flash` | 仅支持 Gemini 原生协议；若 Magpie 先探测 Responses/Messages，Relay 本地秒返 `400 unsupported_api_for_model` 触发 Magpie 记住并直切 Gemini 协议 | 经 Magpie 翻译可用（原生 Gemini） |
+| **TypeSafe Decision (Jev)**<br>(`GET /typesafe/v1/models`, `POST /typesafe/v1/systemone`) | `jev-latest` | Magpie 将其暴露为决策模型 `taku-credits/jev-latest`（`kind: "decision"`），不会混入对话模型列表 | 不适用（仅 Jev 决策路由） |
 
-> **关键约束**：不得将 `glm-5.3`、`deepseek/*`、`kimi-k2.7-code` 或 Claude 系列误配置给要求 `wire_api=responses` 的 Codex app-server（见 [ModelConnection.java](../system/assistant/broker/org/agentos/lab/ModelConnection.java)）；若 `taku-credits` 为 Codex 提供回退，只能选择 `gpt-5.5`、`gpt-5.6-*` 或 `glm-5.2`。
-
-### 3.2 明确禁止注册的模型（需 Execution Policy v3，无策略头必被拒）
-- `glm-latest`（`Status: "active"`，但 `LegacyRequestIDs` 为空）
-- `claude-opus-5`、`claude-sonnet-5`（`Status: "policy-only"`，`LegacyRequestIDs` 为空）
-- Doubao Seed 2.1 系列：`ArkSeed21TurboModelID`、`ArkSeed21ProModelID`（`Status: "policy-only"`，`LegacyRequestIDs` 为空）
+### 3.2 明确不注册的模型
+- `gpt-5.5`（上游 legacy 路径缺少零售定价条目，会回退至 `uniapi_fallback` 高价兜底；已有分组中的 `taku-credits/gpt-5.5` 在注册时自动迁移至 `taku-credits/gpt-5.6-luna`）
+- `gpt-6.1-sol`（后端 `PENDING_MODEL_INTEGRATIONS`，调用必返 `model_unavailable`）
+- `glm-latest`（需 Execution Policy v3，无策略头必被拒）
+- 不带日期的旧写法 `claude-opus-4-5`、`claude-sonnet-4-5`（后端精确匹配拒绝，已修正为 `claude-opus-4-5-20251101` / `claude-sonnet-4-5-20250929`）
 
 ---
 

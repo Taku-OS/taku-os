@@ -164,7 +164,7 @@ public final class NativeBridgeRoutingTest {
         JSONObject steer = new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
                 .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path",path)));
         NativeBridge.Call call = new NativeBridge.Call("turn/steer", steer);
-        if (userWords) call.fromUser();
+        if (userWords) call.fromUser(null);
         NativeBridge.calls.put(id,call);
         NativeBridge.complete(new JSONObject().put("id",id).put(accepted ? "result" : "error", new JSONObject()));
     }
@@ -219,7 +219,7 @@ public final class NativeBridgeRoutingTest {
             check(pictures(params).isEmpty(), "An ACP turn starts with the pictures it was given");
             NativeBridge.Call steer = new NativeBridge.Call("turn/steer", new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
                     .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path","acp-attached"))));
-            steer.fromUser();
+            steer.fromUser(null);
             check(NativeBridge.enqueue(steer), "ACP steer dispatched");
             steer.result.get(5, TimeUnit.SECONDS);
             check(pictures(params).equals(List.of("acp-attached")), "An accepted ACP steer from the user records its pictures");
@@ -1722,7 +1722,29 @@ public final class NativeBridgeRoutingTest {
         check(!result.get(2,TimeUnit.SECONDS).optBoolean("success"),"declined MCP action succeeded");
         complete(thread,turn);
     }
+    // This routing suite's PhoneNativeTools double returns bare text. Use the
+    // production dynamic tool envelope when exercising delivery of evidence.
+    private static JSONObject memoryResult(String text) throws Exception {
+        return new JSONObject().put("success",true).put("contentItems",new JSONArray().put(
+                new JSONObject().put("type","inputText").put("text",text)));
+    }
+
+    private static void memoryReadReceipts() throws Exception {
+        JSONObject request = new JSONObject().put("threadId","thread").put("turnId","turn").put("tool","memory_search");
+        JSONObject item = new JSONObject().put("id","m-test").put("revision",3);
+        JSONObject result = memoryResult(new JSONObject().put("items",new JSONArray().put(item)).toString());
+        NativeBridge.recordMemoryRead(request,result);
+        check(AgentViews.delivered.getJSONObject(0).getInt("revision")==3,"successful memory search");
+        AgentViews.delivered=null;
+        NativeBridge.recordMemoryRead(request,result.put("success",false));
+        NativeBridge.recordMemoryRead(request,memoryResult("removed"));
+        check(AgentViews.delivered==null,"failed and scrubbed results supply nothing");
+        NativeBridge.recordMemoryRead(request.put("tool","memory_get"),memoryResult(item.toString()));
+        check(AgentViews.delivered.getJSONObject(0).getString("id").equals("m-test"),"successful memory get");
+    }
+
     public static void main(String[] unused) throws Exception {
+        memoryReadReceipts();
         steerRejectionClassification();
         NativeBridge.closed();CodexAppServer server=new CodexAppServer();CodexAppServer.shared=server;
         try {

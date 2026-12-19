@@ -163,8 +163,9 @@ final class ModelConnection {
     static JSONObject read() {return new JSONObject();}
     static JSONObject control(JSONObject input) {return new JSONObject();}
 }
-final class TakuChatMemory { static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
+final class TakuChatMemory { static String typed(JSONArray input) {return null;} static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryBridge {
+    static JSONObject provider(String method, JSONObject params) { throw new AssertionError(method); }
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
@@ -317,9 +318,14 @@ final class PhoneAppCatalog {
 final class PluginCreator {static JSONObject catalogAdd(java.nio.file.Path path){return new JSONObject();}}
 final class SkillCredentials {static JSONObject control(JSONObject input){return new JSONObject();}}
 final class MagpieSettings {
+    static android.os.Handler handler;
     static void schedule() {}
     static void migrate() { throw new AssertionError("Magpie migration is outside this routing test"); }
+    static void migrate(SystemAiSettings.Store store, java.io.File source, java.io.File secretFile) { migrate(); }
     static void sync() { throw new AssertionError("Magpie sync is outside this routing test"); }
+    static void sync(SystemAiSettings.Store store, java.io.File source, java.io.File secretFile) { sync(); }
+    static JSONObject file(java.io.File file) { throw new AssertionError("Magpie secrets are outside this routing test"); }
+    static void save(java.io.File file, JSONObject value) { throw new AssertionError("Magpie secrets are outside this routing test"); }
 }
 
 /** These tests route phone tools; unrelated credential endpoints must not execute. */

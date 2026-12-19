@@ -14,6 +14,7 @@ import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -83,13 +84,50 @@ final class TakuProxyRelay {
         void unregister() throws Exception;
     }
 
+    private enum AuthMode {
+        BEARER_ONLY,
+        BEARER_OR_X_API_KEY,
+        BEARER_OR_X_GOOG_API_KEY
+    }
+
+    private enum DispatchKind {
+        DIRECT,
+        OPENAI_RESPONSES,
+        MODEL_RESPONSES,
+        MODEL_MESSAGES,
+        GEMINI
+    }
+
     private static final class RouteTarget {
         final String upstreamUrl;
-        final boolean allowXApiKey;
+        final String path;
+        final String querySuffix;
+        final AuthMode authMode;
+        final DispatchKind dispatchKind;
 
-        RouteTarget(String upstreamUrl, boolean allowXApiKey) {
+        RouteTarget(
+                String upstreamUrl,
+                String path,
+                String querySuffix,
+                AuthMode authMode,
+                DispatchKind dispatchKind) {
             this.upstreamUrl = upstreamUrl;
-            this.allowXApiKey = allowXApiKey;
+            this.path = path;
+            this.querySuffix = querySuffix;
+            this.authMode = authMode;
+            this.dispatchKind = dispatchKind;
+        }
+    }
+
+    private static final class DispatchPlan {
+        final String upstreamUrl;
+        final byte[] body;
+        final String overrideAccept;
+
+        DispatchPlan(String upstreamUrl, byte[] body, String overrideAccept) {
+            this.upstreamUrl = upstreamUrl;
+            this.body = body;
+            this.overrideAccept = overrideAccept;
         }
     }
 
@@ -313,11 +351,16 @@ final class TakuProxyRelay {
                 writeJsonError(out, 404, "Not Found");
                 return;
             }
-            if (!verifyInboundToken(request, route.allowXApiKey)) {
+            if (!verifyInboundToken(request, route.authMode)) {
                 writeJsonError(out, 401, "Unauthorized");
                 return;
             }
-            forwardWithSingleRetry(request, route, out);
+            DispatchPlan dispatch = resolveDispatch(request, route, out);
+            if (dispatch == null) {
+                return;
+            }
+            forwardWithSingleRetry(
+                    request, dispatch.upstreamUrl, dispatch.body, dispatch.overrideAccept, out);
         } catch (BodyTooLargeException tooLarge) {
             try {
                 writeJsonError(client.getOutputStream(), 413, "Payload Too Large");
@@ -335,26 +378,168 @@ final class TakuProxyRelay {
         int qIndex = rawTarget.indexOf('?');
         String path = qIndex >= 0 ? rawTarget.substring(0, qIndex) : rawTarget;
         String querySuffix = qIndex >= 0 ? rawTarget.substring(qIndex) : "";
+        if (path.contains("..")) return null;
 
+        if (path.equals("/openai/v1/responses")) {
+            return new RouteTarget(
+                    aiProxyBase + path + querySuffix,
+                    path,
+                    querySuffix,
+                    AuthMode.BEARER_ONLY,
+                    DispatchKind.OPENAI_RESPONSES);
+        }
         if (path.startsWith("/openai/v1/")) {
-            return new RouteTarget(aiProxyBase + path + querySuffix, false);
+            return new RouteTarget(
+                    aiProxyBase + path + querySuffix,
+                    path,
+                    querySuffix,
+                    AuthMode.BEARER_ONLY,
+                    DispatchKind.DIRECT);
         }
         if (path.equals("/claude") || path.startsWith("/claude/")) {
-            return new RouteTarget(aiProxyBase + path + querySuffix, true);
+            return new RouteTarget(
+                    aiProxyBase + path + querySuffix,
+                    path,
+                    querySuffix,
+                    AuthMode.BEARER_OR_X_API_KEY,
+                    DispatchKind.DIRECT);
+        }
+        if (path.equals("/models/v1/responses")) {
+            return new RouteTarget(
+                    aiProxyBase + path + querySuffix,
+                    path,
+                    querySuffix,
+                    AuthMode.BEARER_ONLY,
+                    DispatchKind.MODEL_RESPONSES);
+        }
+        if (path.equals("/models/v1/messages")) {
+            return new RouteTarget(
+                    aiProxyBase + path + querySuffix,
+                    path,
+                    querySuffix,
+                    AuthMode.BEARER_OR_X_API_KEY,
+                    DispatchKind.MODEL_MESSAGES);
+        }
+        if (path.equals("/models/v1/messages/count_tokens")
+                || path.equals("/models/v1/count_tokens")
+                || path.equals("/models/v1/models")
+                || path.startsWith("/models/v1/models/")) {
+            String mappedPath = "/claude" + path.substring("/models".length());
+            return new RouteTarget(
+                    aiProxyBase + mappedPath + querySuffix,
+                    path,
+                    querySuffix,
+                    AuthMode.BEARER_OR_X_API_KEY,
+                    DispatchKind.DIRECT);
         }
         if (path.startsWith("/models/v1/")) {
-            return new RouteTarget(aiProxyBase + path + querySuffix, path.startsWith("/models/v1/messages"));
+            return new RouteTarget(
+                    aiProxyBase + path + querySuffix,
+                    path,
+                    querySuffix,
+                    path.startsWith("/models/v1/messages")
+                            ? AuthMode.BEARER_OR_X_API_KEY
+                            : AuthMode.BEARER_ONLY,
+                    DispatchKind.DIRECT);
+        }
+        if (path.startsWith("/gemini/v1beta/")) {
+            return new RouteTarget(
+                    aiProxyBase + path + querySuffix,
+                    path,
+                    querySuffix,
+                    AuthMode.BEARER_OR_X_GOOG_API_KEY,
+                    DispatchKind.GEMINI);
         }
         if (path.equals("/decide/models") || path.equals("/decide/v1/models")) {
-            return new RouteTarget(workerBase + "/typesafe/v1/models" + querySuffix, false);
+            return new RouteTarget(
+                    workerBase + "/typesafe/v1/models" + querySuffix,
+                    path,
+                    querySuffix,
+                    AuthMode.BEARER_ONLY,
+                    DispatchKind.DIRECT);
         }
         if (path.equals("/decide/systemone") || path.equals("/decide/v1/systemone")) {
-            return new RouteTarget(workerBase + "/typesafe/v1/systemone" + querySuffix, false);
+            return new RouteTarget(
+                    workerBase + "/typesafe/v1/systemone" + querySuffix,
+                    path,
+                    querySuffix,
+                    AuthMode.BEARER_ONLY,
+                    DispatchKind.DIRECT);
         }
         return null;
     }
 
-    private boolean verifyInboundToken(ParsedRequest request, boolean allowXApiKey) {
+    private DispatchPlan resolveDispatch(
+            ParsedRequest request, RouteTarget route, OutputStream clientOut) throws IOException {
+        if (route.dispatchKind == DispatchKind.DIRECT || !"POST".equals(request.method)) {
+            return new DispatchPlan(route.upstreamUrl, request.body, null);
+        }
+        if (route.dispatchKind == DispatchKind.OPENAI_RESPONSES) {
+            JSONObject jsonBody = parseJsonObject(request.body);
+            return new DispatchPlan(
+                    route.upstreamUrl, request.body, responsesAcceptHeader(jsonBody));
+        }
+        if (route.dispatchKind == DispatchKind.MODEL_RESPONSES) {
+            JSONObject jsonBody = parseJsonObject(request.body);
+            String model = extractModelString(jsonBody);
+            String upstreamPath = TakuCreditsCatalog.resolveResponsesUpstreamPath(model);
+            if (upstreamPath == null) {
+                writeUnsupportedApiError(clientOut, model, false);
+                return null;
+            }
+            byte[] forwardBody = request.body;
+            String canonical = TakuCreditsCatalog.canonicalizeResponsesModel(model);
+            if (jsonBody != null && model != null && canonical != null && !canonical.equals(model)) {
+                try {
+                    jsonBody.put("model", canonical);
+                    forwardBody = jsonBody.toString().getBytes(StandardCharsets.UTF_8);
+                } catch (Exception ignored) {
+                }
+            }
+            return new DispatchPlan(
+                    aiProxyBase + upstreamPath + route.querySuffix,
+                    forwardBody,
+                    responsesAcceptHeader(jsonBody));
+        }
+        if (route.dispatchKind == DispatchKind.MODEL_MESSAGES) {
+            String model = extractModelString(parseJsonObject(request.body));
+            String upstreamPath = TakuCreditsCatalog.resolveMessagesUpstreamPath(model);
+            if (upstreamPath == null) {
+                writeUnsupportedApiError(
+                        clientOut, model, TakuCreditsCatalog.supportsResponsesProtocol(model));
+                return null;
+            }
+            return new DispatchPlan(aiProxyBase + upstreamPath + route.querySuffix, request.body, null);
+        }
+        if (route.dispatchKind == DispatchKind.GEMINI) {
+            String model = extractGeminiGenerateModel(route.path);
+            if (model != null
+                    && TakuCreditsCatalog.isAllowedModel(model)
+                    && !TakuCreditsCatalog.supportsGeminiProtocol(model)) {
+                writeUnsupportedApiError(
+                        clientOut, model, TakuCreditsCatalog.supportsResponsesProtocol(model));
+                return null;
+            }
+            return new DispatchPlan(route.upstreamUrl, request.body, null);
+        }
+        return new DispatchPlan(route.upstreamUrl, request.body, null);
+    }
+
+    /**
+     * Aligns the outbound Accept header on OpenAI Responses POST requests with the JSON body's
+     * {@code stream} flag. Magpie sends {@code Accept: application/json, text/event-stream} on
+     * every request, while worker.taku.ai's Responses handler treats any {@code Accept} containing
+     * {@code text/event-stream} as streaming even when {@code stream} is false/omitted, causing
+     * non-streaming JSON bodies to come back labeled {@code Content-Type: text/event-stream}.
+     */
+    private static String responsesAcceptHeader(JSONObject jsonBody) {
+        if (jsonBody == null) return null;
+        return Boolean.TRUE.equals(jsonBody.opt("stream"))
+                ? "text/event-stream"
+                : "application/json";
+    }
+
+    private boolean verifyInboundToken(ParsedRequest request, AuthMode authMode) {
         byte[] expected;
         synchronized (tokenLock) {
             expected = activeRelayTokenBytes == null
@@ -367,20 +552,43 @@ final class TakuProxyRelay {
         try {
             String bearerToken = extractSingleBearer(request.headers.get("authorization"));
             String xApiKey = extractSingleValue(request.headers.get("x-api-key"));
+            String xGoogApiKey = extractSingleValue(request.headers.get("x-goog-api-key"));
             if (hasHeaderConflict(request.headers.get("authorization"), bearerToken)
-                    || hasHeaderConflict(request.headers.get("x-api-key"), xApiKey)) {
+                    || hasHeaderConflict(request.headers.get("x-api-key"), xApiKey)
+                    || hasHeaderConflict(request.headers.get("x-goog-api-key"), xGoogApiKey)) {
                 return false;
             }
-            if (!allowXApiKey) {
-                if (bearerToken == null || xApiKey != null) {
+            String presented;
+            switch (authMode) {
+                case BEARER_ONLY:
+                    if (bearerToken == null || xApiKey != null || xGoogApiKey != null) {
+                        return false;
+                    }
+                    presented = bearerToken;
+                    break;
+                case BEARER_OR_X_API_KEY:
+                    if (xGoogApiKey != null) {
+                        return false;
+                    }
+                    if (bearerToken != null && xApiKey != null && !bearerToken.equals(xApiKey)) {
+                        return false;
+                    }
+                    presented = bearerToken != null ? bearerToken : xApiKey;
+                    break;
+                case BEARER_OR_X_GOOG_API_KEY:
+                    if (xApiKey != null) {
+                        return false;
+                    }
+                    if (bearerToken != null
+                            && xGoogApiKey != null
+                            && !bearerToken.equals(xGoogApiKey)) {
+                        return false;
+                    }
+                    presented = bearerToken != null ? bearerToken : xGoogApiKey;
+                    break;
+                default:
                     return false;
-                }
-                return MessageDigest.isEqual(bearerToken.getBytes(StandardCharsets.UTF_8), expected);
             }
-            if (bearerToken != null && xApiKey != null && !bearerToken.equals(xApiKey)) {
-                return false;
-            }
-            String presented = bearerToken != null ? bearerToken : xApiKey;
             if (presented == null) {
                 return false;
             }
@@ -390,14 +598,20 @@ final class TakuProxyRelay {
         }
     }
 
-    private void forwardWithSingleRetry(ParsedRequest request, RouteTarget route, OutputStream clientOut)
+    private void forwardWithSingleRetry(
+            ParsedRequest request,
+            String upstreamUrl,
+            byte[] body,
+            String overrideAccept,
+            OutputStream clientOut)
             throws IOException {
         TokenResult first = safeGetToken(false);
         if (first.accessToken == null) {
             writeTokenFailure(clientOut, first.errorCode);
             return;
         }
-        HttpURLConnection conn = openUpstreamConnection(request, route.upstreamUrl, first.accessToken);
+        HttpURLConnection conn =
+                openUpstreamConnection(request, upstreamUrl, body, overrideAccept, first.accessToken);
         try {
             int status = conn.getResponseCode();
             if (status == 401) {
@@ -408,7 +622,9 @@ final class TakuProxyRelay {
                     writeTokenFailure(clientOut, retried.errorCode);
                     return;
                 }
-                conn = openUpstreamConnection(request, route.upstreamUrl, retried.accessToken);
+                conn =
+                        openUpstreamConnection(
+                                request, upstreamUrl, body, overrideAccept, retried.accessToken);
                 status = conn.getResponseCode();
             }
             streamUpstreamResponse(conn, status, request.method, clientOut);
@@ -438,6 +654,8 @@ final class TakuProxyRelay {
     private static HttpURLConnection openUpstreamConnection(
             ParsedRequest request,
             String upstreamUrl,
+            byte[] body,
+            String overrideAccept,
             String accessToken) throws IOException {
         URL url = new URL(upstreamUrl);
         String host = url.getHost();
@@ -453,20 +671,24 @@ final class TakuProxyRelay {
         for (Map.Entry<String, List<String>> entry : request.headers.entrySet()) {
             String key = entry.getKey();
             if (isStrippedOutboundHeader(key)) continue;
+            if (overrideAccept != null && "accept".equals(key)) continue;
             for (String value : entry.getValue()) {
                 conn.addRequestProperty(key, value);
             }
+        }
+        if (overrideAccept != null) {
+            conn.setRequestProperty("Accept", overrideAccept);
         }
         // Always replace inbound local auth with short-lived Taku JWT and fixed UA for Cloudflare edge.
         conn.setRequestProperty("Authorization", "Bearer " + accessToken);
         conn.setRequestProperty("User-Agent", "taku-os-relay/1");
 
-        if (request.body.length > 0 || "POST".equals(request.method) || "PUT".equals(request.method)) {
+        if (body.length > 0 || "POST".equals(request.method) || "PUT".equals(request.method)) {
             conn.setDoOutput(true);
-            conn.setFixedLengthStreamingMode(request.body.length);
-            if (request.body.length > 0) {
+            conn.setFixedLengthStreamingMode(body.length);
+            if (body.length > 0) {
                 try (OutputStream out = conn.getOutputStream()) {
-                    out.write(request.body);
+                    out.write(body);
                 }
             }
         }
@@ -541,6 +763,36 @@ final class TakuProxyRelay {
 
     private static void writeJsonError(OutputStream out, int status, String message) throws IOException {
         byte[] body = ("{\"error\":\"" + message + "\"}").getBytes(StandardCharsets.UTF_8);
+        writeJsonBody(out, status, body);
+    }
+
+    /**
+     * Emits a wrong-endpoint 400 matching Magpie's catalog.WrongEndpoint phrases so Magpie marks
+     * this protocol unfit for the model and immediately switches to its native protocol.
+     */
+    private static void writeUnsupportedApiError(
+            OutputStream out, String model, boolean hintResponses) throws IOException {
+        String message =
+                "Model "
+                        + model
+                        + " does not support this protocol"
+                        + (hintResponses ? "; use /v1/responses" : "");
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put(
+                    "error",
+                    new JSONObject()
+                            .put("type", "invalid_request_error")
+                            .put("code", "unsupported_api_for_model")
+                            .put("message", message));
+        } catch (Exception ignored) {
+            writeJsonError(out, 400, "unsupported_api_for_model");
+            return;
+        }
+        writeJsonBody(out, 400, payload.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void writeJsonBody(OutputStream out, int status, byte[] body) throws IOException {
         String headers =
                 "HTTP/1.1 " + status + " " + defaultReason(status) + "\r\n"
                         + "Content-Type: application/json; charset=utf-8\r\n"
@@ -549,6 +801,52 @@ final class TakuProxyRelay {
         out.write(headers.getBytes(StandardCharsets.ISO_8859_1));
         out.write(body);
         out.flush();
+    }
+
+    private static JSONObject parseJsonObject(byte[] body) {
+        if (body == null || body.length == 0) return null;
+        int start = 0;
+        while (start < body.length && Character.isWhitespace((char) (body[start] & 0xFF))) {
+            start++;
+        }
+        if (start >= body.length || body[start] != '{') return null;
+        try {
+            return new JSONObject(new String(body, StandardCharsets.UTF_8));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String extractModelString(JSONObject obj) {
+        if (obj == null) return null;
+        Object model = obj.opt("model");
+        if (model instanceof String) {
+            String trimmed = ((String) model).trim();
+            return trimmed.isEmpty() ? null : trimmed;
+        }
+        return null;
+    }
+
+    private static final String GEMINI_MODELS_PREFIX = "/gemini/v1beta/models/";
+
+    private static String extractGeminiGenerateModel(String path) {
+        if (path == null || !path.startsWith(GEMINI_MODELS_PREFIX)) return null;
+        String rest = path.substring(GEMINI_MODELS_PREFIX.length());
+        int colon = rest.indexOf(':');
+        if (colon <= 0) return null;
+        String action = rest.substring(colon + 1);
+        if (!"generateContent".equals(action) && !"streamGenerateContent".equals(action)) {
+            return null;
+        }
+        String rawModel = rest.substring(0, colon);
+        try {
+            String decoded =
+                    URLDecoder.decode(rawModel.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+                            .trim();
+            return decoded.isEmpty() ? null : decoded;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private static ParsedRequest readRequest(BufferedInputStream in) throws IOException {
@@ -691,6 +989,7 @@ final class TakuProxyRelay {
                 || "authorization".equals(lowerName)
                 || "user-agent".equals(lowerName)
                 || "x-api-key".equals(lowerName)
+                || "x-goog-api-key".equals(lowerName)
                 || "cookie".equals(lowerName)
                 || "proxy-authorization".equals(lowerName);
     }

@@ -18,6 +18,8 @@ public final class NativeTurnSkillsTest {
     private static final String HIGGSFIELD = "taku-higgsfield";
     private static final String CLAW = "taku-sticker-claw";
     private static final String HYPER3D = "taku-hyper3d";
+    private static final String FIGURINE = "taku-figurine-3d";
+    private static final String PRINTER = "taku-3d-printer";
     private static final String SPOTIFY = "taku-spotify";
     private static final String V1 = "---\nname: taku-open-access\ndescription: Old device access.\n---\nVersion one.\n";
     private static final String V2 = V1.replace("Old device access.", "New device access.") + "New command.\n";
@@ -25,7 +27,7 @@ public final class NativeTurnSkillsTest {
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings", "taku-slack",
             NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar",
-            "taku-tiktok", HYPER3D, CLAW, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
+            "taku-tiktok", HYPER3D, FIGURINE, PRINTER, CLAW, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -61,7 +63,8 @@ public final class NativeTurnSkillsTest {
     }
     private static String document(String name) throws IOException {
         if (!BUILTINS.contains(name) || name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS)
-                || name.equals("taku-calendar") || name.equals(HYPER3D) || name.equals(CLAW) || name.equals(SPOTIFY)) {
+                || name.equals("taku-calendar") || name.equals(HYPER3D) || name.equals(FIGURINE) || name.equals(PRINTER)
+                || name.equals(CLAW) || name.equals(SPOTIFY)) {
             return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
@@ -208,6 +211,19 @@ public final class NativeTurnSkillsTest {
                                 && !app.contains("Never replace this workflow with a template"),
                         "generic app development agrees with the sticker skill");
             }
+            if (FIGURINE.equals(name)) {
+                int gate = installed.indexOf("FIGURINE_VIEW_STATUS=ready");
+                check(gate > 0 && installed.indexOf("APP_KIT_STATUS=ready") > 0
+                                && installed.contains("submit no `/rodin` or other\npaid call and promise no View")
+                                && gate < installed.indexOf("POST `/rodin`"),
+                        "figurine charging waits for both View and the app builder to be ready");
+            }
+            if (HYPER3D.equals(name)) {
+                int route = installed.indexOf("switch to the built-in `taku-figurine-3d` skill before submitting `/rodin`");
+                check(route > 0 && route < installed.indexOf("3. **Submit generation")
+                                && installed.contains("When delivering the GLB file itself, report the exact saved file paths"),
+                        "figurine requests route to the View preflight before any paid generation");
+            }
             check(installed.equals(document(name)), "the packaged " + name + " skill is installed before the first turn");
             check(skill.getBoolean("enabled") && skill.getString("path").equals(body.getPath()),
                     "first native turn receives the discovered " + name + " metadata without a selected skill");
@@ -320,6 +336,80 @@ public final class NativeTurnSkillsTest {
             check(rig.requests("thread/inject_items").isEmpty(), "failed discovery injects no stale background");
         }
     }
+    private static void migrateReceipts() throws Exception {
+        try (Rig rig = new Rig(true, "")) {
+            File root = new File(rig.root,"old-harness");
+            HarnessStore old = new HarnessStore(root);
+            Files.delete(new File(root,"memory-redactions-v1/complete").toPath());
+            JSONObject evidence = new JSONObject().put("state","matched").put("items",new JSONArray().put(
+                    new JSONObject().put("id","m-example").put("revision",1).put("body","REMOVED_QUOTE")));
+            String snapshot = old.object(new JSONObject().put("memoryEvidence",evidence)
+                .put("memoryProfile",new JSONObject().put("text","REMOVED_PROFILE").put("updated",1)));
+            JSONObject planned = old.append(rig.thread,new JSONObject().put("kind","context-update").put("phase","planned")
+                    .put("snapshot",snapshot).put("message","<taku_context_update>memoryEvidence REMOVED_QUOTE</taku_context_update>"));
+            old.append(rig.thread,new JSONObject().put("kind","context-update").put("phase","confirmed")
+                    .put("snapshot",snapshot).put("plannedReceipt",planned.getString("receiptHash")));
+            HarnessStore migrated = new HarnessStore(root);
+            JSONArray history = migrated.events(rig.thread);
+            check(!history.toString().contains("REMOVED_") && history.length()==2, "redact historical messages, retain chain");
+            check(migrated.object(snapshot).getJSONObject("memoryEvidence").getJSONArray("items").getJSONObject(0)
+                    .getString("id").equals("m-example"),"old snapshot references still resolve");
+            for (File file : new File(root,"objects").listFiles())
+                check(!TaskBroker.read(file).contains("REMOVED_"),"original excerpt absent on disk");
+            migrated.append(rig.thread,new JSONObject().put("kind","turn"));
+            check(new HarnessStore(root).events(rig.thread).length()==3,"append after migration and restart");
+        }
+    }
+
+    private static void immediateMemory() throws Exception {
+        try (Rig rig = new Rig(true, "")) {
+            JSONObject request = new JSONObject().put("conversationId", rig.thread)
+                    .put("userWords", true).put("prompt", "Dinner suggestions?");
+            JSONObject fact = new JSONObject().put("id", "m-fixture").put("revision", 2)
+                    .put("body", "I prefer a quiet table");
+            JSONObject card = new JSONObject().put("updated", 1L).put("text", "previous profile");
+            MemoryBridge.context = new JSONObject().put("state", "matched").put("recallMs", 7)
+                    .put("items", new JSONArray().put(fact)).put("profile", card).put("board", card);
+            HarnessContext.prepare(rig.server, rig.thread, request);
+            check(MemoryBridge.prompt.equals("Dinner suggestions?"), "actual prompt reaches Memory");
+            JSONObject state = HarnessContext.read(rig.thread);
+            JSONObject evidence = state.getJSONObject("current").getJSONObject("memoryEvidence");
+            check(evidence.getJSONArray("items").getJSONObject(0).getInt("revision")==2, "active revision injected");
+            check(!state.toString().contains("I prefer a quiet table") && !state.toString().contains("previous profile"),
+                    "inspection never retains memory text");
+            check(rig.requests("thread/inject_items").toString().contains("I prefer a quiet table"), "live delivery includes the quote");
+            JSONObject metrics = state.getJSONObject("state").getJSONObject("memorySelection");
+            check(metrics.getLong("recallMs")==7 && metrics.getJSONArray("provided").length()==1
+                    && !metrics.toString().contains("quiet"), "audit includes IDs without body");
+            int n = rig.requests("thread/inject_items").size();
+            MemoryBridge.context.put("recallMs", 13);
+            HarnessContext.prepare(rig.server, rig.thread, request);
+            check(rig.requests("thread/inject_items").size()==n,"timing must not cause a second injection");
+            MemoryBridge.context = new JSONObject().put("state","disabled").put("items", new JSONArray())
+                    .put("revokedAt",System.currentTimeMillis());
+            HarnessContext.prepare(rig.server, rig.thread, request);
+            JSONObject sent = rig.requests("thread/inject_items").get(n);
+            String message = sent.getJSONObject("params").getJSONArray("items").getJSONObject(0)
+                    .getJSONArray("content").getJSONObject(0).getString("text");
+            JSONObject patch = new JSONObject(message.substring(message.indexOf('{'), message.lastIndexOf('}') + 1));
+            for (String key : List.of("memoryBoard","memoryProfile"))
+                check(patch.has(key) && patch.isNull(key), "clear removed module " + key);
+            check(patch.has("memoryRevoked") && patch.getJSONObject("memoryEvidence").getJSONArray("items").length()==0
+                    && !message.contains("quiet"), "revocation removes previous evidence");
+            check(!HarnessContext.read(rig.thread).toString().contains("I prefer a quiet table"), "no quote in prior receipts");
+            request.put("userWords", false);
+            HarnessContext.prepare(rig.server, rig.thread, request);
+            check(MemoryBridge.prompt.isEmpty(), "a background prompt cannot trigger personalization");
+            MemoryBridge.context = null;
+            HarnessContext.prepare(rig.server, rig.thread, request);
+            JSONObject now = HarnessContext.read(rig.thread).getJSONObject("current");
+            check(now.getJSONObject("memoryEvidence").getString("state").equals("unavailable")
+                    && !now.has("memoryProfile"), "provider outage clears stale data");
+        } finally {
+            MemoryBridge.context = null;
+        }
+    }
+
     private static void concurrentPreparation() throws Exception {
         try (Rig rig = new Rig(true, "")) {
             String active = UUID.randomUUID().toString(), peer = UUID.randomUUID().toString();
@@ -571,6 +661,8 @@ public final class NativeTurnSkillsTest {
             installBuiltinOnNativeTurn(HIGGSFIELD);
             installBuiltinOnNativeTurn(MUSIC_WIDGETS);
             installBuiltinOnNativeTurn(HYPER3D);
+            installBuiltinOnNativeTurn(FIGURINE);
+            installBuiltinOnNativeTurn(PRINTER);
             installBuiltinOnNativeTurn(CLAW);
             installBuiltinOnNativeTurn(SPOTIFY);
             for (String method : List.of("turn/start", "thread/realtime/start")) {
@@ -584,6 +676,8 @@ public final class NativeTurnSkillsTest {
             confirmedPhotoTurn("readOnly", "ask", true);
             composerKeepsBuildDisplay();
             legacyDisplayStillRequired();
+            migrateReceipts();
+            immediateMemory();
             concurrentPreparation();
             legacyEntrypoints();
             System.out.println("NativeTurnSkillsTest: " + checks + " checks passed (real native/context/skill code; device and RPC fixtures)");

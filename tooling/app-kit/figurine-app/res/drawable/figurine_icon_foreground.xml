@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The fixed dish with the template's blank figure on it. -->
+<!-- The fixed dish with the figure on it: the template's blank one, which a build replaces with
+     drawable-nodpi/figurine_icon_subject.png rendered from its model when it can. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@drawable/figurine_icon_plinth"/>
     <item android:drawable="@drawable/figurine_icon_subject"/>

@@ -32,14 +32,13 @@ import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Signed ordinary-UID UI to system-owned runtime boundary. */
 class AgentGatewayProvider : ContentProvider() {
-    private val calls = Semaphore(4)
+    private val admission = GatewayAdmission()
     private val streams = LinkedHashMap<String, SessionStream>()
     private val streamExpiry = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "agent-stream-expiry").apply { isDaemon = true }
@@ -126,15 +125,16 @@ class AgentGatewayProvider : ContentProvider() {
         } catch (_: Exception) { }
     }
 
+    /** The gateway's client rule: the one package in [uid], which is not the system UID, signed as the Assistant; else null. */
+    private fun signedClient(manager: PackageManager, uid: Int): String? {
+        if (uid == android.os.Process.SYSTEM_UID) return null
+        val name = manager.getPackagesForUid(uid)?.singleOrNull() ?: return null
+        return name.takeIf { manager.checkSignatures(context!!.packageName, it) == PackageManager.SIGNATURE_MATCH }
+    }
+
     private fun enforceCaller(method: String? = null, openFilePath: List<String>? = null) {
         context!!.enforceCallingPermission(AgentGatewayProtocol.PERMISSION, "Signed Agent UI required")
-        val manager = context!!.packageManager
-        val uid = Binder.getCallingUid()
-        val names = manager.getPackagesForUid(uid)
-        if (uid == android.os.Process.SYSTEM_UID || names == null || names.size != 1 ||
-            manager.checkSignatures(context!!.packageName, names[0]) != PackageManager.SIGNATURE_MATCH)
-            throw SecurityException("Agent client identity mismatch")
-        when (names[0]) {
+        when (signedClient(context!!.packageManager, Binder.getCallingUid()) ?: throw SecurityException("Agent client identity mismatch")) {
             AgentGatewayProtocol.CLIENT_PACKAGE -> return
             AgentGatewayProtocol.TAKU_AI_PACKAGE -> {
                 if (method != null && method in AgentGatewayProtocol.TAKU_AI_ACTIONS) return
@@ -151,18 +151,20 @@ class AgentGatewayProvider : ContentProvider() {
         if (method.startsWith("composer/") || method.startsWith("workspaces/") || method.startsWith("capture/") ||
             method.startsWith("accounts/") || method.startsWith("requests/") || method.startsWith("live/") ||
             method.startsWith("runtime/") ||
+            // A figurine app installs for the owner, as the local app installer accepts.
+            method.startsWith("figurine/") ||
             // Event bindings can start an agent turn and their log holds other apps' content: owner only, as on open access.
             method in setOf("getWorkspaces", "openWorkspace", "assistCapture", "assistInvocation", "readTaskDetail", "manageSystemAi", "manageAssistant", "diningPoll", "events") ||
             method == "relayControl" || method in TakuAccountUi.ACTIONS) {
             ComposerState.userError(context!!, callerUid)?.let { return error(Bundle(), it) }
         }
-        if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
+        if (method in NATIVE_METHODS) {
             val uid = Binder.getCallingUid()
             if (uid != 0 && uid != android.os.Process.SYSTEM_UID && uid != android.os.Process.SHELL_UID)
                 throw SecurityException("Native runtime only")
         } else enforceCaller(method = method)
         val output = Bundle()
-        if (!calls.tryAcquire()) return error(output, "BUSY")
+        val pass = admission.enter(AgentGatewayProtocol.lane(method)) ?: return error(output, "BUSY")
         val callerPid = Binder.getCallingPid()
         val identity = Binder.clearCallingIdentity()
         try {
@@ -174,7 +176,7 @@ class AgentGatewayProvider : ContentProvider() {
                 return output
             }
             val request: JSONObject
-            if ("nativeMatter" == method || "nativeAudio" == method || "nativeSpotifyLaunch" == method || "nativeFoodLaunch" == method) {
+            if (method in NATIVE_METHODS) {
                 if (arg == null || arg.length > AgentGatewayProtocol.MAX_REQUEST) throw IOException("REQUEST_TOO_LARGE")
                 request = JSONObject(arg)
             } else if (method == AgentGatewayProtocol.LIVE_SAVE_CALL && extras?.containsKey("liveCallFile") == true) {
@@ -216,7 +218,7 @@ class AgentGatewayProvider : ContentProvider() {
             error(output, normalized)
         } finally {
             Binder.restoreCallingIdentity(identity)
-            calls.release()
+            pass.close()
         }
         return output
     }
@@ -237,6 +239,11 @@ class AgentGatewayProvider : ContentProvider() {
         when (action) {
             "diningPoll" -> return DiningPollAccess.execute(context!!, "dining/poll/send-${input.getString("action")}", input.getJSONObject("args"))
             "nativeMatter" -> return matters.nativeAction(input)
+            "nativeFigurineReady" -> return FigurineAppHost.remind(context!!, input)
+            "figurine/read" -> return FigurineAppHost.read(context!!, input)
+            "figurine/view" -> return FigurineAppHost.view(context!!, input)
+            "figurine/island" -> return FigurineAppHost.island(context!!, input)
+            "nativeFigurineDelivery" -> return figurineDelivery(input, callerUid)
             "panels" -> return matters.panels.call(input.getString("operation"), input.getJSONObject("args"))
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
             // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
@@ -330,7 +337,12 @@ class AgentGatewayProvider : ContentProvider() {
             "readJev" -> return AiConnections.jevStatus(context!!)
             "connectJev" -> return AiConnections.connectJev(context!!, input.getString("key"))
             "enableJev" -> return AiConnections.enableJev(context!!)
-            "listThreads" -> return AgentGatewayProtocol.clean(TaskRequests.control("thread/list", JSONObject()), 0) as JSONObject
+            "listThreads" -> {
+                val listed = TaskRequests.control("thread/list", JSONObject())
+                // TAKU's conversation by the same rule as readMainThread, against the rows just listed.
+                listed.put("mainThread", MainThread.read(preferences(), listed.optJSONArray("data")).get("threadId"))
+                return AgentGatewayProtocol.clean(listed, 0) as JSONObject
+            }
             "markThreadRead" -> return TaskRequests.control("thread/activity/markRead", JSONObject().put("threadId", thread))
             "readMainThread" -> return MainThread.read(preferences())
             "setMainThread" -> return MainThread.write(preferences(), thread)
@@ -345,13 +357,15 @@ class AgentGatewayProvider : ContentProvider() {
                 val resumed = TaskRequests.control("thread/read", JSONObject().put("threadId", thread))
                 if (resumed.optBoolean("threadUnavailable") || !resumed.optBoolean("loaded") || thread != resumed.optString("threadId"))
                     throw IOException("THREAD_UNAVAILABLE")
-                val selected = snapshot(thread, false)
+                // The chat reads the session itself; selectOnly spares it a second full snapshot.
+                val selected = if (input.optBoolean("selectOnly")) JSONObject().put("threadId", thread).put("selected", true)
+                    else snapshot(thread, false)
                 if (!preferences().edit().putString("conversation", thread).commit()) throw IOException("SELECTION_SAVE_FAILED")
                 return selected
             }
             "readSession" -> {
                 if (input.optBoolean("live")) requireLiveRead()
-                return snapshot(thread, input.optBoolean("refresh"), input.optBoolean("statusOnly"))
+                return snapshot(thread, input.optBoolean("refresh"), input.optBoolean("statusOnly"), input.optBoolean("firstFrame"))
             }
             "subscribeSession" -> return subscribe(input, callerUid)
             "unsubscribeSession" -> return unsubscribe(input.getString("subscriptionId"), callerUid)
@@ -480,6 +494,7 @@ class AgentGatewayProvider : ContentProvider() {
             }
             "generateUi" -> return AgentGatewayProtocol.clean(NativeClient.exchange(JSONObject().put("op", "ui")
                 .put("instructions", input.getString("instructions")).put("prompt", input.getString("prompt"))), 0) as JSONObject
+            "memoryCitation" -> return NativeClient.exchange(JSONObject(input.toString()).put("op", "memoryCitation"))
             "mainReply" -> {
                 val params = JSONObject(input.toString())
                 params.remove("action")
@@ -522,14 +537,17 @@ class AgentGatewayProvider : ContentProvider() {
         return result
     }
 
-    private fun snapshot(threadId: String, refresh: Boolean): JSONObject = snapshot(threadId, refresh, false)
+    private fun snapshot(threadId: String, refresh: Boolean): JSONObject = snapshot(threadId, refresh, false, false)
 
-    private fun snapshot(threadId: String, refresh: Boolean, statusOnly: Boolean): JSONObject {
+    private fun snapshot(threadId: String, refresh: Boolean, statusOnly: Boolean, firstFrame: Boolean): JSONObject {
         val projection = File(TaskRuntime.ROOT, "agent-view/" + threadId + ".json")
-        val nativeState = try { NativeClient.state(threadId) } catch (failure: Exception) {
-            android.util.Log.w("AgentGateway", "native state unavailable for $threadId: ${failure.message}")
-            JSONObject().put("ready", false)
+        // A first frame with saved history to show waits for the runtime only briefly (readSession firstFrame).
+        val quick = firstFrame && projection.isFile
+        val session = AgentGatewayProtocol.sessionState(quick) {
+            if (quick) NativeClient.state(threadId, AgentGatewayProtocol.FIRST_FRAME_STATE_MS) else NativeClient.state(threadId)
         }
+        session.failure?.let { android.util.Log.w("AgentGateway", "native state unavailable for $threadId: ${it.message}") }
+        val nativeState = session.state
         val result: JSONObject
         if (statusOnly) result = JSONObject().put("thread", JSONObject().put("id", threadId))
             .put("native", AgentGatewayProtocol.nativeView(nativeState, threadId)).put("statusOnly", true)
@@ -587,6 +605,7 @@ class AgentGatewayProvider : ContentProvider() {
                 .put("historyComplete", complete).put("historyStatus", if (complete) "complete" else "unknown")
                 .put("knownEmpty", complete && turns != null && turns.length() == 0).put("totalTurns", if (turns == null) 0 else turns.length())
             if (historyError.isNotEmpty()) result.put("historyError", historyError)
+            if (session.pending) result.put("nativeStatus", AgentGatewayProtocol.NATIVE_PENDING)
         }
         val taskId = preferences().getString("task-" + threadId, "")!!
         if (java.util.regex.Pattern.matches("[0-9]+", taskId)) {
@@ -769,7 +788,7 @@ class AgentGatewayProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         enforceCaller(openFilePath = uri.pathSegments)
         if ("r" != mode || AgentGatewayProtocol.AUTHORITY != uri.authority) throw FileNotFoundException("Read only")
-        if (!calls.tryAcquire()) throw FileNotFoundException("BUSY")
+        val pass = admission.enter(AgentGatewayProtocol.lane(uri.pathSegments)) ?: throw FileNotFoundException("BUSY")
         val callerUid = Binder.getCallingUid()
         val identity = Binder.clearCallingIdentity()
         try {
@@ -817,22 +836,38 @@ class AgentGatewayProvider : ContentProvider() {
             throw FileNotFoundException("RESOURCE_UNAVAILABLE")
         } finally {
             Binder.restoreCallingIdentity(identity)
-            calls.release()
+            pass.close()
         }
     }
 
-    /** [packageName]'s launcher icon (adaptive icons included) drawn at 96 px as a PNG. */
+    /**
+     * nativeFigurineDelivery `{}`, read only: whether the gateway would serve the chat package the
+     * figurine actions as its client (installed and enabled for the owner, alone in its UID, signed
+     * as the Assistant, holding the gateway permission) and the chat declares the figurine receipt.
+     */
+    private fun figurineDelivery(input: JSONObject, callerUid: Int): JSONObject {
+        if (input.length() != 0) throw IOException("UNSUPPORTED_PARAMETER")
+        val manager = context!!.packageManager
+        val chat = AgentGatewayProtocol.CLIENT_PACKAGE
+        val app = try {
+            manager.getApplicationInfo(chat, PackageManager.GET_META_DATA or PackageManager.MATCH_DISABLED_COMPONENTS)
+        } catch (_: PackageManager.NameNotFoundException) { null }
+        val chatProblem = when {
+            app == null -> "CHAT_NOT_INSTALLED"
+            !app.enabled -> "CHAT_DISABLED"
+            signedClient(manager, app.uid) != chat -> "CHAT_UNTRUSTED"
+            manager.checkPermission(AgentGatewayProtocol.PERMISSION, chat) != PackageManager.PERMISSION_GRANTED -> "CHAT_UNAUTHORIZED"
+            else -> null
+        }
+        return AgentGatewayProtocol.figurineDelivery(chatProblem, app?.metaData?.getString(AgentGatewayProtocol.LOCAL_APP_RECEIPTS),
+            ComposerState.userError(context!!, callerUid))
+    }
+
+    /** [packageName]'s launcher icon drawn at 96 px as a PNG. */
     private fun appIcon(packageName: String): ByteArray {
         val drawable = try { context!!.packageManager.getApplicationIcon(packageName) }
             catch (_: PackageManager.NameNotFoundException) { throw IOException("APP_NOT_INSTALLED") }
-        val bitmap = android.graphics.Bitmap.createBitmap(APP_ICON_PX, APP_ICON_PX, android.graphics.Bitmap.Config.ARGB_8888)
-        try {
-            drawable.setBounds(0, 0, APP_ICON_PX, APP_ICON_PX)
-            drawable.draw(android.graphics.Canvas(bitmap))
-            return ByteArrayOutputStream().also { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-        } finally {
-            bitmap.recycle()
-        }
+        return AppIcons.png(drawable, APP_ICON_PX)
     }
 
     @Synchronized
@@ -999,6 +1034,9 @@ class AgentGatewayProvider : ContentProvider() {
     override fun delete(u: Uri, s: String?, a: Array<out String>?): Int = throw UnsupportedOperationException()
 
     companion object {
+        /** Called by the on-device runtime (root, system or shell) with a plain JSON request. */
+        private val NATIVE_METHODS = setOf("nativeMatter", "nativeAudio", "nativeSpotifyLaunch", "nativeFoodLaunch",
+            "nativeFigurineReady", "nativeFigurineDelivery")
         private const val INLINE_BYTES = 256 * 1024
         private const val APP_ICON_PX = 96
         private const val MAX_RESULT_BYTES = 8 * 1024 * 1024

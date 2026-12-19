@@ -55,6 +55,14 @@ public final class AgentGatewayProtocolTest {
         JSONObject baseline = new JSONObject(event.toString()).put("method", "session/snapshot").put("params", new JSONObject().put("thread", nativeThread));
         check(AgentGatewayProtocol.sessionEvent(baseline, THREAD).getJSONObject("params").getJSONObject("thread").getJSONArray("turns")
                 .getJSONObject(0).getJSONObject("mainReplies").getJSONObject("reply-1").similar(reply));
+        provenance.put("memoryCitations",new JSONArray().put(new JSONObject().put("id","m-confidential").put("revision",1)));
+        for (JSONObject wire : java.util.List.of(event, terminal, baseline)) {
+            JSONObject client = AgentGatewayProtocol.sessionEvent(wire,THREAD);
+            check(!client.toString().contains("memoryCitations") && client.toString().contains("Coffee"));
+        }
+        check(!AgentGatewayProtocol.threadView(nativeThread).toString().contains("memoryCitations"));
+        check(reply.getJSONObject("provenance").has("memoryCitations"));
+        provenance.remove("memoryCitations");
         JSONObject wrong = new JSONObject(event.toString());
         wrong.getJSONObject("params").getJSONObject("reply").getJSONObject("provenance").put("turnId", "other");
         rejects(() -> AgentGatewayProtocol.sessionEvent(wrong, THREAD));
@@ -97,6 +105,27 @@ public final class AgentGatewayProtocolTest {
         });
         check(summaries.getJSONArray("replies").length() == 1 && !summaries.has("reply"));
         JSONObject protectedRead = new JSONObject(input.toString()).put("action", "read");
+        JSONObject key = new JSONObject().put("turnId","turn").put("replyId","reply-1").put("replyRevision",4);
+        JSONObject batch = new JSONObject().put("action","checkMany").put("threadId",THREAD).put("replies",new JSONArray().put(key));
+        check(AgentGatewayProtocol.request("memoryCitation",batch.toString()).getJSONArray("replies").length()==1);
+        rejects(() -> AgentGatewayProtocol.request("memoryCitation",batch.put("refs", new JSONArray()).toString()));
+        batch.remove("refs");
+        for (int i=0;i<32;i++) batch.getJSONArray("replies").put(key);
+        rejects(() -> AgentGatewayProtocol.request("memoryCitation",batch.toString()));
+        JSONObject reference = new JSONObject(protectedRead.toString()).put("replyRevision", 4);
+        check(AgentGatewayProtocol.request("memoryCitation", reference.toString()).getInt("replyRevision") == 4);
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("memoryCitation",
+                new JSONObject(reference.toString()).put("id", "unrelated").toString()));
+        reference.put("action", "edit").put("index", 0);
+        rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("memoryCitation", reference.toString()));
+        reference.put("replacement", "I like tea.");
+        check(AgentGatewayProtocol.request("memoryCitation", reference.toString()).getString("replacement").equals("I like tea."));
+        for (Object invalid : new Object[]{-1, 2, 0.5, "0"}) {
+            rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("memoryCitation",
+                    new JSONObject(reference.toString()).put("index", invalid).toString()));
+        }
+        reference.put("action", "forget").remove("replacement");
+        check(AgentGatewayProtocol.request("memoryCitation", reference.toString()).getInt("index") == 0);
         check(AgentGatewayProtocol.request("mainReply", protectedRead.toString()).getString("replyId").equals("reply-1"));
         rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("mainReply", new JSONObject(protectedRead.toString()).put("action", "write").toString()));
     }
@@ -115,8 +144,65 @@ public final class AgentGatewayProtocolTest {
         check(shown.getString("id").equals("mail") && !shown.has("arguments") && mail.has("arguments"));
     }
 
+    private static final java.util.Set<String> LOCAL = java.util.Set.of("composer/read", "composer/write", "composer/import",
+            "composer/removeAttachment", "composer/plugin/remove", "composer/quote/clear", "composer/handoff", "composer/restore",
+            "composer/preserveDraft", "setMainThread", "subscribeSession", "unsubscribeSession");
+
+    /** Every action has one lane; LOCAL is exactly the calls that never wait on the Broker. */
+    private static void lanes() {
+        for (String action : AgentGatewayProtocol.ACTIONS) {
+            GatewayAdmission.Lane lane = AgentGatewayProtocol.lane(action);
+            GatewayAdmission.Lane expected = LOCAL.contains(action) ? GatewayAdmission.Lane.LOCAL
+                    : "live/calls".equals(action) ? GatewayAdmission.Lane.RESOURCE : GatewayAdmission.Lane.BROKER;
+            if (lane != expected) throw new AssertionError(action + " runs in " + lane + ", expected " + expected);
+            assertions++;
+        }
+        check(AgentGatewayProtocol.ACTIONS.containsAll(LOCAL));
+        // Broker-bound reads stay in the Broker lane, however often the chat asks for them.
+        for (String action : new String[]{"listThreads", "readMainThread", "resumeThread", "readSession", "getWorkspaces",
+                "composer/options/read", "composer/options/write", "composer/receipt", "composer/settle", "composer/release",
+                "unsubscribeMatter", "sendMessage", "steer", "composer/submit", "events", "nativeMatter", "assistInvocation", "unknown"})
+            check(AgentGatewayProtocol.lane(action) == GatewayAdmission.Lane.BROKER);
+        check(AgentGatewayProtocol.lane(java.util.List.of("events", KEY)) == GatewayAdmission.Lane.LOCAL);
+        check(AgentGatewayProtocol.lane(java.util.List.of("result", KEY)) == GatewayAdmission.Lane.LOCAL);
+        for (String resource : new String[]{"preview", "audio", "audio-transcript", "attachment", "sent", "app-icon", "media"})
+            check(AgentGatewayProtocol.lane(java.util.List.of(resource, KEY)) == GatewayAdmission.Lane.RESOURCE);
+        check(AgentGatewayProtocol.lane(java.util.List.of("matter-events", KEY)) == GatewayAdmission.Lane.BROKER);
+        check(AgentGatewayProtocol.lane(java.util.List.of("unknown")) == GatewayAdmission.Lane.BROKER);
+        check(AgentGatewayProtocol.lane(java.util.List.of()) == GatewayAdmission.Lane.BROKER);
+    }
+
+    /** resumeThread may skip its snapshot; readSession's first frame excludes refresh and statusOnly. */
+    private static void openingReads() throws Exception {
+        check(AgentGatewayProtocol.request("resumeThread", new JSONObject().put("threadId", THREAD).toString()).length() == 1);
+        check(AgentGatewayProtocol.request("resumeThread", new JSONObject().put("threadId", THREAD).put("selectOnly", true).toString()).getBoolean("selectOnly"));
+        rejects(() -> AgentGatewayProtocol.request("resumeThread", new JSONObject().put("threadId", THREAD).put("selectOnly", "true").toString()));
+        rejects(() -> AgentGatewayProtocol.request("resumeThread", new JSONObject().put("threadId", THREAD).put("refresh", true).toString()));
+        rejects(() -> AgentGatewayProtocol.request("markThreadRead", new JSONObject().put("threadId", THREAD).put("selectOnly", true).toString()));
+        check(AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("firstFrame", true).toString()).getBoolean("firstFrame"));
+        check(!AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("firstFrame", false).put("refresh", true).toString()).getBoolean("firstFrame"));
+        rejectsWithCode("INVALID_FIRST_FRAME", () -> AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("firstFrame", 1).toString()));
+        rejectsWithCode("INVALID_FIRST_FRAME", () -> AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("firstFrame", true).put("refresh", true).toString()));
+        rejectsWithCode("INVALID_FIRST_FRAME", () -> AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("firstFrame", true).put("statusOnly", true).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("getWorkspaces", new JSONObject().put("threadId", THREAD).put("firstFrame", true).toString()));
+
+        JSONObject ready = new JSONObject().put("ready", true).put("activeTurnId", "turn");
+        AgentGatewayProtocol.SessionState answered = AgentGatewayProtocol.sessionState(true, () -> ready);
+        check(!answered.getPending() && answered.getFailure() == null && answered.getState() == ready);
+        // Only a timeout of a first frame is pending; the state is not ready, so the chat never marks it read.
+        AgentGatewayProtocol.SessionState slow = AgentGatewayProtocol.sessionState(true, () -> { throw new java.net.SocketTimeoutException("slow"); });
+        check(slow.getPending() && !AgentGatewayProtocol.nativeView(slow.getState(), THREAD).getBoolean("ready"));
+        check(AgentGatewayProtocol.NATIVE_PENDING.equals("pending"));
+        AgentGatewayProtocol.SessionState broken = AgentGatewayProtocol.sessionState(true, () -> { throw new java.io.IOException("connect failed"); });
+        check(!broken.getPending() && broken.getFailure() != null && !broken.getState().getBoolean("ready"));
+        AgentGatewayProtocol.SessionState full = AgentGatewayProtocol.sessionState(false, () -> { throw new java.net.SocketTimeoutException("slow"); });
+        check(!full.getPending() && !full.getState().getBoolean("ready"));
+    }
+
     public static void main(String[] args) throws Exception {
         cachedAndStreamedMailPrivacy();
+        lanes();
+        openingReads();
         JSONArray speech = new JSONArray();
         for (int i = 0; i < 400; i++) speech.put(new JSONObject().put("role", i % 2 == 0 ? "user" : "assistant")
                 .put("text", "a".repeat(150)).put("at", i));
@@ -213,6 +299,47 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":{},\"threadId\":\"" + THREAD + "\"}"));
         rejectsWithCode("INVALID_operation", () -> AgentGatewayProtocol.request("events", "{\"operation\":7,\"args\":{}}"));
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\"}"));
+        // The chat's figurine card names one generated figurine package and nothing else.
+        String figurine = "org.agentos.localapp.figurine.f0123456789abcdef0123456789abcdef";
+        for (String action : new String[]{"figurine/read", "figurine/view"}) {
+            check(AgentGatewayProtocol.request(action, new JSONObject().put("package", figurine).toString()).getString("package").equals(figurine));
+            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request(action,
+                    new JSONObject().put("package", figurine).put("apk", "/data/local/tmp/other.apk").toString()));
+            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request(action,
+                    new JSONObject().put("package", figurine).put("owner", "thread-1").toString()));
+            for (Object name : new Object[]{"org.agentos.localapp.menu.m0123456789abcdef0123456789abcdef", figurine.toUpperCase(java.util.Locale.ROOT),
+                    figurine + "0", "../" + figurine, "com.android.settings", 7})
+                rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request(action, new JSONObject().put("package", name).toString()));
+            rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request(action, "{}"));
+            rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request(action,
+                    new JSONObject().put("package", figurine).put("claim", true).toString()));
+            check(!AgentGatewayProtocol.TAKU_AI_ACTIONS.contains(action));
+        }
+        // Home asks where the island stands with the figurine, and may claim it with a boolean, nothing else.
+        check(AgentGatewayProtocol.request("figurine/island", new JSONObject().put("package", figurine).toString()).getString("package").equals(figurine));
+        check(AgentGatewayProtocol.request("figurine/island", new JSONObject().put("package", figurine).put("claim", true).toString()).getBoolean("claim"));
+        for (Object claim : new Object[]{"true", 1, JSONObject.NULL})
+            rejectsWithCode("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("figurine/island",
+                    new JSONObject().put("package", figurine).put("claim", claim).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("figurine/island",
+                new JSONObject().put("package", figurine).put("claim", true).put("owner", "thread-1").toString()));
+        rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request("figurine/island", "{\"claim\":true}"));
+        check(!AgentGatewayProtocol.TAKU_AI_ACTIONS.contains("figurine/island"));
+        // nativeFigurineDelivery: ready only when the chat passes the client rules and declares the figurine receipt.
+        JSONObject delivered = AgentGatewayProtocol.figurineDelivery(null, "taku-menu-app\n taku-figurine-app ", null);
+        check(delivered.similar(new JSONObject().put("ready", true).put("contractVersion", 1)
+                .put("actions", new org.json.JSONArray().put("figurine/read").put("figurine/view").put("figurine/island")).put("chatCard", true)));
+        check(AgentGatewayProtocol.ACTIONS.containsAll(AgentGatewayProtocol.FIGURINE_ACTIONS));
+        for (String receipts : new String[]{null, "", "taku-menu-app", "taku-figurine-apps", "taku-figurine-app,taku-menu-app"}) {
+            JSONObject undeclared = AgentGatewayProtocol.figurineDelivery(null, receipts, null);
+            check(!undeclared.getBoolean("ready") && !undeclared.getBoolean("chatCard") && "CHAT_CARD_UNSUPPORTED".equals(undeclared.getString("reason")));
+        }
+        for (String problem : new String[]{"CHAT_NOT_INSTALLED", "CHAT_DISABLED", "CHAT_UNTRUSTED", "CHAT_UNAUTHORIZED"}) {
+            JSONObject refused = AgentGatewayProtocol.figurineDelivery(problem, "taku-figurine-app", null);
+            check(!refused.getBoolean("ready") && !refused.getBoolean("chatCard") && problem.equals(refused.getString("reason")));
+        }
+        JSONObject locked = AgentGatewayProtocol.figurineDelivery(null, "taku-figurine-app", "USER_LOCKED");
+        check(!locked.getBoolean("ready") && locked.getBoolean("chatCard") && "USER_LOCKED".equals(locked.getString("reason")));
         rejects(() -> AgentGatewayProtocol.request("events", "{\"operation\":\"list\",\"args\":[]}"));
         rejectsWithCode("UNSUPPORTED_ACTION", () -> AgentGatewayProtocol.request("events/list", "{}"));
         check(AgentGatewayProtocol.request("reorderSystemAi", "{\"group\":\"memory\",\"members\":[\"a\",\"b\"]}").getJSONArray("members").length()==2);

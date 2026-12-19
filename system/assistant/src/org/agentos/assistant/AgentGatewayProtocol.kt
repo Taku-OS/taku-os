@@ -14,6 +14,12 @@ internal class AgentGatewayProtocol private constructor() {
         @Throws(Exception::class)
         fun read(request: JSONObject): JSONObject
     }
+    fun interface StateRead {
+        @Throws(Exception::class)
+        fun read(): JSONObject
+    }
+    /** The runtime state a session read reports; [failure] is why it could not be read, for the log. */
+    class SessionState(val state: JSONObject, val pending: Boolean, val failure: Exception?)
     companion object {
         const val AUTHORITY = "org.agentos.assistant.agent-gateway"
         const val PERMISSION = "org.agentos.permission.AGENT_CLIENT"
@@ -63,10 +69,11 @@ internal class AgentGatewayProtocol private constructor() {
             "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel", "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
             "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse",
             "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel",
-            "decide", "generateUi", "mainReply", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
+            "decide", "generateUi", "mainReply", "memoryCitation", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "connectors", "readAccount", "openAssistantConnection",
             "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
+            "figurine/read", "figurine/view", "figurine/island",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
             COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
@@ -75,6 +82,35 @@ internal class AgentGatewayProtocol private constructor() {
             "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
             "runtime/account/read", "runtime/account/save", "runtime/account/clear",
             "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
+        /**
+         * Calls served from the gateway's own preferences and stream handoff, never waiting on the
+         * Broker: the draft the chat restores on open, the main-conversation mark, and the session
+         * stream's subscription. They take [GatewayAdmission.Lane.LOCAL].
+         */
+        private val LOCAL_ACTIONS: Set<String> = java.util.Set.of(COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_REMOVE,
+            COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_CLEAR, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_PRESERVE_DRAFT,
+            "setMainThread", "subscribeSession", "unsubscribeSession")
+        private val RESOURCE_ACTIONS: Set<String> = java.util.Set.of(LIVE_CALLS)
+        /** `events` hands its 15 s socket to a worker thread; `result` writes an answer already in memory. */
+        private val LOCAL_FILES: Set<String> = java.util.Set.of("events", "result")
+        private val RESOURCE_FILES: Set<String> = java.util.Set.of("preview", "audio", "audio-transcript", "attachment", "sent", "app-icon", "media")
+
+        /** The admission lane of gateway call [method]; anything not named for another lane waits on the Broker. */
+        @JvmStatic
+        fun lane(method: String): GatewayAdmission.Lane = when (method) {
+            in LOCAL_ACTIONS -> GatewayAdmission.Lane.LOCAL
+            in RESOURCE_ACTIONS -> GatewayAdmission.Lane.RESOURCE
+            else -> GatewayAdmission.Lane.BROKER
+        }
+
+        /** The admission lane of an `openFile` of [path] (its URI path segments). */
+        @JvmStatic
+        fun lane(path: List<String>): GatewayAdmission.Lane = when (path.firstOrNull() ?: "") {
+            in LOCAL_FILES -> GatewayAdmission.Lane.LOCAL
+            in RESOURCE_FILES -> GatewayAdmission.Lane.RESOURCE
+            else -> GatewayAdmission.Lane.BROKER
+        }
+
         /** Actions the standalone platform-signed Taku AI app (`org.taku.ai`) may invoke. */
         @JvmField val TAKU_AI_ACTIONS: Set<String> = java.util.Set.of(
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi",
@@ -102,6 +138,31 @@ internal class AgentGatewayProtocol private constructor() {
             "phone/action/requestApproval", "item/tool/requestUserInput")
         private val SECRET_KEYS: Set<String> = java.util.Set.of("accesstoken", "refreshtoken", "idtoken",
             "apikey", "authorization", "password", "authurl", "encryptedcontent")
+        /** The figurine delivery contract: its version and the chat card's actions, all in [ACTIONS]. */
+        const val FIGURINE_CONTRACT = 1
+        @JvmField val FIGURINE_ACTIONS: List<String> = listOf("figurine/read", "figurine/view", "figurine/island")
+        /** Chat manifest meta-data: the app kit receipts the chat shows as app cards, separated by whitespace. */
+        const val LOCAL_APP_RECEIPTS = "org.agentos.agent.LOCAL_APP_RECEIPTS"
+        const val FIGURINE_RECEIPT = "taku-figurine-app"
+
+        /**
+         * nativeFigurineDelivery's answer: whether a figurine app built now reaches the user as the
+         * chat's card. [chatProblem] is null when the chat package passes the gateway's client rules,
+         * [receipts] its LOCAL_APP_RECEIPTS value and [userProblem] null when the owner user can use it.
+         */
+        @JvmStatic
+        fun figurineDelivery(chatProblem: String?, receipts: String?, userProblem: String?): JSONObject {
+            val declared = receipts?.trim()?.split(Regex("\\s+"))?.contains(FIGURINE_RECEIPT) == true
+            val chatCard = chatProblem == null && declared
+            val reason = when {
+                chatProblem != null -> chatProblem
+                !declared -> "CHAT_CARD_UNSUPPORTED"
+                else -> userProblem
+            }
+            val answer = JSONObject().put("ready", reason == null).put("contractVersion", FIGURINE_CONTRACT)
+                .put("actions", JSONArray(FIGURINE_ACTIONS)).put("chatCard", chatCard)
+            return if (reason == null) answer else answer.put("reason", reason)
+        }
 
         @JvmStatic
         @Throws(Exception::class)
@@ -311,8 +372,11 @@ internal class AgentGatewayProtocol private constructor() {
                 return input
             }
             val fields: Set<String> = when (action) {
-                // `live:true` marks Live Talk's reads, which follow its locked-reads setting.
-                "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly", "live")
+                // `live:true` marks Live Talk's reads, which follow its locked-reads setting. `firstFrame:true`
+                // is the chat's first read on opening: the saved history at once, the runtime state if it answers quickly.
+                "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly", "live", "firstFrame")
+                "memoryCitation" -> if (input.optString("action") == "checkMany") setOf("action", "threadId", "replies")
+                    else setOf("action", "threadId", "turnId", "replyId", "replyRevision", "index", "replacement")
                 "mainReply" -> java.util.Set.of("action", "threadId", "turnId", "replyId")
                 "subscribeSession" -> java.util.Set.of("threadId", "brokerEpoch", "afterSeq")
                 "unsubscribeSession" -> java.util.Set.of("subscriptionId")
@@ -324,7 +388,9 @@ internal class AgentGatewayProtocol private constructor() {
                 "audioCapabilities" -> java.util.Set.of()
                 "audioCommand" -> java.util.Set.of("matterId", "requestId", "operation", "sessionId", "purpose", "language", "profileId", "targetLanguage", "targetPackage", "recordAudio")
                 "getWorkspaces" -> if (input.has("scope")) java.util.Set.of("scope") else java.util.Set.of("threadId")
-                "resumeThread", "markThreadRead" -> java.util.Set.of("threadId")
+                // `selectOnly:true` selects without returning the session, which the chat reads on its own.
+                "resumeThread" -> java.util.Set.of("threadId", "selectOnly")
+                "markThreadRead" -> java.util.Set.of("threadId")
                 "sendMessage", LIVE_SEND_MESSAGE -> java.util.Set.of("threadId", "text", "requestId")
                 "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId", "sameTurn")
                 "interrupt" -> java.util.Set.of("threadId", "turnId")
@@ -357,6 +423,8 @@ internal class AgentGatewayProtocol private constructor() {
                 "setAppPermissionMode" -> java.util.Set.of("mode", "allowRootInYolo")
                 "setAppPermissionScope" -> java.util.Set.of("packageName", "scope", "allowed")
                 "resetAppPermission" -> java.util.Set.of("packageName")
+                "figurine/read", "figurine/view" -> java.util.Set.of("package")
+                "figurine/island" -> java.util.Set.of("package", "claim")
                 "connectJev" -> java.util.Set.of("key")
                 // The password is the secret field's descriptor, never a JSON field.
                 "relayControl" -> setOf("operation", "args")
@@ -388,6 +456,8 @@ internal class AgentGatewayProtocol private constructor() {
                             input.optString("source") != "home" || !input.has("allocationId")))
                     throw IOException("INVALID_WORKSPACE_ACTION")
             }
+            if (action == "figurine/read" || action == "figurine/view") FigurinePackage.of(input)
+            if (action == "figurine/island") FigurinePackage.island(input)
             if (action == "takuAccountLogin") text(input, "email", 320)
             if (action == "decide") decision(input)
             if (action == "generateUi") {
@@ -411,6 +481,31 @@ internal class AgentGatewayProtocol private constructor() {
                 // service validates every other field of `args`, as it does for `events/<operation>`.
                 val args = input.getJSONObject("args")
                 if (args.has("op") || args.has("action")) throw IOException("UNSUPPORTED_PARAMETER")
+            }
+            if (action == "memoryCitation") {
+                val operation = text(input, "action", 12)
+                fun requireReply(q: JSONObject) {
+                    text(q, "turnId", 160)
+                    text(q, "replyId", 160)
+                    if (q.opt("replyRevision") !is Int || q.getInt("replyRevision") < 1) throw IOException("INVALID_ARGUMENT")
+                }
+                if (operation == "checkMany") {
+                    val rows = input.optJSONArray("replies") ?: throw IOException("INVALID_ARGUMENT")
+                    if (rows.length() !in 1..32) throw IOException("INVALID_ARGUMENT")
+                    for (i in 0 until rows.length()) {
+                        val q = rows.getJSONObject(i)
+                        if (q.length() != 3) throw IOException("UNSUPPORTED_PARAMETER")
+                        requireReply(q)
+                    }
+                    return input
+                }
+                requireReply(input)
+                if (operation !in setOf("check", "read", "edit", "stop", "forget"))
+                    throw IOException("INVALID_ARGUMENT")
+                val write = operation != "read" && operation != "check"
+                if (write != input.has("index") || write && (input.opt("index") !is Int || input.getInt("index") !in 0..1) ||
+                    (operation == "edit") != input.has("replacement")) throw IOException("INVALID_ARGUMENT")
+                if (operation == "edit") text(input, "replacement", 500)
             }
             if (action == "mainReply") {
                 if (input.optString("action") != "read") throw IOException("INVALID_ARGUMENT")
@@ -470,6 +565,10 @@ internal class AgentGatewayProtocol private constructor() {
             if (input.has("refresh") && input.get("refresh") !is Boolean) throw IOException("INVALID_REFRESH")
             if (input.has("statusOnly") && (input.get("statusOnly") !is Boolean || input.optBoolean("statusOnly") && input.optBoolean("refresh")))
                 throw IOException("INVALID_STATUS_ONLY")
+            if (input.has("firstFrame") && (input.get("firstFrame") !is Boolean ||
+                    input.optBoolean("firstFrame") && (input.optBoolean("refresh") || input.optBoolean("statusOnly"))))
+                throw IOException("INVALID_FIRST_FRAME")
+            if (input.has("selectOnly") && input.get("selectOnly") !is Boolean) throw IOException("INVALID_ARGUMENT")
             if (action == "subscribeSession") {
                 if (input.has("brokerEpoch") != input.has("afterSeq")) throw IOException("INVALID_CURSOR")
                 if (input.has("brokerEpoch")) {
@@ -526,7 +625,7 @@ internal class AgentGatewayProtocol private constructor() {
                 if (!params.has(key)) continue
                 val value = when {
                     method == "thread/name/updated" && params.opt(key) is String -> LegacyMenuFrame.preview(params.getString(key))
-                    method == "session/reply" && key == "reply" -> params.getJSONObject(key)
+                    method == "session/reply" && key == "reply" -> sessionReply(params.getJSONObject(key))
                     method == "session/snapshot" && key == "thread" -> threadView(params.getJSONObject(key))
                     key == "turn" && (method == "turn/started" || method == "turn/completed") -> {
                         val turn = params.getJSONObject(key)
@@ -553,16 +652,30 @@ internal class AgentGatewayProtocol private constructor() {
             return projected
         }
 
+        // taku.main-reply/1 has a closed provenance schema. Citation-aware clients
+        // opt in through memoryCitation.checkMany. Keep reply/read authoritative.
+        private fun sessionReply(reply: JSONObject): JSONObject {
+            val source = reply.getJSONObject("provenance")
+            if (!source.has("memoryCitations")) return reply
+            val publicSource = JSONObject()
+            for (key in source.keys()) if (key != "memoryCitations") publicSource.put(key, source.get(key))
+            val visible = JSONObject()
+            for (key in reply.keys()) visible.put(key, if (key == "provenance") publicSource else reply.get(key))
+            return visible
+        }
+
         private fun preserveReplies(turn: JSONObject, projected: JSONObject, thread: String) {
             val replies = turn.optJSONObject("mainReplies") ?: return
+            val visible = JSONObject()
             val ids = replies.keys()
             while (ids.hasNext()) {
                 val id = ids.next()
                 val reply = replies.getJSONObject(id)
                 if (reply.optString("id") != id) throw IOException("INVALID_MAIN_REPLY")
                 mainReply(reply, thread, turn.getString("id"))
+                visible.put(id, sessionReply(reply))
             }
-            projected.put("mainReplies", replies)
+            projected.put("mainReplies", visible)
         }
 
         @JvmStatic
@@ -675,6 +788,26 @@ internal class AgentGatewayProtocol private constructor() {
                 if (supportedQuestion(question)) requests.put(clean(question, 0)) else unsupported++
             }
             return result.put("requests", requests).put("unsupportedRequestCount", unsupported)
+        }
+
+        /** `readSession`'s `nativeStatus` while the runtime state of a first frame has not arrived yet. */
+        const val NATIVE_PENDING = "pending"
+        /** How long a first frame waits for the runtime state before it shows the saved history without it. */
+        const val FIRST_FRAME_STATE_MS = 500
+
+        /**
+         * Reads the runtime state for a session read. A runtime that cannot answer gives the
+         * not-ready state. On a [firstFrame] (which has the saved history to show) only a timeout
+         * gives a pending state instead: the runtime is busy, not gone, so the chat shows the
+         * history now and reads the session again in full. A not-ready state never marks it read.
+         */
+        @JvmStatic
+        fun sessionState(firstFrame: Boolean, read: StateRead): SessionState = try {
+            SessionState(read.read(), false, null)
+        } catch (timeout: java.net.SocketTimeoutException) {
+            SessionState(JSONObject().put("ready", false), firstFrame, timeout)
+        } catch (failure: Exception) {
+            SessionState(JSONObject().put("ready", false), false, failure)
         }
 
         @JvmStatic

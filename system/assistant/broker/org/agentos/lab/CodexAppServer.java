@@ -52,15 +52,23 @@ public final class CodexAppServer implements AutoCloseable {
     private static final long TASK_EXECUTION_LIMIT_NANOS = TimeUnit.MINUTES.toNanos(15);
     private static final long COMPOSER_EXECUTION_LIMIT_NANOS = TimeUnit.MINUTES.toNanos(90);
     private TaskStart taskStart;
+    /**
+     * Marks a task's turn/start whose request named no permission mode. prepareExecution, which records every
+     * turn/start's mode from its sandboxPolicy, removes it before sending and records the mode as not chosen.
+     */
+    static final String PERMISSION_DEFAULTED = "takuPermissionDefaulted";
 
     private static final class TaskStart {
         final int requestId;
         final File directory;
         final String taskId, threadId;
         final List<GeneratedFiles.Submitted> pictures;
+        final List<ComposerInput.Attachment> attachments;
         final ArrayDeque<JSONObject> deferred = new ArrayDeque<>();
-        TaskStart(int requestId, File directory, String taskId, String threadId, List<GeneratedFiles.Submitted> pictures) {
+        TaskStart(int requestId, File directory, String taskId, String threadId, List<GeneratedFiles.Submitted> pictures,
+                List<ComposerInput.Attachment> attachments) {
             this.pictures = pictures;
+            this.attachments = attachments;
             this.requestId = requestId;
             this.directory = directory;
             this.taskId = taskId;
@@ -76,6 +84,7 @@ public final class CodexAppServer implements AutoCloseable {
                     || value.has("turnId") && !turn.equals(value.getString("turnId"))) throw new IOException("SOURCE_CHANGED");
             TaskBroker.write(file, value.put("taskId", taskId).put("threadId", threadId).put("turnId", turn).toString());
             NativeBridge.imagesSubmitted(threadId, turn, pictures);
+            NativeBridge.attachmentsSubmitted(threadId, attachments);
             return turn;
         }
     }
@@ -398,8 +407,11 @@ public final class CodexAppServer implements AutoCloseable {
         if ((call.method.equals("turn/start") || call.method.equals("thread/realtime/start")) && call.params != null && !MemoryGen.owns(call.params.optString("threadId"))) {
             String thread = call.params.getString("threadId");
             AgentSkills.refresh(this, false);
+            boolean primary = call.method.equals("turn/start") && !call.params.has("outputSchema");
+            String words = primary && call.userWords ? TakuChatMemory.typed(call.params.optJSONArray("input")) : null;
             HarnessContext.prepare(this, thread, new JSONObject().put("conversationId", thread)
-                    .put("includeScreenshot", false).put("replyMode", call.method.equals("turn/start") && !call.params.has("outputSchema") ? "primary" : "disabled"));
+                    .put("userWords", words != null).put("prompt", words)
+                    .put("includeScreenshot", false).put("replyMode", primary ? "primary" : "disabled"));
         }
         if (call.params != null && (call.method.equals("turn/start") || call.method.equals("thread/realtime/start")) && MemoryGen.owns(call.params.optString("threadId")))
             AgentViews.prepareReply(call.params.getString("threadId"), null, false);
@@ -475,7 +487,8 @@ public final class CodexAppServer implements AutoCloseable {
             validateImages(params);
             processes.starting(params.getString("threadId"));
             JSONObject sandbox=params.optJSONObject("sandboxPolicy");
-            if(sandbox!=null)NativeBridge.setPhonePermission(params.getString("threadId"),sandbox.optString("type").equals("readOnly")?"readOnly":sandbox.optString("type").equals("workspaceWrite")?"ask":"full");
+            boolean chosen=params.remove(PERMISSION_DEFAULTED)==null;
+            if(sandbox!=null)NativeBridge.setPhonePermission(params.getString("threadId"),sandbox.optString("type").equals("readOnly")?"readOnly":sandbox.optString("type").equals("workspaceWrite")?"ask":"full",chosen);
         }
         if (method.equals("turn/interrupt")) {
             NativeBridge.stopPhoneTurn(params.getString("threadId"),params.getString("turnId"));
@@ -612,11 +625,13 @@ public final class CodexAppServer implements AutoCloseable {
         return awaitResponse(method, params, request(method, params));
     }
 
-    private JSONObject startTaskTurn(File directory, JSONObject task, JSONObject params) throws Exception {
+    /** [attachments]: the checked attachment list [params]' input was built from. */
+    private JSONObject startTaskTurn(File directory, JSONObject task, JSONObject params, List<ComposerInput.Attachment> attachments)
+            throws Exception {
         // Captured before the request: Codex reads the pictures once it has it.
         List<GeneratedFiles.Submitted> pictures = NativeBridge.pictures(params.optJSONArray("input"));
         int id = request("turn/start", params);
-        taskStart = new TaskStart(id, directory, task.getString("id"), params.getString("threadId"), pictures);
+        taskStart = new TaskStart(id, directory, task.getString("id"), params.getString("threadId"), pictures, attachments);
         try {
             return awaitResponse("turn/start", params, id);
         } finally {
@@ -1078,12 +1093,15 @@ public final class CodexAppServer implements AutoCloseable {
                 }
             }
             if (cancelledBeforeTurn(directory, request)) return;
-            JSONObject params = ComposerInput.turnParams(TaskBroker.ROOT, activeThread,
-                    request.getString("prompt"), content, request.optJSONArray("attachments"));
+            List<ComposerInput.Attachment> attachments = ComposerInput.attachments(TaskBroker.ROOT, request.optJSONArray("attachments"));
+            JSONObject params = ComposerInput.turnParams(activeThread, request.getString("prompt"), content, attachments);
             for (String key : new String[]{"model", "effort", "multiAgentMode", "serviceTier", ModelRefusals.FOLLOWS_DEFAULT})
                 if (request.has(key)) params.put(key, request.opt(key));
-            String permission=request.optString("permissionMode","full");
-            NativeBridge.setPhonePermission(activeThread,permission);
+            // A request without permissionMode (a shortcut or another background task) still runs with full access,
+            // but no one chose it: lan_printer re-checks the broker's live phonePermission state, which then holds none.
+            boolean chosen=request.opt("permissionMode") instanceof String;
+            String permission=chosen?request.getString("permissionMode"):"full";
+            if(!chosen)params.put(PERMISSION_DEFAULTED,true);
             params.put("approvalPolicy",permission.equals("ask")?"on-request":"never");
             params.put("sandboxPolicy",new JSONObject().put("type",permission.equals("readOnly")?"readOnly":permission.equals("ask")?"workspaceWrite":"dangerFullAccess"));
             if (!chat)
@@ -1096,7 +1114,7 @@ public final class CodexAppServer implements AutoCloseable {
             if (chat) {
                 try { TakuChatMemory.taskTurn(request, params); } catch (Exception memoryUnavailable) { }
             }
-            JSONObject resultTurn = server.startTaskTurn(directory, request, params);
+            JSONObject resultTurn = server.startTaskTurn(directory, request, params, attachments);
             server.freshThreads.remove(activeThread);
             activeTurn = resultTurn.getJSONObject("turn").getString("id");
             try { HarnessContext.turnStarted(activeThread, activeTurn, request.getString("id")); }

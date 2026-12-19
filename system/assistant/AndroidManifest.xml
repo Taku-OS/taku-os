@@ -99,6 +99,8 @@
   </activity>
   <!-- Old explicit links remain compatible. -->
   <activity android:name=".CodexHomeActivity" android:exported="true" android:launchMode="singleTask"/>
+  <activity android:name=".FigurineViewActivity" android:exported="false" android:theme="@android:style/Theme.NoDisplay"
+      android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true"/>
   <activity android:name=".DiningPollBookingDetailsActivity" android:exported="false"
       android:theme="@style/Theme.Taku.DiningIslandForm" android:windowSoftInputMode="adjustResize|stateAlwaysHidden"/>
   <activity android:name=".MirrorActivity" android:exported="false"/>
