@@ -58,6 +58,14 @@ public final class TaskNotificationPolicyTest {
         cancel(state("cancelled").put("eventProposal", true).put("message", "Event proposal declined. Nothing was run."));
         check(decide(state("cancelled").put("eventProposal", true)) instanceof TaskNotificationPolicy.Post);
         check(decide(state("cancelled").put("message", "Event proposal declined. Nothing was run.")) instanceof TaskNotificationPolicy.Post);
+        // B updates while A waits for a broker expiry. Do not push back A's alarm,
+        // even if Android is still batching delivery after the original deadline.
+        long due = TaskNotificationPolicy.nextCheck(0, 1_000, true);
+        check(due == 61_000);
+        for (long tick : new long[] {31_000, 61_000, 91_000})
+            check(TaskNotificationPolicy.nextCheck(due, tick, true) == due);
+        check(TaskNotificationPolicy.nextCheck(0, 91_000, true) == 151_000);
+        check(TaskNotificationPolicy.nextCheck(due, 31_000, false) == 0);
         JSONObject proposalState = state("needs_user").put("eventProposal", true);
         cancel(TaskNotificationPolicy.reconcileProposal(proposalState, null));
         check(proposalState.getString("state").equals("needs_user")); // projection never mutates authoritative input

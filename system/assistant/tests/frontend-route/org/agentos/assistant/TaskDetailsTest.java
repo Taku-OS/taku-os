@@ -43,6 +43,21 @@ public final class TaskDetailsTest {
                 throw new AssertionError("Unreadable availability is not evidence of removal");
             Files.delete(marker);
 
+            Path retired = task.resolve("notification-retired.json");
+            Files.writeString(request, original.put("createdAt", 123L).toString());
+            JSONObject oldTask = new JSONObject(original.toString());
+            Files.writeString(retired, oldTask.toString());
+            if (!TaskDetails.notificationState(root.toFile(), id).getBoolean("threadRemoved"))
+                throw new AssertionError("Late child updates must not revive a retired task");
+            for (String field : new String[]{"id", "conversationId", "createdAt"}) {
+                Files.writeString(retired, new JSONObject(oldTask.toString()).put(field, 124L).toString());
+                if (TaskDetails.notificationState(root.toFile(), id).getBoolean("threadRemoved"))
+                    throw new AssertionError("Child marker must match " + field);
+            }
+            Files.delete(retired);
+            original.remove("createdAt");
+            Files.writeString(request, original.toString());
+
             if (TaskDetails.notificationState(root.toFile(), id).getBoolean("eventProposal"))
                 throw new AssertionError("Ordinary approvals must not depend on the event bus");
             Files.writeString(request, original.put("eventWake", new JSONObject().put("kind", "proposal")).toString());
@@ -52,6 +67,13 @@ public final class TaskDetailsTest {
                 throw new AssertionError("Proposal notifications must retain broker identity and snooze time");
             if (new JSONObject(Files.readString(state)).has("eventProposal"))
                 throw new AssertionError("Notification projection must not rewrite the task state");
+            // A confirmed proposal keeps its eventWake. A later login prompt belongs to execution.
+            Files.writeString(request, original.put("confirmedAt", 1771234667100L).toString());
+            Files.writeString(state, new JSONObject().put("id", id).put("state", "needs_user")
+                    .put("message", "Sign in again").toString());
+            if (TaskDetails.notificationState(root.toFile(), id).getBoolean("eventProposal"))
+                throw new AssertionError("A post-confirmation login prompt must survive removal from open proposals");
+            original.remove("confirmedAt");
             original.remove("eventWake");
             receipt.remove("snoozeUntil");
             Files.writeString(request, original.toString());

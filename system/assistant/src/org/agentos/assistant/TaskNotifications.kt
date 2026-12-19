@@ -17,7 +17,7 @@ internal object TaskNotifications {
     const val RECONCILE = "org.agentos.assistant.RECONCILE_TASK_NOTIFICATIONS"
     private const val PROPOSAL = "taku_event_proposal"
     private const val THREAD_ID = "threadId"
-    private const val INTERVAL_MS = 60_000L
+    private var alarmAt = 0L
 
     @JvmStatic
     fun events(context: Context, action: String, input: JSONObject): JSONObject {
@@ -45,10 +45,10 @@ internal object TaskNotifications {
     }
 
     @JvmStatic
-    @Synchronized
-    fun cancelForThread(context: Context, threadId: String) {
-        if (!AgentGatewayProtocol.isUuid(threadId)) return
+    fun cancelForThread(context: Context, threadId: String) = synchronized(this) {
+        if (!AgentGatewayProtocol.isUuid(threadId)) return@synchronized
         val manager = TaskNotificationReceiver.taskNotifications(context)
+        manager.cancel(42) // An upgrade can be followed immediately by a conversation removal.
         for (notice in manager.activeNotifications) {
             val taskId = TaskNotificationPolicy.taskId(notice.tag, notice.id) ?: continue
             // Pre-upgrade notices have no thread extra; resolve the original request on disk.
@@ -57,64 +57,92 @@ internal object TaskNotifications {
             if (TaskNotificationPolicy.matchesThread(notice.tag, notice.id, thread, threadId))
                 manager.cancel(notice.tag, notice.id)
         }
+        schedule(context, manager)
     }
 
-    @Synchronized
+    fun onAlarm(context: Context) {
+        synchronized(this) { alarmAt = 0L }
+        reconcile(context)
+    }
+
     fun reconcile(context: Context, changedTask: String? = null, refreshBus: Boolean = true) {
         val manager = TaskNotificationReceiver.taskNotifications(context)
-        manager.cancel(42) // Migration from the former single untagged slot.
-        val active = manager.activeNotifications
-        val proposalsToRefresh = active.filter { it.notification.extras.getBoolean(PROPOSAL) }
-            .mapNotNull { TaskNotificationPolicy.taskId(it.tag, it.id) }.toSet()
-        val tasks = mutableSetOf<String>()
-        for (notice in active) {
-            val id = TaskNotificationPolicy.taskId(notice.tag, notice.id) ?: continue
-            if (TaskNotificationPolicy.missingTask(notice.tag, notice.id, TaskDetails.taskExists(context.filesDir, id))) {
-                manager.cancel(notice.tag, notice.id)
-            } else tasks.add(id)
-        }
-        if (changedTask != null) tasks.add(changedTask)
-        try {
-            // Fetch once for the whole batch, and only if a proposal actually needs the bus record.
-            val states = tasks.mapNotNull { id ->
-                try { id to TaskDetails.notificationState(context.filesDir, id) }
-                catch (failure: Exception) {
-                    Log.w("AgentOSNotify", "Cannot read task $id", failure)
-                    null
+        // Never hold the slot lock across an IPC. The broker can be waiting for a task
+        // broadcast to finish while it holds the very same event bus we need to query.
+        val snapshot = if (!refreshBus) emptyMap() else manager.activeNotifications.mapNotNull { notice ->
+            val id = TaskNotificationPolicy.taskId(notice.tag, notice.id) ?: return@mapNotNull null
+            if (notice.notification.extras.getBoolean(PROPOSAL)) id to notice.postTime else null
+        }.toMap()
+        val proposals = if (snapshot.isNotEmpty()) try {
+            val rows = NativeClient.exchange(JSONObject().put("op", "proactiveEvents")
+                .put("action", "proposals"), 5_000).getJSONArray("proposals")
+            (0 until rows.length()).map { rows.getJSONObject(it) }.associateBy { it.getString("taskId") }
+        } catch (failure: Exception) {
+            Log.w("AgentOSNotify", "Cannot reconcile proposals; retaining notices", failure)
+            null
+        } else null
+
+        synchronized(this) {
+            var posted = false
+            try {
+                manager.cancel(42) // Migration from the former single untagged slot.
+                // Re-read the active slots and task files after the query. A late answer must
+                // not resurrect a dismissed notice or retire a newer post for the same task.
+                val active = manager.activeNotifications.mapNotNull { notice ->
+                    TaskNotificationPolicy.taskId(notice.tag, notice.id)?.let { it to notice }
+                }.toMap()
+                val tasks = active.keys.toMutableSet()
+                if (changedTask != null) tasks.add(changedTask)
+                for (id in tasks) {
+                    if (!refreshBus && id != changedTask) continue
+                    val notice = active[id]
+                    if (notice != null && !TaskDetails.taskExists(context.filesDir, id)) {
+                        manager.cancel(notice.tag, notice.id)
+                        continue
+                    }
+                    val state = try { TaskDetails.notificationState(context.filesDir, id) }
+                    catch (failure: Exception) {
+                        Log.w("AgentOSNotify", "Cannot read task $id", failure)
+                        continue
+                    }
+                    val sameProposal = notice != null && snapshot[id] == notice.postTime &&
+                        notice.notification.extras.getBoolean(PROPOSAL)
+                    val removed = state.optBoolean("threadRemoved")
+                    if (id != changedTask && !sameProposal && !removed) continue
+                    val current = if (!removed && sameProposal && state.optBoolean("eventProposal") &&
+                            state.optString("state") == "needs_user") {
+                        if (proposals == null) continue
+                        TaskNotificationPolicy.reconcileProposal(state, proposals[id])
+                    } else state
+                    val decision = TaskNotificationPolicy.decide(id, current, System.currentTimeMillis())
+                    // A periodic check must not repost an unchanged proposal the user may have dismissed.
+                    if (id != changedTask && decision is TaskNotificationPolicy.Post &&
+                        current.optBoolean("eventProposal") && current.optString("state") == "needs_user") continue
+                    apply(context, manager, id, current, decision)
+                    if (decision is TaskNotificationPolicy.Post) posted = true
                 }
-            }.toMap()
-            val needsBus = refreshBus && states.values.any { it.optBoolean("eventProposal") && it.optString("state") == "needs_user" }
-            val proposals = if (needsBus) try {
-                NativeClient.exchange(JSONObject().put("op", "proactiveEvents")
-                    .put("action", "proposals"), 5_000).getJSONArray("proposals")
-            } catch (failure: Exception) {
-                Log.w("AgentOSNotify", "Cannot reconcile proposals; retaining notices", failure)
-                null
-            } else null
-            for ((id, state) in states) {
-                // Inspect all slots for cleanup, but do not repost another task's unchanged notice.
-                if (id != changedTask && id !in proposalsToRefresh && !state.optBoolean("threadRemoved")) continue
-                val proposal = proposals?.let { rows -> (0 until rows.length()).map { rows.getJSONObject(it) }
-                    .firstOrNull { it.optString("taskId") == id } }
-                if (needsBus && proposals == null && state.optBoolean("eventProposal") && state.optString("state") == "needs_user") continue
-                val resolved = if (proposals != null) TaskNotificationPolicy.reconcileProposal(state, proposal) else state
-                apply(context, manager, id, resolved)
-            }
-        } finally {
-            // Non-wakeup alarm: also clean orphaned terminal notices and removals made directly
-            // through the broker. No task files are rewritten and dismissed notices are not restored.
-            val alarm = requireNotNull(context.getSystemService(AlarmManager::class.java))
-            val pending = PendingIntent.getBroadcast(context, 0,
-                Intent(context, TaskNotificationReceiver::class.java).setAction(RECONCILE),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            if (manager.activeNotifications.any { TaskNotificationPolicy.taskId(it.tag, it.id) != null }) {
-                alarm.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + INTERVAL_MS, pending)
-            } else alarm.cancel(pending)
+            } finally { schedule(context, manager, posted) }
         }
     }
 
-    private fun apply(context: Context, manager: NotificationManager, id: String, state: JSONObject) {
-        when (val decision = TaskNotificationPolicy.decide(id, state, System.currentTimeMillis())) {
+    /** Called under the slot lock. Unrelated task updates must not postpone the next check. */
+    private fun schedule(context: Context, manager: NotificationManager, posted: Boolean = false) {
+        // Android may not include a just-enqueued post in activeNotifications until later.
+        val visible = posted || manager.activeNotifications.any { TaskNotificationPolicy.taskId(it.tag, it.id) != null }
+        val next = TaskNotificationPolicy.nextCheck(alarmAt, SystemClock.elapsedRealtime(), visible)
+        if (next != 0L && next == alarmAt) return
+        val alarm = requireNotNull(context.getSystemService(AlarmManager::class.java))
+        val pending = PendingIntent.getBroadcast(context, 0,
+            Intent(context, TaskNotificationReceiver::class.java).setAction(RECONCILE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        if (next == 0L) alarm.cancel(pending)
+        else alarm.set(AlarmManager.ELAPSED_REALTIME, next, pending)
+        alarmAt = next
+    }
+
+    private fun apply(context: Context, manager: NotificationManager, id: String, state: JSONObject,
+                      decision: TaskNotificationPolicy.Decision) {
+        when (decision) {
             is TaskNotificationPolicy.Cancel -> manager.cancel(decision.tag(), decision.id())
             is TaskNotificationPolicy.Post -> {
                 val open = Intent(context, PanelActivity::class.java)

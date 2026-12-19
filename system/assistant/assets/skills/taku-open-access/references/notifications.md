@@ -290,7 +290,8 @@ task via `taku-task:<taskId>`, opening its conversation or task detail.
 
 Use the normal `events/proposals`, `events/snooze {taskId,delayMinutes}`,
 `events/decline {taskId}` and `events/confirm {taskId}` calls on `$D` for proposal lifecycle.
-The GUI and open-access calls refresh the same notification slot after settlement. Older broker
+Confirm and decline refresh the same notification slot through the GUI or open-access calls.
+Use `events/snooze` to snooze a proposal. Collapsing a chat card leaves the proposal active. Older broker
 versions do not broadcast snooze/decline/expiry; visible proposals are also reconciled with the
 bus on a non-wakeup minute alarm (Android idle/batching can delay it). Snooze expiry is surfaced
 by the broker and posts the same slot again. Broker lookup errors preserve existing notifications

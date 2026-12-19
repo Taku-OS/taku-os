@@ -27,6 +27,7 @@ final class SessionRemovals implements AutoCloseable {
         void cleanup(JSONObject resource) throws Exception;
         void forget(Set<String> sessions) throws Exception;
         default void deleteCalls(String threadId) throws Exception {}
+        default void retireChildNotifications(String root, Set<String> sessions, long acceptedAt) throws Exception {}
     }
     private interface Change { void apply(JSONObject job) throws Exception; }
     private final File directory;
@@ -324,6 +325,12 @@ final class SessionRemovals implements AutoCloseable {
             });
             release = true;
             if (finished) deferred.remove(root);
+            // Only a confirmed, current revision owns these descendants. Notification I/O
+            // must never roll back a completed removal or cause history cleanup to repeat.
+            if (finished && nativeReached && sessions.size() > 1) {
+                try { backend.retireChildNotifications(root, sessions, job.getLong("acceptedAt")); }
+                catch (Exception ignored) { warn.accept("child task notification cleanup incomplete"); }
+            }
             try { prune(); } catch (Exception pruneFailed) { warn.accept("completed removal receipt pruning deferred: " + pruneFailed); }
         } catch (Exception error) {
             release = true;
@@ -354,6 +361,38 @@ final class SessionRemovals implements AutoCloseable {
             wake();
         }
     }
+    interface MarkerWriter { void write(File file, String value) throws Exception; }
+
+    // A restored child can receive new tasks. Mark only requests predating this removal,
+    // keeping the marker inside the task so it expires along with that task.
+    static void retireChildTasks(File tasks, String root, Set<String> sessions, long acceptedAt,
+            MarkerWriter writer) throws IOException {
+        boolean failed = false;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(tasks.toPath())) {
+            for (Path dir : entries) {
+                String id = dir.getFileName().toString();
+                Path file = dir.resolve("request.json");
+                if (!id.matches("[0-9]{1,20}") || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)
+                        || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue;
+                try (InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                    byte[] data = input.readNBytes(256 * 1024 + 1);
+                    if (data.length > 256 * 1024) continue;
+                    JSONObject request = new JSONObject(new String(data, StandardCharsets.UTF_8));
+                    if (!id.equals(request.opt("id")) || !(request.opt("conversationId") instanceof String thread)
+                            || root.equals(thread) || !sessions.contains(thread)) continue;
+                    validate(thread);
+                    Object time = request.opt("createdAt");
+                    if (!(time instanceof Long || time instanceof Integer)) continue;
+                    long created = ((Number) time).longValue();
+                    if (created <= 0 || created > acceptedAt) continue;
+                    writer.write(dir.resolve("notification-retired.json").toFile(),
+                            new JSONObject().put("id", id).put("conversationId", thread).put("createdAt", created).toString());
+                } catch (Exception ignored) { failed = true; }
+            }
+        }
+        if (failed) throw new IOException("TASK_NOTIFICATION_CLEANUP_INCOMPLETE");
+    }
+
     private void claim(Set<String> sessions, String id) throws IOException {
         try (CleanupWork.Held held = CleanupWork.lock(lock)) {
             for (String session : sessions) {

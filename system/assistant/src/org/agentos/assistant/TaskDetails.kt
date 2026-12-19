@@ -37,17 +37,26 @@ internal object TaskDetails {
         val directory = taskDirectory(filesDir, taskId)
         return readState(directory, taskId).also { state ->
             val request = readRecord(File(directory, "request.json"), taskId)
-            state.put("eventProposal", request.optJSONObject("eventWake")?.optString("kind") == "proposal")
+            // Confirmation persists on the request, but the wake keeps its original kind.
+            state.put("eventProposal", request.optJSONObject("eventWake")?.optString("kind") == "proposal" &&
+                request.optLong("confirmedAt") <= 0L)
             val thread = (request.opt("conversationId") as? String)?.takeIf(AgentGatewayProtocol::isUuid)
             state.remove("threadId")
             state.remove("threadRemoved")
             if (thread != null) {
                 state.put("threadId", thread)
                 // The broker's existing marker also fences late completion broadcasts after removal.
-                val marker = readBounded(File(directory.parentFile.parentFile, "thread-availability/$thread.json"), maxRecordBytes)
+                val marker = directory.parentFile?.parentFile?.let { runtime ->
+                    readBounded(File(runtime, "thread-availability/$thread.json"), maxRecordBytes)
+                }?.let { runCatching { JSONObject(it) }.getOrNull() }
+                val removed = marker?.optString("schema") == "taku.thread-availability/1" &&
+                    marker.optString("threadId") == thread && marker.optString("state") in setOf("deleted", "archived")
+                // Removing a parent retires its children's existing tasks, never the child thread itself.
+                val retired = readBounded(File(directory, "notification-retired.json"), 1024)
                     ?.let { runCatching { JSONObject(it) }.getOrNull() }
-                state.put("threadRemoved", marker?.optString("schema") == "taku.thread-availability/1" &&
-                    marker.optString("threadId") == thread && marker.optString("state") in setOf("deleted", "archived"))
+                state.put("threadRemoved", removed || (retired?.opt("id") == taskId &&
+                    retired.opt("conversationId") == thread && request.optLong("createdAt") > 0L &&
+                    retired.opt("createdAt") == request.opt("createdAt")))
             }
         }
     }

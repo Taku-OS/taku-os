@@ -28,6 +28,12 @@ public final class TaskNotificationPolicy {
         return taskId(tag, id) != null && !directoryExists;
     }
 
+    // A due alarm may still be batched by Android. Only its receiver consumes the deadline.
+    public static long nextCheck(long armedAt, long now, boolean visibleTasks) {
+        if (!visibleTasks) return 0;
+        return armedAt > 0 ? armedAt : now + 60_000L;
+    }
+
     public static Decision decide(String taskId, JSONObject state, long nowMs) {
         if (taskId == null || !taskId.matches("[0-9]{1,20}")) throw new IllegalArgumentException("INVALID_TASK_ID");
         String tag = "task-" + taskId;

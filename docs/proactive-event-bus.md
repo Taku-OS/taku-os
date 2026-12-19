@@ -82,16 +82,27 @@ slot. Queued or unknown states do not claim completion. The immutable, updateabl
 uses `taku-task:<taskId>` and the exact task ID; `PanelActivity` resolves that task's conversation
 (or its task-detail page if the conversation is unavailable).
 
-The Assistant reads the same `state.json` as task details and identifies event proposals from
-`request.json.eventWake.kind`. Older brokers encode declined proposals as `cancelled` with
+The Assistant reads the same `state.json` as task details. In `request.json`, a proposal wake
+with a positive `confirmedAt` has already started its execution lifecycle. Later requests
+for user input, such as signing in again, remain visible after the proposal leaves the bus.
+Older brokers encode declined proposals as `cancelled` with
 `Event proposal declined. Nothing was run.` and expire only the bus record. For proposals still
 marked `needs_user`, the Assistant reconciles against `events/proposals`: an absent proposal
 cancels its stale notice, and an open proposal supplies its authoritative `snoozeUntil`.
-Both `events/<operation>` and the GUI gateway refresh notifications after a successful confirm,
-decline, snooze, delete or purge. A non-wakeup alarm also checks visible proposals every minute
-(subject to Android alarm batching/idle delays), covering expiry and direct native-broker edits.
-When no proposal notice remains, that alarm stops. The broker's real resurfacing notification
-posts the same slot again; no task or bus records are rewritten by notification handling.
+The GUI gateway refreshes notices after confirm, decline and delete. Open-access callers can
+also use `events/snooze` and `events/purge`. Collapsing a proposal in chat does not snooze it.
+A non-wakeup alarm checks active task notices every minute
+(subject to Android alarm batching/idle delays) for removed tasks, removed conversations,
+expired proposals and direct native-broker edits. It stops when no task notices remain.
+Ordinary task updates leave the deadline in place. The broker posts the same slot again
+when the proposal resurfaces. Notification handling does not rewrite task or bus records.
+
+On archive or deletion, the root thread's availability record suppresses late updates.
+Once a family removal completes, the updated broker also writes a small
+`notification-retired.json` beside each existing child task's request. It matches only the
+task ID, conversation ID and creation time of requests created by the time of submission.
+The next check or task update clears those notices. New tasks in a restored child still work.
+This cleanup is best effort. An older broker only records the root's availability.
 
 Read active slots with `dumpsys notification --noredact` or `cmd notification list` and compare
 with `events/proposals` and task detail. Notification delivery errors are logged as

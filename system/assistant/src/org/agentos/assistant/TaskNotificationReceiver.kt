@@ -33,17 +33,27 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                 )
                 return
             }
-            val id = intent.getStringExtra(EXTRA_TASK_ID)
-            if (intent.action != TaskNotifications.RECONCILE && !TaskDetails.validTaskId(id)) return
+            val id = if (intent.action == TaskNotifications.RECONCILE) null
+                else intent.getStringExtra(EXTRA_TASK_ID)?.takeIf(TaskDetails::validTaskId) ?: return
+            // The surface owner and SurfaceClient.connect() must stay on the receiver's main thread.
+            val screenOwned = id != null && BackgroundScreenTasks.ownsTask(context, id)
+            if (screenOwned) {
+                try { BackgroundScreenTasks.restore(context) }
+                catch (failure: Exception) { Log.e("AgentOSNotify", "Cannot restore task surface", failure) }
+            }
             val pending = goAsync()
-            PANEL_COMPLETIONS.execute {
+            // A bus query must never queue ahead of the broadcast that releases the bus lock.
+            val worker = if (id == null) NOTICE_CHECKS else PANEL_COMPLETIONS
+            worker.execute {
                 try {
-                    if (id != null && BackgroundScreenTasks.ownsTask(context, id)) {
-                        BackgroundScreenTasks.restore(context)
-                    } else {
+                    if (!screenOwned) {
                         // Broker notifyUser waits for this broadcast while holding the bus lock.
                         // Never call back into that bus before finishing a task-update broadcast.
-                        TaskNotifications.reconcile(context, id, refreshBus = id == null)
+                        try {
+                            if (id == null) TaskNotifications.onAlarm(context)
+                            else TaskNotifications.reconcile(context, id, refreshBus = false)
+                        }
+                        catch (failure: Exception) { Log.e("AgentOSNotify", "Cannot update task notification", failure) }
                     }
                     if (id != null) {
                         try { MatterRuntime.get(context).taskChanged(id) }
@@ -51,8 +61,6 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                             Log.w("PanelCompletion", "Durable completion will retry during recovery", failure)
                         }
                     }
-                } catch (failure: Exception) {
-                    Log.e("AgentOSNotify", "Cannot update task notification", failure)
                 } finally { pending.finish() }
             }
         } catch (failure: Exception) {
@@ -62,6 +70,7 @@ class TaskNotificationReceiver : BroadcastReceiver() {
 
     companion object {
         const val EXTRA_TASK_ID = "task_id"
+        private val NOTICE_CHECKS = Executors.newSingleThreadExecutor()
         private val PANEL_COMPLETIONS = Executors.newSingleThreadExecutor()
 
         @JvmStatic
