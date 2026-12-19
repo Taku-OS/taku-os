@@ -1,4 +1,5 @@
 {
+ "bash system/assistant/test-task-notifications-host.sh": 1.1,
  "bash system/island/test.sh": 10.6,
  "bash system/proactivity/test.sh": 2.2,
  "bash system/surfaces/test.sh": 2.5,

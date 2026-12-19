@@ -33,50 +33,36 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                 )
                 return
             }
-            val id = intent.getStringExtra(EXTRA_TASK_ID) ?: return
-            if (!TaskDetails.validTaskId(id)) return
+            val id = if (intent.action == TaskNotifications.RECONCILE) null
+                else intent.getStringExtra(EXTRA_TASK_ID)?.takeIf(TaskDetails::validTaskId) ?: return
+            // The surface owner and SurfaceClient.connect() must stay on the receiver's main thread.
+            val screenOwned = id != null && BackgroundScreenTasks.ownsTask(context, id)
+            if (screenOwned) {
+                try { BackgroundScreenTasks.restore(context) }
+                catch (failure: Exception) { Log.e("AgentOSNotify", "Cannot restore task surface", failure) }
+            }
             val pending = goAsync()
-            PANEL_COMPLETIONS.execute {
+            // A bus query must never queue ahead of the broadcast that releases the bus lock.
+            val worker = if (id == null) NOTICE_CHECKS else PANEL_COMPLETIONS
+            worker.execute {
                 try {
-                    MatterRuntime.get(context).taskChanged(id)
-                } catch (failure: Exception) {
-                    Log.w("PanelCompletion", "Durable completion will retry during recovery", failure)
-                } finally {
-                    pending.finish()
-                }
+                    if (!screenOwned) {
+                        // Older brokers may wait for this broadcast while holding the bus lock.
+                        // Never call back into that bus during a task-update broadcast.
+                        try {
+                            if (id == null) TaskNotifications.onAlarm(context)
+                            else TaskNotifications.reconcile(context, id, refreshBus = false)
+                        }
+                        catch (failure: Exception) { Log.e("AgentOSNotify", "Cannot update task notification", failure) }
+                    }
+                    if (id != null) {
+                        try { MatterRuntime.get(context).taskChanged(id) }
+                        catch (failure: Exception) {
+                            Log.w("PanelCompletion", "Durable completion will retry during recovery", failure)
+                        }
+                    }
+                } finally { pending.finish() }
             }
-            if (BackgroundScreenTasks.ownsTask(context, id)) {
-                BackgroundScreenTasks.restore(context)
-                return // Progress, questions and results are owned by the system surface.
-            }
-            val state = TaskDetails.notificationState(context.filesDir, id)
-            val running = state.optString("state") == "running"
-            val manager = taskNotifications(context)
-            // Keep the Activity target for old notifications. Data distinguishes each task's PendingIntent.
-            val open = Intent(context, PanelActivity::class.java)
-                .setData(Uri.fromParts("taku-task", id, null))
-                .putExtra(EXTRA_TASK_ID, id)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val link = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE)
-            val title = when (state.optString("state")) {
-                "cancelled" -> "Taku stopped"
-                "needs_user" -> "Taku needs your attention"
-                "running" -> "Taku is running in the background"
-                "failed" -> "Taku execution failed"
-                else -> "Taku completed"
-            }
-            val message = if (running) state.optString("prompt") else state.optString("message")
-            val notice = Notification.Builder(context, "codex_tasks")
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle(title)
-                .setContentText(message)
-                .setStyle(Notification.BigTextStyle().bigText(message))
-                .setContentIntent(link)
-                .setOnlyAlertOnce(true)
-                .setOngoing(running)
-                .setAutoCancel(!running)
-                .build()
-            manager.notify(42, notice)
         } catch (failure: Exception) {
             Log.e("AgentOSNotify", "Cannot update task notification", failure)
         }
@@ -84,6 +70,7 @@ class TaskNotificationReceiver : BroadcastReceiver() {
 
     companion object {
         const val EXTRA_TASK_ID = "task_id"
+        private val NOTICE_CHECKS = Executors.newSingleThreadExecutor()
         private val PANEL_COMPLETIONS = Executors.newSingleThreadExecutor()
 
         @JvmStatic
@@ -101,7 +88,7 @@ class TaskNotificationReceiver : BroadcastReceiver() {
             return true
         }
 
-        private fun taskNotifications(context: Context): NotificationManager {
+        internal fun taskNotifications(context: Context): NotificationManager {
             val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
             manager.createNotificationChannel(NotificationChannel(
                 "codex_tasks", "Taku phone task", NotificationManager.IMPORTANCE_DEFAULT))

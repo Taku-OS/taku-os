@@ -248,8 +248,7 @@ class AgentGatewayProvider : ContentProvider() {
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
             // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
             // one `proactiveEvents` control call, validated and answered by the task service.
-            "events" -> return NativeClient.exchange(JSONObject(input.getJSONObject("args").toString())
-                .put("op", "proactiveEvents").put("action", input.getString("operation")))
+            "events" -> return TaskNotifications.events(context!!, input.getString("operation"), input.getJSONObject("args"))
             "readMatter" -> return matters.read(input.getString("matterId"))
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)
