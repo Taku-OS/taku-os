@@ -901,6 +901,7 @@ test('a Market plugin refused as BUSY is not taken as attached and is added once
   await foreground(host);
   assert.equal(count(actions, 'composer/plugin/add'), 2);
   assert.deepEqual(host.result.plugins, [{id: 'figma', name: 'FIGMA'}]);
+  assert.equal(host.result.error, '', 'the added plugin clears the refusal it replaces');
   await foreground(host);
   assert.equal(count(actions, 'composer/plugin/add'), 2, 'an added plugin is not added again');
 });
@@ -1292,6 +1293,70 @@ test('Ask Taku from Home goes into the opened conversation once the listing conf
   list.resolve({data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: 'thread-a'}); await flush(host);
   assert.equal(host.result.draftSessionId, 'thread-a');
   assert.equal(host.result.draft, 'Plan dinner');
+});
+
+test('a sidebar listing that names TAKU first is never undone by the startup listing returning later without a record', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const startup = deferred();
+  let listings = 0;
+  const actions = recordCalls(action => action === 'listThreads' && listings++ === 0 ? startup.promise
+    : action === 'listThreads' ? Promise.resolve({data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: 'thread-b'}) : undefined);
+  const host = mount(); await flush(host);
+  host.result.onOpenHistory(); await flush(host);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['thread-b', 'thread-b']);
+  startup.resolve({data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: null}); await flush(host);
+  assert.equal(actions.some(([action, params]) => action === 'setMainThread' && params.threadId === 'thread-a'), false);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['thread-b', 'thread-b']);
+  assert.equal(runtime.storage.get(primaryKey), 'thread-b');
+});
+
+test('Home text and a plugin wait through a superseded startup listing and go into the conversation the latest listing names', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'a', text: 'Notes in A', attachments: []});
+  runtime.drafts.set('thread-b', {threadId: 'thread-b', revision: 'b', text: '', attachments: []});
+  const lists = [deferred(), deferred()];
+  let listings = 0;
+  const actions = recordCalls(action => action === 'listThreads' ? lists[listings++].promise : undefined);
+  const host = mount(); await flush(host);
+  host.result.onIncomingDraft('Plan dinner');
+  host.result.onIncomingPlugin('figma');
+  host.result.onOpenHistory();
+  await flush(host);
+  const named = {data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: 'thread-b'};
+  lists[0].resolve(named); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a', 'a superseded listing moves nothing');
+  assert.equal(host.result.draft, 'Notes in A');
+  assert.deepEqual(runtime.drafts.get('thread-a'), {threadId: 'thread-a', revision: 'a', text: 'Notes in A', attachments: []});
+  assert.equal(runtime.drafts.get('thread-b').text, '');
+  assert.equal(count(actions, 'composer/plugin/add'), 0);
+  lists[1].resolve(named); await flush(host);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['thread-b', 'thread-b']);
+  assert.equal(host.result.draft, 'Plan dinner');
+  assert.deepEqual(host.result.plugins, [{id: 'figma', name: 'FIGMA'}]);
+  assert.equal(runtime.drafts.get('thread-b').text, 'Plan dinner');
+  assert.deepEqual(runtime.drafts.get('thread-a'), {threadId: 'thread-a', revision: 'a', text: 'Notes in A', attachments: []});
+});
+
+test('Home text waits while neither the listing nor the assistant\'s record can be read, and goes in once a listing confirms TAKU', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'a', text: 'Notes in A', attachments: []});
+  let unreachable = true;
+  const actions = recordCalls(action => action === 'listThreads' ? unreachable ? busy() : Promise.resolve({data: [{id: 'thread-a'}], mainThread: 'thread-a'})
+    : action === 'readMainThread' && unreachable ? busy() : undefined);
+  const host = mount(); await flush(host);
+  assert.equal(count(actions, 'readMainThread'), 1, 'the assistant is asked on its own when the list fails');
+  host.result.onIncomingDraft('Plan dinner'); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  assert.equal(host.result.draft, 'Notes in A');
+  assert.equal(runtime.drafts.get('thread-a').text, 'Notes in A', 'nothing goes into the unconfirmed conversation');
+  unreachable = false;
+  host.result.onOpenHistory(); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  assert.equal(host.result.draft, 'Notes in A\n\nPlan dinner');
+  assert.equal(runtime.drafts.get('thread-a').text, 'Notes in A\n\nPlan dinner');
 });
 
 test('a first message whose new conversation cannot restore its draft yet clears the bar once the restore succeeds', async t => {
