@@ -34,6 +34,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
  system/assistant/src/org/agentos/assistant/TaskDetails.kt \
  system/assistant/src/org/agentos/assistant/ComposerOptions.kt \
+ system/assistant/src/org/agentos/assistant/NativeAnswer.kt \
  system/assistant/src/org/agentos/assistant/NativeClient.kt \
  system/assistant/src/org/agentos/assistant/SceneRoutes.java \
  system/assistant/src/org/agentos/assistant/DiningPollGroupSearch.java \
@@ -56,6 +57,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/tests/frontend-route/org/agentos/assistant/*.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AgentGatewayProtocolTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.GatewayAdmissionTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.NativeAnswerTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerStateTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.InvocationGrantTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.InvocationScreenshotsTest

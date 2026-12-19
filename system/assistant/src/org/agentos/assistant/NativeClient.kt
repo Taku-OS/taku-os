@@ -12,9 +12,7 @@ import android.system.OsConstants
 import android.system.StructPollfd
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.SocketTimeoutException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -43,26 +41,21 @@ internal object NativeClient {
     @Throws(Exception::class)
     fun exchange(request: JSONObject): JSONObject = exchange(request, 45_000)
 
+    /** [timeoutMs] bounds each silence while the runtime answers. */
     @JvmStatic
     @Throws(Exception::class)
-    fun exchange(request: JSONObject, timeoutMs: Int): JSONObject = LocalSocket().use { socket ->
+    fun exchange(request: JSONObject, timeoutMs: Int): JSONObject = exchange(request, timeoutMs, whole = false)
+
+    /** With [whole], [timeoutMs] bounds the entire answer instead ([NativeAnswer.read]). */
+    private fun exchange(request: JSONObject, timeoutMs: Int, whole: Boolean): JSONObject = LocalSocket().use { socket ->
         socket.connect(LocalSocketAddress(SOCKET_NAME))
         val peerUid = socket.peerCredentials.uid
         if (peerUid != 0 && peerUid != Process.SYSTEM_UID) throw IOException("Invalid native service identity")
         socket.soTimeout = timeoutMs
         socket.send(request)
 
-        val input = socket.inputStream
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(4096)
-        while (true) {
-            awaitAnswer(socket, timeoutMs)
-            val count = input.read(buffer)
-            if (count == -1) break
-            output.write(buffer, 0, count)
-            if (output.size() > 6_000_000) throw IOException("Native result exceeds the limit")
-        }
-        val answer = JSONObject(output.toString("UTF-8"))
+        val bytes = NativeAnswer.read(socket.inputStream, timeoutMs, whole, { wait -> readable(socket, wait) }, System::nanoTime)
+        val answer = JSONObject(String(bytes, Charsets.UTF_8))
         if (!answer.optBoolean("ok")) {
             if (answer.optString("code") == "STEER_NOT_SUBMITTED") throw AgentGatewaySubmissions.SteerNotSubmitted()
             val message = answer.optString("message", "Native service returned no result")
@@ -104,10 +97,10 @@ internal object NativeClient {
     @Throws(Exception::class)
     fun state(id: String?): JSONObject = exchange(JSONObject().put("op", "state").put("threadId", id))
 
-    /** [state] that gives up with [SocketTimeoutException] once the runtime has been silent for [timeoutMs]. */
+    /** [state] that gives up with [java.net.SocketTimeoutException] unless the whole answer arrived within [timeoutMs]. */
     @JvmStatic
     @Throws(Exception::class)
-    fun state(id: String?, timeoutMs: Int): JSONObject = exchange(JSONObject().put("op", "state").put("threadId", id), timeoutMs)
+    fun state(id: String?, timeoutMs: Int): JSONObject = exchange(JSONObject().put("op", "state").put("threadId", id), timeoutMs, whole = true)
 
     @JvmStatic
     @Throws(Exception::class)
@@ -172,20 +165,19 @@ internal object NativeClient {
     }
 
     /**
-     * Waits for the runtime's next bytes. Silence for [timeoutMs] is a [SocketTimeoutException]: a
-     * busy runtime, which a caller may tell apart from a broken connection (a socket read timeout
-     * would only surface as a generic I/O error).
+     * Whether the runtime's next bytes (or EOF) arrive within [timeoutMs]. Polled rather than left to
+     * a socket read timeout, which would only surface as a generic I/O error.
      */
-    private fun awaitAnswer(socket: LocalSocket, timeoutMs: Int) {
+    private fun readable(socket: LocalSocket, timeoutMs: Int): Boolean {
         val poll = StructPollfd()
         poll.fd = socket.fileDescriptor
         poll.events = OsConstants.POLLIN.toShort()
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (true) {
             val remaining = deadline - SystemClock.elapsedRealtime()
-            if (remaining <= 0) throw SocketTimeoutException("Native service did not answer in time")
+            if (remaining <= 0) return false
             try {
-                if (Os.poll(arrayOf(poll), remaining.toInt()) > 0) return
+                if (Os.poll(arrayOf(poll), remaining.toInt()) > 0) return true
             } catch (interrupted: ErrnoException) {
                 if (interrupted.errno != OsConstants.EINTR) throw IOException("Native service unavailable", interrupted)
             }
