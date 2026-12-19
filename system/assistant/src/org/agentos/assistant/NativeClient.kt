@@ -5,6 +5,7 @@ import android.net.LocalSocketAddress
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -102,11 +103,17 @@ internal object NativeClient {
 
     /**
      * An rpc whose text the user wrote (a message steered into a running turn from the composer or the Agent UI): the
-     * Broker records it as the user's words in Taku Memory, which it does for no other caller.
+     * Broker records it as the user's words in Taku Memory, which it does for no other caller. [attachments] are the
+     * composer attachments the input was built from; the Broker records them as the files this conversation's user sent.
      */
     @JvmStatic
+    @JvmOverloads
     @Throws(Exception::class)
-    fun rpcSyncUserWords(method: String?, params: JSONObject?): JSONObject = exchange(rpcRequest(method, params).put("userWords", true))
+    fun rpcSyncUserWords(method: String?, params: JSONObject?, attachments: JSONArray? = null): JSONObject {
+        val request = rpcRequest(method, params).put("userWords", true)
+        if (attachments != null && attachments.length() > 0) request.put("attachments", attachments)
+        return exchange(request)
+    }
 
     @JvmStatic
     fun async(request: JSONObject, callback: Callback) {

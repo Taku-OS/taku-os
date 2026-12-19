@@ -164,7 +164,7 @@ public final class NativeBridgeRoutingTest {
         JSONObject steer = new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
                 .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path",path)));
         NativeBridge.Call call = new NativeBridge.Call("turn/steer", steer);
-        if (userWords) call.fromUser();
+        if (userWords) call.fromUser(null);
         NativeBridge.calls.put(id,call);
         NativeBridge.complete(new JSONObject().put("id",id).put(accepted ? "result" : "error", new JSONObject()));
     }
@@ -219,7 +219,7 @@ public final class NativeBridgeRoutingTest {
             check(pictures(params).isEmpty(), "An ACP turn starts with the pictures it was given");
             NativeBridge.Call steer = new NativeBridge.Call("turn/steer", new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
                     .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path","acp-attached"))));
-            steer.fromUser();
+            steer.fromUser(null);
             check(NativeBridge.enqueue(steer), "ACP steer dispatched");
             steer.result.get(5, TimeUnit.SECONDS);
             check(pictures(params).equals(List.of("acp-attached")), "An accepted ACP steer from the user records its pictures");
