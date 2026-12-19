@@ -96,30 +96,39 @@ internal object AssistantInvocationCapture {
      * Decides whether the submission [requestId] carries the invocation screenshot
      * ([InvocationScreenshots.reserve]): with [invocationId] (the client's ID for the invocation its
      * composer belongs to) only that invocation's received capture, without it the latest capture
-     * when the composer screenshot switch is on. A message without a usable, saved screenshot goes
-     * as text. The power-key one-shot screenshot ([InvocationGrant]) is claimed only by a submit
-     * naming its invocation and settles with that request's delivery ([settle], [discard]).
+     * when the composer screenshot switch ([requested]) is on. A message without a usable, saved
+     * screenshot goes as text. The power-key one-shot screenshot ([InvocationGrant]) is claimed only
+     * by a submit naming its invocation and settles with that request's delivery ([settle], [discard]).
+     *
+     * Runs before the composer reservation, outside its lock: the PNG is encoded and synced beside
+     * its place here, and the reservation only moves it there ([StagedScreenshot.commit]). [prompt]
+     * is the draft text being sent.
      */
-    fun reserve(context: Context, requestId: String, options: JSONObject, invocationId: String?, prompt: String) {
+    fun stage(context: Context, requestId: String, requested: Boolean, invocationId: String?, prompt: String): StagedScreenshot {
         sweep(context)
-        screenshots.reserve(requestId, options, invocationId, prompt, { screenshotsAllowed(context) }) { image -> save(context, requestId, image) }
+        val decision = JSONObject().put("includeScreenshot", requested)
+        val target = screenshotFile(context, requestId)
+        val staged = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
+        screenshots.reserve(requestId, decision, invocationId, prompt, { screenshotsAllowed(context) }) { image -> save(staged, image) }
+        return StagedScreenshot(decision, staged, target)
     }
 
-    /** Stores [image] as the screenshot of [requestId]; a failure leaves no file behind. */
-    private fun save(context: Context, requestId: String, image: Bitmap): Boolean {
-        val file = screenshotFile(context, requestId)
-        return try {
-            val root = file.parentFile!!
-            if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) throw IOException("cannot create ${root.path}")
-            FileOutputStream(file).use { output ->
-                if (!image.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("PNG encoding failed")
-                output.fd.sync()
-            }
-            true
-        } catch (failure: Exception) {
-            file.delete()
-            Log.w("AssistantInvocationCapture", "Invocation screenshot not saved; the message goes as text", failure)
-            false
+    /** Writes [image] to [file]; a failure leaves no file behind and the message goes as text. */
+    private fun save(file: File, image: Bitmap): Boolean = try {
+        writePng(file, image)
+        true
+    } catch (failure: Exception) {
+        file.delete()
+        Log.w("AssistantInvocationCapture", "Invocation screenshot not saved; the message goes as text", failure)
+        false
+    }
+
+    private fun writePng(file: File, image: Bitmap) {
+        val root = file.parentFile!!
+        if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) throw IOException("cannot create ${root.path}")
+        FileOutputStream(file).use { output ->
+            if (!image.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("PNG encoding failed")
+            output.fd.sync()
         }
     }
 
@@ -188,14 +197,9 @@ internal object AssistantInvocationCapture {
     fun storeLive(context: Context, requestId: String, image: Bitmap) {
         sweep(context)
         val file = screenshotFile(context, requestId)
-        val root = file.parentFile!!
-        if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) throw IOException("SCREENSHOT_UNAVAILABLE")
-        val temporary = File(root, "${file.name}.${UUID.randomUUID()}.tmp")
+        val temporary = File(file.parentFile, "${file.name}.${UUID.randomUUID()}.tmp")
         try {
-            FileOutputStream(temporary).use { output ->
-                if (!image.compress(Bitmap.CompressFormat.PNG, 100, output)) throw IOException("SCREENSHOT_UNAVAILABLE")
-                output.fd.sync()
-            }
+            writePng(temporary, image)
             java.nio.file.Files.move(temporary.toPath(), file.toPath(),
                 java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         } catch (failure: Exception) {

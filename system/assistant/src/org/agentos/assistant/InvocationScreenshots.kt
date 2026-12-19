@@ -1,6 +1,9 @@
 package org.agentos.assistant
 
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import org.agentos.lab.ComposerInput
 import org.json.JSONObject
@@ -141,5 +144,38 @@ internal class InvocationScreenshots<I : Any>(private val maxAgeMs: Long, privat
     companion object {
         /** How long after capture an invocation may begin and its capture be received. */
         const val RECEIVE_WINDOW_MS = 10_000L
+    }
+}
+
+/**
+ * A submission's screenshot decision ([InvocationScreenshots.reserve] into [decision]) with the
+ * chosen image already written to [staged], made before the composer reservation so that encoding
+ * and syncing the image never hold the composer lock. [commit], inside the reservation, freezes the
+ * decision into the request and moves the image to [target]; closing drops an image never moved.
+ */
+internal class StagedScreenshot(private val decision: JSONObject, private val staged: File?, private val target: File?) : AutoCloseable {
+    private var attached: Boolean? = null
+
+    /** Freezes into [options] whether the request carries the screenshot: only once its image is in place. */
+    fun commit(options: JSONObject) {
+        val carried = attached ?: (decision.optBoolean("includeScreenshot") && moved()).also { attached = it }
+        options.put("includeScreenshot", carried)
+        if (carried) for (key in FROZEN) options.put(key, decision.get(key))
+    }
+
+    private fun moved(): Boolean {
+        if (staged == null || target == null || !staged.isFile) return false
+        return try {
+            Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            true
+        } catch (_: Exception) { false }
+    }
+
+    override fun close() { staged?.delete() }
+
+    companion object {
+        private val FROZEN = arrayOf("invocationScreenshot", "invocationForeground")
+        /** For a request that carries no invocation screenshot (a replay, a dining poll send). */
+        @JvmField val NONE = StagedScreenshot(JSONObject().put("includeScreenshot", false), null, null)
     }
 }

@@ -73,20 +73,25 @@ internal object ComposerDelivery {
             val existing = ComposerState.submission(prefs, id)
             val pollSendIntent = input.optString("pollSendIntentId")
             if (existing == null && pollSendIntent.isNotEmpty()) DiningPollSend.checkSubmission(context, pollSendIntent, thread)
-            val reserve = { options: ComposerOptions.SubmissionOptions? ->
-                ComposerState.reserveSubmission(prefs, input) { target, output ->
-                    checkNotNull(options).apply(prefs, target, output)
-                    if (userWords) output.put("userWords", true)
-                    if (pollSendIntent.isEmpty()) {
-                        AssistantInvocationCapture.reserve(context, id, output,
-                            input.optString("invocationId").ifEmpty { null }, ComposerPreferences.draftText(prefs, target))
-                    }
-                }
-            }
             val (request, created) = try {
-                // A replay needs no options; a new request is reserved with options prepared
-                // again if the model connection changes meanwhile (apply runs before any effect).
-                if (existing != null) reserve(null) else ComposerOptions.withSubmission(context, reserve)
+                // The screenshot is chosen and written before the reservation, outside the composer
+                // lock; the reservation only moves it into place. The draft text read here belongs to
+                // the request's revision whenever the reservation accepts that revision.
+                val screenshot = if (existing != null || pollSendIntent.isNotEmpty()) StagedScreenshot.NONE
+                    else AssistantInvocationCapture.stage(context, id, prefs.getBoolean("includeScreenshot", false),
+                        input.optString("invocationId").ifEmpty { null }, ComposerPreferences.draftText(prefs, thread))
+                screenshot.use {
+                    val reserve = { options: ComposerOptions.SubmissionOptions? ->
+                        ComposerState.reserveSubmission(prefs, input) { target, output ->
+                            checkNotNull(options).apply(prefs, target, output)
+                            if (userWords) output.put("userWords", true)
+                            screenshot.commit(output)
+                        }
+                    }
+                    // A replay needs no options; a new request is reserved with options prepared
+                    // again if the model connection changes meanwhile (apply runs before any effect).
+                    if (existing != null) reserve(null) else ComposerOptions.withSubmission(context, reserve)
+                }
             } catch (failure: Exception) {
                 synchronized(ComposerPreferences::class.java) {
                     if (ComposerState.submission(prefs, id) == null) AssistantInvocationCapture.discard(context, id)

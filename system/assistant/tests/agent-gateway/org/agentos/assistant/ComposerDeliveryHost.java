@@ -22,7 +22,12 @@ final class SourceAdapters {
 }
 
 final class AssistantInvocationCapture {
-    static void reserve(Context context, String id, JSONObject options, String invocationId, String prompt) { }
+    /** Runs as ComposerDelivery stages a submission's screenshot, so a test can see which locks it holds then. */
+    static volatile java.util.function.Consumer<String> staging = id -> { };
+    static StagedScreenshot stage(Context context, String id, boolean requested, String invocationId, String prompt) {
+        staging.accept(id);
+        return StagedScreenshot.NONE;
+    }
     static void discard(Context context, String id) { }
     static void settle(Context context, JSONObject request, JSONObject receipt) { }
     static void append(Context context, JSONObject request, JSONArray input) { }
