@@ -286,6 +286,14 @@ class TakuAgentModule : Module() {
     if (next == null || activity == null) return
     val window = activity.window
     next.activity = activity
+    // Recents draws this translucent window's snapshot over the task's background colour, which
+    // the theme leaves at the dark #121212 even in light mode. Use the appearance's opaque
+    // fallback instead: the stored card then looks like the chat without blur (#308).
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      activity.setTaskDescription(
+        android.app.ActivityManager.TaskDescription.Builder().setBackgroundColor(next.fallback or 0xFF000000.toInt()).build(),
+      )
+    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
       window.setBackgroundDrawable(ColorDrawable(next.fallback))
       return

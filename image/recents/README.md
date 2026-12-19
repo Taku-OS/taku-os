@@ -21,6 +21,14 @@ animations remain Quickstep operations. The backdrop reads `feed/home/wallpaper.
 a hardware RenderEffect; it is never synthesized from captured user screens. If Taku is unavailable,
 Quickstep retains its system wallpaper and native depth/blur fallback.
 
+A translucent app over Taku Home (the Taku Agent chat, which blurs what lies under its window)
+brings HOME into the overview animation: Shell leaves that separate HOME in its "below" layer
+space, while Quickstep draws a live card below Recents at `Integer.MIN_VALUE + 2000`. HOME then
+covered the app inside the card's live-tile hole, so the card showed the Home grid at full size
+(issue #308). `TransformParams` keeps HOME at `Integer.MIN_VALUE + 1000` whenever it animates
+with another app: under the app, above the wallpaper. The card shows the app's own window,
+including its live blur of HOME. Swiping up from HOME itself is unchanged.
+
 Visible side cards are interactive: explicit drawing and touch ordering agree **at the touch point**,
 not a rule that only the center card can be manipulated. Tapping an exposed side card launches that
 task; dragging upward there dismisses that task. All cards whose bounds intersect the screen load

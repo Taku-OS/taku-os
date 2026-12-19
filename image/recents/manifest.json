@@ -1,7 +1,7 @@
 {
   "schema": "taku.recents-patch/1",
   "upstreamCommit": "818f72b74e6f914cbca2b465776d6d20f960ee87",
-  "patchSha256": "b71365be95d556d7a6aad0039a9bd479704507e7822885fbf645cd5e8180ae0d",
+  "patchSha256": "55de536c2927569310ed0d291f2c76f47f8a9e763c981e787c6e4282ab53e8a6",
   "files": [
     {
       "path": "quickstep/AndroidManifest.xml",
@@ -62,6 +62,11 @@
       "path": "quickstep/src/com/android/quickstep/util/TaskViewSimulator.java",
       "beforeSha256": "61642176403139f131ddfab56a61472cd6e7ff008729a43637210940d4dbb6e6",
       "afterSha256": "361be5d96a8979def15bca6443ccc5e02226fb522145b838227c464fecad18d7"
+    },
+    {
+      "path": "quickstep/src/com/android/quickstep/util/TransformParams.java",
+      "beforeSha256": "22b960e05c9e6c694cbe725329b6ac6234fdccfd396523283055197a6a5d7eb2",
+      "afterSha256": "de02a5a9178fce684eb645779bbacdbb50633e8c3067c8fd905ee0e370589a91"
     },
     {
       "path": "quickstep/src/com/android/quickstep/views/IconAppChipView.kt",
