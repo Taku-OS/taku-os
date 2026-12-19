@@ -1,7 +1,7 @@
 {
   "schema": "taku.recents-patch/1",
   "upstreamCommit": "818f72b74e6f914cbca2b465776d6d20f960ee87",
-  "patchSha256": "55de536c2927569310ed0d291f2c76f47f8a9e763c981e787c6e4282ab53e8a6",
+  "patchSha256": "26908a7efa7d15a6eff0f9f4e26acc14afb63a068fe717b7fc46d76202427f4c",
   "files": [
     {
       "path": "quickstep/AndroidManifest.xml",
@@ -66,7 +66,7 @@
     {
       "path": "quickstep/src/com/android/quickstep/util/TransformParams.java",
       "beforeSha256": "22b960e05c9e6c694cbe725329b6ac6234fdccfd396523283055197a6a5d7eb2",
-      "afterSha256": "de02a5a9178fce684eb645779bbacdbb50633e8c3067c8fd905ee0e370589a91"
+      "afterSha256": "b2a499b3b598dd59ffd163105d75d3290edfe2edf473765ffde0a4cb2e399316"
     },
     {
       "path": "quickstep/src/com/android/quickstep/views/IconAppChipView.kt",

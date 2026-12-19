@@ -31,9 +31,10 @@ appearance's tint, Dark σ 12 dp under 88 % black (on trial; the design says 92 
 (`WindowManager.isCrossWindowBlurEnabled()`: no SurfaceFlinger blur support, Settings →
 Developer options → "Allow window-level blurs" off, Battery Saver, or tunnelled video) the window
 is an opaque #121212 / #E3E3E3 instead, and switches back by itself when blur returns. The window
-stays translucent in Recents too: the Taku Recents patch keeps Taku Home under the chat's live card
-(`image/recents/README.md`), and the chat sets its task background to the opaque #121212 / #E3E3E3,
-so a stored snapshot card shows the chat without blur rather than over dark grey. Android 17
+uses Android's blur-behind layer outside the chat task. Capturing the task alone then preserves
+the tint's alpha, so Quickstep can composite the saved thumbnail over the appearance's opaque
+task background (#121212 / #E3E3E3). The blur on the live card comes from the matching
+Quickstep patch in `image/recents/`. Install both components together when testing #308. Android 17
 renders this radius smoothly; Android 16's Kawase blur shows a grid at it. The conversation blurs and fades progressively where it
 scrolls under the title row and the composer (`EdgeBlurView`, Android 13+).
 Dark chat uses only the native window tint for backdrop shading. The extra top and
