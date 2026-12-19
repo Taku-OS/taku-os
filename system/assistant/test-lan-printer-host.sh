@@ -1,7 +1,7 @@
 #!/bin/bash
 # Host tests for the lan_printer tools: the production LanPrinter and LanPrinterTools drive
 # tooling/printer-sim (Moonraker and OctoPrint) on free loopback ports. Needs only a JDK 17+, Python 3
-# and the pinned org.json jar (or TAKU_TEST_JSON_JAR); CI runs it in the assistant-proactive-events job.
+# and the pinned org.json jar (or TAKU_TEST_JSON_JAR); CI runs the --quick regression subset.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 JDK="${JAVA_HOME:-}"
@@ -27,4 +27,4 @@ trap 'rm -rf "$task_out"' EXIT
  system/assistant/tests/lan-printer/org/agentos/lab/TaskBroker.java \
  system/assistant/tests/lan-printer/org/agentos/lab/PrinterSim.java \
  system/assistant/tests/lan-printer/org/agentos/lab/LanPrinterHostTest.java
-"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json" org.agentos.lab.LanPrinterHostTest
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json" org.agentos.lab.LanPrinterHostTest "$@"

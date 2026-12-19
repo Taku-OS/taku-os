@@ -61,4 +61,8 @@ Taku refuses loopback, the phone's own addresses, host names and anything outsid
 
 - `system/assistant/test-lan-printer-host.sh` drives the production `LanPrinter` and `LanPrinterTools`
   against both modes.
-- `tests/lan-printer.test.mjs` checks the simulator's own protocol behaviour.
+- `node --test tooling/printer-sim/lan-printer.test.mjs` checks the simulator's own protocol behaviour.
+
+CI uses `bash system/assistant/test-lan-printer-host.sh --quick` for file ownership, confirmation,
+remote file replacement and write-response checks. Run `bash system/assistant/test-lan-printer-host.sh`
+without arguments to include both full protocol runs, delayed responses and interrupted reads.

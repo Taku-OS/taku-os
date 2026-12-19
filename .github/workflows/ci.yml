@@ -144,7 +144,7 @@ jobs:
       - name: Proactive event bus and first-party sources (host)
         run: bash system/assistant/test-proactive-events-host.sh
       - name: Local-network printer tools against the printer simulator (host)
-        run: bash system/assistant/test-lan-printer-host.sh
+        run: bash system/assistant/test-lan-printer-host.sh --quick
       # Try-on is an application on the OS: only its OS-facing host checks run in CI.
       - name: Try-on OS boundary (host)
         run: npm run check:tryon

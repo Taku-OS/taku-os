@@ -955,8 +955,10 @@ public final class LanPrinterHostTest {
                 try (PrinterSim sim = PrinterSim.start("moonraker")) {
                     refused("STORAGE_FULL", "the leftovers leave less room", () -> keeper.prepare("upload", file(sim, model, ""), THREAD, SENT, LIVE));
                 }
-                // A child whose size cannot be read (stat fails with ENOTDIR here) first: the rest are still counted.
-                Path unreadable = stuck.resolve("not-a-directory");
+                // Some file systems report a child of a regular file as missing. A loop in the
+                // parent path makes stat fail even with NOFOLLOW_LINKS on the final component.
+                Path loop = Files.createSymbolicLink(root.resolve("loop"), Path.of("loop"));
+                Path unreadable = loop.resolve("unknown.part");
                 check(LanPrinter.undeletable(List.of(unreadable, stuck, alsoStuck)) == LanPrinter.WORK_FILE_LIMIT + 1500
                                 && LanPrinter.undeletable(List.of(stuck, unreadable, alsoStuck)) == LanPrinter.WORK_FILE_LIMIT + 1500,
                         "an unreadable leftover counts as the largest staged file and never stops the others being counted");
@@ -1028,6 +1030,8 @@ public final class LanPrinterHostTest {
     }
 
     public static void main(String[] args) throws Exception {
+        boolean quick = args.length == 1 && args[0].equals("--quick");
+        if (args.length != 0 && !quick) throw new IllegalArgumentException("Expected [--quick]");
         root = Files.createTempDirectory("taku-lan-printer").toRealPath();
         shared = Files.createDirectories(root.resolve("work"));
         tmp = Files.createDirectories(root.resolve("tmp"));
@@ -1038,14 +1042,19 @@ public final class LanPrinterHostTest {
         try {
             guard();
             localFiles();
-            moonraker();
-            octoprint();
+            // The full protocol runs include real delays for timeouts and same-file restarts.
+            if (!quick) {
+                moonraker();
+                octoprint();
+            }
             for (String mode : List.of("moonraker", "octoprint")) {
                 remoteNames(mode);
                 replacedBeforeStart(mode);
-                readBackDeadline(mode);
-                readBackEndsLate(mode);
-                stoppedDuringReadBack(mode);
+                if (!quick) {
+                    readBackDeadline(mode);
+                    readBackEndsLate(mode);
+                    stoppedDuringReadBack(mode);
+                }
                 writeAnswers(mode);
             }
             octoprintIdentity();

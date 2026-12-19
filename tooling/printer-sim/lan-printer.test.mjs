@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 
 // The protocol contract tooling/printer-sim keeps for the lan_printer host tests: each test starts its own
 // simulator on a free loopback port and stops it, so tests run in any order and in parallel.
-const simulator = fileURLToPath(new URL('../tooling/printer-sim/printer_sim.py', import.meta.url));
+const simulator = fileURLToPath(new URL('./printer_sim.py', import.meta.url));
 const GCODE = 'G28\nG1 X10 Y10 F1500\n';
 
 async function printer(t, mode, ...options) {

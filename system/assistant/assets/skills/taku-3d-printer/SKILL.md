@@ -45,9 +45,11 @@ conversation does not have `lan_printer`, ask the user to start a new conversati
   attachment since Taku restarted: ask the user to attach the file again here.
 - The printer stores the file under a new name for every upload or print,
   `taku-<hash>-<random>.gcode` (or `.stl`). The card shows the original name, size, SHA-256 and that
-  remote name. A change to the file after the card appears never reaches the printer: Taku sends the
-  copy the card describes, and before starting a print it reads the printer's stored copy back and
-  checks its SHA-256.
+  remote name. Taku uploads the local snapshot shown on the card. Immediately before starting,
+  it reads the printer's stored copy back and checks its SHA-256. Neither protocol can make the
+  start request conditional on that hash. Another client could still replace the remote file
+  during the read or between that check and the start. If another client may be changing the file,
+  ask the user to stop those changes before printing.
 
 ## Rules
 
@@ -75,9 +77,10 @@ conversation does not have `lan_printer`, ask the user to start a new conversati
   Taku cannot stop an OctoPrint print in its first 5 seconds plus the printer's answer time: try again
   a few seconds later.
 - `PRINTER_BUSY`: wait until the printer is idle; `PRINTER_STATE_UNKNOWN`: the printer is offline,
-  in error or not ready; `PRINTER_CHECKSUM_MISMATCH`, `PRINTER_UPLOAD_UNVERIFIED` or
-  `PRINTER_FILE_CHANGED` (the printer's copy changed before the start): the printer did not hold the
-  exact file, so nothing was printed.
+  in error or not ready.
+- `PRINTER_CHECKSUM_MISMATCH` or `PRINTER_FILE_CHANGED` means the printer's copy differed.
+  `PRINTER_UPLOAD_UNVERIFIED` means Taku could not verify the copy. In all three cases Taku
+  stopped before sending the start request.
 - `PRINTER_CALLS_BUSY`: too many printer calls are running (two per conversation, six in all); wait
   for one to finish. `STORAGE_FULL`: files waiting on cards fill the staging space (128 MiB per
   conversation, 256 MiB in all); answer or cancel those cards first.

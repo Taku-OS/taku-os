@@ -252,6 +252,23 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get('Content-Length') or 0)
         return self.rfile.read(length) if length else b''
 
+    def discard_body(self):
+        # A client may still be streaming the multipart upload. Closing with unread
+        # bytes can reset the socket before the client receives the refusal.
+        length = self.headers.get('Content-Length', '')
+        if not re.fullmatch(r'[0-9]{1,10}', length):
+            return
+        remaining = int(length)
+        self.connection.settimeout(5)
+        try:
+            while remaining:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except (TimeoutError, ConnectionResetError):
+            return
+
     def json_body(self):
         raw = self.body()
         return json.loads(raw) if raw else {}
@@ -272,6 +289,7 @@ class Handler(BaseHTTPRequestHandler):
                 printer.raw[route[2]] += 1
             redirect, printer.redirect_pending = printer.redirect_pending, False
         if redirect:
+            self.discard_body()
             self.send_response(302)
             self.send_header('Location', 'http://198.51.100.7/elsewhere')
             self.send_header('Content-Length', '0')
@@ -281,8 +299,10 @@ class Handler(BaseHTTPRequestHandler):
             return None
         key = printer.args.api_key
         if key and self.headers.get('X-Api-Key') != key:
+            self.discard_body()
             return self.reply(401 if printer.args.mode == 'moonraker' else 403, {'error': 'Unauthorized'})
         if not route:
+            self.discard_body()
             return self.reply(404, {'error': 'Not found'})
         action, groups, _ = route
         return action(self, query, *groups)
