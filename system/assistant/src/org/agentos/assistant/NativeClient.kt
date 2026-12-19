@@ -114,10 +114,11 @@ internal object NativeClient {
     @JvmStatic
     @JvmOverloads
     @Throws(Exception::class)
-    fun rpcSyncUserWords(method: String?, params: JSONObject?, attachments: JSONArray? = null): JSONObject {
+    fun rpcSyncUserWords(method: String?, params: JSONObject?, attachments: JSONArray? = null,
+                         songMessage: String? = null, songFiles: JSONArray? = null): JSONObject {
         val request = rpcRequest(method, params).put("userWords", true)
         if (attachments != null && attachments.length() > 0) request.put("attachments", attachments)
-        return exchange(request)
+        return exchange(request.put("songMessage", songMessage).put("songFiles", songFiles))
     }
 
     @JvmStatic

@@ -5,6 +5,8 @@ description: Read Spotify playback state and progress, resume or pause an active
 
 # Spotify playback
 
+For “what song is playing around me?” or a local recording, use [song identification](../taku-open-access/references/song-recognition.md). Each time, the user confirms on the phone before Taku sends a short audio clip to Shazam Core through RapidAPI for 3 credits. No Spotify login is required for identification. Never retry or save automatically. Label a search link as search.
+
 ## Read the current session
 
 Use `taku_phone.media_playback({"packageName":"com.spotify.music"})`.

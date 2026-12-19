@@ -7,6 +7,11 @@ allow taku_system_app system_app_data_file:{ file lnk_file } create_file_perms;
 
 allow taku_system_app app_api_service:service_manager find;
 allow taku_system_app system_api_service:service_manager find;
+# AudioRecord, MediaExtractor and MediaCodec use these native services outside the API groups.
+allow taku_system_app audioserver_service:service_manager find;
+allow taku_system_app mediaextractor_service:service_manager find;
+allow taku_system_app mediaserver_service:service_manager find;
+allow taku_system_app mediametrics_service:service_manager find;
 
 allow taku_system_app self:unix_stream_socket create_stream_socket_perms;
 allow taku_system_app taku_data_file:dir create_dir_perms;
