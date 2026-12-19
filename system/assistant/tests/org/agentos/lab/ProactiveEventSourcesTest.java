@@ -92,6 +92,15 @@ public final class ProactiveEventSourcesTest {
 
     static void notification(File root) throws Exception {
         ProactiveEvents events = open(root);
+        JSONObject local = notice("com.example.invites","stable","Friend","Dinner at 7?").put("compareSchedule",true);
+        JSONObject receipt = produce(events,MEMORY,"notification",local);
+        check(receipt.isNull("eventId") && receipt.getInt("deliveries")==0 && events(events)==0,
+                "a local schedule comparison creates no conversation or persisted notification");
+        String version = receipt.getString("notificationVersion");
+        check(version.equals(produce(events,MEMORY,"notification",local).getString("notificationVersion")),
+                "same content has the same normalized version without a binding");
+        check(!version.equals(produce(events,MEMORY,"notification",local.put("text","Dinner at 8?")).getString("notificationVersion")),
+                "updated notification has a distinct version");
         JSONObject exact = bind(events, A, "notification", "com.tencent.mm");
         bind(events, B, "notification", "*");
         JSONObject first = produce(events, MEMORY, "notification", notice("com.tencent.mm", "0|com.tencent.mm|1|null|10", "Mom", "Dinner at 7?"));
