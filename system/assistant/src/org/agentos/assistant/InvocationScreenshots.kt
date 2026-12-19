@@ -99,30 +99,34 @@ internal class InvocationScreenshots<I : Any>(private val maxAgeMs: Long, privat
      *   workflow uses authorized sticker files, never the invoking conversation;
      * - [save] failing. A grant claimed by then stays with this request and settles with its
      *   delivery ([settle]), so a text message that was sent still spends it.
+     *
+     * Returns whether the screenshot it attached rides on the power-key grant this request claimed;
+     * false for one only the composer switch asked for, or for none.
      */
-    fun reserve(requestId: String, options: JSONObject, invocationId: String?, prompt: String, allowed: () -> Boolean, save: (I) -> Boolean) {
+    fun reserve(requestId: String, options: JSONObject, invocationId: String?, prompt: String, allowed: () -> Boolean, save: (I) -> Boolean): Boolean {
         val requested = options.optBoolean("includeScreenshot")
         options.put("includeScreenshot", false)
-        if (invocationId == null && !requested) return
+        if (invocationId == null && !requested) return false
         // Claim the grant and take its image together; a concurrent invocation may replace the capture.
         val chosen = synchronized(this) {
             val capture = current(allowed)
             if (invocationId != null && (capture == null || capture.id != invocationId || !capture.received)) {
                 if (capture != null && capture.id == invocationId) invocation = capture.copy(grant = InvocationGrant.NONE)
                 else forfeited = invocationId
-                return
+                return false
             }
-            val image = capture?.image ?: return
+            val image = capture?.image ?: return false
             val claim = invocationId?.let { capture.grant.claim(requestId) }
-            if (!requested && claim == null) return
+            if (!requested && claim == null) return false
             if (claim != null) invocation = capture.copy(grant = claim)
             // After the claim, so an accepted sticker claw request still spends the one-shot grant.
-            if (ComposerInput.omitStickerClawScreenshot(capture.foreground, prompt)) return
-            image to capture.foreground
+            if (ComposerInput.omitStickerClawScreenshot(capture.foreground, prompt)) return false
+            Triple(image, capture.foreground, claim != null)
         }
-        if (!save(chosen.first)) return
+        if (!save(chosen.first)) return false
         options.put("includeScreenshot", true)
             .put("invocationScreenshot", requestId).put("invocationForeground", chosen.second)
+        return chosen.third
     }
 
     /** Returns a grant [requestId] claimed: that request will not be sent. */
@@ -152,15 +156,27 @@ internal class InvocationScreenshots<I : Any>(private val maxAgeMs: Long, privat
  * chosen image already written to [staged], made before the composer reservation so that encoding
  * and syncing the image never hold the composer lock. [commit], inside the reservation, freezes the
  * decision into the request and moves the image to [target]; closing drops an image never moved.
+ * [granted]: the image rides on the power-key one-shot grant, not on the composer switch.
  */
-internal class StagedScreenshot(private val decision: JSONObject, private val staged: File?, private val target: File?) : AutoCloseable {
+internal class StagedScreenshot(
+    private val decision: JSONObject,
+    private val staged: File?,
+    private val target: File?,
+    private val granted: Boolean,
+) : AutoCloseable {
     private var attached: Boolean? = null
 
-    /** Freezes into [options] whether the request carries the screenshot: only once its image is in place. */
+    /**
+     * Freezes into [options] whether the request carries the screenshot: only once its image is in
+     * place. [options] arrive with `includeScreenshot` as the reservation read the composer switch,
+     * under the composer lock. The switch may have been turned off while the image was written: a
+     * screenshot only the switch asked for is then dropped, its file deleted. A granted one stands.
+     */
     fun commit(options: JSONObject) {
-        val carried = attached ?: (decision.optBoolean("includeScreenshot") && moved()).also { attached = it }
+        val carried = attached ?: (decision.optBoolean("includeScreenshot") && (granted || options.optBoolean("includeScreenshot"))
+            && moved()).also { attached = it }
         options.put("includeScreenshot", carried)
-        if (carried) for (key in FROZEN) options.put(key, decision.get(key))
+        if (carried) for (key in FROZEN) options.put(key, decision.get(key)) else staged?.delete()
     }
 
     private fun moved(): Boolean {
@@ -176,6 +192,6 @@ internal class StagedScreenshot(private val decision: JSONObject, private val st
     companion object {
         private val FROZEN = arrayOf("invocationScreenshot", "invocationForeground")
         /** For a request that carries no invocation screenshot (a replay, a dining poll send). */
-        @JvmField val NONE = StagedScreenshot(JSONObject().put("includeScreenshot", false), null, null)
+        @JvmField val NONE = StagedScreenshot(JSONObject().put("includeScreenshot", false), null, null, false)
     }
 }

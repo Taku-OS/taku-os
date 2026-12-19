@@ -888,6 +888,23 @@ test('plugins attached with @ live in the native draft and ride with the submiss
   assert.equal(runtime.calls[0].text, 'Design a launch card');
 });
 
+test('a Market plugin refused as BUSY is not taken as attached and is added once the draft can take it', async t => {
+  reset(t); runtime.target = null;
+  let refuse = true;
+  const actions = recordCalls(action => action === 'composer/plugin/add' && refuse ? busy() : undefined);
+  const host = mount(); await flush(host);
+  host.result.onIncomingPlugin('figma'); await flush(host);
+  assert.equal(count(actions, 'composer/plugin/add'), 1);
+  assert.deepEqual(host.result.plugins, []);
+  assert.match(host.result.error, /Agent is busy/);
+  refuse = false;
+  await foreground(host);
+  assert.equal(count(actions, 'composer/plugin/add'), 2);
+  assert.deepEqual(host.result.plugins, [{id: 'figma', name: 'FIGMA'}]);
+  await foreground(host);
+  assert.equal(count(actions, 'composer/plugin/add'), 2, 'an added plugin is not added again');
+});
+
 test('a further edit after an accepted continuation keeps updating the same Panel at its new version', async t => {
   reset(t);
   const host = mount(); await flush(host);
@@ -1014,10 +1031,8 @@ test('triggers while a draft retry runs join it instead of reading again', async
   advance(1000);
   await foreground(host);
   assert.equal(host.result.restoring, true);
-  host.result.onRetryDraftRestore();
   await foreground(host);
-  host.result.onRetryDraftRestore();
-  await flush(host);
+  await foreground(host);
   assert.equal(count(actions, 'composer/read'), 2);
   gate.resolve({threadId: 'thread-a', revision: 'saved', text: 'Back again', attachments: []});
   await flush(host);
@@ -1054,17 +1069,42 @@ test('Ask Taku from Home waits for the draft and is appended once its restore su
   const advance = clock(t);
   let refuse = true;
   recordCalls(action => action === 'composer/read' && refuse ? busy() : undefined);
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'saved', text: 'My note', attachments: []});
   const host = mount(); await flush(host);
-  assert.equal(host.result.onDraftChange('Plan dinner'), false, 'the Home request stays queued');
+  host.result.onIncomingDraft('Plan dinner'); await flush(host);
+  assert.equal(host.result.draftReady, false);
+  assert.equal(runtime.drafts.get('thread-a').text, 'My note', 'the Home request stays queued');
   refuse = false;
   advance(1000);
-  host.result.onRetryDraftRestore(); // as the Home draft arrives
+  host.result.onIncomingDraft('Book a table'); // its arrival retries the draft restore
   await flush(host);
   assert.equal(host.result.draftReady, true);
-  assert.equal(host.result.onDraftChange('Plan dinner'), true);
-  await flush(host);
-  assert.equal(host.result.draft, 'Plan dinner');
-  assert.equal(runtime.drafts.get('thread-a').text, 'Plan dinner');
+  assert.equal(host.result.draft, 'My note\n\nPlan dinner\n\nBook a table');
+  assert.equal(runtime.drafts.get('thread-a').text, 'My note\n\nPlan dinner\n\nBook a table');
+  await foreground(host);
+  assert.equal(host.result.draft, 'My note\n\nPlan dinner\n\nBook a table', 'each request is applied once');
+});
+
+test('a pending first frame asked for when opening is not asked for again on coming back to the app', async t => {
+  reset(t); runtime.target = null;
+  const full = deferred();
+  const reads = [];
+  recordCalls((action, params) => {
+    if (action !== 'readSession') return undefined;
+    reads.push(params);
+    const thread = {id: 'thread-a', turns: []};
+    if (reads.length === 1) return Promise.resolve({thread, native: {ready: false}, nativeStatus: 'pending', historyComplete: true});
+    if (reads.length === 2) return full.promise.then(() => ({thread, native: {ready: true}, historyComplete: true}));
+    return Promise.resolve({thread, native: {ready: true}, historyComplete: true});
+  });
+  const host = mount(); await flush(host); await settle(host);
+  assert.equal(reads.length, 2, 'the full read after the pending first frame is running');
+  await foreground(host); await settle(host);
+  assert.ok(reads.length > 2, 'coming back reads the session again');
+  assert.equal(reads.filter(params => params.firstFrame).length, 1, 'one first frame per opening');
+  host.result.onRefresh(); await flush(host); await settle(host);
+  assert.equal(reads.filter(params => params.firstFrame).length, 2, 'a refresh opens the conversation again');
+  full.resolve();
 });
 
 test('a pending first frame shows the history, holds sends and read marks, and is read in full once', async t => {
@@ -1195,4 +1235,82 @@ test('an older assistant without the listing\'s record is asked for it on its ow
   const host = mount(); await flush(host);
   assert.equal(count(actions, 'readMainThread'), 1);
   assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['thread-b', 'thread-b']);
+});
+
+test('a listing that arrives late without a record never writes the replaced TAKU conversation back', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const list = deferred();
+  const actions = recordCalls(action => action === 'listThreads' ? list.promise : undefined);
+  const host = mount(); await flush(host);
+  host.result.onStartMainAfresh(); await flush(host);
+  list.resolve({data: [{id: 'thread-a'}], mainThread: null}); await flush(host);
+  assert.deepEqual(actions.filter(([action]) => action === 'setMainThread').map(([, params]) => params.threadId), ['']);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['', '']);
+});
+
+test('an older install\'s TAKU is still carried over to an assistant without a record', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const actions = recordCalls(action => action === 'listThreads' ? Promise.resolve({data: [{id: 'thread-a'}], mainThread: null}) : undefined);
+  const host = mount(); await flush(host);
+  assert.deepEqual(actions.filter(([action]) => action === 'setMainThread').map(([, params]) => params.threadId), ['thread-a']);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+});
+
+test('Ask Taku from Home waits while TAKU is opened from this app\'s copy and goes into the conversation the listing names', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'a', text: 'Notes in A', attachments: []});
+  runtime.drafts.set('thread-b', {threadId: 'thread-b', revision: 'b', text: '', attachments: []});
+  const list = deferred();
+  recordCalls(action => action === 'listThreads' ? list.promise : undefined);
+  const host = mount(); await flush(host);
+  assert.deepEqual([host.result.draftSessionId, host.result.draftReady], ['thread-a', true]);
+  host.result.onIncomingDraft('Plan dinner');
+  host.result.onIncomingPlugin('figma');
+  await flush(host);
+  assert.equal(runtime.drafts.get('thread-a').text, 'Notes in A', 'nothing goes into the unconfirmed conversation');
+  assert.equal(runtime.drafts.get('thread-a').plugins, undefined);
+  assert.equal(host.result.draft, 'Notes in A');
+  list.resolve({data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: 'thread-b'}); await flush(host);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['thread-b', 'thread-b']);
+  assert.equal(host.result.draft, 'Plan dinner');
+  assert.deepEqual(host.result.plugins, [{id: 'figma', name: 'FIGMA'}]);
+  assert.equal(runtime.drafts.get('thread-b').text, 'Plan dinner');
+  assert.equal(runtime.drafts.get('thread-a').text, 'Notes in A');
+});
+
+test('Ask Taku from Home goes into the opened conversation once the listing confirms it', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const list = deferred();
+  recordCalls(action => action === 'listThreads' ? list.promise : undefined);
+  const host = mount(); await flush(host);
+  host.result.onIncomingDraft('Plan dinner'); await flush(host);
+  assert.equal(host.result.draft, '');
+  list.resolve({data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: 'thread-a'}); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  assert.equal(host.result.draft, 'Plan dinner');
+});
+
+test('a first message whose new conversation cannot restore its draft yet clears the bar once the restore succeeds', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'none');
+  const advance = clock(t);
+  let refuse = true;
+  const actions = recordCalls((action, params) => action === 'composer/read' && params.threadId === 'thread-new' && refuse ? busy() : undefined);
+  const host = mount(); await flush(host);
+  await send(host, 'Hello there');
+  assert.equal(count(actions, 'createThread'), 1);
+  assert.equal(host.result.draftSessionId, 'thread-new');
+  assert.equal(host.result.draftReady, false);
+  assert.match(host.result.error, /draft could not be restored/);
+  refuse = false;
+  advance(1000);
+  await foreground(host);
+  assert.equal(host.result.error, '');
+  assert.equal(host.result.draftReady, true);
+  assert.equal(host.result.draft, 'Hello there');
+  assert.equal(count(actions, 'composer/submit'), 0, 'nothing is sent on its own');
 });

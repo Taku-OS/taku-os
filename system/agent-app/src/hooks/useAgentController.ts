@@ -15,6 +15,7 @@ import {emptySessionStream, reduceSessionBatch, retainSessionBlocks, streamCurso
 import {acceptOptimisticReceipt, beginOptimisticSubmission, reconcileOptimisticSubmission, recoverQueuedSubmission, FIRST_RESPONSE_TIMEOUT_MS, type OptimisticSubmission} from '../model/optimisticChat';
 import {isMainConversation, resolveSingleChatStartup, shouldClaimPrimaryThread} from '../model/singleChat';
 import {NO_PRIMARY_THREAD, PRIMARY_THREAD} from './primaryThread';
+import {appendHomeDrafts} from '../chat/homeDraft';
 
 const SELECTED = 'taku.agent.selected.v1';
 type Action = 'busy' | 'creatingTask';
@@ -132,8 +133,26 @@ export function useAgentController() {
   const draftRestore = useRef<{ticket: number; read: RetryingRead} | null>(null);
   /** Advances whenever TAKU's conversation is set here, so an older listing never replaces it. */
   const primaryRevision = useRef(0);
-  /** TAKU's conversation as this app last saw it, opened before the assistant's record confirmed it: no send goes there until then. */
+  /**
+   * TAKU's conversation as this app last saw it, opened before the assistant's record confirmed it:
+   * no send, Home draft or Market plugin goes there until then, since TAKU may be another conversation.
+   */
   const unconfirmedPrimary = useRef<string | null>(null);
+  const [primaryUnconfirmed, setPrimaryUnconfirmed] = useState(false);
+  const holdUnconfirmedPrimary = useCallback((id: string | null) => {
+    unconfirmedPrimary.current = id;
+    if (mounted.current) setPrimaryUnconfirmed(id !== null);
+  }, []);
+  const awaitingPrimary = useCallback(() => unconfirmedPrimary.current !== null && unconfirmedPrimary.current === selectedRef.current, []);
+  /**
+   * Requests from outside the chat for the next message: Ask Taku text from Home, a plugin from the
+   * Plugin Market. Each waits for the conversation it goes into ([applyIncoming]), then is applied once.
+   */
+  const incoming = useRef<{drafts: string[]; plugin: string}>({drafts: [], plugin: ''});
+  const [incomingArrivals, setIncomingArrivals] = useState(0);
+  const addingIncomingPlugin = useRef(false);
+  /** The selection (its generation) whose opening read already asked for a first frame: once per selection, not per return to the app. */
+  const firstFrameAsked = useRef(-1);
   // The screen's copy of draftReady, and whether the last restore failed rather than still running.
   const [draftAvailable, setDraftAvailable] = useState(false);
   const draftFailed = useRef(false);
@@ -522,13 +541,19 @@ export function useAgentController() {
         void listing.catch(() => {});
         const opening = explicitRoute || localPrimary || '';
         const navigation = navigationRevision.current, revision = primaryRevision.current;
+        // The assistant's record only carries an older install's TAKU over, written there once, and
+        // only while nothing set TAKU's conversation here since startup: a later choice is already recorded.
+        const carryOverPrimary = (main: string | null | undefined) => {
+          if (main === null && localPrimary !== null && primaryRevision.current === revision)
+            void callAgent('setMainThread', {threadId: localPrimary}).catch(() => {});
+        };
         if (opening) {
           if (localPrimary) {
             primaryThreadRef.current = localPrimary;
             setPrimaryThreadId(localPrimary);
           }
           // Opened on this app's own copy: sends there wait until the assistant's record agrees.
-          if (!explicitRoute) unconfirmedPrimary.current = localPrimary;
+          if (!explicitRoute) holdUnconfirmedPrimary(localPrimary);
           await restoreConversation({
             preferred: opening,
             list: async () => {
@@ -538,8 +563,7 @@ export function useAgentController() {
                 main = await readMainThread();
                 followMainThread(null, main, revision);
               }
-              // The assistant's record only carries an older install's TAKU over, written there once.
-              if (main === null && localPrimary !== null) void callAgent('setMainThread', {threadId: localPrimary}).catch(() => {});
+              carryOverPrimary(main);
               // Only while nothing set TAKU's conversation here since startup (Continue afresh, a first message).
               if (mounted.current && primaryRevision.current === revision && !primaryThreadRef.current && threads.length) {
                 const decision = resolveSingleChatStartup({
@@ -553,7 +577,7 @@ export function useAgentController() {
               const confirmed = primaryThreadRef.current;
               const stillOpening = unconfirmedPrimary.current === localPrimary && selectedRef.current === localPrimary
                 && navigationRevision.current === navigation;
-              unconfirmedPrimary.current = null;
+              holdUnconfirmedPrimary(null);
               // Home or an agent moved TAKU since this app last saw it: open the conversation it now is.
               if (!explicitRoute && stillOpening && confirmed !== localPrimary && mounted.current) await select(confirmed);
               return threads;
@@ -568,7 +592,7 @@ export function useAgentController() {
         try { ({threads: items, mainThread: sharedPrimary} = await listing); } catch { sharedPrimary = await readMainThread(); }
         if (!mounted.current || generation.current !== initialGeneration) return;
         const storedPrimary = typeof sharedPrimary === 'string' ? sharedPrimary : localPrimary;
-        if (sharedPrimary === null && localPrimary !== null) void callAgent('setMainThread', {threadId: localPrimary}).catch(() => {});
+        carryOverPrimary(sharedPrimary);
         if (storedPrimary) {
           primaryThreadRef.current = storedPrimary;
           setPrimaryThreadId(storedPrimary);
@@ -599,7 +623,7 @@ export function useAgentController() {
       listener.remove(); visibility.remove(); openListener.remove();
     };
     // Locale changes do not recreate the session or discard a draft.
-  }, [assignPanelTarget, externalOpenListeners, followMainThread, loadThreads, persistPrimaryThread, select]);
+  }, [assignPanelTarget, externalOpenListeners, followMainThread, holdUnconfirmedPrimary, loadThreads, persistPrimaryThread, select]);
 
   useEffect(() => {
     if (!selected || !visible) return;
@@ -650,9 +674,8 @@ export function useAgentController() {
   useEffect(() => {
     if (!selected || !visible) return;
     let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined;
-    // firstFrame: this opening may still ask for a quick first frame. afterPending: one came without
-    // its runtime state, so the next read, at once, is a full one.
-    let cacheFirst = true, hydrate = true, failures = 0, firstFrame = true, afterPending = false;
+    // afterPending: a first frame came without its runtime state, so the next read, at once, is a full one.
+    let cacheFirst = true, hydrate = true, failures = 0, afterPending = false;
     const ticket = generation.current;
     const isCurrent = () => !cancelled && mounted.current && generation.current === ticket;
     const poll = async () => {
@@ -664,7 +687,8 @@ export function useAgentController() {
           const readOptions = sessionReadOptions({attached: Boolean(streamRef.current.state.brokerEpoch),
             streamFailed: streamRef.current.failed, sideband: sidebandRef.current, cacheFirst,
             hydrate: hydrate || !(sessionRef.current?.historyComplete || sessionRef.current?.knownEmpty),
-            ready: sessionRef.current?.ready === true, running: sessionRef.current?.running === true, firstFrame, afterPending});
+            ready: sessionRef.current?.ready === true, running: sessionRef.current?.running === true,
+            firstFrame: firstFrameAsked.current !== ticket, afterPending});
           const streamBeforeRead = streamRef.current.state;
           const result = await callAgent('readSession', {threadId: selected, ...readOptions});
           if (record(result.thread).id !== selected) throw new AgentGatewayError('Session identity changed', 'THREAD_UNAVAILABLE');
@@ -673,9 +697,10 @@ export function useAgentController() {
         accept: ({result, streamBeforeRead}) => {
           cacheFirst = false;
           failures = 0;
-          // A first frame is asked for once: a pending one is followed by one full read, never another first frame.
+          // A first frame is asked for once per selection: a pending one is followed by one full read,
+          // never another first frame, even after leaving the app and coming back.
           pending = result.nativeStatus === NATIVE_PENDING;
-          firstFrame = false;
+          firstFrameAsked.current = ticket;
           afterPending = pending;
           // A status-only response never replaces history, even if the pipe closed in flight.
           const previous = sidebandRef.current;
@@ -752,7 +777,9 @@ export function useAgentController() {
         if (isNavigationCurrent(nav)) setTaskCreationFailed(true);
         return false;
       }
-      setError(message(e));
+      // A draft that could not be restored is the restore's own error, which its retry clears.
+      if (e instanceof AgentGatewayError && e.code === 'DRAFT_RESTORE_UNAVAILABLE') setDraftError(message(e));
+      else setError(message(e));
       if (e instanceof AgentGatewayError && ['TURN_STARTED', 'THREAD_BUSY', 'THREAD_QUEUED'].includes(e.code)) setRefreshRevision(v => v + 1);
       return false;
     }
@@ -832,23 +859,64 @@ export function useAgentController() {
   // and changes the same selection the chip shows.
   // A plugin chip changes while the user types: it goes through the draft's own queue, never the
   // busy action lock, so the input stays editable and keeps the keyboard (issue #52 item 2).
-  /** Resolves false when the draft could take no change yet (not restored, or an action running). */
+  /** Resolves whether the draft took the change: false when it could take none yet (not restored, an action running) or it failed. */
   const changePlugins = useCallback(async (operation: (draft: ComposerSnapshot) => Promise<ComposerSnapshot | null>) => {
     if (!draftReady.current || actionRunning.current) return false;
     const id = selectedRef.current, ticket = generation.current, slot = composer(id);
-    try { await slot.mutate(operation); }
-    catch (problem) {
+    try {
+      await slot.mutate(operation);
+      return true;
+    } catch (problem) {
       if (isDraftRevisionConflict(problem)) await slot.restore().catch(() => {});
       if (mounted.current) setError(messageRef.current(problem));
+      return false;
     } finally {
       if (mounted.current && generation.current === ticket) { setDraftSnapshot(slot.snapshot); showDraft(slot.text); }
     }
-    return true;
   }, [composer, showDraft]);
   const addPlugin = useCallback((pluginId: string) => changePlugins(async ({threadId, revision}) =>
     parseComposerSnapshot(await callAgent('composer/plugin/add', {threadId, expectedRevision: revision, pluginId}), threadId)), [changePlugins]);
   const removePlugin = useCallback((pluginId: string) => changePlugins(async ({threadId, revision}) =>
     parseComposerSnapshot(await callAgent('composer/plugin/remove', {threadId, expectedRevision: revision, pluginId}), threadId)), [changePlugins]);
+  /**
+   * Applies the outside requests waiting for the open conversation once it can take them: its draft
+   * restored, no action running, and not TAKU's conversation from this app's own copy before the
+   * assistant's record confirmed it. Home text is appended to what the user typed; a plugin counts
+   * as applied only once the draft took it, and one plugin add runs at a time.
+   */
+  const applyIncoming = useCallback(() => {
+    if (!mounted.current || !draftReady.current || actionRunning.current || awaitingPrimary()) return;
+    const queued = incoming.current;
+    if (queued.drafts.length) {
+      const drafts = queued.drafts;
+      queued.drafts = [];
+      void saveDraft(selectedRef.current, appendHomeDrafts(draftRef.current, drafts)).catch(() => {});
+    }
+    const plugin = queued.plugin;
+    if (!plugin || addingIncomingPlugin.current) return;
+    addingIncomingPlugin.current = true;
+    void addPlugin(plugin).then(added => {
+      addingIncomingPlugin.current = false;
+      if (added && incoming.current.plugin === plugin) incoming.current.plugin = '';
+      // Another plugin arrived while this one was added: apply it now.
+      else if (incoming.current.plugin && incoming.current.plugin !== plugin && mounted.current) setIncomingArrivals(count => count + 1);
+    });
+  }, [addPlugin, awaitingPrimary, saveDraft]);
+  // A failed plugin add is tried again as the conversation, an action or the app's visibility changes.
+  useEffect(applyIncoming, [applyIncoming, incomingArrivals, draftAvailable, activity, primaryUnconfirmed, visible]);
+  /** Ask Taku from Home: editable text for the next message, never sent by itself (issue #35). */
+  const receiveDraft = useCallback((text: string) => {
+    if (!text.trim()) return;
+    incoming.current.drafts = [...incoming.current.drafts, text];
+    setIncomingArrivals(count => count + 1);
+    // A draft that could not be restored is tried again as one arrives, so the request is not stuck.
+    retryDraftRestore();
+  }, [retryDraftRestore]);
+  /** Chat with Taku from the Plugin Market: that plugin goes with the next message. */
+  const receivePlugin = useCallback((pluginId: string) => {
+    incoming.current.plugin = pluginId;
+    setIncomingArrivals(count => count + 1);
+  }, []);
   // A quote (long press → Quote) is draft state like a plugin chip, through the same queue.
   const setQuote = useCallback((quote: ComposerQuote) => changePlugins(async ({threadId, revision}) =>
     parseComposerSnapshot(await callAgent('composer/quote/set', {threadId, expectedRevision: revision, quote}), threadId)), [changePlugins]);
@@ -954,8 +1022,7 @@ export function useAgentController() {
     if (launchFailure.current) throw launchFailure.current;
     if (!draftReady.current) return;
     // TAKU's conversation from this app's own copy, not yet confirmed by the assistant's record.
-    if (unconfirmedPrimary.current !== null && unconfirmedPrimary.current === selectedRef.current)
-      throw new AgentGatewayError('TAKU conversation not confirmed yet', 'BUSY');
+    if (awaitingPrimary()) throw new AgentGatewayError('TAKU conversation not confirmed yet', 'BUSY');
     if ((!text && !composer(selectedRef.current).snapshot?.attachments.length) || text.length > 16000) return;
     let id = selectedRef.current;
     const current = sessionRef.current;
@@ -1033,7 +1100,7 @@ export function useAgentController() {
           error: message(problem), errorCode: undefined, errorKey: 'replyFailed'}, sessionRef.current) : request));
       throw problem;
     }
-  }, [assignPanelTarget, composer, create, deliver, message, pendingSubmission, updateOptimistic]);
+  }, [assignPanelTarget, awaitingPrimary, composer, create, deliver, message, pendingSubmission, updateOptimistic]);
 
   const send = useCallback(() => draftBlocked() || sessionPending() ? Promise.resolve() : run(() => submit(draftRef.current.trim())),
     [draftBlocked, run, sessionPending, submit]);
@@ -1220,13 +1287,14 @@ export function useAgentController() {
       assignPanelTarget(null);
       void consumePanelLaunch(target.launchId).catch(() => {});
     },
-    /** Resolves false when the draft could take no plugin yet, so the caller may ask again once it can. */
+    /** Resolves whether the draft took the plugin. */
     onAddPlugin: addPlugin,
+    onIncomingDraft: receiveDraft,
+    onIncomingPlugin: receivePlugin,
     onRemovePlugin: (pluginId: string) => { void removePlugin(pluginId); },
     onQuote: (quote: ComposerQuote) => { void setQuote(quote); },
     onClearQuote: () => { void clearQuote(); },
     onDictationDraftChange: applyDictation,
-    onRetryDraftRestore: retryDraftRestore,
     onSend: () => { void send(); }, onStop: () => { void stop(); },
     onSelectThread: (id: string) => {
       if (actionRunning.current) return;

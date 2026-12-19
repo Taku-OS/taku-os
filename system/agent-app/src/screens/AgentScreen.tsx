@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect} from 'react';
 import {ActivityIndicator, StyleSheet, View} from 'react-native';
 import {useLocalSearchParams} from 'expo-router';
 import {AgentChatScreen} from '../components/AgentChatScreen';
@@ -9,7 +9,6 @@ import {chatColors, themedStyles, useChatAppearance} from '../chat/chatTheme';
 import {AgentMarkdown} from '../native/Markdown';
 import {collapseToIsland, launchDraft, onDraft} from '../native/agent';
 import type {Language} from '../i18n';
-import {appendHomeDrafts} from '../chat/homeDraft';
 import type {CardDemand} from '../chat/cardDemand';
 import type {MessagePart} from '../model/session';
 
@@ -25,43 +24,16 @@ export default function AgentScreen() {
   const {visible: conversationVisible} = controller;
   const [fonts, fontError] = useTakuFonts();
   const threadId = controller.session?.id || '';
-  const {draftReady, busy, draft, onDraftChange, onAddPlugin, onRetryDraftRestore} = controller;
-  // Chat with Taku from the Plugin Market: attach that plugin to the next message once, when the draft is ready.
-  // It counts as attached only once the restored draft took it; otherwise it is tried again when the draft can.
-  const attachedPlugin = useRef('');
+  const {onIncomingDraft, onIncomingPlugin} = controller;
+  // Chat with Taku from the Plugin Market and Ask Taku from Home go to the controller, which applies
+  // each once the conversation it goes into can take it. Home text is never sent automatically.
+  useEffect(() => { if (plugin) onIncomingPlugin(plugin); }, [plugin, onIncomingPlugin]);
   useEffect(() => {
-    if (!plugin || attachedPlugin.current === plugin || !draftReady || busy) return;
-    attachedPlugin.current = plugin;
-    void onAddPlugin(plugin).then(added => { if (!added && attachedPlugin.current === plugin) attachedPlugin.current = ''; });
-  }, [plugin, draftReady, busy, onAddPlugin]);
-  // Ask-Taku from Home arrives as editable composer text; it is never sent automatically.
-  // Each request is queued once, applied once the conversation's saved draft is restored, then
-  // dropped, so the user may edit or delete it freely and later requests never repeat it (issue #35).
-  // A draft that could not be restored is tried again as one arrives, so the request is not stuck.
-  const [initialDrafts] = useState<string[]>(() => {
-    const text = launchDraft();
-    return text.trim() ? [text] : [];
-  });
-  const pendingDrafts = useRef(initialDrafts);
-  const [draftArrivals, setDraftArrivals] = useState(0);
-  useEffect(() => {
-    const receiveDraft = () => {
-      const text = launchDraft();
-      if (!text.trim()) return;
-      pendingDrafts.current = [...pendingDrafts.current, text];
-      setDraftArrivals(count => count + 1);
-      onRetryDraftRestore();
-    };
+    const receiveDraft = () => onIncomingDraft(launchDraft());
     const subscription = onDraft(receiveDraft);
     receiveDraft();
     return () => subscription.remove();
-  }, [onRetryDraftRestore]);
-  useEffect(() => {
-    if (!pendingDrafts.current.length || !draftReady || busy) return;
-    const incoming = pendingDrafts.current;
-    // Keep whatever the user had already typed; append rather than replace it.
-    if (onDraftChange(appendHomeDrafts(draft, incoming))) pendingDrafts.current = [];
-  }, [draftArrivals, draftReady, busy, draft, onDraftChange]);
+  }, [onIncomingDraft]);
   // A card holds a native reader only while the conversation shows and its row is in demand; a
   // row just off screen is preload, which the coordinator drops before visible demand.
   const renderCard = useCallback((part: MessagePart, cardLanguage: Language, demand: CardDemand) => part.card && threadId

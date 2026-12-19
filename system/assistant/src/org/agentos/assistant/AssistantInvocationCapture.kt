@@ -109,8 +109,8 @@ internal object AssistantInvocationCapture {
         val decision = JSONObject().put("includeScreenshot", requested)
         val target = screenshotFile(context, requestId)
         val staged = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
-        screenshots.reserve(requestId, decision, invocationId, prompt, { screenshotsAllowed(context) }) { image -> save(staged, image) }
-        return StagedScreenshot(decision, staged, target)
+        val granted = screenshots.reserve(requestId, decision, invocationId, prompt, { screenshotsAllowed(context) }) { image -> save(staged, image) }
+        return StagedScreenshot(decision, staged, target, granted)
     }
 
     /** Writes [image] to [file]; a failure leaves no file behind and the message goes as text. */
