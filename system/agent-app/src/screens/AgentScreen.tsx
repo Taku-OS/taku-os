@@ -25,17 +25,19 @@ export default function AgentScreen() {
   const {visible: conversationVisible} = controller;
   const [fonts, fontError] = useTakuFonts();
   const threadId = controller.session?.id || '';
-  const {loading, busy, draft, onDraftChange, draftRevision, onAddPlugin} = controller;
+  const {draftReady, busy, draft, onDraftChange, onAddPlugin, onRetryDraftRestore} = controller;
   // Chat with Taku from the Plugin Market: attach that plugin to the next message once, when the draft is ready.
+  // It counts as attached only once the restored draft took it; otherwise it is tried again when the draft can.
   const attachedPlugin = useRef('');
   useEffect(() => {
-    if (!plugin || attachedPlugin.current === plugin || loading || busy || draftRevision === null) return;
+    if (!plugin || attachedPlugin.current === plugin || !draftReady || busy) return;
     attachedPlugin.current = plugin;
-    onAddPlugin(plugin);
-  }, [plugin, loading, busy, draftRevision, onAddPlugin]);
+    void onAddPlugin(plugin).then(added => { if (!added && attachedPlugin.current === plugin) attachedPlugin.current = ''; });
+  }, [plugin, draftReady, busy, onAddPlugin]);
   // Ask-Taku from Home arrives as editable composer text; it is never sent automatically.
-  // Each request is queued once, applied once after the session has loaded, then dropped, so
-  // the user may edit or delete it freely and later requests never repeat it (issue #35).
+  // Each request is queued once, applied once the conversation's saved draft is restored, then
+  // dropped, so the user may edit or delete it freely and later requests never repeat it (issue #35).
+  // A draft that could not be restored is tried again as one arrives, so the request is not stuck.
   const [initialDrafts] = useState<string[]>(() => {
     const text = launchDraft();
     return text.trim() ? [text] : [];
@@ -48,17 +50,18 @@ export default function AgentScreen() {
       if (!text.trim()) return;
       pendingDrafts.current = [...pendingDrafts.current, text];
       setDraftArrivals(count => count + 1);
+      onRetryDraftRestore();
     };
     const subscription = onDraft(receiveDraft);
     receiveDraft();
     return () => subscription.remove();
-  }, []);
+  }, [onRetryDraftRestore]);
   useEffect(() => {
-    if (!pendingDrafts.current.length || loading || busy) return;
+    if (!pendingDrafts.current.length || !draftReady || busy) return;
     const incoming = pendingDrafts.current;
     // Keep whatever the user had already typed; append rather than replace it.
     if (onDraftChange(appendHomeDrafts(draft, incoming))) pendingDrafts.current = [];
-  }, [draftArrivals, loading, busy, draft, onDraftChange]);
+  }, [draftArrivals, draftReady, busy, draft, onDraftChange]);
   // A card holds a native reader only while the conversation shows and its row is in demand; a
   // row just off screen is preload, which the coordinator drops before visible demand.
   const renderCard = useCallback((part: MessagePart, cardLanguage: Language, demand: CardDemand) => part.card && threadId

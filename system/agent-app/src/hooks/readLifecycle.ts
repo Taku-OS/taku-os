@@ -37,3 +37,37 @@ export async function readCurrent<T>(options: {
     if (options.isCurrent()) options.settled?.();
   }
 }
+
+/** A read the controller may repeat on its own after it failed (see [retryingRead]). */
+export interface RetryingRead {
+  /** Runs the read now, or joins the attempt already running. */
+  run(): Promise<void>;
+  /**
+   * Runs it again after a failure: joins an attempt already running, and does nothing once it
+   * succeeded, once [retries] retries were spent, or before the pause after the last failure ends.
+   */
+  retry(): Promise<void> | null;
+}
+
+/**
+ * One read at a time, retried at most [policy.retries] times after its first failure, each retry
+ * at least [policy.pauseMs] after the failure before it. Asking again sooner (every poll may ask)
+ * neither runs it early nor resets the count. [attempt] resolves whether the read succeeded.
+ */
+export function retryingRead(attempt: () => Promise<boolean>, policy: {
+  retries: number;
+  pauseMs: (failures: number) => number;
+  now: () => number;
+}): RetryingRead {
+  let running: Promise<void> | null = null, failures = 0, succeeded = false, retryAt = 0;
+  const run = () => running ??= attempt().catch(() => false).then(ok => {
+    running = null;
+    if (ok) { succeeded = true; return; }
+    failures++;
+    retryAt = policy.now() + policy.pauseMs(failures);
+  });
+  return {
+    run,
+    retry: () => running ?? (succeeded || failures === 0 || failures > policy.retries || policy.now() < retryAt ? null : run()),
+  };
+}

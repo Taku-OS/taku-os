@@ -38,7 +38,10 @@ await replaceModules(import.meta.url, [
     export const selectConversation = id => {runtime.events.push(['selectConversation', id]); runtime.target = null; runtime.threadId = id || '';};
     export const setHandoffCandidate = report => {runtime.handoffs.push(report.threadId || null); runtime.sending = report.sending;};
     export const subscribeSession = () => ({remove() {}});
-    export const watchConversationVisible = listener => {listener(true); return {remove() {}};};
+    export const watchConversationVisible = listener => {
+      runtime.visibility.add(listener); listener(true);
+      return {remove() {runtime.visibility.delete(listener);}};
+    };
     export const closeAgent = async () => {};
     export class AgentGatewayError extends Error {constructor(message, code = 'GATEWAY_UNAVAILABLE') {super(message); this.code = code;}};`)],
 ]);
@@ -54,7 +57,7 @@ const deferred = () => {let resolve; const promise = new Promise(yes => {resolve
 
 function reset(t) {
   Object.assign(runtime, {sequence: 0, storage: new Map(), drafts: new Map(), receipts: new Map(), consumed: new Set(),
-    events: [], calls: [], lookups: [], completed: [], handoffs: [], openListeners: new Set(), attachmentListeners: new Set(), target: {...target}, threadId: 'thread-a',
+    events: [], calls: [], lookups: [], completed: [], handoffs: [], openListeners: new Set(), attachmentListeners: new Set(), visibility: new Set(), target: {...target}, threadId: 'thread-a',
     failConsumption: false, mounts: [], receipt: async (args, panelId) => accepted(args, panelId), panelVersion: undefined, panelUpdate: undefined});
   runtime.callAgent = async (action, params = {}) => {
     const threadId = params.threadId;
@@ -924,4 +927,272 @@ test('a further Panel edit waits for the previous update and refuses while it is
   assert.equal(refused()?.error, 'The last Panel change is still being applied. Send again in a moment.');
   assert.equal(runtime.calls.length, 1);
   assert.equal(host.result.draft, 'Now set Count to 3');
+});
+
+/** Moves the controller's clock forward (draft restore pauses); the real clock comes back after the test. */
+function clock(t) {
+  const real = Date.now;
+  let offset = 0;
+  Date.now = () => real() + offset;
+  t.after(() => { Date.now = real; });
+  return ms => { offset += ms; };
+}
+/** Lets timers due at once (a read scheduled with no pause) run, then renders. */
+async function settle(host) {
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await flush(host);
+}
+/** The conversation Activity stops and starts again, as on leaving the app and coming back. */
+async function foreground(host) {
+  for (const listener of runtime.visibility) listener(false);
+  await flush(host);
+  for (const listener of runtime.visibility) listener(true);
+  await flush(host);
+}
+/** Records every gateway action; [answer] may take one over. */
+function recordCalls(answer = () => undefined) {
+  const gateway = runtime.callAgent, actions = [];
+  runtime.callAgent = (action, params = {}) => {
+    actions.push([action, params]);
+    return answer(action, params) ?? gateway(action, params);
+  };
+  return actions;
+}
+const busy = () => Promise.reject(new AgentGatewayError('Gateway busy', 'BUSY'));
+const count = (actions, name) => actions.filter(([action]) => action === name).length;
+
+test('a draft read refused as BUSY is restored again on its own, clearing its error without sending anything', async t => {
+  reset(t); runtime.target = null;
+  const advance = clock(t);
+  let refuse = true;
+  const actions = recordCalls(action => action === 'composer/read' && refuse ? busy() : undefined);
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'saved', text: 'My saved words', attachments: []});
+  const host = mount(); await flush(host);
+  assert.match(host.result.error, /draft could not be restored/);
+  assert.equal(host.result.draftReady, false);
+  refuse = false;
+  // A session read right away does not shorten the pause after the failure.
+  await foreground(host);
+  assert.equal(count(actions, 'composer/read'), 1);
+  advance(1000);
+  await foreground(host);
+  assert.equal(count(actions, 'composer/read'), 2);
+  assert.equal(host.result.draftReady, true);
+  assert.equal(host.result.error, '');
+  assert.equal(host.result.draft, 'My saved words');
+  assert.equal(count(actions, 'composer/submit'), 0);
+});
+
+test('a draft that keeps failing is retried three times, each after a longer pause, then left to Refresh', async t => {
+  reset(t); runtime.target = null;
+  const advance = clock(t);
+  const actions = recordCalls(action => action === 'composer/read' ? busy() : undefined);
+  const host = mount(); await flush(host);
+  for (const pause of [1000, 2000, 4000, 8000, 16000]) {
+    advance(pause - 1);
+    await foreground(host);
+    const before = count(actions, 'composer/read');
+    advance(1);
+    await foreground(host);
+    assert.ok(count(actions, 'composer/read') - before <= 1);
+  }
+  assert.equal(count(actions, 'composer/read'), 4, 'the first read and three retries');
+  assert.match(host.result.error, /draft could not be restored/);
+  assert.equal(host.result.draftReady, false);
+});
+
+test('triggers while a draft retry runs join it instead of reading again', async t => {
+  reset(t); runtime.target = null;
+  const advance = clock(t);
+  const gate = deferred();
+  let reads = 0;
+  const actions = recordCalls(action => {
+    if (action !== 'composer/read') return undefined;
+    return ++reads === 1 ? busy() : reads === 2 ? gate.promise : undefined;
+  });
+  const host = mount(); await flush(host);
+  advance(1000);
+  await foreground(host);
+  assert.equal(host.result.restoring, true);
+  host.result.onRetryDraftRestore();
+  await foreground(host);
+  host.result.onRetryDraftRestore();
+  await flush(host);
+  assert.equal(count(actions, 'composer/read'), 2);
+  gate.resolve({threadId: 'thread-a', revision: 'saved', text: 'Back again', attachments: []});
+  await flush(host);
+  assert.equal(host.result.draft, 'Back again');
+  assert.equal(host.result.draftReady, true);
+  assert.equal(host.result.restoring, false);
+  assert.equal(count(actions, 'composer/read'), 2);
+});
+
+test('a draft retry that finishes after switching conversations is dropped', async t => {
+  reset(t); runtime.target = null;
+  const advance = clock(t);
+  const gate = deferred();
+  let reads = 0;
+  recordCalls((action, params) => {
+    if (action !== 'composer/read' || params.threadId !== 'thread-a') return undefined;
+    return ++reads === 1 ? busy() : gate.promise;
+  });
+  runtime.drafts.set('thread-b', {threadId: 'thread-b', revision: 'b', text: 'Draft of B', attachments: []});
+  const host = mount(); await flush(host);
+  advance(1000);
+  await foreground(host);
+  host.result.onSelectThread('thread-b'); await flush(host);
+  gate.resolve({threadId: 'thread-a', revision: 'a', text: 'Late draft of A', attachments: []});
+  await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-b');
+  assert.equal(host.result.draft, 'Draft of B');
+  assert.equal(host.result.draftReady, true);
+  assert.equal(host.result.error, '');
+});
+
+test('Ask Taku from Home waits for the draft and is appended once its restore succeeds', async t => {
+  reset(t); runtime.target = null;
+  const advance = clock(t);
+  let refuse = true;
+  recordCalls(action => action === 'composer/read' && refuse ? busy() : undefined);
+  const host = mount(); await flush(host);
+  assert.equal(host.result.onDraftChange('Plan dinner'), false, 'the Home request stays queued');
+  refuse = false;
+  advance(1000);
+  host.result.onRetryDraftRestore(); // as the Home draft arrives
+  await flush(host);
+  assert.equal(host.result.draftReady, true);
+  assert.equal(host.result.onDraftChange('Plan dinner'), true);
+  await flush(host);
+  assert.equal(host.result.draft, 'Plan dinner');
+  assert.equal(runtime.drafts.get('thread-a').text, 'Plan dinner');
+});
+
+test('a pending first frame shows the history, holds sends and read marks, and is read in full once', async t => {
+  reset(t); runtime.target = null;
+  const full = deferred();
+  const reads = [];
+  const actions = recordCalls((action, params) => {
+    if (action !== 'readSession') return undefined;
+    reads.push(params);
+    const thread = {id: 'thread-a', turns: [{id: 'turn-old', status: 'completed', items: [{id: 'old', type: 'agentMessage', text: 'Earlier answer'}]}]};
+    if (reads.length === 1) return Promise.resolve({thread, native: {ready: false}, nativeStatus: 'pending', historyComplete: true});
+    if (reads.length === 2) return full.promise.then(() => ({thread, native: {ready: true}, historyComplete: true}));
+    return undefined;
+  });
+  const host = mount(); await flush(host); await settle(host);
+  assert.deepEqual(reads.map(({threadId, ...options}) => options), [{refresh: false, firstFrame: true}, {refresh: false}]);
+  assert.equal(host.result.session.blocks[0].text, 'Earlier answer');
+  assert.equal(host.result.session.nativePending, true);
+  assert.equal(host.result.error, '', 'a pending first frame is no runtime error');
+  assert.equal(count(actions, 'markThreadRead'), 0);
+  assert.equal(host.result.onDraftChange('Reply now'), true); await flush(host);
+  host.result.onSend(); await flush(host);
+  assert.equal(count(actions, 'composer/submit'), 0, 'an existing conversation takes no message while its state is pending');
+  assert.equal(host.result.busy, false);
+  full.resolve(); await settle(host);
+  assert.equal(host.result.session.nativePending, false);
+  assert.equal(host.result.session.ready, true);
+  assert.equal(count(actions, 'markThreadRead'), 1);
+  assert.equal(reads.length, 2, 'no further first frame');
+  host.result.onSend(); await flush(host);
+  assert.equal(count(actions, 'composer/submit'), 1);
+});
+
+test('a failed full read after a pending first frame shows its error and backs off', async t => {
+  reset(t); runtime.target = null;
+  const reads = [];
+  recordCalls((action, params) => {
+    if (action !== 'readSession') return undefined;
+    reads.push(params);
+    if (reads.length === 1) return Promise.resolve({thread: {id: 'thread-a', turns: []}, native: {ready: false}, nativeStatus: 'pending'});
+    return Promise.reject(new AgentGatewayError('Runtime unavailable', 'RUNTIME_UNAVAILABLE'));
+  });
+  const host = mount(); await flush(host); await settle(host);
+  assert.equal(reads.length, 2);
+  assert.match(host.result.error, /Agent service is unavailable/);
+  assert.equal(reads.every(params => params.refresh !== true), true, 'a pending first frame never refreshes history');
+});
+
+test('the empty new conversation sends its first message normally', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'none');
+  const actions = recordCalls();
+  const host = mount(); await flush(host);
+  assert.equal(host.result.draftSessionId, '');
+  await send(host, 'Hello');
+  assert.equal(count(actions, 'composer/submit'), 1);
+  assert.equal(runtime.calls.at(-1).threadId, 'thread-new');
+});
+
+test('TAKU opens from this app\'s copy at once; sends there wait for the assistant to confirm it', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const list = deferred();
+  const actions = recordCalls(action => action === 'listThreads' ? list.promise : undefined);
+  const host = mount(); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  assert.equal(host.result.loading, false);
+  assert.ok(actions.some(([action, params]) => action === 'readSession' && params.threadId === 'thread-a'));
+  assert.equal(count(actions, 'readMainThread'), 0, 'the listing carries the record');
+  assert.deepEqual(actions.find(([action]) => action === 'resumeThread')[1], {threadId: 'thread-a', selectOnly: true});
+  await send(host, 'Is this TAKU?');
+  assert.equal(count(actions, 'composer/submit'), 0);
+  assert.equal(host.result.draft, 'Is this TAKU?');
+  list.resolve({data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: 'thread-a'}); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  host.result.onSend(); await flush(host);
+  assert.equal(count(actions, 'composer/submit'), 1);
+  assert.equal(runtime.calls.at(-1).threadId, 'thread-a');
+});
+
+test('TAKU moved elsewhere since this app last saw it: the opened copy gives way to the assistant\'s record', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  runtime.drafts.set('thread-b', {threadId: 'thread-b', revision: 'b', text: '', attachments: []});
+  const host = mount(); await flush(host);
+  runtime.callAgent = (gateway => async (action, params) => action === 'listThreads'
+    ? {data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: 'thread-b'} : gateway(action, params))(runtime.callAgent);
+  host.unmount();
+  const restarted = mount(); await flush(restarted);
+  assert.deepEqual([restarted.result.primaryThreadId, restarted.result.draftSessionId], ['thread-b', 'thread-b']);
+  assert.equal(runtime.storage.get(primaryKey), 'thread-b');
+  await send(restarted, 'Into TAKU');
+  assert.equal(runtime.calls.at(-1).threadId, 'thread-b');
+});
+
+test('an explicit route opens and sends without waiting for the conversation list', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  runtime.threadId = 'thread-b';
+  const list = deferred();
+  const actions = recordCalls(action => action === 'listThreads' ? list.promise : undefined);
+  const host = mount(); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-b');
+  await send(host, 'Routed here');
+  assert.equal(count(actions, 'composer/submit'), 1);
+  assert.equal(runtime.calls.at(-1).threadId, 'thread-b');
+  list.resolve({data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: 'thread-a'}); await flush(host);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['thread-a', 'thread-b']);
+});
+
+test('a listing that arrives late never replaces the TAKU conversation set meanwhile', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const list = deferred();
+  recordCalls(action => action === 'listThreads' ? list.promise : undefined);
+  const host = mount(); await flush(host);
+  host.result.onStartMainAfresh(); await flush(host);
+  assert.equal(host.result.primaryThreadId, '');
+  list.resolve({data: [{id: 'thread-a'}], mainThread: 'thread-a'}); await flush(host);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['', '']);
+  assert.equal(runtime.storage.get(primaryKey), 'none');
+});
+
+test('an older assistant without the listing\'s record is asked for it on its own', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  const actions = recordCalls(action => action === 'readMainThread' ? Promise.resolve({threadId: 'thread-b'}) : undefined);
+  const host = mount(); await flush(host);
+  assert.equal(count(actions, 'readMainThread'), 1);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['thread-b', 'thread-b']);
 });
