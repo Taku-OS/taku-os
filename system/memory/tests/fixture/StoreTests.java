@@ -394,7 +394,10 @@ public final class StoreTests extends Instrumentation {
   store.prefs.edit().putString("invitationSource",source).apply();
   JSONObject invite=new JSONObject().put("selection",new JSONObject(when.toString()).put("intent","invite_self"));
   JSONObject cancel=new JSONObject().put("selection",new JSONObject().put("intent","cancelled"));
-  JSONObject a=busReceipt("A",false), b=busReceipt("B",false), repeat=busReceipt("A",true);
+  // No conversation binding: the real bus never marks the replay as a duplicate.
+  var bus=new org.agentos.lab.NotificationReceipts();
+  JSONObject a=bus.publish(source,key,at,"Invitation A");
+  JSONObject b=bus.publish(source,key,at+1,"Cancelled");
 
   flow.accepted(flow.posted(key,source,at),a,"Invitation A");
   String first=jobs.get(0);
@@ -411,12 +414,13 @@ public final class StoreTests extends Instrumentation {
   flow.complete(first,invite);
   check(flow.posted(key,source,at)==null,"stale A cannot supersede cancellation B");
   flow.remove(key,at);
-  flow.accepted(flow.posted(key,source,at+1),repeat,"Invitation A");
+  flow.accepted(flow.posted(key,source,at+1),bus.publish(source,key,at+1,"Invitation A"),"Invitation A");
   JSONObject status=flow.read(store.now());
   check(jobs.size()==2 && status.getJSONArray("conflicts").length()==0
         && status.getJSONArray("decisions").getJSONObject(0).getString("state").equals("cancelled"),
         "delayed removal and same-time bus replay cannot restore an invitation");
 
+  JSONObject repeat=bus.publish(source,key,at+2,"Invitation A");
   flow.accepted(flow.posted(key,source,at+2),repeat,"Invitation A");
   String restored=jobs.get(2);
   var repost=flow.posted(key,source,at+3);

@@ -7,12 +7,14 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.HashSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -64,15 +66,20 @@ final class InvitationConflicts {
     }
 
     private static final String SOURCE="invitationSource";
+    // The Assistant gives the bus RPC 10 seconds. Bound the entire reservation,
+    // including queue time, independently of the later model-input lease.
+    private static final long RECEIPT_TTL=12_000;
     private static final long INPUT_TTL=120_000;
+    private static final int RECENT_VERSIONS=32;
     private static final int MAX_ACTIVE=32;
     interface Dispatcher { void enqueue(String token) throws Exception; }
     private final MemoryStore store;
     private final BooleanSupplier listenerGranted;
     private final Dispatcher dispatcher;
+    private final LongSupplier elapsed;
     private final LinkedHashMap<String,Entry> active=new LinkedHashMap<>();
     // Bus receipts are asynchronous. A reservation has no right to displace an accepted event.
-    private final Map<String,Ticket> reservations=new HashMap<>();
+    private final Map<String,Ticket> reservations=new LinkedHashMap<>();
     private record Removed(long postTime,long until) {}
     private final Map<String,Removed> removed=new HashMap<>();
     private final android.os.Handler timer=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -83,15 +90,43 @@ final class InvitationConflicts {
         long revision,observedAt,lastPost,deadline;
         String version,zone,token,input,state="pending",model;
         Invitation invitation;
+        // A local comparison works even when the bus has no subscribers or dedupe log.
+        // Keep only normalized versions for this notification's lifetime, never bodies.
+        final LinkedHashSet<String> recent=new LinkedHashSet<>();
+        boolean replay(String candidate,long postedAt){
+            return postedAt==lastPost && !candidate.equals(version) && recent.contains(candidate);
+        }
+        void remember(String candidate){
+            recent.remove(candidate);
+            recent.add(candidate);
+            if(recent.size()>RECENT_VERSIONS)recent.remove(recent.iterator().next());
+            version=candidate;
+        }
     }
-    record Ticket(String key,long observedAt,String zone) {}
+    final class Ticket implements Runnable {
+        final String key,zone;
+        final long observedAt,deadline;
+        Ticket(String key,long observedAt){
+            this.key=key;
+            this.observedAt=observedAt;
+            zone=ZoneId.systemDefault().getId();
+            deadline=elapsed.getAsLong()+RECEIPT_TTL;
+        }
+        @Override public void run(){
+            if(elapsed.getAsLong()>=deadline)rejected(this);
+        }
+    }
     InvitationConflicts(MemoryStore store) {
         this(store, () -> store.context.getSystemService(NotificationManager.class)
                         .isNotificationListenerAccessGranted(new ComponentName(store.context,"org.agentos.memory.NotificationTap")),
                 token -> BrokerClient.call("compareInvitation",new JSONObject().put("token",token)));
     }
     InvitationConflicts(MemoryStore store,BooleanSupplier listenerGranted,Dispatcher dispatcher) {
+        this(store,listenerGranted,dispatcher,SystemClock::elapsedRealtime);
+    }
+    InvitationConflicts(MemoryStore store,BooleanSupplier listenerGranted,Dispatcher dispatcher,LongSupplier elapsed) {
         this.store=store;
+        this.elapsed=elapsed;
         this.listenerGranted=listenerGranted;
         this.dispatcher=dispatcher;
     }
@@ -114,7 +149,13 @@ final class InvitationConflicts {
             store.decisions.signal();
         }
     }
+    private void release(String key){
+        Ticket ticket=reservations.remove(key);
+        if(ticket!=null)timer.removeCallbacks(ticket);
+    }
+
     private void clear(){
+        for(Ticket ticket:reservations.values())timer.removeCallbacks(ticket);
         reservations.clear();
         active.clear();
         removed.clear();
@@ -122,9 +163,9 @@ final class InvitationConflicts {
 
     private void retire(String key,long at){
         active.remove(key);
-        reservations.remove(key);
+        release(key);
         // Keep only the key and ordering information for one pending-input lifetime.
-        Removed marker=new Removed(at,SystemClock.elapsedRealtime()+INPUT_TTL);
+        Removed marker=new Removed(at,elapsed.getAsLong()+INPUT_TTL);
         removed.put(key,marker);
         timer.postDelayed(()->{
             synchronized(this){removed.remove(key,marker);}
@@ -143,14 +184,27 @@ final class InvitationConflicts {
 
     synchronized Ticket posted(String key,String pkg,long at) {
         if(key==null || key.isBlank() || at<=0 || !supported(pkg) || !source().equals(pkg))return null;
+        expireReceipts();
         Removed marker=removed.get(key);
-        if(marker!=null && SystemClock.elapsedRealtime()<marker.until && at<=marker.postTime)return null;
+        if(marker!=null && elapsed.getAsLong()<marker.until && at<=marker.postTime)return null;
         Ticket waiting=reservations.get(key);
         Entry e=active.get(key);
         if((waiting!=null && at<waiting.observedAt) || (e!=null && at<e.lastPost))return null;
-        Ticket ticket=new Ticket(key,at,ZoneId.systemDefault().getId());
+        if(waiting!=null)release(key);
+        Ticket ticket=new Ticket(key,at);
         reservations.put(key,ticket);
+        timer.postDelayed(ticket,RECEIPT_TTL);
         return ticket;
+    }
+
+    // Handler callbacks use uptime. Enforce elapsed time too, including after sleep.
+    private void expireReceipts(){
+        // Replacement tickets are reinserted at the tail, so deadlines are ordered.
+        while(!reservations.isEmpty()){
+            Ticket first=reservations.values().iterator().next();
+            if(elapsed.getAsLong()<first.deadline)break;
+            rejected(first);
+        }
     }
 
     synchronized void rejected(Ticket ticket){
@@ -181,6 +235,7 @@ final class InvitationConflicts {
     /** Called only by the event-source worker after the first-party bus has accepted the event. */
     void accepted(Ticket ticket,JSONObject receipt,String text) {
         String token=null;
+        boolean released=false;
         try {
             JSONObject result=receipt.optBoolean("ok")?receipt.optJSONObject("result"):null;
             String version=result==null?"":result.optString("notificationVersion");
@@ -189,25 +244,24 @@ final class InvitationConflicts {
             synchronized(store){hasPlan=ScheduleMemory.hasActive(store);}
             synchronized(this) {
                 if(reservations.get(ticket.key)!=ticket)return;
-                if(!hasPlan || !access()){rejected(ticket);return;}
+                if(!hasPlan || !access() || elapsed.getAsLong()>=ticket.deadline){rejected(ticket);return;}
                 Entry e=active.get(ticket.key);
                 if(e==null){
-                    if(!makeRoom(store.now())){reservations.remove(ticket.key);return;}
+                    if(!makeRoom(store.now())){release(ticket.key);return;}
                     e=new Entry(ticket.key);
                     active.put(ticket.key,e);
                 }
-                reservations.remove(ticket.key);
+                release(ticket.key);
+                released=true;
                 removed.remove(ticket.key);
+                if(e.replay(version,ticket.observedAt))return;
                 e.lastPost=ticket.observedAt;
                 if(version.equals(e.version)){
                     // If the worker reached the handoff during a repost, replace its
                     // cancelled reservation without shifting relative dates or the revision.
                     if(!"superseded".equals(e.state))return;
                 } else {
-                    // A later, genuine edit may restore prior wording. A replay at the
-                    // same timestamp cannot displace the current accepted version.
-                    if(result.optBoolean("duplicate") && ticket.observedAt<=e.observedAt)return;
-                    e.version=version;
+                    e.remember(version);
                     e.revision++;
                     e.invitation=null;
                     e.observedAt=ticket.observedAt;
@@ -215,7 +269,7 @@ final class InvitationConflicts {
                 }
                 e.state="pending";
                 e.model=null;
-                e.deadline=SystemClock.elapsedRealtime()+INPUT_TTL;
+                e.deadline=elapsed.getAsLong()+INPUT_TTL;
                 e.input=new JSONObject().put("observedAt",Instant.ofEpochMilli(e.observedAt)
                         .atZone(ZoneId.of(e.zone)).toOffsetDateTime().toString())
                         .put("zone",e.zone).put("message",text).toString();
@@ -236,7 +290,7 @@ final class InvitationConflicts {
                 Entry e=active.get(ticket.key);
                 if(e!=null && token.equals(e.token))finish(e,"unavailable");
             }
-        } finally {store.decisions.signal();}
+        } finally {if(released)store.decisions.signal();}
     }
     private static void finish(Entry e,String state){
         e.input=null; e.token=null; e.state=state;
@@ -244,7 +298,7 @@ final class InvitationConflicts {
     private Entry pending(String token){
         if(token.isEmpty())return null;
         for(Entry e:active.values())if(token.equals(e.token)){
-            if(SystemClock.elapsedRealtime()>=e.deadline){finish(e,"expired");return null;}
+            if(elapsed.getAsLong()>=e.deadline){finish(e,"expired");return null;}
             return e;
         }
         return null;
@@ -323,6 +377,7 @@ final class InvitationConflicts {
 
     // Caller holds the store lock. Never link two events by title or by time alone.
     synchronized Invitation anchor(String id,long now){
+        expireReceipts();
         Map<String,Invitation> events=new LinkedHashMap<>();
         store.sessions.collect(events,now);
         if(access())for(Entry e:active.values()){
@@ -335,6 +390,7 @@ final class InvitationConflicts {
     // Re-evaluate all origins against one current schedule snapshot. Notification access
     // has no bearing on independently granted Live Mode or Skydive sessions.
     synchronized JSONObject read(long now) throws Exception {
+        expireReceipts();
         boolean allowed=access();
         if(!allowed)clear();
         Map<String,Invitation> events=new LinkedHashMap<>();

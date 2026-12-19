@@ -26,6 +26,8 @@ The model identifies the invitee and interval. The phone compares absolute times
 
 Consumers can observe decision changes and revalidate a stable decision ID and current revision. Only redacted transition metadata persists. Restart withdraws previous decisions. The [structured session API](../../docs/schedule-decisions.md) accepts final observations from trusted Live Mode and Skydive adapters. No live calls or screen capture are connected yet.
 
+On a disposable emulator with the default deny policy and an ungranted fixture app, install Memory, Assistant and the test APK and start the Broker. Run `python3 system/memory/tests/test-invitation-access.py --serial emulator-5594` with the actual serial. The test temporarily selects the stock messaging app, checks all four trusted invitation methods before and after granting ordinary Memory read/write access, then restores the fixture settings.
+
 ### Immediate recall before a reply
 
 The Broker reads the current `context` over Binder without launching a command process per turn. A timeout is recorded separately and never reuses earlier excerpts. A new conversation can use individually shared entries immediately. With general history and the assistant card both enabled, the selector also considers card preferences and up to 400 user chat records from the past seven days after the last card update. Without a card it uses the same time window. Capture and conversation recording still govern new writes. The board has its own sharing switch.
