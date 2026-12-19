@@ -1379,3 +1379,169 @@ test('a first message whose new conversation cannot restore its draft yet clears
   assert.equal(host.result.draft, 'Hello there');
   assert.equal(count(actions, 'composer/submit'), 0, 'nothing is sent on its own');
 });
+
+const setMainThreads = actions => actions.filter(([action]) => action === 'setMainThread').map(([, params]) => params.threadId);
+
+test('a retry while TAKU is opened from this app\'s copy sends nothing; the request stays with its conversation and is retried there once chosen', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'a', text: 'Book a table', attachments: []});
+  runtime.drafts.set('thread-b', {threadId: 'thread-b', revision: 'b', text: '', attachments: []});
+  const unconfirmed = JSON.stringify({threadId: 'thread-a', text: 'Book a table', requestId: 'request-old', action: 'sendMessage', draftRevision: 'a', attachmentIds: []});
+  runtime.storage.set(pendingKey('thread-a'), unconfirmed);
+  const list = deferred();
+  const actions = recordCalls(action => action === 'listThreads' ? list.promise : undefined);
+  const submits = () => actions.filter(([action]) => action === 'composer/submit').map(([, params]) => [params.threadId, params.requestId]);
+  const host = mount(); await flush(host);
+  assert.deepEqual([host.result.draftSessionId, host.result.pendingSubmission?.requestId], ['thread-a', 'request-old']);
+  assert.equal(host.result.deliveryHeld, true, 'the screen holds Retry back');
+  host.result.onRetrySubmission(); await flush(host);
+  assert.deepEqual(submits(), []);
+  list.resolve({data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: 'thread-b'}); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-b');
+  host.result.onRetrySubmission(); await flush(host);
+  assert.deepEqual(submits(), []);
+  assert.equal(runtime.storage.get(pendingKey('thread-a')), unconfirmed, 'the unconfirmed request is kept');
+  host.result.onSelectThread('thread-a'); await flush(host);
+  assert.deepEqual([host.result.pendingSubmission?.requestId, host.result.deliveryHeld], ['request-old', false]);
+  host.result.onRetrySubmission(); await flush(host);
+  assert.deepEqual(submits(), [['thread-a', 'request-old']]);
+  assert.equal(runtime.storage.has(pendingKey('thread-a')), false);
+});
+
+test('TAKU\'s copy the listing no longer has is never written back: the startup rule picks TAKU and Home text waits for it', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'a', text: 'Notes in A', attachments: []});
+  runtime.drafts.set('thread-b', {threadId: 'thread-b', revision: 'b', text: '', attachments: []});
+  const list = deferred();
+  const actions = recordCalls(action => action === 'listThreads' ? list.promise : undefined);
+  const host = mount(); await flush(host);
+  host.result.onIncomingDraft('Plan dinner'); await flush(host);
+  assert.equal(runtime.drafts.get('thread-a').text, 'Notes in A');
+  list.resolve({data: [{id: 'thread-b'}], mainThread: null}); await flush(host);
+  assert.deepEqual(setMainThreads(actions), ['thread-b']);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['thread-b', 'thread-b']);
+  assert.equal(runtime.storage.get(primaryKey), 'thread-b');
+  assert.equal(host.result.draft, 'Plan dinner');
+  assert.equal(runtime.drafts.get('thread-b').text, 'Plan dinner');
+  assert.equal(runtime.drafts.get('thread-a').text, 'Notes in A');
+});
+
+test('TAKU\'s copy gone from an empty listing leaves TAKU without a thread, and Home text goes into its empty conversation', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'a', text: 'Notes in A', attachments: []});
+  const list = deferred();
+  const actions = recordCalls(action => action === 'listThreads' ? list.promise : undefined);
+  const host = mount(); await flush(host);
+  host.result.onIncomingDraft('Plan dinner'); await flush(host);
+  list.resolve({data: [], mainThread: null}); await flush(host);
+  assert.deepEqual(setMainThreads(actions), ['']);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['', '']);
+  assert.equal(runtime.storage.get(primaryKey), 'none');
+  assert.equal(host.result.draft, 'Plan dinner');
+  assert.equal(runtime.drafts.get('thread-a').text, 'Notes in A');
+});
+
+test('an older install\'s TAKU the listing still has is carried over once and takes Home text once confirmed', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'thread-a');
+  runtime.drafts.set('thread-a', {threadId: 'thread-a', revision: 'a', text: 'Notes in A', attachments: []});
+  const list = deferred();
+  const actions = recordCalls(action => action === 'listThreads' ? list.promise : undefined);
+  const host = mount(); await flush(host);
+  host.result.onIncomingDraft('Plan dinner'); await flush(host);
+  assert.equal(host.result.draft, 'Notes in A');
+  list.resolve({data: [{id: 'thread-a'}, {id: 'thread-b'}], mainThread: null}); await flush(host);
+  assert.deepEqual(setMainThreads(actions), ['thread-a']);
+  assert.deepEqual([host.result.primaryThreadId, host.result.draftSessionId], ['thread-a', 'thread-a']);
+  assert.equal(host.result.draft, 'Notes in A\n\nPlan dinner');
+  host.result.onOpenHistory(); await flush(host);
+  assert.deepEqual(setMainThreads(actions), ['thread-a'], 'carried over once');
+});
+
+test('a Market plugin refused in one conversation is never added to another, and goes in once its own is open again', async t => {
+  reset(t); runtime.target = null;
+  let refuse = true;
+  const actions = recordCalls(action => action === 'composer/plugin/add' && refuse ? busy() : undefined);
+  const adds = () => actions.filter(([action]) => action === 'composer/plugin/add').map(([, params]) => params.threadId);
+  runtime.drafts.set('thread-b', {threadId: 'thread-b', revision: 'b', text: '', attachments: []});
+  const host = mount(); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-a');
+  host.result.onIncomingPlugin('figma'); await flush(host);
+  assert.deepEqual(adds(), ['thread-a']);
+  refuse = false;
+  host.result.onSelectThread('thread-b'); await flush(host);
+  await foreground(host);
+  assert.deepEqual(adds(), ['thread-a'], 'nothing is added to B');
+  assert.deepEqual([host.result.draftSessionId, host.result.plugins], ['thread-b', []]);
+  assert.equal(runtime.drafts.get('thread-b').plugins, undefined);
+  host.result.onSelectThread('thread-a'); await flush(host);
+  assert.deepEqual(adds(), ['thread-a', 'thread-a']);
+  assert.deepEqual(host.result.plugins, [{id: 'figma', name: 'FIGMA'}]);
+  await foreground(host);
+  assert.equal(adds().length, 2, 'an added plugin is not added again');
+});
+
+/** Holds back the timers of the given [delays] for the test to fire; every other timer runs as usual. */
+function heldTimers(t, delays) {
+  const real = {setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout};
+  const held = new Map();
+  globalThis.setTimeout = (fire, ms, ...args) => {
+    if (!delays.includes(ms)) return real.setTimeout(fire, ms, ...args);
+    const id = {heldFor: ms};
+    held.set(id, fire);
+    return id;
+  };
+  globalThis.clearTimeout = id => { if (!held.delete(id)) real.clearTimeout(id); };
+  t.after(() => { Object.assign(globalThis, real); });
+  return {
+    pending: () => [...held.keys()].map(id => id.heldFor),
+    fire(ms) { for (const [id, fire] of held) if (id.heldFor === ms) { held.delete(id); fire(); } },
+  };
+}
+
+test('a new conversation whose draft read was refused is restored by its own timer, with nothing else asking', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'none');
+  const timers = heldTimers(t, [1000, 2000, 4000]);
+  let refuse = true;
+  const actions = recordCalls((action, params) => action === 'composer/read' && params.threadId === '' && refuse ? busy() : undefined);
+  runtime.drafts.set('', {threadId: '', revision: 'new', text: 'Half a thought', attachments: []});
+  const host = mount(); await flush(host);
+  assert.equal(host.result.draftSessionId, '');
+  assert.equal(host.result.draftReady, false);
+  assert.match(host.result.error, /draft could not be restored/);
+  assert.deepEqual(timers.pending(), [1000]);
+  refuse = false;
+  timers.fire(1000); await flush(host);
+  assert.equal(count(actions, 'composer/read'), 2);
+  assert.equal(host.result.draftReady, true);
+  assert.equal(host.result.error, '');
+  assert.equal(host.result.draft, 'Half a thought');
+  assert.equal(count(actions, 'composer/submit'), 0);
+  assert.deepEqual(timers.pending(), [], 'nothing is scheduled after it succeeded');
+});
+
+test('the retry a refused draft read scheduled ends when the conversation changes or the screen goes away', async t => {
+  plainChat(t);
+  runtime.storage.set(primaryKey, 'none');
+  const timers = heldTimers(t, [1000, 2000, 4000]);
+  const actions = recordCalls((action, params) => action === 'composer/read' && params.threadId === '' ? busy() : undefined);
+  const newReads = () => actions.filter(([action, params]) => action === 'composer/read' && params.threadId === '').length;
+  const host = mount(); await flush(host);
+  assert.deepEqual(timers.pending(), [1000]);
+  // Off screen, the conversation switched to runs no polls of its own.
+  for (const listener of runtime.visibility) listener(false);
+  await flush(host);
+  host.result.onSelectThread('thread-b'); await flush(host);
+  assert.deepEqual(timers.pending(), [], 'switching cancels it');
+  assert.equal(host.result.draftReady, true);
+  host.result.onSelectThread(''); await flush(host);
+  assert.deepEqual(timers.pending(), [1000]);
+  host.unmount();
+  assert.deepEqual(timers.pending(), [], 'leaving cancels it');
+  assert.equal(newReads(), 2);
+  assert.equal(count(actions, 'composer/submit'), 0);
+});

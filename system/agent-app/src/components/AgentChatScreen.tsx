@@ -122,6 +122,8 @@ export interface AgentChatScreenProps {
   onExternalOpen?: (listener: () => void) => () => void;
   optimisticSubmissions?: readonly OptimisticSubmission[];
   pendingSubmission?: {threadId: string; text: string; requestId: string; action: 'sendMessage' | 'steer' | 'continue'} | null;
+  /** The open conversation takes no message yet, new or retried: TAKU's conversation before it is confirmed, or a pending first frame. */
+  deliveryHeld?: boolean;
   onRetrySubmission: () => void;
   onContinueWithoutResending: () => void;
   onRestoreFailedTask: (taskId: string) => void;
@@ -178,13 +180,14 @@ function OriginalRequestPreview({text, language}: {text: string; language: Langu
   </>;
 }
 
-function PendingSubmissionCard({text, language, onRetry, onContinue}: {text: string; language: Language; onRetry: () => void; onContinue: () => void}) {
+function PendingSubmissionCard({text, language, retryHeld, onRetry, onContinue}: {text: string; language: Language; retryHeld: boolean; onRetry: () => void; onContinue: () => void}) {
   const t = textFor(language);
   return <View style={styles.pendingSubmission}>
     <Label role="meta">{t('deliveryUnconfirmed')}</Label>
     <Label role="caption" style={styles.secondary}>{t('retryOriginalExplanation')}</Label>
     <OriginalRequestPreview text={text} language={language}/>
-    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t('retryOriginalRequest')} onPress={onRetry} style={styles.pendingRetry}>
+    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t('retryOriginalRequest')} accessibilityState={{disabled: retryHeld}}
+      disabled={retryHeld} onPress={onRetry} style={[styles.pendingRetry, retryHeld && styles.sendDisabled]}>
       <Icon name="refresh" size={16} color={chatColors.icon}/><Label role="meta">{t('retryOriginalRequest')}</Label>
     </Pressable>
     <Label role="caption" style={styles.secondary}>{t('continueUnconfirmedExplanation')}</Label>
@@ -804,8 +807,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Only a send in flight or a queued task holds the send button back, and a conversation whose
   // history or draft has not arrived: what it sends (a message or a steer) depends on both.
   const sendHeld = composerHeld || props.loading || !!props.session?.queued;
-  // An open conversation whose runtime state is still on its way takes no message yet.
-  const sendBlocked = sendHeld || !!props.session?.nativePending;
+  // An open conversation that takes no message yet (TAKU unconfirmed, or its runtime state on its way).
+  const sendBlocked = sendHeld || !!props.deliveryHeld;
   const [insertedCaret, setInsertedCaret] = useState<{threadId: string; text: string; caret: number} | null>(null);
   const selection = useRef<{threadId: string; range: DraftSelection} | null>(null);
   const voiceOwner = useRef<string | null>(null);
@@ -1187,7 +1190,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
           onPress={() => props.onRestoreSavedDraft(entry.id)}><Label role="meta">{language === 'zh' ? '恢复已保存草稿' : 'Restore saved draft'}</Label></Pressable>
       </View>)}
       {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}
-      {pendingSubmission && !props.busy && !props.session?.nativePending && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
+      {pendingSubmission && !props.busy && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
+        retryHeld={!!props.deliveryHeld} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
       </View>
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>
