@@ -145,7 +145,7 @@ Common errors include `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `USER_LOCKED`, `PERM
 
 #### Native Agent Surf tool
 
-When the active thread advertises `taku_phone.surf`, send `{action,...fields}`. Threads retain the tools they received at creation. Start a new thread if an older one lacks Surf. Results use the same `ok`, `result`, `code` and `message` envelope as the device methods. `SCRIPT_EXCEPTION` includes bounded exception details. `SURF_UNAVAILABLE` means the Surf provider could not be reached.
+When the active thread advertises `taku_phone.surf`, send `{action,...fields}`. Threads retain the tools they received at creation. Start a new thread if an older one lacks Surf. Results use the same `ok`, `result`, `code` and `message` envelope as the device methods. `SCRIPT_EXCEPTION` includes bounded exception details. `SURF_UNAVAILABLE` means the Surf provider could not be reached; a refusal keeps its own code (for example `PERMISSION_DENIED`).
 
 | Actions | Additional fields |
 | --- | --- |

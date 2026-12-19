@@ -130,6 +130,7 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
     lastSequence = 0
     sessionId = ""
     openRequest = ""
+    busySince = 0L
     deadline = 0
     deadlineArmed = false
     flow.value = VoiceState(operationId = operation, target = target, phase = VoicePhase.Preparing)
@@ -236,11 +237,39 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
     waiters.forEach { it(released) }
   }
 
+  /** Elapsed realtime of this recording's first RESOURCE_BUSY refusal, or 0. */
+  private var busySince = 0L
+
+  /**
+   * The microphone is still held by a voice session that is closing (a cancelled dictation keeps it
+   * until its recognizer finishes loading). Keep "Starting microphone…" and ask again for a few
+   * seconds rather than failing at once (TAKU-587).
+   */
+  private fun retryBusyOpen(): Boolean {
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (busySince == 0L) busySince = now
+    if (now - busySince > BUSY_WAIT_MS || flow.value.phase == VoicePhase.Idle) return false
+    val run = generation
+    val refused = openRequest
+    main.postDelayed({
+      if (run != generation || openRequest != refused || flow.value.phase == VoicePhase.Idle) return@postDelayed
+      try {
+        val engine = client ?: return@postDelayed
+        openRequest = engine.open(JSONObject().put("settingsScope", settingsScope).put("purpose", "DICTATION"))
+      } catch (_: Exception) {
+        fail("ENGINE_UNAVAILABLE")
+      }
+    }, BUSY_RETRY_MS)
+    return true
+  }
+
   private fun handle(message: JSONObject) {
     if (message.optString("type") == "response") {
       if (message.optString("id") != openRequest) return
       if (!message.optBoolean("ok")) {
-        return fail(message.optJSONObject("error")?.optString("code")?.ifBlank { null } ?: "ENGINE_UNAVAILABLE")
+        val code = message.optJSONObject("error")?.optString("code")?.ifBlank { null } ?: "ENGINE_UNAVAILABLE"
+        if (code == "RESOURCE_BUSY" && retryBusyOpen()) return
+        return fail(code)
       }
       val result = message.optJSONObject("result") ?: return
       result.optString("sessionId").takeIf { it.isNotEmpty() }?.let { sessionId = it }
@@ -343,6 +372,8 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
     private const val DEFAULT_DRAIN_MS = 5_000L
     /** Bounded transport grace after the Engine's drain deadline. */
     private const val TRANSPORT_GRACE_MS = 3_000L
+    private const val BUSY_WAIT_MS = 8_000L
+    private const val BUSY_RETRY_MS = 400L
     /**
      * How long a [prewarm] keeps a spare connection without another one. Bounded because a bound
      * Engine stays alive and keeps its configuration subscription (and the broker's periodic

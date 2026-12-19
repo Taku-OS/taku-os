@@ -8,7 +8,23 @@ object SurfRulesTest {
         omniboxInput()
         providerAccess()
         sessionReach()
+        returnLinks()
         println("SurfRulesTest: $checks checks passed")
+    }
+
+    private fun returnLinks() {
+        // Google sign-in returns to the one address auth.taku.ai accepts; connectors to their own.
+        for (url in listOf("taku://auth/callback?code=abc", "taku://auth/callback?error=access_denied",
+            "taku-account://composio/callback?status=success")) {
+            check(takuReturnLink(url), "return link: $url")
+        }
+        for (url in listOf("taku-account://auth/callback?code=abc", "taku://composio/callback", "taku://auth/other",
+            "taku://user@auth/callback", "taku://auth:1/callback", "intent://auth/callback", "https://taku.ai/?code=abc")) {
+            check(!takuReturnLink(url), "not a return link: $url")
+        }
+        check(takuServicePage("https://auth.taku.ai/auth/v1/callback"), "auth service page")
+        check(!takuServicePage("https://taku.ai.example.com/"), "look-alike host")
+        check(!takuServicePage("http://auth.taku.ai/"), "plain http")
     }
 
     private fun omniboxInput() {
@@ -40,10 +56,13 @@ object SurfRulesTest {
         val all: (String) -> Boolean = { true }
         val none: (String) -> Boolean = { false }
 
-        // The Broker methods need root and nothing else.
-        expect(SurfCaller(null), authorizeSurfCall("agent/execute", 0, never, none))
-        expect(SurfCaller(null), authorizeSurfCall("agent/revoke", 0, never, none))
-        for (uid in listOf(1000, 2000, 10_123)) {
+        // The Broker methods need the Broker's identity (root, or the system user it runs as on
+        // the ROM) and nothing else.
+        for (uid in listOf(0, 1000)) {
+            expect(SurfCaller(null), authorizeSurfCall("agent/execute", uid, never, none))
+            expect(SurfCaller(null), authorizeSurfCall("agent/revoke", uid, never, none))
+        }
+        for (uid in listOf(2000, 10_123)) {
             expectFailure("PERMISSION_DENIED") { authorizeSurfCall("agent/execute", uid, { true }, all) }
         }
 

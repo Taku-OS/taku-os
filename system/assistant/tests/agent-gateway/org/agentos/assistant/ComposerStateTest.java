@@ -36,6 +36,12 @@ public final class ComposerStateTest {
         check(AgentGatewayProtocol.request("composer/restoreTask", restore.put("afresh", true).toString()).getBoolean("afresh"),
                 "restoreTask accepts an explicit fresh target");
         rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/restoreTask", restore.put("afresh", "true").toString()));
+        String dismissThread = "00000000-0000-4000-8000-000000000001";
+        check(AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"" + dismissThread + "\",\"taskId\":\"42\"}").getString("taskId").equals("42"),
+                "dismissTask accepts a conversation and task");
+        rejects("INVALID_TASK_ID", () -> AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"\",\"taskId\":\"42\"}"));
+        rejects("INVALID_TASK_ID", () -> AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"" + dismissThread + "\",\"taskId\":\"x\"}"));
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"" + dismissThread + "\",\"taskId\":\"42\",\"x\":1}"));
         check(AgentGatewayProtocol.request("composer/write", "{\"threadId\":\"\",\"revision\":\"\",\"text\":\"\"}").length() == 3,
                 "the new slot accepts explicit empty thread, revision and text");
         check(AgentGatewayProtocol.request("composer/import", "{\"threadId\":\"\",\"text\":\" \"}").getString("text").equals(" "),

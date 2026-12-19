@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, sentImageId} from './session.ts';
+import {projectSession, projectThreads, projectWorkspaces, failedTaskDraft, itemStatus, continuedSessionRoot, dismissedSessionRoot, sentImageId} from './session.ts';
 import {retainSessionBlocks} from './sessionStream.ts';
 import {block, mainReply, replyItems, request} from './mainReplyFixtures.mjs';
 
@@ -434,6 +434,27 @@ test('Continue hides the failure card at once and a running turn never shows it'
   assert.equal(projectSession(succeeded).taskFailure, null);
   // Idle on the failure (the failed turn is still the latest): the card stays.
   assert.equal(projectSession({...failed, native: {ready: true, activeTurnId: ''}}).taskFailure.taskId, '123');
+});
+
+test('a newer turn that was stopped or failed also supersedes the failure card (TAKU-587)', () => {
+  const failedTurn = {id: 'turn-1', status: 'failed', items: []};
+  const failed = {thread: {id: 't', turns: [failedTurn]}, native: {ready: true},
+    task: {id: '123', state: 'failed', published: true, message: 'Background execution failed. Check the results before retrying.',
+      messageCode: 'BACKGROUND_FAILED'}, request: {prompt: 'Original request'}, runtime: {turnId: 'turn-1', turnStarted: true}};
+  for (const status of ['interrupted', 'cancelled', 'failed']) {
+    const later = {...failed, thread: {id: 't', turns: [failedTurn, {id: 'turn-2', status, items: []}]}};
+    assert.equal(projectSession(later).taskFailure, null, status);
+  }
+});
+
+test('closing the failure card drops the failed task from the conversation', () => {
+  const failed = {thread: {id: 't', turns: []}, native: {ready: true}, task: {id: '123', state: 'failed', published: true},
+    request: {prompt: 'Original request'}, runtime: {}};
+  assert.equal(projectSession(failed).taskFailure.taskId, '123');
+  const dismissed = dismissedSessionRoot(failed);
+  assert.equal(projectSession(dismissed).taskFailure, null);
+  assert.equal(projectSession(dismissed).taskId, '');
+  assert.equal(dismissed.thread, failed.thread);
 });
 
 test('restoring a failure prepares only a draft and preserves a newer draft', () => {

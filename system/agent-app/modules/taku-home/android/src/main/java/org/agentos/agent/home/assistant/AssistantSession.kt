@@ -359,9 +359,10 @@ class AssistantSession private constructor(private val context: Context, private
         when (step.outcome) {
           IslandHandoff.Outcome.WAIT -> flow.update { current ->
             if (current.handoff != handoff) current
-            // An app build keeps its own capsule while it runs; nothing else is drawn.
+            // Keep the task reachable without expanding its result before it is ready.
             else current.copy(handoff = step.handoff,
-              island = if (current.buildingApp && current.island == IslandMode.Hidden) IslandMode.Collapsed else current.island)
+              island = if (current.island == IslandMode.Hidden && (current.working || current.needsUser))
+                IslandMode.Collapsed else current.island)
           }
           else -> settleHandoff(handoff, step.outcome)
         }
@@ -424,7 +425,7 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   /**
-   * The full chat left [threadId] running (Home, Back or Recents): follow it with nothing on screen,
+   * The full chat left [threadId] running (Home, Back or Recents): keep its compact status,
    * and open the card once when it has a result. See docs/dynamic-island-chat-handoff-spec.md.
    */
   fun handoff(threadId: String, turnId: String?, taskId: String?, knownTurnIds: Set<String>? = null): JSONObject {
@@ -2313,13 +2314,22 @@ class AssistantSession private constructor(private val context: Context, private
         try {
           val read = gateway.call("readSession", JSONObject().put("threadId", threadId).put("statusOnly", true))
           val task = read.optJSONObject("task")
-          val taskState = task?.optString("state")?.ifEmpty { null }
+          // ask_user can leave the broker task running. Use the same thread-scoped requests
+          // as the full chat; unrelated runtime requests must not change this capsule.
+          val requests = read.optJSONObject("native")?.optJSONArray("requests")
+          val waiting = requests != null && (0 until requests.length()).any { i ->
+            val question = requests.optJSONObject(i)
+            !question?.optString("key").isNullOrBlank() &&
+              question?.optJSONObject("params")?.optString("threadId") == threadId
+          }
+          val taskState = if (waiting) "needs_user" else task?.optString("state")?.ifEmpty { null }
           val taskId = task?.optString("id")?.ifEmpty { null }
           withContext(Dispatchers.Main.immediate) {
             if (editor !== current) return@withContext
             val before = flow.value
             if (before.sending || before.abandoned) return@withContext
-            flow.update { s -> s.copy(task = taskState ?: s.task, taskId = taskId ?: s.taskId,
+            flow.update { s -> s.copy(task = taskState ?: s.task?.takeUnless { it == "needs_user" && requests != null },
+              taskId = taskId ?: s.taskId,
               pending = if (taskState in setOf("failed", "cancelled") && s.turn?.active != true) null else s.pending) }
             if (taskState == "failed" && before.turn?.active != true && before.error != "TASK_FAILED")
               recoverFailure(current, "TASK_FAILED", before.pending ?: before.turn?.userText, taskId)
