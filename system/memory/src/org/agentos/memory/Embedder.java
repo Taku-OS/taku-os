@@ -19,8 +19,19 @@ final class Embedder implements AutoCloseable {
  Embedder(Bpe tokenizer,String modelPath)throws Exception{
   this.tokenizer=tokenizer;
   env=OrtEnvironment.getEnvironment();
-  OrtSession.SessionOptions o=new OrtSession.SessionOptions();o.setIntraOpNumThreads(2);
-  session=env.createSession(modelPath,o);
+  try(OrtSession.SessionOptions o=new OrtSession.SessionOptions()){
+   o.setIntraOpNumThreads(2);
+   session=env.createSession(modelPath,o);
+  }
+ }
+
+ Embedder(Bpe tokenizer,java.nio.ByteBuffer model)throws Exception{
+  this.tokenizer=tokenizer;
+  env=OrtEnvironment.getEnvironment();
+  try(OrtSession.SessionOptions o=new OrtSession.SessionOptions()){
+   o.setIntraOpNumThreads(2);
+   session=env.createSession(model,o);
+  }
  }
 
  /** This model encodes questions and stored text alike. */

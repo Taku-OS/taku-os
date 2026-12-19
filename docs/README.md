@@ -36,6 +36,7 @@ These are the engineering docs for this repository. For user-facing installation
 - [Extensibility](extensibility.md): extension model and design boundaries
 - [Plugins](plugins/README.md): system / God Mode plugin host, manifests, and examples (see also [Skill/MCP tutorial](https://docs.taku.ai/os/extensions/first-plugin/))
 - [Proactive event bus](proactive-event-bus.md): conversation bindings, cadences, waits, cron, proposals, and first-party sources
+- [Schedule decisions](schedule-decisions.md) covers confirmed plans, trusted session inputs and conflict updates
 - [Proactivity trigger design](proactivity-trigger-design.md): screen hint triggers and observer model
 - [Notebook reference interface](notebook-reference.md): exact-source recall, image grants, video samples, and Figma motion skill
 - [Background workspaces](background-workspaces.en.md) ([中文](background-workspaces.md)): multi-display background execution and assistant workspace management
