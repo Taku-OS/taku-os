@@ -32,11 +32,13 @@ internal object RecordingAccess {
             throw AudioFailure(it, if (it == "UNLOCK_REQUIRED") "Unlock the device first" else "Recording access denied")
         }
         val allowed = when (method) {
+            "recording/status" -> setOf("metrics")
+            "recording/transcript" -> setOf("sinceMinutes","from","to","maxChars")
             "recording/events" -> setOf("since", "limit")
             "recording/list" -> setOf("from", "until", "offset", "limit")
             "recording/read", "recording/delete" -> setOf("segmentId")
             "recording/transcribe" -> setOf("segmentId", "language")
-            "recording/configure" -> setOf("segmentSeconds", "maxBytes", "vad", "autoTranscribe")
+            "recording/configure" -> setOf("segmentSeconds", "maxBytes", "vad", "autoTranscribe", "diagnostics", "discardOnStop")
             else -> emptySet()
         }
         if (args.keys().asSequence().any { it !in allowed }) throw AudioFailure("INVALID_ARGUMENT", "Unknown recording parameter")
@@ -45,7 +47,7 @@ internal object RecordingAccess {
             val value = args.opt(key)
             val valid = when (key) {
                 "segmentId", "language" -> value is String
-                "vad", "autoTranscribe" -> value is Boolean
+                "vad", "autoTranscribe", "metrics", "diagnostics", "discardOnStop" -> value is Boolean
                 "offset", "limit", "segmentSeconds" -> value is Int
                 else -> value is Int || value is Long
             }
@@ -56,6 +58,12 @@ internal object RecordingAccess {
         return try { when (method) {
             "recording/status" -> RecordingCapture.status().apply {
                 if (!RecordingArchive.unlocked(context)) remove("clients")
+                if (args.optBoolean("metrics")) put("metrics", RecordingCapture.diagnostics() ?: JSONObject.NULL)
+            }
+            "recording/transcript" -> {
+                val result = index(context).transcript(args)
+                checkUnlocked(context)
+                result
             }
             "recording/events" -> {
                 val page = events(context).page(args.optLong("since",0),args.optInt("limit",50))
@@ -64,7 +72,7 @@ internal object RecordingAccess {
             }
             "recording/visualiser" -> {
                 context.startActivity(Intent(context, RecordingVisualiserActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 JSONObject().put("state","OPEN_REQUESTED")
             }
             "recording/start" -> {
@@ -98,9 +106,14 @@ internal object RecordingAccess {
             "recording/delete" -> JSONObject().put("deleted", index(context).delete(args.getString("segmentId")))
             "recording/configure" -> {
                 val current = RecordingCapture.settings()
-                val config = RecordingConfig(args.optInt("segmentSeconds", current.segmentSeconds), args.optLong("maxBytes", current.maxBytes), args.optBoolean("vad", current.vad))
-                require(!args.optBoolean("autoTranscribe"))
-                if (config.vad && !ModelResources.vadReady(ModelResources.root(context))) throw AudioFailure("MODEL_UNAVAILABLE", "Local VAD is unavailable")
+                val config = RecordingConfig(args.optInt("segmentSeconds", current.segmentSeconds), args.optLong("maxBytes", current.maxBytes), args.optBoolean("vad", current.vad),
+                    args.optBoolean("autoTranscribe",current.autoTranscribe),
+                    args.optBoolean("diagnostics",current.diagnostics),
+                    args.optBoolean("discardOnStop",current.discardOnStop))
+                if ((config.autoTranscribe != current.autoTranscribe || config.diagnostics != current.diagnostics ||
+                    config.discardOnStop != current.discardOnStop) && RecordingCapture.status().optBoolean("enabled"))
+                    throw AudioFailure("RESOURCE_BUSY","Change recording or diagnostic mode before starting")
+                if ((config.vad || config.autoTranscribe) && !ModelResources.vadReady(ModelResources.root(context))) throw AudioFailure("MODEL_UNAVAILABLE", "Local VAD is unavailable")
                 checkUnlocked(context)
                 if (!index(context).rotate(config.mediaBudget)) throw AudioFailure("STORAGE_UNAVAILABLE", "Could not enforce recording limit")
                 RecordingCapture.configure(config)

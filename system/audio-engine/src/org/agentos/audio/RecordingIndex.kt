@@ -23,12 +23,24 @@ internal class RecordingIndex(private val root: File) {
     }
     data class Pending(val id: String, val startedAt: Long, val file: File, val source: String, val route: String)
 
+    private val recall = RecordingRecall(root)
+    @Synchronized fun progress(id: String, ms: Long) = recall.progress(id,ms)
+    @Synchronized fun settle(id: String, start: Long, end: Long, text: String) = recall.settle(id,start,end,text)
+    @Synchronized fun recognized(id: String, start: Long, end: Long, text: String, budget: Long) {
+        if (recall.settle(id,start,end,text) && audioFile(id).exists()) check(rotate(budget))
+    }
+    @Synchronized fun transcript(args: JSONObject, now: Long = System.currentTimeMillis()) = recall.query(args,now)
+    @Synchronized fun abandon(pending: Pending) {
+        if (!audioFile(pending.id).exists()) recall.remove(pending.id)
+    }
+
     init { check(root.isDirectory || root.mkdirs()) }
 
     @Synchronized
-    fun begin(startedAt: Long, source: String = "ambient", route: String = "mic"): Pending {
+    fun begin(startedAt: Long, source: String = "ambient", route: String = "mic", disposable: Boolean=false): Pending {
         val id = UUID.randomUUID().toString()
-        return Pending(id, startedAt, file(id, ".partial"), source, route)
+        if (disposable) check(file(id,".discard").createNewFile())
+        return Pending(id, startedAt, file(id, ".partial"), source, route).also { recall.begin(it) }
     }
 
     @Synchronized
@@ -48,22 +60,30 @@ internal class RecordingIndex(private val root: File) {
             metadata(pending.id).delete()
             throw error
         }
+        // A failed auxiliary write must never discard an already sealed recording.
+        runCatching { recall.closed(segment) }
         return segment
     }
 
     @Synchronized
     fun recover() {
+        // Never restart capture. Complete only deletions explicitly authorized at Start.
+        discardMarked()
         // A process restart has no active encoder or transcription jobs.
         root.listFiles().orEmpty().forEach { f ->
-            if (f.name.endsWith(".partial") || f.name.endsWith(".json.tmp")) f.delete()
-            else if (f.name.endsWith(".json")) {
+            if (f.name.endsWith(".partial") || f.name.endsWith(".json.tmp") || f.name.endsWith(".recall.tmp")) f.delete()
+            else if (f.name.endsWith(".recall")) {
+                val id = f.name.removeSuffix(".recall")
+                if (runCatching { read(id) }.getOrNull() == null) f.delete()
+            } else if (f.name.endsWith(".json")) {
                 val id = f.name.removeSuffix(".json")
                 val entry = runCatching { read(id) }.getOrNull()
                 if (entry == null) {
                     f.delete()
                     runCatching { audioFile(id).delete() }
-                } else if (entry.state == "transcribing") {
-                    write(entry.copy(state = "failed"))
+                } else {
+                    recall.closed(entry)
+                    if (entry.state == "transcribing") write(entry.copy(state = "failed"))
                 }
             } else if (f.name.endsWith(".m4a")) {
                 val id = f.name.removeSuffix(".m4a")
@@ -105,18 +125,30 @@ internal class RecordingIndex(private val root: File) {
         return next
     }
 
+    @Synchronized fun discardMarked(): Boolean {
+        var ok=true
+        val files=root.listFiles() ?: return false
+        for (marker in files.filter { it.name.endsWith(".discard") }) {
+            if (!runCatching { delete(marker.name.removeSuffix(".discard")) }.getOrDefault(false)) ok=false
+        }
+        return ok
+    }
+
     @Synchronized
     fun delete(id: String): Boolean {
         val audio = audioFile(id)
+        if (!recall.remove(id)) return false
         if (audio.exists() && !audio.delete()) return false
-        return !metadata(id).exists() || metadata(id).delete()
+        if (metadata(id).exists() && !metadata(id).delete()) return false
+        val marker=file(id,".discard")
+        return !marker.exists() || marker.delete()
     }
 
     @Synchronized
     fun rotate(maxBytes: Long): Boolean {
         val entries = all()
         // Account for sidecars, including transcriptions, as well as media bytes.
-        val stored = entries.map { RecordingPolicy.Stored(it.id, it.startedAt, it.sizeBytes + metadata(it.id).length()) }
+        val stored = entries.map { RecordingPolicy.Stored(it.id, it.startedAt, it.sizeBytes + metadata(it.id).length() + file(it.id,".recall").length()) }
         return RecordingPolicy.evictions(stored, maxBytes).all { delete(it) }
     }
 

@@ -44,7 +44,11 @@ class RecordingActivity : Activity() {
         button(root, "查看录音时间线") { startActivity(android.content.Intent(this, RecordingVisualiserActivity::class.java)) }
         button(root, "开始录音") {
             dialog = AlertDialog.Builder(this).setTitle("开始录音？")
-                .setMessage("将在后台和锁屏时持续录制环境声音和可用的通话音频。请确认所有参与者均已同意。")
+                .setMessage("将在后台和锁屏时持续录制环境声音和可用的通话音频。" +
+                    (if (RecordingCapture.settings().autoTranscribe) "将自动在本机转写语音，转写内容随录音删除。" else "") +
+                    (if (RecordingCapture.settings().diagnostics) "测试期间将提供每秒音量统计。" else "") +
+                    (if (RecordingCapture.settings().discardOnStop) "停止后自动删除本次录音和转写。" else "") +
+                    "请确认所有参与者均已同意。")
                 .setNegativeButton("取消", null).setPositiveButton("开始") { _, _ ->
                     perform { RecordingCapture.start(this); JSONObject() }
                 }.show().also { it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
@@ -58,11 +62,38 @@ class RecordingActivity : Activity() {
             val seconds = android.widget.EditText(this).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; hint = "片段秒数（60–900）"; setText(settings.getInt("segmentSeconds").toString()) }
             val mb = android.widget.EditText(this).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; hint = "空间上限 MiB（10–2048）"; setText((settings.getLong("maxBytes") / 1048576).toString()) }
             val vad = android.widget.CheckBox(this).apply { text = "标记语音活动（保留完整录音）"; isChecked = settings.optBoolean("vad") }
-            fields.addView(seconds); fields.addView(mb); fields.addView(vad)
+            val recall = android.widget.CheckBox(this).apply { text = "自动在本机转写中文语音"; isChecked = settings.optBoolean("autoTranscribe") }
+            val levels = android.widget.CheckBox(this).apply { text="测试模式 · 每秒音量统计"; isChecked=settings.optBoolean("diagnostics") }
+            val discard = android.widget.CheckBox(this).apply { text="停止后删除本次录音和转写"; isChecked=settings.optBoolean("discardOnStop") }
+            fields.addView(levels); fields.addView(discard)
+            fields.addView(seconds); fields.addView(mb); fields.addView(vad); fields.addView(recall)
             dialog = AlertDialog.Builder(this).setTitle("录音设置").setView(fields)
                 .setNegativeButton("取消", null).setPositiveButton("保存") { _, _ ->
-                    perform { call("recording/configure", JSONObject().put("segmentSeconds", seconds.text.toString().toInt()).put("maxBytes", mb.text.toString().toInt().toLong() * 1048576).put("vad", vad.isChecked)) }
+                    perform { call("recording/configure", JSONObject().put("segmentSeconds", seconds.text.toString().toInt()).put("maxBytes", mb.text.toString().toInt().toLong() * 1048576).put("vad", vad.isChecked).put("autoTranscribe",recall.isChecked).put("diagnostics",levels.isChecked).put("discardOnStop",discard.isChecked)) }
                 }.show().also { it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+        }
+        button(root, "查看最近五分钟的语音") {
+            perform {
+                val result=call("recording/transcript",JSONObject().put("sinceMinutes",5))
+                val rows=result.getJSONArray("utterances")
+                val coverage=result.getJSONObject("coverage")
+                val content=buildString {
+                    for (i in 0 until rows.length()) {
+                        val row=rows.getJSONObject(i)
+                        append(java.text.DateFormat.getTimeInstance().format(java.util.Date(row.getLong("start"))))
+                        append(if (row.getString("source")=="call") " 通话  " else " 环境  ")
+                        appendLine(row.getString("text"))
+                    }
+                    if (rows.length()==0) appendLine("暂无转写结果")
+                    append("待处理 ${coverage.getLong("pendingMs")/1000} 秒 · 未录制 ${coverage.getLong("missingMs")/1000} 秒")
+                }
+                if (RecordingArchive.unlocked(this)) dialog=AlertDialog.Builder(this).setTitle("最近五分钟")
+                    .setMessage(content).setPositiveButton("关闭",null).create().also {
+                        it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        it.show()
+                    }
+                result
+            }
         }
         button(root, "停止播放") { stopPlayback() }
         button(root, "刷新录音") { reload() }

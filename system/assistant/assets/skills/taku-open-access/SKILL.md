@@ -133,7 +133,12 @@ The response has the standard `ok`, `result` or `code` fields.
 - `recording/pause`, `recording/resume`, `recording/stop`: `{}`.
 - `recording/configure`: e.g. `{"segmentSeconds":300,"maxBytes":524288000,"vad":false}`.
   Segment range 60–900 seconds; 10–2048 MiB; optional local speech labels retain silence.
-  Automatic transcription is disabled; do not set `autoTranscribe:true`.
+  `autoTranscribe` defaults to true for new recordings. Change it only
+  while stopped. The start confirmation explains local recognition. The
+  separate vad switch controls timeline labels. Status.asr and asrCost
+  show audioMs processed, workMs elapsed, cpuMs for the worker thread,
+  vadMs, queue depth, thermalDeferred, dropped and failures. No speech
+  leaves the device through automatic transcription.
 - `recording/list`: optional `from`, `until` (epoch milliseconds), `offset`,
   `limit` (1–100), returning metadata without transcript text.
 - `recording/read`: `{"segmentId":"UUID"}`, returns metadata and transcript if present.
@@ -202,3 +207,34 @@ content call --uri "$AUDIO" --method recording/visualiser --arg '{}'
   carries reason, count and blocked. FIRST_FRAME_EOF means the connection
   closed before any snapshot. STREAM_TIMEOUT means the heartbeat stopped.
   Neither identifies the underlying broker exception.
+
+### Recent local speech
+
+Call `recording/transcript` on the same audio URI with JSON
+`{"sinceMinutes":5,"maxChars":8000}` or `{"from":1797782600000,"to":1797782900000}`.
+Only trusted callers with an interactive, unlocked device can read it.
+Use the Agent's own active session only when the user requests recall.
+Never log the result or copy it automatically to Memory. Handle PERMISSION_DENIED,
+UNLOCK_REQUIRED, INVALID_ARGUMENT and CONFIG_UNAVAILABLE. An older engine can
+return UNSUPPORTED_OPERATION. Minutes are integers 1–60. Explicit windows
+are positive, at most an hour, in Unix ms, start inclusive, end exclusive.
+Optional maxChars is 1–12000 UTF-16 units, default 8000. Read result.utterances
+in order (start, end, source, text). The newest 256 overlapping utterances
+fit within the text limit. The oldest may be clipped. Check truncated.
+Coverage includes windowMs, transcribedMs, silenceMs, pendingMs and missingMs
+before truncation. Missing time has no retained capture. Pending includes
+unresolved speech and stalled or unavailable processing. Silence is estimated.
+The call source may represent local audio alone. No speaker identities are known.
+
+For a consented device test, `recording/configure` accepts two more
+booleans while stopped. Both default to false. `diagnostics` enables a
+volatile meter for that run. `discardOnStop` marks this run's segments
+and transcripts for deletion on Stop or next archive recovery. The Start
+dialog shows both choices. Settings are process-local. With diagnostics
+enabled, `recording/status` with `{"metrics":true}` includes metrics or
+null if unavailable. This trusted status call works while locked. It
+contains counters, the last 120 one-second pre-encoder RMS and peak values
+and the last 20 close summaries, without archive IDs, client names or
+text in metrics. Deduplicate by second and number respectively. Check
+finishing before reinstalling. Archive history and transcript reads
+remain unlock-only. Unattended tests cannot retrieve audio via this API.

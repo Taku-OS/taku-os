@@ -5,6 +5,10 @@ import android.media.*
 import android.os.SystemClock
 import java.nio.file.Files
 
+class StreamingRecognizer(root:java.io.File,language:String,threads:Int,callback:(String,Boolean)->Unit) {
+    fun utterance(pcm:ShortArray)="本地测试"
+    fun close() {}
+}
 class RecordingService {
     val mainExecutor=Any()
     val packageManager=android.content.pm.PackageManager()
@@ -75,6 +79,27 @@ fun main() {
         check(AudioRecord.open==0)
         monitor.close()
         val index=RecordingIndex(dir)
+        var quiet=0L
+        val jobs=mutableListOf<Long>()
+        val slices=SpeechSlices({ a,b -> quiet+=b-a },{ a,b,pcm ->
+            check(pcm.size.toLong()==(b-a)*16)
+            jobs.add(b-a)
+        })
+        val block=ShortArray(512)
+        repeat(500){ slices.accept(block,false) }
+        check(jobs.isEmpty())
+        repeat(10){ slices.accept(block,true) }
+        repeat(15){ slices.accept(block,false) }
+        check(jobs.single()==(8+10+15)*32L)
+        repeat(260){ slices.accept(block,true) }
+        slices.flush()
+        check(jobs[1]==8000L && jobs[2]==320L)
+        check(quiet+jobs.sum()==785*32L)
+        val meter=RecordingMetrics()
+        repeat(32) { meter.add(ShortArray(512){ 5 }) }
+        val stats=meter.snapshot()
+        check(stats.getInt("tailSamples")==384)
+        check(stats.getJSONArray("levels").getJSONObject(0).getDouble("rms")==5.0)
         val timeline=RecordingTimeline(service,index,log) {}
         fun write(context:String,route:String?) {
             val state=RecordingState.select(false,true,context,route,"ANDROID_SILENCED")
@@ -95,6 +120,21 @@ fun main() {
         check(index.list().single { it.source=="call" }.route=="mic+playback")
         val types=log.snapshot().map { it.getString("type") }
         check(types.containsAll(listOf("clientJoined","clientLeft","silenced","unsilenced","mode","battery","powerSave","doze","thermal")))
+        val query=org.json.JSONObject().put("sinceMinutes",1)
+        check(index.transcript(query).getJSONObject("coverage").getLong("silenceMs")>0)
+        val pending=index.begin(System.currentTimeMillis()-10000)
+        index.progress(pending.id,1000)
+        val asr=RecordingAsr(service,index)
+        asr.submit(pending.id,0,1000,ShortArray(16000))
+        asr.finish()
+        val deadline=System.nanoTime()+3000000000
+        while (index.transcript(query).getJSONArray("utterances").length()==0) {
+            check(System.nanoTime()<deadline)
+            Thread.sleep(10)
+        }
+        check(!asr.status().toString().contains("本地测试"))
+        index.abandon(pending)
+        check(index.transcript(query).getJSONArray("utterances").length()==0)
         println("RecordingInputsTest passed: low battery, saver, idle, clients, silence, Live mix, partial and cellular fallback")
     } finally { dir.deleteRecursively() }
 }

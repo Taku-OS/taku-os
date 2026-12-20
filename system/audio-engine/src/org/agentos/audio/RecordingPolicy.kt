@@ -6,7 +6,9 @@ internal data class RecordingConfig(
     val segmentSeconds: Int = 300,
     val maxBytes: Long = 500L * 1024 * 1024,
     val vad: Boolean = false,
-    val autoTranscribe: Boolean = false,
+    val autoTranscribe: Boolean = true,
+    val diagnostics: Boolean = false,
+    val discardOnStop: Boolean = false,
 ) {
     val mediaBudget get() = maxBytes - 32L * 65536
     init {

@@ -21,7 +21,7 @@ fun main() {
             RecordingAccess.execute(context, "recording/$method", input, trusted)
         fun denied(code: String, operation: () -> Unit) =
             check((runCatching(operation).exceptionOrNull() as? AudioFailure)?.code == code)
-        for (method in listOf("visualiser","events","list", "read", "transcribe", "delete", "start", "resume", "configure")) {
+        for (method in listOf("transcript","visualiser","events","list", "read", "transcribe", "delete", "start", "resume", "configure")) {
             RecordingArchive.unlocked = false
             denied("UNLOCK_REQUIRED") { call(method, args) }
             RecordingArchive.unlocked = true
@@ -35,7 +35,16 @@ fun main() {
         denied("UNLOCK_REQUIRED") { call("read", args) }
         RecordingArchive.calls = 0
         denied("UNLOCK_REQUIRED") { call("list") }
+        val window = JSONObject().put("from",0L).put("to",100L)
+        RecordingArchive.calls = 0
+        denied("UNLOCK_REQUIRED") { call("transcript",window) }
         RecordingArchive.lockOnSecondCheck = false
+        check(index.settle(segment.id,0,10,secret))
+        check(call("transcript",window).getJSONArray("utterances").getJSONObject(0).getString("text")==secret)
+        for (input in listOf("{}", """{"sinceMinutes":0}""", """{"sinceMinutes":61}""",
+            """{"from":0,"to":3600001}""","""{"sinceMinutes":5,"maxChars":12001}""",
+            """{"sinceMinutes":5,"from":1}""","""{"sinceMinutes":"5"}""","""{"sinceMinutes":1,"show":1}"""))
+            denied("INVALID_ARGUMENT") { call("transcript",JSONObject(input)) }
         RecordingArchive.unlocked = false
         check(!call("status").toString().contains(secret))
         call("pause"); check(RecordingCapture.command == "pause")
@@ -46,7 +55,10 @@ fun main() {
         check(!call("status").getBoolean("enabled")) // merely opening UI cannot start capture
         denied("INVALID_ARGUMENT") { call("read", JSONObject().put("segmentId", "../secret")) }
         denied("INVALID_ARGUMENT") { call("configure", JSONObject().put("segmentSeconds", "300")) }
-        denied("INVALID_ARGUMENT") { call("configure", JSONObject().put("autoTranscribe", true)) }
+        call("configure",JSONObject().put("autoTranscribe",false))
+        check(!RecordingCapture.settings().autoTranscribe)
+        call("configure",JSONObject().put("autoTranscribe",true))
+        check(RecordingCapture.settings().autoTranscribe)
         RecordingAccess.events(context).append("started")
         check(call("events").getLong("next")==1L)
         denied("INVALID_ARGUMENT") { call("events",JSONObject().put("since",-1)) }

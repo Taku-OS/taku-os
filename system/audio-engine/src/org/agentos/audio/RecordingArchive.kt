@@ -43,7 +43,7 @@ internal object RecordingArchive {
                 }
                 check(unlocked(context))
                 index.updateTranscript(id, "transcribed", parts.joinToString(" "))
-                index.rotate(RecordingCapture.settings().maxBytes)
+                index.rotate(RecordingCapture.settings().mediaBudget)
             } catch (_: Exception) { runCatching { index.updateTranscript(id, "failed") } }
         }
     }

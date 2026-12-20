@@ -106,6 +106,12 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertEqual(self.component('activity', '.RecordingActivity').get(ANDROID + 'exported'), 'false')
         self.assertEqual(self.component("activity", ".RecordingVisualiserActivity").get(ANDROID + "exported"), "false")
 
+    def test_timeline_has_a_dedicated_task(self):
+        timeline = self.component("activity", ".RecordingVisualiserActivity")
+        self.assertEqual(timeline.get(ANDROID + "launchMode"), "singleTask")
+        self.assertEqual(timeline.get(ANDROID + "taskAffinity"), "org.agentos.audio.timeline")
+        self.assertEqual(timeline.get(ANDROID + "excludeFromRecents"), "true")
+
     def test_recording_foreground_promotion_precedes_cancelled_consent_guard(self):
         source = (ROOT / 'system/audio-engine/src/org/agentos/audio/RecordingCapture.kt').read_text()
         start = source.split('override fun onStartCommand', 1)[1].split('private fun action(', 1)[0]
