@@ -134,17 +134,17 @@
     {
       "path": "system/agent-app/out/TakuAgent.apk",
       "bytes": 66754085,
-      "sha256": "4c9fa473e72b6b65d6df2b123e3b81248fce7f4b5b4df9498042f3770416fed1",
+      "sha256": "cf5e794db54d6b436853978d27349d703484a167c0dbb33a66a0bc3e79ed0dcf",
       "package": "org.agentos.agent",
-      "versionCode": 81,
-      "versionName": "0.5.68",
+      "versionCode": 82,
+      "versionName": "0.5.69",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "55c78f35e256be8de715a2f8bd75c4eda09febdf",
+      "sourceCommit": "ae25eb8dcc2f3be615bf8487d9b6adbf4b871d0c",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
-        "system/agent-app/app.json": "d671d14244624379faac1281a4d30825d0bd5ae2b4ac1f3552c7cd4b20cd16ec",
+        "system/agent-app/app.json": "f297d8b847a1003f36b326f8f648546d3b13b5391629b20f6a707a1c7273e467",
         "system/agent-app/contract/localapp/org/agentos/localapp/LocalAppReply.kt": "dd3e702a24fb03218b3232b5ee436c9e7a45a89e28d22fd9f40fb4d600fccf3c",
         "system/agent-app/eslint.config.js": "391bb1853efe6c398a1fe974c415f15a08bf1dd1c2e035b752f222dcfddb5e63",
         "system/agent-app/index.ts": "ad670449bb75ac5682ced50be97963aaa4bfcef99e0036ca7c3e8af098ba3d3f",
@@ -172,7 +172,7 @@
         "system/agent-app/modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/SecretFieldView.kt": "1775f09d44951b8875bae7c509bb769763f5e6d7656035f73a973a6d0ef8c485",
         "system/agent-app/modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/SessionEventReader.kt": "5cc673cd576398f77b7006a9122cbe54999a68d2078a25f5d7b0378147159f04",
         "system/agent-app/modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/SystemAiEntryActivity.kt": "71333ec3421d64e28623ad0b0947dc6e48a618562058578aa845c99ff4a4b6e8",
-        "system/agent-app/modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/TakuAgentModule.kt": "e8a707faa97e10d3311e27bc646936f4642b8a1a9a46b1011f44e6737204ce3d",
+        "system/agent-app/modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/TakuAgentModule.kt": "911b4938c3a967385005507b290eb7c31d8ca66a1bedf0a7f5556146eded987d",
         "system/agent-app/modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/TakuGlassView.kt": "24ba97ee13300d93edc45bde5bac5dec3cf8905081f4afd4b21c9b716c00841d",
         "system/agent-app/modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/WebAppLaunch.kt": "f8d881d88ea939eaf79018ee479e85316330d34ad7be928310f446fca1fc6838",
         "system/agent-app/modules/taku-agent/android/src/main/res/drawable/taku_ai_settings.xml": "bcfa7bc5629ebecce7594ab241652728e830e0e84487611542d523f770666ea3",
@@ -576,7 +576,7 @@
         "system/agent-app/package.json": "3f5a138cb7f109615b34f71663026c88d0c1f21178e7767c9b34db64f94fb4ed",
         "system/agent-app/patches/react-native-enriched-markdown+1.1.1.json": "311ae962c78abe6d5e508c7466e9825677845fe216f21c9f88ba8451eb74e5ea",
         "system/agent-app/patches/react-native-enriched-markdown+1.1.1.patch": "460a5822c5669323778e5f1b0c0a6c4784b1820800de7562490839626e7b58e0",
-        "system/agent-app/plugins/withTakuAgent.js": "fc40e3f96be78808be6e65fe52db8854a23bafda8b8e88f8a12366ab9ac6f61a",
+        "system/agent-app/plugins/withTakuAgent.js": "f51d92461a028eba3d0a01f16800290811db66443936613988c917cbd0f790cf",
         "system/agent-app/plugins/withTakuBuildTools.js": "fc30f26896e57793ca0a9cd68c19caa485d39720c3a031a859c4dfaa7f319de5",
         "system/agent-app/plugins/withTakuReactHost.js": "0b5157ca866c7a3eb0a8c0f855e442993a2728d57654e50a5ac912e9cca5272f",
         "system/agent-app/scripts/audit-dependencies.cjs": "2df5baada4c574328821745bae37159d396ad857cb3c5b910b24ec684e6e6e45",
@@ -966,11 +966,11 @@
         "system/tryon/contract/org/taku/cosplay/api/CosplayContract.java": "6f8912c0e55bfb80ed6a72b267603af0efc1b0d57fc743b3415aabace139fb62",
         "system/tryon/contract/org/taku/tryon/contract/LiveTryOnContract.java": "ce6299508700e912710583da1a32aa67e1b6e748adbe15a1237a3458996550d4"
       },
-      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.68-code81-55c78f35/TakuAgent-0.5.68-code81-arm64.apk",
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.69-code82-ae25eb8d/TakuAgent-0.5.69-code82-arm64.apk",
       "githubRelease": {
         "repo": "Taku-OS/taku-os",
-        "tag": "agent-ui-0.5.68-code81-55c78f35",
-        "asset": "TakuAgent-0.5.68-code81-arm64.apk"
+        "tag": "agent-ui-0.5.69-code82-ae25eb8d",
+        "asset": "TakuAgent-0.5.69-code82-arm64.apk"
       }
     }
   ],
