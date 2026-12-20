@@ -49,7 +49,7 @@ internal open class HandoffNode(
      */
     val canAct: Boolean get() = body.here || ((control?.acting ?: true) && !body.away)
 
-    /** Null accepts. Anything else is the short reason this device cannot take over, see [refusalText]. */
+    /** Null accepts. Anything else is the short reason this device cannot take over, see [refusalHint]. */
     var onPrepare: ((String, String) -> String?)? = null
     var onHost: ((String, String) -> Unit)? = null
     var onRevoke: (suspend () -> Unit)? = null
@@ -631,6 +631,7 @@ internal open class HandoffNode(
             phoneLinked(advertisedBody) -> advertisedBody
             else -> ""
         }
+        val refusal = current?.refusal?.takeIf { error in REASONED }
         val projected = before.copy(
             connected = connected, peer = peer?.name.orEmpty(), peers = peers,
             role = role, ownerId = owner, meshReady = ready, selfSlot = slot,
@@ -643,7 +644,8 @@ internal open class HandoffNode(
             takingOver = current?.owing == true && role == "host",
             holderLost = current?.orphaned == true && role == "transferring",
             error = error,
-            refusal = if (error in REASONED) current?.refusal.orEmpty() else "",
+            refusal = refusal?.reason.orEmpty(),
+            refusalDeviceId = refusal?.deviceId.orEmpty(),
             inviting = pending.any { it.manual && it.listener },
             connecting = pending.any { it.manual && !it.listener },
             inviteCode = invitation,

@@ -1,5 +1,6 @@
 package org.agentos.live.handoff
 
+import org.agentos.agent.home.R
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -17,14 +18,14 @@ class HandoffQuietTest {
     private fun code(state: HandoffState, facts: LiveFacts = LiveFacts()) = state.quiet(facts).code
 
     @Test fun desktopRefusalsSuggestALocalNextStepWithoutEchoingRemoteText() {
-        assertTrue(refusalText("share_disabled")!!.contains("电脑"))
-        assertTrue(refusalText("read_only")!!.contains("允许打开应用"))
-        assertEquals(refusalText("screen_locked"), refusalText("mac_locked"))
-        assertEquals(refusalText("microphone_off"), refusalText("no_microphone_permission"))
-        assertEquals(refusalText("no_account"), refusalText("account_not_linked"))
+        assertEquals(HandoffHint(R.string.live_handoff_share_disabled), refusalHint("share_disabled"))
+        assertEquals(HandoffHint(R.string.live_handoff_read_only), refusalHint("read_only"))
+        assertEquals(refusalHint("screen_locked"), refusalHint("mac_locked"))
+        assertEquals(refusalHint("microphone_off"), refusalHint("no_microphone_permission"))
+        assertEquals(refusalHint("no_account"), refusalHint("account_not_linked"))
         for (reason in listOf("no_screen_recording_permission", "app_open_failed", "dive_unavailable"))
-            assertNotNull(refusalText(reason))
-        assertNull(refusalText("untrusted message"))
+            assertNotNull(refusalHint(reason))
+        assertNull(refusalHint("untrusted message"))
     }
 
     @Test fun aloneItOnlyDependsOnTheSession() {
@@ -89,15 +90,17 @@ class HandoffQuietTest {
     }
 
     @Test fun aRefusalIsExplainedInTheWordsOfItsCause() {
-        val denied = host.copy(error = "denied", refusal = "continuity_off")
-        assertTrue(denied.errorText()!!.contains("跨设备交接"))
-        assertTrue(host.copy(error = "denied", refusal = "screen_locked").errorText()!!.contains("锁屏"))
-        assertEquals(handoffError("denied"), host.copy(error = "denied", refusal = "from_a_newer_build").errorText())
-        // Control came back: say that it did, and why the other device could not listen.
-        val back = host.copy(error = "reverted", refusal = "microphone_off").errorText()!!
-        assertTrue(back, back.contains("已交回") && back.contains("麦克风"))
-        assertEquals(handoffError("reverted"), host.copy(error = "reverted", refusal = "").errorText())
-        assertNull(host.errorText())
+        fun reason(code: String) = host.copy(error = "denied", refusal = code).errorHints().single()
+        assertEquals(HandoffHint(R.string.live_handoff_enable, true), reason("continuity_off"))
+        assertEquals(HandoffHint(R.string.live_handoff_unlock, true), reason("screen_locked"))
+        assertEquals(HandoffHint(R.string.live_handoff_sign_in, true), reason("no_account"))
+        assertEquals(HandoffHint(R.string.live_handoff_declined), reason("from_a_newer_build"))
+        val restored = HandoffHint(R.string.live_handoff_restored)
+        val back = host.copy(error = "reverted", refusal = "microphone_off")
+        assertEquals(listOf(restored, HandoffHint(R.string.live_handoff_mic_denied, true)), back.errorHints())
+        assertEquals(listOf(restored), back.copy(refusal = "").errorHints())
+        assertTrue(host.errorHints().isEmpty())
+        assertTrue(back.copy(error = "cancelled").errorHints().isEmpty())
     }
 
     @Test fun anUnfinishedSessionIsFiledByWhatHappenedToIt() {

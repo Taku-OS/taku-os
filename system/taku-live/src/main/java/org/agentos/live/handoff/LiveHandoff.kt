@@ -160,9 +160,9 @@ internal class LiveHandoff(
             }
         }
         Handoff.onRejected = { reason ->
+            val message = Handoff.state.value.errorText(app)
             if (participating) rejected()
-            val why = reason.substringAfter("denied:", "")
-            SessionNotice.show(app, refusalText(why) ?: handoffError(reason.substringBefore(':')) ?: "未能交接。", SessionNotice.LONG_MS)
+            SessionNotice.show(app, message ?: handoffError(reason.substringBefore(':')) ?: "未能交接。", SessionNotice.LONG_MS)
         }
         Handoff.body.onPrepare = {
             // A request for control this phone made itself was checked when the user started it.
@@ -195,9 +195,10 @@ internal class LiveHandoff(
                 endFromPeer()
             }
         }
-        Handoff.body.onRefused = { _, why ->
+        Handoff.body.onRefused = { target, why ->
+            val message = Handoff.state.value.copy(error = "denied", refusal = why, refusalDeviceId = target).errorText(app)
             if (participating) rejected()
-            SessionNotice.show(app, refusalText(why) ?: "未能切到那台设备，仍由本机操作。", SessionNotice.LONG_MS)
+            SessionNotice.show(app, message ?: "未能切到那台设备，仍由本机操作。", SessionNotice.LONG_MS)
         }
         Handoff.onResult = { ok ->
             val target = Handoff.state.value.ownerName().ifBlank { "对方" }
@@ -360,7 +361,7 @@ internal class LiveHandoff(
                         (it.role == "standby" && it.pendingTargetId != it.selfId && !bodyPending && !Handoff.body.here)
                 }
                 if (pending.isCompleted) return@launch
-                claimProblem = state.errorText() ?: "未能切到本机。"
+                claimProblem = state.errorText(app) ?: "未能切到本机。"
                 failure = state.refusal.ifEmpty { state.error }
                 pending.complete(null)
             }

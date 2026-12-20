@@ -464,6 +464,7 @@ Read `result.handoff` from `assistant/taku-live-get`:
 | `waitingForHandoff` | This phone's session is waiting: for control it asked for, or to hear that the device it handed to is listening. |
 | `meshReady` | Every pair of members is linked. Informational: nothing waits for it. |
 | `error`, `refusal` | The last failure and the reason given for it, see below. |
+| `refusalDeviceId` | The device that could not take over. Compare with `selfId` before telling the user where to sign in or check a permission. Empty if unknown or cleared. |
 | `quiet`, `events` | See below. |
 
 Removed with control v3: `relayRequested`, `relayAllowed`, the `mic` argument,

@@ -23,7 +23,7 @@ class HandoffPresentationTest {
         assertEquals(group.selfId, paused.returnRoute()?.target)
         assertTrue(paused.destinations().isEmpty())
         assertNull(handoffError("cancelled"))
-        assertNotNull(refusalText("mic_changed"))
+        assertNotNull(refusalHint("mic_changed"))
     }
 
     @Test fun numberedRowsDoNotDependOnConnectionOrderOrModelNames() {

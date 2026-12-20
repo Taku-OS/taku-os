@@ -113,6 +113,7 @@ internal object HandoffPairing {
     fun describe(state: HandoffState, saved: Boolean, waiting: Boolean): JSONObject =
         JSONObject()
             .put("enabled", state.enabled)
+            .put("refusalDeviceId", state.refusalDeviceId)
             .put("saved", saved)
             .put("connected", state.connected)
             .put("connecting", state.connecting)

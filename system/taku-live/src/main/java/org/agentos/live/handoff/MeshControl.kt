@@ -85,8 +85,9 @@ internal class MeshControl(
     val acting get() = role == "host" && !declined
     /** The holder that said it cannot listen. Somebody takes over from it as from a lost one. */
     private var unreadyHolder = ""
-    /** Why the last transfer was refused, in the words of the device that refused. Empty once one succeeds. */
-    var refusal = ""
+    /** Bind a failure to the device we asked, even if the previous holder has since recovered. */
+    data class Refusal(val deviceId: String, val reason: String)
+    var refusal: Refusal? = null
         private set
     val busy get() = move != null
     /** The holder is not linked to this device. Somebody will take over unless Live is off. */
@@ -358,7 +359,7 @@ internal class MeshControl(
         declined = false
         owing = true
         startingMuted = muted
-        refusal = ""
+        refusal = null
         receiptFrom = ""
         replyTo = ""
         log("takeover", "from" to short(previous), "why" to why)
@@ -390,7 +391,7 @@ internal class MeshControl(
             paused || gone -> {
                 val why = node.prepare("", "", choice)
                 if (why != null) {
-                    refusal = why
+                    refusal = Refusal(self, why)
                     log("reclaim_ignored", "why" to why)
                     node.publish("denied")
                     return false
@@ -431,7 +432,7 @@ internal class MeshControl(
     fun claimFailed(why: String) {
         if (claim == null) return
         clearClaim()
-        refusal = why
+        refusal = Refusal(self, why)
         log("reclaim_failed", "why" to why)
         node.publish("denied")
     }
@@ -480,14 +481,14 @@ internal class MeshControl(
             val why = node.prepare(app, context, muted)
             if (why != null) {
                 log("transfer_refused_locally", "why" to why, "target" to "self")
-                refusal = why
+                refusal = Refusal(self, why)
                 node.publish("denied")
                 return false
             }
         }
         val m = Move(uuid(), to, app, context, node.members.toMutableSet(), muted, requestId)
         arm(m)
-        refusal = ""
+        refusal = null
         log("transfer_begin", "target" to short(to), "app" to app.ifEmpty { null }, "context_chars" to context.length,
             "witnesses" to node.members.size - if (to == self) 0 else 1)
         node.publish("")
@@ -514,7 +515,7 @@ internal class MeshControl(
         val m = move ?: return
         for (peer in node.members) send(peer, "abort", "id" to m.id, "error" to reason)
         clear()
-        refusal = why
+        refusal = why.takeIf { it.isNotEmpty() }?.let { Refusal(m.target, it) }
         log("transfer_rejected", "target" to short(m.target), "why" to reason, "detail" to why.ifEmpty { null }, "by" to short(by))
         node.publish(reason)
         if (reason != "cancelled") node.onRejected?.invoke(if (reason == "denied" && why.isNotEmpty()) "denied:$why" else reason)
@@ -554,7 +555,7 @@ internal class MeshControl(
             node.publish(if (lostRace) "busy" else "")
         } else if (target && why != "cancelled") {
             clearClaim()
-            refusal = why.orEmpty()
+            refusal = Refusal(self, why.orEmpty())
             node.publish("denied")
         }
         if (ok) send(from, "ready", "id" to id, "ok" to true)
@@ -611,7 +612,7 @@ internal class MeshControl(
         declined = false
         receiptFrom = if (m.app.isNotEmpty()) holder else ""
         replyTo = ""
-        refusal = ""
+        refusal = null
         log("commit", "from" to short(was), "to" to short(holder))
         dropFallback()
         if (holder != self) {
@@ -648,7 +649,7 @@ internal class MeshControl(
         unreadyHolder = ""
         declined = false
         receiptFrom = ""
-        refusal = why
+        refusal = Refusal(f.target, why)
         // Like a commit, a revert carries the term it begins.
         restoreScreen = f.restore
         for (peer in node.members) send(peer, "revert", "id" to f.id, "why" to why)
@@ -734,7 +735,7 @@ internal class MeshControl(
         startingMuted = null
         declined = true
         log("unready", "why" to why, "previous" to short(previous))
-        refusal = why
+        refusal = Refusal(self, why)
         giveUp?.cancel()
         giveUp = null
         if (node.members.isEmpty()) return stop("unready")
@@ -799,7 +800,7 @@ internal class MeshControl(
         declined = false
         receiptFrom = ""
         replyTo = if (holder == self && m.app.isNotEmpty()) from else ""
-        refusal = ""
+        refusal = null
         log("accept", "from" to short(from), "to" to short(holder), "became_host" to (holder == self))
         if (holder == self) {
             owing = true
@@ -889,7 +890,7 @@ internal class MeshControl(
                 if (fallback?.target == from) revert(why.ifEmpty { "unready" })
                 else {
                     unreadyHolder = from
-                    refusal = why
+                    refusal = Refusal(from, why)
                     succeed(now = true)
                 }
             }

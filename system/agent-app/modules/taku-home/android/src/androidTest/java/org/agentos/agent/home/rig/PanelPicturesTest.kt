@@ -124,7 +124,9 @@ class PanelPicturesTest {
     ), waitingForHandoff = true, canToggleMic = false),
     "handoff-watch" to ready.copy(group = held.copy(role = "standby", ownerId = first.id, bodyId = second.id)),
     "handoff-settings" to ready.copy(settingsOpen = true, settings = active.settings),
-    "handoff-retry" to active.copy(group = held.copy(error = "denied", refusal = "screen_locked")),
+    "handoff-retry" to active.copy(group = held.copy(
+      error = "denied", refusal = "screen_locked", refusalDeviceId = second.id,
+    )),
     "handoff-paused" to ready.copy(group = held.copy(role = "paused", ownerId = "", listening = false)),
     "setup" to PanelState(),
     "setup-half" to PanelState(account = plus),

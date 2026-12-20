@@ -255,6 +255,10 @@ class PhoneMeshTest {
         // The holder learns why, in the refusing device's words, and both journals keep it.
         assertEquals("denied:screen_locked", b.declines.single())
         assertEquals("denied" to "screen_locked", b.state.error to b.state.refusal)
+        // Both screens identify D. On D itself, "the other device" would mean the wrong phone.
+        assertEquals(d.id, b.state.refusalDeviceId)
+        assertEquals(d.id, d.state.refusalDeviceId)
+        assertEquals(d.id, HandoffPairing.describe(d.state, false, false).optString("refusalDeviceId"))
         val rejected = b.events().last { it.getString("kind") == "transfer_rejected" }
         assertEquals("screen_locked", rejected.getString("detail"))
         assertEquals(d.id.take(4), rejected.getString("by"))
@@ -271,6 +275,8 @@ class PhoneMeshTest {
         d.allow = true
         move(b, d, "retry after denial")
         assertEquals("a success clears the old refusal", "" to "", d.state.error to d.state.refusal)
+        assertEquals("", d.state.refusalDeviceId)
+        assertEquals("", b.state.refusalDeviceId)
         assertTrue("commit" in b.kinds() && "accept" in d.kinds() && "listening" in d.kinds() && "listening_confirmed" in b.kinds())
         // A stop ends Live for everyone and changes nothing else: links and numbers stay.
         val numbers = slots()
@@ -357,6 +363,7 @@ class PhoneMeshTest {
         assertEquals("" to "", b.arrivals.last())
         assertEquals(listOf("microphone_off"), c.losses)
         assertEquals("reverted" to "microphone_off", b.state.error to b.state.refusal)
+        assertEquals("report the failed destination after a revert", c.id, b.state.refusalDeviceId)
         assertEquals(0, b.confirmed)
         assertTrue("unready" in c.kinds() && "revert" in b.kinds() && "reverted" in a.kinds())
         assertTrue(phones.take(3).all { it.stops == 0 })

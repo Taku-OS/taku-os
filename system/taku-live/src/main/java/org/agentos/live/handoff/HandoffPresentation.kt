@@ -1,6 +1,7 @@
 package org.agentos.live.handoff
 
 import android.content.Context
+import androidx.annotation.StringRes
 import org.agentos.agent.home.R
 
 /** Device IDs drive actions. Human labels and list order never identify a destination. */
@@ -86,9 +87,41 @@ internal fun HandoffState.compactStatus(context: Context, panelOpen: Boolean = f
     return "$status · $mic"
 }
 
-/** Present the outcome and a useful next step, never a remote error string. */
-internal fun HandoffState.errorText(context: Context): String? {
-    if (error == "cancelled") return null
+/** Only a local resource may reach the UI. A peer can report a code, never the text to show. */
+internal data class HandoffHint(@StringRes val text: Int, val needsDevice: Boolean = false)
+
+private fun targeted(@StringRes text: Int) = HandoffHint(text, needsDevice = true)
+
+internal fun refusalHint(reason: String): HandoffHint? =
+    when (reason) {
+        "mic_changed" -> HandoffHint(R.string.live_handoff_changed)
+        "upgrade" -> HandoffHint(R.string.live_handoff_update)
+        "continuity_off" -> targeted(R.string.live_handoff_enable)
+        "screen_locked", "mac_locked" -> targeted(R.string.live_handoff_unlock)
+        "screen_access_off" -> targeted(R.string.live_handoff_screen_access)
+        "microphone_off", "no_microphone_permission" -> targeted(R.string.live_handoff_mic_denied)
+        "no_account", "account_not_linked" -> targeted(R.string.live_handoff_sign_in)
+        "wrong_backend" -> targeted(R.string.live_handoff_backend)
+        "over_limit" -> targeted(R.string.live_handoff_limit)
+        "voice_busy", "previous_session_ending", "transfer_in_progress", "releasing" -> HandoffHint(R.string.live_handoff_busy)
+        "notifications_off" -> targeted(R.string.live_handoff_need_notifications)
+        "background_start_refused", "session_failed", "no_session" -> targeted(R.string.live_handoff_background)
+        "window_protected" -> targeted(R.string.live_handoff_protected)
+        "share_disabled" -> HandoffHint(R.string.live_handoff_share_disabled)
+        "read_only" -> HandoffHint(R.string.live_handoff_read_only)
+        "no_screen_recording_permission" -> HandoffHint(R.string.live_handoff_no_screen_recording_permission)
+        "app_open_failed" -> HandoffHint(R.string.live_handoff_app_open_failed)
+        "dive_unavailable" -> HandoffHint(R.string.live_handoff_dive_unavailable)
+        "app_not_found" -> targeted(R.string.live_handoff_missing)
+        "unsafe_context" -> HandoffHint(R.string.live_handoff_blocked)
+        "target_declined" -> HandoffHint(R.string.live_handoff_declined)
+        "timeout" -> HandoffHint(R.string.live_handoff_timeout)
+        "link_lost" -> HandoffHint(R.string.live_handoff_offline)
+        else -> null
+    }
+
+internal fun HandoffState.errorHints(): List<HandoffHint> {
+    if (error == "cancelled") return emptyList()
     val summary = when (error) {
         "" -> null
         "invalid" -> R.string.live_handoff_invalid
@@ -103,32 +136,26 @@ internal fun HandoffState.errorText(context: Context): String? {
         "restarted" -> R.string.live_handoff_restarted
         else -> R.string.live_handoff_unable
     }
-    val cause = when (refusal) {
-        "mic_changed" -> R.string.live_handoff_changed
-        "upgrade" -> R.string.live_handoff_update
-        "continuity_off" -> R.string.live_handoff_enable
-        "screen_locked", "mac_locked" -> R.string.live_handoff_unlock
-        "screen_access_off" -> R.string.live_handoff_screen_access
-        "microphone_off", "no_microphone_permission" -> R.string.live_handoff_mic_denied
-        "no_account", "account_not_linked" -> R.string.live_handoff_sign_in
-        "wrong_backend" -> R.string.live_handoff_backend
-        "over_limit" -> R.string.live_handoff_limit
-        "voice_busy", "previous_session_ending", "transfer_in_progress", "releasing" -> R.string.live_handoff_busy
-        "notifications_off" -> R.string.live_handoff_need_notifications
-        "background_start_refused", "session_failed", "no_session" -> R.string.live_handoff_background
-        "window_protected" -> R.string.live_handoff_protected
-        "share_disabled" -> R.string.live_handoff_share_disabled
-        "read_only" -> R.string.live_handoff_read_only
-        "no_screen_recording_permission" -> R.string.live_handoff_no_screen_recording_permission
-        "app_open_failed" -> R.string.live_handoff_app_open_failed
-        "dive_unavailable" -> R.string.live_handoff_dive_unavailable
-        "app_not_found" -> R.string.live_handoff_missing
-        "unsafe_context" -> R.string.live_handoff_blocked
-        "target_declined" -> R.string.live_handoff_declined
-        "timeout" -> R.string.live_handoff_timeout
-        "link_lost" -> R.string.live_handoff_offline
-        else -> return summary?.let(context::getString)
+    val cause = refusalHint(refusal)
+    val outcome = summary?.let { HandoffHint(it) }
+    return when {
+        cause == null -> listOfNotNull(outcome)
+        outcome == null || error == "denied" || cause == outcome -> listOf(cause)
+        else -> listOf(outcome, cause)
     }
-    return if (summary == null || error == "denied" || cause == summary) context.getString(cause)
-        else context.getString(summary) + " " + context.getString(cause)
+}
+
+/** The holder may already have recovered. Keep pointing at the device from that attempt. */
+internal fun HandoffState.errorText(context: Context): String? {
+    val hints = errorHints()
+    if (hints.isEmpty()) return null
+    return hints.joinToString(" ") { hint ->
+        if (!hint.needsDevice) return@joinToString context.getString(hint.text)
+        val where = when {
+            refusalDeviceId.isNotEmpty() && refusalDeviceId == selfId -> context.getString(R.string.live_handoff_this_phone)
+            peers.any { it.id == refusalDeviceId } -> device(context, refusalDeviceId)
+            else -> context.getString(R.string.live_handoff_target_device)
+        }
+        context.getString(hint.text, where)
+    }
 }

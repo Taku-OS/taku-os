@@ -17,7 +17,7 @@ internal data class HandoffState(
     val role: String = "off",
     val peer: String = "",
     val error: String = "",
-    /** With [error] "denied": the reason the refusing device gave, see [refusalText]. */
+    /** With [error] "denied": the reason the refusing device gave, see [refusalHint]. */
     val refusal: String = "",
     val peers: List<HandoffPeer> = emptyList(),
     val ownerId: String = "",
@@ -49,6 +49,8 @@ internal data class HandoffState(
     val inviteCode: String = "",
     val inviting: Boolean = false,
     val connecting: Boolean = false,
+    /** Local or peer ID for this refusal only. Never infer it from the current holder. */
+    val refusalDeviceId: String = "",
 ) {
     /** A saved desktop may be between discovery and a new dial, with no active socket yet. */
     val connectionOngoing get() = connected || inviting || connecting || reconnecting
