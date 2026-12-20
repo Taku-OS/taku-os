@@ -17,6 +17,8 @@ import org.json.JSONObject
 
 /** Process-scoped opt-in; no boot receiver, sticky restart, or persisted enabled bit. */
 internal object RecordingCapture {
+    @Volatile private var metrics: RecordingMetrics? = null
+    fun diagnostics() = metrics?.snapshot()
     @Volatile private var asr: RecordingAsr? = null
     private val session = RecordingSession()
     @Volatile private var current = RecordingState("off")
@@ -48,6 +50,8 @@ internal object RecordingCapture {
             .put("segmentSeconds", settings.segmentSeconds).put("maxBytes", settings.maxBytes)
             .put("vad", settings.vad).put("autoTranscribe", settings.autoTranscribe)
             .put("asr",asr?.status() ?: JSONObject.NULL)
+            .put("diagnostics",settings.diagnostics).put("discardOnStop",settings.discardOnStop)
+            .put("finishing",!state.enabled && tearingDown)
     }
     @Synchronized fun start(context: Context) {
         if (!RecordingArchive.unlocked(context)) throw AudioFailure("UNLOCK_REQUIRED", "Unlock the device first")
@@ -61,6 +65,7 @@ internal object RecordingCapture {
         if (tearingDown) throw AudioFailure("RESOURCE_BUSY", "Wait for the prior recording to finish")
         manager.cancel(RecordingService.ID + 1)
         commands.clear()
+        metrics=null
         current = RecordingState("starting")
         tearingDown = true
         val token = session.start().generation
@@ -105,6 +110,7 @@ internal object RecordingCapture {
             level(0,0)
             update()
         }
+        metrics=timeline.metrics
         asr=timeline.asr
         fun drainCommands() {
             while (true) {

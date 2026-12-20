@@ -20,6 +20,8 @@ internal class RecordingTimeline(private val service: RecordingService, private 
     private var peak = 0
     private var local = 0
     private var remote = 0
+    val metrics = if (settings.diagnostics) RecordingMetrics() else null
+    private val disposable = settings.discardOnStop
     val asr = RecordingAsr(service,index)
     private var slices: SpeechSlices? = null
     private var vad: Vad? = null
@@ -47,6 +49,7 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         val why = from.transition(next)
         log.append("sourceChanged","from" to from.source,"to" to next.source,"reason" to why,
             "route" to next.route,"context" to next.context)
+        if (next.source == "gap") metrics?.gap()
         if (next.source == "gap") log.append("gap","reason" to next.reason,"lastFrameAt" to lastFrame)
         if (from.source == "gap" && next.route != "none") log.append("recovered","reason" to from.reason)
         if (next.route=="none") { runCatching { vad?.reset() }; speech=null }
@@ -90,7 +93,7 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         if (codec == null) {
             settings=RecordingCapture.settings()
             check(index.rotate((settings.mediaBudget-settings.segmentSeconds*5000L-RecordingRecall.LIMIT).coerceAtLeast(0)))
-            val file=index.begin(capturedAt-32,frame.state.source,frame.state.route)
+            val file=index.begin(capturedAt-32,frame.state.source,frame.state.route,disposable)
             pending=file
             codec=RecordingCodec(file.file)
             vadFailed=false
@@ -109,6 +112,7 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         }
         val encoder=checkNotNull(codec)
         encoder.append(bytes)
+        metrics?.add(pcm)
         index.progress(checkNotNull(pending).id,encoder.samples/16)
         if (switching) publish(frame.state)
         if (opening) {
@@ -138,11 +142,13 @@ internal class RecordingTimeline(private val service: RecordingService, private 
             if (encoder != null && encoder.samples>0) {
                 val duration=encoder.finish()
                 val entry=index.seal(file,maxOf(file.startedAt,lastFrame),duration)
+                metrics?.closed(entry)
                 log.append("segmentClosed","segmentId" to entry.id,"source" to entry.source,"route" to entry.route,
                     "startedAt" to entry.startedAt,"durationMs" to duration,"sizeBytes" to entry.sizeBytes)
                 check(index.rotate(RecordingCapture.settings().mediaBudget))
             }
         } catch (e: Exception) {
+            metrics?.error()
             log.append("error","reason" to "SEGMENT_FAILED","segmentId" to file.id,"startedAt" to file.startedAt)
             throw e
         } finally { index.abandon(file); encoder?.close(); file.file.delete() }
@@ -152,6 +158,10 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         try { summary(); seal() }
         finally {
             asr.finish()
+            if (disposable && !index.discardMarked()) {
+                metrics?.error()
+                log.append("error","reason" to "DISCARD_FAILED")
+            }
             runCatching { asr.report(log,true) }
             runCatching { vad?.release() }
             log.append("stopped","reason" to reason)

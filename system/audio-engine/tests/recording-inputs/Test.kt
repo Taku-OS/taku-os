@@ -95,6 +95,11 @@ fun main() {
         slices.flush()
         check(jobs[1]==8000L && jobs[2]==320L)
         check(quiet+jobs.sum()==785*32L)
+        val meter=RecordingMetrics()
+        repeat(32) { meter.add(ShortArray(512){ 5 }) }
+        val stats=meter.snapshot()
+        check(stats.getInt("tailSamples")==384)
+        check(stats.getJSONArray("levels").getJSONObject(0).getDouble("rms")==5.0)
         val timeline=RecordingTimeline(service,index,log) {}
         fun write(context:String,route:String?) {
             val state=RecordingState.select(false,true,context,route,"ANDROID_SILENCED")

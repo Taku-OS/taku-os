@@ -112,6 +112,6 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$JDK/bin/java" -cp $TESTS/open-access.jar:"$JSON_JAR" org.agentos.audio.AudioHomeRequestsTestKt
 # Real source selection, configuration callbacks and PCM mixing on a scripted audio system.
 REC=system/audio-engine/src/org/agentos/audio
-"$KOTLINC" system/audio-engine/tests/recording-inputs/*.kt "$REC"/Recording{Session,Events,Monitor,Inputs,Index,Recall,Policy,Timeline,Asr}.kt "$REC/SpeechSlices.kt" \
+"$KOTLINC" system/audio-engine/tests/recording-inputs/*.kt "$REC"/Recording{Session,Events,Monitor,Inputs,Index,Recall,Policy,Timeline,Asr,Metrics}.kt "$REC/SpeechSlices.kt" \
   -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d "$TESTS/recording-inputs.jar"
 "$JDK/bin/java" -cp "$TESTS/recording-inputs.jar:$JSON_JAR" org.agentos.audio.TestKt

@@ -633,3 +633,13 @@ FLAG_SECURE. Both views and trusted recording/* commands use the same
 capture status, journal and segment index. History, configuration and
 mutations other than stop or pause require an interactive unlocked device.
 See the installed taku-open-access skill for commands and limitations.
+
+A stopped, unlocked owner may enable diagnostics or discardOnStop for a
+test. Start confirmation explicitly discloses each active option. The
+trusted status response can include the current run's bounded in-memory
+meter (120 seconds of PCM levels and 20 segment summaries), even while
+locked. It exposes neither transcripts nor playable content. Disposal
+is authorized before capture and restricted to marked segments. Stop
+finishes the current segment and deletes marked audio and sidecars. On
+process loss the next index recovery cleans up abandoned test files.
+A generic delete or history request still requires unlock.

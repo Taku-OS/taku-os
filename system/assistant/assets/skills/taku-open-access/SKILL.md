@@ -225,3 +225,16 @@ Coverage includes windowMs, transcribedMs, silenceMs, pendingMs and missingMs
 before truncation. Missing time has no retained capture. Pending includes
 unresolved speech and stalled or unavailable processing. Silence is estimated.
 The call source may represent local audio alone. No speaker identities are known.
+
+For a consented device test, `recording/configure` accepts two more
+booleans while stopped. Both default to false. `diagnostics` enables a
+volatile meter for that run. `discardOnStop` marks this run's segments
+and transcripts for deletion on Stop or next archive recovery. The Start
+dialog shows both choices. Settings are process-local. With diagnostics
+enabled, `recording/status` with `{"metrics":true}` includes metrics or
+null if unavailable. This trusted status call works while locked. It
+contains counters, the last 120 one-second pre-encoder RMS and peak values
+and the last 20 close summaries, without archive IDs, client names or
+text in metrics. Deduplicate by second and number respectively. Check
+finishing before reinstalling. Archive history and transcript reads
+remain unlock-only. Unattended tests cannot retrieve audio via this API.

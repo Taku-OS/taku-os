@@ -37,8 +37,9 @@ internal class RecordingIndex(private val root: File) {
     init { check(root.isDirectory || root.mkdirs()) }
 
     @Synchronized
-    fun begin(startedAt: Long, source: String = "ambient", route: String = "mic"): Pending {
+    fun begin(startedAt: Long, source: String = "ambient", route: String = "mic", disposable: Boolean=false): Pending {
         val id = UUID.randomUUID().toString()
+        if (disposable) check(file(id,".discard").createNewFile())
         return Pending(id, startedAt, file(id, ".partial"), source, route).also { recall.begin(it) }
     }
 
@@ -66,6 +67,8 @@ internal class RecordingIndex(private val root: File) {
 
     @Synchronized
     fun recover() {
+        // Never restart capture. Complete only deletions explicitly authorized at Start.
+        discardMarked()
         // A process restart has no active encoder or transcription jobs.
         root.listFiles().orEmpty().forEach { f ->
             if (f.name.endsWith(".partial") || f.name.endsWith(".json.tmp") || f.name.endsWith(".recall.tmp")) f.delete()
@@ -122,12 +125,23 @@ internal class RecordingIndex(private val root: File) {
         return next
     }
 
+    @Synchronized fun discardMarked(): Boolean {
+        var ok=true
+        val files=root.listFiles() ?: return false
+        for (marker in files.filter { it.name.endsWith(".discard") }) {
+            if (!runCatching { delete(marker.name.removeSuffix(".discard")) }.getOrDefault(false)) ok=false
+        }
+        return ok
+    }
+
     @Synchronized
     fun delete(id: String): Boolean {
         val audio = audioFile(id)
         if (!recall.remove(id)) return false
         if (audio.exists() && !audio.delete()) return false
-        return !metadata(id).exists() || metadata(id).delete()
+        if (metadata(id).exists() && !metadata(id).delete()) return false
+        val marker=file(id,".discard")
+        return !marker.exists() || marker.delete()
     }
 
     @Synchronized
