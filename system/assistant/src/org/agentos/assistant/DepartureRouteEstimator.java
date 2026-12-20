@@ -82,7 +82,7 @@ final class DepartureRouteEstimator implements RouteEstimateProvider {
     private static String https(String address) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setConnectTimeout(6000); connection.setReadTimeout(6000); connection.setInstanceFollowRedirects(false);
-        connection.setRequestProperty("User-Agent", "TakuOS-Departure/1.0 (https://github.com/haiproai/taku-os)");
+        connection.setRequestProperty("User-Agent", "TakuOS-Departure/1.0 (https://github.com/Taku-OS/taku-os)");
         try {
             if (connection.getResponseCode() != 200) throw new IllegalStateException("DEPARTURE_ROUTE_HTTP_ERROR");
             try (var input = connection.getInputStream()) {

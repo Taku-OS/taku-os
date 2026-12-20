@@ -51,7 +51,8 @@ public final class CalendarChangeObserverJob extends JobService {
                 if (!c.getSystemService(android.os.UserManager.class).isUserUnlocked()) return;
                 // Independent of potentially slow departure geocoding/routing and its configuration.
                 try { CalendarEventSource.scan(c); }
-                finally { retry = CalendarChangeEventPublisher.scan(c, reason); }
+                catch (RuntimeException failure) { android.util.Log.w(DepartureCoordinator.TAG, "CalendarEventSource scan failed", failure); }
+                retry = CalendarChangeEventPublisher.scan(c, reason);
                 request(c, DEPARTURE, reason);
             } finally { jobFinished(params, retry); }
         });

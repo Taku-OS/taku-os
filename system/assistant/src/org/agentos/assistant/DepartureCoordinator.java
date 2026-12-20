@@ -67,7 +67,11 @@ final class DepartureCoordinator {
             Map<Long, CalendarChangeTracker.Event> current = CalendarChangeTracker.snapshot(read(c, now), now);
             Map<Long, CalendarChangeTracker.Event> before = new TreeMap<>();
             JSONArray snapshot = saved.optJSONArray("snapshot");
-            if (snapshot != null) for (int i = 0; i < snapshot.length(); i++) { var e = event(snapshot.getJSONObject(i)); before.put(e.eventId(), e); }
+            if (snapshot != null) for (int i = 0; i < snapshot.length(); i++) {
+                var e = event(snapshot.getJSONObject(i));
+                // Passage of time is not cancellation; drop already-started events from the prior baseline.
+                if (e.start() > now) before.put(e.eventId(), e);
+            }
             JSONArray changes = new JSONArray();
             for (var change : CalendarChangeTracker.diff(snapshot == null ? null : before, current)) {
                 var e = change.after() == null ? change.before() : change.after();
@@ -83,7 +87,7 @@ final class DepartureCoordinator {
             List<String> ids = new ArrayList<>(); entries.keys().forEachRemaining(ids::add);
             for (String id : ids) if (!enabled || !current.containsKey(Long.parseLong(id))) {
                 cancel(c, Long.parseLong(id));
-                try { delivery.retract(Long.parseLong(id)); entries.remove(id); prefs(c).edit().remove("dismiss." + id).apply(); }
+                try { delivery.retract(Long.parseLong(id)); entries.remove(id); prefs(c).edit().remove("dismiss." + id).commit(); }
                 catch (Exception failure) { entries.getJSONObject(id).put("error", code(failure)); retry = true; }
             }
             if (enabled) for (var e : current.values()) {
@@ -102,7 +106,7 @@ final class DepartureCoordinator {
                         }
                         cancel(c, e.eventId());
                         entry.remove("route"); entry.remove("bus"); entry.remove("notified"); entry.remove("dismissed");
-                        prefs(c).edit().remove("dismiss." + id).apply();
+                        prefs(c).edit().remove("dismiss." + id).commit();
                     }
                     entry.put("event", json(e)).put("generation", generation).put("bufferMinutes", buffer);
                     if (DeparturePlanner.remainsDismissed(changed, prefs(c).getBoolean("dismiss." + id, false) || entry.optBoolean("dismissed"),
