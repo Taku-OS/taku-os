@@ -81,7 +81,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **本机环回令牌** `TAKU_PROXY_RELAY_TOKEN` | `TakuAuthManager` / `taku_broker`（登录激活时） | 存 `taku-credentials.json`（`0600`）+ 投影至私有 `providers.json`；传 `Bearer` 或 `x-api-key` | `iptables` + `TakuProxyRelay`（`:3426`） | `uid 0\|1000` 过滤 + 协议白名单取头 + `MessageDigest.isEqual` 常量时间比对 | `Logout` / `expired` / 重启重连即生成新随机值并清零旧内存 |
 | **跨进程 IPC 通道**（`taku_broker` ↔ `TakuAuthManager`） | Linux 内核凭证 + `org.agentos.assistant` | 抽象域 `LocalServerSocket`；内存返回短期 `access_token` | `TakuAuthManager` Socket 服务端 | `SO_PEERCRED` 校验 `uid == 0 \|\| uid == 1000`，仅吐出短期 `access_token` | 进程随生命周期回收；永不向 Broker 暴露 `refresh_token` |
-| **登录期凭据**（`sb_publishable_*` / PKCE `state`、`code_verifier`） | `auth.taku.ai` 配置 + `TakuAuthManager` | `apikey` Header；PKCE 参数仅存系统内存 `ConcurrentHashMap`（10 分钟 TTL） | `auth.taku.ai` + `TakuAuthManager` 深链回调入口 | 严格校验回调 scheme/host/path、`state` 常量时间比对、`S256` PKCE 换取与 `GET /auth/v1/user` 身份复核 | `state`/`code_verifier` 单次消费即焚 |
+| **登录期凭据**（`sb_publishable_*` / PKCE `code_verifier`） | `auth.taku.ai` 配置 + `TakuAuthManager` | `apikey` Header，内存中仅保留当前尝试的 verifier，有效期 10 分钟 | `auth.taku.ai` + `TakuAuthManager` 深链回调入口 | 校验回调 scheme/host/path、`S256` PKCE 换取、`GET /auth/v1/user` 身份复核及保存前的尝试校验 | 成功、取消、过期或被替换时清除。拒绝和换取失败时保留，详见 2.3.3 |
 | **云端会话令牌** `access_token` / `refresh_token` | `auth.taku.ai`（Supabase GoTrue） | `session.enc`（`AndroidKeyStore` AES-256-GCM 密文）；出站仅走 `Authorization: Bearer <access_token>` | `worker.taku.ai` 公共 AI Gateway | 以 GoTrue `GET /auth/v1/user` 为最终权威验证源（网关辅以 15s 缓存） | 单飞提前 5min 刷新 + `401` 强制重刷；仅 `400 invalid_grant` 吊销会话 |
 
 #### 2.3.1 本机环回令牌 `TAKU_PROXY_RELAY_TOKEN`（Magpie `:3425` → `TakuProxyRelay :3426`）
