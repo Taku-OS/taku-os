@@ -121,3 +121,84 @@ The denial occurs before parsing the request or clearing Binder identity.
 
 Home Assistant (`org.agentos.agent.home-assistant`) methods require UID 0/1000/2000 or platform-signature trust. Ordinary app scope grants do not authorize shared Home session reads or actions. Character confirmation requires the visible user action; its API returns `USER_CONFIRMATION_REQUIRED`.
 `assistant/live-wake` is the Hey Taku hand-off: only the platform-signed Taku Audio (`org.agentos.audio`) may call it, so every other caller, root and shell included, gets `PERMISSION_DENIED`. To start Live Talk yourself, use the Live Talk methods; to turn wake listening on or off, use Taku Audio's `configureWake` and `wakeControl` (taku-system-ai-settings skill).
+
+### Local recordings (Taku Audio)
+
+Use `content call --uri content://org.agentos.audio.open-access --method METHOD --arg 'JSON'`.
+The response has the standard `ok`, `result` or `code` fields.
+
+- `recording/status`: `{}`; enabled, recording, pause reason and configuration.
+- `recording/start`: `{}`; opens the local owner confirmation screen, returning
+  `CONFIRM_ON_DEVICE`. Do not simulate the confirmation.
+- `recording/pause`, `recording/resume`, `recording/stop`: `{}`.
+- `recording/configure`: e.g. `{"segmentSeconds":300,"maxBytes":524288000,"vad":false}`.
+  Segment range 60–900 seconds; 10–2048 MiB; optional local speech labels retain silence.
+  Automatic transcription is disabled; do not set `autoTranscribe:true`.
+- `recording/list`: optional `from`, `until` (epoch milliseconds), `offset`,
+  `limit` (1–100), returning metadata without transcript text.
+- `recording/read`: `{"segmentId":"UUID"}`, returns metadata and transcript if present.
+- `recording/transcribe`: `{"segmentId":"UUID","language":"zh-CN"}` (or `en-US`);
+  asynchronous local transcription, read the segment again to see completion.
+- `recording/delete`: `{"segmentId":"UUID"}`.
+
+`PERMISSION_DENIED` for ordinary third-party callers; `UNLOCK_REQUIRED` when
+locked for all content access and start/resume/configure/delete. Stop and Pause
+remain available without revealing archive history. `INVALID_ARGUMENT`,
+`NOT_FOUND`, `MODEL_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, and `RESOURCE_BUSY`
+report invalid parameters, missing data/models, or temporary contention.
+
+Read the same timeline shown by the notification and 查看录音时间线.
+
+```sh
+AUDIO=content://org.agentos.audio.open-access
+content call --uri "$AUDIO" --method recording/status --arg '{}'
+content call --uri "$AUDIO" --method recording/events --arg '{"since":0,"limit":50}'
+content call --uri "$AUDIO" --method recording/visualiser --arg '{}'
+```
+
+- Status returns enabled, recording, manuallyPaused, lastStopReason, reason,
+  source (starting, ambient, call, gap, paused or off), context (ambient,
+  cellular, communication or live when known), route, silenced (any input),
+  rms and peak (PCM16 magnitude, 0–32768), segmentSeconds, maxBytes, vad
+  and autoTranscribe. Unlocked clients contain uid, package, source (Android
+  source integer) and silenced. Unknown identities can be -1 or empty.
+- Events are oldest first. Pass the returned next as the exclusive since
+  cursor (nonnegative integer, default 0), limit 1–100 (default 50). Continue
+  while more is true. latest is the high-water mark. truncated means older
+  entries rotated out. Invalid parameters return INVALID_ARGUMENT. The log
+  reserves 2 MiB of the configured cap, so available history varies.
+- Each entry contains seq, at (epoch ms) and type. Look for started, paused,
+  resumed, stopped, sourceChanged (from, to, context, route, reason), gap,
+  recovered, silenced, unsilenced, clientJoined/Left (client), mode, battery,
+  thermal, powerSave, doze, error, signalRestored and optional speech.
+  segmentOpened/Closed include segmentId, source, route, startedAt, durationMs
+  and sizeBytes. List/read return source and route. level entries summarize
+  about five seconds or a shorter interval at a change, with rms, peak,
+  localPeak, callPeak and durationMs. No transcripts or raw audio in events.
+- visualiser returns OPEN_REQUESTED. If background launch is blocked, open
+  the notification or Taku Audio → Recordings. Events and visualiser require
+  unlock. User confirmation remains mandatory for start. Never automate it.
+- A call label indicates context. mic means local only. playback is an
+  eligible UID’s communication output. mic+playback mixes it with the local
+  mic. voiceCall requests both cellular directions, mic+voiceCall also has
+  a local fallback, downlink and uplink request individual directions, and
+  mic+downlink mixes local and incoming. Platform delivery can be silent or
+  incomplete. Audio mode alone does not identify a peer. Live is inferred
+  from the Agent's communication microphone. Zero levels cannot prove mute.
+- Battery, saver and competing clients do not pause recording. Temporary
+  input loss opens a gap. Manual pause requires resume. Disabled
+  notifications and process death stop capture. PROCESS_LOST marks an unfinished log on next open. Recording
+  remains off on restart. Never copy transcripts into Memory automatically.
+
+- Local recording starts on owner confirmation even while the configuration
+  broker is unreachable. Status shows configState (off, connecting, available,
+  unavailable or disabled), configError (stage and failure code or null),
+  configFailures (run total) and configBlocked. An unavailable broker alone
+  does not predict a gap. A positive system or voice disable causes a
+  POLICY_DISABLED gap until both are confirmed enabled, even across a
+  disconnect. Manual pause still takes precedence.
+- Events include configUnavailable (first failure, then at most once per
+  30 seconds), configRecovered, configDisabled and configEnabled. Each
+  carries reason, count and blocked. FIRST_FRAME_EOF means the connection
+  closed before any snapshot. STREAM_TIMEOUT means the heartbeat stopped.
+  Neither identifies the underlying broker exception.

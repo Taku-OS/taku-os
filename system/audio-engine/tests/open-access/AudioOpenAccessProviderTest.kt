@@ -50,6 +50,11 @@ fun main() {
         check(call(thirdParty, arg).getString("code") == "PERMISSION_DENIED") { "credential change refused: $arg" }
     check(EngineConfig.requests.size == writes) { "refused credential changes reach nothing" }
 
+    check(call(thirdParty, "{}", "recording/status").getString("code") == "PERMISSION_DENIED")
+    for (uid in listOf(0, 1000, 2000, platform)) {
+        check(!call(uid, "{}", "recording/status").getJSONObject("result").getBoolean("recording"))
+    }
+
     // Shell, system and platform-signed callers do not need the Permission Center.
     permissions.allowed = false
     permissions.checks.clear()

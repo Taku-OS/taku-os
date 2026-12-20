@@ -164,7 +164,7 @@ internal class WakeController(private val context: Context, private val host: Ho
         session = sessions, call = call, recording = recording || silenced, locked = locked)
 
     private fun readRecording(configs: List<AudioRecordingConfiguration>) {
-        recording = WakeYield.recording(configs.map { WakeYield.Recording(it.clientAudioSessionId, it.isClientSilenced) }, listener?.session ?: 0)
+        recording = WakeYield.recording(configs.map { WakeYield.Recording(it.clientAudioSessionId, it.isClientSilenced) }, listener?.session ?: 0, RecordingInputs.ambientSession)
     }
 
     private fun reconcile() {

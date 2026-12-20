@@ -258,6 +258,11 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^system/audio\-engine/rom\-input\-lock\.json$''']
 regexes = [
+
+    # SHA-256 of AudioOpenAccessProvider.kt and RecordingAccess.kt in the opt-in recording ROM lock.
+    '''^a72f38e0a7336e75a21cccf3ab1f2835992548c1277f9dad5e5e654ee9307cf7$''',
+    '''^84decb32be3095fb87f4d01a37b8e60d598b5d01aff307385f46a8607bc45718$''',
+    '''^a85a241048b308f9dafd1ad2a92e85ea041bceb07354aad45836a278ac9b033a$''',
     '''^5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e$''',
     '''^82fc838d0af035e561598c80c010d7399328a010039dedf4abb646e7ef06b0d3$''',
     '''^84794c45a621741b555e1153042251cc4faad5b33cade583dd057ea3e8c964e4$''',

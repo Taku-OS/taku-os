@@ -353,12 +353,12 @@ internal object WakeYield {
     class Recording(val session: Int, val silenced: Boolean)
 
     /**
-     * Another client records: any configuration that is not the listener's own recorder ([own], 0 when
+     * Another client records: ignore only the healthy opt-in [ambient] input and listener ([own], 0 when
      * it has none), or the listener's own one silenced because another client took the microphone.
      * The engine's own Live and dictation recorders also count, but a running session reports `live` first.
      */
-    fun recording(configs: List<Recording>, own: Int): Boolean =
-        configs.any { own == 0 || it.session != own || it.silenced }
+    fun recording(configs: List<Recording>, own: Int, ambient: Int = 0): Boolean =
+        configs.any { it.silenced || it.session <= 0 || (it.session != own && it.session != ambient) }
 }
 
 /**

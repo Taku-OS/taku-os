@@ -50,7 +50,10 @@ class EntryPointSecurityTest(unittest.TestCase):
         # the listener holds no app wake lock (AudioFlinger keeps the CPU up while it records).
         requested = {p.get(ANDROID + 'name') for p in self.engine.findall('uses-permission')}
         self.assertNotIn('android.permission.RECEIVE_BOOT_COMPLETED', requested)
-        self.assertNotIn('android.permission.WAKE_LOCK', requested)
+        self.assertIn('android.permission.WAKE_LOCK', requested)
+        sources = ROOT / 'system/audio-engine/src/org/agentos/audio'
+        self.assertEqual([p.name for p in sources.glob('*.kt') if 'newWakeLock(' in p.read_text()],
+                         ['RecordingCapture.kt'])
         actions = {a.get(ANDROID + 'name') for a in self.engine.iter('action')}
         self.assertNotIn('android.intent.action.BOOT_COMPLETED', actions)
 
@@ -88,12 +91,30 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertNotIn('android.permission.WRITE_SECURE_SETTINGS', requested)
         policy = ET.parse(ROOT / 'system/audio-engine/permissions/org.agentos.audio.xml').getroot()
         privileged = {p.get('name') for p in policy.iter('permission')}
-        self.assertEqual(len(privileged), 8)
+        self.assertEqual(len(privileged), 9)
+        self.assertIn("android.permission.CAPTURE_VOICE_COMMUNICATION_OUTPUT", privileged)
         self.assertIn('android.permission.REAL_GET_TASKS', privileged)
         self.assertLessEqual(privileged, requested)
         # Screen-share masking follows the keyguard at once, including on builds where this permission is privileged.
         self.assertIn('android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE', requested)
         self.assertIn('android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE', privileged)
+
+    def test_recording_requires_local_service_and_confirmation(self):
+        service = self.component('service', '.RecordingService')
+        self.assertEqual(service.get(ANDROID + 'exported'), 'false')
+        self.assertEqual(service.get(ANDROID + 'foregroundServiceType'), 'microphone')
+        self.assertEqual(self.component('activity', '.RecordingActivity').get(ANDROID + 'exported'), 'false')
+        self.assertEqual(self.component("activity", ".RecordingVisualiserActivity").get(ANDROID + "exported"), "false")
+
+    def test_recording_foreground_promotion_precedes_cancelled_consent_guard(self):
+        source = (ROOT / 'system/audio-engine/src/org/agentos/audio/RecordingCapture.kt').read_text()
+        start = source.split('override fun onStartCommand', 1)[1].split('private fun action(', 1)[0]
+        # No action is the startForegroundService path, unlike the notification's ordinary service actions.
+        fgs = start.split('if (started) return START_NOT_STICKY', 1)[1]
+        promotion = fgs.index('startForeground(ID, notification()')
+        self.assertLess(promotion, fgs.index('if (!RecordingCapture.isCurrent(token)'))
+        self.assertLess(promotion, fgs.index('stopSelf()'))
+        self.assertLess(fgs.index('if (!RecordingCapture.isCurrent(token)'), fgs.index('RecordingCapture.run('))
 
     def test_capture_bridges_are_not_an_unprotected_promotion_entry(self):
         self.assertEqual(self.component('activity', '.LiveProjectionActivity').get(ANDROID + 'exported'), 'false')

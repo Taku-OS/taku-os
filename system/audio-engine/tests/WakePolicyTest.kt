@@ -175,6 +175,9 @@ fun main() {
     // Yield inputs.
     check((1..6).all(WakeYield::call) && !WakeYield.call(0) && !WakeYield.call(-1), "ringtone, call, communication, screening and redirects")
     val own = WakeYield.Recording(41, false)
+    check(!WakeYield.recording(listOf(own, WakeYield.Recording(62, false)), 41, 62), "healthy ambient archive coexists with wake")
+    check(WakeYield.recording(listOf(WakeYield.Recording(62, true)), 0, 62), "a silenced archive still blocks wake")
+    check(WakeYield.recording(listOf(own, WakeYield.Recording(77, false)), 41, 62), "external capture still blocks wake")
     check(!WakeYield.recording(listOf(own), 41), "the listener's own recorder is not another app")
     check(WakeYield.recording(listOf(own, WakeYield.Recording(77, false)), 41), "another client records")
     check(WakeYield.recording(listOf(WakeYield.Recording(41, true)), 41), "the listener was silenced: someone else took the microphone")

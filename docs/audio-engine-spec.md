@@ -335,7 +335,7 @@ The Audio Engine returns the effective `profileId` with the session ID. The Agen
 
 **Settings.** Taku Audio → Hey Taku has two switches, the same broker setting Agents use: "Listen for 'Hey Taku'" (`wake.enabled`, default off) and "Also when locked" (`wake.allowWhenLocked`, default on). There is no wake-word choice: the engine always recognises the English and Chinese pronunciations ("Hey Taku" and "嘿 Taku", several readings each, `WakeKeywords`). The broker stores `wake: {enabled, allowWhenLocked}` in `audio-settings.json`; `audioRevision` changes only on a real change, and a damaged value reads as the restrictive one (off, not when locked). The actions are `configureWake {enabled?, allowWhenLocked?}` (at least one boolean field; a missing, extra or non-boolean field is `INVALID_ARGUMENT`) and `wakeControl {mode:"pause"|"resume"|"stop"}`, the notification's buttons. `pause` holds listening until `resume`; `stop` holds it until the setting is turned on again (`configureWake {enabled:true}`, also when it already is) or the phone restarts. Pause and Stop are engine state in device-protected storage, keyed to `Settings.Global.BOOT_COUNT`; they are never broker settings. Turning listening on needs microphone and notification permission; the Taku Audio page asks for both. `configureWake {enabled:true}`, `configureWake {allowWhenLocked:true}` and `wakeControl {resume}` need a trusted caller (UID 0/1000/2000, platform-signed) or the Taku Audio page; an app with a `taku.control` grant may only send `enabled:false`, `allowWhenLocked:false`, `pause` or `stop`, and anything else is `PERMISSION_DENIED`. The snapshot reports `wake: {enabled, allowWhenLocked, state, blockedReason}`: `state` is the engine's live runtime state `off|listening|paused|stopped|blocked`, `blockedReason` is null or `permission|models_unavailable|call|recording|live|locked|unsupported` (`unsupported`: System AI or the Taku Audio voice switch is off). `off` with `enabled:true` means listening has not started in this boot yet.
 
-**Listening.** Recognition runs only on the device: `VOICE_RECOGNITION` capture, Silero VAD (`vad/silero_vad.onnx`, MIT) and the sherpa-onnx bilingual Zipformer keyword spotter (`kws/`, Apache-2.0, `models/KWS-NOTICE.md`). Nothing goes to the network before a hit. A reader thread at audio priority copies 32 ms windows into a bounded queue; an inference thread runs VAD and decodes keywords only during near-field speech and a short tail. The engine runs as a microphone foreground service with a public notification that offers Pause/Resume and Stop; its PendingIntents are explicit and immutable, to the engine's own service. The listener yields the microphone during phone and VoIP calls (`AudioManager` modes ringtone to communication redirect), while another client records (`getActiveRecordingConfigurations`, excluding the listener's own recorder; a silenced listener also yields), while any engine session runs (Live, dictation, reading, translation), and while the keyguard is locked when `allowWhenLocked` is false; it resumes when they end. All of this is event driven on the engine's `audio-wake` thread (mode, recording, keyguard and session callbacks); nothing polls and nothing runs on the main looper. There is no Doze allowlist and no app wake lock: while the recorder runs AudioFlinger holds its own wake lock, and a yielding listener has nothing to keep awake. The model files are checked until they are found once in the process (they ship read-only with the ROM); with listening off the settings snapshot reads neither models nor permissions.
+**Listening.** Recognition runs only on the device: `VOICE_RECOGNITION` capture, Silero VAD (`vad/silero_vad.onnx`, MIT) and the sherpa-onnx bilingual Zipformer keyword spotter (`kws/`, Apache-2.0, `models/KWS-NOTICE.md`). Nothing goes to the network before a hit. A reader thread at audio priority copies 32 ms windows into a bounded queue; an inference thread runs VAD and decodes keywords only during near-field speech and a short tail. The engine runs as a microphone foreground service with a public notification that offers Pause/Resume and Stop; its PendingIntents are explicit and immutable, to the engine's own service. The listener yields the microphone during phone and VoIP calls (`AudioManager` modes ringtone to communication redirect), while another client records (`getActiveRecordingConfigurations`, excluding the listener and the engine’s healthy ambient recording session; a silenced listener also yields), while any engine session runs (Live, dictation, reading, translation), and while the keyguard is locked when `allowWhenLocked` is false; it resumes when they end. All of this is event driven on the engine's `audio-wake` thread (mode, recording, keyguard and session callbacks); nothing polls and nothing runs on the main looper. The wake-word listener uses no Doze allowlist or app wake lock. While the recorder runs AudioFlinger holds its own wake lock, and a yielding listener has nothing to keep awake. The model files are checked until they are found once in the process (they ship read-only with the ROM); with listening off the settings snapshot reads neither models nor permissions.
 
 **After a hit.** The engine plays its start cue and stops spotting. The same recorder keeps capturing what follows the keyword (PCM16 16 kHz mono, at most 8 s) under a new random `wakeId`. The spotter reports a keyword a few hundred ms after it ends, so the capture starts with the last 640 ms before the hit (which may hold the keyword's tail); that part does not count toward the 300 ms of speech that turn the capture into a request; the capture can be claimed once and expires 10 s after the hit. The engine calls `content://org.agentos.agent.home-assistant` method `assistant/live-wake` with `{"wakeId":"<uuid>","locked":<keyguard locked>}`; Taku Agent accepts it only from the platform-signed `org.agentos.audio` UID. If the call fails or Taku Agent answers anything but `ok:true` (for example `VOICE_BUSY`), the engine drops the capture, logs a content-free line and goes back to listening. The engine never opens a provider session itself.
 
@@ -554,3 +554,61 @@ fal uses manually configured keys in Taku AI and direct device Kotlin adapters. 
 - Android materials checked: 2026-10-26. Official documentation describes platform constraints; actual support still needs matching TakuOS builds/device acceptance.
 
 Public request schema under implementation: [audio.schema.json](../spec/audio.schema.json). Current Kotlin clients support both typed AudioRequest and JSON open forms; request/chunk deduplication retains the latest 32 sessions/chunks within one connection identity, without promising replay across disconnects or indefinite retention.
+
+### Local recording (opt-in, microphone foreground service)
+
+Taku Audio → Recordings opens the local confirmation screen. Recording is off
+on process startup/reboot; only an unlocked user's explicit Start confirmation
+can activate it. A non-exported microphone FGS with a public notification
+provides Pause/Resume/Stop without exposing history or transcript content.
+The timeline switches between ambient, call, gap and explicit pause. Power
+saver, low battery, Doze and competing clients are observations. Only a
+manual resume clears a user pause. Unavailable inputs or a recoverable
+recording error open a gap. Input recovery is automatic. Lost notification
+permission or service death ends the session. Process loss is marked on the
+next log open. There is no boot restart.
+
+Owner confirmation authorizes local capture immediately. The optional
+configuration stream can suspend that run when a valid authenticated snapshot
+has enabled=false or audioEnabled=false. POLICY_DISABLED holds until a
+snapshot enables both switches. Losing contact cannot clear that veto. A
+missing, late or unreadable snapshot by itself leaves capture running. This
+rule applies only to the local archive. Wake, remote providers and credential
+access retain their existing authorization checks.
+
+The engine retries a broken subscription after 1.5 seconds. Read timeouts
+are 5 seconds for the first frame and 30 seconds thereafter, allowing for
+the 10-second heartbeat. EngineConfig warnings give the channel, fixed
+failure code and cumulative count at most once per channel per 30 seconds.
+The visualiser uses recording/status and the same configUnavailable,
+configRecovered, configDisabled and configEnabled events as trusted clients.
+No request, broker payload or exception text is logged.
+
+Ambient uses VOICE_RECOGNITION. Cellular capture requests VOICE_CALL with
+downlink, uplink and local mic fallbacks. A successful open cannot establish
+which legs the telephony HAL supplies. For communications, including an Agent
+VOICE_COMMUNICATION input, a passive player mix selects one independent
+application UID and USAGE_VOICE_COMMUNICATION. This requires effective
+CAPTURE_VOICE_COMMUNICATION_OUTPUT and MODIFY_AUDIO_ROUTING. System capture
+opt-out, ambiguous targets, hardware routes and other playback usages can
+leave only the local mic. Local PCM need not match the transmitted uplink.
+The recording mix never redirects or injects. The translation driver's
+active redirection remains separate. Route or context changes seal the
+segment. The microphone stays open across normal transitions. Two seconds
+of microphone buffering can cover short codec stalls. Independent capture
+clocks, permission checks, hardware and Android callbacks preclude a
+sample-perfect handoff guarantee.
+
+The private AAC/M4A archive is mono 16 kHz at 32 kbps, oldest first eviction.
+Defaults are 300 seconds and 500 MiB, configurable from 60–900 seconds and
+10–2048 MiB. The cap reserves 2 MiB for rotating event chunks. Optional
+local Silero VAD now labels speech while retaining all samples. Local
+transcription remains explicit. Configuration is process-local.
+
+The timeline opens from the notification or Recordings. Tap the scale to
+switch between three hours and six minutes. The summary screen is capturable
+while unlocked and omits identifiers and transcripts. The library retains
+FLAG_SECURE. Both views and trusted recording/* commands use the same
+capture status, journal and segment index. History, configuration and
+mutations other than stop or pause require an interactive unlocked device.
+See the installed taku-open-access skill for commands and limitations.
