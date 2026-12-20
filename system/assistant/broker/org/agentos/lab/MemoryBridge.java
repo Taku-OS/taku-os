@@ -7,6 +7,7 @@ import java.util.concurrent.*;
 /** Read-only memories and accepted suggestions use the existing native runtime and TaskBroker queue. */
 final class MemoryBridge {
  static JSONObject provider(String method,JSONObject params)throws Exception{
+  if(method.equals("context"))return MemoryProviderClient.context(params);
   String output=command("/system/bin/content","call","--user","0","--uri","content://org.agentos.memory","--method",method,"--arg",params.toString());
   int start=output.indexOf("result="),end=output.lastIndexOf("}]");
   if(start<0||end<start)throw new IOException("Taku Memory service is unavailable");
@@ -42,6 +43,29 @@ final class MemoryBridge {
     return SystemAi.memory(override,state.toString(),p.getJSONObject("questions"));
    }
    case "chatsSwitch":TakuChatMemory.switched(p.getBoolean("on"),p.optLong("generation",-1));return new JSONObject();   // Taku Memory's conversation switch, told on change and by maintenance.
+   case "compareInvitation":{
+    // Only a live reservation in Memory can supply data. Never queue raw notifications on disk.
+    String token=p.getString("token");
+    JSONObject request=new JSONObject().put("token",token);
+    MemoryGen.worker.execute(()->{
+     JSONObject reply=new JSONObject();
+     try{
+      JSONObject route=MemoryProviderClient.call("invitationModel",request.toString());
+      if(!route.has("model"))return;
+      String choice=route.getString("model");
+      JSONObject out=MemoryGen.run("invitation",()->{
+       JSONObject in=MemoryProviderClient.call("invitationInput",request.put("model",choice).toString());
+       if(!in.has("input"))throw new CancellationException("Invitation withdrawn");
+       return in.getString("input");
+      },choice);
+      reply.put("selection",new JSONObject(out.getString("final"))).put("model",out.getString("model"));
+     } catch(CancellationException withdrawn){return;}
+     catch(Exception unavailable){ /* Deliver an explicit failed decision, never an inferred conflict. */ }
+     try{MemoryProviderClient.call("invitationResult",request.put("result",reply).toString());}
+     catch(Exception gone){System.err.println("Memory invitation reservation no longer available");}
+    });
+    return new JSONObject().put("accepted",true);
+   }
    case "generate":{
     // Graph/board organization accepts only reserved-batch tokens. Broker reads evidence; work is asynchronous and returns to Memory's root interface.
     String token=p.getString("token"),kind=p.getString("kind");

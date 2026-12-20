@@ -8,6 +8,8 @@ public final class MemoryMaintenance extends JobService {
   s.ensureKeywordIndex();   // Keyword search index added in 0.16; a no-op once it exists.
   try{s.ensureVectors();}catch(Exception ignored){}
   long now=s.now(); // Release builds use the system clock; isolated debug tests can advance the existing test clock.
+  ScheduleDecisions.prune(s.getWritableDatabase(),now);
+  s.decisions.signal();
   ProactiveNotice.tidyLater(this,s,now);   // Home cards: retract expired items and read reactions without waiting for nightly organization.
   if(s.prefs.getBoolean("autoOrganize",true)&&organizeDue(s,now))Organizer.start(this,0);}finally{jobFinished(p,false);}},"memory-retention").start();return true;}
  /** Nightly at 23:00; if that hour was missed (phone off, asleep, offline) at the next chance after it. A delete or correction asks for a rebuild right away. After a failure, wait 30 minutes. */

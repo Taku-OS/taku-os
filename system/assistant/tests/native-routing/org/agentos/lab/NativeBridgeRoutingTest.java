@@ -43,6 +43,39 @@ public final class NativeBridgeRoutingTest {
         awaitReply(server,id);
         check(!server.replies.get(id++).optBoolean("success"),"no source in an agent-only turn");
 
+        MemoryChoice.started(thread,turn,"Please remember Friday evening review");
+        JSONObject slot=new JSONObject().put("zone","America/Los_Angeles")
+                .put("start","2026-12-25T19:00").put("end","2026-12-25T20:00");
+        JSONObject args=new JSONObject().put("text","Friday evening review").put("schedule",slot);
+        MemoryChoice plan=new MemoryChoice(call(id,thread,turn,"memory_remember",args).getJSONObject("params"),true);
+        String preview=plan.card().getJSONObject("arguments").getString("question");
+        check(preview.contains("2026-12-25 19:00") && preview.contains("20:00 America/Los_Angeles"),"show normalized schedule");
+        slot.put("start","2026-12-25T18:00");
+        check(plan.approved(0).getJSONObject("arguments").getJSONObject("schedule").getString("start")
+                .equals("2026-12-25T19:00"),"bind the confirmed time");
+        check(!plan.approved(1).getJSONObject("arguments").getBoolean("allowUse") && plan.approved(2)==null,
+                "schedules respect private and cancel");
+        String previous="I have a product review on December 25 from 7 to 8 pm";
+        String changed=previous.replace("25","26");
+        JSONObject moved=new JSONObject().put("zone","America/Los_Angeles")
+                .put("start","2026-12-26T19:00").put("end","2026-12-26T20:00");
+        MemoryChoice.started(thread,turn,"Move it to this time. "+changed);
+        JSONObject edit=new JSONObject().put("id","m-review").put("revision",1).put("action","edit")
+                .put("previous",previous).put("text",changed).put("schedule",moved);
+        MemoryChoice change=new MemoryChoice(call(id,thread,turn,"memory_manage",edit).getJSONObject("params"),false);
+        JSONObject shown=PhoneAskUser.validate(change.card().getJSONObject("arguments"));
+        check(shown.getString("question").contains("2026-12-26 19:00–20:00 America/Los_Angeles")
+                && shown.getString("summary").contains(previous) && shown.getString("summary").contains(changed),
+                "rescheduling shows both complete quotes and normalized time");
+        check(change.approved(0).getJSONObject("arguments").getJSONObject("schedule").similar(moved)
+                && change.approved(1)==null,"reschedule binds the displayed time or cancels");
+        String longPlan="I have a quarterly product strategy review on December 26 from 7 to 8 pm";
+        MemoryChoice.started(thread,turn,"Remember "+longPlan);
+        JSONObject savePlan=new JSONObject().put("text",longPlan).put("schedule",moved);
+        MemoryChoice longer=new MemoryChoice(call(id,thread,turn,"memory_remember",savePlan).getJSONObject("params"),true);
+        check(PhoneAskUser.validate(longer.card().getJSONObject("arguments")).getString("summary").contains(longPlan),
+                "long quote is displayed unabridged on the save card");
+
         MemoryChoice.started(thread,turn,"记住，我喜欢安静的餐厅");
         NativeBridge.request(server,call(id,thread,turn,"memory_remember",new JSONObject().put("text"," invented ")));
         check(!server.replies.get(id++).optBoolean("success"),"invented quote rejected");

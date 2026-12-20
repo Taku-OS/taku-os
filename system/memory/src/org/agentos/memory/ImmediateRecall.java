@@ -143,11 +143,12 @@ final class ImmediateRecall {
         return items;
     }
 
-    private static JSONObject evidence(Candidate hit) throws Exception {
-        return new JSONObject().put("id", hit.id).put("revision", hit.revision)
+    private JSONObject evidence(Candidate hit) throws Exception {
+        JSONObject item = new JSONObject().put("id", hit.id).put("revision", hit.revision)
                 .put("kind", hit.saved() ? "explicit" : "chat").put("source", hit.source)
                 .put("seenAt", MemoryStore.localTime(hit.created)).put("updatedAt", hit.updated)
                 .put("body", hit.body);
+        return ScheduleMemory.withSchedule(store,item);
     }
 
     static List<Candidate> select(List<Candidate> candidates, String board) {
