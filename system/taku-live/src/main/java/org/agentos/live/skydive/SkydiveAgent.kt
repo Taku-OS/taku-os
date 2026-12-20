@@ -490,6 +490,13 @@ class SkydiveAgent(
                             session.note("The background agent has this task. Its answer will arrive as a message.")
                         }
 
+                        is ScreenCommand.Recall -> {
+                            kind = "recall"
+                            session.recall(action.minutes)
+                            steps += PhoneActionStep(steps.size + 1, "recall", "${action.minutes} min", "ok", backend = session.backend)
+                            session.note("What was said is on its way as a message.")
+                        }
+
                         is ScreenCommand.Home -> {
                             kind = "home"
                             session.note(session.home(action.ask))

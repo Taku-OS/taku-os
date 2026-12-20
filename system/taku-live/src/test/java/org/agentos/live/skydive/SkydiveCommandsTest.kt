@@ -424,6 +424,12 @@ class SkydiveCommandsTest {
         assertEquals("unknown @taku home command", refusal("@taku home tidy"))
         assertFalse(local.needsFrame(json("@taku home move 微信 to page 2")))
 
+        assertEquals(ScreenCommand.Recall(5), local.parse(json("@taku recall")))
+        assertEquals(ScreenCommand.Recall(10), local.parse(json("@taku recall 10")))
+        assertEquals(ScreenCommand.Recall(3), local.parse(json("@taku recall 3 minutes")))
+        assertEquals("@taku recall takes a number of minutes from 1 to 60", refusal("@taku recall 90"))
+        assertEquals("@taku recall takes a number of minutes from 1 to 60", refusal("@taku recall soon"))
+
         assertEquals("@taku open needs an app name", refusal("@taku open"))
         assertEquals("@taku say needs the words to speak", refusal("@taku say "))
         assertEquals("@taku task needs a prompt", refusal("@taku task"))

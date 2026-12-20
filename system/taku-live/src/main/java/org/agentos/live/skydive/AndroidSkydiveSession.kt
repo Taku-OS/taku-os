@@ -62,6 +62,7 @@ import org.agentos.agent.home.assistant.TakuLiveApps
 import org.agentos.agent.home.assistant.TakuLiveDraftModel
 import org.agentos.agent.home.assistant.TakuLiveHome
 import org.agentos.agent.home.assistant.TakuLivePanels
+import org.agentos.agent.home.assistant.TakuLiveRecall
 import org.agentos.agent.home.assistant.TakuLiveTasks
 import org.agentos.agent.home.assistant.TakuLiveVoice
 import org.agentos.agent.home.ui.assistant.WorkingGlowOverlay
@@ -386,6 +387,12 @@ internal class AndroidSkydiveSession(
         val link =
             tasks ?: TakuLiveTasks(app) { update -> notices.trySend("${SkydiveSession.BACKGROUND_AGENT} ${update.text}") }.also { tasks = it }
         link.send(prompt)?.let { throw SkydiveRejected(it) }
+    }
+
+    override suspend fun recall(minutes: Int) {
+        withContext(Dispatchers.Main.immediate) { checkScreen() }
+        val said = withContext(Dispatchers.IO) { TakuLiveRecall(app).last(minutes) }
+        notices.trySend(said)
     }
 
     override suspend fun home(ask: HomeAsk): String {
