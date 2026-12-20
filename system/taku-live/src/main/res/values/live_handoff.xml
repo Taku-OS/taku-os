@@ -139,4 +139,9 @@
     <string name="live_handoff_account_info">Live uses your ChatGPT account and quota. Access depends on your plan. You can change providers in settings.</string>
     <string name="live_handoff_key_info">Live connects to Alibaba Cloud Model Studio. Usage is billed to your account. You can change providers in settings.</string>
     <string name="live_handoff_local_info">Your own computer answers locally without using a cloud quota. You can change providers in settings.</string>
+    <string name="live_handoff_share_disabled">Continue on the computer. Automatic screen sharing is off.</string>
+    <string name="live_handoff_read_only">Allow opening apps in the computer’s device settings, then try again.</string>
+    <string name="live_handoff_no_screen_recording_permission">Allow screen recording on the computer, then try again.</string>
+    <string name="live_handoff_app_open_failed">The computer could not bring that app to the front. Check the app before trying again.</string>
+    <string name="live_handoff_dive_unavailable">Open Live on the computer and try again.</string>
 </resources>

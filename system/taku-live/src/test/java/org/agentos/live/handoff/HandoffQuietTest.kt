@@ -16,6 +16,17 @@ class HandoffQuietTest {
 
     private fun code(state: HandoffState, facts: LiveFacts = LiveFacts()) = state.quiet(facts).code
 
+    @Test fun desktopRefusalsSuggestALocalNextStepWithoutEchoingRemoteText() {
+        assertTrue(refusalText("share_disabled")!!.contains("电脑"))
+        assertTrue(refusalText("read_only")!!.contains("允许打开应用"))
+        assertEquals(refusalText("screen_locked"), refusalText("mac_locked"))
+        assertEquals(refusalText("microphone_off"), refusalText("no_microphone_permission"))
+        assertEquals(refusalText("no_account"), refusalText("account_not_linked"))
+        for (reason in listOf("no_screen_recording_permission", "app_open_failed", "dive_unavailable"))
+            assertNotNull(refusalText(reason))
+        assertNull(refusalText("untrusted message"))
+    }
+
     @Test fun aloneItOnlyDependsOnTheSession() {
         assertEquals("OFF", code(HandoffState()))
         assertEquals("OK", code(HandoffState(), listening))

@@ -139,4 +139,9 @@
     <string name="live_handoff_account_info">Live 使用你的 ChatGPT 帳號和額度，可用性取決於帳號權限。也可以在設定中更換服務。</string>
     <string name="live_handoff_key_info">對話直連阿里雲百煉，依用量從你的帳戶計費。可以在設定中更換服務。</string>
     <string name="live_handoff_local_info">對話由你自己的電腦回答，不消耗雲端額度。可以在設定中更換服務。</string>
+    <string name="live_handoff_share_disabled">電腦未開啟自動共享。請在電腦上繼續。</string>
+    <string name="live_handoff_read_only">請先在電腦的「裝置與設定」允許打開應用程式。</string>
+    <string name="live_handoff_no_screen_recording_permission">請先在電腦上允許錄製螢幕。</string>
+    <string name="live_handoff_app_open_failed">電腦未能打開應用程式。請先在電腦上檢查。</string>
+    <string name="live_handoff_dive_unavailable">請在電腦上打開 Live 後重試。</string>
 </resources>
