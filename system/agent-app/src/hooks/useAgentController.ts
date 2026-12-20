@@ -993,8 +993,9 @@ export function useAgentController() {
     const current = sessionRef.current;
     if (!current?.id || current.taskFailure?.taskId !== taskId) throw new AgentGatewayError('Task changed', 'TASK_FAILURE_CHANGED');
     await callAgent('composer/dismissTask', {threadId: current.id, taskId});
-    if (sessionRef.current?.id !== current.id) return;
-    sidebandRef.current = dismissedSessionRoot(sidebandRef.current);
+    // A refresh during the call may already show a newer task; only the closed one is cleared.
+    if (sessionRef.current?.id !== current.id || sessionRef.current.taskFailure?.taskId !== taskId) return;
+    sidebandRef.current = dismissedSessionRoot(sidebandRef.current, taskId);
     taskRef.current = {};
     const next = retainSessionBlocks(projectSession(sessionRootForDisplay(streamRef.current.state, sidebandRef.current)), sessionRef.current);
     sessionRef.current = next;

@@ -451,10 +451,18 @@ test('closing the failure card drops the failed task from the conversation', () 
   const failed = {thread: {id: 't', turns: []}, native: {ready: true}, task: {id: '123', state: 'failed', published: true},
     request: {prompt: 'Original request'}, runtime: {}};
   assert.equal(projectSession(failed).taskFailure.taskId, '123');
-  const dismissed = dismissedSessionRoot(failed);
+  const dismissed = dismissedSessionRoot(failed, '123');
   assert.equal(projectSession(dismissed).taskFailure, null);
   assert.equal(projectSession(dismissed).taskId, '');
   assert.equal(dismissed.thread, failed.thread);
+});
+
+test('closing an old failure never hides a task published while the close was on its way', () => {
+  const newer = {thread: {id: 't', turns: []}, native: {ready: true}, task: {id: '124', state: 'running', published: true},
+    request: {prompt: 'Next request'}, runtime: {}};
+  const kept = dismissedSessionRoot(newer, '123');
+  assert.equal(kept, newer);
+  assert.equal(projectSession(kept).taskId, '124');
 });
 
 test('restoring a failure prepares only a draft and preserves a newer draft', () => {

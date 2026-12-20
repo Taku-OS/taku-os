@@ -598,7 +598,7 @@ class AgentGatewayProvider : ContentProvider() {
                 .put("knownEmpty", complete && turns != null && turns.length() == 0).put("totalTurns", if (turns == null) 0 else turns.length())
             if (historyError.isNotEmpty()) result.put("historyError", historyError)
         }
-        val taskId = preferences().getString("task-" + threadId, "")!!
+        val taskId = TaskPointers.shown(preferences(), threadId)
         if (java.util.regex.Pattern.matches("[0-9]+", taskId)) {
             val task = File(TaskRuntime.TASKS, taskId)
             val state = File(task, "state.json")

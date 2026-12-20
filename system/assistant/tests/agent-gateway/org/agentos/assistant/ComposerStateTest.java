@@ -42,6 +42,22 @@ public final class ComposerStateTest {
         rejects("INVALID_TASK_ID", () -> AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"\",\"taskId\":\"42\"}"));
         rejects("INVALID_TASK_ID", () -> AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"" + dismissThread + "\",\"taskId\":\"x\"}"));
         rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"" + dismissThread + "\",\"taskId\":\"42\",\"x\":1}"));
+        // Closing failure A while task B is published (here: during A's own state check, between the
+        // pointer check and the commit) leaves B shown, also on the next read.
+        MemoryPreferences pointers = new MemoryPreferences();
+        pointers.edit().putString("task-" + dismissThread, "41").commit();
+        TaskPointers.dismiss(pointers, dismissThread, "41", () -> {
+            pointers.edit().putString("task-" + dismissThread, "42").commit();
+            return true;
+        });
+        check("42".equals(TaskPointers.shown(new MemoryPreferences(pointers), dismissThread)), "task published during a close stays shown");
+        rejects("TASK_FAILURE_CHANGED", () -> TaskPointers.dismiss(pointers, dismissThread, "41", () -> true));
+        TaskPointers.dismiss(pointers, dismissThread, "42", () -> true);
+        check(TaskPointers.shown(pointers, dismissThread).isEmpty(), "the closed failure is no longer shown");
+        rejects("TASK_FAILURE_CHANGED", () -> TaskPointers.dismiss(pointers, dismissThread, "42", () -> true));
+        pointers.edit().putString("task-" + dismissThread, "43").commit();
+        check("43".equals(TaskPointers.shown(pointers, dismissThread)), "a later task is shown after a close");
+        rejects("TASK_FAILURE_CHANGED", () -> TaskPointers.dismiss(pointers, dismissThread, "43", () -> false));
         check(AgentGatewayProtocol.request("composer/write", "{\"threadId\":\"\",\"revision\":\"\",\"text\":\"\"}").length() == 3,
                 "the new slot accepts explicit empty thread, revision and text");
         check(AgentGatewayProtocol.request("composer/import", "{\"threadId\":\"\",\"text\":\" \"}").getString("text").equals(" "),

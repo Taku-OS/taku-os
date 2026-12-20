@@ -187,8 +187,13 @@ export function continuedSessionRoot(root: Json, continuationTaskId: string): Js
     request: {prompt: ''}, runtime: {}};
 }
 
-/** The root once the user closed the failed task's card: the gateway no longer points at it. */
-export function dismissedSessionRoot(root: Json): Json {
+/**
+ * The root once the user closed [taskId]'s failed card: the gateway no longer shows that task. A
+ * root that already shows another task (published while the close was on its way) is kept.
+ */
+export function dismissedSessionRoot(root: Json, taskId: string): Json {
+  const shown = label(record(root.task).id);
+  if (shown && shown !== taskId) return root;
   const {task: _task, request: _request, runtime: _runtime, ...rest} = root;
   return rest;
 }
