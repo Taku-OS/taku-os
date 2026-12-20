@@ -289,6 +289,24 @@ public final class TakuAuthManagerTest {
             expectCode("ERR_INVALID_ARGUMENT", () -> lockedMgr.sendEmailCode("not-an-email"));
             lockedMgr.sendEmailCode("nobody@taku.ai");
             check("ERR_ACCOUNT_NOT_FOUND".equals(settledEmailCode(lockedMgr).optString("error")), "unknown address refused");
+            // A late email verification must not recreate a session after logout. A send queued
+            // on the same worker lets us observe the result without a timing assumption.
+            for (AtomicReference<CountDownLatch[]> held : List.of(verifyHold, userHold)) {
+                CountDownLatch[] gate = {new CountDownLatch(1), new CountDownLatch(1)};
+                held.set(gate);
+                lockedMgr.loginWithEmailCode(EMAIL, "123456");
+                try {
+                    check(gate[0].await(5, TimeUnit.SECONDS), "email sign-in response held");
+                    lockedMgr.logout();
+                    lockedMgr.sendEmailCode("nobody@taku.ai");
+                } finally {
+                    gate[1].countDown();
+                }
+                check("ERR_ACCOUNT_NOT_FOUND".equals(settledEmailCode(lockedMgr).optString("error")),
+                        "the replacement email attempt survives");
+                check(!store.exists() && "signed_out".equals(lockedMgr.status().getString("authState")),
+                        "late email verification cannot undo logout");
+            }
             // A slow account service: the call returns, reads stay responsive, a repeat send is not sent again.
             otpCalls.set(0);
             CountDownLatch[] otpGate = {new CountDownLatch(1), new CountDownLatch(1)};

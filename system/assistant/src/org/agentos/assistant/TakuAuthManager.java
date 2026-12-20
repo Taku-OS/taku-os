@@ -354,6 +354,7 @@ final class TakuAuthManager {
             if (!STATE_SIGNED_OUT.equals(authState) && !STATE_EXPIRED.equals(authState) && !STATE_OAUTH_PENDING.equals(authState)) {
                 throw new IOException("ERR_ALREADY_SIGNED_IN");
             }
+            if (emailCode != null && emailCode.verifying) emailCode = null;
             pendingPkce = new PendingPkce(codeVerifier, normalizedRedirect, now, fromConnectors);
             authState = STATE_OAUTH_PENDING;
             publishStateLocked();
@@ -438,14 +439,17 @@ final class TakuAuthManager {
         // the pending one (verifyAndPersistLogin), which it then clears, so the code cannot be
         // replayed; the account service also accepts each code once.
         TakuAccountClient.SessionResult exchanged = client.exchangePkceCode(code, pending.codeVerifier);
-        return verifyAndPersistLogin(exchanged, pending);
+        return verifyAndPersistLogin(exchanged, pending, null);
     }
 
     /**
      * Whether [attempt] is still the Google sign-in in progress. One that was canceled or replaced
      * is discarded without touching the newer state; one past its lifetime ends the sign-in.
      */
-    private void requireCurrentAttemptLocked(PendingPkce attempt) throws IOException {
+    private void requireCurrentAttemptLocked(PendingPkce attempt, EmailCodeAttempt emailAttempt) throws IOException {
+        if (emailAttempt != null && (emailCode != emailAttempt || !emailAttempt.verifying)) {
+            throw new IOException("ERR_NOT_SIGNED_IN");
+        }
         if (attempt == null) return;
         if (pendingPkce != attempt || !STATE_OAUTH_PENDING.equals(authState)) {
             throw new IOException("ERR_OAUTH_STATE_INVALID");
@@ -544,7 +548,7 @@ final class TakuAuthManager {
     private void runEmailCodeCheck(EmailCodeAttempt attempt, String digits) {
         try {
             // A successful sign-in ends the attempt (verifyAndPersistLogin clears emailCode).
-            verifyAndPersistLogin(client.verifyEmailCode(attempt.email, digits), null);
+            verifyAndPersistLogin(client.verifyEmailCode(attempt.email, digits), null, attempt);
         } catch (Exception error) {
             synchronized (lock) {
                 attempt.verifying = false;
@@ -580,7 +584,7 @@ final class TakuAuthManager {
             throw new IOException("ERR_INVALID_ARGUMENT");
         }
         TakuAccountClient.SessionResult result = client.signInWithPassword(normalizedEmail, password);
-        return verifyAndPersistLogin(result, null);
+        return verifyAndPersistLogin(result, null, null);
     }
 
     void clearExpired() throws Exception {
@@ -709,14 +713,15 @@ final class TakuAuthManager {
     }
 
     /**
-     * Verifies a new session and makes it the current one. [googleAttempt] is the Google sign-in
-     * it came from (null for a password or email code): it commits only while that attempt is
-     * still pending, checked before the user lookup and again in the same lock as the save.
+     * Check the Google or email attempt before the user lookup and again under the
+     * save lock. Logout or replacement can invalidate it during either network call.
+     * Password sign-in has neither kind of attempt.
      */
     private JSONObject verifyAndPersistLogin(
-            TakuAccountClient.SessionResult sessionResult, PendingPkce googleAttempt) throws Exception {
+            TakuAccountClient.SessionResult sessionResult, PendingPkce googleAttempt,
+            EmailCodeAttempt emailAttempt) throws Exception {
         synchronized (lock) {
-            requireCurrentAttemptLocked(googleAttempt);
+            requireCurrentAttemptLocked(googleAttempt, emailAttempt);
         }
         JwtClaims claims = parseAndValidateJwt(sessionResult.accessToken);
         TakuAccountClient.UserInfo verifiedUser = client.verifyUser(sessionResult.accessToken);
@@ -742,7 +747,7 @@ final class TakuAuthManager {
                         now);
         CompletableFuture<String> staleFlight;
         synchronized (lock) {
-            requireCurrentAttemptLocked(googleAttempt);
+            requireCurrentAttemptLocked(googleAttempt, emailAttempt);
             store.save(session);
             retireRelayLocked();
             sessionGeneration++;

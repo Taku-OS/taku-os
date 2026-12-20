@@ -117,7 +117,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
      - **重叠与迟到结果**：换取与 `/auth/v1/user` 校验都在锁外进行，期间用户可取消或发起新尝试。结果只在与 `store.save` **同一把锁内**确认其尝试仍是当前尝试、仍为 `oauth_pending` 且未过期时才落盘；否则以 `ERR_OAUTH_STATE_INVALID` 丢弃，不改动更新后的状态（不保存会话、不清除新尝试、不激活 `taku-credits`）。
      - **重放**：成功登录在同一事务中清除当前尝试，同一 `code` 再次回调报 `ERR_OAUTH_STATE_INVALID`；GoTrue 也只接受每个 `code` 一次。
    - **真实服务验证待完成**：以上行为已在本机环回假服务上验证；对 `auth.taku.ai` 的真实 Google 登录（含白名单地址回跳）尚未在设备上执行，完成前记为未验证。
-   - **邮箱验证码**：`/auth/v1/otp`（`create_user:false`，只给已有账号发码）与 `/auth/v1/verify`（`type:"email"`）在 `TakuAuthManager` 的单线程账号工作线程上执行，绝不占用 Binder 调用线程；调用立即返回带 `emailCode.state` 的账号状态，完成情况由 `status` 报告。同一地址在发送中、校验中或发码后 60 秒内不会重发。`emailCode` 只出现在调用方读到的状态里，不写入所有应用可读的 `Settings.Global` 投影。
+   - **邮箱验证码**：`/auth/v1/otp`（`create_user:false`，只给已有账号发码）与 `/auth/v1/verify`（`type:"email"`）在 `TakuAuthManager` 的单线程账号工作线程上执行，绝不占用 Binder 调用线程；调用立即返回带 `emailCode.state` 的账号状态，完成情况由 `status` 报告。同一地址在发送中、校验中或发码后 60 秒内不会重发。校验期间若退出登录、改用其他邮箱发码或开始 Google 登录，旧校验结果不得保存会话或清除新的登录尝试。`emailCode` 只出现在调用方读到的状态里，不写入所有应用可读的 `Settings.Global` 投影。
 3. **落盘前会话校验**：无论是 Google PKCE 还是邮箱密码登录，收到新 `Session` 后均先校验 `access_token` 为合法三段式 JWT、`sub` 与 `exp` 非空，并以该 `access_token` 调一次 `GET /auth/v1/user` 确认与 `user.id` / `email` 一致，再加密写入 `session.enc` 并激活 `taku-credits`。
 
 #### 2.3.4 上游服务端实际验证方式与客户端 `401`/`503` 裁决规则
