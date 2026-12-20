@@ -176,9 +176,15 @@ internal class TakuLiveTasks internal constructor(
     }
   }
 
-  /** Only a definite "no" stops here. While the sign-in state is still being checked, the turn itself will tell. */
+  /**
+   * Only a definite "no" stops here. While the sign-in state is still being checked, the turn itself will tell.
+   *
+   * The conversation runs on whatever the assistant is connected to. agy is asked about only when that is agy: on a
+   * phone whose assistant uses another model service, agy need not be there at all.
+   */
   private fun requireAgent() {
     val agy = try { call("accounts/agyRead", JSONObject()) } catch (_: Exception) { return }
+    if (!agy.optBoolean("active", true)) return
     if (!agy.optBoolean("installed", true)) throw Refused("Its program, agy (the Antigravity CLI), is not installed on this phone.")
     if (agy.optString("state") == "needs_login")
       throw Refused("It is not signed in to Gemini. The user has to sign in under Taku AI, Accounts and model services, and then ask again.")

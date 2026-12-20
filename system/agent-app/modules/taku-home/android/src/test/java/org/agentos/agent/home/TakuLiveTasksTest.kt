@@ -311,6 +311,14 @@ class TakuLiveTasksTest {
     assertNull(saved.id)
   }
 
+  @Test fun aPhoneWhoseAssistantDoesNotRunOnAgyNeedsNoAgy() = check { tasks ->
+    agent.account = JSONObject().put("installed", false).put("state", "agy_missing").put("active", false)
+    tasks.send("one")
+    advanceTimeBy(100)
+    assertEquals(1, agent.published.size)
+    assertTrue(updates.none { "not installed" in it.text })
+  }
+
   @Test fun anUnreadableAccountDoesNotStopTheRequest() = check { tasks ->
     agent.failNext("accounts/agyRead", "RUNTIME_UNAVAILABLE")
     tasks.send("one")
