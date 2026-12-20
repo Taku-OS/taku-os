@@ -1,5 +1,6 @@
 package org.agentos.agent.home.assistant
 
+import org.agentos.live.handoff.Handoff
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
@@ -86,7 +87,9 @@ class TakuLiveScreenService : AccessibilityService() {
     // is, and comes up with the session, just when its first picture is taken.
     if (opened && shown.any { it.id == event.windowId && it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }) fence.windowChanged()
     val front = foreground.front()
-    if (SystemTakuLive.permit() == null) {
+    // Another phone of the group is the one in use. This screen is not shared, so its lock screen ends nothing.
+    if (Handoff.body.away) return
+    if (!SystemTakuLive.sharingRequested()) {
       if (front == ScreenAccess.Front.CLEAR) SystemTakuLive.resume(DIALOG)
       return
     }
@@ -110,7 +113,7 @@ class TakuLiveScreenService : AccessibilityService() {
    */
   private val ownerless = Runnable {
     awaitingOwner = false
-    if (SystemTakuLive.permit() == null || front() != ScreenAccess.Front.UNKNOWN) return@Runnable
+    if (Handoff.body.away || !SystemTakuLive.sharingRequested() || front() != ScreenAccess.Front.UNKNOWN) return@Runnable
     if (ScreenState.usable(this)) SystemTakuLive.pause(DIALOG) else SystemTakuLive.stop()
   }
 
@@ -444,6 +447,8 @@ class TakuLiveScreenService : AccessibilityService() {
     @Volatile private var instance: TakuLiveScreenService? = null
     internal fun available() = Build.VERSION.SDK_INT >= 30 && instance != null
     internal fun front() = instance?.front() ?: ScreenAccess.Front.UNKNOWN
+    internal fun showing(pkg: String): Boolean =
+      instance?.let { it.front() == ScreenAccess.Front.CLEAR && it.foreground.focusedPackage() == pkg } == true
     internal fun transport(): ScreenTransport {
       if (Build.VERSION.SDK_INT >= 30) return checkNotNull(instance).Transport()
       throw UnsupportedOperationException("Taku Live 需要 Android 11 或更高版本")

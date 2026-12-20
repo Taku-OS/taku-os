@@ -237,7 +237,12 @@ internal class SkydivePeer(
     }
 
     override fun listen(enabled: Boolean) {
-        if (!closed.get()) audio.setEnabled(enabled)
+        if (closed.get()) return
+        // Disabling an audio track alone transmits silence while WebRTC may still hold AudioRecord.
+        // Keep recording off during negotiation, mute and foreground pauses as well.
+        if (!enabled) audio.setEnabled(false)
+        connection.setAudioRecording(enabled)
+        if (enabled) audio.setEnabled(true)
     }
 
     override fun frame(

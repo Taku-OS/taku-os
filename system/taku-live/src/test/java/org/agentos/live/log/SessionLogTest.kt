@@ -103,6 +103,35 @@ class SessionLogTest {
         assertEquals("error", lines[1].text("type"))
     }
 
+    @Test fun aSessionThatOnlyWaitedSaysSoAndKeepsWhatHappenedToControl() {
+        val log = log()
+        log.mode("standby")
+        log.handoff(kotlinx.serialization.json.buildJsonObject {
+            put("kind", kotlinx.serialization.json.JsonPrimitive("standby_enter"))
+        })
+        assertEquals("nothing reaches the file before the session is known", 0, lines.size)
+        log.close("STANDBY", "加入待命，由 Pixel 1A2B 控制，本机始终没有接手，在本机结束。", null)
+        assertEquals(listOf("session_start", "handoff_event", "session_summary"), lines.map { it.text("type") })
+        assertEquals("standby", lines[0].text("mode"))
+        assertEquals("null", lines[0].raw("connect_ms"))
+        assertEquals("standby_enter", (lines[1].getValue("event") as JsonObject).text("kind"))
+        assertEquals("STANDBY", lines[2].text("outcome"))
+        assertTrue(lines[2].text("reason").isNotBlank())
+    }
+
+    @Test fun aSessionThatListensIsAHostAndHandoffLinesStayInOrder() {
+        val log = log()
+        log.ready(5)
+        log.mode("standby")
+        log.handoff(kotlinx.serialization.json.buildJsonObject { put("kind", kotlinx.serialization.json.JsonPrimitive("commit")) })
+        assertEquals("host", lines[0].text("mode"))
+        assertEquals("handoff_event", lines[1].text("type"))
+        assertEquals("0", lines[1].raw("after_turn"))
+        log.close("HANDED_OFF", "x", null)
+        log.handoff(kotlinx.serialization.json.buildJsonObject { })
+        assertEquals(3, lines.size)
+    }
+
     @Test fun costsAreExactAndAddUp() {
         val log = log()
         log.ready(1)

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <string name="assistant_taku_live_open">Taku Live</string>
+  <string name="taku_live_settings_summary">多设备交接、屏幕共享和语音</string>
   <string name="assistant_taku_live_open_a11y">打开 Taku Live</string>
   <string name="assistant_taku_live_ended">Taku Live 已结束。</string>
   <string name="assistant_taku_live_starting">正在连接，连震两下后再说话</string>

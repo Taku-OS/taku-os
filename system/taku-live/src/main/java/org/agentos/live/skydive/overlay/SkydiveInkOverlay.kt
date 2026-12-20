@@ -40,6 +40,7 @@ import org.agentos.live.skydive.InputVisual
 import org.agentos.live.skydive.ScreenDetail
 import org.agentos.live.skydive.SkydiveDisplay
 import org.agentos.live.skydive.SkydiveInk
+import org.agentos.live.handoff.Handoff
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -348,8 +349,39 @@ internal class SkydiveInkOverlay(
                 }
             }
             if (showMarks && fadeAlpha > 0f) drawLeaders(canvas, fadeAlpha)
+            if (Handoff.state.value.role == "host") feedbacks.lastOrNull()?.let { drawHostPointer(canvas, it) }
             if (drawFeedbacks(canvas) || needsFrame) {
                 postInvalidateOnAnimation()
+            }
+        }
+
+        // The same four-point star rests at the host badge, then follows the commanded touch.
+        // Render on the existing feedback layer so it cannot receive touches or outlive the peer.
+        private val star = Path().apply {
+            moveTo(0f, -1f)
+            quadTo(.15f, -.15f, 1f, 0f)
+            quadTo(.15f, .15f, 0f, 1f)
+            quadTo(-.15f, .15f, -1f, 0f)
+            quadTo(-.15f, -.15f, 0f, -1f)
+            close()
+        }
+        private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        private fun drawHostPointer(canvas: Canvas, item: ActiveFeedback) {
+            val from = item.visual.from
+            val elapsed = SystemClock.uptimeMillis() - item.startedMs
+            val swipe = item.visual as? InputVisual.Swipe
+            val progress = if (swipe == null || item.staticMode) 0f else
+                (elapsed.toFloat() / swipe.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+            val x = from.x + ((swipe?.end?.x ?: from.x) - from.x) * progress
+            val y = from.y + ((swipe?.end?.y ?: from.y) - from.y) * progress
+            val size = dpF(11f)
+            canvas.withTranslation(x - position[0], y - position[1]) {
+                starPaint.color = Color.argb(210, 22, 23, 29)
+                drawCircle(0f, 0f, size * 1.28f, starPaint)
+                starPaint.color = Color.WHITE
+                scale(size, size)
+                drawPath(star, starPaint)
             }
         }
 

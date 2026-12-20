@@ -1,5 +1,12 @@
 package org.agentos.live.skydive
 
+import org.agentos.live.handoff.BodyClient
+import org.agentos.live.handoff.Handoff
+import org.agentos.live.handoff.HandoffPeer
+import org.agentos.live.handoff.missingAppTarget
+import org.agentos.live.handoff.voiceDevices
+import org.agentos.live.handoff.voiceProblem
+import org.agentos.live.handoff.voiceTarget
 import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -66,6 +73,12 @@ internal class AndroidSkydiveSession(
     private val microphone: () -> String? = { "This session has no microphone." },
     private val unavailable: () -> String?,
     private val onMuteChanged: (Boolean) -> Unit = {},
+    initiallyMuted: Boolean = false,
+    private val resumed: Boolean = false,
+    /** This phone holds the connection and listens, while the model sees and operates another phone of the group. */
+    private val away: () -> Boolean = { false },
+    /** This phone is the one that is operated. The connection, the microphone and the voice are on the holder. */
+    private val body: BodyClient? = null,
 ) : SkydiveSession {
     private val keyguard = checkNotNull(context.getSystemService(KeyguardManager::class.java))
     private val power = checkNotNull(context.getSystemService(PowerManager::class.java))
@@ -87,7 +100,17 @@ internal class AndroidSkydiveSession(
     val hasMicSignal get() = model.level.hasSignal && frameFor != null && !isMicrophoneMuted
     // Decided once: the model is told at the start what this session can do.
     private val speech = settings.current.speech && TakuLiveVoice.unavailable(app) == null
-    override val abilities get() = SkydiveAbilities(localActions = true, speech = speech)
+    override val abilities get() = body?.let {
+        // What the model can do was settled when the holder connected. Here it only decides how commands are read.
+        SkydiveAbilities(localActions = true, speech = true, handoff = true, devices = it.devices)
+    } ?: Handoff.state.value.let { state ->
+        SkydiveAbilities(
+            localActions = true,
+            speech = speech,
+            handoff = state.role == "host",
+            devices = if (state.role == "host") state.voiceDevices() else "Only this phone",
+        )
+    }
     override val notices = Channel<String>(Channel.UNLIMITED)
 
     // Main thread.
@@ -95,7 +118,7 @@ internal class AndroidSkydiveSession(
     private var tasks: TakuLiveTasks? = null
     private var lastSpoken = ""
     private var lastSpokenAt = 0L
-    @Volatile private var userMuted = false
+    @Volatile private var userMuted = initiallyMuted
 
     @Volatile override var streamProblem: String? = null
         private set
@@ -119,7 +142,7 @@ internal class AndroidSkydiveSession(
         backgroundSince.value?.takeIf { it == frameFor }?.let { start ->
             screen.currentWindowSince?.let { maxOf(start, it) }
         }
-    override val sharing get() = backgroundSince.value?.let { it == frameFor } == true
+    override val sharing get() = (Handoff.canAct || away()) && backgroundSince.value?.let { it == frameFor } == true
     override val overlayProblem get() = "画面暂停，暂时无法标注".takeIf { visibleSinceMillis == null }
     override val requiresFrameTime get() = true
     override val aimedWithinMs get() = model.aimedWithinMs
@@ -249,7 +272,8 @@ internal class AndroidSkydiveSession(
 
     /** Main thread. */
     private fun applyMicrophone() {
-        val listening = frameFor != null && microphoneProblem == null
+        // A foreground panel or a stale last frame must not reopen capture on an unmute.
+        val listening = body == null && frameFor != null && frameFor == backgroundSince.value && microphoneProblem == null
         model.sound?.open = listening
         if (::peer.isInitialized) peer.listen(listening)
     }
@@ -271,7 +295,8 @@ internal class AndroidSkydiveSession(
     }
 
     override suspend fun speak(text: String): String? =
-        withContext(Dispatchers.Main.immediate) {
+        // The holder is the one device with a voice, and the one that must not take its own words for the user's.
+        body?.speak(text) ?: withContext(Dispatchers.Main.immediate) {
             if (!speech) return@withContext "Speech is off."
             if (!sharing) return@withContext "Sharing is paused."
             val now = SystemClock.elapsedRealtime()
@@ -291,10 +316,52 @@ internal class AndroidSkydiveSession(
         withContext(Dispatchers.Main.immediate) {
             checkScreen()
             val host = screen.overlayHost() ?: throw SkydiveRejected("the screen is not shared right now")
+            if (body == null && abilities.handoff && TakuLiveApps.missing(name)) {
+                requestTransfer(Handoff.state.value.missingAppTarget(name), name, "")
+                return@withContext
+            }
             TakuLiveApps.open(host, name)?.let { throw SkydiveRejected(it) }
         }
         clearModelView()
         inputGeneration++
+    }
+
+    override suspend fun handoff(target: String, app: String, context: String) {
+        if (body != null) {
+            checkScreen()
+            // Which device is used next is the holder's to decide. It knows them all.
+            body.switch(target, app, context)?.let { throw SkydiveRejected(it) }
+            note("Switch requested. Wait for the message about the new view and do not issue more actions.")
+            return
+        }
+        withContext(Dispatchers.Main.immediate) {
+            checkScreen()
+            val state = Handoff.state.value
+            state.voiceProblem(target)?.let { why ->
+                Handoff.journal.note("voice_transfer_refused", "why" to "bad_target", "target" to target.take(12), "role" to state.role)
+                throw SkydiveRejected(why)
+            }
+            requestTransfer(state.voiceTarget(target), app, context)
+        }
+    }
+
+    private fun requestTransfer(peer: HandoffPeer?, app: String, context: String) {
+        if (peer == null) {
+            Handoff.journal.note("voice_transfer_refused", "why" to "no_unique_target", "role" to Handoff.state.value.role)
+            throw SkydiveRejected("no unique available device. Check @taku devices and ask the user which one")
+        }
+        val blocked = when {
+            !sharing -> "screen_not_shared"
+            screen.overlayHost() == null -> "no_overlay"
+            !abilities.handoff -> "handoff_not_offered"
+            else -> null
+        }
+        if (blocked != null || !Handoff.transfer(app, context, peer.id)) {
+            // A refusal inside transfer() has already written its own line.
+            if (blocked != null) Handoff.journal.note("voice_transfer_refused", "why" to blocked)
+            throw SkydiveRejected("the selected device is not available to take over")
+        }
+        note("Transfer requested. Wait for acceptance and do not issue more actions.")
     }
 
     override suspend fun startTask(prompt: String) {
@@ -333,15 +400,32 @@ internal class AndroidSkydiveSession(
 
     fun vibrating() = peer.vibrating()
 
-    fun toggleMute() {
-        if (silent != null) return
+    fun toggleMute(): Boolean {
+        if (body != null || (userMuted && (silent != null || microphone() != null))) return false
         userMuted = !userMuted
         val active = microphoneProblem == null && visibleSinceMillis != null && screen.overlayHost() != null
         applyMicrophone()
         onMuteChanged(!active)
+        return true
+    }
+
+    /** False while another phone is the one in use: then this screen is neither looked at nor touched, and nothing is wrong. */
+    private fun inUse(): Boolean {
+        if (away()) return false
+        return try {
+            checkScreen()
+            true
+        } catch (_: SkydiveRejected) {
+            false
+        }
     }
 
     private fun checkScreen() {
+        if (!Handoff.canAct) {
+            // The user has just switched to another phone and this one goes on listening. That ends a command, not the session.
+            if (away()) throw SkydiveRejected("the user switched to another device, this screen is no longer the one in use")
+            throw SkydiveFailure("操作权已移交。")
+        }
         unavailable()?.let { throw SkydiveFailure(it) }
         if (keyguard.isKeyguardLocked || !power.isInteractive) throw SkydiveFailure("请先解锁手机。")
     }
@@ -350,11 +434,11 @@ internal class AndroidSkydiveSession(
         withContext(Dispatchers.Default) {
             checkScreen()
             silent = microphone()
-            if (goal.isBlank()) silent?.let { throw SkydiveFailure("$it 可输入文字发起会话。") }
+            if (goal.isBlank() && !resumed && !userMuted) silent?.let { throw SkydiveFailure("$it 可输入文字发起会话。") }
             withContext(Dispatchers.Main.immediate) {
                 // Both need seconds the first time: reading the app names, and starting the speech engine.
                 TakuLiveApps.prepare(app)
-                if (speech) voice()
+                if (speech && body == null) voice()
             }
             // The first picture has to wait until the user's app is in front. The service only needs to know its size,
             // so the connection does not wait for it. Frames and sound still start after both, in [stream].
@@ -430,13 +514,27 @@ internal class AndroidSkydiveSession(
                     }
                 }
             var blindSince: Long? = null
+            var wasAway = false
             try {
                 while (isActive) {
                     val background = backgroundSince.value ?: backgroundSince.filterNotNull().first()
+                    if (away() != wasAway) {
+                        // Whatever was seen or aimed at before belongs to another screen.
+                        wasAway = !wasAway
+                        forgetScreen()
+                        blindSince = null
+                    }
+                    if (wasAway) {
+                        // Another phone is the one in use. This one only keeps listening, locked or not.
+                        unavailable()?.let { throw SkydiveFailure(it) }
+                        keepListening(background)
+                        delay(420)
+                        continue
+                    }
                     val generation = inputGeneration
                     val started = SystemClock.elapsedRealtime()
                     val takenAt = System.currentTimeMillis()
-                    checkScreen()
+                    if (!inUse()) continue
                     val looking = look.live()
                     val frame =
                         try {
@@ -462,7 +560,8 @@ internal class AndroidSkydiveSession(
                     blindSince = null
                     frame.use {
                         currentCoroutineContext().ensureActive()
-                        checkScreen()
+                        // The user may have switched phones while this picture was being taken.
+                        if (!inUse()) return@use
                         if (it.display != display) {
                             turned(it.display, takenAt)
                             video.close()
@@ -496,6 +595,32 @@ internal class AndroidSkydiveSession(
                 }
             }
         }
+
+    /** Nothing that was seen, drawn or aimed at so far counts for what comes next. */
+    private suspend fun forgetScreen() {
+        withContext(Dispatchers.Main.immediate) {
+            if (Build.VERSION.SDK_INT >= 26) inkOverlay?.close()
+            inkOverlay = null
+            inked.clear()
+        }
+        detail = null
+        cursor = null
+        aim = null
+        clearModelView()
+        synchronized(scenes) { scenes.clear() }
+        inputGeneration++
+    }
+
+    /** While this phone's screen is not the one in use, the microphone stays as the user left it. */
+    private suspend fun keepListening(background: Long) {
+        if (frameFor == background) return
+        withContext(Dispatchers.Main.immediate) {
+            if (backgroundSince.value != background) return@withContext
+            frameFor = background
+            applyMicrophone()
+            onMuteChanged(microphoneProblem != null)
+        }
+    }
 
     /** Everything that was measured on the screen before is void, the session is not. The next picture has the new size. */
     private suspend fun turned(

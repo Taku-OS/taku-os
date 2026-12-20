@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import org.agentos.live.TakuLiveHost
 import org.agentos.live.auth.str
+import org.agentos.live.local.LanPermission
 import org.agentos.live.local.LocalBackend
 import org.agentos.live.local.LocalEndpoint
 import org.agentos.live.log.Rates
@@ -136,7 +137,12 @@ internal class LocalModelTest {
     val log = SessionLog("rig", "LOCAL", LocalEndpoint.MODEL, null, null, Rates.FREE, { lines += it }).also { it.ready(1) }
     outlines += "${task.label}:\n${runCatching { rig.outline().list() }.getOrNull()}"
     lateinit var ears: FakeEars
-    val backend = LocalBackend(url, { listener, _ -> FakeEars(listener).also { ears = it } }, ScreenWebRtcFactory(context)::load)
+    val backend = LocalBackend(
+      url,
+      { listener, _ -> FakeEars(listener).also { ears = it } },
+      lanAllowed = { LanPermission.granted(context) },
+      loadLibrary = ScreenWebRtcFactory(context)::load,
+    )
     val session = rig.main {
       AndroidSkydiveSession(
         context, backend, TakuLiveScreenService.transport(), host.settings, log, host.backgroundSince,

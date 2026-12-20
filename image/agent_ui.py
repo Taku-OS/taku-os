@@ -44,7 +44,8 @@ def config(root):
 
 def source_paths(files):
     icons = {'system/assistant/res/' + name for name in ICON_INPUTS}
-    return sorted(name for name in files if name in icons or (
+    # taku-home also compiles Taku Live and packages its assets, including Markdown notices.
+    return sorted(name for name in files if name in icons or name.startswith('system/taku-live/src/main/') or (
         name.startswith(SOURCE_ROOTS) and not name.endswith('.md')
         and '/tests/' not in name and '.test.' not in name
         and not name.startswith(('system/agent-app/out/', 'system/agent-app/android/',

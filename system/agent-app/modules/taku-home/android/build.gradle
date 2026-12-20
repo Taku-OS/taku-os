@@ -53,6 +53,19 @@ android {
 
 dependencies {
   implementation 'com.google.mlkit:text-recognition:16.0.1'
+  // Same on-device libraries already shipped by expo-camera. No external QR activity or GMS.
+  implementation 'androidx.camera:camera-camera2:1.6.0'
+  implementation 'androidx.camera:camera-lifecycle:1.6.0'
+  implementation('androidx.camera:camera-mlkit-vision:1.6.0') {
+    exclude group: 'androidx.camera', module: 'camera-video'
+  }
+  implementation('androidx.camera:camera-view:1.6.0') {
+    // Pairing uses preview and analysis only, never records video.
+    exclude group: 'androidx.camera', module: 'camera-video'
+  }
+  implementation 'com.google.mlkit:barcode-scanning:17.3.0'
+  // Generate a local invitation QR without sending pairing credentials to a service.
+  implementation 'com.google.zxing:core:3.5.3'
   implementation platform('androidx.compose:compose-bom:2026.09.00')
   implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0'
   implementation 'com.squareup.okhttp3:okhttp:4.12.0'

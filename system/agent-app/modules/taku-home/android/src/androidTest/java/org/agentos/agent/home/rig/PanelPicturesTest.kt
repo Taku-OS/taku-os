@@ -15,6 +15,9 @@ import org.agentos.live.data.LiveBackend
 import org.agentos.live.data.SettingsSnapshot
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.data.ThemeMode
+import org.agentos.live.handoff.HandoffPeer
+import org.agentos.live.handoff.HandoffRoute
+import org.agentos.live.handoff.HandoffState
 import org.agentos.live.skydive.PhoneActionStep
 import org.agentos.live.recording.RecordingState
 import org.agentos.live.skydive.SessionPhase
@@ -27,10 +30,22 @@ import java.io.File
 
 /** An empty window for [PanelPicturesTest]. */
 class PictureActivity : ComponentActivity() {
-  override fun onCreate(state: android.os.Bundle?) {
+  override fun attachBaseContext(base: android.content.Context) {
+    val args = InstrumentationRegistry.getArguments()
+    val language = args.getString("locale")
+    val scale = args.getString("fontScale")?.toFloatOrNull()?.takeIf { it in 0.85f..2f }
+    if (language.isNullOrBlank() && scale == null) return super.attachBaseContext(base)
+    val config = android.content.res.Configuration(base.resources.configuration).apply {
+      if (!language.isNullOrBlank()) setLocale(java.util.Locale.forLanguageTag(language))
+      if (scale != null) fontScale = scale
+    }
+    super.attachBaseContext(base.createConfigurationContext(config))
+  }
+
+  override fun onCreate(savedInstanceState: android.os.Bundle?) {
     enableEdgeToEdge()
     window.isNavigationBarContrastEnforced = false
-    super.onCreate(state)
+    super.onCreate(savedInstanceState)
   }
 }
 
@@ -47,6 +62,15 @@ class PanelPicturesTest {
     override fun end() = Unit
     override fun dismissError() = Unit
     override fun openSettings() = Unit
+    override fun openHandoff() = Unit
+    override fun setSingleSession(enabled: Boolean) = Unit
+    override fun setHandoffMuted(muted: Boolean) = Unit
+    override fun switchTo(route: HandoffRoute) = Unit
+    override fun confirmSwitch(id: String, muted: Boolean) = Unit
+    override fun cancelSwitch(id: String) = Unit
+    override fun toggleMute() = Unit
+    override fun stopGroup() = Unit
+    override fun openMicAccess() = Unit
     override fun closeSettings() = Unit
     override fun openScreenAccess() = Unit
     override fun startSignIn() = Unit
@@ -73,8 +97,37 @@ class PanelPicturesTest {
   private val qwen = SettingsSnapshot(backend = LiveBackend.QWEN, qwenKeySavedAt = 1, qwenWorkspace = "ws-example")
   private val plus = ChatGptAccount(null, "plus")
   private val ready = PanelState(account = plus, screenReady = true)
+  private val first = HandoffPeer("zero", "Phone", 0, muted = false, singleSession = true, canAnchor = true)
+  private val second = HandoffPeer("two", "Phone", 2, muted = true, singleSession = true)
+  private val computer = HandoffPeer("mac", "Computer", 3, muted = false)
+  private val held = HandoffState(
+    enabled = true, connected = true, role = "host", listening = true, selfSlot = 1, selfId = "one",
+    ownerId = "one", selfName = "Phone", ownerMuted = false, canAnchor = true, peers = listOf(first, second, computer),
+  )
+  private val active = ready.copy(
+    settings = SettingsSnapshot(continuity = true, continuityConsent = true),
+    session = SessionUiState(active = true, phase = SessionPhase.LISTENING),
+    micPermission = true, canToggleMic = true, group = held,
+  )
   private val steps = listOf("打开「计算器」", "点按 7", "点按 +", "点按 8").mapIndexed { i, s -> PhoneActionStep(i + 1, "tap", s, if (i == 2) "not_dispatched" else "ok") }
   private val states = mapOf(
+    "handoff-stay" to active.copy(
+      group = held.copy(role = "standby", ownerId = first.id, bodyId = held.selfId), canToggleMic = false,
+    ),
+    "handoff-follow" to active.copy(group = held.copy(singleSession = false), settings = active.settings.copy(singleSession = false)),
+    "handoff-muted" to active.copy(group = held.copy(selfMuted = true, ownerMuted = true), mutedByChoice = true),
+    "handoff-confirm" to active.copy(group = held.copy(
+      selfMuted = true, ownerMuted = true, confirmationId = "offer", confirmationTargetId = computer.id, canCancel = true,
+    )),
+    "handoff-resume" to active.copy(group = held.copy(
+      role = "transferring", ownerId = first.id, listening = false, pendingTargetId = held.selfId, canCancel = true,
+    ), waitingForHandoff = true, canToggleMic = false),
+    "handoff-watch" to ready.copy(group = held.copy(role = "standby", ownerId = first.id, bodyId = second.id)),
+    "handoff-settings" to ready.copy(settingsOpen = true, settings = active.settings),
+    "handoff-retry" to active.copy(group = held.copy(
+      error = "denied", refusal = "screen_locked", refusalDeviceId = second.id,
+    )),
+    "handoff-paused" to ready.copy(group = held.copy(role = "paused", ownerId = "", listening = false)),
     "setup" to PanelState(),
     "setup-half" to PanelState(account = plus),
     "ready" to ready,

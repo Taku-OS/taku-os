@@ -37,3 +37,7 @@ b515282f7f0b0b2a85fa6d3d46cb0ba0ce9f6ef4:image/runtime-assets.lock.json:generic-
 # Live history-steps test: the Bearer value is a made-up curl credential the projection must drop.
 # Test data, not a secret. The following commit splits the literal so later revisions do not match.
 27ffe4e1f082a5c500737e36cbf67103cd8ecc74:system/assistant/tests/native-routing/org/agentos/lab/LiveTaskProgressTest.java:curl-auth-header:88
+# HandoffPairing uses a fixed SecretStore lookup name. The paired value is provided at runtime.
+d51c31672b96840244b78529ffda996162e196d4:system/taku-live/src/main/java/org/agentos/live/handoff/HandoffPairing.kt:generic-api-key:14
+# SHA-256 of TakuLiveSettingsEntryTest.kt, verified against the source blob. SettingsEntry matches the Sentry detector.
+3fc46cf26076e1e1ca7e647809d06344f70bd441:image/runtime-assets.lock.json:sentry-access-token:524

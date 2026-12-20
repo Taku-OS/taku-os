@@ -19,6 +19,10 @@
   <permission android:name="org.agentos.permission.BIND_ISLAND_CONTENT" android:protectionLevel="signature" />
   <!-- The system assistant owns this mode. Only the user starts a screen session. -->
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <!-- Local peer connections and multicast discovery. Neither permission enables capture. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+  <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <!-- Taku Live's optional session recording (off by default): MediaProjection, the user's consent per session. -->
@@ -66,7 +70,7 @@
       android:exported="false" android:excludeFromRecents="true"
       android:launchMode="singleTask" android:taskAffinity="org.agentos.agent.takulive"
       android:windowSoftInputMode="adjustResize" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
-    <!-- The icon on the desktop. It opens the panel, which starts nothing by itself. -->
+    <!-- The launcher and the system Settings dashboard share one entry. Opening it never starts Live. -->
     <activity-alias android:name="org.agentos.live.TakuLiveIcon"
       android:targetActivity="org.agentos.live.TakuLivePanelActivity" android:exported="true"
       android:enabled="@bool/taku_live_supported"
@@ -75,11 +79,20 @@
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
+      <intent-filter><action android:name="com.android.settings.action.IA_SETTINGS" /></intent-filter>
+      <meta-data android:name="com.android.settings.category" android:value="com.android.settings.category.ia.homepage" />
+      <meta-data android:name="com.android.settings.keyhint" android:value="taku_live" />
+      <meta-data android:name="com.android.settings.icon" android:resource="@drawable/taku_live_settings_icon" />
+      <meta-data android:name="com.android.settings.title" android:resource="@string/assistant_taku_live_open" />
+      <meta-data android:name="com.android.settings.summary" android:resource="@string/taku_live_settings_summary" />
+      <meta-data android:name="com.android.settings.order" android:value="-51" />
     </activity-alias>
     <!-- Asks Android's own question before a session is filmed. Its task is its own, so that the panel stays where it is. -->
     <activity android:name="org.agentos.live.recording.FilmConsentActivity" android:exported="false"
       android:excludeFromRecents="true" android:taskAffinity="org.agentos.agent.takulive.film"
       android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    <service android:name="org.agentos.live.handoff.HandoffConnectionService"
+      android:exported="false" android:foregroundServiceType="connectedDevice" />
     <service android:name="org.agentos.live.service.TakuLiveService"
       android:exported="false" android:foregroundServiceType="specialUse|shortService|microphone|mediaProjection">
       <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

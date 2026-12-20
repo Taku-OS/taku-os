@@ -320,6 +320,8 @@ class SessionLog(
     private var executingSince = 0L
     private var numbers = 0
     private var notable = 0
+    private var transfers = 0
+    private var mode = "host"
     private val totals = Totals()
     private var lastUsage = Usage.NONE
 
@@ -360,6 +362,7 @@ class SessionLog(
         write(
             line("session_start", startedAt) {
                 put("session_id", sessionId)
+                put("mode", mode)
                 put("backend", backend)
                 put("model", model)
                 put("effort", effort)
@@ -483,6 +486,24 @@ class SessionLog(
                 put("kind", kind.name.lowercase())
                 put("after_turn", numbers)
                 put("message", message.take(LONGEST_TEXT))
+            },
+        )
+    }
+
+    /** "host" when this phone began by listening, "standby" when it began by waiting for another device. */
+    @Synchronized
+    fun mode(value: String) {
+        if (held != null) mode = value
+    }
+
+    /** Control moving between paired devices, or failing to: one journal entry as it was written. */
+    @Synchronized
+    fun handoff(event: JsonObject) {
+        if (closed || ++transfers > MOST_TRANSFERS) return
+        emit(
+            line("handoff_event", now()) {
+                put("after_turn", numbers)
+                put("event", event)
             },
         )
     }
@@ -619,6 +640,7 @@ class SessionLog(
         private val TYPING = setOf("type_text", "text")
         private const val LONGEST_TEXT = 2_000
         private const val MOST_NOTABLE = 200
+        private const val MOST_TRANSFERS = 400
         private const val PICTURES = 16
         private const val WAITING = 2
 

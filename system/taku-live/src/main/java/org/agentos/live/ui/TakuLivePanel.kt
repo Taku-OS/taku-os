@@ -45,7 +45,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -69,8 +71,14 @@ import org.agentos.live.data.LiveBackend
 import org.agentos.live.data.SettingsSnapshot
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.data.ThemeMode
+import org.agentos.live.handoff.showsCard
+import org.agentos.live.handoff.claimNeedsMic
+import org.agentos.live.handoff.HandoffRoute
+import org.agentos.live.handoff.HandoffState
+import org.agentos.live.handoff.switching
 import org.agentos.live.skydive.SessionPhase
 import org.agentos.agent.home.design.ButtonStyle
+import org.agentos.agent.home.R
 import org.agentos.agent.home.design.TakuButton
 import org.agentos.agent.home.design.TakuIcon
 import org.agentos.agent.home.design.TakuIcons
@@ -92,6 +100,11 @@ internal data class PanelState(
     val starting: Boolean = false,
     val previewing: Boolean = false,
     val recording: RecordingState = RecordingState.Off,
+    val group: HandoffState = HandoffState(),
+    val micPermission: Boolean = false,
+    val canToggleMic: Boolean = false,
+    val mutedByChoice: Boolean = false,
+    val waitingForHandoff: Boolean = false,
 ) {
     /** The chosen backend has what it bills, if it bills anything. */
     val hasAccount get() =
@@ -100,6 +113,8 @@ internal data class PanelState(
             LiveBackend.QWEN -> settings.qwenKeySavedAt != 0L
             LiveBackend.LOCAL -> true
         }
+
+    val startsWithMic get() = settings.liveMic && group.claimNeedsMic
 }
 
 internal interface PanelActions {
@@ -120,9 +135,20 @@ internal interface PanelActions {
 
     fun openSettings()
 
+    fun openHandoff()
+    fun setSingleSession(enabled: Boolean)
+    fun setHandoffMuted(muted: Boolean)
+    fun switchTo(route: HandoffRoute)
+    fun confirmSwitch(id: String, muted: Boolean)
+    fun cancelSwitch(id: String)
+    fun toggleMute()
+    fun stopGroup()
+
     fun closeSettings()
 
     fun openScreenAccess()
+
+    fun openMicAccess()
 
     fun startSignIn()
 
@@ -173,6 +199,9 @@ internal fun TakuLivePanel(
     state: PanelState,
     actions: PanelActions,
 ) {
+    val group = state.group
+    val showDevices = group.showsCard && (state.session.active || state.hasAccount && state.screenReady ||
+        group.confirmationTargetId.isNotEmpty())
     Box(Modifier.fillMaxSize().background(PanelColors.page)) {
         Column(
             modifier =
@@ -184,10 +213,7 @@ internal fun TakuLivePanel(
                     .imePadding()
                     .padding(horizontal = TakuSpacing.lg),
         ) {
-            Row(Modifier.fillMaxWidth().padding(vertical = TakuSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                PanelText("Taku Live", TakuTheme.type.headingLg, Modifier.weight(1f).padding(start = TakuSpacing.sm))
-                GlyphButton(TakuIcons.Sliders, "设置", actions::openSettings, size = 24.dp)
-            }
+            if (!showDevices) LiveHeader(actions)
             state.session.errorBanner?.let { Problem(it, actions::dismissError) }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 Column(
@@ -197,17 +223,28 @@ internal fun TakuLivePanel(
                             .verticalScroll(rememberScrollState())
                             .heightIn(min = maxHeight)
                             .padding(vertical = TakuSpacing.lg),
-                    verticalArrangement = Arrangement.Center,
+                    verticalArrangement = if (showDevices) Arrangement.Top else Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     when {
+                        showDevices -> {
+                            HandoffCard(state, actions)
+                            (state.recording as? RecordingState.Running)?.let { Filming(it.since) }
+                            if (state.session.active && group.confirmationTargetId.isEmpty()) Outcome(state.session)
+                        }
                         state.session.active -> Running(state, actions)
                         !state.hasAccount || !state.screenReady -> Setup(state, actions)
                         else -> Ready(state, actions)
                     }
                 }
             }
-            if (state.session.active || (state.hasAccount && state.screenReady)) Composer(state, actions)
+            val acceptsText = when {
+                !showDevices -> state.session.active || state.hasAccount && state.screenReady
+                group.confirmationTargetId.isNotEmpty() || group.switching || state.waitingForHandoff -> false
+                state.session.active -> group.role == "host"
+                else -> group.role == "paused"
+            }
+            if (acceptsText) Composer(state, actions)
         }
 
         AnimatedVisibility(
@@ -221,6 +258,29 @@ internal fun TakuLivePanel(
         AnimatedVisibility(visible = state.confirming, enter = fadeIn(), exit = fadeOut()) {
             BackHandler(onBack = actions::decline)
             StartConsent(state, actions)
+        }
+    }
+}
+
+@Composable
+private fun LiveHeader(actions: PanelActions) {
+    val label = stringResource(R.string.live_handoff_handoff)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stack = maxWidth < 272.dp * LocalDensity.current.fontScale
+        Column {
+            Row(Modifier.fillMaxWidth().padding(vertical = TakuSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                PanelText("Taku Live", TakuTheme.type.headingLg, Modifier.weight(1f).padding(start = TakuSpacing.sm))
+                if (!stack) {
+                    PanelText(
+                        label, TakuTheme.type.bodyMdMedium,
+                        Modifier.clip(CircleShape).background(PanelColors.card)
+                            .clickable(role = Role.Button, onClick = actions::openHandoff)
+                            .padding(horizontal = TakuSpacing.md, vertical = TakuSpacing.md),
+                    )
+                }
+                GlyphButton(TakuIcons.Sliders, stringResource(R.string.live_handoff_device_settings), actions::openSettings, size = 24.dp)
+            }
+            if (stack) PanelButton(label, actions::openHandoff, Modifier.fillMaxWidth(), PanelButtonStyle.QUIET)
         }
     }
 }
@@ -258,15 +318,20 @@ private fun Running(
     actions: PanelActions,
 ) {
     val session = state.session
-    val connecting = session.phase == SessionPhase.CONNECTING
+    val waiting = state.waitingForHandoff
+    val connecting = !waiting && session.phase == SessionPhase.CONNECTING
     StartOrb(
         mode = if (connecting) OrbMode.BUSY else OrbMode.PAUSED,
         label = if (connecting) "正在连接" else "继续共享",
         onClick = actions::resume,
     )
     Headline(
-        title = if (connecting) "正在连接" else "已暂停",
-        detail = if (connecting) "连震两下后就可以说话" else "点一下回到应用，继续共享画面和声音",
+        title = if (waiting) "正在切换控制设备" else if (connecting) "正在连接" else "已暂停",
+        detail = when {
+            waiting -> "点一下继续共享。交接不成功时会回到原设备。"
+            connecting -> "连震两下后就可以说话"
+            else -> "点一下回到应用，继续共享画面和声音"
+        },
     )
     (state.recording as? RecordingState.Running)?.let { Filming(it.since) }
     Spacer(Modifier.size(TakuSpacing.xl))
@@ -361,46 +426,46 @@ private fun Setup(
     actions: PanelActions,
 ) {
     val signIn = state.signIn
-    Headline("还差一点就能用", "Taku Live 看得见屏幕，听得到你说话，也能帮你操作手机")
+    Headline(stringResource(R.string.live_handoff_setup_title), stringResource(R.string.live_handoff_setup_body))
     Spacer(Modifier.size(TakuSpacing.xl))
     val backend = state.settings.backend
     val qwen = backend == LiveBackend.QWEN
     Group(
         footnote =
             when (backend) {
-                LiveBackend.SKYDIVE -> "会话使用你的 ChatGPT 账号和额度，能否连接取决于账号权限。也可以在设置里换用国内直连的阿里云 Qwen。"
-                LiveBackend.QWEN -> "会话直连阿里云百炼，按用量从你的账户计费。可以在设置里换回默认的实时大脑。"
-                LiveBackend.LOCAL -> "会话由你自己的电脑回答，${backend.cost}可以在设置里换用其他实时大脑。"
+                LiveBackend.SKYDIVE -> stringResource(R.string.live_handoff_account_info)
+                LiveBackend.QWEN -> stringResource(R.string.live_handoff_key_info)
+                LiveBackend.LOCAL -> stringResource(R.string.live_handoff_local_info)
             },
     ) {
         val account =
             when (backend) {
-                LiveBackend.SKYDIVE -> "登录 ChatGPT"
-                LiveBackend.QWEN -> "填写百炼 API Key"
-                LiveBackend.LOCAL -> "局域网模型，不需要账号"
+                LiveBackend.SKYDIVE -> stringResource(R.string.live_handoff_account)
+                LiveBackend.QWEN -> stringResource(R.string.live_handoff_api_key)
+                LiveBackend.LOCAL -> stringResource(R.string.live_handoff_local_account)
             }
         if (state.hasAccount) {
             PanelRow(account, ink = TakuTheme.colors.textTertiary) { TakuIcon(TakuIcons.Check, 18.dp) }
         } else if (qwen) {
-            PanelRow(account, detail = "加密保存在这台手机上") {
-                TakuButton("去填写", actions::openSettings, style = ButtonStyle.Primary)
+            PanelRow(account, detail = stringResource(R.string.live_handoff_key_detail)) {
+                TakuButton(stringResource(R.string.live_handoff_key_action), actions::openSettings, style = ButtonStyle.Primary)
             }
         } else {
-            PanelRow("登录 ChatGPT", detail = "在浏览器里输入一次设备码") {
+            PanelRow(account, detail = stringResource(R.string.live_handoff_login_detail)) {
                 if (signIn == SignInState.Requesting) {
                     WorkingDots(ink = TakuTheme.colors.icon)
                 } else {
-                    TakuButton("登录", actions::startSignIn, style = ButtonStyle.Primary)
+                    TakuButton(stringResource(R.string.live_handoff_login_action), actions::startSignIn, style = ButtonStyle.Primary)
                 }
             }
         }
         Hairline()
         if (state.screenReady) {
-            PanelRow("允许操作屏幕", ink = TakuTheme.colors.textTertiary) { TakuIcon(TakuIcons.Check, 18.dp) }
+            PanelRow(stringResource(R.string.live_handoff_access), ink = TakuTheme.colors.textTertiary) { TakuIcon(TakuIcons.Check, 18.dp) }
         } else {
-            PanelRow("允许操作屏幕", detail = "在无障碍设置里打开 Taku Live") {
+            PanelRow(stringResource(R.string.live_handoff_access), detail = stringResource(R.string.live_handoff_access_detail)) {
                 // One step at a time is the loud one.
-                TakuButton("去打开", actions::openScreenAccess, style = if (state.hasAccount) ButtonStyle.Primary else ButtonStyle.Secondary)
+                TakuButton(stringResource(R.string.live_handoff_access_action), actions::openScreenAccess, style = if (state.hasAccount) ButtonStyle.Primary else ButtonStyle.Secondary)
             }
         }
     }
@@ -471,7 +536,7 @@ private fun StartConsent(
     state: PanelState,
     actions: PanelActions,
 ) {
-    val mic = state.settings.liveMic
+    val mic = state.startsWithMic
     var always by rememberSaveable { mutableStateOf(false) }
     Box(
         Modifier.fillMaxSize().background(TakuTheme.colors.scrim).clickable(enabled = !state.starting, onClick = actions::decline).systemBarsPadding().imePadding(),
@@ -566,7 +631,7 @@ private fun Composer(
 ) {
     val colors = TakuTheme.colors
     val active = state.session.active
-    val hint = if (active) "补充要求" else "或者打字，比如「打开计算器」"
+    val hint = stringResource(if (active) R.string.live_handoff_follow_up else R.string.live_handoff_type)
     val focus = LocalFocusManager.current
     var draft by rememberSaveable { mutableStateOf("") }
 
@@ -606,14 +671,18 @@ private fun Composer(
                 },
             )
             if (draft.isBlank()) {
-                GlyphButton(TakuIcons.Mic, "系统听写，识别后自动发送", actions::dictate, tint = colors.textPlaceholder)
+                GlyphButton(TakuIcons.Mic, stringResource(R.string.live_handoff_dictate), actions::dictate, tint = colors.textPlaceholder)
             } else {
-                GlyphButton(TakuIcons.ArrowUp, "发送", ::send, fill = colors.accentSend)
+                GlyphButton(TakuIcons.ArrowUp, stringResource(R.string.live_handoff_send), ::send, fill = colors.accentSend)
             }
         }
         if (!active) {
             PanelText(
-                state.settings.backend.let { (if (state.settings.liveMic) "开始后，主屏画面和${it.voice}会发送给" else "开始后，主屏画面会发送给") + it.spacedRecipient },
+                stringResource(when {
+                    !state.startsWithMic -> R.string.live_handoff_shares_screen
+                    state.settings.backend == LiveBackend.LOCAL -> R.string.live_handoff_shares_text
+                    else -> R.string.live_handoff_shares_voice
+                }, state.settings.backend.recipient),
                 TakuTheme.type.bodySm,
                 color = colors.textPlaceholder,
                 align = TextAlign.Center,
