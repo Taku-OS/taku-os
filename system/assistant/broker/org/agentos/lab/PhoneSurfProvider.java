@@ -20,6 +20,8 @@ import org.json.JSONObject;
 /** Root app_process transport. JSON uses stdin so escaped 32 KiB scripts never enter argv. */
 public final class PhoneSurfProvider {
     private static final String MARKER = "TAKU_SURF_RESULT:";
+    /** The helper's own refusal, a code only (never provider diagnostics or page data). */
+    private static final String FAILURE = "TAKU_SURF_FAILURE:";
     private static final int WIRE_BYTES = 2 * 1024 * 1024;
     private static final int REQUEST_CHARACTERS = 384 * 1024;
     interface Guard { void check() throws Exception; }
@@ -57,7 +59,13 @@ public final class PhoneSurfProvider {
             if (!process.waitFor(20, TimeUnit.SECONDS)) throw new IOException("TIMEOUT");
             sending.get(1, TimeUnit.SECONDS);
             String text = output.get(1, TimeUnit.SECONDS).trim();
-            if (process.exitValue() != 0) throw new IOException(unavailable);
+            if (process.exitValue() != 0) {
+                // Keep the helper's reason (PERMISSION_DENIED, say): a blanket "unavailable" hid
+                // that the Broker's identity was refused (TAKU-587).
+                int failed = text.lastIndexOf(FAILURE);
+                String code = failed < 0 ? "" : text.substring(failed + FAILURE.length()).trim();
+                throw new IOException(code.matches("[A-Z_]{1,48}") ? code : unavailable);
+            }
             int at = text.indexOf(MARKER);
             if (at < 0) throw new IOException(unavailable);
             JSONObject envelope;
@@ -94,7 +102,9 @@ public final class PhoneSurfProvider {
 
     public static void main(String[] args) {
         try {
-            if (android.os.Process.myUid() != 0 || args.length != 3 || !args[0].matches("[0-9]{1,6}"))
+            // The Broker: root, or the system user it runs as on the ROM (taku_broker, UID 1000).
+            int self = android.os.Process.myUid();
+            if (self != 0 && self != android.os.Process.SYSTEM_UID || args.length != 3 || !args[0].matches("[0-9]{1,6}"))
                 throw new IOException("PERMISSION_DENIED");
             String authority = args[1], method = args[2];
             if (!(authority.equals(PhoneSurf.AUTHORITY) || authority.equals(PhoneSurf.HOME)))
@@ -115,6 +125,8 @@ public final class PhoneSurfProvider {
             System.exit(0);
         } catch (Exception failure) {
             // Never print provider diagnostics, URLs, expressions, or page data to system logs.
+            String code = failure.getMessage();
+            if (code != null && code.matches("[A-Z_]{1,48}")) System.out.println(FAILURE + code);
             System.exit(1);
         }
     }
@@ -130,8 +142,10 @@ public final class PhoneSurfProvider {
         if (holder == null) throw new IOException("SURF_UNAVAILABLE");
         try {
             Object provider = holder.getClass().getField("provider").get(holder);
-            AttributionSource caller = new AttributionSource.Builder(android.os.Process.myUid())
-                    .setPackageName("root").build();
+            // As `content call` names itself: "root" for UID 0; the system user's package is "android".
+            int self = android.os.Process.myUid();
+            AttributionSource caller = new AttributionSource.Builder(self)
+                    .setPackageName(self == 0 ? "root" : "android").build();
             return (Bundle) Class.forName("android.content.IContentProvider").getMethod("call",
                     AttributionSource.class, String.class, String.class, String.class, Bundle.class)
                     .invoke(provider, caller, authority, method, payload, null);

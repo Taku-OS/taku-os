@@ -14,6 +14,12 @@ internal class AgentGatewayProtocol private constructor() {
         @Throws(Exception::class)
         fun read(request: JSONObject): JSONObject
     }
+    fun interface StateRead {
+        @Throws(Exception::class)
+        fun read(): JSONObject
+    }
+    /** The runtime state a session read reports; [failure] is why it could not be read, for the log. */
+    class SessionState(val state: JSONObject, val pending: Boolean, val failure: Exception?)
     companion object {
         const val AUTHORITY = "org.agentos.assistant.agent-gateway"
         const val PERMISSION = "org.agentos.permission.AGENT_CLIENT"
@@ -41,6 +47,7 @@ internal class AgentGatewayProtocol private constructor() {
         const val COMPOSER_HANDOFF = "composer/handoff"
         const val COMPOSER_RESTORE = "composer/restore"
         const val COMPOSER_RESTORE_TASK = "composer/restoreTask"
+        const val COMPOSER_DISMISS_TASK = "composer/dismissTask"
         const val COMPOSER_CREATE_THREAD = "composer/createThread"
         const val COMPOSER_PRESERVE_DRAFT = "composer/preserveDraft"
         const val LIVE_TASK_READ = "live/task-read"
@@ -65,17 +72,46 @@ internal class AgentGatewayProtocol private constructor() {
             "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel",
             "decide", "generateUi", "mainReply", "memoryCitation", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "connectors", "readAccount", "openAssistantConnection",
-            "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountSendCode", "takuAccountCodeLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
             "figurine/read", "figurine/view", "figurine/island",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
-            COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
+            COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_DISMISS_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
             LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL, LIVE_SEND_MESSAGE, LIVE_SAVE_CALL, LIVE_CALLS,
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
             "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
             "runtime/account/read", "runtime/account/save", "runtime/account/clear",
             "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
+        /**
+         * Calls served from the gateway's own preferences and stream handoff, never waiting on the
+         * Broker: the draft the chat restores on open, the main-conversation mark, and the session
+         * stream's subscription. They take [GatewayAdmission.Lane.LOCAL].
+         */
+        private val LOCAL_ACTIONS: Set<String> = java.util.Set.of(COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_REMOVE,
+            COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_CLEAR, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_PRESERVE_DRAFT,
+            "setMainThread", "subscribeSession", "unsubscribeSession")
+        private val RESOURCE_ACTIONS: Set<String> = java.util.Set.of(LIVE_CALLS)
+        /** `events` hands its 15 s socket to a worker thread; `result` writes an answer already in memory. */
+        private val LOCAL_FILES: Set<String> = java.util.Set.of("events", "result")
+        private val RESOURCE_FILES: Set<String> = java.util.Set.of("preview", "audio", "audio-transcript", "attachment", "sent", "app-icon", "media")
+
+        /** The admission lane of gateway call [method]; anything not named for another lane waits on the Broker. */
+        @JvmStatic
+        fun lane(method: String): GatewayAdmission.Lane = when (method) {
+            in LOCAL_ACTIONS -> GatewayAdmission.Lane.LOCAL
+            in RESOURCE_ACTIONS -> GatewayAdmission.Lane.RESOURCE
+            else -> GatewayAdmission.Lane.BROKER
+        }
+
+        /** The admission lane of an `openFile` of [path] (its URI path segments). */
+        @JvmStatic
+        fun lane(path: List<String>): GatewayAdmission.Lane = when (path.firstOrNull() ?: "") {
+            in LOCAL_FILES -> GatewayAdmission.Lane.LOCAL
+            in RESOURCE_FILES -> GatewayAdmission.Lane.RESOURCE
+            else -> GatewayAdmission.Lane.BROKER
+        }
+
         /** Actions the standalone platform-signed Taku AI app (`org.taku.ai`) may invoke. */
         @JvmField val TAKU_AI_ACTIONS: Set<String> = java.util.Set.of(
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi",
@@ -85,8 +121,8 @@ internal class AgentGatewayProtocol private constructor() {
             "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
             "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel",
             "accounts/agyCode", "accounts/agyUse",
-            "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel",
-            "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "takuAccountRead", "takuAccountLogin", "takuAccountSendCode", "takuAccountCodeLogin", "takuAccountGoogle",
+            "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission",
             "readAccount", "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
             "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
@@ -240,7 +276,7 @@ internal class AgentGatewayProtocol private constructor() {
             }
             when (action) {
                 COMPOSER_ATTACH, COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR,
-                COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_PRESERVE_DRAFT, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK -> {
+                COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_PRESERVE_DRAFT, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_DISMISS_TASK -> {
                     val fields = when (action) {
                         COMPOSER_ATTACH -> setOf("threadId", "expectedRevision", "name", "mime", "uri", "menuContext")
                         COMPOSER_REMOVE -> setOf("threadId", "expectedRevision", "attachmentId")
@@ -252,6 +288,7 @@ internal class AgentGatewayProtocol private constructor() {
                         COMPOSER_PRESERVE_DRAFT -> setOf("threadId", "recoveryId", "text")
                         COMPOSER_RESTORE -> setOf("threadId", "expectedRevision", "recoveryId")
                         COMPOSER_RESTORE_TASK -> setOf("threadId", "expectedRevision", "taskId", "afresh")
+                        COMPOSER_DISMISS_TASK -> setOf("threadId", "taskId")
                         else -> setOf("threadId")
                     }
                     PanelProtocol.exact(input, fields)
@@ -283,6 +320,9 @@ internal class AgentGatewayProtocol private constructor() {
                         if ((input.opt("text") as? String ?: throw IOException("INVALID_ARGUMENT")).length > 16_000) throw IOException("INVALID_ARGUMENT")
                     }
                     if (action == COMPOSER_RESTORE) requireId(input, "recoveryId")
+                    if (action == COMPOSER_DISMISS_TASK) {
+                        if (thread.isEmpty() || !text(input, "taskId", 20).matches(Regex("[0-9]{1,20}"))) throw IOException("INVALID_TASK_ID")
+                    }
                     if (action == COMPOSER_RESTORE_TASK) {
                         if (!text(input, "taskId", 20).matches(Regex("[0-9]{1,20}"))) throw IOException("INVALID_TASK_ID")
                         if (input.has("afresh") && input.opt("afresh") !is Boolean) throw IOException("INVALID_ARGUMENT")
@@ -337,8 +377,9 @@ internal class AgentGatewayProtocol private constructor() {
                 return input
             }
             val fields: Set<String> = when (action) {
-                // `live:true` marks Live Talk's reads, which follow its locked-reads setting.
-                "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly", "live")
+                // `live:true` marks Live Talk's reads, which follow its locked-reads setting. `firstFrame:true`
+                // is the chat's first read on opening: the saved history at once, the runtime state if it answers quickly.
+                "readSession" -> java.util.Set.of("threadId", "refresh", "statusOnly", "live", "firstFrame")
                 "memoryCitation" -> if (input.optString("action") == "checkMany") setOf("action", "threadId", "replies")
                     else setOf("action", "threadId", "turnId", "replyId", "replyRevision", "index", "replacement")
                 "mainReply" -> java.util.Set.of("action", "threadId", "turnId", "replyId")
@@ -352,7 +393,9 @@ internal class AgentGatewayProtocol private constructor() {
                 "audioCapabilities" -> java.util.Set.of()
                 "audioCommand" -> java.util.Set.of("matterId", "requestId", "operation", "sessionId", "purpose", "language", "profileId", "targetLanguage", "targetPackage", "recordAudio")
                 "getWorkspaces" -> if (input.has("scope")) java.util.Set.of("scope") else java.util.Set.of("threadId")
-                "resumeThread", "markThreadRead" -> java.util.Set.of("threadId")
+                // `selectOnly:true` selects without returning the session, which the chat reads on its own.
+                "resumeThread" -> java.util.Set.of("threadId", "selectOnly")
+                "markThreadRead" -> java.util.Set.of("threadId")
                 "sendMessage", LIVE_SEND_MESSAGE -> java.util.Set.of("threadId", "text", "requestId")
                 "steer" -> java.util.Set.of("threadId", "text", "expectedTurnId", "requestId", "sameTurn")
                 "interrupt" -> java.util.Set.of("threadId", "turnId")
@@ -390,7 +433,9 @@ internal class AgentGatewayProtocol private constructor() {
                 "connectJev" -> java.util.Set.of("key")
                 // The password is the secret field's descriptor, never a JSON field.
                 "relayControl" -> setOf("operation", "args")
-                "takuAccountLogin" -> java.util.Set.of("email")
+                "takuAccountGoogle" -> java.util.Set.of("fromConnectors")
+                "takuAccountLogin", "takuAccountSendCode" -> java.util.Set.of("email")
+                "takuAccountCodeLogin" -> java.util.Set.of("email", "code")
                 else -> java.util.Set.of()
             }
             val keys = input.keys()
@@ -420,7 +465,10 @@ internal class AgentGatewayProtocol private constructor() {
             }
             if (action == "figurine/read" || action == "figurine/view") FigurinePackage.of(input)
             if (action == "figurine/island") FigurinePackage.island(input)
-            if (action == "takuAccountLogin") text(input, "email", 320)
+            if (action == "takuAccountLogin" || action == "takuAccountSendCode" || action == "takuAccountCodeLogin") text(input, "email", 320)
+            if (action == "takuAccountGoogle" && input.has("fromConnectors") && input.get("fromConnectors") !is Boolean)
+                throw IOException("INVALID_ARGUMENT")
+            if (action == "takuAccountCodeLogin") text(input, "code", 32)
             if (action == "decide") decision(input)
             if (action == "generateUi") {
                 text(input, "instructions", 60_000)
@@ -527,6 +575,10 @@ internal class AgentGatewayProtocol private constructor() {
             if (input.has("refresh") && input.get("refresh") !is Boolean) throw IOException("INVALID_REFRESH")
             if (input.has("statusOnly") && (input.get("statusOnly") !is Boolean || input.optBoolean("statusOnly") && input.optBoolean("refresh")))
                 throw IOException("INVALID_STATUS_ONLY")
+            if (input.has("firstFrame") && (input.get("firstFrame") !is Boolean ||
+                    input.optBoolean("firstFrame") && (input.optBoolean("refresh") || input.optBoolean("statusOnly"))))
+                throw IOException("INVALID_FIRST_FRAME")
+            if (input.has("selectOnly") && input.get("selectOnly") !is Boolean) throw IOException("INVALID_ARGUMENT")
             if (action == "subscribeSession") {
                 if (input.has("brokerEpoch") != input.has("afterSeq")) throw IOException("INVALID_CURSOR")
                 if (input.has("brokerEpoch")) {
@@ -746,6 +798,26 @@ internal class AgentGatewayProtocol private constructor() {
                 if (supportedQuestion(question)) requests.put(clean(question, 0)) else unsupported++
             }
             return result.put("requests", requests).put("unsupportedRequestCount", unsupported)
+        }
+
+        /** `readSession`'s `nativeStatus` while the runtime state of a first frame has not arrived yet. */
+        const val NATIVE_PENDING = "pending"
+        /** How long a first frame waits for the runtime state before it shows the saved history without it. */
+        const val FIRST_FRAME_STATE_MS = 500
+
+        /**
+         * Reads the runtime state for a session read. A runtime that cannot answer gives the
+         * not-ready state. On a [firstFrame] (which has the saved history to show) only a timeout
+         * gives a pending state instead: the runtime is busy, not gone, so the chat shows the
+         * history now and reads the session again in full. A not-ready state never marks it read.
+         */
+        @JvmStatic
+        fun sessionState(firstFrame: Boolean, read: StateRead): SessionState = try {
+            SessionState(read.read(), false, null)
+        } catch (timeout: java.net.SocketTimeoutException) {
+            SessionState(JSONObject().put("ready", false), firstFrame, timeout)
+        } catch (failure: Exception) {
+            SessionState(JSONObject().put("ready", false), false, failure)
         }
 
         @JvmStatic

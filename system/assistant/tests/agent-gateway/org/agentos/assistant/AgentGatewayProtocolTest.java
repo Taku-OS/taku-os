@@ -144,8 +144,65 @@ public final class AgentGatewayProtocolTest {
         check(shown.getString("id").equals("mail") && !shown.has("arguments") && mail.has("arguments"));
     }
 
+    private static final java.util.Set<String> LOCAL = java.util.Set.of("composer/read", "composer/write", "composer/import",
+            "composer/removeAttachment", "composer/plugin/remove", "composer/quote/clear", "composer/handoff", "composer/restore",
+            "composer/preserveDraft", "setMainThread", "subscribeSession", "unsubscribeSession");
+
+    /** Every action has one lane; LOCAL is exactly the calls that never wait on the Broker. */
+    private static void lanes() {
+        for (String action : AgentGatewayProtocol.ACTIONS) {
+            GatewayAdmission.Lane lane = AgentGatewayProtocol.lane(action);
+            GatewayAdmission.Lane expected = LOCAL.contains(action) ? GatewayAdmission.Lane.LOCAL
+                    : "live/calls".equals(action) ? GatewayAdmission.Lane.RESOURCE : GatewayAdmission.Lane.BROKER;
+            if (lane != expected) throw new AssertionError(action + " runs in " + lane + ", expected " + expected);
+            assertions++;
+        }
+        check(AgentGatewayProtocol.ACTIONS.containsAll(LOCAL));
+        // Broker-bound reads stay in the Broker lane, however often the chat asks for them.
+        for (String action : new String[]{"listThreads", "readMainThread", "resumeThread", "readSession", "getWorkspaces",
+                "composer/options/read", "composer/options/write", "composer/receipt", "composer/settle", "composer/release",
+                "unsubscribeMatter", "sendMessage", "steer", "composer/submit", "events", "nativeMatter", "assistInvocation", "unknown"})
+            check(AgentGatewayProtocol.lane(action) == GatewayAdmission.Lane.BROKER);
+        check(AgentGatewayProtocol.lane(java.util.List.of("events", KEY)) == GatewayAdmission.Lane.LOCAL);
+        check(AgentGatewayProtocol.lane(java.util.List.of("result", KEY)) == GatewayAdmission.Lane.LOCAL);
+        for (String resource : new String[]{"preview", "audio", "audio-transcript", "attachment", "sent", "app-icon", "media"})
+            check(AgentGatewayProtocol.lane(java.util.List.of(resource, KEY)) == GatewayAdmission.Lane.RESOURCE);
+        check(AgentGatewayProtocol.lane(java.util.List.of("matter-events", KEY)) == GatewayAdmission.Lane.BROKER);
+        check(AgentGatewayProtocol.lane(java.util.List.of("unknown")) == GatewayAdmission.Lane.BROKER);
+        check(AgentGatewayProtocol.lane(java.util.List.of()) == GatewayAdmission.Lane.BROKER);
+    }
+
+    /** resumeThread may skip its snapshot; readSession's first frame excludes refresh and statusOnly. */
+    private static void openingReads() throws Exception {
+        check(AgentGatewayProtocol.request("resumeThread", new JSONObject().put("threadId", THREAD).toString()).length() == 1);
+        check(AgentGatewayProtocol.request("resumeThread", new JSONObject().put("threadId", THREAD).put("selectOnly", true).toString()).getBoolean("selectOnly"));
+        rejects(() -> AgentGatewayProtocol.request("resumeThread", new JSONObject().put("threadId", THREAD).put("selectOnly", "true").toString()));
+        rejects(() -> AgentGatewayProtocol.request("resumeThread", new JSONObject().put("threadId", THREAD).put("refresh", true).toString()));
+        rejects(() -> AgentGatewayProtocol.request("markThreadRead", new JSONObject().put("threadId", THREAD).put("selectOnly", true).toString()));
+        check(AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("firstFrame", true).toString()).getBoolean("firstFrame"));
+        check(!AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("firstFrame", false).put("refresh", true).toString()).getBoolean("firstFrame"));
+        rejectsWithCode("INVALID_FIRST_FRAME", () -> AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("firstFrame", 1).toString()));
+        rejectsWithCode("INVALID_FIRST_FRAME", () -> AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("firstFrame", true).put("refresh", true).toString()));
+        rejectsWithCode("INVALID_FIRST_FRAME", () -> AgentGatewayProtocol.request("readSession", new JSONObject().put("threadId", THREAD).put("firstFrame", true).put("statusOnly", true).toString()));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("getWorkspaces", new JSONObject().put("threadId", THREAD).put("firstFrame", true).toString()));
+
+        JSONObject ready = new JSONObject().put("ready", true).put("activeTurnId", "turn");
+        AgentGatewayProtocol.SessionState answered = AgentGatewayProtocol.sessionState(true, () -> ready);
+        check(!answered.getPending() && answered.getFailure() == null && answered.getState() == ready);
+        // Only a timeout of a first frame is pending; the state is not ready, so the chat never marks it read.
+        AgentGatewayProtocol.SessionState slow = AgentGatewayProtocol.sessionState(true, () -> { throw new java.net.SocketTimeoutException("slow"); });
+        check(slow.getPending() && !AgentGatewayProtocol.nativeView(slow.getState(), THREAD).getBoolean("ready"));
+        check(AgentGatewayProtocol.NATIVE_PENDING.equals("pending"));
+        AgentGatewayProtocol.SessionState broken = AgentGatewayProtocol.sessionState(true, () -> { throw new java.io.IOException("connect failed"); });
+        check(!broken.getPending() && broken.getFailure() != null && !broken.getState().getBoolean("ready"));
+        AgentGatewayProtocol.SessionState full = AgentGatewayProtocol.sessionState(false, () -> { throw new java.net.SocketTimeoutException("slow"); });
+        check(!full.getPending() && !full.getState().getBoolean("ready"));
+    }
+
     public static void main(String[] args) throws Exception {
         cachedAndStreamedMailPrivacy();
+        lanes();
+        openingReads();
         JSONArray speech = new JSONArray();
         for (int i = 0; i < 400; i++) speech.put(new JSONObject().put("role", i % 2 == 0 ? "user" : "assistant")
                 .put("text", "a".repeat(150)).put("at", i));
@@ -214,7 +271,14 @@ public final class AgentGatewayProtocolTest {
         // The password only ever arrives as the secret field's descriptor.
         rejects(() -> AgentGatewayProtocol.request("takuAccountLogin", "{\"email\":\"a@taku.ai\",\"password\":\"secret\"}"));
         rejects(() -> AgentGatewayProtocol.request("takuAccountLogin", "{}"));
+        check(AgentGatewayProtocol.request("takuAccountSendCode", "{\"email\":\"a@taku.ai\"}").length() == 1);
+        rejects(() -> AgentGatewayProtocol.request("takuAccountSendCode", "{}"));
+        check(AgentGatewayProtocol.request("takuAccountCodeLogin", "{\"email\":\"a@taku.ai\",\"code\":\"123456\"}").length() == 2);
+        rejects(() -> AgentGatewayProtocol.request("takuAccountCodeLogin", "{\"email\":\"a@taku.ai\"}"));
+        rejects(() -> AgentGatewayProtocol.request("takuAccountCodeLogin", "{\"email\":\"a@taku.ai\",\"code\":\"1\",\"password\":\"x\"}"));
         check(AgentGatewayProtocol.request("takuAccountGoogle", "{}").length() == 0);
+        check(AgentGatewayProtocol.request("takuAccountGoogle", "{\"fromConnectors\":true}").getBoolean("fromConnectors"));
+        rejects(() -> AgentGatewayProtocol.request("takuAccountGoogle", "{\"fromConnectors\":\"true\"}"));
         rejects(() -> AgentGatewayProtocol.request("takuAccountGoogle", "{\"redirectUri\":\"https://example.com\"}"));
         check(AgentGatewayProtocol.request("takuAccountCancel", "{}").length() == 0);
         check(AgentGatewayProtocol.request("takuAccountClearExpired", "{}").length() == 0);

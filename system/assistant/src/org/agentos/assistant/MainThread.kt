@@ -1,6 +1,7 @@
 package org.agentos.assistant
 
 import android.content.SharedPreferences
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 
@@ -19,12 +20,20 @@ internal object MainThread {
 
     /** `{threadId: String | null}`: null when nothing usable is recorded, "" when TAKU has no thread yet. */
     @JvmStatic
-    fun read(prefs: SharedPreferences): JSONObject {
+    fun read(prefs: SharedPreferences): JSONObject = read(prefs) { TaskRequests.control("thread/list", JSONObject()).optJSONArray("data") }
+
+    /**
+     * [read] against conversation [rows] (`thread/list` `data`) the caller already holds, so a
+     * conversation list answers which of its rows is TAKU without listing again.
+     */
+    @JvmStatic
+    fun read(prefs: SharedPreferences, rows: JSONArray?): JSONObject = read(prefs) { rows }
+
+    private fun read(prefs: SharedPreferences, rows: () -> JSONArray?): JSONObject {
         if (!prefs.contains(KEY)) return JSONObject().put("threadId", JSONObject.NULL)
         val id = prefs.getString(KEY, "").orEmpty()
         if (id.isEmpty()) return JSONObject().put("threadId", "")
-        val rows = TaskRequests.control("thread/list", JSONObject()).optJSONArray("data")
-        val listed = rows != null && (0 until rows.length()).any { rows.optJSONObject(it)?.optString("id") == id }
+        val listed = rows()?.let { list -> (0 until list.length()).any { list.optJSONObject(it)?.optString("id") == id } } == true
         return JSONObject().put("threadId", if (listed) id else JSONObject.NULL)
     }
 

@@ -23,9 +23,66 @@ public final class TaskDetailsTest {
             Files.writeString(state, receipt.toString());
             if (!thread.equals(TaskDetails.notificationThread(root.toFile(), id)))
                 throw new AssertionError("Notification lost its original thread");
+            if (!TaskDetails.taskExists(root.toFile(), id) || TaskDetails.taskExists(root.toFile(), "99999999999999999999"))
+                throw new AssertionError("Task existence must distinguish a missing directory");
+            if (!thread.equals(TaskDetails.notificationState(root.toFile(), id).getString("threadId")))
+                throw new AssertionError("Notification must carry its original conversation");
+            Path marker = Files.createDirectories(root.resolve("runtime/thread-availability")).resolve(thread + ".json");
+            for (String availability : new String[]{"deleted", "archived", "current"}) {
+                Files.writeString(marker, new JSONObject().put("schema", "taku.thread-availability/1")
+                        .put("threadId", thread).put("state", availability).toString());
+                if (TaskDetails.notificationState(root.toFile(), id).getBoolean("threadRemoved") == availability.equals("current"))
+                    throw new AssertionError("Late broadcasts must respect authoritative thread availability");
+            }
+            Files.writeString(marker, new JSONObject().put("schema", "taku.thread-availability/1")
+                    .put("threadId", "another-thread").put("state", "deleted").toString());
+            if (TaskDetails.notificationState(root.toFile(), id).getBoolean("threadRemoved"))
+                throw new AssertionError("A foreign thread marker must not cancel this notification");
+            Files.writeString(marker, "broken");
+            if (TaskDetails.notificationState(root.toFile(), id).getBoolean("threadRemoved"))
+                throw new AssertionError("Unreadable availability is not evidence of removal");
+            Files.delete(marker);
+
+            Path retired = task.resolve("notification-retired.json");
+            Files.writeString(request, original.put("createdAt", 123L).toString());
+            JSONObject oldTask = new JSONObject(original.toString());
+            Files.writeString(retired, oldTask.toString());
+            if (!TaskDetails.notificationState(root.toFile(), id).getBoolean("threadRemoved"))
+                throw new AssertionError("Late child updates must not revive a retired task");
+            for (String field : new String[]{"id", "conversationId", "createdAt"}) {
+                Files.writeString(retired, new JSONObject(oldTask.toString()).put(field, 124L).toString());
+                if (TaskDetails.notificationState(root.toFile(), id).getBoolean("threadRemoved"))
+                    throw new AssertionError("Child marker must match " + field);
+            }
+            Files.delete(retired);
+            original.remove("createdAt");
+            Files.writeString(request, original.toString());
+
+            if (TaskDetails.notificationState(root.toFile(), id).getBoolean("eventProposal"))
+                throw new AssertionError("Ordinary approvals must not depend on the event bus");
+            Files.writeString(request, original.put("eventWake", new JSONObject().put("kind", "proposal")).toString());
+            Files.writeString(state, receipt.put("snoozeUntil", 1771234667000L).toString());
+            JSONObject notification = TaskDetails.notificationState(root.toFile(), id);
+            if (!notification.getBoolean("eventProposal") || notification.getLong("snoozeUntil") != 1771234667000L)
+                throw new AssertionError("Proposal notifications must retain broker identity and snooze time");
+            if (new JSONObject(Files.readString(state)).has("eventProposal"))
+                throw new AssertionError("Notification projection must not rewrite the task state");
+            // A confirmed proposal keeps its eventWake. A later login prompt belongs to execution.
+            Files.writeString(request, original.put("confirmedAt", 1771234667100L).toString());
+            Files.writeString(state, new JSONObject().put("id", id).put("state", "needs_user")
+                    .put("message", "Sign in again").toString());
+            if (TaskDetails.notificationState(root.toFile(), id).getBoolean("eventProposal"))
+                throw new AssertionError("A post-confirmation login prompt must survive removal from open proposals");
+            original.remove("confirmedAt");
+            original.remove("eventWake");
+            receipt.remove("snoozeUntil");
+            Files.writeString(request, original.toString());
+            Files.writeString(state, receipt.toString());
 
             original.remove("conversationId");
             Files.writeString(request, original.toString());
+            if (TaskDetails.notificationState(root.toFile(), id).has("threadId"))
+                throw new AssertionError("Unbound tasks must not invent a thread");
             Files.writeString(task.resolve("runtime-info.json"), new JSONObject().put("threadId", thread).toString());
             if (TaskDetails.notificationThread(root.toFile(), id) != null)
                 throw new AssertionError("A thread absent from the original request must not replace task details");
@@ -64,6 +121,8 @@ public final class TaskDetailsTest {
             Files.writeString(request, original.put("conversationId", "f891f77d-019c48e1-8935-75ee445126c1-").toString());
             if (TaskDetails.notificationThread(root.toFile(), id) != null)
                 throw new AssertionError("Invalid thread ID was accepted");
+            if (TaskDetails.notificationState(root.toFile(), id).has("threadId"))
+                throw new AssertionError("Invalid notification thread was accepted");
             Files.writeString(state, receipt.put("id", "1771234567001").toString());
             expectError(root, id, "TASK_UNAVAILABLE");
             Files.delete(request);

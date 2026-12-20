@@ -2,18 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Actual phone factory + main progress callbacks + fixed diagnostics. No device/model work."""
 from pathlib import Path
-import ast, os, subprocess, sys, tempfile
+import os, runpy, subprocess, sys, tempfile
 
 here = Path(__file__).resolve().parents[1]
 root = here.parents[2]
 module = root / 'system/shopping-observer'
-tree = ast.parse((module / 'tests/test-live-progress-host.py').read_text())
-values = {}
-for item in tree.body:
-    if isinstance(item, ast.Assign):
-        for name in item.targets:
-            if isinstance(name, ast.Name) and name.id in ('stubs', 'main_test'):
-                values[name.id] = ast.literal_eval(item.value)
+# Use the same assembled fixture, including the service's actual failure callbacks.
+values = runpy.run_path(str(module / 'tests/test-live-progress-host.py'))
 stubs = values['stubs']
 for name in ('org/json/JSONObject.java', 'org/json/JSONArray.java'):
     del stubs[name]

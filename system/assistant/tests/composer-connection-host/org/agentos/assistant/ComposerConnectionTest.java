@@ -32,12 +32,24 @@ public final class ComposerConnectionTest {
     private static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
     }
+    private interface Step { Object run() throws Throwable; }
+    /** Runs [step] on its own thread; it must finish at once, never wait for the switch's RPC. Returns its failure. */
+    private static Throwable promptly(String what, Step step) throws Exception {
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread thread = new Thread(() -> {
+            try { step.run(); } catch (Throwable error) { failure.set(error); }
+        });
+        thread.start();
+        thread.join(2000);
+        if (thread.isAlive()) throw new AssertionError(what + " waited for the Broker connection RPC");
+        return failure.get();
+    }
     private static void switchWindow(boolean loseReply) throws Exception {
         TestContext context = new TestContext();
         context.prefs.edit().putString("modelConnectionMode", "openai").putString("model", "old-model").commit();
         ComposerOptions.SubmissionOptions old = new ComposerOptions.SubmissionOptions(catalog(), null);
-        CountDownLatch remoteChanged = new CountDownLatch(1), releaseReply = new CountDownLatch(1), applying = new CountDownLatch(1);
-        AtomicReference<Throwable> switchResult = new AtomicReference<>(), applyResult = new AtomicReference<>();
+        CountDownLatch remoteChanged = new CountDownLatch(1), releaseReply = new CountDownLatch(1);
+        AtomicReference<Throwable> switchResult = new AtomicReference<>();
         NativeClient.transport = request -> {
             remoteChanged.countDown(); // Broker has changed mode; its response is still in flight.
             await(releaseReply);
@@ -49,30 +61,25 @@ public final class ComposerConnectionTest {
             try { ComposerOptions.switchConnection(context, "magpie", "group/current"); }
             catch (Throwable error) { switchResult.set(error); }
         });
-        Thread sending = new Thread(() -> {
-            try {
-                applying.countDown();
-                // Real composer reservation already owns this monitor when invoking apply.
-                synchronized (ComposerPreferences.class) { old.apply(context.prefs, THREAD, untouched); }
-            } catch (Throwable error) { applyResult.set(error); }
-        });
         switching.start();
         try {
             await(remoteChanged);
-            sending.start();
-            await(applying);
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (sending.isAlive() && sending.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline)
-                Thread.yield();
-            check(sending.getState() == Thread.State.BLOCKED,
-                    "send used old preferences while broker select was in flight");
+            // The draft stays readable while the Broker answers the switch.
+            check(promptly("composer/read", () -> ComposerState.read(context.prefs, THREAD)) == null, "draft read failed during the switch");
+            // Real composer reservation already owns this monitor when invoking apply: it is refused, not held.
+            Throwable stale = promptly("an old send", () -> {
+                synchronized (ComposerPreferences.class) { old.apply(context.prefs, THREAD, untouched); }
+                return null;
+            });
+            check(stale instanceof ComposerOptions.ConnectionChanged, "old send used old preferences while broker select was in flight");
+            Throwable during = promptly("a send prepared mid-switch",
+                    () -> { new ComposerOptions.SubmissionOptions(catalog(), null).apply(context.prefs, THREAD, new JSONObject()); return null; });
+            check(during instanceof ComposerOptions.ConnectionChanged, "a send applied during the switch was accepted");
         } finally {
             releaseReply.countDown();
             join(switching);
-            if (sending.getState() != Thread.State.NEW) join(sending);
         }
         check(loseReply ? switchResult.get() instanceof IOException : switchResult.get() == null, "unexpected switch result");
-        check(applyResult.get() instanceof ComposerOptions.ConnectionChanged, "old send must retry after switch");
         check(untouched.length() == 1, "rejected send modified its request");
         if (loseReply) {
             ComposerOptions.SubmissionOptions uncertain = new ComposerOptions.SubmissionOptions(catalog(), null);
@@ -85,6 +92,35 @@ public final class ComposerConnectionTest {
                 ComposerOptions.prepareSubmission(context);
                 throw new AssertionError("failed reconciliation accepted a send");
             } catch (IOException expected) { }
+            try {
+                new ComposerOptions.SubmissionOptions(catalog(), null).apply(context.prefs, THREAD, new JSONObject());
+                throw new AssertionError("a failed reconciliation cleared the uncertain connection");
+            } catch (ComposerOptions.ConnectionChanged expected) { }
+            // While the next reconciliation reads the Broker, drafts stay readable and sends stay refused.
+            CountDownLatch reading = new CountDownLatch(1), releaseRead = new CountDownLatch(1);
+            NativeClient.transport = request -> {
+                if ("rpc".equals(request.optString("op"))) return new JSONObject().put("data", catalog().getModels());
+                reading.countDown();
+                await(releaseRead);
+                return selected("magpie");
+            };
+            AtomicReference<ComposerOptions.SubmissionOptions> reconciled = new AtomicReference<>();
+            AtomicReference<Throwable> reconcileResult = new AtomicReference<>();
+            Thread reconciling = new Thread(() -> {
+                try { reconciled.set(ComposerOptions.prepareSubmission(context)); } catch (Throwable error) { reconcileResult.set(error); }
+            });
+            reconciling.start();
+            try {
+                await(reading);
+                check(promptly("composer/read", () -> ComposerState.read(context.prefs, THREAD)) == null, "draft read failed during reconciliation");
+                check(promptly("a send during reconciliation",
+                        () -> { new ComposerOptions.SubmissionOptions(catalog(), null).apply(context.prefs, THREAD, new JSONObject()); return null; })
+                        instanceof ComposerOptions.ConnectionChanged, "a send was accepted before the connection was settled");
+            } finally {
+                releaseRead.countDown();
+                join(reconciling);
+            }
+            check(reconcileResult.get() == null && reconciled.get() != null, "reconciliation failed");
         }
         NativeClient.transport = request -> "rpc".equals(request.optString("op"))
                 ? new JSONObject().put("data", catalog().getModels()) : selected("magpie");
@@ -92,6 +128,20 @@ public final class ComposerConnectionTest {
         ComposerOptions.prepareSubmission(context).apply(context.prefs, THREAD, fresh);
         check("group/current".equals(fresh.getString("model")), "fresh send did not use new connection");
         check("magpie".equals(context.prefs.getString("modelConnectionMode", "")), "preferences not reconciled");
+    }
+    /** A plain read that finds the connection unchanged keeps sends prepared before it (and the catalog cache) valid. */
+    private static void plainReadKeepsPreparedSend() throws Exception {
+        TestContext context = new TestContext();
+        context.prefs.edit().putString("modelConnectionMode", "magpie").putString("model", "group/current").commit();
+        NativeClient.transport = request -> "rpc".equals(request.optString("op"))
+                ? new JSONObject().put("data", catalog().getModels()) : selected("magpie");
+        ComposerOptions.SubmissionOptions prepared = ComposerOptions.prepareSubmission(context);
+        long generation = ComposerOptions.INSTANCE.getConnectionGeneration();
+        ComposerOptions.readConnection(context);
+        check(generation == ComposerOptions.INSTANCE.getConnectionGeneration(), "an unchanged read advanced the connection generation");
+        JSONObject request = new JSONObject();
+        prepared.apply(context.prefs, THREAD, request);
+        check("group/current".equals(request.getString("model")), "a send prepared before an unchanged read was refused");
     }
     private static void sendBeforeSwitch() throws Exception {
         TestContext context = new TestContext();
@@ -139,6 +189,7 @@ public final class ComposerConnectionTest {
         sendBeforeSwitch();
         switchWindow(false);
         switchWindow(true);
-        System.out.println("PASS ComposerConnectionTest: send-first ordering, in-flight switch, stale send, lost reply, failed read, recovery");
+        plainReadKeepsPreparedSend();
+        System.out.println("PASS ComposerConnectionTest: send-first ordering, drafts readable and stale sends refused during switch, lost reply, failed read, recovery, unchanged read");
     }
 }

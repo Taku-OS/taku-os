@@ -23,6 +23,7 @@ final class HostRuntime implements SurfaceClient.Listener {
     String failure="";
     private final Handler main=new Handler(Looper.getMainLooper());
     private final SurfaceClient surfaces;
+    private final LiveChoiceIsland island;
     private final int bootCount;
     private boolean connected,closed;
     private long sequence;
@@ -31,12 +32,14 @@ final class HostRuntime implements SurfaceClient.Listener {
     private final Map<IBinder,IBinder.DeathRecipient> deaths=new HashMap<>();
     private final Map<String,Offer> offers=new HashMap<>();
     private final Map<Integer,ArrayDeque<Long>> requests=new HashMap<>();
-    private record Offer(String key,long revision,SettledObserver.Candidate candidate,long createdAt,JSONObject receipt) {}
+    private record Offer(String key,long revision,SettledObserver.Candidate candidate,long createdAt,JSONObject receipt,boolean island) {}
     private final BroadcastReceiver screen=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){for(String key:List.copyOf(observers.keySet()))invalidate(key);}
     };
     private HostRuntime(Context context) {
         this.context=context.getApplicationContext();surfaces=new SurfaceClient(this.context,this);
+        island=new LiveChoiceIsland(this.context, (id,revision,action) ->
+            handleAction(new SurfaceClient.ActionEvent(id,revision,action,null),true));
         bootCount=Settings.Global.getInt(this.context.getContentResolver(),Settings.Global.BOOT_COUNT,-1);
         try{registry=new RegistryStore(this.context);}catch(Exception e){failure=e.getMessage();}
         this.context.registerReceiver(screen,new IntentFilter(Intent.ACTION_SCREEN_OFF),Context.RECEIVER_NOT_EXPORTED);
@@ -104,6 +107,7 @@ final class HostRuntime implements SurfaceClient.Listener {
                 }
                 default:throw new IllegalArgumentException("unsupported_operation");
             }
+            if("register".equals(op) || "inspect".equals(op))describePresentation(result);
             send(reply,new JSONObject().put("ok",true).put("type",op).put("requestId",requestId).put("result",result));
         } catch(Exception error) {
             try{send(reply,new JSONObject().put("ok",false).put("type",op).put("requestId",requestId)
@@ -156,11 +160,24 @@ final class HostRuntime implements SurfaceClient.Listener {
     void rollback(String key,long revision)throws Exception{registry.rollback(key,revision);invalidate(key);notifyState(key);}
     void editPolicy(String key,long revision,ObserverSpec spec)throws Exception{registry.editPolicy(key,revision,spec);invalidate(key);notifyState(key);}
     void remove(String key)throws Exception{registry.remove(key);invalidate(key);peers.remove(key);unlinkUnused();}
-    private void notifyState(String key)throws Exception {send(peers.get(key),new JSONObject().put("ok",true).put("type","policy_changed").put("result",registry.item(key)));}
+    /** Annotate a detached registry snapshot only. Notification access never grants approval. */
+    private JSONObject describePresentation(JSONObject row)throws Exception {
+        if(RegistryStore.active(row) && PromptPresentation.liveChoice(row.getString("package"),RegistryStore.activeSpec(row))){
+            row.put("presentation","island_v2");
+            String error=LiveChoiceIsland.blocked(context.getSystemService(android.app.NotificationManager.class));
+            if(error!=null)row.put("presentationError",error);
+        }
+        return row;
+    }
+    private void notifyState(String key)throws Exception {
+        send(peers.get(key),new JSONObject().put("ok",true).put("type","policy_changed")
+            .put("result",describePresentation(registry.item(key))));
+    }
     private void invalidate(String key){SettledObserver observer=observers.remove(key);if(observer!=null)observer.invalidate();withdraw(key);schedule();}
     private void withdraw(String key) {
         for(String id:List.copyOf(offers.keySet()))if(offers.get(id).key().equals(key)) {
-            offers.remove(id);if(connected)try{surfaces.dismiss(id);}catch(Exception ignored){}
+            if(offers.remove(id).island())island.dismiss(id);
+            else if(connected)try{surfaces.dismiss(id);}catch(Exception ignored){}
         }
     }
     private void schedule(){main.removeCallbacks(tick);if(closed)return;long due=observers.values().stream().mapToLong(SettledObserver::due).min().orElse(Long.MAX_VALUE);
@@ -182,9 +199,11 @@ final class HostRuntime implements SurfaceClient.Listener {
                 .put("producerCodeVersion",identity(context.getPackageManager().getApplicationInfo(row.getString("package"),0).uid).codeVersion())
                 .put("promptType",PromptPresentation.type(RegistryStore.activeSpec(row)))
                 .put("imageDecision",false).put("agentExecution",false);
-            offers.put(candidate.id(),new Offer(key,row.getLong("activeRevision"),candidate,SystemClock.elapsedRealtime(),receipt));
-            surfaces.connect();if(connected)publish(candidate.id());
-            main.postDelayed(()->expireOffer(candidate.id()),120000);
+            boolean live=PromptPresentation.liveChoice(row.getString("package"),RegistryStore.activeSpec(row));
+            offers.put(candidate.id(),new Offer(key,row.getLong("activeRevision"),candidate,SystemClock.elapsedRealtime(),receipt,live));
+            main.postDelayed(()->expireOffer(candidate.id()),live ? LiveChoiceIsland.TTL_MS : 120000);
+            if(live)publish(candidate.id());
+            else {surfaces.connect();if(connected)publish(candidate.id());}
         }catch(Exception error){failure=error.getMessage();try{registry.trace(key,"unavailable",new JSONObject().put("message",failure));}catch(Exception ignored){}}
         schedule();
     }
@@ -194,16 +213,27 @@ final class HostRuntime implements SurfaceClient.Listener {
         Identity producer=identity(context.getPackageManager().getApplicationInfo(row.getString("package"),0).uid);
         return producer.signer().equals(row.getString("signer")) && producer.codeVersion()==row.getJSONObject("registration").getLong("codeVersion")
             && RegistryStore.active(row) && row.getLong("activeRevision")==offer.revision() && observer!=null
-            && observer.current(offer.candidate()) && SystemClock.elapsedRealtime()-offer.createdAt()<120000 && available();
+            && observer.current(offer.candidate()) && SystemClock.elapsedRealtime()-offer.createdAt()<(offer.island()?LiveChoiceIsland.TTL_MS:120000) && available();
     }
     private void publish(String id)throws Exception {
         Offer offer=offers.get(id);if(offer==null || !valid(offer)){if(offer!=null)withdraw(offer.key());return;}
         ObserverSpec spec=RegistryStore.activeSpec(registry.item(offer.key()));
-        surfaces.publish(PromptPresentation.surface(id,offer.revision(),spec));
+        if(!offer.island()){
+            surfaces.publish(PromptPresentation.surface(id,offer.revision(),spec));
+            return;
+        }
+        String error=island.show(id,offer.revision(),spec);
+        if(error!=null)offer.receipt().put("presentationError",error);
+        // Publication is not acceptance. Only a live host-owned button can generate the choice.
+        presentationEvent(error==null?"published":"error",id,error==null?"":error);
     }
-    @Override public void onConnected(){connected=true;for(String id:List.copyOf(offers.keySet()))try{publish(id);}catch(Exception e){failure=e.getMessage();}}
+    @Override public void onConnected(){connected=true;for(Offer offer:List.copyOf(offers.values()))if(!offer.island())try{publish(offer.candidate().id());}catch(Exception e){failure=e.getMessage();}}
     @Override public void onEvent(String type,String id,long revision,String value) {
-        if(type.equals("disconnected")){connected=false;offers.clear();return;}
+        if(type.equals("disconnected")){connected=false;offers.values().removeIf(o->!o.island());return;}
+        Offer offer=offers.get(id);
+        if(offer!=null && !offer.island() && offer.revision()==revision)presentationEvent(type,id,value);
+    }
+    private void presentationEvent(String type,String id,String value) {
         Offer offer=offers.get(id);if(offer==null)return;
         try {
             if(type.equals("published")) {
@@ -219,7 +249,10 @@ final class HostRuntime implements SurfaceClient.Listener {
         }catch(Exception e){failure=e.getMessage();withdraw(offer.key());}
     }
     @Override public void onAction(SurfaceClient.ActionEvent event) {
-        Offer offer=offers.get(event.id());if(offer==null)return;
+        handleAction(event,false);
+    }
+    private void handleAction(SurfaceClient.ActionEvent event,boolean fromIsland) {
+        Offer offer=offers.get(event.id());if(offer==null || offer.island()!=fromIsland)return;
         try {
             if(event.revision()!=offer.revision() || !valid(offer)){withdraw(offer.key());return;}
             ObserverSpec spec=RegistryStore.activeSpec(registry.item(offer.key()));
@@ -248,6 +281,6 @@ final class HostRuntime implements SurfaceClient.Listener {
         try{reply.send(message);}catch(RemoteException ignored){}
     }
     private void close(){closed=true;main.removeCallbacksAndMessages(null);for(String key:List.copyOf(observers.keySet()))invalidate(key);
-        context.unregisterReceiver(screen);
+        island.close();context.unregisterReceiver(screen);
         surfaces.close();for(var death:deaths.entrySet())death.getKey().unlinkToDeath(death.getValue(),0);deaths.clear();peers.clear();}
 }

@@ -82,7 +82,10 @@ export interface AgentChatScreenProps {
   session: SessionView | null;
   threads: ThreadSummary[] | null;
   workspaces: WorkspaceView[];
+  /** The conversation's history is still loading. */
   loading: boolean;
+  /** The saved draft is being restored (or restored again after it failed); the composer waits for it. */
+  restoring?: boolean;
   busy: boolean;
   /** False until the conversation's saved draft is restored; draft actions wait for it (BUG-0058). */
   draftReady?: boolean;
@@ -119,9 +122,12 @@ export interface AgentChatScreenProps {
   onExternalOpen?: (listener: () => void) => () => void;
   optimisticSubmissions?: readonly OptimisticSubmission[];
   pendingSubmission?: {threadId: string; text: string; requestId: string; action: 'sendMessage' | 'steer' | 'continue'} | null;
+  /** The open conversation takes no message yet, new, retried or released: TAKU's conversation before it is confirmed, or its runtime state on its way. */
+  deliveryHeld?: boolean;
   onRetrySubmission: () => void;
   onContinueWithoutResending: () => void;
   onRestoreFailedTask: (taskId: string) => void;
+  onDismissFailedTask?: (taskId: string) => void;
   onDraftChange: (value: string) => void;
   onDictationDraftChange: (value: string, expected: {threadId: string; revision: string; text: string}) => Promise<boolean>;
   onSend: () => void;
@@ -175,17 +181,20 @@ function OriginalRequestPreview({text, language}: {text: string; language: Langu
   </>;
 }
 
-function PendingSubmissionCard({text, language, onRetry, onContinue}: {text: string; language: Language; onRetry: () => void; onContinue: () => void}) {
+/** [held]: the conversation takes no message yet, so its unconfirmed one can be neither retried nor released. */
+function PendingSubmissionCard({text, language, held, onRetry, onContinue}: {text: string; language: Language; held: boolean; onRetry: () => void; onContinue: () => void}) {
   const t = textFor(language);
   return <View style={styles.pendingSubmission}>
     <Label role="meta">{t('deliveryUnconfirmed')}</Label>
     <Label role="caption" style={styles.secondary}>{t('retryOriginalExplanation')}</Label>
     <OriginalRequestPreview text={text} language={language}/>
-    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t('retryOriginalRequest')} onPress={onRetry} style={styles.pendingRetry}>
+    <Pressable testID="retry-original-submission" accessibilityRole="button" accessibilityLabel={t('retryOriginalRequest')} accessibilityState={{disabled: held}}
+      disabled={held} onPress={onRetry} style={[styles.pendingRetry, held && styles.sendDisabled]}>
       <Icon name="refresh" size={16} color={chatColors.icon}/><Label role="meta">{t('retryOriginalRequest')}</Label>
     </Pressable>
     <Label role="caption" style={styles.secondary}>{t('continueUnconfirmedExplanation')}</Label>
-    <Pressable testID="continue-unconfirmed" accessibilityRole="button" accessibilityLabel={t('continueWithoutResending')} onPress={onContinue} style={styles.pendingRetry}>
+    <Pressable testID="continue-unconfirmed" accessibilityRole="button" accessibilityLabel={t('continueWithoutResending')} accessibilityState={{disabled: held}}
+      disabled={held} onPress={onContinue} style={[styles.pendingRetry, held && styles.sendDisabled]}>
       <Label role="meta">{t('continueWithoutResending')}</Label>
     </Pressable>
   </View>;
@@ -195,11 +204,16 @@ function PendingSubmissionCard({text, language, onRetry, onContinue}: {text: str
  * [afresh] is offered on TAKU's own conversation only: when a request fails there, TAKU can carry
  * on in a new conversation instead of leaving the user with a main conversation that cannot answer.
  */
-function FailedTaskCard({failure, language, busy, draftReady, onRestore, afresh}: {failure: {taskId: string; message: string; messageCode?: string; messageNotes?: readonly string[]; prompt: string}; language: Language; busy: boolean; draftReady: boolean; onRestore: (taskId: string) => void;
-  afresh?: {label: string; hint: string; run: () => void}}) {
+function FailedTaskCard({failure, language, busy, draftReady, onRestore, onDismiss, afresh}: {failure: {taskId: string; message: string; messageCode?: string; messageNotes?: readonly string[]; prompt: string}; language: Language; busy: boolean; draftReady: boolean; onRestore: (taskId: string) => void;
+  onDismiss?: (taskId: string) => void; afresh?: {label: string; hint: string; run: () => void}}) {
   const t = textFor(language);
   return <View testID="failed-task-card" style={styles.pendingSubmission}>
-    <Label role="meta" style={{color: colors.error}}>{t('taskFailed')}</Label>
+    <View style={styles.failedTaskHeader}>
+      <Label role="meta" style={{color: colors.error, flex: 1}}>{t('taskFailed')}</Label>
+      {/* Closing is for good (composer/dismissTask); the task's record stays in Task details. */}
+      {onDismiss && <IconButton testID="dismiss-failed-task" name="close" label={t('dismissFailedTask')} color={chatColors.icon}
+        disabled={busy} onPress={() => onDismiss(failure.taskId)}/>}
+    </View>
     {!!failure.message && <Label selectable role="meta">{taskMessage(language, failure.messageCode, failure.message, failure.messageNotes)}</Label>}
     {!!failure.prompt && <OriginalRequestPreview text={failure.prompt} language={language}/>}
     <Label role="caption" style={styles.secondary}>{t(busy || draftReady ? 'restoreDraftExplanation' : 'restoreNeedsDraft')}</Label>
@@ -587,8 +601,10 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const error = props.error || (errorKey && errorKey === dismissedError ? '' : sessionError);
   // Refresh shares the controller's one action at a time: while one runs, it shows progress
   // instead of looking tappable and ignoring the tap.
-  const refreshing = props.busy || props.loading;
+  const refreshing = props.busy || props.loading || !!props.restoring;
   const draftReady = props.draftReady ?? true;
+  // Composer controls change the saved draft: they wait for its restore, not for the history.
+  const composerHeld = props.busy || !!props.restoring;
   // The latest turn's task card and banner share the broker's safe diagnostic when available.
   // Older task records still use the existing, bounded runtime error display.
   const summary = props.error || failureSummary;
@@ -796,13 +812,16 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const [caretAt, setCaretAt] = useState<{threadId: string; caret: number} | null>(null);
   // A mention the user dismissed with Back stays closed until its `@` changes.
   const [dismissedMention, setDismissedMention] = useState<string | null>(null);
-  // Only a send in flight or a queued task holds the send button back.
-  const sendHeld = props.busy || props.loading || !!props.session?.queued;
+  // Only a send in flight or a queued task holds the send button back, and a conversation whose
+  // history or draft has not arrived: what it sends (a message or a steer) depends on both.
+  const sendHeld = composerHeld || props.loading || !!props.session?.queued;
+  // An open conversation that takes no message yet (TAKU unconfirmed, or its first read or runtime state on its way).
+  const sendBlocked = sendHeld || !!props.deliveryHeld;
   const [insertedCaret, setInsertedCaret] = useState<{threadId: string; text: string; caret: number} | null>(null);
   const selection = useRef<{threadId: string; range: DraftSelection} | null>(null);
   const voiceOwner = useRef<string | null>(null);
   const setVoiceOwner = useCallback((owner: string | null) => { voiceOwner.current = owner; }, []);
-  const voiceEnabled = !props.loading && !layer;
+  const voiceEnabled = !props.loading && !props.restoring && !layer;
   const {draftSessionId, draftRevision, draft} = props;
   const draftNow = useRef({threadId: draftSessionId, revision: draftRevision, text: draft});
   useEffect(() => { draftNow.current = {threadId: draftSessionId, revision: draftRevision, text: draft}; }, [draftSessionId, draftRevision, draft]);
@@ -890,7 +909,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   const caret = insertedCaret?.threadId === props.draftSessionId && insertedCaret.text === props.draft ? insertedCaret.caret : null;
   // Figma 1-2: an `@` at a word start in the focused composer opens the plugin suggestions.
   const caretNow = caretAt?.threadId === props.draftSessionId ? Math.min(caretAt.caret, props.draft.length) : props.draft.length;
-  const typedMention = inputFocused && !dictating && !live.fullscreen && !props.loading && !props.busy ? mentionAt(props.draft, caretNow) : null;
+  const typedMention = inputFocused && !dictating && !live.fullscreen && !composerHeld ? mentionAt(props.draft, caretNow) : null;
   const mentionKey = typedMention ? `${props.draftSessionId}/${typedMention.start}` : null;
   const mention = typedMention && mentionKey !== dismissedMention ? typedMention : null;
   const placeCaret = (text: string, at: number) => {
@@ -994,8 +1013,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     input.current?.focus();
   };
   const plusButton = <Pressable testID="composer-tools" accessibilityRole="button" accessibilityLabel={ct('attachMenu')}
-    accessibilityState={{expanded: attachMenu === props.draftSessionId, disabled: props.busy || props.loading}}
-    disabled={props.busy || props.loading} onPress={() => setAttachMenu(attachMenu === props.draftSessionId ? null : props.draftSessionId)}
+    accessibilityState={{expanded: attachMenu === props.draftSessionId, disabled: composerHeld}}
+    disabled={composerHeld} onPress={() => setAttachMenu(attachMenu === props.draftSessionId ? null : props.draftSessionId)}
     style={({pressed}) => [styles.composerAction, pressed && styles.pressed]}>
     <ChromeIcon name="plus" size={18}/>
   </Pressable>;
@@ -1016,7 +1035,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       const last = props.plugins.at(-1);
       if (event.nativeEvent.key === 'Backspace' && last && range?.start === 0 && range.end === 0) props.onRemovePlugin(last.id);
     }}
-    editable={!props.loading && !props.busy && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
+    editable={!composerHeld && draftReady} onFocus={() => { setInputFocused(true); void showKeyboard().catch(() => {}); }}
     onBlur={() => setInputFocused(false)}
     onLayout={event => {
       const height = event.nativeEvent.layout.height;
@@ -1039,8 +1058,8 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
       accessibilityState={{disabled: sendHeld || props.draftRevision === null || !voiceEnabled}} disabled={sendHeld || props.draftRevision === null || !voiceEnabled}
       onLongPress={() => { void openVoiceSettings().catch(() => onVoiceFailure('unavailable')); }}
       onPress={dictation.start} style={({pressed}) => [styles.composerAction, pressed && styles.pressed]}><ChromeIcon name="mic" size={18}/></Pressable>
-    {hasDraft && <Pressable testID="send-message" accessibilityRole="button" accessibilityLabel={t('send')} accessibilityState={{busy: props.busy}}
-      onPress={() => { if (!sendHeld) sendAndFollow(); }} style={({pressed}) => [styles.composerAction, styles.send, pressed && {opacity: 0.8}]}>
+    {hasDraft && <Pressable testID="send-message" accessibilityRole="button" accessibilityLabel={t('send')} accessibilityState={{busy: props.busy, disabled: sendBlocked}}
+      onPress={() => { if (!sendBlocked) sendAndFollow(); }} style={({pressed}) => [styles.composerAction, styles.send, pressed && {opacity: 0.8}]}>
       {/* Figma 1-3 send (node 1:3663): #1B1B1B arrow on Main/Brand (issue #32 C3). */}
       {props.busy ? <ActivityIndicator size="small" color={homeColors.icon}/> : <ChatIcon name="arrowUp" color={homeColors.icon} size={18}/>}
     </Pressable>}
@@ -1169,17 +1188,18 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
             onAnswer={answer} onOpenRequest={() => openRequests(question.key)}/>;
       })}
       {!!props.session?.nativeOnlyRequests && <NativeRequestsCard language={language} onOpen={() => openRequests()}/>}
-      {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={props.busy || props.loading} draftReady={draftReady} onRestore={props.onRestoreFailedTask}
+      {taskFailure && <FailedTaskCard key={taskFailure.taskId} failure={taskFailure} language={language} busy={composerHeld} draftReady={draftReady} onRestore={props.onRestoreFailedTask} onDismiss={props.onDismissFailedTask}
         afresh={isMainChat && sessionId && onStartMainAfresh ? {label: ct('continueAfresh'), hint: ct('continueAfreshHint'), run: () => onStartMainAfresh(taskFailure.prompt, taskFailure.taskId)} : undefined}/>}
       {props.recovery.map(entry => <View key={entry.id} style={styles.pendingSubmission}>
         {!!entry.text && <OriginalRequestPreview text={entry.text} language={language}/>}
         {entry.attachments.map(item => <Label key={item.id} role="caption">{item.name}</Label>)}
-        <Pressable testID="restore-saved-draft" accessibilityRole="button" accessibilityState={{disabled: props.busy || props.loading || !draftReady}}
-          disabled={props.busy || props.loading || !draftReady} style={[styles.pendingRetry, !draftReady && styles.sendDisabled]}
+        <Pressable testID="restore-saved-draft" accessibilityRole="button" accessibilityState={{disabled: composerHeld || !draftReady}}
+          disabled={composerHeld || !draftReady} style={[styles.pendingRetry, !draftReady && styles.sendDisabled]}
           onPress={() => props.onRestoreSavedDraft(entry.id)}><Label role="meta">{language === 'zh' ? '恢复已保存草稿' : 'Restore saved draft'}</Label></Pressable>
       </View>)}
       {panelTarget && !running && !props.session?.queued && !pendingSubmission && <PanelEditPrompt language={language} onSuggest={suggestEdit}/>}
-      {pendingSubmission && !props.busy && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
+      {pendingSubmission && !props.busy && <PendingSubmissionCard key={`${pendingSubmission.threadId}/${pendingSubmission.requestId}`} text={pendingSubmission.text} language={language}
+        held={!!props.deliveryHeld} onRetry={props.onRetrySubmission} onContinue={props.onContinueWithoutResending}/>}
       </View>
       {pinnedSpacer > 0 && <View testID="pinned-turn-spacer" style={{height: pinnedSpacer}}/>}
       </View>}/>
@@ -1267,7 +1287,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     <View style={[styles.composerStack, {bottom: composerBottom}]}
       onLayout={event => { const {x, y, height} = event.nativeEvent.layout; setComposerBox(Math.round(height)); setStackFrame({x, y}); }}>
     {!dictating && props.attachments.length > 0 && <ScrollView horizontal style={styles.attachmentStrip} keyboardShouldPersistTaps="handled">
-      {props.attachments.map(item => <Pressable key={item.id} accessibilityRole="button" disabled={props.busy || props.loading}
+      {props.attachments.map(item => <Pressable key={item.id} accessibilityRole="button" disabled={composerHeld}
         accessibilityLabel={`${language === 'zh' ? '移除附件' : 'Remove attachment'} ${item.name}`} onPress={() => props.onRemoveAttachment(item.id)} style={styles.attachmentChip}>
         {item.mime.startsWith('image/') && <Image source={{uri: attachmentPreviewUri(sessionId, item.id)}} resizeMode="cover" style={styles.attachmentThumb}/>}
         <Label role="meta" numberOfLines={1} style={styles.attachmentLabel}>{item.name}</Label><Icon name="close" size={16} color={chatColors.icon}/>
@@ -1277,15 +1297,15 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
     <View style={[styles.composer, composerStacked ? styles.composerExpanded : multilineComposer && !dictating && styles.composerMultiline]}
       onLayout={event => setComposerFrame(event.nativeEvent.layout)}>
       <ComposerGlassRim multiline={!composerStacked && multilineComposer && !dictating}/>
-      {composerExpanded && panelTarget && <PanelContextChip title={panelTitle} language={language} disabled={props.busy || props.loading}
+      {composerExpanded && panelTarget && <PanelContextChip title={panelTitle} language={language} disabled={composerHeld}
         onRemove={props.onDetachPanel}/>}
-      {composerExpanded && props.quote && <QuoteChip quote={props.quote} language={language} disabled={props.busy || props.loading}
+      {composerExpanded && props.quote && <QuoteChip quote={props.quote} language={language} disabled={composerHeld}
         onRemove={() => props.onClearQuote?.()}/>}
       <View style={composerStacked ? styles.composerEntry : [styles.composerRow, {alignItems: multilineComposer && !dictating ? 'flex-end' : 'center'}]}>
         {!composerStacked && !dictating && plusButton}
         {/* Chips get their own row; the text then uses the composer's full width below them (issue #52 item 4). */}
         {composerExpanded && props.plugins.length > 0 && <View style={styles.chipRow}>
-          {props.plugins.map(plugin => <PluginChip key={plugin.id} plugin={plugin} language={language} disabled={props.busy || props.loading}
+          {props.plugins.map(plugin => <PluginChip key={plugin.id} plugin={plugin} language={language} disabled={composerHeld}
             onRemove={() => props.onRemovePlugin(plugin.id)}/>)}
         </View>}
         {dictating ? <DictationBar transcript={dictation.transcript} placeholder={ct('listening')} levels={dictation.levels}
@@ -1400,6 +1420,7 @@ const styles = themedStyles(() => StyleSheet.create({
   stopGlyph: {width: 12, height: 12, borderRadius: 4, backgroundColor: chatColors.stopGlyph},
   historyList: {padding: 16, gap: 8}, historyItem: {padding: 16, borderRadius: 12, gap: 4, minHeight: 64}, historySelected: {backgroundColor: colors.surface},
   advancedControls: {minHeight: 48, marginHorizontal: 16, marginTop: 8, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 8, backgroundColor: colors.surface},
+  failedTaskHeader: {flexDirection: 'row', alignItems: 'center', gap: 8, marginVertical: -8},
   pendingSubmission: {padding: 16, gap: 8, borderRadius: 16, borderColor: colors.border, borderWidth: 1, backgroundColor: colors.surface},
   pendingPreviewToggle: {minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8}, pendingPreviewExpanded: {maxHeight: 96},
   pendingRetry: {minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-start', gap: 8, paddingHorizontal: 8, borderRadius: 6, backgroundColor: colors.control},

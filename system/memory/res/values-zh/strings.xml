@@ -372,4 +372,10 @@
  <string name="explicit_more">显示更多</string>
  <string name="explicit_shared_settings">有单独授权的指定记忆</string>
  <string name="explicit_settings_help">在这里管理单独授权的条目，关闭整库访问也会撤销这些授权。</string>
+ <string name="plan_time">我的安排 · %1$s 至 %2$s（%3$s）· 仅存 Taku</string>
+ <string name="invitation_title">邀请冲突比对</string>
+ <string name="invitation_off">已关闭 · 选择一个应用</string>
+ <string name="invitation_active">与已授权的安排比对</string>
+ <string name="invitation_consent">允许 Taku 将这个应用的新通知正文发给所选模型，判断邀请是否与已授权的安排冲突？此功能会消耗模型额度。比对不会开启自动采集、保存通知原文、修改日历或发送回复。</string>
+ <string name="plan_edit_hint">直接修改原文会清除已确认的时段。要改期，请在聊天里确认新时间。</string>
 </resources>

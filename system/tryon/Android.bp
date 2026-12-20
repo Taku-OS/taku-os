@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Prepare pinned archives with app/prepare-native-deps.py --download --soong.
+filegroup { name: "taku-island-v2-payload-source", srcs: ["common/org/taku/tryon/common/IslandPayloadV2.java"] }
 filegroup { name: "taku-tryon-common-sources", srcs: ["common/**/*.java"] }
 filegroup { name: "taku-tryon-contract-sources", srcs: ["contract/**/*.java"] }
 java_library {

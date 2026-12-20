@@ -89,7 +89,8 @@ its first entry). Back still leaves the chat as before. The title is the Task's 
 it), the capsule row is hidden and the composer reads "Reply in this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
 one read at a time and only while TAKU is on screen; nothing is inferred from message text. An
 empty TAKU conversation greets the user with quick starts that put an opening line in the composer
-and send nothing. When a request fails in TAKU's own conversation (or that conversation can no
+and send nothing. The card's close (×) removes it for good (`composer/dismissTask`), and a later
+turn that ends, completed, stopped or failed, replaces it. When a request fails in TAKU's own conversation (or that conversation can no
 longer be read), the failure card offers "Continue in a new TAKU conversation": the conversation it
 leaves stays in Tasks, the unsent request comes along as a draft, and TAKU's next first message
 creates and claims its new thread. Nothing is removed, so TAKU is never stuck on a thread the

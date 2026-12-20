@@ -51,6 +51,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
     private static final Set<String> CREDENTIAL_METHODS = new HashSet<>(Arrays.asList("account/login/start", "jev/connect",
             // Signing in or out moves the device's Taku Credits spending to another account.
             "taku_account/login_password", "taku_account_login_password",
+            "taku_account/login_email_code", "taku_account_login_email_code",
             "taku_account/login_oauth_start", "taku_account_login_oauth_start",
             "taku_account/logout", "taku_account_logout",
             "runtime/configure", "runtime/select", "runtime/remove",
@@ -83,6 +84,13 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             try {
                 JSONObject input = AgentGatewayProtocol.request("live/calls", arg);
                 LiveCallStore.INSTANCE.deleteThread(ctx, input.getString("threadId"));
+                long identity = Binder.clearCallingIdentity();
+                try { TaskNotifications.cancelForThread(ctx, input.getString("threadId")); }
+                catch (Exception failure) {
+                    // The call history was already removed. A notification error must not retry deletion.
+                    android.util.Log.w("AgentOSNotify", "Thread notification cleanup deferred", failure);
+                }
+                finally { Binder.restoreCallingIdentity(identity); }
                 out.putString("result", "{\"ok\":true}");
             } catch (Exception failed) {
                 out.putString("result", error("LIVE_CALL_CLEANUP_FAILED").toString());
@@ -199,6 +207,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     case AgentGatewayProtocol.COMPOSER_HANDOFF: result = ComposerState.handoff(prefs, thread, input.getString("handoffId"), input.getString("text")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE: result = ComposerState.restore(prefs, thread, input.getString("expectedRevision"), input.getString("recoveryId")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE_TASK: result = ComposerDelivery.restoreTask(context, input); break;
+                    case AgentGatewayProtocol.COMPOSER_DISMISS_TASK: result = ComposerDelivery.dismissTask(context, input); break;
                     case AgentGatewayProtocol.COMPOSER_OPTIONS_READ:
                     case AgentGatewayProtocol.COMPOSER_OPTIONS_WRITE: result = ComposerOptions.call(context, method, input); break;
                     default: throw new IOException("UNKNOWN_METHOD");
@@ -227,7 +236,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
-                result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "proactiveEvents").put("action", method.substring(7)));
+                result = TaskNotifications.events(context, method.substring(7), input);
             }
             else if (method.startsWith("card-view/")) result = PanelRegistry.get(getContext()).cardView(method.substring(10), input);
             // The Connector page's source of truth. Trusted callers only (AgentOpenAccessPolicy.denial).
@@ -300,7 +309,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.equals("jev/enable")) { only(input); result = AiConnections.enableJev(getContext()); }
             else if (method.equals("jev/connect")) { only(input, "key"); result = AiConnections.connectJev(getContext(), input.getString("key")); }
             else if (method.equals("sessions/removals")) {
-                result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+                result = TaskNotifications.removals(context, input);
             }
             else if (method.startsWith("workspaces/")) result = WorkspaceCommands.call(context, method, input, caller);
             else if (method.startsWith("capture/")) result = AssistantCaptureBackend.execute(context, method, input);
@@ -335,6 +344,14 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     password = readPasswordFile(input.optString("passwordFile", "").trim());
                 }
                 result = TakuAuthManager.get(context).loginWithPassword(email, password);
+            } else if (method.equals("taku_account/send_email_code") || method.equals("taku_account_send_email_code")) {
+                only(input, "email");
+                TakuAccountTokenServer.ensureStarted(context);
+                result = TakuAuthManager.get(context).sendEmailCode(input.optString("email", ""));
+            } else if (method.equals("taku_account/login_email_code") || method.equals("taku_account_login_email_code")) {
+                only(input, "email", "code");
+                TakuAccountTokenServer.ensureStarted(context);
+                result = TakuAuthManager.get(context).loginWithEmailCode(input.optString("email", ""), input.optString("code", ""));
             } else if (method.equals("taku_account/login_oauth_start") || method.equals("taku_account_login_oauth_start")) {
                 only(input, "redirectUri", "redirect_uri", "launchBrowser");
                 if (input.has("launchBrowser") && !(input.get("launchBrowser") instanceof Boolean)) {

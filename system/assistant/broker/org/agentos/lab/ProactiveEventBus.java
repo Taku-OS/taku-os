@@ -721,6 +721,7 @@ final class ProactiveEventBus {
             JSONObject wake = wakes.getJSONObject(i);
             // The 24-hour answer window restarts when a snoozed proposal asks again; a snoozed one never expires.
             if (!wake.getString("state").equals("proposed") || now - wake.optLong("proposedAt", wake.getLong("createdAt")) < PROPOSAL_TTL_MS) continue;
+            wake.remove("noticePending");
             wake.put("state", "expired").put("settledAt", now);
             String task = wake.getString("taskId");
             settle(next, d -> d.getString("taskId").equals(task) && d.getString("state").equals("proposed"), "expired", "proposal_expired");
@@ -748,8 +749,41 @@ final class ProactiveEventBus {
             if (!wake.getString("state").equals("materializing")) return null;
             boolean auto = wake.getString("kind").equals("wake");
             wake.put("state", auto ? "queued" : "proposed");
-            if (!auto) wake.put("proposedAt", clock.getAsLong());
+            if (!auto) wake.put("proposedAt", clock.getAsLong()).put("noticePending", true);
             settle(next, d -> d.getString("taskId").equals(taskId) && Set.of("waking", "proposing").contains(d.getString("state")), auto ? "woken" : "proposed", null);
+            return null;
+        });
+    }
+
+    // The marker is written with the proposal, so a process exit cannot lose the handoff.
+    // Old, already visible proposals have no marker. Snoozing starts a new delivery generation.
+    record Notice(String taskId, int snoozeCount) {
+        boolean matches(JSONObject wake) {
+            return wake.optBoolean("noticePending") && "proposed".equals(wake.optString("state"))
+                    && snoozeCount == wake.optInt("snoozeCount") && taskId.equals(wake.optString("taskId"));
+        }
+    }
+
+    synchronized List<Notice> pendingNotices() throws Exception {
+        List<Notice> result = new ArrayList<>();
+        JSONArray wakes = state.getJSONArray("wakes");
+        for (int i = 0; i < wakes.length(); i++) {
+            JSONObject wake = wakes.getJSONObject(i);
+            if (wake.optBoolean("noticePending") && "proposed".equals(wake.optString("state")))
+                result.add(new Notice(wake.getString("taskId"), wake.optInt("snoozeCount")));
+        }
+        return result;
+    }
+
+    synchronized JSONObject pendingProposal(Notice notice) throws Exception {
+        JSONObject wake = wakeIn(state, notice.taskId());
+        return notice.matches(wake) ? new JSONObject(wake.toString()) : null;
+    }
+
+    synchronized void noticeDispatched(Notice notice) throws Exception {
+        if (!notice.matches(wakeIn(state, notice.taskId()))) return;
+        change(next -> {
+            wakeIn(next, notice.taskId()).remove("noticePending");
             return null;
         });
     }
@@ -780,6 +814,7 @@ final class ProactiveEventBus {
             wake.remove("snoozeUntil");
             String permission = permissionMode == null || permissionMode.isEmpty() ? wake.getJSONObject("binding").getString("permissionMode") : permissionMode;
             if (!PERMISSION_MODES.contains(permission)) throw new IllegalArgumentException("EVENT_PERMISSION_MODE_INVALID");
+            wake.remove("noticePending");
             wake.put("state", "confirmed").put("permissionMode", permission).put("settledAt", clock.getAsLong());
             settle(next, d -> d.getString("taskId").equals(taskId) && d.getString("state").equals("proposed"), "woken", null);
             return new JSONObject(wake.toString());
@@ -791,6 +826,7 @@ final class ProactiveEventBus {
             JSONObject wake = wakeIn(next, taskId);
             if (!OPEN_PROPOSAL.contains(wake.getString("state"))) throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
             wake.remove("snoozeUntil");
+            wake.remove("noticePending");
             wake.put("state", "declined").put("settledAt", clock.getAsLong());
             settle(next, d -> d.getString("taskId").equals(taskId) && d.getString("state").equals("proposed"), "declined", null);
             return new JSONObject(wake.toString());
@@ -809,6 +845,7 @@ final class ProactiveEventBus {
             if (!wake.getString("kind").equals("proposal") || !OPEN_PROPOSAL.contains(wake.getString("state")))
                 throw new IllegalStateException("EVENT_PROPOSAL_NOT_OPEN");
             if (until < now + MIN_SNOOZE_MS || until > now + MAX_SNOOZE_MS) throw new IllegalArgumentException("EVENT_SNOOZE_OUT_OF_RANGE");
+            wake.remove("noticePending");
             wake.put("state", "snoozed").put("snoozeUntil", until).put("snoozedAt", now).put("snoozeCount", wake.optInt("snoozeCount") + 1);
             return new JSONObject(wake.toString());
         });
@@ -831,6 +868,7 @@ final class ProactiveEventBus {
                 wake.put("state", "proposed").put("proposedAt", now).put("resurfacedAt", now).put("lastSnoozeUntil", wake.getLong("snoozeUntil"));
                 wake.remove("snoozeUntil");
                 due.add(new JSONObject(wake.toString()));
+                wake.put("noticePending", true);
             }
             return due;
         });
@@ -843,7 +881,9 @@ final class ProactiveEventBus {
             JSONObject wake = wakes.getJSONObject(i);
             if (!OPEN_PROPOSAL.contains(wake.getString("state"))) continue;
             if (!caller.isUser() && !wake.getString("threadId").equals(caller.threadId())) continue;
-            result.put(new JSONObject(wake.toString()));
+            JSONObject proposal = new JSONObject(wake.toString());
+            proposal.remove("noticePending");
+            result.put(proposal);
         }
         return result;
     }
@@ -968,6 +1008,7 @@ final class ProactiveEventBus {
                 JSONObject wake = wakes.getJSONObject(i);
                 if (wake.getString("threadId").equals(thread) && OPEN_PROPOSAL.contains(wake.getString("state"))) {
                     wake.remove("snoozeUntil");
+                    wake.remove("noticePending");
                     wake.put("state", "declined").put("reason", "thread_removed");
                 }
             }

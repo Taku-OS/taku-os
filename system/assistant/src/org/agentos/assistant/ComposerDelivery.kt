@@ -19,9 +19,27 @@ internal object ComposerDelivery {
         val native = NativeClient.state(target)
         if (!native.optBoolean("ready")) throw IOException("THREAD_UNAVAILABLE")
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-        if (!loaded.optBoolean("freshEmpty") || native.optString("activeTurnId").isNotEmpty() || !prefs.getString("task-$target", "").isNullOrEmpty())
+        if (!loaded.optBoolean("freshEmpty") || native.optString("activeTurnId").isNotEmpty() || TaskPointers.shown(prefs, target).isNotEmpty())
             throw IOException("DRAFT_TARGET_OCCUPIED")
         return ComposerState.move(prefs, input.getString("revision"), target)
+    }
+
+    /**
+     * Closes a failed task's card for good (TAKU-587); the task's own record stays readable with
+     * readTaskDetail. Only the failure the conversation currently shows can be closed, and only
+     * that task's card ([TaskPointers]): a task published meanwhile stays shown.
+     */
+    @JvmStatic
+    fun dismissTask(context: Context, input: JSONObject): JSONObject {
+        val thread = input.getString("threadId")
+        val taskId = input.getString("taskId")
+        val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
+        TaskPointers.dismiss(prefs, thread, taskId) {
+            val status = try { SourceAdapters.readObject(File(TaskRuntime.TASKS, "$taskId/state.json")).optString("state") }
+                catch (_: Exception) { "" }
+            status == "failed" || status == "needs_user"
+        }
+        return JSONObject().put("threadId", thread).put("taskId", taskId).put("dismissed", true)
     }
 
     @JvmStatic
@@ -73,20 +91,25 @@ internal object ComposerDelivery {
             val existing = ComposerState.submission(prefs, id)
             val pollSendIntent = input.optString("pollSendIntentId")
             if (existing == null && pollSendIntent.isNotEmpty()) DiningPollSend.checkSubmission(context, pollSendIntent, thread)
-            val reserve = { options: ComposerOptions.SubmissionOptions? ->
-                ComposerState.reserveSubmission(prefs, input) { target, output ->
-                    checkNotNull(options).apply(prefs, target, output)
-                    if (userWords) output.put("userWords", true)
-                    if (pollSendIntent.isEmpty()) {
-                        AssistantInvocationCapture.reserve(context, id, output,
-                            input.optString("invocationId").ifEmpty { null }, ComposerPreferences.draftText(prefs, target))
-                    }
-                }
-            }
             val (request, created) = try {
-                // A replay needs no options; a new request is reserved with options prepared
-                // again if the model connection changes meanwhile (apply runs before any effect).
-                if (existing != null) reserve(null) else ComposerOptions.withSubmission(context, reserve)
+                // The screenshot is chosen and written before the reservation, outside the composer
+                // lock; the reservation only moves it into place. The draft text read here belongs to
+                // the request's revision whenever the reservation accepts that revision.
+                val screenshot = if (existing != null || pollSendIntent.isNotEmpty()) StagedScreenshot.NONE
+                    else AssistantInvocationCapture.stage(context, id, prefs.getBoolean("includeScreenshot", false),
+                        input.optString("invocationId").ifEmpty { null }, ComposerPreferences.draftText(prefs, thread))
+                screenshot.use {
+                    val reserve = { options: ComposerOptions.SubmissionOptions? ->
+                        ComposerState.reserveSubmission(prefs, input) { target, output ->
+                            checkNotNull(options).apply(prefs, target, output)
+                            if (userWords) output.put("userWords", true)
+                            screenshot.commit(output)
+                        }
+                    }
+                    // A replay needs no options; a new request is reserved with options prepared
+                    // again if the model connection changes meanwhile (apply runs before any effect).
+                    if (existing != null) reserve(null) else ComposerOptions.withSubmission(context, reserve)
+                }
             } catch (failure: Exception) {
                 synchronized(ComposerPreferences::class.java) {
                     if (ComposerState.submission(prefs, id) == null) AssistantInvocationCapture.discard(context, id)

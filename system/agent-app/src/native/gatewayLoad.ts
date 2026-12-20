@@ -1,9 +1,15 @@
 /**
- * This app's share of the Assistant gateway. The provider serves four calls at a time and refuses
- * a fifth at once with BUSY (AgentGatewayProvider), before running anything. The open conversation
- * and the user's own actions come first, so reads nobody is waiting on (the Task status board, a
- * count, a periodic list) ask [quiet] before they go and never take the slot those need. Free of
- * React and native imports.
+ * This app's share of the Assistant gateway. The provider admits calls in three lanes
+ * (AgentGatewayProvider, GatewayAdmission), each refusing a call it has no room for with BUSY
+ * before running anything:
+ * - local: the draft, the main-conversation mark and the session stream's handoff, served without
+ *   the Broker. Two run; two more wait up to 250 ms.
+ * - resource: previews, thumbnails, audio and other files the chat shows. Two run.
+ * - Broker: everything else (the conversation list, session reads, sends). Four run.
+ * A slow Broker therefore never keeps the opening conversation from restoring its draft. Within
+ * the Broker lane the open conversation and the user's own actions come first, so reads nobody is
+ * waiting on (the Task status board, a count, a periodic list) ask [quiet] before they go and never
+ * take the room those need. Free of React and native imports.
  */
 
 /** A background read goes while at most this many of the app's calls are in flight. */
@@ -44,9 +50,9 @@ export const isGatewayBusy = (problem: unknown): boolean =>
 /**
  * Gateway actions that only read (or, for `resumeThread` and `markThreadRead`, set the same selection
  * or read mark again), so asking
- * a second time is always safe. While a Task's turn runs, broker-bound calls take longer and the
- * four slots fill up; without a second ask, opening the chat then could fail its first reads
- * (the saved draft, the conversation list) and show an error until the user refreshed by hand.
+ * a second time is always safe. While a Task's turn runs, Broker-bound calls take longer and their
+ * lane fills up; without a second ask, opening the chat then could fail its first reads (the
+ * conversation list, the session) and show an error until the user refreshed by hand.
  */
 const READS: ReadonlySet<string> = new Set([
   'listThreads', 'markThreadRead', 'readMainThread', 'readSession', 'resumeThread', 'composer/read', 'composer/receipt', 'composer/options/read',

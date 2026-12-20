@@ -4,6 +4,8 @@ import android.os.Bundle;
 import android.net.Uri;
 import org.json.*;
 import java.util.*;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /** Exercises the actual production SQLite store in an isolated test package and UID. */
 public final class StoreTests extends Instrumentation {
@@ -356,6 +358,179 @@ public final class StoreTests extends Instrumentation {
   JSONObject ref=new JSONObject().put("id",id).put("revision",entry.getInt("revision"));
   JSONArray resolved=s.citation(new JSONObject().put("refs",new JSONArray().put(ref)).put("action","check")).getJSONArray("items");
   check((resolved.length()==1)==eligible,"tool flag agrees with live resolver for "+id);
+ }
+
+ // Recreate a pending reminder read while a vector writer owns MemoryStore. A writer
+ // must still be able to update Recall. Bound both waits so a regression fails the test.
+ void reminderLockOrder(MemoryStore store)throws Exception{
+  var lookup=new FutureTask<>(()->Recall.dueSoon(store,store.now(),2,5));
+  Thread reader=new Thread(lookup,"test-reminder-read");
+  synchronized(store){
+   reader.start();
+   long limit=android.os.SystemClock.elapsedRealtime()+3000;
+   while(reader.getState()!=Thread.State.BLOCKED && reader.isAlive()
+           && android.os.SystemClock.elapsedRealtime()<limit)Thread.sleep(1);
+   check(reader.getState()==Thread.State.BLOCKED,"reminder is waiting for the store");
+   var update=new FutureTask<Void>(()->Recall.removeVector("unused-test-vector"),null);
+   new Thread(update,"test-vector-update").start();
+   update.get(3,TimeUnit.SECONDS);
+  }
+  check(lookup.get(3,TimeUnit.SECONDS)!=null,"reminder and vector index can both finish");
+ }
+
+ JSONObject busReceipt(String version,boolean duplicate)throws Exception{
+  return new JSONObject().put("ok",true).put("result",new JSONObject()
+          .put("notificationVersion",version).put("duplicate",duplicate));
+ }
+
+ // Run the actual reservation and SQLite paths. Control only the Android permission and
+ // broker queue so posting, session initialization and model completion can interleave.
+ void invitationLifecycle(MemoryStore store,String planId,JSONObject when)throws Exception{
+  String source="com.example.chat", key="chat-1";
+  long at=store.now()-60000L;
+  var jobs=new ArrayList<String>();
+  var granted=new java.util.concurrent.atomic.AtomicBoolean(true);
+  var flow=new InvitationConflicts(store,granted::get,jobs::add);
+  store.prefs.edit().putString("invitationSource",source).apply();
+  JSONObject invite=new JSONObject().put("selection",new JSONObject(when.toString()).put("intent","invite_self"));
+  JSONObject cancel=new JSONObject().put("selection",new JSONObject().put("intent","cancelled"));
+  // No conversation binding: the real bus never marks the replay as a duplicate.
+  var bus=new org.agentos.lab.NotificationReceipts();
+  JSONObject a=bus.publish(source,key,at,"Invitation A");
+  JSONObject b=bus.publish(source,key,at+1,"Cancelled");
+
+  flow.accepted(flow.posted(key,source,at),a,"Invitation A");
+  String first=jobs.get(0);
+  JSONObject route=flow.prepare(first);
+  check(route.has("model") && !route.has("input"),"session setup never gets notification text");
+  String model=route.getString("model");
+  var replacement=flow.posted(key,source,at+1);
+  check(!flow.input(first,model).has("input"),"new post blocks old input before its bus receipt");
+  flow.accepted(replacement,b,"Cancelled");
+  String second=jobs.get(1);
+  check(flow.input(second,model).getString("input").contains("Cancelled")
+          && !flow.input(second,model).has("input"),"only the latest body can be claimed, once");
+  flow.complete(second,cancel);
+  flow.complete(first,invite);
+  check(flow.posted(key,source,at)==null,"stale A cannot supersede cancellation B");
+  flow.remove(key,at);
+  flow.accepted(flow.posted(key,source,at+1),bus.publish(source,key,at+1,"Invitation A"),"Invitation A");
+  JSONObject status=flow.read(store.now());
+  check(jobs.size()==2 && status.getJSONArray("conflicts").length()==0
+        && status.getJSONArray("decisions").getJSONObject(0).getString("state").equals("cancelled"),
+        "delayed removal and same-time bus replay cannot restore an invitation");
+
+  JSONObject repeat=bus.publish(source,key,at+2,"Invitation A");
+  flow.accepted(flow.posted(key,source,at+2),repeat,"Invitation A");
+  String restored=jobs.get(2);
+  var repost=flow.posted(key,source,at+3);
+  check(!flow.prepare(restored).has("model"),"queued worker pauses for an unconfirmed post");
+  flow.accepted(repost,repeat,"Invitation A");
+  String current=jobs.get(3);
+  check(flow.input(current,model).has("input"),"unchanged repost can still be evaluated");
+  flow.complete(current,invite);
+  flow.accepted(flow.posted(key,source,at+4),repeat,"Invitation A");
+  JSONObject conflict=flow.read(store.now()).getJSONArray("conflicts").getJSONObject(0);
+  check(jobs.size()==4 && conflict.getLong("invitationRevision")==3 && conflict.getLong("observedAt")==at+2,
+        "genuine restoration uses one new revision and identical reposts retain its time");
+
+  long cursor=store.decisions.changes(0).getLong("cursor");
+  flow.accepted(flow.posted(key,source,at+5),b,"Cancelled again");
+  check(flow.read(store.now()).getJSONArray("conflicts").length()==0,"pending supersession hides conflict");
+  String changed=jobs.remove(jobs.size()-1);
+  flow.input(changed,model);
+  flow.complete(changed,cancel);
+  flow.read(store.now());
+  JSONObject transition=store.decisions.changes(cursor).getJSONArray("items").getJSONObject(0);
+  check(transition.getString("state").equals("cancelled") && transition.getString("decisionId").equals(conflict.getString("decisionId")),
+        "final cancellation replaces the temporary pending state");
+  flow.accepted(flow.posted(key,source,at+6),repeat,"Invitation A");
+  String renewed=jobs.remove(jobs.size()-1);
+  flow.input(renewed,model);
+  flow.complete(renewed,invite);
+  conflict=flow.read(store.now()).getJSONArray("conflicts").getJSONObject(0);
+
+  flow.accepted(flow.posted("other",source,at),a,"Other");
+  String other=jobs.get(4);
+  flow.prepare(other);
+  granted.set(false);
+  check(!flow.input(other,model).has("input"),"withdrawn listener blocks handoff after thread setup");
+  granted.set(true);
+  flow.accepted(flow.posted("later",source,at),a,"Later");
+  String queued=jobs.get(5);
+  flow.prepare(queued);
+  store.prefs.edit().putInt("retentionDays",1).apply();
+  var db=store.getWritableDatabase();
+  db.execSQL("UPDATE explicit_memory SET created=? WHERE id=?",new Object[]{System.currentTimeMillis()-86460000L,planId});
+  check(!ScheduleMemory.hasActive(store) && ScheduleMemory.active(store,store.now()).isEmpty(),
+        "past retention immediately excludes plans even before the maintenance job");
+  check(!flow.input(queued,model).has("input") && !InvitationConflicts.resolve(flow.read(store.now()),conflict).has("conflict"),
+        "retention invalidates pending and already resolved comparisons");
+  flow.accepted(flow.posted("after",source,at),a,"After expiry");
+  check(jobs.size()==6,"expired plans cannot trigger inference");
+  store.prefs.edit().remove("retentionDays").apply();
+  db.execSQL("UPDATE explicit_memory SET created=? WHERE id=?",new Object[]{store.now(),planId});
+
+  flow.accepted(flow.posted("final",source,at),a,"Final");
+  String last=jobs.get(6);
+  flow.prepare(last);
+  flow.select("");
+  check(!flow.input(last,model).has("input") && flow.read(store.now()).getJSONArray("decisions").length()==0,
+        "closing the source before turn submission revokes every pending input");
+ }
+
+ void schedules(MemoryStore store) throws Exception {
+  String day="2032-08-13T", zone="Asia/Shanghai";
+  JSONObject when=new JSONObject().put("start",day+"19:00").put("end",day+"20:00").put("zone",zone);
+  JSONObject message=new JSONObject().put("thread","schedule").put("turn","fri").put("speaker","user")
+    .put("text","请记住周五晚上有产品评审").put("quote","周五晚上有产品评审").put("allowUse",true).put("schedule",when);
+  JSONObject receipt=store.explicitAction("remember",message,false);
+  String id=receipt.getString("id");
+  check(receipt.getJSONObject("schedule").getString("zone").equals(zone),"confirmation stores the IANA zone");
+  check(!store.explicitAction("remember",message,false).getBoolean("created"),"same plan exactly once");
+  JSONObject moved=new JSONObject(when.toString()).put("start",day+"18:30");
+  fails(()->store.explicitAction("remember",new JSONObject(message.toString()).put("schedule",moved),false),"same request cannot silently change time");
+  long now=java.time.Instant.parse("2032-08-13T09:00:00Z").toEpochMilli();
+  invitationLifecycle(store,id,when);
+  new NotificationDecisionTests(this,store,when).run();
+  new ScheduleDecisionTests(this,store,when).run();
+  var plan=ScheduleMemory.active(store,now).get(0);
+  var slot=ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("start",day+"19:30").put("end",day+"20:30"));
+  for(var origin:InvitationConflicts.Origin.values()){
+    var invite=new InvitationConflicts.Invitation(origin,"i",2,now,Long.MAX_VALUE,"invite_self",slot);
+    var result=InvitationConflicts.evaluate(invite,List.of(plan),now);
+    check(result.size()==1 && result.get(0).to()-result.get(0).from()==1800000L,"half hour "+origin);
+    check(InvitationConflicts.evaluate(invite,List.of(plan),plan.slot().end()).isEmpty(),"expired "+origin);
+  }
+  var signal=new InvitationConflicts.Invitation(InvitationConflicts.Origin.LIVE_MODE,"hand-off",1,now,Long.MAX_VALUE,"invite_self",slot);
+  JSONObject first=InvitationConflicts.overlap(signal,plan,now).json();
+  JSONObject status=new JSONObject().put("conflicts",new JSONArray().put(first));
+  check(InvitationConflicts.resolve(status,first).has("conflict"),"current conflict");
+  for(String field:List.of("invitationRevision","scheduleRevision"))
+   check(!InvitationConflicts.resolve(status,new JSONObject(first.toString()).put(field,2)).has("conflict"),"stale "+field);
+  var touches=ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("start",day+"20:00").put("end",day+"21:00"));
+  check(InvitationConflicts.overlap(new InvitationConflicts.Invitation(InvitationConflicts.Origin.NOTIFICATION,"t",1,now,Long.MAX_VALUE,"invite_self",touches),plan,now)==null,"touching is not overlapping");
+  var across=ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("start",day+"23:30").put("end","2032-08-14T01:00"));
+  var utc=ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("zone","UTC").put("start",day+"16:00").put("end",day+"16:30"));
+  check(InvitationConflicts.overlap(new InvitationConflicts.Invitation(InvitationConflicts.Origin.NOTIFICATION,"t",1,now,Long.MAX_VALUE,"invite_self",utc),
+        new ScheduleMemory.Plan("p",1,across,Long.MAX_VALUE),now)!=null,"cross midnight and zone");
+  for(String ambiguous:List.of("2026-03-08T02:15","2026-11-01T01:30"))
+    fails(()->ScheduleMemory.Slot.parse(new JSONObject(when.toString()).put("zone","America/Los_Angeles")
+          .put("start",ambiguous).put("end",ambiguous.substring(0,11)+"04:00")),"DST gap/fold");
+  fails(()->ScheduleMemory.Slot.parse(new JSONObject().put("start",day+"19:00")),"missing end/zone");
+  JSONObject op=new JSONObject().put("id",id).put("revision",1).put("action","use").put("allowUse",false);
+  store.explicitAction("explicitManage",op,true);
+  check(ScheduleMemory.active(store,now).isEmpty(),"private plan excluded");
+  store.explicitAction("explicitManage",op.put("revision",2).put("allowUse",true),true);
+  check(ScheduleMemory.active(store,now).get(0).revision()==3,"grant change invalidates stale references");
+  JSONObject edit=op.put("action","edit").put("revision",3).put("previous",message.getString("quote"))
+          .put("text","评审已提前").put("schedule",moved).put("sourceTurn",new JSONObject(message.toString())
+          .put("turn","change").put("text","评审已提前"));
+  store.explicitAction("manageExplicit",edit,false);
+  check(ScheduleMemory.active(store,now).get(0).slot().equals(ScheduleMemory.Slot.parse(moved)),"confirmed reschedule");
+  store.explicitAction("explicitManage",new JSONObject().put("action","edit").put("id",id).put("revision",4).put("text","不再确认时间"),true);
+  check(ScheduleMemory.active(store,now).isEmpty(),"ordinary edit clears old time");
+  store.explicitAction("explicitManage",new JSONObject().put("id",id).put("revision",5).put("action","forget"),true);
  }
 
  void immediateRecall(MemoryStore s) throws Exception {
@@ -817,7 +992,9 @@ public final class StoreTests extends Instrumentation {
   check(!s.config().getBoolean("enabled"),"disabled by default");check(!s.config().getBoolean("queryEnabled"),"agent query off by default");
   JSONObject c=s.configure(new JSONObject().put("enabled",true).put("analysisEnabled",true).put("queryEnabled",true).put("model","real-catalog-model").put("sources",new JSONArray().put(source)));long generation=c.getLong("generation");
   if (recallOnly) {
+   reminderLockOrder(s);
    immediateRecall(s);
+   schedules(s);
    out.putString("result",new JSONObject().put("suite","immediate").put("checks",checks).put("passed",true).toString());
    finish(-1,out);
    return;
