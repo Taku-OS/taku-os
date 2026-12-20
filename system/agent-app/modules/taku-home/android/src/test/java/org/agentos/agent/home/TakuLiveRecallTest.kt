@@ -48,7 +48,7 @@ class TakuLiveRecallTest {
   @Test
   fun `nothing to send says why`() {
     fun empty(coverage: JSONObject) = JSONObject().put("ok", true).put("result", JSONObject().put("utterances", JSONArray()).put("coverage", coverage))
-    assertEquals("nothing was recorded in the last 5 minutes. Always-on recording has to be turned on in Taku Audio first", refusal(empty(JSONObject().put("windowMs", 300_000).put("missingMs", 300_000))))
+    assertEquals("almost nothing of the last 5 minutes was recorded. Always-on recording is off in Taku Audio or has only just started", refusal(empty(JSONObject().put("windowMs", 300_000).put("missingMs", 300_000))))
     assertEquals("the last 5 minutes are still being written down. Try again in a few seconds", refusal(empty(JSONObject().put("windowMs", 300_000).put("pendingMs", 200_000))))
     assertEquals("nobody was heard speaking in the last 10 minutes", refusal(empty(JSONObject().put("windowMs", 600_000).put("silenceMs", 600_000)), 10))
     assertEquals("Taku Audio did not answer. Always-on recording may not be on this phone", refusal(null))

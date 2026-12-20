@@ -48,7 +48,7 @@ internal class TakuLiveRecall(
     if (said == null || said.length() == 0) {
       throw SkydiveRejected(
         when {
-          coverage.optLong("missingMs") * 2 > window -> "nothing was recorded in the last $minutes minutes. Always-on recording has to be turned on in Taku Audio first"
+          coverage.optLong("missingMs") * 2 > window -> "almost nothing of the last $minutes minutes was recorded. Always-on recording is off in Taku Audio or has only just started"
           coverage.optLong("pendingMs") * 2 > window -> "the last $minutes minutes are still being written down. Try again in a few seconds"
           else -> "nobody was heard speaking in the last $minutes minutes"
         },
