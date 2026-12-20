@@ -50,7 +50,10 @@ class EntryPointSecurityTest(unittest.TestCase):
         # the listener holds no app wake lock (AudioFlinger keeps the CPU up while it records).
         requested = {p.get(ANDROID + 'name') for p in self.engine.findall('uses-permission')}
         self.assertNotIn('android.permission.RECEIVE_BOOT_COMPLETED', requested)
-        self.assertNotIn('android.permission.WAKE_LOCK', requested)
+        self.assertIn('android.permission.WAKE_LOCK', requested)
+        sources = ROOT / 'system/audio-engine/src/org/agentos/audio'
+        self.assertEqual([p.name for p in sources.glob('*.kt') if 'newWakeLock(' in p.read_text()],
+                         ['RecordingCapture.kt'])
         actions = {a.get(ANDROID + 'name') for a in self.engine.iter('action')}
         self.assertNotIn('android.intent.action.BOOT_COMPLETED', actions)
 

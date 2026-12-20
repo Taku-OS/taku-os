@@ -146,7 +146,8 @@ locked for all content access and start/resume/configure/delete. Stop and Pause
 remain available without revealing archive history. `INVALID_ARGUMENT`,
 `NOT_FOUND`, `MODEL_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, and `RESOURCE_BUSY`
 report invalid parameters, missing data/models, or temporary contention.
-Recording remains off on restart; calls, other active engine sessions, low
+Recording remains off on restart. Non-normal audio modes (including communication),
+other engine microphone sessions, low
 battery and battery saver temporarily pause capture. Never copy transcripts
 into long-term Memory automatically. Do not attempt to work around the
 device's lock or user confirmation; local playback is in Taku Audio.

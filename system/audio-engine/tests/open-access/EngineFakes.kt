@@ -61,3 +61,12 @@ internal object WakeRuntime {
     }
     fun configured(context: Context, enabled: Boolean?, setting: WakeSetting?) { if (enabled == true) { stopped = false; paused = false } }
 }
+
+// RecordingAccessTest exercises actual dispatch separately.
+internal object RecordingAccess {
+    fun decode(raw: String?) = JSONObject(raw ?: "{}")
+    fun execute(context: Context, method: String, args: JSONObject, trusted: Boolean): JSONObject {
+        check(trusted && method == "recording/status")
+        return JSONObject().put("recording", false)
+    }
+}
