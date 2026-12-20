@@ -96,7 +96,7 @@ public final class MainActivity extends Activity {
         ui.add(body, ui.text("Uses your configured system text model to understand the product. Clothing triggers a reminder. Uncertain results offer a chance to check the image; other products do not trigger reminders. Enable this option, then authorize this app and select a text model in system AI settings.", 14, false), 8);
 
         vision = new Switch(this);
-        vision.setText("Use system AI when no product card is shown");
+        vision.setText("Use system AI when the product title is unavailable");
         vision.setTextSize(16);
         vision.setTextColor(ShoppingUi.INK);
         vision.setMinHeight(ui.dp(56));
@@ -107,7 +107,7 @@ public final class MainActivity extends Activity {
             else {
                 updateSwitches();
                 new AlertDialog.Builder(this).setTitle("Allow occasional image recognition?")
-                    .setMessage("Only when a LIVE room has no product card and you stay for a while, one screenshot is sent to your authorized system image model to check for clothing. This does not record video. Model usage may incur charges. This setting is separate from text recognition and can be turned off at any time.")
+                    .setMessage("If you stay in a LIVE room with no readable product title, one screenshot may be sent to your authorized image model before you tap Try on. This can happen even when a product card is visible. This does not record video. Model usage may incur charges. This setting is separate from text recognition and can be turned off at any time.")
                     .setPositiveButton("Allow", (dialog, which) -> {
                         Preferences.set(this, Preferences.VISION, true);
                         updateSwitches();
@@ -115,17 +115,17 @@ public final class MainActivity extends Activity {
             }
         });
         ui.add(body, vision, 24);
-        ui.add(body, ui.text("Off by default. Also authorize this app and select an image model in system AI settings.", 14, false), 8);
+        ui.add(body, ui.text("When enabled, a LIVE screenshot may go to your system image model before you tap Try on. Requires model access in system AI settings.", 14, false), 8);
         ai = ui.button("System AI permissions and models", this::aiSettings);
         ui.add(body, ai, 12);
 
         ui.add(body, ui.text("Try on while watching LIVE", 18, true), 24);
-        ui.add(body, ui.text("After viewing the LIVE suggestion, choose Try on in the confirmation to capture the presenter’s current top and open your front-camera window. Your LIVE snapshot and camera video go to cloud AI, billed by usage for up to 60 seconds. Drag, expand or collapse the window. Close it to stop.", 14, false), 10);
+        ui.add(body, ui.text("Choose Try on to locate the presenter’s current top and open your front-camera window. Your LIVE snapshot and camera video go to cloud AI, billed by usage for up to 60 seconds. Drag, expand or collapse the window. Close it to stop. XMax may retain the uploaded outfit reference after the session ends.", 14, false), 10);
         ui.add(body, ui.button("Try on the current LIVE outfit", () -> {
             finish();
             ShoppingObserverService.requestAfterSettings();
         }), 14);
-        ui.add(body, ui.text(LiveTryOnHandoff.directAvailable(this) ? "Live Try-On is ready" : "Install the latest Live Try-On app", 14, true), 10);
+        ui.add(body, ui.text(LiveTryOnHandoff.directAvailable(this) ? "Live Try-On app installed" : "Install the latest Live Try-On app", 14, true), 10);
         setContentView(root);
         updateSwitches();
     }
@@ -135,7 +135,7 @@ public final class MainActivity extends Activity {
         started = true;
         connection = new ReminderConnection(this, false, new ReminderConnection.Listener() {
             public void state(boolean allowed, String message) {
-                if (started) reminders.setText(allowed ? "Try-on reminders are allowed" : "Try-on reminders are not allowed yet. Complete the setup below.");
+                if (started) reminders.setText(allowed ? "Try-on reminders are allowed" : message);
             }
         });
         connection.connect();

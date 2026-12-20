@@ -25,6 +25,18 @@ public final class ReminderAcceptanceTest {
         setup.close();
         serviceClient.receive(new JSONObject().put("ok",true).put("type","register").put("requestId","request").put("result",
             new JSONObject().put("approved",true).put("enabled",true).put("activeRevision",1).put("pendingRevision",0)));
+        check(connection.allowed && !connection.notificationProgress && "ready".equals(connection.stateCode),"old hosts keep their optional transport");
+        serviceClient.receive(new JSONObject().put("ok",true).put("type","inspect").put("result",
+            new JSONObject().put("approved",true).put("enabled",true).put("activeRevision",1).put("pendingRevision",0).put("presentation","island_v2")));
+        check(connection.allowed && connection.notificationProgress,"the v2 flow needs observer progress notifications");
+        for(String error:new String[]{"notifications_disabled","channel_disabled"}){
+            serviceClient.receive(new JSONObject().put("ok",true).put("type","policy_changed").put("result",
+                new JSONObject().put("approved",true).put("enabled",true).put("activeRevision",1).put("pendingRevision",0).put("presentationError",error)));
+            check(!connection.allowed && connection.displayBlocked() && error.equals(connection.stateCode) && revoked[0]==0,"block automatic classification without revoking approval");
+        }
+        serviceClient.receive(new JSONObject().put("ok",true).put("type","inspect").put("result",
+            new JSONObject().put("approved",true).put("enabled",true).put("activeRevision",1).put("pendingRevision",0)));
+        check(connection.allowed && !connection.displayBlocked() && "ready".equals(connection.stateCode),"fresh policy allows a new visit");
         connection.emit("sample", 1);
         serviceClient.receive(new JSONObject().put("ok",false).put("code","rate_limited"));
         check(connection.allowed && rejected[0]==1 && revoked[0]==0,"rate limit rejects the event but preserves approval");

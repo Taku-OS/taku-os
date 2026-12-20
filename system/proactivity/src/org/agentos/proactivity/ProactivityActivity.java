@@ -68,7 +68,7 @@ public final class ProactivityActivity extends Activity {
         }
         positions[tab]=scroll.getScrollY();state.putInt("tab",tab);state.putString("selected",selected);state.putBoolean("deepLink",deepLink);state.putBoolean("technical",technical);state.putBoolean("history",history);state.putIntArray("positions",positions);super.onSaveInstanceState(state);}
     @Override public void onStart(){super.onStart();bound=bindService(new Intent(this,ProactivityService.class),connection,BIND_AUTO_CREATE);render(false);main.postDelayed(refresh,1200);}
-    @Override public void onStop(){main.removeCallbacks(refresh);if(bound)unbindService(connection);bound=false;super.onStop();}
+    @Override public void onStop(){rendered="";main.removeCallbacks(refresh);if(bound)unbindService(connection);bound=false;super.onStop();}
     @Override public void onDestroy(){if(policyEditor!=null)policyEditor.dismiss();super.onDestroy();}
     private void back(){if(!selected.isEmpty()&&!deepLink){selected="";technical=history=false;render(true);}else finish();}
     private interface Change {void run()throws Exception;}
@@ -84,6 +84,7 @@ public final class ProactivityActivity extends Activity {
             if(!selected.isEmpty()&&!items.has(selected)){selected="";deepLink=false;}
             String fingerprint=items.toString()+runtime.failure+tab+selected+technical+history
                     +(tab==0?System.currentTimeMillis()/OverviewStats.HOUR+java.time.ZoneId.systemDefault().getId():"");
+            if(!selected.isEmpty())fingerprint+=LiveChoiceIsland.blocked(getSystemService(NotificationManager.class));
             if(!navigation&&fingerprint.equals(rendered))return;
             int y=navigation?(selected.isEmpty()?positions[tab]:0):scroll.getScrollY();rendered=fingerprint;
             header.removeAllViews();body.removeAllViews();nav.removeAllViews();
@@ -115,7 +116,7 @@ public final class ProactivityActivity extends Activity {
         for(String key:RegistryStore.keys(items)){
             JSONObject row=items.getJSONObject(key);List<OverviewStats.Event> events=new ArrayList<>();JSONArray trace=row.getJSONArray("trace");
             for(int i=0;i<trace.length();i++){JSONObject event=trace.getJSONObject(i),details=event.optJSONObject("details");events.add(new OverviewStats.Event(event.getLong("at"),event.getString("type"),details==null?"":details.optString("candidateId")));}
-            sources.add(new OverviewStats.Source(key,ProactivityWire.spec(shown(row).getJSONObject("spec")).name(),RegistryStore.active(row),row.getLong("pendingRevision")>0,events));
+            sources.add(new OverviewStats.Source(key,RegistryStore.displaySpec(shown(row)).name(),RegistryStore.active(row),row.getLong("pendingRevision")>0,events));
         }
         return new OverviewStats(sources,System.currentTimeMillis(),java.time.ZoneId.systemDefault());
     }
@@ -156,36 +157,55 @@ public final class ProactivityActivity extends Activity {
         for(String key:RegistryStore.keys(items))observerCard(key,items.getJSONObject(key));
     }
     private JSONObject shown(JSONObject row)throws Exception{return RegistryStore.revision(row,row.getLong("pendingRevision")>0?row.getLong("pendingRevision"):row.getLong("activeRevision"));}
-    private String status(JSONObject row){return row.optLong("pendingRevision")>0?(row.optLong("activeRevision")>0?"Update awaiting confirmation":"Awaiting approval"):row.optBoolean("enabled")?"Enabled":"Disabled";}
+    private String status(JSONObject row){if(RegistryStore.legacy(row.optJSONObject("registration")))return "Registration needed";return row.optLong("pendingRevision")>0?(row.optLong("activeRevision")>0?"Update awaiting confirmation":"Awaiting approval"):row.optBoolean("enabled")?"Enabled":"Disabled";}
     private String appName(JSONObject row){try{return getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(row.getString("package"),0)).toString();}catch(Exception e){return row.optString("package");}}
     private void observerCard(String key,JSONObject row)throws Exception{
-        ObserverSpec spec=ProactivityWire.spec(shown(row).getJSONObject("spec"));LinearLayout card=ui.card();card.setBackground(ui.touch(Color.WHITE,20,LINE));
+        ObserverSpec spec=RegistryStore.displaySpec(shown(row));LinearLayout card=ui.card();card.setBackground(ui.touch(Color.WHITE,20,LINE));
         LinearLayout line=ui.row();LinearLayout copy=ui.col();copy.addView(ui.bold(spec.name(),17,INK));ui.add(copy,ui.text(appName(row),12,MUTED),7);line.addView(copy,new LinearLayout.LayoutParams(0,-2,1));boolean pending=row.getLong("pendingRevision")>0;line.addView(ui.badge(status(row),pending?ORANGE:row.getBoolean("enabled")?GREEN:MUTED,pending?SOFT:BG));card.addView(line);
         ui.add(card,ui.text("Show a hint after changes settle for "+duration(spec.quietMs())+"",14,INK),17);ui.add(card,ui.text("At least "+duration(spec.cooldownMs())+" between hints · Up to "+spec.maxRecords()+" events",12,MUTED),7);
         card.setOnClickListener(v->open(key));card.setFocusable(true);card.setContentDescription(spec.name()+", from "+appName(row)+"，"+status(row));ui.add(body,card,10);
     }
     private void detail(HostRuntime runtime,String key,JSONObject row)throws Exception{
-        JSONObject version=shown(row);ObserverSpec spec=ProactivityWire.spec(version.getJSONObject("spec"));long pending=row.getLong("pendingRevision"),active=row.getLong("activeRevision");
+        JSONObject version=shown(row);ObserverSpec spec=RegistryStore.displaySpec(version);long pending=row.getLong("pendingRevision"),active=row.getLong("activeRevision");
         LinearLayout stateLine=ui.row();stateLine.addView(ui.badge(status(row),pending>0?ORANGE:row.getBoolean("enabled")?GREEN:MUTED,pending>0?SOFT:row.getBoolean("enabled")?0xffeef4ec:LINE));ui.add(body,stateLine,14);
         ui.add(body,ui.bold(spec.name(),27,INK),16);ui.add(body,ui.text("From "+appName(row)+" · Plugin v"+installedVersion(row),13,MUTED),9);
-        if(pending>0){LinearLayout consent=ui.card();consent.setBackground(ui.shape(SOFT,20,0));consent.addView(ui.bold(active>0?"Confirm this update":"Allow this observer?",17,INK));ui.add(consent,ui.text("After approval, it may report its declared page changes and display the hint below when changes settle. No new hints appear before an update is approved.",14,INK),10);ui.add(consent,ui.action(active>0?"Confirm update and enable":"Allow and enable",true,"approve-observer",()->change(()->runtime.approve(key,pending))),18);ui.add(body,consent,22);}
+        if(RegistryStore.legacy(version)){
+            ui.add(body,ui.text("Open the updated observer to register it again. The previous action cannot run.",14,INK),18);
+            removeButton(runtime,key);
+            return;
+        }
+        boolean live=PromptPresentation.liveChoice(row.getString("package"),spec);
+        if(live && LiveChoiceIsland.blocked(getSystemService(NotificationManager.class))!=null){
+            ui.add(body,ui.text("Allow Proactivity notifications to see Try on and Not now in the Dynamic Island.",14,INK),16);
+            ui.add(body,ui.action("Notification settings",false,"live-notifications",()->
+                startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()))),10);
+        }
+        if(pending>0){LinearLayout consent=ui.card();consent.setBackground(ui.shape(SOFT,20,0));consent.addView(ui.bold(active>0?"Confirm this update":"Allow this observer?",17,INK));ui.add(consent,ui.text("After approval, it may report its declared page changes and display the hint below when changes settle. No new hints appear before an update is approved.",14,INK),10);ui.add(consent,ui.action(active>0?"Confirm update and enable":"Allow and enable",true,"approve-observer",()->change(()->{
+            runtime.approve(key,pending);
+            if(live && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},1);
+        })),18);ui.add(body,consent,22);}
         heading("Hint preview",null,null);LinearLayout preview=ui.card();LinearLayout mark=ui.row();mark.addView(ui.icon("spark",ORANGE,19));TextView caption=ui.text("From this observer",12,MUTED);LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-2,-2);cp.leftMargin=ui.dp(9);mark.addView(caption,cp);preview.addView(mark);ui.add(preview,ui.bold(spec.title(),17,INK),16);ui.add(preview,ui.text(spec.summary(),14,MUTED),9);
-        if(spec.prompt()!=null){ui.add(preview,ui.text("Top card · "+spec.prompt().declineLabel()+" / "+spec.prompt().acceptLabel(),13,INK),16);}
+        if(spec.prompt()!=null){ui.add(preview,ui.text((live?"Dynamic Island · ":"Top card · ")+spec.prompt().declineLabel()+" / "+spec.prompt().acceptLabel(),13,INK),16);}
         else ui.add(preview,ui.text("Viewed",13,INK),16);
         ui.add(body,preview,0);
         heading("Trigger policy",pending==0?"Edit":null,()->editPolicy(runtime,key,row,spec));LinearLayout policy=ui.card();value(policy,"Quiet period",duration(spec.quietMs()),"Wait this long after continuous changes stop.");ui.divider(policy,16);ui.space(policy,16);value(policy,"Hint interval",duration(spec.cooldownMs()),"Minimum interval between successful hints.");ui.divider(policy,16);ui.space(policy,16);value(policy,"Context range","Last "+duration(spec.lookbackMs())+" · Up to "+spec.maxRecords()+" records","Select only event metadata reported by this observer.");ui.add(body,policy,0);
         if(pending==0){ui.add(body,ui.action(row.getBoolean("enabled")?"Disable observer":"Enable observer",false,row.getBoolean("enabled")?"disable-observer":"approve-observer",()->change(()->{if(row.getBoolean("enabled"))runtime.disable(key);else runtime.approve(key,active);})),18);}
         heading("Version and maintenance",null,null);LinearLayout maintenance=ui.card();maintenance.addView(ui.bold(active>0?"Current policy #"+active:"No active policy",15,INK));ui.add(maintenance,ui.text("Developers update plugins independently. Policy rollback restores prior settings while retaining a new version.",13,MUTED),8);
-        if(active>0&&canRollback(row)){ui.add(maintenance,ui.action("Roll back to previous policy",false,"rollback-policy",()->new AlertDialog.Builder(this).setTitle("Restore previous policy?").setMessage("Restore previous trigger parameters and hint text. The installed plugin app version stays the same.").setNegativeButton("Cancel",null).setPositiveButton("Restore policy",(d,w)->change(()->runtime.rollback(key,active))).show()),16);}
+        if(active>0&&pending==0&&canRollback(row)){ui.add(maintenance,ui.action("Roll back to previous policy",false,"rollback-policy",()->new AlertDialog.Builder(this).setTitle("Restore previous policy?").setMessage("Restore previous trigger parameters and hint text. The installed plugin app version stays the same.").setNegativeButton("Cancel",null).setPositiveButton("Restore policy",(d,w)->change(()->runtime.rollback(key,active))).show()),16);}
         ui.add(maintenance,ui.action(history?"Collapse version history":"View version history",false,"policy-history",()->{history=!history;render(false);}),12);
         if(history){JSONArray revisions=row.getJSONArray("history");for(int i=revisions.length()-1;i>=0;i--){JSONObject h=revisions.getJSONObject(i);ui.divider(maintenance,14);ui.add(maintenance,ui.text("Policy #"+h.getLong("revision")+(h.getLong("revision")==active?" · Current":"")+(h.getLong("revision")==pending?" · Pending":"")+(h.has("rollbackOf")?" · Restored from #"+h.getLong("rollbackOf"):h.optString("author").equals("user")?" · You edited parameters":" · Plugin registration"),13,INK),14);}}
         ui.add(body,maintenance,0);
         heading("Integration details",technical?"Collapse":"Expand",()->{technical=!technical;render(false);});
         if(technical){LinearLayout info=ui.card();value(info,"Provider",row.getString("package"),"Observer ID\n"+row.getString("id"));ui.add(info,ui.text("Event type\n"+spec.eventType()+"\n\nSignature SHA-256\n"+row.getString("signer")+"\n\nPublic protocol v1 · Independent process and UID",12,MUTED),18);info.setContentDescription("Integration details");ui.add(body,info,0);}
+        removeButton(runtime,key);
+    }
+    private void removeButton(HostRuntime runtime,String key){
         TextView remove=ui.action("Remove observer",false,"remove-observer",()->new AlertDialog.Builder(this).setTitle("Remove this observer?").setMessage("Stop hints and delete this observer's authorization and policy history. Registration will require approval again.").setNegativeButton("Cancel",null).setPositiveButton("Remove",(d,w)->change(()->{runtime.remove(key);selected="";deepLink=false;})).show());remove.setTextColor(0xffa33a27);ui.add(body,remove,16);
     }
     private long installedVersion(JSONObject row){try{return getPackageManager().getPackageInfo(row.getString("package"),0).getLongVersionCode();}catch(Exception e){return 0;}}
-    private boolean canRollback(JSONObject row)throws Exception{JSONArray h=row.getJSONArray("history");for(int i=1;i<h.length();i++)if(h.getJSONObject(i).getLong("revision")==row.getLong("activeRevision"))return true;return false;}
+    private boolean canRollback(JSONObject row)throws Exception{JSONArray h=row.getJSONArray("history");for(int i=1;i<h.length();i++)if(h.getJSONObject(i).getLong("revision")==row.getLong("activeRevision"))return !RegistryStore.legacy(h.getJSONObject(i-1));return false;}
     private void value(LinearLayout card,String title,String value,String explanation){card.addView(ui.text(title,12,MUTED));ui.add(card,ui.bold(value,16,INK),7);ui.add(card,ui.text(explanation,12,MUTED),7);}
     static String duration(long ms){if(ms<1000)return ms+" ms";if(ms%60000==0)return ms/60000+" minutes";return (ms%1000==0?String.valueOf(ms/1000):String.format(Locale.ROOT,"%.1f",ms/1000d))+" seconds";}
     private void editPolicy(HostRuntime runtime,String key,JSONObject row,ObserverSpec spec){
@@ -237,9 +257,9 @@ public final class ProactivityActivity extends Activity {
         entries.sort((a,b)->Long.compare(b.trace.optLong("at"),a.trace.optLong("at")));
         if(entries.isEmpty()){empty("clock","No activity records yet","Observer registrations, policy changes, and hint results\nwill be recorded here.");return;}
         ui.add(body,ui.text("Recent integration, policy, and hint records. Each observer retains its latest 16 records.",13,MUTED),0);ui.space(body,16);LinearLayout list=ui.card();int count=0;
-        for(Entry e:entries){if(count++>=80)break;String type=e.trace.getString("type");if(count>1){ui.divider(list,16);ui.space(list,16);}LinearLayout row=ui.row();row.setGravity(Gravity.TOP);row.addView(ui.icon(type.equals("accepted")?"check":type.equals("published")?"spark":"clock",type.equals("published")?ORANGE:MUTED,20));LinearLayout copy=ui.col();copy.addView(ui.bold(eventTitle(type),15,INK));ui.add(copy,ui.text(ProactivityWire.spec(shown(e.row).getJSONObject("spec")).name(),12,MUTED),7);ui.add(copy,ui.text(new SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(new Date(e.trace.getLong("at"))),11,MUTED),7);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.leftMargin=ui.dp(13);row.addView(copy,p);row.setMinimumHeight(ui.dp(58));row.setBackground(ui.touch(Color.WHITE,10,0));row.setOnClickListener(v->showTrace(e));list.addView(row);}ui.add(body,list,0);
+        for(Entry e:entries){if(count++>=80)break;String type=e.trace.getString("type");if(count>1){ui.divider(list,16);ui.space(list,16);}LinearLayout row=ui.row();row.setGravity(Gravity.TOP);row.addView(ui.icon(type.equals("accepted")?"check":type.equals("published")?"spark":"clock",type.equals("published")?ORANGE:MUTED,20));LinearLayout copy=ui.col();copy.addView(ui.bold(eventTitle(type),15,INK));ui.add(copy,ui.text(RegistryStore.displaySpec(shown(e.row)).name(),12,MUTED),7);ui.add(copy,ui.text(new SimpleDateFormat("MM-dd HH:mm",Locale.ROOT).format(new Date(e.trace.getLong("at"))),11,MUTED),7);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.leftMargin=ui.dp(13);row.addView(copy,p);row.setMinimumHeight(ui.dp(58));row.setBackground(ui.touch(Color.WHITE,10,0));row.setOnClickListener(v->showTrace(e));list.addView(row);}ui.add(body,list,0);
     }
-    private String eventTitle(String type){return switch(type){case "registered"->"Integration or update request received";case "approved"->"Approved and enabled";case "disabled"->"Observer disabled";case "policy_edited"->"You edited the trigger policy";case "rolled_back"->"Previous policy restored";case "published"->"Hint displayed";case "accepted"->"You viewed the hint";case "expired"->"Hint expired";case "dismissed"->"Hint dismissed";case "gated"->"Device state is unsuitable for a hint";case "display_capacity"->"Hint display slots are full";default->"Hints temporarily unavailable";};}
+    private String eventTitle(String type){return switch(type){case "registered"->"Integration or update request received";case "approved"->"Approved and enabled";case "disabled"->"Observer disabled";case "policy_edited"->"You edited the trigger policy";case "rolled_back"->"Previous policy restored";case "published"->"Hint published";case "accepted"->"Hint accepted";case "expired"->"Hint expired";case "dismissed"->"Hint dismissed";case "gated"->"Device state is unsuitable for a hint";case "display_capacity"->"Hint display slots are full";default->"Hints temporarily unavailable";};}
     private void showTrace(Entry entry){JSONObject details=entry.trace.optJSONObject("details");String copy="";if(details!=null){JSONArray records=details.optJSONArray("records");copy=records==null?"This record comes from observer registration or policy maintenance.":"Selected "+records.length()+" events using policy #"+details.optLong("policyRevision")+".\nContext is fixed when the hint is shown and remains the same when viewed.";}new AlertDialog.Builder(this).setTitle(eventTitle(entry.trace.optString("type"))).setMessage(copy).setNegativeButton("Close",null).setPositiveButton("View observer",(d,w)->open(entry.key)).show();}
     private void empty(String icon,String title,String copy){LinearLayout area=ui.col();area.setGravity(Gravity.CENTER);area.setPadding(ui.dp(20),ui.dp(48),ui.dp(20),ui.dp(42));area.addView(ui.icon(icon,ORANGE,36));TextView heading=ui.bold(title,21,INK);heading.setGravity(Gravity.CENTER);ui.add(area,heading,22);TextView detail=ui.text(copy,14,MUTED);detail.setGravity(Gravity.CENTER);ui.add(area,detail,12);ui.add(body,area,0);}
     private void developerGuide(){new AlertDialog.Builder(this).setTitle("Developer integration").setMessage("1. Declare an observer and event type in an independent app.\n2. Register through the public Messenger protocol or optional SDK.\n3. Wait for user approval before reporting event metadata.\n\nProtocol: system/proactivity/API.md\nExample: examples/proactivity-observer\n\nPlugin developers maintain code, signatures, and releases. Hints currently trigger after page events settle.").setPositiveButton("Got it",null).show();}
