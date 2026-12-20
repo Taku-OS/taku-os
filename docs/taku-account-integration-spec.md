@@ -81,7 +81,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **本机环回令牌** `TAKU_PROXY_RELAY_TOKEN` | `TakuAuthManager` / `taku_broker`（登录激活时） | 存 `taku-credentials.json`（`0600`）+ 投影至私有 `providers.json`；传 `Bearer` 或 `x-api-key` | `iptables` + `TakuProxyRelay`（`:3426`） | `uid 0\|1000` 过滤 + 协议白名单取头 + `MessageDigest.isEqual` 常量时间比对 | `Logout` / `expired` / 重启重连即生成新随机值并清零旧内存 |
 | **跨进程 IPC 通道**（`taku_broker` ↔ `TakuAuthManager`） | Linux 内核凭证 + `org.agentos.assistant` | 抽象域 `LocalServerSocket`；内存返回短期 `access_token` | `TakuAuthManager` Socket 服务端 | `SO_PEERCRED` 校验 `uid == 0 \|\| uid == 1000`，仅吐出短期 `access_token` | 进程随生命周期回收；永不向 Broker 暴露 `refresh_token` |
-| **登录期凭据**（`sb_publishable_*` / PKCE `state`、`code_verifier`） | `auth.taku.ai` 配置 + `TakuAuthManager` | `apikey` Header；PKCE 参数仅存系统内存 `ConcurrentHashMap`（10 分钟 TTL） | `auth.taku.ai` + `TakuAuthManager` 深链回调入口 | 严格校验回调 scheme/host/path、`state` 常量时间比对、`S256` PKCE 换取与 `GET /auth/v1/user` 身份复核 | `state`/`code_verifier` 单次消费即焚 |
+| **登录期凭据**（`sb_publishable_*` / PKCE `code_verifier`） | `auth.taku.ai` 配置 + `TakuAuthManager` | `apikey` Header，内存中仅保留当前尝试的 verifier，有效期 10 分钟 | `auth.taku.ai` + `TakuAuthManager` 深链回调入口 | 校验回调 scheme/host/path、`S256` PKCE 换取、`GET /auth/v1/user` 身份复核及保存前的尝试校验 | 成功、取消、过期或被替换时清除。拒绝和换取失败时保留，详见 2.3.3 |
 | **云端会话令牌** `access_token` / `refresh_token` | `auth.taku.ai`（Supabase GoTrue） | `session.enc`（`AndroidKeyStore` AES-256-GCM 密文）；出站仅走 `Authorization: Bearer <access_token>` | `worker.taku.ai` 公共 AI Gateway | 以 GoTrue `GET /auth/v1/user` 为最终权威验证源（网关辅以 15s 缓存） | 单飞提前 5min 刷新 + `401` 强制重刷；仅 `400 invalid_grant` 吊销会话 |
 
 #### 2.3.1 本机环回令牌 `TAKU_PROXY_RELAY_TOKEN`（Magpie `:3425` → `TakuProxyRelay :3426`）
@@ -105,9 +105,19 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 
 #### 2.3.3 登录期签发、PKCE 与回调验签（`auth.taku.ai`）
 1. **Supabase Client 凭据绑定**：所有发往 `https://auth.taku.ai/auth/v1/*` 的请求（密码登录、PKCE 换 token、`/auth/v1/user`、`token?grant_type=refresh_token`）均携带固定 `apikey`（取自 `TakuAccountClient.DEFAULT_PUBLISHABLE_KEY`，符合上游仅认可 `sb_publishable_` 前缀与标准 anon JWT 的约束）。
-2. **Google OAuth PKCE 校验链**：
-   - **发起阶段**：生成 128-bit 随机 `state`（防 CSRF / 回调伪造）与 32 字节以上随机 `code_verifier`（派生 `S256` `code_challenge`），绑定请求上下文以 10 分钟 TTL 缓存在 `TakuAuthManager` 内存中。
-   - **深链回调校验**：系统浏览器 Custom Tabs 重定向回宿主 deep link 时，严格验证 URI `scheme`/`host`/`path` 白名单、`state` 与内存记录的常量时间一致、且必须从 URL query 参数取得一次性 `code`（**拒绝任何 URL fragment `#access_token=...` 隐式流回传**）；校验后立刻销毁内存中的 `state`/`code_verifier` 防止重放，调用 `POST /auth/v1/token?grant_type=pkce` 完成换取。
+2. **Google OAuth PKCE 校验链（回调绑定与一次登录尝试的生命周期）**：
+   - **回调地址固定**：`redirect_to` 必须**恰好**是 `taku://auth/callback`。`auth.taku.ai` 的重定向白名单只收这一个地址：换成其他 scheme/路径，或在其后附加任何 query（包括 `state`），GoTrue 都会退回 `https://taku.ai`，登录永远回不到手机。因此回调 URL 不携带本次尝试的任何信息，**不使用 `state` 参数**；绑定改由 PKCE 完成。
+   - **发起阶段**：每次发起生成 32 字节随机 `code_verifier`（派生 `S256` `code_challenge`），以 10 分钟 TTL 只保存在 `TakuAuthManager` 内存中，作为**唯一的当前尝试**；再次发起即替换旧尝试（旧 verifier 作废）。
+   - **深链回调校验**：严格校验 URI `scheme`/`host`/`path` 与当前尝试的回调地址一致，`code` 只从 query 读取（**拒绝 fragment `#access_token=...` 隐式流**），再以当前尝试的 `code_verifier` 调 `POST /auth/v1/token?grant_type=pkce`。只有持有该 verifier 的本机能换到会话，伪造或过期的 `code` 换取失败。
+   - **生命周期**（`TakuAuthManagerTest` 第 3 节逐项覆盖）：
+     - **拒绝**：回调带 `error`（用户在 Google 处返回）报 `ERR_OAUTH_CANCELLED`，但**不结束**尝试，因为任何网页或应用都能打开这个链接，拒绝无法与伪造区分；尝试继续等待真正的 `code` 或用户的取消。
+     - **换取失败**：`code` 与当前 verifier 不匹配（伪造、旧尝试的、已用过的）报 `ERR_OAUTH_EXCHANGE_FAILED`，尝试保持 `oauth_pending`，真正的 `code` 仍可完成登录。
+     - **取消**：`cancel_oauth` 清除 verifier，回到 `signed_out`；之后的回调报 `ERR_OAUTH_STATE_INVALID`。
+     - **过期**：超过 10 分钟的回调报 `ERR_OAUTH_EXPIRED` 并回到 `signed_out`。
+     - **重叠与迟到结果**：换取与 `/auth/v1/user` 校验都在锁外进行，期间用户可取消或发起新尝试。结果只在与 `store.save` **同一把锁内**确认其尝试仍是当前尝试、仍为 `oauth_pending` 且未过期时才落盘；否则以 `ERR_OAUTH_STATE_INVALID` 丢弃，不改动更新后的状态（不保存会话、不清除新尝试、不激活 `taku-credits`）。
+     - **重放**：成功登录在同一事务中清除当前尝试，同一 `code` 再次回调报 `ERR_OAUTH_STATE_INVALID`；GoTrue 也只接受每个 `code` 一次。
+   - **真实服务验证待完成**：以上行为已在本机环回假服务上验证；对 `auth.taku.ai` 的真实 Google 登录（含白名单地址回跳）尚未在设备上执行，完成前记为未验证。
+   - **邮箱验证码**：`/auth/v1/otp`（`create_user:false`，只给已有账号发码）与 `/auth/v1/verify`（`type:"email"`）在 `TakuAuthManager` 的单线程账号工作线程上执行，绝不占用 Binder 调用线程；调用立即返回带 `emailCode.state` 的账号状态，完成情况由 `status` 报告。同一地址在发送中、校验中或发码后 60 秒内不会重发。校验期间若退出登录、改用其他邮箱发码或开始 Google 登录，旧校验结果不得保存会话或清除新的登录尝试。`emailCode` 只出现在调用方读到的状态里，不写入所有应用可读的 `Settings.Global` 投影。
 3. **落盘前会话校验**：无论是 Google PKCE 还是邮箱密码登录，收到新 `Session` 后均先校验 `access_token` 为合法三段式 JWT、`sub` 与 `exp` 非空，并以该 `access_token` 调一次 `GET /auth/v1/user` 确认与 `user.id` / `email` 一致，再加密写入 `session.enc` 并激活 `taku-credits`。
 
 #### 2.3.4 上游服务端实际验证方式与客户端 `401`/`503` 裁决规则

@@ -264,6 +264,10 @@ internal class LiveTalk(
     var client: AudioClient? = null
     var engineId: String? = null
     var openId: String? = null
+    /** The open's arguments, to ask again while the microphone is still being released. */
+    var openArgs: JSONObject? = null
+    /** Elapsed realtime of this connection's first RESOURCE_BUSY refusal, or 0. */
+    var busySince = 0L
     var openMuted = false
     var muteId: String? = null
     var engineSequence = 0L
@@ -468,10 +472,13 @@ internal class LiveTalk(
         // A wake call names its capture once; the engine answers it, or greets when there is none.
         val wake = s.wake
         s.wake = null
-        s.openId = send(s, "audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
+        val open = JSONObject().put("purpose", "LIVE_TALK")
           .put("requestKey", UUID.randomUUID().toString()).put("muted", s.view.muted).put("history", history).put("startCue", false)
           .apply { if (s.videoIntent == "screen") put("video", "screen") }
-          .apply { if (wake != null) put("wake", wake) })
+          .apply { if (wake != null) put("wake", wake) }
+        s.openArgs = open
+        s.busySince = 0L
+        s.openId = send(s, "audio.session.open", open)
       }
 
       override fun event(event: String) {
@@ -794,6 +801,28 @@ internal class LiveTalk(
     null
   }
 
+  /**
+   * The engine refused the open because the microphone is still held: a dictation or hold that just
+   * ended keeps it until its recognizer finishes loading, which can take seconds on a cold start.
+   * Ask again for a few seconds instead of failing the call (TAKU-587: "the mic is on but voice
+   * fails, then works a moment later"). The call stays in its connecting state meanwhile.
+   */
+  private fun retryBusyOpen(s: Session): Boolean {
+    val args = s.openArgs ?: return false
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (s.busySince == 0L) s.busySince = now
+    if (now - s.busySince > BUSY_WAIT_MS) return false
+    val client = s.client
+    val refused = s.openId
+    scope.launch {
+      delay(BUSY_RETRY_MS)
+      if (s.client !== client || s.connected || s.openId != refused) return@launch
+      // A refused open created nothing, so the retry is a new request.
+      s.openId = send(s, "audio.session.open", JSONObject(args.toString()).put("requestKey", UUID.randomUUID().toString()))
+    }
+    return true
+  }
+
   private fun receive(s: Session, message: JSONObject) {
     if (message.optString("type") == "response") {
       val id = message.getString("id")
@@ -801,7 +830,10 @@ internal class LiveTalk(
       val code = message.optJSONObject("error")?.optString("code").orEmpty().ifBlank { "ENGINE_UNAVAILABLE" }
       when (id) {
         s.openId -> {
-          if (!ok) return disconnect(s, code)
+          if (!ok) {
+            if (code == "RESOURCE_BUSY" && retryBusyOpen(s)) return
+            return disconnect(s, code)
+          }
           val result = message.getJSONObject("result")
           val engine = result.getString("sessionId")
           if (s.engineId != null && s.engineId != engine) return disconnect(s, "PROVIDER_PROTOCOL_ERROR")
@@ -2170,6 +2202,9 @@ internal class LiveTalk(
 
   companion object {
     val VIDEO_SOURCES = setOf("none", "screen")
+    /** How long an open refused with RESOURCE_BUSY is asked again, and how often. */
+    private const val BUSY_WAIT_MS = 8_000L
+    private const val BUSY_RETRY_MS = 400L
     /** Connection phases during which an engine-side reconnect is still in progress. */
     private val ENGINE_RECONNECT_PHASES = setOf("connecting", "handshaking", "reconnecting")
     /** Idle auto-hangup timeout (Spec B 2.1: 10 minutes without speech or active delegated tasks). */

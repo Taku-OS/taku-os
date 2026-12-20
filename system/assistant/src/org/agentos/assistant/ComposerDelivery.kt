@@ -19,9 +19,27 @@ internal object ComposerDelivery {
         val native = NativeClient.state(target)
         if (!native.optBoolean("ready")) throw IOException("THREAD_UNAVAILABLE")
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-        if (!loaded.optBoolean("freshEmpty") || native.optString("activeTurnId").isNotEmpty() || !prefs.getString("task-$target", "").isNullOrEmpty())
+        if (!loaded.optBoolean("freshEmpty") || native.optString("activeTurnId").isNotEmpty() || TaskPointers.shown(prefs, target).isNotEmpty())
             throw IOException("DRAFT_TARGET_OCCUPIED")
         return ComposerState.move(prefs, input.getString("revision"), target)
+    }
+
+    /**
+     * Closes a failed task's card for good (TAKU-587); the task's own record stays readable with
+     * readTaskDetail. Only the failure the conversation currently shows can be closed, and only
+     * that task's card ([TaskPointers]): a task published meanwhile stays shown.
+     */
+    @JvmStatic
+    fun dismissTask(context: Context, input: JSONObject): JSONObject {
+        val thread = input.getString("threadId")
+        val taskId = input.getString("taskId")
+        val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
+        TaskPointers.dismiss(prefs, thread, taskId) {
+            val status = try { SourceAdapters.readObject(File(TaskRuntime.TASKS, "$taskId/state.json")).optString("state") }
+                catch (_: Exception) { "" }
+            status == "failed" || status == "needs_user"
+        }
+        return JSONObject().put("threadId", thread).put("taskId", taskId).put("dismissed", true)
     }
 
     @JvmStatic

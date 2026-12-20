@@ -100,6 +100,9 @@ interface ScreenRecordUxController {
  interface StateChangeCallback { fun onRecordingStart() {}; fun onRecordingEnd() {}; fun onCountdownEnd() {} }
 }
 """,
+    'RecordingChip.kt': """package com.android.systemui.statusbar.chips.screenrecord.domain.interactor
+class ScreenRecordChipInteractor { fun stopRecording() {} }
+""",
     'Casting.kt': """package com.android.systemui.statusbar.policy
 interface CastController {
  val castDevices: List<CastDevice>

@@ -39,7 +39,8 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
   private var client: AudioClient? = null
   private var generation = 0L
   private var nextOperation = 0L
-  private var openRequest = ""
+  private val open = DictationOpen()
+  private var busyRetry: Runnable? = null
   private var sessionId = ""
   private var lastSequence = 0L
   private var deadline = 0L
@@ -129,7 +130,8 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
     heard.reset()
     lastSequence = 0
     sessionId = ""
-    openRequest = ""
+    open.clear()
+    busySince = 0L
     deadline = 0
     deadlineArmed = false
     flow.value = VoiceState(operationId = operation, target = target, phase = VoicePhase.Preparing)
@@ -138,7 +140,7 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
         if (run != generation) return
         try {
           val engine = client ?: return
-          openRequest = engine.open(JSONObject().put("settingsScope", settingsScope).put("purpose", "DICTATION"))
+          open.sent(engine.open(JSONObject().put("settingsScope", settingsScope).put("purpose", "DICTATION")))
         } catch (_: Exception) {
           fail("ENGINE_UNAVAILABLE")
         }
@@ -197,7 +199,8 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
   }
 
   private fun releaseForLive(released: (Boolean) -> Unit) {
-    if (client == null || openRequest.isEmpty()) { cancel(); released(true); return }
+    // Nothing awaits the Engine (not started, or between busy retries): release at once.
+    if (client == null || !open.awaitsEngine) { cancel(); released(true); return }
     releaseWaiters.add(released)
     if (releaseWaiters.size != 1) return
     main.removeCallbacks(finishTimeout)
@@ -214,7 +217,7 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
 
   private fun handleRelease(message: JSONObject) {
     if (message.optString("type") == "response") {
-      if (message.optString("id") != openRequest) return
+      if (message.optString("id") != open.request) return
       if (!message.optBoolean("ok")) { finishRelease(true); return }
       sessionId = message.getJSONObject("result").getString("sessionId")
       requestRelease()
@@ -236,11 +239,45 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
     waiters.forEach { it(released) }
   }
 
+  /** Elapsed realtime of this recording's first RESOURCE_BUSY refusal, or 0. */
+  private var busySince = 0L
+
+  /**
+   * The microphone is still held by a voice session that is closing (a cancelled dictation keeps it
+   * until its recognizer finishes loading). Keep "Starting microphone…" and ask again for a few
+   * seconds rather than failing at once (TAKU-587).
+   */
+  private fun retryBusyOpen(): Boolean {
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (busySince == 0L) busySince = now
+    if (now - busySince > BUSY_WAIT_MS || flow.value.phase == VoicePhase.Idle) return false
+    val run = generation
+    open.refused()
+    val retry = object : Runnable {
+      override fun run() {
+        if (busyRetry !== this) return
+        busyRetry = null
+        if (run != generation || !open.retrying || flow.value.phase == VoicePhase.Idle) return
+        try {
+          val engine = client ?: return
+          open.sent(engine.open(JSONObject().put("settingsScope", settingsScope).put("purpose", "DICTATION")))
+        } catch (_: Exception) {
+          fail("ENGINE_UNAVAILABLE")
+        }
+      }
+    }
+    busyRetry = retry
+    main.postDelayed(retry, BUSY_RETRY_MS)
+    return true
+  }
+
   private fun handle(message: JSONObject) {
     if (message.optString("type") == "response") {
-      if (message.optString("id") != openRequest) return
+      if (message.optString("id") != open.request) return
       if (!message.optBoolean("ok")) {
-        return fail(message.optJSONObject("error")?.optString("code")?.ifBlank { null } ?: "ENGINE_UNAVAILABLE")
+        val code = message.optJSONObject("error")?.optString("code")?.ifBlank { null } ?: "ENGINE_UNAVAILABLE"
+        if (code == "RESOURCE_BUSY" && retryBusyOpen()) return
+        return fail(code)
       }
       val result = message.optJSONObject("result") ?: return
       result.optString("sessionId").takeIf { it.isNotEmpty() }?.let { sessionId = it }
@@ -323,13 +360,15 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
   private fun closeTransport(cancelSession: Boolean) {
     generation++
     main.removeCallbacks(finishTimeout)
+    busyRetry?.let(main::removeCallbacks)
+    busyRetry = null
     val connection = client
     client = null
     if (connection != null) {
       if (cancelSession && sessionId.isNotEmpty()) runCatching { connection.cancel(sessionId) }
       runCatching { connection.close() }
     }
-    openRequest = ""
+    open.clear()
     sessionId = ""
     deadline = 0
     deadlineArmed = false
@@ -343,6 +382,8 @@ class EngineVoiceInput(context: Context, private val settingsScope: String) : Vo
     private const val DEFAULT_DRAIN_MS = 5_000L
     /** Bounded transport grace after the Engine's drain deadline. */
     private const val TRANSPORT_GRACE_MS = 3_000L
+    private const val BUSY_WAIT_MS = 8_000L
+    private const val BUSY_RETRY_MS = 400L
     /**
      * How long a [prewarm] keeps a spare connection without another one. Bounded because a bound
      * Engine stays alive and keeps its configuration subscription (and the broker's periodic
