@@ -2,7 +2,6 @@ package org.agentos.memory;
 
 import android.content.*;
 import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
 import org.json.*;
 import java.util.*;
 
@@ -79,8 +78,7 @@ final class Organizer {
 
  /** Existing nodes that may need rewriting: people or title mentioned in the batch, plus nearest by vector. */
  static List<JSONObject> candidates(MemoryStore s,List<JSONObject> batch)throws Exception{
-  SQLiteDatabase d=s.getReadableDatabase();synchronized(Recall.class){Recall.loadNodes(d);}
-  List<Object[]> nv=Recall.nodeView(Long.MAX_VALUE);if(nv.isEmpty())return new ArrayList<>();
+  List<Object[]> nv=Recall.nodeView(s.getReadableDatabase(),Long.MAX_VALUE);if(nv.isEmpty())return new ArrayList<>();
   StringBuilder text=new StringBuilder();for(JSONObject e:batch)text.append(e.getString("show")).append('\n');String all=text.toString(),me=s.userName();
   Map<String,Double> pick=new LinkedHashMap<>();
   for(Object[] n:nv){JSONObject v=(JSONObject)n[1];if(v.optString("status").equals("superseded"))continue;int hits=0;for(String p:Recall.strings(v.optJSONArray("people")))if(!p.isEmpty()&&!p.equals(me)&&all.contains(p))hits++;if(!v.optString("title").isEmpty()&&all.contains(v.optString("title")))hits++;if(hits>0)pick.put((String)n[0],(double)hits);}
