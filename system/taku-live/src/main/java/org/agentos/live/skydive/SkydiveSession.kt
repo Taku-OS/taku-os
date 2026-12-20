@@ -137,6 +137,9 @@ interface SkydiveSession {
     /** Throws [SkydiveRejected] when the task was not handed over. Its answer arrives through [notices]. */
     suspend fun startTask(prompt: String): Unit = throw SkydiveRejected("no background agent is available")
 
+    /** Sends what was said in the last [minutes] through [notices]. Throws [SkydiveRejected] when there is nothing to send. */
+    suspend fun recall(minutes: Int): Unit = throw SkydiveRejected("this phone cannot recall what was said")
+
     /** Returns what was done, for the model. Throws [SkydiveRejected] when nothing was. */
     suspend fun home(ask: HomeAsk): String = throw SkydiveRejected("the home screen cannot be rearranged from here")
 

@@ -69,6 +69,11 @@ internal sealed interface ScreenCommand {
         val ask: HomeAsk,
     ) : ScreenCommand
 
+    /** Have what was said around the phone in the last [minutes] sent to the model. */
+    data class Recall(
+        val minutes: Int,
+    ) : ScreenCommand
+
     /** Shape a panel with the user before it is built. */
     data class Panel(
         val ask: PanelAsk,
@@ -382,6 +387,10 @@ internal class SkydiveCommands(
             "say" -> ScreenCommand.Say(argument(1_000, "@taku say needs the words to speak"))
             "task" -> ScreenCommand.Task(argument(ScreenPrimitives.MAX_TEXT, "@taku task needs a prompt"))
             "home" -> ScreenCommand.Home(home(rest))
+            "recall" -> ScreenCommand.Recall(
+                if (rest.isEmpty()) 5 else rest.removeSuffix("minutes").removeSuffix("minute").removeSuffix("min").trim().toIntOrNull()?.takeIf { it in 1..60 }
+                    ?: throw SkydiveRejected("@taku recall takes a number of minutes from 1 to 60"),
+            )
             "panel" ->
                 ScreenCommand.Panel(
                     when (rest.lowercase()) {
