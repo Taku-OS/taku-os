@@ -15,8 +15,12 @@ import java.util.Base64;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import javax.crypto.BadPaddingException;
@@ -46,6 +50,8 @@ final class TakuAuthManager {
     static final String DEFAULT_REDIRECT_URI = "taku://auth/callback";
     static final long REFRESH_BUFFER_MS = 5 * 60_000L;
     static final long PKCE_TTL_MS = 10 * 60_000L;
+    /** How long a sent email code stays the one to type before another may be sent. */
+    static final long EMAIL_CODE_RESEND_MS = 60_000L;
     private static final String PRIORITY_HINT = "低于 BYOK 与个人订阅";
 
     interface PublicStateSink {
@@ -69,6 +75,31 @@ final class TakuAuthManager {
             this.codeVerifier = codeVerifier;
             this.redirectUri = redirectUri;
             this.createdAtMs = createdAtMs;
+        }
+    }
+
+    /**
+     * One emailed-code sign-in: the address, and whether its code is being sent or checked. The
+     * network calls run on [accountWorker]; callers read the outcome from [status].
+     */
+    private static final class EmailCodeAttempt {
+        final String email;
+        boolean sending;
+        boolean verifying;
+        /** The last send or check failure, cleared when the next one starts. */
+        String error;
+        /** When another code may be sent; 0 until one has been. */
+        long resendAtMs;
+
+        EmailCodeAttempt(String email) {
+            this.email = email;
+        }
+
+        String state() {
+            if (verifying) return "verifying";
+            if (sending) return "sending";
+            if (error != null) return "failed";
+            return resendAtMs > 0 ? "sent" : "idle";
         }
     }
 
@@ -135,6 +166,17 @@ final class TakuAuthManager {
         thread.setDaemon(true);
         return thread;
     });
+    /**
+     * Email-code sends and checks. They reach the account service, which can be slow, so they
+     * never run on a provider Binder thread: one at a time, and at most two waiting (a send and a
+     * check; [emailCode] admits no duplicates).
+     */
+    private final ExecutorService accountWorker = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(2), r -> {
+                Thread thread = new Thread(r, "taku-account-email-code");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     private String authState = STATE_LOCKED_BOOT;
     private boolean unlocked;
@@ -148,6 +190,7 @@ final class TakuAuthManager {
     private boolean transientOffline;
     private TakuAccountStore.Session currentSession;
     private PendingPkce pendingPkce;
+    private EmailCodeAttempt emailCode;
     private Double cachedCreditsBalance;
     private long creditsUpdatedAtMs;
     private long sessionGeneration;
@@ -283,7 +326,7 @@ final class TakuAuthManager {
     JSONObject status() throws Exception {
         ensureUnlockedLoaded();
         synchronized (lock) {
-            return buildPublicStatusLocked();
+            return buildCallerStatusLocked();
         }
     }
 
@@ -390,9 +433,29 @@ final class TakuAuthManager {
             }
         }
 
-        // A successful sign-in clears the pending one (verifyAndPersistLogin), so the code cannot
-        // be replayed; the account service also accepts each code once.
-        return verifyAndPersistLogin(client.exchangePkceCode(code, pending.codeVerifier));
+        // The exchange runs outside the lock while the page still offers Cancel, and a new Google
+        // sign-in can replace this one meanwhile: the result commits only if this attempt is still
+        // the pending one (verifyAndPersistLogin), which it then clears, so the code cannot be
+        // replayed; the account service also accepts each code once.
+        TakuAccountClient.SessionResult exchanged = client.exchangePkceCode(code, pending.codeVerifier);
+        return verifyAndPersistLogin(exchanged, pending);
+    }
+
+    /**
+     * Whether [attempt] is still the Google sign-in in progress. One that was canceled or replaced
+     * is discarded without touching the newer state; one past its lifetime ends the sign-in.
+     */
+    private void requireCurrentAttemptLocked(PendingPkce attempt) throws IOException {
+        if (attempt == null) return;
+        if (pendingPkce != attempt || !STATE_OAUTH_PENDING.equals(authState)) {
+            throw new IOException("ERR_OAUTH_STATE_INVALID");
+        }
+        if (clock.getAsLong() - attempt.createdAtMs > PKCE_TTL_MS) {
+            pendingPkce = null;
+            authState = STATE_SIGNED_OUT;
+            publishStateLocked();
+            throw new IOException("ERR_OAUTH_EXPIRED");
+        }
     }
 
     /**
@@ -406,11 +469,51 @@ final class TakuAuthManager {
         if (normalizedEmail.isEmpty() || normalizedEmail.indexOf('@') <= 0) {
             throw new IOException("ERR_INVALID_ARGUMENT");
         }
-        client.sendEmailCode(normalizedEmail);
-        return new JSONObject().put("sent", true).put("email", normalizedEmail);
+        EmailCodeAttempt attempt;
+        synchronized (lock) {
+            EmailCodeAttempt current = emailCode;
+            if (current != null && current.email.equals(normalizedEmail)
+                    && (current.sending || current.verifying || clock.getAsLong() < current.resendAtMs)) {
+                // The code on its way, or sent less than a minute ago, stays the one to type.
+                return buildCallerStatusLocked();
+            }
+            attempt = current != null && current.email.equals(normalizedEmail)
+                    ? current : new EmailCodeAttempt(normalizedEmail);
+            attempt.sending = true;
+            attempt.error = null;
+            emailCode = attempt;
+            publishStateLocked();
+        }
+        submitAccountWork(attempt, () -> runEmailCodeSend(attempt), () -> attempt.sending = false);
+        synchronized (lock) {
+            return buildCallerStatusLocked();
+        }
     }
 
-    /** Signs in with the code {@link #sendEmailCode} sent; spaces in the typed code are ignored. */
+    private void runEmailCodeSend(EmailCodeAttempt attempt) {
+        String failure = null;
+        try {
+            client.sendEmailCode(attempt.email);
+        } catch (Exception error) {
+            failure = errorCode(error);
+        }
+        synchronized (lock) {
+            attempt.sending = false;
+            if (emailCode != attempt) return;
+            attempt.error = failure;
+            // A refused or rate-limited send also waits: the service would refuse a sooner one.
+            if (failure == null || "ERR_RATE_LIMITED".equals(failure)) {
+                attempt.resendAtMs = clock.getAsLong() + EMAIL_CODE_RESEND_MS;
+            }
+            publishStateLocked();
+        }
+    }
+
+    /**
+     * Checks the code {@link #sendEmailCode} sent (spaces in the typed code are ignored) and signs
+     * in with it. Returns at once; [status] reports `emailCode.state` "verifying" until the check
+     * ends in signed_in or in "failed" with its error.
+     */
     JSONObject loginWithEmailCode(String email, String code) throws Exception {
         requireUnlocked();
         String normalizedEmail = normalizeEmail(email);
@@ -418,7 +521,56 @@ final class TakuAuthManager {
         if (normalizedEmail.isEmpty() || !digits.matches("[0-9]{6,10}")) {
             throw new IOException("ERR_INVALID_ARGUMENT");
         }
-        return verifyAndPersistLogin(client.verifyEmailCode(normalizedEmail, digits));
+        EmailCodeAttempt attempt;
+        synchronized (lock) {
+            EmailCodeAttempt current = emailCode;
+            if (current != null && current.verifying) {
+                if (current.email.equals(normalizedEmail)) return buildCallerStatusLocked();
+                throw new IOException("ERR_BUSY");
+            }
+            attempt = current != null && current.email.equals(normalizedEmail)
+                    ? current : new EmailCodeAttempt(normalizedEmail);
+            attempt.verifying = true;
+            attempt.error = null;
+            emailCode = attempt;
+            publishStateLocked();
+        }
+        submitAccountWork(attempt, () -> runEmailCodeCheck(attempt, digits), () -> attempt.verifying = false);
+        synchronized (lock) {
+            return buildCallerStatusLocked();
+        }
+    }
+
+    private void runEmailCodeCheck(EmailCodeAttempt attempt, String digits) {
+        try {
+            // A successful sign-in ends the attempt (verifyAndPersistLogin clears emailCode).
+            verifyAndPersistLogin(client.verifyEmailCode(attempt.email, digits), null);
+        } catch (Exception error) {
+            synchronized (lock) {
+                attempt.verifying = false;
+                if (emailCode != attempt) return;
+                attempt.error = errorCode(error);
+                publishStateLocked();
+            }
+        }
+    }
+
+    private void submitAccountWork(EmailCodeAttempt attempt, Runnable work, Runnable undo) throws IOException {
+        try {
+            accountWorker.execute(work);
+        } catch (RejectedExecutionException full) {
+            synchronized (lock) {
+                undo.run();
+                publishStateLocked();
+            }
+            throw new IOException("ERR_BUSY");
+        }
+    }
+
+    /** The stable code an account failure carries, as callers see it. */
+    private static String errorCode(Throwable error) {
+        String message = error.getMessage();
+        return message != null && message.matches("[A-Z][A-Z0-9_]{1,63}") ? message : "ERR_TRANSIENT_OFFLINE";
     }
 
     JSONObject loginWithPassword(String email, String password) throws Exception {
@@ -428,7 +580,7 @@ final class TakuAuthManager {
             throw new IOException("ERR_INVALID_ARGUMENT");
         }
         TakuAccountClient.SessionResult result = client.signInWithPassword(normalizedEmail, password);
-        return verifyAndPersistLogin(result);
+        return verifyAndPersistLogin(result, null);
     }
 
     void clearExpired() throws Exception {
@@ -520,7 +672,7 @@ final class TakuAuthManager {
                 authState = STATE_SIGNED_IN;
             }
             publishStateLocked();
-            return buildPublicStatusLocked();
+            return buildCallerStatusLocked();
         }
     }
 
@@ -536,6 +688,7 @@ final class TakuAuthManager {
             staleFlight = refreshInFlight;
             refreshInFlight = null;
             pendingPkce = null;
+            emailCode = null;
             currentSession = null;
             cachedCreditsBalance = null;
             creditsUpdatedAtMs = 0L;
@@ -551,11 +704,20 @@ final class TakuAuthManager {
         // unlock and on every observer-service start, so the provider cannot outlive the session.
         reconcileBroker();
         synchronized (lock) {
-            return buildPublicStatusLocked();
+            return buildCallerStatusLocked();
         }
     }
 
-    private JSONObject verifyAndPersistLogin(TakuAccountClient.SessionResult sessionResult) throws Exception {
+    /**
+     * Verifies a new session and makes it the current one. [googleAttempt] is the Google sign-in
+     * it came from (null for a password or email code): it commits only while that attempt is
+     * still pending, checked before the user lookup and again in the same lock as the save.
+     */
+    private JSONObject verifyAndPersistLogin(
+            TakuAccountClient.SessionResult sessionResult, PendingPkce googleAttempt) throws Exception {
+        synchronized (lock) {
+            requireCurrentAttemptLocked(googleAttempt);
+        }
         JwtClaims claims = parseAndValidateJwt(sessionResult.accessToken);
         TakuAccountClient.UserInfo verifiedUser = client.verifyUser(sessionResult.accessToken);
         if (!claims.sub.equals(verifiedUser.userId)) {
@@ -580,6 +742,7 @@ final class TakuAuthManager {
                         now);
         CompletableFuture<String> staleFlight;
         synchronized (lock) {
+            requireCurrentAttemptLocked(googleAttempt);
             store.save(session);
             retireRelayLocked();
             sessionGeneration++;
@@ -589,6 +752,7 @@ final class TakuAuthManager {
             relayActivation.accept(session);
             brokerDirty = true;
             pendingPkce = null;
+            emailCode = null;
             transientOffline = false;
             cachedCreditsBalance = null;
             creditsUpdatedAtMs = 0L;
@@ -612,7 +776,7 @@ final class TakuAuthManager {
             // Balance lookup failure never rolls back a verified login.
         }
         synchronized (lock) {
-            return buildPublicStatusLocked();
+            return buildCallerStatusLocked();
         }
     }
 
@@ -801,6 +965,26 @@ final class TakuAuthManager {
         } else {
             out.put("creditsBalance", JSONObject.NULL);
             out.put("creditsUpdatedAt", 0L);
+        }
+        return out;
+    }
+
+    /**
+     * What a caller of this manager sees: the public state plus the emailed-code sign-in in
+     * progress. That one stays out of the Settings projection, which every app can read: it names
+     * an address that is not signed in.
+     */
+    private JSONObject buildCallerStatusLocked() throws Exception {
+        JSONObject out = buildPublicStatusLocked();
+        EmailCodeAttempt attempt = emailCode;
+        if (attempt != null) {
+            out.put("emailCode", new JSONObject()
+                    .put("email", attempt.email)
+                    .put("state", attempt.state())
+                    .put("error", attempt.error == null ? JSONObject.NULL : attempt.error)
+                    .put("resendAt", attempt.resendAtMs));
+        } else {
+            out.put("emailCode", JSONObject.NULL);
         }
         return out;
     }

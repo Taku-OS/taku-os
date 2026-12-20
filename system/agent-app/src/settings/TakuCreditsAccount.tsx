@@ -5,6 +5,7 @@ import {SecretField, type SecretFieldHandle} from '../native/SecretField';
 import type {AccountText} from '../i18n/accounts';
 import {colors} from '../theme';
 import {Action, Copy, danger, Status, styles, useSecureScreen, useWork, type AccountPalette} from './AccountSettings';
+import {codeStillFresh, emailCodeWorking, resendSeconds as secondsUntil, type TakuEmailCode} from './takuEmailCode';
 
 /** `takuAccountRead`: the sanitized `taku_account_state` from TakuAuthManager. */
 export type TakuAccountState = {
@@ -13,6 +14,8 @@ export type TakuAccountState = {
   providerRegistered?: boolean;
   transientOffline?: boolean;
   creditsBalance?: number | null;
+  /** The emailed-code sign-in in progress, if any (not in the Settings projection). */
+  emailCode?: TakuEmailCode | null;
 };
 
 const idlePollMs = 15_000;
@@ -20,8 +23,9 @@ const idlePollMs = 15_000;
 const busyStates = ['oauth_pending', 'refreshing'];
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-/** How long before another code may be sent; the account service refuses sooner ones anyway. */
-const resendAfterMs = 60_000;
+/** How often, and how long, an action waits for the account worker to send or check a code. */
+const codeWaitMs = 500;
+const codeWaitLimit = 120;
 
 /**
  * The Taku account: Google, emailed-code or password sign-in to an existing taku.ai account, then
@@ -43,6 +47,7 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
   const [resendAt, setResendAt] = useState(0);
   const [now, setNow] = useState(Date.now);
   const password = useRef<SecretFieldHandle>(null);
+  const codeField = useRef<React.ComponentRef<typeof TextInput>>(null);
   const {busy, error, setError, work, running, mounted, isMounted} = useWork(t);
   const reading = useRef(false);
   const state = useRef('');
@@ -52,8 +57,10 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
   const signedInCallback = useRef(onSignedIn);
   useEffect(() => { signedInCallback.current = onSignedIn; }, [onSignedIn]);
 
+  const codeWorking = useRef(false);
   const show = useCallback((next: TakuAccountState) => {
     if (!isMounted()) return;
+    codeWorking.current = emailCodeWorking(next.emailCode);
     setAccount(next);
     setUnavailable(false);
     if (state.current && state.current !== next.authState) {
@@ -76,7 +83,7 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
     let foreground = AppState.currentState === 'active';
     const read = (now = false) => {
       if (!foreground || reading.current || running.current) return;
-      if (!now && !busyStates.includes(state.current) && Date.now() - lastRead.current < idlePollMs) return;
+      if (!now && !busyStates.includes(state.current) && !codeWorking.current && Date.now() - lastRead.current < idlePollMs) return;
       lastRead.current = Date.now();
       reading.current = true;
       void callAgent<TakuAccountState>('takuAccountRead')
@@ -118,27 +125,45 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
       if (mounted.current) setPasswordForm(false);
     });
   };
+  // Sends and checks return at once; wait here for the account worker to finish one.
+  const settle = async (first: TakuAccountState) => {
+    let next = first;
+    for (let i = 0; emailCodeWorking(next.emailCode) && i < codeWaitLimit && mounted.current; i++) {
+      await new Promise(resolve => setTimeout(resolve, codeWaitMs));
+      next = await callAgent<TakuAccountState>('takuAccountRead');
+    }
+    show(next);
+    return next.emailCode ?? null;
+  };
+  // The Resend button and the email field's keyboard Send both come here.
   const sendCode = () => void work(async () => {
     setNotice('');
     const address = email.trim();
     if (!address) throw new Error('TAKU_EMAIL_EMPTY');
     if (!emailPattern.test(address)) throw new Error('TAKU_EMAIL_INVALID');
-    const sent = await callAgent<{email: string}>('takuAccountSendCode', {email: address});
-    if (!mounted.current) return;
-    setCodeSentTo(sent.email || address);
-    setCode('');
-    setResendAt(Date.now() + resendAfterMs);
+    if (codeStillFresh(address, codeSentTo, resendAt, Date.now())) {
+      // The code just sent is still the one to type; sending again would only replace it.
+      codeField.current?.focus();
+      return;
+    }
+    const attempt = await settle(await callAgent<TakuAccountState>('takuAccountSendCode', {email: address}));
+    if (!mounted.current || !attempt) return;
+    if (attempt.error) throw new Error(attempt.error);
+    if (attempt.email !== codeSentTo) setCode('');
+    setCodeSentTo(attempt.email);
+    setResendAt(attempt.resendAt);
     setNow(Date.now());
   });
   const codeSignIn = () => void work(async () => {
     setNotice('');
     const digits = code.replace(/\s+/g, '');
     if (!digits) throw new Error('TAKU_CODE_EMPTY');
-    show(await callAgent<TakuAccountState>('takuAccountCodeLogin', {email: codeSentTo, code: digits}));
-    if (mounted.current) { setCodeSentTo(''); setCode(''); }
+    const attempt = await settle(await callAgent<TakuAccountState>('takuAccountCodeLogin', {email: codeSentTo, code: digits}));
+    if (attempt?.error) throw new Error(attempt.error);
+    if (mounted.current && !attempt) { setCodeSentTo(''); setCode(''); }
   });
   const otherEmail = () => { setCodeSentTo(''); setCode(''); setError(''); setNotice(''); };
-  const resendSeconds = Math.max(0, Math.ceil((resendAt - now) / 1000));
+  const resendSeconds = secondsUntil(resendAt, now);
   const signOut = () => Alert.alert(t('takuSignOutTitle'), t('takuSignOutBody'), [
     {text: t('cancel'), style: 'cancel'},
     {text: t('takuSignOut'), style: 'destructive', onPress: () => void work(async () => {
@@ -196,7 +221,7 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
       </> : codeSentTo ? <>
         <Copy color={palette.sub} size={13}>{t('takuEmailCodeSent', {email: codeSentTo})}</Copy>
         <View style={[styles.field, {borderColor: palette.line}]}>
-          <TextInput value={code} onChangeText={setCode} placeholder={t('takuEmailCodeField')} placeholderTextColor={palette.sub}
+          <TextInput ref={codeField} value={code} onChangeText={setCode} placeholder={t('takuEmailCodeField')} placeholderTextColor={palette.sub}
             autoFocus editable={!busy} keyboardType="number-pad" inputMode="numeric" autoComplete="one-time-code"
             textContentType="oneTimeCode" maxLength={12} returnKeyType="done" onSubmitEditing={codeSignIn}
             style={[styles.input, {color: palette.ink, fontFamily: 'TakuChinese', letterSpacing: 2}]}/>

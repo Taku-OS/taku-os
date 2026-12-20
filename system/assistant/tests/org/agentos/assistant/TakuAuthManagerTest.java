@@ -21,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -41,6 +42,11 @@ public final class TakuAuthManagerTest {
     private static final String PUB_KEY = "sb_publishable_test_key";
     /** Refresh mode 3 holds the refresh response until this opens, then answers 400 invalid_grant. */
     private static volatile CountDownLatch refreshGate = new CountDownLatch(0);
+    /** {entered, release}: the next PKCE token / user / otp / verify response waits for release. */
+    private static final AtomicReference<CountDownLatch[]> pkceHold = new AtomicReference<>();
+    private static final AtomicReference<CountDownLatch[]> userHold = new AtomicReference<>();
+    private static final AtomicReference<CountDownLatch[]> otpHold = new AtomicReference<>();
+    private static final AtomicReference<CountDownLatch[]> verifyHold = new AtomicReference<>();
 
     public static void main(String[] args) throws Exception {
         File dir = Files.createTempDirectory("taku-auth-mgr-test").toFile();
@@ -86,9 +92,12 @@ public final class TakuAuthManagerTest {
                 latestAccessToken, latestRefreshToken, acceptedPassword));
         server.createContext("/auth/v1/user", exchange -> handleUser(exchange, latestAccessToken));
         // GoTrue email codes: /otp answers an unknown address (sign-ups off) with otp_disabled.
+        AtomicInteger otpCalls = new AtomicInteger();
         server.createContext("/auth/v1/otp", exchange -> {
             JSONObject req = new JSONObject(readBody(exchange.getRequestBody()));
+            otpCalls.incrementAndGet();
             lastOtpRequest.set(req);
+            hold(otpHold);
             if (!PUB_KEY.equals(exchange.getRequestHeaders().getFirst("apikey"))) {
                 sendJson(exchange, 401, "{\"error\":\"bad_apikey\"}");
             } else if (emailCodeRateLimited.get()) {
@@ -101,6 +110,7 @@ public final class TakuAuthManagerTest {
         });
         server.createContext("/auth/v1/verify", exchange -> {
             JSONObject req = new JSONObject(readBody(exchange.getRequestBody()));
+            hold(verifyHold);
             if (!"email".equals(req.optString("type")) || !EMAIL.equals(req.optString("email"))
                     || !"123456".equals(req.optString("token"))) {
                 sendJson(exchange, 403, "{\"code\":403,\"error_code\":\"otp_expired\"}");
@@ -126,7 +136,11 @@ public final class TakuAuthManagerTest {
             sendJson(exchange, 200, "{\"available_credits\":42.5,\"active_credits\":42.5,\"scheduled_credits\":0,\"debt_amount\":0,\"next_expiry_at\":null}");
         });
         // A held refresh must not block the sign-in that replaces it.
-        server.setExecutor(Executors.newCachedThreadPool());
+        server.setExecutor(Executors.newCachedThreadPool(r -> {
+            Thread thread = new Thread(r, "fake-account-service");
+            thread.setDaemon(true);
+            return thread;
+        }));
         server.start();
 
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
@@ -213,6 +227,35 @@ public final class TakuAuthManagerTest {
                     () -> lockedMgr.completeGoogleOAuthCallback("taku://auth/callback?code=c2"));
             check("signed_out".equals(lockedMgr.status().getString("authState")), "expired pkce resets signed_out");
 
+            // A Google exchange still in flight (its token or its user response) when the user cancels
+            // or starts another sign-in is discarded: nothing saved, the newer state left alone.
+            var callbacks = Executors.newSingleThreadExecutor(r -> {
+                Thread thread = new Thread(r, "late-google-callback");
+                thread.setDaemon(true); // a failed check must not keep the test process alive
+                return thread;
+            });
+            for (AtomicReference<CountDownLatch[]> held : List.of(pkceHold, userHold)) {
+                for (boolean replace : new boolean[] {false, true}) {
+                    String step = (held == pkceHold ? "token" : "user") + (replace ? " + replaced" : " + canceled");
+                    JSONObject started = lockedMgr.startGoogleOAuth(null);
+                    expectedCodeChallenge.set(queryParam(URI.create(started.getString("authorizeUrl")).getRawQuery(), "code_challenge"));
+                    CountDownLatch[] gate = {new CountDownLatch(1), new CountDownLatch(1)};
+                    held.set(gate);
+                    Future<JSONObject> late = callbacks.submit(
+                            () -> lockedMgr.completeGoogleOAuthCallback("taku://auth/callback?code=pkce-good"));
+                    check(gate[0].await(5, TimeUnit.SECONDS), "response held: " + step);
+                    if (replace) lockedMgr.startGoogleOAuth(null); else lockedMgr.cancelOAuth();
+                    gate[1].countDown();
+                    check("ERR_OAUTH_STATE_INVALID".equals(failureCode(late)), "late result discarded: " + step);
+                    check(!store.exists(), "late result saves no session: " + step);
+                    check((replace ? "oauth_pending" : "signed_out").equals(lockedMgr.status().getString("authState")),
+                            "newer state kept: " + step);
+                    if (replace) lockedMgr.cancelOAuth();
+                }
+            }
+            callbacks.shutdownNow();
+            check(activateCalls.get() == 0, "no discarded sign-in reached the broker");
+
             // Valid Google PKCE flow completes login, registers provider, fetches credits, and prevents replay
             JSONObject oauthStart3 = lockedMgr.startGoogleOAuth(null);
             expectedCodeChallenge.set(queryParam(URI.create(oauthStart3.getString("authorizeUrl")).getRawQuery(), "code_challenge"));
@@ -240,25 +283,60 @@ public final class TakuAuthManagerTest {
             check("signed_in".equals(pwSignedIn.getString("authState")), "password login -> signed_in");
 
             // 5b. Email code: sent only to an existing account, never creating one; a wrong code fails
-            // cleanly and the right one (typed with spaces) signs in.
+            // cleanly and the right one (typed with spaces) signs in. Sends and checks run on the
+            // account worker: the call returns at once and status() reports how each one ended.
             lockedMgr.logout();
             expectCode("ERR_INVALID_ARGUMENT", () -> lockedMgr.sendEmailCode("not-an-email"));
-            expectCode("ERR_ACCOUNT_NOT_FOUND", () -> lockedMgr.sendEmailCode("nobody@taku.ai"));
-            JSONObject sent = lockedMgr.sendEmailCode(" Alice@Taku.ai ");
-            check(sent.getBoolean("sent") && EMAIL.equals(sent.getString("email")), "code sent to the normalized address");
+            lockedMgr.sendEmailCode("nobody@taku.ai");
+            check("ERR_ACCOUNT_NOT_FOUND".equals(settledEmailCode(lockedMgr).optString("error")), "unknown address refused");
+            // A slow account service: the call returns, reads stay responsive, a repeat send is not sent again.
+            otpCalls.set(0);
+            CountDownLatch[] otpGate = {new CountDownLatch(1), new CountDownLatch(1)};
+            otpHold.set(otpGate);
+            long startedAt = System.nanoTime();
+            JSONObject sending = lockedMgr.sendEmailCode(" Alice@Taku.ai ");
+            check(otpGate[0].await(5, TimeUnit.SECONDS), "send reached the slow service");
+            JSONObject readWhileSlow = lockedMgr.status();
+            lockedMgr.sendEmailCode(EMAIL);
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt) < 2_000, "calls return while the send is held");
+            check("sending".equals(sending.getJSONObject("emailCode").getString("state"))
+                    && EMAIL.equals(sending.getJSONObject("emailCode").getString("email")), "send reported in progress for the normalized address");
+            check("sending".equals(readWhileSlow.getJSONObject("emailCode").getString("state")), "status read while the send is held");
+            check(!publishedState.get().contains("emailCode"), "the address being signed in stays out of Settings");
+            otpGate[1].countDown();
+            JSONObject sent = settledEmailCode(lockedMgr);
+            check("sent".equals(sent.getString("state")) && sent.isNull("error"), "code sent");
+            check(otpCalls.get() == 1, "duplicate send while in flight is not sent again, got " + otpCalls.get());
             check(Boolean.FALSE.equals(lastOtpRequest.get().opt("create_user")), "code request never creates an account");
+            check(sent.getLong("resendAt") == fakeClock.get() + TakuAuthManager.EMAIL_CODE_RESEND_MS, "resend allowed a minute later");
+            lockedMgr.sendEmailCode(EMAIL);
+            check(otpCalls.get() == 1, "a resend within the minute is not sent");
             expectCode("ERR_INVALID_ARGUMENT", () -> lockedMgr.loginWithEmailCode(EMAIL, "12ab56"));
-            expectCode("ERR_EMAIL_CODE_INVALID", () -> lockedMgr.loginWithEmailCode(EMAIL, "000000"));
+            lockedMgr.loginWithEmailCode(EMAIL, "000000");
+            JSONObject wrong = settledEmailCode(lockedMgr);
+            check("ERR_EMAIL_CODE_INVALID".equals(wrong.optString("error")), "wrong code reported");
             check("signed_out".equals(lockedMgr.status().getString("authState")), "wrong code leaves signed_out");
-            JSONObject codeSignedIn = lockedMgr.loginWithEmailCode(EMAIL, "123 456");
-            check("signed_in".equals(codeSignedIn.getString("authState")), "email code login -> signed_in");
+            check(wrong.getLong("resendAt") == sent.getLong("resendAt"), "a failed check keeps the resend time");
+            CountDownLatch[] verifyGate = {new CountDownLatch(1), new CountDownLatch(1)};
+            verifyHold.set(verifyGate);
+            JSONObject checking = lockedMgr.loginWithEmailCode(EMAIL, "123 456");
+            check(verifyGate[0].await(5, TimeUnit.SECONDS), "check reached the slow service");
+            check("verifying".equals(checking.getJSONObject("emailCode").getString("state")), "check reported in progress");
+            check("verifying".equals(lockedMgr.loginWithEmailCode(EMAIL, "123456").getJSONObject("emailCode").getString("state")),
+                    "a repeat check while one runs is not started again");
+            verifyGate[1].countDown();
+            JSONObject codeSignedIn = settledSignIn(lockedMgr);
+            check(codeSignedIn.isNull("emailCode"), "sign-in ends the code attempt");
             check(codeSignedIn.getBoolean("providerRegistered"), "email code login activates provider");
             emailCodeRateLimited.set(true);
             lockedMgr.logout();
-            expectCode("ERR_RATE_LIMITED", () -> lockedMgr.sendEmailCode(EMAIL));
+            lockedMgr.sendEmailCode(EMAIL);
+            JSONObject limited = settledEmailCode(lockedMgr);
+            check("ERR_RATE_LIMITED".equals(limited.optString("error")) && limited.getLong("resendAt") > fakeClock.get(),
+                    "rate limit reported and waited out");
             emailCodeRateLimited.set(false);
-            check("signed_in".equals(lockedMgr.loginWithEmailCode(EMAIL, "123456").getString("authState")),
-                    "signed in again for the checks that follow");
+            lockedMgr.loginWithEmailCode(EMAIL, "123456");
+            check("signed_in".equals(settledSignIn(lockedMgr).getString("authState")), "signed in again for the checks that follow");
 
             // 6. Single-flight refresh across 5 concurrent callers + transient offline preservation
             refreshCalls.set(0);
@@ -434,6 +512,7 @@ public final class TakuAuthManagerTest {
             String jwt = makeJwt(USER_ID, expSec);
             latestAccessToken.set(jwt);
             latestRefreshToken.set("rt-pkce");
+            hold(pkceHold);
             sendJson(exchange, 200, sessionPayload(jwt, "rt-pkce", expSec));
             return;
         }
@@ -498,6 +577,7 @@ public final class TakuAuthManagerTest {
             sendJson(exchange, 401, "{\"error_code\":\"bad_jwt\"}");
             return;
         }
+        hold(userHold);
         sendJson(exchange, 200, "{\"id\":\"" + USER_ID + "\",\"email\":\"" + EMAIL + "\"}");
     }
 
@@ -526,6 +606,36 @@ public final class TakuAuthManagerTest {
     }
 
     private static final AtomicInteger refreshResponses = new AtomicInteger();
+
+    private static void hold(AtomicReference<CountDownLatch[]> held) {
+        CountDownLatch[] gate = held.getAndSet(null);
+        if (gate == null) return;
+        gate[0].countDown();
+        try {
+            gate[1].await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+        }
+    }
+
+    /** Waits for the account worker to finish the email-code send or check in progress. */
+    private static JSONObject settledEmailCode(TakuAuthManager manager) throws Exception {
+        for (int i = 0; i < 500; i++) {
+            JSONObject attempt = manager.status().optJSONObject("emailCode");
+            if (attempt != null && !"sending".equals(attempt.getString("state"))
+                    && !"verifying".equals(attempt.getString("state"))) return attempt;
+            Thread.sleep(10);
+        }
+        throw new AssertionError("email code attempt did not settle");
+    }
+
+    private static JSONObject settledSignIn(TakuAuthManager manager) throws Exception {
+        for (int i = 0; i < 500; i++) {
+            JSONObject status = manager.status();
+            if ("signed_in".equals(status.getString("authState")) && status.getBoolean("providerRegistered")) return status;
+            Thread.sleep(10);
+        }
+        throw new AssertionError("email code sign-in did not complete");
+    }
 
     private static String failureCode(Future<?> future) throws InterruptedException {
         try {
