@@ -11,7 +11,7 @@ class HandoffQuietTest {
         enabled = true, connected = true, meshReady = true, role = "host",
         selfName = "8300", selfId = self, ownerId = self, peers = listOf(mac, pixel),
     )
-    private val standby = host.copy(role = "standby", ownerId = pixel.id)
+    private val standby = host.copy(role = "standby", ownerId = pixel.id, ownerMuted = false)
     private val listening = LiveFacts(live = true)
 
     private fun code(state: HandoffState, facts: LiveFacts = LiveFacts()) = state.quiet(facts).code
@@ -38,11 +38,25 @@ class HandoffQuietTest {
     @Test fun aPhoneThatIsNotInControlSaysWhoIs() {
         val idle = standby.quiet(LiveFacts())
         assertEquals("NOT_HOST", idle.code)
-        assertTrue(idle.detail, idle.detail.startsWith("Pixel 1A2B 正在聆听，本机不收音。"))
+        assertTrue(idle.detail, idle.detail.contains("Pixel 1A2B 正在收音，本机不收音。"))
         val numbered = standby.copy(selfSlot = 1, peers = listOf(mac.copy(slot = 0), pixel.copy(slot = 2)))
-        assertTrue(numbered.quiet(LiveFacts()).detail, numbered.quiet(LiveFacts()).detail.startsWith("2 号 · Pixel 1A2B 正在聆听，本机不收音。说“切到1号”"))
+        assertTrue(numbered.quiet(LiveFacts()).detail, numbered.quiet(LiveFacts()).detail.contains("2 号 · Pixel 1A2B 正在收音，本机不收音。"))
         assertEquals("HANDING_OFF", code(standby, LiveFacts(live = true, waiting = true)))
-        assertTrue(standby.copy(ownerId = "mac").quiet(LiveFacts()).detail.startsWith("Mac 正在聆听"))
+        assertTrue(standby.copy(ownerId = "mac").quiet(LiveFacts()).detail.contains("Mac 正在收音"))
+    }
+
+    @Test fun aRemoteMuteOrMissingSignalNeverInvitesSpeech() {
+        for (body in listOf("", self, mac.id)) {
+            val muted = standby.copy(bodyId = body, ownerMuted = true).quiet(LiveFacts())
+            assertEquals(if (body == self) "BODY" else "NOT_HOST", muted.code)
+            assertTrue(muted.detail, muted.detail.contains("已静音"))
+            assertFalse(muted.detail, muted.detail.contains("正在收音"))
+            val pending = standby.copy(bodyId = body, ownerMuted = null).quiet(LiveFacts())
+            assertTrue(pending.detail, pending.detail.contains("待确认"))
+        }
+        assertEquals("CONFIRM_MIC", code(standby.copy(confirmationId = "once")))
+        assertEquals("HANDING_OFF", code(standby.copy(listening = false)))
+        assertEquals("MIC_MUTED", code(host.copy(ownerMuted = true), listening))
     }
 
     @Test fun takingOverAndALostHolderAreSaidPlainly() {
@@ -58,14 +72,14 @@ class HandoffQuietTest {
         val locked = listening.copy(screenUsable = false)
         val paused = host.copy(role = "paused", ownerId = "", error = "unready").quiet(locked)
         assertEquals("PAUSED", paused.code)
-        assertTrue(paused.detail, paused.detail.contains("接手的设备没能开始聆听"))
+        assertTrue(paused.detail, paused.detail.contains("设备未能接手"))
         // Not paired yet, or between groups: only the session matters.
         assertEquals("LOCKED", code(host.copy(connected = false, role = "waiting", error = "disconnected"), locked))
     }
 
     @Test fun aRefusalIsExplainedInTheWordsOfItsCause() {
         val denied = host.copy(error = "denied", refusal = "continuity_off")
-        assertTrue(denied.errorText()!!.contains("多设备接续"))
+        assertTrue(denied.errorText()!!.contains("跨设备交接"))
         assertTrue(host.copy(error = "denied", refusal = "screen_locked").errorText()!!.contains("锁屏"))
         assertEquals(handoffError("denied"), host.copy(error = "denied", refusal = "from_a_newer_build").errorText())
         // Control came back: say that it did, and why the other device could not listen.

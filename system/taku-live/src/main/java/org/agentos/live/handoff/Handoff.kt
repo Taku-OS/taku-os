@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -70,6 +71,60 @@ internal open class HandoffNode(
     private var retry: Job? = null
     private var fading: Job? = null
     private var savedMac: Wire? = null
+    private var everAdmitted = false
+    private var selfMuted = false
+    private var saveMute: (Boolean) -> Unit = {}
+    /** Actual choice being checked for permission or launching. It is not a preference until ready. */
+    private var preparingMuted: Boolean? = null
+    val sessionMuted get() = preparingMuted ?: control?.startingMuted ?: selfMuted
+    private var advertisedBody = ""
+    private var decision: Decision? = null
+    private var decisionTimeout: Job? = null
+
+    // Never include the held user command in a generated data-class string or diagnostics.
+    private class Decision(
+        val id: String,
+        val term: Int,
+        val holder: String,
+        val sourceMuted: Boolean?,
+        val holderLink: Link?,
+        val body: String,
+        val target: String,
+        val app: String,
+        val context: String,
+    )
+
+    /** The Controller and Agent share the same settings object, not an independent disk cache. */
+    fun bindMute(read: () -> Boolean, save: (Boolean) -> Unit) {
+        saveMute = save
+        selfMuted = read()
+        optionsChanged()
+    }
+
+    fun setMuted(muted: Boolean) {
+        if (muted == selfMuted && muted == sessionMuted) return
+        control?.preferenceChanged(muted)
+        remember(muted)
+        optionsChanged()
+    }
+
+    internal fun remember(muted: Boolean) {
+        if (muted != selfMuted) saveMute(muted)
+        selfMuted = muted
+    }
+
+    fun optionsChanged() {
+        if (control != null) announce()
+        if (view.value.enabled) publish()
+        else view.value = view.value.copy(selfMuted = selfMuted, singleSession = body.single())
+    }
+
+    internal fun prepare(app: String, context: String, muted: Boolean): String? {
+        val check = onPrepare ?: return "no_session"
+        preparingMuted = muted
+        return try { check(app, context) } finally { preparingMuted = null }
+    }
+
     private val links = mutableMapOf<String, Link>()
     private val pending = mutableSetOf<Link>()
     private val bridges = mutableMapOf<String, Job>()
@@ -96,6 +151,8 @@ internal open class HandoffNode(
     internal fun current(msg: JSONObject): Boolean =
         control?.let { msg.optString("group") == it.group && msg.optInt("epoch") == it.term } == true
     internal fun claimAnswered() { control?.claimAnswered() }
+    internal fun claimFailed(why: String) { control?.claimFailed(why) }
+    internal fun requested(id: String): Boolean = control?.requested(id) == true
     internal val revoking: Boolean get() = revocation?.isActive == true
     internal val ready: Boolean get() = links.isNotEmpty() &&
         links.all { (id, link) -> link.neighbors == members - id + localId }
@@ -133,12 +190,9 @@ internal open class HandoffNode(
             if (known != null && validUuid(known)) localId = known
             else store.edit().putString("alias", localId).apply()
         }
-        model = when {
-            name.contains("WP500", true) -> "8300"
-            name.contains("Pixel", true) -> name.take(39) + " · " + localId.take(4).uppercase()
-            else -> name.take(48)
-        }
-        view.value = HandoffState(enabled = true, selfName = model, selfId = localId, role = "waiting")
+        model = phoneLabel(name, localId)
+        view.value = HandoffState(enabled = true, selfName = model, selfId = localId, role = "waiting",
+            selfMuted = selfMuted, singleSession = body.single())
         journal.note("enabled", "self" to HandoffJournal.short(localId))
     }
 
@@ -157,8 +211,8 @@ internal open class HandoffNode(
         if (links.isEmpty() && pending.isEmpty() && control == null) disable()
     }
 
-    fun enable(context: Context, code: String) =
-        join(context.applicationContext, code, Build.MODEL)
+    fun enable(context: Context, code: String, restoring: Boolean = false) =
+        join(context.applicationContext, code, Build.MODEL, restoring)
 
     private fun available() = links.size < 3 && pending.none { it.manual } && control?.busy != true
 
@@ -174,10 +228,11 @@ internal open class HandoffNode(
         "origin" to if (link.manual) "manual" else "introduced",
     )
 
-    internal fun join(app: Context?, code: String, name: String) {
+    internal fun join(app: Context?, code: String, name: String, restoring: Boolean = false) {
         if (!available()) return journal.note("join_refused", "why" to unavailable())
         val wire = Wire.parse(code)
-        if ((wire == null && !PhoneListener.accepts(code)) || (wire != null && MAC_ID in links)) {
+        if ((wire == null && !PhoneListener.accepts(code)) ||
+            (wire != null && (MAC_ID in links || pending.any { it.expected == MAC_ID }))) {
             view.value = view.value.copy(error = "invalid")
             journal.note("join_refused", "why" to if (wire != null) "mac_already_linked" else "invalid_code")
             return
@@ -185,8 +240,8 @@ internal open class HandoffNode(
         start(app, name)
         if (wire != null) {
             cancelRetry()
-            savedMac = null
-            openMac(wire, manual = true)
+            savedMac = wire.takeIf { restoring }
+            openMac(wire, manual = !restoring)
         } else openPhone(Link(listener = false, expected = "", manual = true), code)
     }
 
@@ -286,18 +341,32 @@ internal open class HandoffNode(
         journal.note("link_dropped", *describe(link), "why" to error.ifEmpty { "closed" }, "admitted" to !wasPending,
             "links" to links.size)
         if (link.manual && link.listener) invitation = ""
+        // A rejected first invitation/dial leaves standalone Live usable. Keep the reason visible.
+        if (!everAdmitted && pending.isEmpty() && links.isEmpty() && savedMac == null) {
+            disable()
+            view.value = view.value.copy(error = error)
+            return
+        }
         if (!wasPending && id != null) {
             control?.lost(id)
             announce()
         } else if (link.manual || links.isEmpty()) publish(error)
-        if (link.wire != null && link.wire === savedMac && MAC_ID !in links) reconnect(link.wire)
+        val saved = savedMac
+        if (saved != null && (id == MAC_ID || link.wire === saved) && MAC_ID !in links) reconnect(saved)
     }
+
+    private fun describeDevice(packet: JSONObject): JSONObject = packet
+        .put("muted", sessionMuted)
+        .put("listening", holding && control?.confirmed == true)
+        .put("singleSession", body.single())
+        .put("canAnchor", holding && body.attached)
+        .put("body", if (holding) body.bodyId else "")
 
     private fun greeting(type: String): JSONObject {
         val msg = frame(type, "mesh" to MESH, "deviceId" to localId, "name" to model,
             "peers" to JSONArray(members.toList()), "epoch" to 0)
         if (slot >= 0) msg.put("slot", slot)
-        return control?.describe(msg) ?: msg
+        return describeDevice(control?.describe(msg) ?: msg)
     }
 
     private fun neighbors(id: String, msg: JSONObject): Set<String> {
@@ -404,9 +473,12 @@ internal open class HandoffNode(
         }
         link.timer?.cancel()
         pending.remove(link)
-        link.peer = HandoffPeer(id, name, theirs)
+        link.peer = HandoffPeer(id, name, theirs, msg.opt("muted") as? Boolean,
+            msg.opt("singleSession") == true, msg.opt("canAnchor") == true)
         link.neighbors = remote + localId
         links[id] = link
+        everAdmitted = true
+        readBody(id, msg)
         if (link.manual && link.listener) invitation = ""
         if (link.wire != null) {
             cancelRetry()
@@ -432,11 +504,20 @@ internal open class HandoffNode(
 
     /** Who this device is linked to, its number, and who it believes holds control. */
     internal fun announce() {
-        val packet = frame("links", "peers" to JSONArray(members.toList()))
+        val packet = describeDevice(frame("links", "peers" to JSONArray(members.toList())))
         control?.describe(packet)
         if (slot >= 0) packet.put("slot", slot)
         for (id in members) send(id, packet)
         repair()
+    }
+
+    /** Only the holder can name the screen in use. Its claim never grants local input authority. */
+    private fun readBody(from: String, msg: JSONObject) {
+        control?.readStatus(from, msg)
+        if (from == MAC_ID || !heldBy(from) || !current(msg) || msg.optString("holder") != from) return
+        // A new witness may hear the holder before its direct edge to the body is established.
+        // Keep only the id, and never expose it until publish() has a corresponding authenticated link.
+        advertisedBody = msg.optString("body").takeIf { validUuid(it) && it != from }.orEmpty()
     }
 
     private fun receive(link: Link, msg: JSONObject) {
@@ -451,9 +532,16 @@ internal open class HandoffNode(
                 require(localId in ids)
                 link.neighbors = ids
                 val theirs = slotOf(msg)
-                if (theirs >= 0 && theirs != peer.slot) link.peer = peer.copy(slot = theirs)
+                if (msg.has("group") && !current(msg)) control?.yielded(peer.id, msg)
+                val update = current(msg)
+                link.peer = peer.copy(
+                    slot = if (theirs >= 0) theirs else peer.slot,
+                    muted = if (update) msg.opt("muted") as? Boolean ?: peer.muted else peer.muted,
+                    singleSession = if (update) msg.opt("singleSession") == true else peer.singleSession,
+                    canAnchor = if (update) msg.opt("canAnchor") == true else peer.canAnchor,
+                )
                 val moved = settleSlot()
-                control?.yielded(peer.id, msg)
+                readBody(peer.id, msg)
                 publish()
                 if (moved) announce() else repair()
             }
@@ -462,6 +550,11 @@ internal open class HandoffNode(
             "embody", "embodied", "disembody" -> if (link.phone != null) body.receive(peer.id, msg)
             else -> control?.receive(peer.id, msg)
         }
+    }
+
+    internal fun heard(from: String, muted: Boolean) {
+        val link = links[from] ?: return
+        link.peer = link.peer?.copy(muted = muted)
     }
 
     /**
@@ -531,10 +624,22 @@ internal open class HandoffNode(
         val owner = if (role == "paused" || role == "waiting") "" else current?.holder.orEmpty()
         val peer = peers.find { it.id == owner } ?: peers.singleOrNull()
         val before = view.value
-        view.value = view.value.copy(
+        if (owner.isEmpty() || owner == localId || owner != before.ownerId && before.ownerId.isNotEmpty()) advertisedBody = ""
+        val activeBody = when {
+            owner == localId -> body.bodyId
+            advertisedBody == localId -> advertisedBody.takeIf { body.here }.orEmpty()
+            phoneLinked(advertisedBody) -> advertisedBody
+            else -> ""
+        }
+        val projected = before.copy(
             connected = connected, peer = peer?.name.orEmpty(), peers = peers,
             role = role, ownerId = owner, meshReady = ready, selfSlot = slot,
-            bodyId = body.bodyId, bodyAsked = body.asking,
+            bodyId = activeBody, bodyAsked = body.asking,
+            selfMuted = selfMuted, singleSession = body.single(), canAnchor = holding && body.attached,
+            ownerMuted = if (owner == localId) sessionMuted else links[owner]?.peer?.muted,
+            listening = current?.confirmed == true,
+            pendingTargetId = body.pendingTarget.ifEmpty { current?.pendingTarget.orEmpty() },
+            reconnecting = savedMac != null && MAC_ID !in links,
             takingOver = current?.owing == true && role == "host",
             holderLost = current?.orphaned == true && role == "transferring",
             error = error,
@@ -543,7 +648,14 @@ internal open class HandoffNode(
             connecting = pending.any { it.manual && !it.listener },
             inviteCode = invitation,
         )
+        if (decision?.let { !valid(it, projected) } == true) forgetDecision()
+        view.value = projected.copy(
+            confirmationId = decision?.id.orEmpty(),
+            confirmationTargetId = decision?.target.orEmpty(),
+            canCancel = decision != null || body.asking || current?.canCancel == true,
+        )
         val after = view.value
+        if (owner == localId && before.bodyId != activeBody) announce()
         if (before.role != after.role || before.ownerId != after.ownerId || before.error != after.error ||
             before.meshReady != after.meshReady) {
             journal.note("state", "role" to after.role, "was" to before.role.takeIf { it != after.role },
@@ -567,26 +679,118 @@ internal open class HandoffNode(
         }
     }
 
-    /**
-     * The user wants another device to be the one in use. Between phones only the body moves and the holder keeps
-     * listening. Otherwise control itself moves, and the phone that was operated is let go first.
-     */
-    fun transfer(app: String = "", context: String = "", targetId: String? = null): Boolean {
-        val to = targetId ?: members.singleOrNull()
-        if (to != null) {
-            body.switchTo(to, app, context)?.let { return it }
-            if (body.away) body.home("control_moving")
+    /** Restore a previous screen after a failed full handoff, never the user's command. The other
+     * phone must still be on its original link and pass its screen permission checks again. */
+    internal fun previousScreen(): (() -> Unit)? {
+        val group = control ?: return null
+        val id = body.bodyId.takeIf { body.away } ?: return null
+        val original = links[id] ?: return null
+        return {
+            val term = group.term
+            scope.launch {
+                // A synchronous start can report ready inside the release callback itself.
+                yield()
+                if (control === group && group.term == term && group.confirmed && holding &&
+                    links[id] === original && !moving && !body.away && !body.asking && decision == null &&
+                    view.value.keepsMic(id)) {
+                    body.switchTo(id, "", "")
+                }
+            }
         }
-        return control?.transfer(app, context, targetId) == true
     }
 
-    /** Ask for control here. An old refusal must not read as the answer to this request. */
-    fun reclaim() {
-        if (view.value.error.isNotEmpty()) publish("")
-        // This phone listens already and another one is being operated: the user wants this screen back.
-        if (holding && body.away) return body.home("switched_back")
-        control?.reclaim()
+    private fun requiresChoice(state: HandoffState, target: String): Boolean =
+        state.ownerId.isNotEmpty() && !state.keepsMic(target) &&
+            state.ownerMuted != false && state.mutedAt(target) == false
+
+    private fun valid(d: Decision, state: HandoffState): Boolean =
+        control?.term == d.term && state.ownerId == d.holder && state.bodyId == d.body &&
+            d.holderLink === links[d.holder] && state.ownerMuted == d.sourceMuted &&
+            (d.target == localId || d.target in links) && !moving && !body.asking && requiresChoice(state, d.target)
+
+    private fun forgetDecision() {
+        decisionTimeout?.cancel()
+        decisionTimeout = null
+        decision = null
     }
+
+    private fun ask(to: String, app: String = "", context: String = ""): Boolean {
+        val c = control ?: return false
+        if (moving || body.asking || decision != null || app.length > 80 || context.length > 1500) return false
+        val d = Decision(uuid(), c.term, c.holder, view.value.ownerMuted, links[c.holder], view.value.bodyId, to, app, context)
+        decision = d
+        decisionTimeout = scope.launch {
+            delay(30_000)
+            if (decision === d) {
+                forgetDecision()
+                publish("timeout")
+            }
+        }
+        publish("")
+        return decision === d
+    }
+
+    /** A preference change, reconnection, second request or a new term cannot inherit this approval. */
+    fun confirm(muted: Boolean, confirmationId: String): Boolean {
+        val d = decision ?: return false
+        if (d.id != confirmationId || !valid(d, view.value)) return false
+        forgetDecision()
+        publish("")
+        return if (d.target == localId) claim(muted) else dispatchTransfer(d.app, d.context, d.target, muted)
+    }
+
+    fun cancel(): Boolean {
+        if (decision != null) {
+            forgetDecision()
+            publish("")
+            return true
+        }
+        return body.cancel() || control?.cancel() == true
+    }
+
+    /** No change of owner or microphone while waiting for an explicit choice. */
+    fun transfer(app: String = "", context: String = "", targetId: String? = null): Boolean {
+        val to = targetId ?: members.singleOrNull() ?: return false
+        if ((!holding && !body.here) || to !in links || moving || body.asking || decision != null) return false
+        if (requiresChoice(view.value, to)) return ask(to, app, context)
+        return dispatchTransfer(app, context, to, null)
+    }
+
+    /** Called by the active body only on the private link it shares with this holder. */
+    internal fun requestedTransfer(target: String, muted: Boolean?): Boolean {
+        if (!body.away || !holding || target !in links || moving || body.asking || decision != null) return false
+        if (requiresChoice(view.value, target) && muted == null) return false
+        return dispatchTransfer("", "", target, muted)
+    }
+
+    private fun dispatchTransfer(app: String, context: String, to: String, muted: Boolean?): Boolean {
+        if (!holding) return body.here && app.isEmpty() && context.isEmpty() && body.forward(to, muted)
+        if (body.single() && view.value.keepsMic(to)) return body.switchTo(to, app, context) == true
+        return control?.transfer(app, context, to, muted) == true
+    }
+
+    /** Called before the controller leaves the panel, so a decision can still be made on this phone. */
+    fun requestClaim(): Boolean {
+        if (decision != null || moving || body.asking) return false
+        if (!requiresChoice(view.value, localId)) return true
+        ask(localId)
+        return false
+    }
+
+    /** A phone receiving control through a shared link keeps the listening phone's choice intact. */
+    fun reclaim() {
+        if (requestClaim()) claim(null)
+    }
+
+    private fun claim(muted: Boolean?): Boolean {
+        if (view.value.error.isNotEmpty()) publish("")
+        if (holding && body.away) {
+            body.home("switched_back")
+            return true
+        }
+        return control?.reclaim(muted) == true
+    }
+
     fun result(ok: Boolean) { control?.result(ok) }
     fun stop() { control?.stop() }
 
@@ -626,6 +830,10 @@ internal open class HandoffNode(
         }
         current?.dispose()
         control = null
+        forgetDecision()
+        onPaired = null
+        everAdmitted = false
+        advertisedBody = ""
         savedMac = null
         cancelRetry()
         for (job in bridges.values) job.cancel()
@@ -639,7 +847,7 @@ internal open class HandoffNode(
         fading?.cancel()
         fading = null
         application = null
-        view.value = HandoffState()
+        view.value = HandoffState(selfMuted = selfMuted, singleSession = body.single())
     }
 
     private companion object {

@@ -90,7 +90,7 @@ internal class LiveHandoff(
         Handoff.onPrepare = { name, context ->
             prepared = null
             // A claim this phone made itself was already checked when the user started it.
-            val own = claiming && returning?.isCompleted == false
+            val own = claiming && returning?.isCompleted == false && name.isEmpty() && context.isEmpty()
             var why = when {
                 own -> null
                 !continuity() -> "continuity_off"
@@ -119,6 +119,8 @@ internal class LiveHandoff(
             }
         }
         Handoff.onHost = { name, context ->
+            // A reclaim may have waited with no session. Use the choice from this exact COMMIT.
+            muted = Handoff.sessionMuted
             val next = Return(name, context, prepared)
             prepared = null
             val pending = returning
@@ -210,7 +212,6 @@ internal class LiveHandoff(
 
     /** [claim]: another device holds control, or Live is off for the group. The session waits until control is here. */
     fun start(scope: CoroutineScope, claim: Boolean) {
-        muted = false
         stopped = ""
         lastHolder = ""
         released = false
@@ -219,6 +220,10 @@ internal class LiveHandoff(
         asBody = false
         val given = arriving
         arriving = null
+        // A handoff preference belongs to this device in its group. A standalone session keeps
+        // the normal microphone flow even if this phone used to belong to a group.
+        var alone = Handoff.state.value.role.let { it == "off" || it == "waiting" }
+        muted = (given != null || claim || !alone) && Handoff.sessionMuted
         claiming = given == null && claim
         took = given != null || claim
         returning = when {
@@ -229,7 +234,6 @@ internal class LiveHandoff(
         if (!Handoff.state.value.enabled && !continuity()) return
         if (claiming) journal.note("standby_enter", "how" to "claiming", "holder" to HandoffJournal.short(Handoff.state.value.ownerId))
         // A session that began before this phone had a group. The group may form under it, see below.
-        var alone = Handoff.state.value.role.let { it == "off" || it == "waiting" }
         observer = scope.launch {
             Handoff.state.combine(backgroundSince) { state, since -> state to since }.collect { (state, since) ->
                 val visible = since != null && SystemTakuLive.acceptingInput() && ScreenState.usable(app)
@@ -277,11 +281,14 @@ internal class LiveHandoff(
     }
 
     fun toggleMute() {
-        if (participating) muted = !muted
+        muted = !muted
+        val role = Handoff.state.value.role
+        if (role != "off" && role != "waiting") Handoff.setMuted(muted)
     }
 
     fun end() {
         // Stop may race the final non-cancellable gesture. Never wait for re-entry after it.
+        if (claiming && returning?.isCompleted == false) Handoff.cancel()
         returning?.cancel()
     }
 
@@ -346,8 +353,13 @@ internal class LiveHandoff(
         if (!claiming || pending.isCompleted) return pending.await()
         return coroutineScope {
             val watch = launch {
-                // The holder said no, or did not answer.
-                val state = Handoff.state.first { it.error in CLAIM_FAILED || !it.enabled }
+                // A competing claim may have won before the foreground service was ready to observe
+                // the short-lived busy response. A witness is never waiting for its own turn.
+                val state = Handoff.state.first {
+                    it.error in CLAIM_FAILED || !it.enabled || it.role == "paused" ||
+                        (it.role == "standby" && it.pendingTargetId != it.selfId && !bodyPending && !Handoff.body.here)
+                }
+                if (pending.isCompleted) return@launch
                 claimProblem = state.errorText() ?: "未能切到本机。"
                 failure = state.refusal.ifEmpty { state.error }
                 pending.complete(null)
@@ -392,6 +404,6 @@ internal class LiveHandoff(
     }
 
     private companion object {
-        val CLAIM_FAILED = setOf("busy", "timeout", "denied", "disconnected")
+        val CLAIM_FAILED = setOf("busy", "timeout", "denied", "disconnected", "cancelled", "upgrade")
     }
 }

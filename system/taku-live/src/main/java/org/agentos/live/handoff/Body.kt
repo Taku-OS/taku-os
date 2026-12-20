@@ -251,6 +251,13 @@ internal class BodyClient(
         return if (answer.optBoolean("ok")) null else answer.optString("why").ifEmpty { "the selected device is not available" }
     }
 
+    /** A UI selection has a stable destination id and no model text. Never look it up again by label or slot. */
+    suspend fun select(target: String, muted: Boolean?): Boolean {
+        val msg = JSONObject().put("t", "select").put("target", target)
+        if (muted != null) msg.put("muted", muted)
+        return call(msg, 8_000)?.optBoolean("ok") == true
+    }
+
     /** This phone stops being the body, of its own accord. */
     fun close(why: String) {
         if (!open) return
@@ -305,14 +312,14 @@ internal class BodyHub(
     private val journal get() = node.journal
     private fun short(id: String?) = HandoffJournal.short(id)
 
-    private class Pending(val id: String, val target: String, val app: String, val context: String) {
+    private class Pending(val id: String, val target: String, val app: String, val context: String, val requestId: String) {
         var timer: Job? = null
         var stream: PhoneListener? = null
     }
 
-    private class Remote(val id: String, val stream: PhoneListener, val relay: BodyRelay)
+    private class Remote(val id: String, val transfer: String, val stream: PhoneListener, val relay: BodyRelay)
 
-    private class Serving(val id: String, val holder: String, val client: BodyClient) {
+    private class Serving(val id: String, val holder: String, val client: BodyClient, val requestId: String) {
         var stream: PhoneListener? = null
         var timer: Job? = null
         @Volatile var started = false
@@ -332,6 +339,8 @@ internal class BodyHub(
 
     /** Anchor: a phone has been asked and has not answered yet. */
     val asking: Boolean get() = pending != null
+    val attached get() = link != null
+    val pendingTarget get() = pending?.target.orEmpty()
 
     val bodyId: String get() = remote?.id ?: if (here) node.selfId else ""
 
@@ -340,6 +349,7 @@ internal class BodyHub(
     /** The session on this phone has its connection to the model. */
     fun attach(connection: AnchorLink) {
         link = connection
+        node.optionsChanged()
     }
 
     fun detach(connection: AnchorLink) {
@@ -347,13 +357,14 @@ internal class BodyHub(
         pending?.let { failed(it, "session_ended", tell = false) }
         home("session_ended", tell = false)
         link = null
+        node.optionsChanged()
     }
 
     /**
      * The user wants [target] to be the phone in use. Null when that is not a matter of the body: then control
      * itself moves, as it does to and from the Mac. True once the phone has been asked.
      */
-    fun switchTo(target: String, app: String, context: String): Boolean? {
+    fun switchTo(target: String, app: String, context: String, requestId: String = ""): Boolean? {
         if (!single() || target == MAC_ID || target == node.selfId || !node.phoneLinked(target)) return null
         if (link == null || !node.holding) return null
         if (remote?.id == target) return true
@@ -361,8 +372,10 @@ internal class BodyHub(
             journal.note("body_switch_refused", "why" to "another_switch_in_progress", "target" to short(target))
             return false
         }
-        val p = Pending(uuid(), target, app.take(80), context.take(1500))
-        if (!node.send(target, node.stamped(frame("embody", "id" to p.id)))) {
+        val p = Pending(uuid(), target, app.take(80), context.take(1500), requestId)
+        val offer = frame("embody", "id" to p.id)
+        if (requestId.isNotEmpty()) offer.put("requestId", requestId)
+        if (!node.send(target, node.stamped(offer))) {
             journal.note("body_switch_refused", "why" to "target_not_linked", "target" to short(target))
             return false
         }
@@ -376,13 +389,33 @@ internal class BodyHub(
         return true
     }
 
+    fun cancel(): Boolean {
+        val p = pending ?: return false
+        failed(p, "cancelled", tell = false)
+        return true
+    }
+
+    fun cancelRequest(from: String, requestId: String) {
+        val p = pending ?: return
+        if (from == p.target && requestId.isNotEmpty() && requestId == p.requestId) cancel()
+    }
+
+    /** Only an established body can ask the holder to change screens. */
+    fun forward(target: String, muted: Boolean?): Boolean {
+        val s = serving?.takeIf { it.started && it.client.open } ?: return false
+        scope.launch {
+            if (!s.client.select(target, muted) && serving === s) node.publish("denied")
+        }
+        return true
+    }
+
     /** The body is this phone again. */
     fun home(why: String, tell: Boolean = true) {
         val r = remote ?: return
         remote = null
         val connection = link
         connection?.reclaim(System.currentTimeMillis())
-        node.send(r.id, node.stamped(frame("disembody", "why" to why.take(40))))
+        node.send(r.id, node.stamped(frame("disembody", "id" to r.transfer, "why" to why.take(40))))
         r.stream.closeWhenSent()
         journal.note("body_home", "was" to short(r.id), "why" to why)
         if (tell && connection != null && node.holding) {
@@ -397,7 +430,7 @@ internal class BodyHub(
         pending = null
         p.timer?.cancel()
         p.stream?.close()
-        node.send(p.target, node.stamped(frame("disembody", "why" to why.take(40))))
+        node.send(p.target, node.stamped(frame("disembody", "id" to p.id, "why" to why.take(40))))
         journal.note("body_refused", "target" to short(p.target), "why" to why)
         node.publish()
         if (tell) onRefused?.invoke(p.target, why)
@@ -461,11 +494,11 @@ internal class BodyHub(
         // One body at a time: the phone that was it is told before the new one is shown to the model.
         remote?.let { old ->
             remote = null
-            node.send(old.id, node.stamped(frame("disembody", "why" to "moved")))
+            node.send(old.id, node.stamped(frame("disembody", "id" to old.transfer, "why" to "moved")))
             old.stream.closeWhenSent()
         }
         val relay = BodyRelay(connection) { stream.sendBytes(it) }
-        remote = Remote(p.target, stream, relay)
+        remote = Remote(p.target, p.id, stream, relay)
         connection.lend(relay::event)
         connection.send(BodyWire.typed(BodyWire.moved(node.slotOf(p.target), width, height, node.slot, p.app, p.context)))
         reply(stream, head, true, "devices" to devices(p.target))
@@ -508,6 +541,14 @@ internal class BodyHub(
                 // The answer has to leave before the stream it travels on is closed.
                 after?.invoke()
             }
+            "select" -> {
+                val target = head.optString("target")
+                val returnHere = target == node.selfId
+                val allowed = node.holding && !node.moving && !asking && target != remote?.id &&
+                    (returnHere || node.requestedTransfer(target, head.opt("muted") as? Boolean))
+                reply(stream, head, allowed)
+                if (allowed && returnHere) home("switched_back")
+            }
             "bye" -> home(head.optString("why").filter { it.isLetterOrDigit() || it == '_' }.take(40).ifEmpty { "body_ended" })
         }
     }
@@ -516,7 +557,7 @@ internal class BodyHub(
     private fun request(token: String, app: String, context: String, later: (() -> Unit) -> Unit): String? {
         val state = node.state.value
         val current = remote?.id
-        val number = token.trim().toIntOrNull()
+        val number = token.trim().toIntOrNull()?.takeIf { it in 0..3 }
         val target = when {
             number != null && number == state.selfSlot -> node.selfId
             number != null -> state.peers.singleOrNull { it.slot == number }?.id
@@ -545,19 +586,22 @@ internal class BodyHub(
         if (serving !== s) return
         serving = null
         s.timer?.cancel()
-        if (tell) node.send(s.holder, node.stamped(frame("disembody", "why" to why.take(40))))
+        if (tell) node.send(s.holder, node.stamped(frame("disembody", "id" to s.id, "why" to why.take(40))))
         s.client.gone(why)
         s.stream?.closeWhenSent()
         journal.note("body_left", "holder" to short(s.holder), "why" to why, "started" to s.started)
-        node.publish()
+        if (!s.started && node.requested(s.requestId)) node.claimFailed(why) else node.publish()
         if (notify && s.started) onEnd?.invoke(why)
     }
 
     private fun embody(from: String, msg: JSONObject) {
         val id = msg.optString("id")
         if (!validUuid(id) || !node.heldBy(from) || from == MAC_ID) return
-        // This phone had asked for control. Being made the body is the answer.
-        node.claimAnswered()
+        val requestId = msg.optString("requestId")
+        if (requestId.isNotEmpty() && !node.requested(requestId)) {
+            node.send(from, node.stamped(frame("embodied", "id" to id, "ok" to false, "why" to "cancelled")))
+            return
+        }
         serving?.let { end(it, "replaced", tell = false) }
         val why = when {
             !single() -> "single_session_off"
@@ -567,10 +611,11 @@ internal class BodyHub(
         if (why != null) {
             journal.note("embody_refused", "from" to short(from), "why" to why)
             node.send(from, node.stamped(frame("embodied", "id" to id, "ok" to false, "why" to why)))
+            if (node.requested(requestId)) node.claimFailed(why)
             return
         }
         val client = BodyClient(from, journal)
-        val s = Serving(id, from, client)
+        val s = Serving(id, from, client, requestId)
         val stream = PhoneListener(object : PhoneListener.Events {
             override fun onInvitation(code: String) {
                 scope.launch {
@@ -582,6 +627,7 @@ internal class BodyHub(
             override fun onOpen() {
                 scope.launch {
                     if (serving !== s) return@launch
+                    if (s.requestId.isNotEmpty() && !node.requested(s.requestId)) return@launch end(s, "cancelled")
                     s.timer?.cancel()
                     client.attach(checkNotNull(s.stream))
                     s.started = true
@@ -590,7 +636,7 @@ internal class BodyHub(
                     if (onStart?.invoke(client) != true) {
                         s.started = false
                         end(s, "background_start_refused")
-                    }
+                    } else node.claimAnswered()
                 }
             }
             override fun onText(text: String) = Unit
@@ -617,10 +663,11 @@ internal class BodyHub(
             "embody" -> embody(from, msg)
             "embodied" -> embodied(from, msg)
             "disembody" -> {
+                val id = msg.optString("id")
                 val why = msg.optString("why").filter { it.isLetterOrDigit() || it == '_' }.take(40).ifEmpty { "ended" }
-                serving?.takeIf { it.holder == from }?.let { end(it, why, tell = false) }
-                pending?.takeIf { it.target == from }?.let { failed(it, why) }
-                if (remote?.id == from) home(why)
+                serving?.takeIf { it.holder == from && (id.isEmpty() || id == it.id) }?.let { end(it, why, tell = false) }
+                pending?.takeIf { it.target == from && (id.isEmpty() || id == it.id) }?.let { failed(it, why) }
+                if (remote?.id == from && (id.isEmpty() || id == remote?.transfer)) home(why)
             }
         }
     }
@@ -629,7 +676,10 @@ internal class BodyHub(
     fun check() {
         pending?.let { if (!node.holding || !node.phoneLinked(it.target)) failed(it, if (node.holding) "link_lost" else "control_moved") }
         remote?.let { if (!node.holding || !node.phoneLinked(it.id)) home(if (node.holding) "link_lost" else "control_moved", tell = node.holding) }
-        serving?.let { if (!node.heldBy(it.holder)) end(it, "control_moved", tell = false) }
+        serving?.let {
+            if (!node.heldBy(it.holder)) end(it, "control_moved", tell = false)
+            else if (!it.started && it.requestId.isNotEmpty() && !node.requested(it.requestId)) end(it, "cancelled")
+        }
     }
 
     fun dispose() {

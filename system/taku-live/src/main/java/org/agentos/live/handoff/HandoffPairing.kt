@@ -74,16 +74,17 @@ internal object HandoffPairing {
         TakuLiveHost.get(app).controller
         if (secret.startsWith("taku1:")) {
             if (Handoff.state.value.peers.any { it.id == "mac" }) return false
-            Handoff.onPaired = {
+            Handoff.onPaired = null
+            if (code.isNotBlank()) Handoff.onPaired = {
                 Handoff.onPaired = null
                 runCatching { store.write(KEY, secret) }.onFailure {
                     SessionNotice.show(app, "已连接，未能保存配对。下次请再次扫码。")
                 }
             }
         }
-        Handoff.enable(app, secret)
+        Handoff.enable(app, secret, restoring = code.isBlank())
         HandoffConnectionService.start(app)
-        return Handoff.state.value.connecting
+        return Handoff.state.value.let { it.connecting || it.reconnecting }
     }
 
     fun disconnect(context: Context, forget: Boolean = false) {
@@ -95,10 +96,12 @@ internal object HandoffPairing {
     }
 
     fun status(context: Context): JSONObject {
-        val state = Handoff.state.value
         val host = TakuLiveHost.current
-        val quiet = host?.controller?.quiet() ?: state.quiet(LiveFacts())
         val settings = host?.settings?.current ?: org.agentos.live.data.TakuLiveSettings(context).current
+        val state = Handoff.state.value.let {
+            if (host == null) it.copy(selfMuted = settings.handoffMuted, singleSession = settings.singleSession) else it
+        }
+        val quiet = host?.controller?.quiet() ?: state.quiet(LiveFacts())
         return describe(state, saved(context), host?.controller?.waitingForHandoff == true)
             .put("continuity", settings.continuity)
             .put("continuityConsent", settings.continuityConsent)
@@ -113,17 +116,28 @@ internal object HandoffPairing {
             .put("saved", saved)
             .put("connected", state.connected)
             .put("connecting", state.connecting)
+            .put("reconnecting", state.reconnecting)
             .put("inviting", state.inviting)
             .put("meshReady", state.meshReady)
             .put("waitingForHandoff", waiting)
             .put("role", state.role)
             .put("peer", state.peer)
             .put("peers", JSONArray().apply {
-                for (peer in state.peers) put(JSONObject().put("id", peer.id).put("name", peer.displayName()).put("slot", peer.slot))
+                for (peer in state.peers) put(JSONObject().put("id", peer.id).put("name", peer.displayName()).put("slot", peer.slot)
+                    .put("muted", peer.muted ?: JSONObject.NULL)
+                    .put("keepsMic", state.keepsMic(peer.id)))
             })
             .put("selfId", state.selfId)
             .put("selfName", state.localName())
             .put("selfSlot", state.selfSlot)
+            .put("selfMuted", state.selfMuted)
+            .put("ownerMuted", state.ownerMuted ?: JSONObject.NULL)
+            .put("listening", state.listening)
+            .put("keepsMic", state.keepsMic(state.selfId))
+            .put("pendingTargetId", state.pendingTargetId)
+            .put("confirmationTargetId", state.confirmationTargetId)
+            .put("confirmationId", state.confirmationId)
+            .put("canCancel", state.canCancel)
             .put("ownerId", state.ownerId)
             // The phone the model sees and operates while the holder keeps listening. Empty: the holder itself.
             .put("bodyId", state.bodyId)

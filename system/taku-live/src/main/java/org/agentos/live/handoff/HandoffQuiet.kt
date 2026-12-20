@@ -21,26 +21,33 @@ internal data class LiveFacts(
  */
 internal fun HandoffState.quiet(facts: LiveFacts): Quiet {
     val owner = peers.singleOrNull { it.id == ownerId }?.numbered() ?: "其他设备"
+    val operated = peers.singleOrNull { it.id == operatedId }?.numbered()?.let { "正在操作 $it。" }.orEmpty()
+    val audio = when (ownerMuted) {
+        true -> "$owner 已静音"
+        false -> "$owner 正在收音"
+        null -> "$owner 的收音状态待确认"
+    }
     if (enabled && role != "waiting") {
         when {
-            role == "paused" -> return Quiet("PAUSED", "Live 已结束${pauseCause()}。在任意一台设备上开始，那一台就会聆听。")
-            holderLost -> return Quiet("HOLDER_LOST", "$owner 失联了，正在由另一台设备接替聆听。")
-            role == "transferring" -> return Quiet("TRANSFERRING", "正在把控制权交给另一台设备。")
-            role == "standby" && bodyId == selfId && selfId.isNotEmpty() ->
-                return Quiet("BODY", "$owner 正在聆听，并在操作本机。对它说话就行，本机不收音。")
-            role == "standby" && facts.waiting -> return Quiet("HANDING_OFF", "已交给 $owner，等它开始聆听。它起不来的话本机会接回来。")
-            role == "standby" -> return Quiet("NOT_HOST", "$owner 正在聆听，本机不收音。说“切到${slotLabel(selfSlot).replace(" ", "").ifEmpty { "本机" }}”或点“切到本机”可以换过来。")
+            confirmationId.isNotEmpty() -> return Quiet("CONFIRM_MIC", "等待确认交接后的收音方式。取消会保留原设备和静音选择。")
+            role == "paused" -> return Quiet("PAUSED", "Live 已结束${pauseCause()}。可以在任意设备上重新开始。")
+            holderLost -> return Quiet("HOLDER_LOST", "$owner 失联了，正在等待另一台设备接手。")
+            role == "transferring" -> return Quiet("TRANSFERRING", "正在交接，接手成功后才会切换。")
+            role == "standby" && facts.waiting -> return Quiet("HANDING_OFF", "正在等待 $owner 接手。交接失败会回到原设备。")
+            role == "standby" && !listening -> return Quiet("HANDING_OFF", "正在等待 $owner 接手。")
+            role == "standby" && localOperation -> return Quiet("BODY", "正在操作本机。$audio，本机不收音。")
+            role == "standby" -> return Quiet("NOT_HOST", "$operated$audio，本机不收音。点“在这台手机继续”可以换过来。")
             takingOver && !facts.screenUsable -> return Quiet("LOCKED", "控制权在本机，但手机已锁屏或熄屏，无法聆听。")
-            takingOver -> return Quiet("TAKING_OVER", "本机正在接手，马上开始聆听。")
+            takingOver -> return Quiet("TAKING_OVER", if (ownerMuted == true) "本机正在接手，将保持静音。" else "本机正在接手。")
             !facts.live -> return Quiet("HOST_IDLE", "控制权在本机，但 Taku Live 没有在运行。")
         }
     } else if (!facts.live) return Quiet("OFF", "Taku Live 没有在运行。")
     return when {
         !facts.screenUsable -> Quiet("LOCKED", "手机已锁屏或熄屏，Taku Live 已暂停。")
-        facts.panelInFront -> Quiet("PANEL_FOREGROUND", "正停在 Taku Live 面板上，离开面板后才会收音。")
+        facts.panelInFront -> Quiet("PANEL_FOREGROUND", "面板打开时，本机暂停共享。点“继续共享”回到应用。")
         facts.connecting -> Quiet("CONNECTING", "正在连接 Taku Live。")
-        facts.micMuted -> Quiet("MIC_MUTED", "麦克风已静音。")
-        else -> Quiet("OK", peers.singleOrNull { it.id == bodyId }?.let { "正在聆听，正在操作 ${it.numbered()}。说“切到${slotLabel(selfSlot).replace(" ", "").ifEmpty { "本机" }}”可以换回本机。" } ?: "正在聆听。")
+        facts.micMuted || ownerMuted == true -> Quiet("MIC_MUTED", "${operated}本机已静音。")
+        else -> Quiet("OK", "${operated}本机正在收音。")
     }
 }
 
@@ -48,7 +55,7 @@ private fun HandoffState.pauseCause() = when (error) {
     "disconnected" -> "：有设备断开了连接"
     "timeout" -> "：设备没有及时响应"
     "unavailable" -> "：原设备未能安全交出控制"
-    "unready" -> "：接手的设备没能开始聆听"
+    "unready" -> "：设备未能接手"
     "restarted" -> "：控制设备重新启动过"
     "" -> ""
     else -> "：$error"
@@ -77,11 +84,11 @@ internal fun unfinishedOutcome(
         else -> "被设备组停止（${handoffError(stopped)?.trimEnd('。') ?: stopped}）"
     }
     return when {
-        released -> "HANDED_OFF" to "已把控制权交给 $peer，它已开始聆听。"
-        stopped in setOf("reverted", "superseded") -> "REVERTED" to "本机没能及时开始聆听，$how。"
-        stopped.isNotEmpty() && waiting -> "STOPPED_BY_PEER" to "已把控制权交给 $peer，等它开始聆听时$how。"
+        released -> "HANDED_OFF" to "$peer 已接手。"
+        stopped in setOf("reverted", "superseded") -> "REVERTED" to "本机未能接手，$how。"
+        stopped.isNotEmpty() && waiting -> "STOPPED_BY_PEER" to "等待 $peer 接手时$how。"
         stopped.isNotEmpty() -> "STOPPED_BY_PEER" to "本机控制时$how。"
-        took && !ran -> "NOT_STARTED" to (banner?.takeIf { it.isNotBlank() } ?: "本机接到了控制权，但没能开始聆听。")
+        took && !ran -> "NOT_STARTED" to (banner?.takeIf { it.isNotBlank() } ?: "本机未能接手。")
         !banner.isNullOrBlank() -> "NOT_STARTED" to banner
         !ran -> "NOT_STARTED" to "会话在连接前就结束了。"
         else -> "CANCELLED" to "会话在得到结果前被取消。"

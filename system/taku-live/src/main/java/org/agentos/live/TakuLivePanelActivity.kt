@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -29,8 +30,16 @@ import org.agentos.live.local.LanPermission
 import org.agentos.live.handoff.Handoff
 import org.agentos.live.handoff.HandoffConnectionService
 import org.agentos.live.handoff.HandoffPairing
-import org.agentos.live.handoff.statusText
+import org.agentos.live.handoff.canClaim
+import org.agentos.live.handoff.acceptsCancellation
+import org.agentos.live.handoff.acceptsDecision
+import org.agentos.live.handoff.claimNeedsMic
+import org.agentos.live.handoff.switchPeer
 import org.agentos.live.ui.HandoffDialog
+import org.agentos.live.handoff.HandoffRoute
+import org.agentos.live.handoff.returnRoute
+import org.agentos.live.handoff.route
+import org.agentos.agent.home.R
 import org.agentos.live.recording.FilmConsent
 import org.agentos.live.service.TakuLiveService
 import org.agentos.live.ui.DictateSpeech
@@ -44,6 +53,9 @@ class TakuLivePanelActivity : ComponentActivity() {
     /** Null [text] starts by voice. */
     private class Start(
         val text: String?,
+        val route: HandoffRoute? = null,
+        val confirmationId: String? = null,
+        val keepMuted: Boolean = false,
     )
 
     private val live by lazy { TakuLiveHost.get(this) }
@@ -54,6 +66,7 @@ class TakuLivePanelActivity : ComponentActivity() {
     private var dictating = false
     private var resumeOnHide = false
     private var waitingForNotification = false
+    private var micAllowed by mutableStateOf(false)
     private var startPending by mutableStateOf(false)
 
     /** Waiting for the user to agree to this start. */
@@ -68,10 +81,11 @@ class TakuLivePanelActivity : ComponentActivity() {
             awaitingMicPermission = false
             pendingStart = null
             if (!waiting || start == null) return@registerForActivityResult
+            micAllowed = granted
             if (!granted && start.text == null) {
                 toast("请允许麦克风访问，或输入文字指令。")
             } else if (requireSessionNotification()) {
-                live.controller.startOrFollowUp(start.text, ::returnToSharedApp)
+                dispatch(start)
             }
         }
 
@@ -122,6 +136,13 @@ class TakuLivePanelActivity : ComponentActivity() {
             val screenReady by controller.screenReady.collectAsState()
             val recording by controller.recording.collectAsState()
             val handoff by Handoff.state.collectAsState()
+            LaunchedEffect(handoff.confirmationId) {
+                if (handoff.confirmationId.isNotEmpty()) {
+                    devicesOpen = false
+                    settingsOpen = false
+                    confirming = null
+                }
+            }
             val dark =
                 when (settings.themeMode) {
                     ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -148,7 +169,10 @@ class TakuLivePanelActivity : ComponentActivity() {
                         starting = startPending,
                         previewing = previewing,
                         recording = recording,
-                        handoffLabel = handoff.statusText(),
+                        group = handoff,
+                        micPermission = micAllowed,
+                        canToggleMic = controller.canToggleMic,
+                        mutedByChoice = controller.mutedByChoice,
                         waitingForHandoff = controller.waitingForHandoff,
                     ),
                     actions,
@@ -156,7 +180,7 @@ class TakuLivePanelActivity : ComponentActivity() {
                 if (devicesOpen) {
                     HandoffDialog(
                         handoff, session.active,
-                        endSession = actions::end,
+                        endSession = actions::stopGroup,
                         continuity = settings.continuity,
                         setContinuity = { on ->
                             if (on) withPairingPermission { HandoffPairing.setContinuity(this, true, byUser = true) }
@@ -164,7 +188,6 @@ class TakuLivePanelActivity : ComponentActivity() {
                         },
                         connect = { code -> withPairingPermission { HandoffPairing.activate(this, code) } },
                         invite = { withPairingPermission { HandoffPairing.invite(this) } },
-                        takeControl = { devicesOpen = false; beginApproved(Start(null)) },
                         dismiss = { devicesOpen = false },
                     )
                 }
@@ -207,6 +230,48 @@ class TakuLivePanelActivity : ComponentActivity() {
 
             override fun openHandoff() { devicesOpen = true }
 
+            override fun setSingleSession(enabled: Boolean) = controller.setSingleSession(enabled)
+
+            override fun setHandoffMuted(muted: Boolean) {
+                if (!controller.setHandoffMuted(muted)) unavailable()
+            }
+
+            override fun switchTo(route: HandoffRoute) {
+                val group = Handoff.state.value
+                if (!inFront() || group.route(route.target) != route) return unavailable()
+                if (route.target == group.selfId) {
+                    if (group.returnRoute() != route) return unavailable()
+                    when {
+                        controller.isSessionActive() -> Handoff.reclaim()
+                        route.mic == group.selfId && route.muted == false && !settings.current.liveMic -> openSettings()
+                        group.role == "paused" -> this@TakuLivePanelActivity.submit(null, route)
+                        else -> afterTaps { if (inFront()) beginApproved(Start(text = null, route = route)) }
+                    }
+                } else if (group.switchPeer(route.target) == null || !Handoff.transfer(targetId = route.target)) unavailable()
+            }
+
+            override fun confirmSwitch(id: String, muted: Boolean) {
+                val group = Handoff.state.value
+                if (!inFront() || id.isBlank() || id != group.confirmationId) return unavailable()
+                if (group.confirmationTargetId == group.selfId) {
+                    // Both choices still need a visible session notification. Only one uses the mic.
+                    afterTaps { if (inFront()) beginApproved(Start(text = null, confirmationId = id, keepMuted = muted)) }
+                } else if (!Handoff.confirm(muted, id)) unavailable()
+            }
+
+            override fun cancelSwitch(id: String) {
+                if (!inFront() || !Handoff.state.value.acceptsCancellation(id) || !Handoff.cancel()) return unavailable()
+                toast(getString(R.string.live_handoff_cancelled))
+            }
+
+            override fun toggleMute() = controller.toggleMute()
+
+            override fun stopGroup() {
+                val state = Handoff.state.value
+                if (state.connected && state.role != "paused") Handoff.stop()
+                else controller.endSession()
+            }
+
             override fun closeSettings() {
                 settingsOpen = false
             }
@@ -216,6 +281,14 @@ class TakuLivePanelActivity : ComponentActivity() {
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 } catch (_: ActivityNotFoundException) {
                     toast("请从系统设置打开无障碍服务。")
+                }
+            }
+
+            override fun openMicAccess() {
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", packageName, null)))
+                } catch (_: ActivityNotFoundException) {
+                    unavailable()
                 }
             }
 
@@ -271,10 +344,16 @@ class TakuLivePanelActivity : ComponentActivity() {
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
+    private fun unavailable() = toast(getString(R.string.live_handoff_unable))
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_DEVICES, false)) devicesOpen = true
-        if (opensSettings(intent)) settingsOpen = true
+        setIntent(intent)
+        val group = Handoff.state.value
+        val manage = group.confirmationId.isEmpty() && intent.getBooleanExtra(EXTRA_DEVICES, false)
+        if (devicesOpen && !manage && group.inviting) Handoff.cancelInvite()
+        devicesOpen = manage
+        settingsOpen = group.confirmationId.isEmpty() && opensSettings(intent)
     }
 
     override fun onStart() {
@@ -287,7 +366,8 @@ class TakuLivePanelActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // With 多设备接续 on, the remembered Mac is looked for again whenever the panel is opened.
+        micAllowed = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        // With handoff on, look for the remembered computer whenever the panel opens.
         if (!live.controller.isSessionActive()) runCatching { HandoffPairing.restore(applicationContext) }
         if (Handoff.state.value.connected) HandoffConnectionService.start(applicationContext)
         if (live.controller.isSessionActive() && requireSessionNotification()) {
@@ -302,6 +382,9 @@ class TakuLivePanelActivity : ComponentActivity() {
         live.panelLeave = null
         stopPreview()
         if (devicesOpen && Handoff.state.value.inviting && !isChangingConfigurations) Handoff.cancelInvite()
+        if (!isChangingConfigurations && !awaitingMicPermission && !waitingForNotification &&
+            Handoff.state.value.confirmationId.isNotBlank()
+        ) Handoff.cancel()
         if (resumeOnHide && !dictating && live.controller.isSessionActive()) {
             if (requireSessionNotification()) SystemTakuLive.share()
         } else if (!dictating && !FilmConsent.asking && !isChangingConfigurations && live.controller.isSessionActive()) {
@@ -314,14 +397,15 @@ class TakuLivePanelActivity : ComponentActivity() {
 
     // A wake gesture, an IPC open and a notification tap may only open this panel. A fresh session needs a visible,
     // local confirmation, or the standing one the user gave for the power button.
-    private fun submit(text: String?) {
+    private fun submit(text: String?, route: HandoffRoute? = null) {
         if (live.controller.isSessionActive()) {
             if (requireSessionNotification()) live.controller.startOrFollowUp(text, returnToSharedApp = ::returnToSharedApp)
             return
         }
         // Without the question, a second tap must still land here and not on the app underneath.
-        if (live.settings.current.longPressStart) return afterTaps { if (inFront()) beginApproved(Start(text)) }
-        confirming = Start(text)
+        val start = Start(text, route ?: Handoff.state.value.returnRoute())
+        if (live.settings.current.longPressStart) return afterTaps { if (inFront()) beginApproved(start) }
+        confirming = start
     }
 
     private fun afterTaps(action: () -> Unit) {
@@ -355,13 +439,13 @@ class TakuLivePanelActivity : ComponentActivity() {
         lifecycle.currentState == androidx.lifecycle.Lifecycle.State.RESUMED && org.agentos.agent.home.ScreenState.usable(this)
 
     private fun withPairingPermission(operation: () -> Boolean) {
-        val run = {
-            if (!LanPermission.granted(this)) toast("连接设备需要允许访问本地网络。")
-            else if (!operation()) toast("无法配对，请检查当前设备和配对码。")
-            Unit
+        fun connect() {
+            if (!devicesOpen || isFinishing || isDestroyed || !org.agentos.agent.home.ScreenState.usable(this)) return
+            if (!LanPermission.granted(this)) toast(getString(R.string.live_handoff_lan_needed))
+            else if (!operation()) toast(getString(R.string.live_handoff_pair_failed))
         }
-        if (LanPermission.granted(this)) run() else {
-            afterLanPermission = run
+        if (LanPermission.granted(this)) connect() else {
+            afterLanPermission = ::connect
             lanPermission.launch(LanPermission.NAME)
         }
     }
@@ -376,6 +460,17 @@ class TakuLivePanelActivity : ComponentActivity() {
 
     private fun begin(start: Start) {
         val controller = live.controller
+        val group = Handoff.state.value
+        if (!current(start)) return unavailable()
+        // Decide whether this phone will use its mic before requesting any system permission.
+        val claim = !controller.isSessionActive() && group.canClaim
+        if (claim && start.confirmationId == null && !Handoff.requestClaim()) return
+        val listensHere = if (start.confirmationId != null) !start.keepMuted else group.claimNeedsMic
+        if (claim && listensHere && !live.settings.current.liveMic && start.text == null) {
+            toast(getString(R.string.live_handoff_mic_blocked))
+            settingsOpen = true
+            return
+        }
         if (!controller.isSessionActive() && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -386,7 +481,7 @@ class TakuLivePanelActivity : ComponentActivity() {
         }
         if (!requireSessionNotification()) return
         val needsMic =
-            !controller.sessionState.value.active &&
+            listensHere && !controller.sessionState.value.active &&
                 controller.settings.current.liveMic &&
                 ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
         if (needsMic) {
@@ -394,8 +489,23 @@ class TakuLivePanelActivity : ComponentActivity() {
             awaitingMicPermission = true
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
         } else {
-            controller.startOrFollowUp(start.text, ::returnToSharedApp)
+            dispatch(start)
         }
+    }
+
+    /** A permission result may arrive after an invitation, holder or confirmation has changed. */
+    private fun current(start: Start): Boolean {
+        val group = Handoff.state.value
+        return !isDestroyed && !isFinishing && org.agentos.agent.home.ScreenState.usable(this) &&
+            (start.route == null || group.returnRoute() == start.route) &&
+            (start.confirmationId == null || group.acceptsDecision(start.confirmationId, group.selfId))
+    }
+
+    private fun dispatch(start: Start) {
+        if (!current(start)) return unavailable()
+        val id = start.confirmationId
+        if (id == null) live.controller.startOrFollowUp(start.text, ::returnToSharedApp)
+        else if (!Handoff.confirm(start.keepMuted, id)) unavailable()
     }
 
     private fun launchDictation() {

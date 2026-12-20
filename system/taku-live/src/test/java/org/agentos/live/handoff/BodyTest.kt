@@ -3,6 +3,7 @@ package org.agentos.live.handoff
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -27,7 +28,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class BodyTest {
     /** The holder's connection to the model. There is to be exactly one for a whole scenario. */
-    private class Service : AnchorLink {
+    internal class Service : AnchorLink {
         val sent = CopyOnWriteArrayList<String>()
         val shown = CopyOnWriteArrayList<Long>()
         val own = CopyOnWriteArrayList<String>()
@@ -144,6 +145,9 @@ class BodyTest {
                 phones.filter { it.state.enabled }.all { it.state.ownerId == anchor.id } && anchor.state.role == "host" && !anchor.state.takingOver
             }
             anchor.node.body.attach(service)
+            until("all phones can preview a screen-only switch") {
+                phones.filter { it.state.enabled }.all { it.state.keepsMic(it.id) }
+            }
         }
 
         suspend fun bodyIs(anchor: Device, body: Device) = until("${body.name} is the body of ${anchor.name}") {
@@ -225,7 +229,7 @@ class BodyTest {
         c.width = 720
         assertEquals(true, a.node.transfer("", "", c.id))
         bodyIs(a, c)
-        until("B was let go") { b.ends.size == 1 && b.state.bodyId.isEmpty() && !b.client.open }
+        until("B was let go and learns that C is operated") { b.ends.size == 1 && b.state.bodyId == c.id && !b.client.open }
         assertTrue(service.notices().last().contains("720 by 1264"))
         service.says("""{"type":"computer.label.updated","text":"two"}""")
         assertEquals("""{"type":"computer.label.updated","text":"two"}""", next(c.client))
@@ -343,6 +347,71 @@ class BodyTest {
         assertTrue(b.node.journal.recent(300).toString().contains("reclaim_answered"))
     }
 
+    @Test fun aCancelledOrRejectedBodyReclaimDoesNotStrandTheLocalWaiter() = runScenario {
+        val (a, b) = phones
+        scan(a, b)
+        live(a)
+        b.node.reclaim()
+        assertTrue(b.node.cancel())
+        delay(300)
+        assertTrue(b.clients.isEmpty() && b.state.pendingTargetId.isEmpty())
+        b.refuse = "screen_locked"
+        b.node.reclaim()
+        until("the requesting screen hears its own refusal") {
+            !a.state.bodyAsked && b.state.error == "denied" && b.state.refusal == "screen_locked"
+        }
+        assertFalse(b.state.canCancel)
+        assertTrue(b.state.pendingTargetId.isEmpty() && b.clients.isEmpty())
+        b.refuse = null
+        b.node.reclaim()
+        bodyIs(a, b)
+        // A late disembody from the rejected attempt cannot close a later connection.
+        assertTrue(a.node.send(b.id, a.node.stamped(frame("disembody", "id" to uuid(), "why" to "cancelled"))))
+        delay(120)
+        assertTrue(b.client.open && b.node.body.here)
+    }
+
+    @Test fun theOperatedPhoneSwitchesBackOrOnwardWithoutOpeningAnyMicrophone() = runScenario {
+        val (a, b, c) = phones
+        scan(a, b)
+        scan(b, c)
+        live(a)
+        a.node.setMuted(true)
+        until("everyone knows A is muted") { phones.all { it.state.ownerMuted == true } }
+        assertTrue(a.node.transfer(targetId = b.id))
+        bodyIs(a, b)
+        until("the witness knows B is operated") { c.state.bodyId == b.id }
+        assertFalse(c.node.transfer(targetId = a.id))
+        assertTrue(b.state.keepsMic(c.id))
+        assertTrue(b.node.transfer(targetId = c.id))
+        bodyIs(a, c)
+        until("the witness now knows C is operated") { b.state.bodyId == c.id }
+        assertTrue(c.node.transfer(targetId = a.id))
+        home(a)
+        assertTrue(phones.all { it.state.ownerMuted == true && it.state.confirmationTargetId.isEmpty() })
+        assertTrue(a.state.selfMuted)
+        assertFalse(b.state.selfMuted || c.state.selfMuted)
+        assertEquals(listOf(1, 0, 0), phones.map { it.hosted })
+    }
+
+    @Test fun stoppingAnUnansweredScreenSwitchDoesNotReleaseTheOldScreen() = runScenario {
+        val (a, b, c) = phones
+        scan(a, b)
+        scan(a, c)
+        live(a)
+        assertTrue(a.node.transfer(targetId = b.id))
+        bodyIs(a, b)
+        assertTrue(a.node.transfer(targetId = c.id))
+        assertEquals(c.id, a.state.pendingTargetId)
+        assertTrue(a.state.canCancel)
+        assertTrue(a.node.cancel())
+        delay(250)
+        bodyIs(a, b)
+        assertFalse(a.state.canCancel)
+        assertTrue(c.clients.isEmpty())
+        assertEquals(1, service.lends)
+    }
+
     @Test fun theModelNamesTheNextDeviceThroughTheBody() = runScenario {
         val (a, b, c) = phones
         scan(a, b)
@@ -374,6 +443,48 @@ class BodyTest {
         a.node.stop()
         until("B is no longer operated") { b.ends.size == 1 && b.state.bodyId.isEmpty() && a.state.bodyId.isEmpty() && actors().isEmpty() }
         assertNull(service.sink)
+    }
+
+    @Test fun failedFullSwitchRestoresTheScreenOnlyIfItStillAllowsIt() = runScenario {
+        val (a, b, c) = phones
+        scan(a, b)
+        scan(a, c)
+        live(a)
+        a.node.setMuted(true)
+        c.node.body.single = { false }
+        c.node.optionsChanged()
+        until("preview a full transfer to C") { !a.state.keepsMic(c.id) }
+        assertTrue(a.node.transfer("", "", b.id))
+        bodyIs(a, b)
+
+        // A still owns the microphone. C receives a muted turn but cannot start, so both
+        // the old microphone choice and the B screen must come back, without the command.
+        c.node.onHost = { _, _ -> c.node.unready("screen_locked") }
+        assertTrue(a.node.transfer("", "never replay", c.id))
+        assertTrue(a.node.confirm(true, a.state.confirmationId))
+        until("A goes back to its old screen") { a.hosted == 2 && b.clients.size == 2 }
+        bodyIs(a, b)
+        assertTrue(a.state.selfMuted)
+        assertFalse(c.state.selfMuted)
+        assertFalse(service.notices().last().contains("never replay"))
+
+        // Cancellation after release must also wait for the barrier and re-check B's permission.
+        val barrier = CompletableDeferred<Unit>()
+        a.node.onRevoke = { barrier.await() }
+        try {
+            assertTrue(a.node.transfer("", "", c.id))
+            assertTrue(a.node.confirm(true, a.state.confirmationId))
+            until("A drains input") { a.state.role == "transferring" }
+            b.refuse = "screen_locked"
+            assertTrue(a.node.cancel())
+            assertEquals(2, a.hosted)
+        } finally {
+            barrier.complete(Unit)
+        }
+        until("B declines the fresh request") { a.hosted == 3 && a.refusals.lastOrNull() == "screen_locked" }
+        home(a)
+        assertEquals(2, b.clients.size)
+        assertTrue(a.state.selfMuted)
     }
 
     @Test fun withTheValveOffControlItselfMoves() = runScenario {

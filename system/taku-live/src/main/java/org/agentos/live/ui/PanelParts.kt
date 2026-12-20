@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -225,6 +226,8 @@ internal fun PanelRow(
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    // A large trailing value can displace the entire title column on a narrow phone.
+    val stackValue = LocalDensity.current.fontScale > 1.2f
     Row(
         modifier =
             modifier
@@ -237,9 +240,10 @@ internal fun PanelRow(
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(TakuSpacing.xxs)) {
             PanelText(title, TakuTheme.type.bodyLg, color = ink)
+            if (value != null && stackValue) PanelText(value, TakuTheme.type.bodyMdMedium, color = TakuTheme.colors.textSecondary)
             if (detail != null) PanelText(detail, TakuTheme.type.bodySm, color = TakuTheme.colors.textTertiary)
         }
-        if (value != null) PanelText(value, TakuTheme.type.bodyMd, color = TakuTheme.colors.textTertiary, maxLines = 1)
+        if (value != null && !stackValue) PanelText(value, TakuTheme.type.bodyMd, color = TakuTheme.colors.textTertiary, maxLines = 1)
         trailing?.invoke()
     }
 }

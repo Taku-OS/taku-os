@@ -1,7 +1,15 @@
 package org.agentos.live.handoff
 
 /** [slot]: the number the user calls this device by, 0 to 3. -1 while it has none. */
-internal data class HandoffPeer(val id: String, val name: String, val slot: Int = -1)
+internal data class HandoffPeer(
+    val id: String,
+    val name: String,
+    val slot: Int = -1,
+    /** Null identifies older peers that don't announce the microphone policy. */
+    val muted: Boolean? = null,
+    val singleSession: Boolean = false,
+    val canAnchor: Boolean = false,
+)
 
 internal data class HandoffState(
     val enabled: Boolean = false,
@@ -17,6 +25,18 @@ internal data class HandoffState(
     val selfName: String = "",
     /** This phone's number in the group, -1 while it has none. */
     val selfSlot: Int = -1,
+    /** Remembered independently of temporary pauses while the panel is in front. */
+    val selfMuted: Boolean = false,
+    val ownerMuted: Boolean? = null,
+    /** The holder has a ready session. This is separate from its mute choice. */
+    val listening: Boolean = role == "host" || role == "standby",
+    val singleSession: Boolean = true,
+    val canAnchor: Boolean = false,
+    val pendingTargetId: String = "",
+    val confirmationTargetId: String = "",
+    val confirmationId: String = "",
+    val canCancel: Boolean = false,
+    val reconnecting: Boolean = false,
     /** This phone holds control and its Live session is not hearing the user yet. */
     val takingOver: Boolean = false,
     /** The holder is not reachable and Live is on. A member is about to take over. */
@@ -30,6 +50,21 @@ internal data class HandoffState(
     val inviting: Boolean = false,
     val connecting: Boolean = false,
 ) {
+    /** A saved desktop may be between discovery and a new dial, with no active socket yet. */
+    val connectionOngoing get() = connected || inviting || connecting || reconnecting
+
+    /** True only if the current holder can lend its live connection and both phones allow it. */
+    fun keepsMic(targetId: String): Boolean {
+        if (ownerId.isEmpty() || targetId.isEmpty()) return false
+        if (ownerId == targetId) return true
+        if (ownerId == MAC_ID || targetId == MAC_ID) return false
+        val anchor = if (ownerId == selfId) singleSession && canAnchor
+            else peers.any { it.id == ownerId && it.singleSession && it.canAnchor }
+        return anchor && if (targetId == selfId) singleSession else peers.any { it.id == targetId && it.singleSession }
+    }
+
+    fun mutedAt(id: String): Boolean? = if (id == selfId) selfMuted else peers.find { it.id == id }?.muted
+
     // The local enrollment screen can render the capability; diagnostics never contain it.
     override fun toString() = "HandoffState(role=$role, links=${peers.size}, error=$error)"
 }

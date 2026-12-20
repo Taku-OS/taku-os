@@ -21,7 +21,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.agentos.agent.home.R
-import org.agentos.live.TakuLiveHost
 import org.agentos.live.TakuLivePanelActivity
 
 /** Keep only the user-selected LAN session alive when its panel loses focus.
@@ -43,7 +42,7 @@ class HandoffConnectionService : Service() {
         try {
             if (Build.VERSION.SDK_INT >= 26) {
                 manager.createNotificationChannel(NotificationChannel(
-                    CHANNEL, "Taku Live · 多设备交接", NotificationManager.IMPORTANCE_LOW,
+                    CHANNEL, "Taku Live · " + getString(R.string.live_handoff_handoff), NotificationManager.IMPORTANCE_LOW,
                 ))
             }
             val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
@@ -56,7 +55,7 @@ class HandoffConnectionService : Service() {
             observing = true
             scope.launch {
                 Handoff.state.collectLatest { state ->
-                    val idle = !state.connected && !state.inviting && !state.connecting
+                    val idle = !state.connectionOngoing
                     // Permit brief Wi-Fi loss. Do not keep an idle invitation service indefinitely.
                     if (idle && state.enabled && state.error == "disconnected") delay(30_000)
                     if (!state.enabled || idle) {
@@ -76,32 +75,29 @@ class HandoffConnectionService : Service() {
         val panel = PendingIntent.getActivity(this, ID,
             Intent(this, TakuLivePanelActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .putExtra(TakuLivePanelActivity.EXTRA_DEVICES, true), flags)
+                .putExtra(TakuLivePanelActivity.EXTRA_DEVICES, !state.showsCard || state.inviting || state.connecting), flags)
         val disconnect = PendingIntent.getService(this, ID,
             Intent(this, HandoffConnectionService::class.java).setAction(DISCONNECT), flags)
         val detail = when {
-            state.inviting -> "等待新设备加入"
-            state.connecting -> "正在连接新设备"
-            !state.connected -> "正在等待设备"
-            else -> {
-                // A linked phone that is not in control looks idle. Say that it will not hear anything.
-                val quiet = TakuLiveHost.current?.controller?.quiet() ?: state.quiet(LiveFacts())
-                val detail = quiet.detail.takeIf { quiet.code in SILENT }
-                val mine = slotLabel(state.selfSlot).let { if (it.isEmpty()) "" else "本机 $it · " }
-                "$mine${state.peers.size + 1} 台设备 · ${detail ?: state.statusText()}"
-            }
+            state.inviting -> getString(R.string.live_handoff_waiting)
+            state.connecting -> getString(R.string.live_handoff_connecting)
+            state.showsCard -> state.compactStatus(this)
+            state.reconnecting -> getString(R.string.live_handoff_reconnecting)
+            else -> getString(R.string.live_handoff_waiting)
         }
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_taku_live)
-            .setContentTitle(slotLabel(state.selfSlot).let { if (it.isEmpty()) "Taku Live · 多设备接续" else "Taku Live · 本机 $it" })
+            .setContentTitle("Taku Live · " + if (state.selfSlot in 0..3) state.device(this, state.selfId)
+                else getString(R.string.live_handoff_handoff))
             .setContentText(detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
             .setContentIntent(panel)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
-            .addAction(0, "关闭多设备接续", disconnect)
+            .addAction(0, getString(R.string.live_handoff_leave), disconnect)
             .build()
     }
 
@@ -113,7 +109,6 @@ class HandoffConnectionService : Service() {
     companion object {
         private const val ID = 0x534B60
         private const val CHANNEL = "taku.live.handoff"
-        private val SILENT = setOf("NOT_HOST", "PAUSED", "HOLDER_LOST", "TAKING_OVER", "HANDING_OFF")
         private const val DISCONNECT = "org.agentos.live.handoff.DISCONNECT"
 
         internal fun start(app: Context) {

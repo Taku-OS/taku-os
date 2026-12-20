@@ -2,7 +2,6 @@ package org.agentos.live.handoff
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -10,6 +9,9 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
+import org.agentos.agent.home.R
+import org.agentos.agent.home.design.TakuColors
 import org.agentos.live.service.SessionNotice
 
 /** The idle location of the global pointer. The actual touch location is drawn by SkydiveInkOverlay. */
@@ -18,33 +20,20 @@ internal class HostIndicator(private val app: Context) {
     private var badge: Badge? = null
     private var last = ""
 
-    /** Always names the device by its number, so "切到 1 号" has something to point at. */
+    /** Static on a single display. The orange cursor moves only when this phone is the confirmed target. */
     fun render(state: HandoffState?) {
-        if (state == null || !state.connected) return close()
-        val mine = slotLabel(state.selfSlot)
-        val me = if (mine.isEmpty()) "本机" else "本机 $mine"
-        val owner = state.peers.singleOrNull { it.id == state.ownerId }?.numbered()?.take(22) ?: "其他设备"
-        // The phone the model sees and operates, when that is not the one that listens.
-        val body = state.peers.singleOrNull { it.id == state.bodyId }?.callName()
-        val label = when {
-            state.role == "host" && state.takingOver -> "→  $me · 接手中"
-            state.role == "host" && body != null -> "✦  $me 正在聆听 · 正在操作 $body"
-            state.role == "standby" && state.bodyId == state.selfId -> "✦  $me · 由 ${owner.substringBefore(" · ")} 操作中"
-            state.role == "host" -> "✦  $me · 正在聆听"
-            state.holderLost -> "→  $owner 失联 · 正在接替"
-            state.role == "transferring" -> "→  正在交接"
-            state.role == "standby" -> "○  $owner 正在聆听 · $me 不收音"
-            else -> return close()
-        }
-        if (last == label) return
+        if (state == null || !state.connected || state.role == "paused") return close()
+        val label = state.compactStatus(app)
+        val pointer = state.localOperation && !state.switching
+        val placement = "$pointer:$label"
+        if (last == placement) return
         val view = badge ?: attach() ?: return
-        last = label
+        last = placement
         view.text = label
-        view.setTextColor(if (state.role == "host" || state.bodyId == state.selfId) Color.WHITE else Color.LTGRAY)
-        view.animate().cancel()
-        view.translationY = -20f * density
-        view.alpha = 0f
-        view.animate().translationY(0f).alpha(1f).setDuration(260).start()
+        val icon = if (pointer) app.getDrawable(R.drawable.live_handoff_pointer)?.mutate()?.apply {
+            setTint(TakuColors.dark.accentBrand.toArgb())
+        } else null
+        view.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
     }
 
     private fun attach(): Badge? {
@@ -52,6 +41,7 @@ internal class HostIndicator(private val app: Context) {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             SessionNotice.WINDOW_TYPE,
+            // Never intercept an interaction meant for the app underneath. The notification opens the card.
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -68,7 +58,6 @@ internal class HostIndicator(private val app: Context) {
 
     fun close() {
         val view = badge ?: return
-        view.animate().cancel()
         runCatching { app.getSystemService(WindowManager::class.java).removeViewImmediate(view) }
         badge = null
         last = ""
@@ -80,7 +69,10 @@ internal class HostIndicator(private val app: Context) {
             setPadding((12 * density).toInt(), (6 * density).toInt(), (12 * density).toInt(), (6 * density).toInt())
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             textSize = 13f
-            background = GradientDrawable().apply { setColor(Color.BLACK); cornerRadius = 24 * density }
+            maxWidth = (app.resources.displayMetrics.widthPixels - 32 * density).toInt().coerceAtLeast(1)
+            compoundDrawablePadding = (6 * density).toInt()
+            setTextColor(TakuColors.dark.islandAction.toArgb())
+            background = GradientDrawable().apply { setColor(TakuColors.dark.islandSolid.toArgb()); cornerRadius = 24 * density }
         }
         override fun sendAccessibilityEvent(eventType: Int) = Unit
         override fun sendAccessibilityEventUnchecked(event: AccessibilityEvent) = Unit

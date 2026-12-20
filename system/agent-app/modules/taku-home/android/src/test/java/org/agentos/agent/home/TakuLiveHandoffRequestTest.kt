@@ -48,4 +48,29 @@ class TakuLiveHandoffRequestTest {
     denied("INVALID_ARGUMENT", request("cancelInvite").put("mic", false))
     assertEquals("reclaim", TakuLiveHandoffRequest.parse(request("reclaim"), null).action)
   }
+
+  @Test fun aDecisionMustNameTheOfferTargetSessionAndBooleanChoice() {
+    fun offer() = request("confirm").put("targetId", "peer").put("confirmationId", "decision")
+    for (muted in listOf(true, false)) {
+      val body = offer().put("muted", muted)
+      val valid = TakuLiveHandoffRequest.parse(body, null)
+      assertEquals(muted, valid.muted)
+      assertEquals("peer", valid.targetId)
+      assertEquals("decision", valid.confirmationId)
+      denied("SESSION_CHANGED", body, "now")
+      denied("SESSION_CHANGED", body.put("sessionId", "past"), "now")
+      assertEquals(muted, TakuLiveHandoffRequest.parse(body.put("sessionId", "now"), "now").muted)
+      assertEquals(muted, TakuLiveHandoffRequest.parse(request("mutePreference").put("muted", muted), null).muted)
+    }
+    denied("INVALID_ARGUMENT", offer())
+    denied("INVALID_ARGUMENT", offer().put("muted", "false"))
+    denied("INVALID_ARGUMENT", offer().put("muted", false).put("targetId", ""))
+    denied("INVALID_ARGUMENT", offer().put("muted", false).put("confirmationId", JSONObject.NULL))
+    denied("INVALID_ARGUMENT", offer().put("muted", false).put("app", "unexpected"))
+    denied("INVALID_ARGUMENT", request("transfer").put("muted", false))
+    denied("INVALID_ARGUMENT", request("reclaim").put("muted", false))
+    denied("INVALID_ARGUMENT", request("cancel").put("muted", false))
+    denied("INVALID_ARGUMENT", request("mutePreference").put("muted", 1))
+    assertEquals("request-1", TakuLiveHandoffRequest.parse(request("cancel").put("confirmationId", "request-1"), null).confirmationId)
+  }
 }

@@ -9,6 +9,8 @@ internal class TakuLiveHandoffRequest private constructor(
   val action: String,
   val code: String,
   val targetId: String?,
+  val confirmationId: String?,
+  val muted: Boolean?,
 ) {
   companion object {
     fun parse(args: JSONObject, sessionId: String?): TakuLiveHandoffRequest {
@@ -17,8 +19,9 @@ internal class TakuLiveHandoffRequest private constructor(
       val fields = when (action) {
         "pair" -> setOf("code")
         "transfer" -> setOf("targetId")
-        // "mic" and "standby" went with control v3: the holder listens with its own microphone, and a member
-        // with 多设备接续 on needs no standby session to be given control.
+        "confirm" -> setOf("targetId", "confirmationId", "muted")
+        "cancel" -> setOf("confirmationId")
+        "mutePreference" -> setOf("muted")
         "panel", "invite", "connect", "getInvite", "cancelInvite", "disconnect", "forget", "stop", "reclaim" -> emptySet()
         else -> invalid()
       }
@@ -29,10 +32,21 @@ internal class TakuLiveHandoffRequest private constructor(
       val code = if (action == "pair") {
         (args.opt("code") as? String)?.trim()?.takeIf { it.length in 1..HandoffPairing.MAX_CODE } ?: invalid()
       } else ""
-      val targetId = if (args.has("targetId")) {
-        (args.opt("targetId") as? String)?.takeIf { it.length in 1..128 && it.none(Char::isWhitespace) } ?: invalid()
+      fun id(key: String): String? = if (args.has(key)) {
+        (args.opt(key) as? String)?.takeIf { it.length in 1..128 && it.none(Char::isWhitespace) } ?: invalid()
       } else null
-      return TakuLiveHandoffRequest(action, code, targetId)
+      val target = id("targetId")
+      val confirmation = id("confirmationId")
+      if (action == "confirm" && (target == null || confirmation == null)) invalid()
+      val muted = if ("muted" in fields) args.opt("muted") as? Boolean ?: invalid() else null
+      return TakuLiveHandoffRequest(action, code, target, confirmation, muted)
     }
   }
+}
+
+/** A delayed stop or microphone command may only affect the session its caller observed. */
+internal fun requireLiveSession(args: JSONObject, current: String?, active: Boolean) {
+  val expected = args.opt("sessionId") as? String
+  if (expected.isNullOrBlank()) throw AssistantException("INVALID_ARGUMENT", "sessionId required")
+  if (expected != current || !active) throw AssistantException("SESSION_CHANGED", "Realtime operation no longer current")
 }

@@ -43,19 +43,30 @@ internal class MeshControl(
         val app: String,
         val context: String,
         val waiting: MutableSet<String> = mutableSetOf(),
+        val muted: Boolean = false,
+        val requestId: String = "",
     ) {
         var releasing = false
+        var cancelled = false
         var timer: Job? = null
     }
 
     /** What the previous holder keeps until the new one is heard. */
-    private class Fallback(val id: String, val epoch: Int, val target: String) {
+    private class Fallback(val id: String, val epoch: Int, val target: String, val restore: (() -> Unit)?) {
         var timer: Job? = null
     }
 
     private var move: Move? = null
     private var claim: Job? = null
+    private var claimId = ""
+    private var claimMuted: Boolean? = null
+    /** Set only while the local session is launching, never while awaiting somebody else's reply. */
+    var startingMuted: Boolean? = null
+        private set
+    val pendingTarget get() = move?.target ?: if (claim != null) self else fallback?.target.orEmpty()
+    val canCancel get() = claim != null || move?.let { !it.cancelled && (self == holder || it.target == self) } == true
     private var fallback: Fallback? = null
+    private var restoreScreen: (() -> Unit)? = null
     private var succession: Job? = null
     private var giveUp: Job? = null
     private var replyTo = ""
@@ -83,6 +94,15 @@ internal class MeshControl(
     /** Nobody is listening although Live is on: the holder is unreachable, or said it cannot. */
     private val gone get() = !paused && holder != self && (orphaned || unreadyHolder == holder)
     val awaitingListener get() = fallback != null
+    private var readyTerm = -1
+    val confirmed get() = readyTerm == term && !paused && !gone && !owing && !declined
+
+    /** A new link can learn that the owner is ready. Only a real listening frame releases the old session. */
+    fun readStatus(from: String, msg: JSONObject) {
+        if (!paused && fallback == null && from != unreadyHolder && from == holder &&
+            msg.optString("holder") == from && msg.opt("listening") == true &&
+            msg.optString("group") == group && msg.optInt("epoch") == term) readyTerm = term
+    }
     val role get() = when {
         move?.releasing == true -> "transferring"
         paused -> "paused"
@@ -124,8 +144,10 @@ internal class MeshControl(
         if (holder != to) previous = holder
         holder = to
         term = at
+        readyTerm = -1
         paused = pause
         owing = false
+        startingMuted = null
         viaTakeover = takeover
         unreadyHolder = ""
         declined = false
@@ -147,8 +169,7 @@ internal class MeshControl(
     private fun short(id: String?) = HandoffJournal.short(id)
 
     private fun arm(m: Move) {
-        claim?.cancel()
-        claim = null
+        clearClaim()
         move = m
         m.timer = scope.launch {
             delay(if (holder == self) 15_000 else 19_000)
@@ -171,8 +192,46 @@ internal class MeshControl(
     private fun clear() {
         move?.timer?.cancel()
         move = null
+        restoreScreen = null
+        clearClaim()
+    }
+
+    private fun clearClaim() {
         claim?.cancel()
         claim = null
+        claimId = ""
+        claimMuted = null
+    }
+
+    fun requested(id: String): Boolean = claim != null && id == claimId
+
+    /** A preference change while the destination is being prepared invalidates its preview. */
+    fun preferenceChanged(muted: Boolean) {
+        if (canCancel) cancel()
+        if (startingMuted != null && holder == self) startingMuted = muted
+    }
+
+    fun cancel(): Boolean {
+        if (claim != null) {
+            send(holder, "abort", "requestId" to claimId, "error" to "cancelled")
+            clearClaim()
+            node.publish("cancelled")
+            return true
+        }
+        val m = move ?: return false
+        if (!canCancel) return false
+        if (holder == self) {
+            if (m.releasing) {
+                // Revocation is a barrier. Do not return authority until local input is drained.
+                m.cancelled = true
+                node.publish()
+            } else reject("cancelled")
+        } else {
+            send(holder, "abort", "id" to m.id, "error" to "cancelled")
+            clear()
+            node.publish("cancelled")
+        }
+        return true
     }
 
     private fun dropFallback() {
@@ -188,6 +247,8 @@ internal class MeshControl(
         giveUp?.cancel()
         giveUp = null
         owing = false
+        startingMuted = null
+        readyTerm = -1
         unreadyHolder = ""
         declined = false
         receiptFrom = ""
@@ -245,6 +306,7 @@ internal class MeshControl(
         // With no link left there is nobody to tell. The greeting settles it when one comes back.
         if (!gone || fallback != null || node.members.isEmpty()) return node.publish("")
         val lost = holder
+        val wasMuted = node.state.value.ownerMuted
         val line = line()
         val place = line.indexOf(self).coerceAtLeast(0)
         log("holder_lost", "holder" to short(lost), "successor" to short(line.firstOrNull()), "place" to place,
@@ -254,10 +316,12 @@ internal class MeshControl(
             delay((if (now) 0 else node.timing.successionMs) + place * node.timing.staggerMs)
             if (holder != lost || !gone || busy) return@launch
             // A device that could not listen either leaves the turn to the next in line.
-            val why = node.onPrepare?.invoke("", "")
+            // A lost or older holder cannot approve a transition out of mute.
+            val muted = node.sessionMuted || wasMuted != false
+            val why = node.prepare("", "", muted)
             if (why == null) {
                 succession = null
-                return@launch takeOver(if (orphaned) "holder_lost" else "holder_unready")
+                return@launch takeOver(if (orphaned) "holder_lost" else "holder_unready", muted)
             }
             log("succession_skipped", "why" to why)
             // Everyone has had a turn and nobody could: Live is over, and every member should show that.
@@ -280,7 +344,7 @@ internal class MeshControl(
         return if (previous != holder && previous in here) listOf(previous) + (here - previous) else here
     }
 
-    private fun takeOver(why: String) {
+    private fun takeOver(why: String, muted: Boolean) {
         clear()
         dropFallback()
         succession?.cancel()
@@ -293,6 +357,7 @@ internal class MeshControl(
         unreadyHolder = ""
         declined = false
         owing = true
+        startingMuted = muted
         refusal = ""
         receiptFrom = ""
         replyTo = ""
@@ -306,7 +371,7 @@ internal class MeshControl(
     }
 
     /** The user wants this device to listen. Take control by whichever route is open. */
-    fun reclaim() {
+    fun reclaim(muted: Boolean? = null): Boolean {
         val blocked = when {
             busy -> "transfer_in_progress"
             claim != null -> "already_asked"
@@ -314,43 +379,67 @@ internal class MeshControl(
             node.revoking -> "releasing"
             else -> null
         }
-        if (blocked != null) return log("reclaim_ignored", "why" to blocked)
+        if (blocked != null) {
+            log("reclaim_ignored", "why" to blocked)
+            return false
+        }
+        val choice = node.sessionMuted || muted == true
         when {
-            self == holder && !paused -> log("reclaim_ignored", "why" to "already_holder")
+            self == holder && !paused -> return false
             // Live is off, or nobody is listening: there is no one to ask, and no one to take it from.
             paused || gone -> {
-                val why = node.onPrepare?.invoke("", "")
+                val why = node.prepare("", "", choice)
                 if (why != null) {
                     refusal = why
                     log("reclaim_ignored", "why" to why)
                     node.publish("denied")
-                } else takeOver("claim")
+                    return false
+                } else takeOver("claim", choice)
             }
-            send(holder, "reclaim") -> {
+            else -> {
+                val request = uuid()
+                val stays = node.state.value.keepsMic(self)
+                if (!send(holder, "reclaim", "requestId" to request, "muted" to choice, "stay" to stays)) {
+                    log("reclaim_ignored", "why" to "holder_unreachable")
+                    node.publish("disconnected")
+                    return false
+                }
+                claimId = request
+                claimMuted = choice
                 log("reclaim", "from" to short(holder))
                 claim = scope.launch {
                     delay(16_000)
-                    claim = null
+                    clearClaim()
                     log("reclaim_timeout", "holder" to short(holder))
                     node.publish("timeout")
                 }
+                node.publish("")
             }
-            else -> log("reclaim_ignored", "why" to "holder_unreachable")
         }
+        return true
     }
 
     /** The holder answered a request for control in another way, by making this device the body. */
     fun claimAnswered() {
         if (claim == null) return
-        claim?.cancel()
-        claim = null
+        clearClaim()
         log("reclaim_answered", "how" to "body")
+        node.publish()
+    }
+
+    /** A screen-only claim can also be denied before a session starts. Release the local waiter. */
+    fun claimFailed(why: String) {
+        if (claim == null) return
+        clearClaim()
+        refusal = why
+        log("reclaim_failed", "why" to why)
+        node.publish("denied")
     }
 
     private fun valid(app: String, context: String) = app.length <= 80 && context.length <= 1500 &&
         app.none { it.code < 32 }
 
-    fun transfer(app: String, context: String, targetId: String?): Boolean {
+    fun transfer(app: String, context: String, targetId: String?, muted: Boolean? = null): Boolean {
         val to = targetId ?: node.members.singleOrNull()
         val blocked = when {
             to == null -> "no_single_target"
@@ -363,10 +452,11 @@ internal class MeshControl(
             log("transfer_refused_locally", "why" to blocked, "target" to short(to))
             return false
         }
-        return begin(checkNotNull(to), app, context)
+        return begin(checkNotNull(to), app, context, muted)
     }
 
-    private fun begin(to: String, app: String, context: String): Boolean {
+    private fun begin(to: String, app: String, context: String, choice: Boolean?, requestId: String = ""): Boolean {
+        val targetMuted = node.state.value.mutedAt(to)
         val blocked = when {
             busy -> "transfer_in_progress"
             fallback != null -> "transfer_in_progress"
@@ -374,15 +464,20 @@ internal class MeshControl(
             node.revoking -> "releasing"
             !valid(app, context) -> "invalid_request"
             to != self && to !in node.members -> "target_not_linked"
+            targetMuted == null && node.sessionMuted -> "upgrade"
+            targetMuted == false && node.sessionMuted && choice == null -> "confirm_mic"
+            targetMuted == true && choice == false -> "mic_changed"
             term >= Int.MAX_VALUE - 1 -> "term_exhausted"
             else -> null
         }
         if (blocked != null) {
             log("transfer_refused_locally", "why" to blocked, "target" to short(to))
+            if (blocked == "upgrade") node.publish("upgrade")
             return false
         }
+        val muted = targetMuted == true || choice == true
         if (to == self) {
-            val why = node.onPrepare?.let { it(app, context) } ?: "no_session".takeIf { node.onPrepare == null }
+            val why = node.prepare(app, context, muted)
             if (why != null) {
                 log("transfer_refused_locally", "why" to why, "target" to "self")
                 refusal = why
@@ -390,7 +485,7 @@ internal class MeshControl(
                 return false
             }
         }
-        val m = Move(uuid(), to, app, context, node.members.toMutableSet())
+        val m = Move(uuid(), to, app, context, node.members.toMutableSet(), muted, requestId)
         arm(m)
         refusal = ""
         log("transfer_begin", "target" to short(to), "app" to app.ifEmpty { null }, "context_chars" to context.length,
@@ -398,7 +493,11 @@ internal class MeshControl(
         node.publish("")
         for (peer in node.members) {
             val envelope = frame(if (to == peer) "prepare" else "watch", "id" to m.id, "target" to to)
-            if (to == peer) envelope.put("app", app).put("context", context)
+            if (to == peer) {
+                envelope.put("app", app).put("context", context)
+                    .put("muted", muted).put("fromMuted", node.sessionMuted)
+                if (requestId.isNotEmpty()) envelope.put("requestId", requestId)
+            }
             if (!node.send(peer, stamp(envelope))) {
                 if (peer == to) {
                     reject("disconnected")
@@ -418,7 +517,7 @@ internal class MeshControl(
         refusal = why
         log("transfer_rejected", "target" to short(m.target), "why" to reason, "detail" to why.ifEmpty { null }, "by" to short(by))
         node.publish(reason)
-        node.onRejected?.invoke(if (reason == "denied" && why.isNotEmpty()) "denied:$why" else reason)
+        if (reason != "cancelled") node.onRejected?.invoke(if (reason == "denied" && why.isNotEmpty()) "denied:$why" else reason)
     }
 
     private fun offer(from: String, msg: JSONObject, target: Boolean) {
@@ -427,21 +526,34 @@ internal class MeshControl(
         if (holder != from || !validUuid(id) || (to == self) != target) return
         val app = if (target) msg.getString("app") else ""
         val context = if (target) msg.getString("context") else ""
+        val requestId = msg.optString("requestId")
+        val proposed = msg.opt("muted") as? Boolean
+        val source = msg.opt("fromMuted") as? Boolean
+        val known = node.state.value.mutedAt(from)
+        // Before the additive v3 fields, a passive recipient cannot know whether a microphone was live.
+        // Let an older sender transfer the screen without ever opening a microphone.
+        val muted = node.sessionMuted || source == null || known == null || proposed != false
         val why = when {
+            !validId(to) || paused -> "invalid_request"
+            target && requestId.isNotEmpty() && !requested(requestId) -> "cancelled"
             busy -> "transfer_in_progress"
             node.revoking -> "releasing"
             !valid(app, context) -> "invalid_request"
             !target -> null
-            node.onPrepare == null -> "no_session"
-            else -> node.onPrepare?.invoke(app, context)
+            proposed == false && node.sessionMuted -> "mic_changed"
+            source != null && known != null && source != known -> "mic_changed"
+            claimMuted == true && !muted -> "mic_changed"
+            else -> node.prepare(app, context, muted)
         }
         val ok = why == null
         log(if (target) "prepare_received" else "watch_received", "from" to short(from), "target" to short(to),
             "app" to app.ifEmpty { null }, "context_chars" to context.length.takeIf { target }, "ok" to ok, "why" to why)
-        if (ok) arm(Move(id, to, app, context))
-        else if (target) {
-            claim?.cancel()
-            claim = null
+        if (ok) {
+            val lostRace = !target && claim != null
+            arm(Move(id, to, app, context, muted = muted, requestId = requestId))
+            node.publish(if (lostRace) "busy" else "")
+        } else if (target && why != "cancelled") {
+            clearClaim()
             refusal = why.orEmpty()
             node.publish("denied")
         }
@@ -457,7 +569,7 @@ internal class MeshControl(
             "still_waiting" to m.waiting.size)
         if (!msg.optBoolean("ok")) {
             // Only the device that would take over can refuse. A witness that is busy is told the outcome anyway.
-            if (from == m.target) return reject("denied", detail.ifEmpty { "target_declined" }, from)
+            if (from == m.target) return reject(if (detail == "cancelled") detail else "denied", detail.ifEmpty { "target_declined" }, from)
         }
         proceed(m)
     }
@@ -465,30 +577,33 @@ internal class MeshControl(
     /** Everyone still linked has answered: let go here, then commit. */
     private fun proceed(m: Move) {
         if (move !== m || m.releasing || m.waiting.isNotEmpty()) return
+        val restore = node.previousScreen()
         m.releasing = true
         node.publish("")
         if (paused) commit(m) else node.revoke { safe ->
             if (move === m) {
                 when {
                     !safe -> stop("unavailable")
-                    m.target != self && m.target !in node.members -> {
-                        // The target left while this device was letting go. It still holds, so it listens again.
-                        reject("disconnected")
+                    m.cancelled || (m.target != self && m.target !in node.members) -> {
+                        // No COMMIT was sent. Reopen only the original session, with its original choice.
+                        reject(if (m.cancelled) "cancelled" else "disconnected")
+                        restoreScreen = restore
                         owing = true
                         expectListening()
                         node.onHost?.invoke("", "")
                     }
-                    else -> commit(m)
+                    else -> commit(m, restore)
                 }
             }
         }
     }
 
-    private fun commit(m: Move) {
+    private fun commit(m: Move, restore: (() -> Unit)? = null) {
         val was = holder
         clear()
         term++
         holder = m.target
+        startingMuted = m.muted.takeIf { holder == self }
         paused = false
         if (was != holder) previous = was
         viaTakeover = false
@@ -500,7 +615,7 @@ internal class MeshControl(
         log("commit", "from" to short(was), "to" to short(holder))
         dropFallback()
         if (holder != self) {
-            val f = Fallback(m.id, term, holder)
+            val f = Fallback(m.id, term, holder, restore)
             fallback = f
             f.timer = scope.launch {
                 delay(node.timing.confirmMs)
@@ -527,6 +642,7 @@ internal class MeshControl(
         previous = holder
         term++
         holder = self
+        startingMuted = null
         paused = false
         viaTakeover = false
         unreadyHolder = ""
@@ -534,6 +650,7 @@ internal class MeshControl(
         receiptFrom = ""
         refusal = why
         // Like a commit, a revert carries the term it begins.
+        restoreScreen = f.restore
         for (peer in node.members) send(peer, "revert", "id" to f.id, "why" to why)
         owing = true
         node.publish("reverted")
@@ -557,6 +674,7 @@ internal class MeshControl(
         holder = from
         term++
         owing = false
+        startingMuted = null
         viaTakeover = false
         unreadyHolder = ""
         declined = false
@@ -589,21 +707,31 @@ internal class MeshControl(
         }
     }
 
-    /** This device holds control and its session is hearing the user. */
+    /** The holder's session is ready. A deliberately muted session is also ready. */
     fun listening() {
-        if (holder != self || paused) return
+        if (!acting) return
         giveUp?.cancel()
         giveUp = null
         if (owing) log("listening")
+        val applied = startingMuted
+        val restore = restoreScreen
+        restoreScreen = null
+        if (owing && applied != null) node.remember(applied)
+        startingMuted = null
         owing = false
-        for (peer in node.members) send(peer, "listening")
+        readyTerm = term
+        for (peer in node.members) send(peer, "listening", "muted" to node.sessionMuted)
         node.publish()
+        if (applied != null) node.announce()
+        restore?.invoke()
     }
 
     /** This device holds control and cannot listen. Somebody else has to, or Live ends. */
     fun unready(why: String) {
         if (holder != self || paused) return
+        restoreScreen = null
         owing = false
+        startingMuted = null
         declined = true
         log("unready", "why" to why, "previous" to short(previous))
         refusal = why
@@ -632,9 +760,10 @@ internal class MeshControl(
                     // Two successors in one term: the one that sorts first keeps it.
                     (mine && viaTakeover && successionOrder.compare(from, self) < 0) ||
                         (!mine && viaTakeover && successionOrder.compare(from, holder) < 0))
-                mine && !owing && successionOrder.compare(from, self) > 0 -> {
+                mine && acting && !owing && successionOrder.compare(from, self) > 0 -> {
                     // This device is listening. Say so with a newer term rather than leave two listeners.
                     term = epoch + 1
+                    readyTerm = term
                     viaTakeover = true
                     log("takeover_reasserted", "over" to short(from))
                     val envelope = stamp(frame("commit", "id" to uuid(), "target" to self, "takeover" to true))
@@ -663,6 +792,7 @@ internal class MeshControl(
         term++
         if (holder != m.target) previous = holder
         holder = m.target
+        startingMuted = m.muted.takeIf { holder == self }
         paused = false
         viaTakeover = false
         unreadyHolder = ""
@@ -700,29 +830,49 @@ internal class MeshControl(
         if (msg.optInt("epoch") != term) return
         when (type) {
             "reclaim" -> if (self == holder) {
-                // A phone that wants to be the one in use becomes the body. Control only moves when that is not possible.
-                when (node.body.switchTo(from, "", "")) {
-                    true -> Unit
-                    false -> send(from, "busy")
-                    null -> if (!begin(from, "", "")) send(from, "busy")
+                val requestId = msg.optString("requestId")
+                if (requestId.isNotEmpty() && !validUuid(requestId)) return
+                val requested = msg.opt("muted") as? Boolean
+                val keep = node.state.value.keepsMic(from)
+                val accepted = when {
+                    node.state.value.confirmationId.isNotEmpty() || node.body.asking -> false
+                    // Never substitute a full microphone handoff for a screen-only request.
+                    msg.opt("stay") == true && !keep -> false
+                    keep && msg.opt("stay") != false -> node.body.switchTo(from, "", "", requestId) == true
+                    node.sessionMuted && requested == null && node.state.value.mutedAt(from) != true -> false
+                    else -> begin(from, "", "", requested, requestId)
                 }
+                if (!accepted) send(from, "busy", "requestId" to requestId)
             }
-            "busy" -> if (holder == from && claim != null) {
-                claim?.cancel()
-                claim = null
+            "busy" -> if (holder == from && claim != null && (!msg.has("requestId") || requested(msg.optString("requestId")))) {
+                clearClaim()
                 log("reclaim_busy", "holder" to short(from))
                 node.publish("busy")
             }
             "prepare", "watch" -> offer(from, msg, type == "prepare")
             "ready" -> acknowledge(from, msg)
-            "abort" -> if (from == holder && move?.id == msg.optString("id")) {
-                clear()
-                log("abort_received", "from" to short(from), "why" to msg.optString("error"))
-                node.publish(msg.optString("error"))
+            "abort" -> {
+                val m = move
+                if (m == null) {
+                    if (holder == self && msg.optString("error") == "cancelled") {
+                        node.body.cancelRequest(from, msg.optString("requestId"))
+                    }
+                    return
+                }
+                if (from == holder && m.id == msg.optString("id")) {
+                    clear()
+                    log("abort_received", "from" to short(from), "why" to msg.optString("error"))
+                    node.publish(msg.optString("error"))
+                } else if (holder == self && from == m.target && msg.optString("error") == "cancelled" &&
+                    (m.id == msg.optString("id") || m.requestId.isNotEmpty() && m.requestId == msg.optString("requestId"))) {
+                    cancel()
+                }
             }
             "listening" -> if (from == holder && !paused) {
+                readyTerm = term
                 unreadyHolder = ""
-        declined = false
+                declined = false
+                (msg.opt("muted") as? Boolean)?.let { node.heard(from, it) }
                 succession?.cancel()
                 succession = null
                 val released = fallback?.target == from

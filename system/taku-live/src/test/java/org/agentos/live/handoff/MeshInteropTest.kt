@@ -2,10 +2,13 @@ package org.agentos.live.handoff
 
 import java.io.File
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -40,8 +43,9 @@ class MeshInteropTest {
     }
 
     private class Phone(index: Int, val name: String) {
+        val platform = PhoneTestPlatform("192.168.12.${index + 10}")
         val node = HandoffNode(
-            PhoneTestPlatform("192.168.12.${index + 10}"),
+            platform,
             timing = HandoffNode.Timing(confirmMs = 700, successionMs = 300, staggerMs = 400, graceMs = 900),
         )
         val state get() = node.state.value
@@ -56,14 +60,19 @@ class MeshInteropTest {
     private suspend fun exercise(folder: File, trial: String) {
         val a = Phone(0, "WP500 Ultra")
         val b = Phone(1, "Pixel 9")
-        val phones = listOf(a, b)
+        val c = Phone(2, "Pixel 9")
+        val phones = mutableListOf(a, b)
         var split = false
         fun file(key: String) = File(folder, "$trial.$key")
         fun mac() = runCatching { JSONObject(file("json").readText()) }.getOrDefault(JSONObject())
         fun describe() = "$trial ${phones.map { "${it.name}=${it.state}/${it.state.ownerId.take(4)}/${it.state.selfSlot}" }} mac=${mac()}"
         suspend fun waitFor(label: String, ms: Int = 20_000, ready: () -> Boolean) {
             repeat(ms / 10) {
-                val acting = phones.count { it.state.enabled && it.state.role != "waiting" && it.node.canAct } +
+                // A new body can prepare its view, but receives no model actions until the holder lends it the link.
+                val acting = phones.count { p ->
+                    p.state.enabled && p.state.role != "waiting" && p.node.canAct &&
+                        (p.state.role == "host" || phones.any { it.state.role == "host" && it.state.bodyId == p.id })
+                } +
                     (if (mac().optString("role") == "host") 1 else 0)
                 if (!split) check(acting <= 1) { "two holders at $label: ${describe()}" }
                 if (ready()) return
@@ -99,7 +108,7 @@ class MeshInteropTest {
         }
         fun slots(among: List<Phone> = phones) = among.map { it.state.selfSlot } + mac().optInt("selfSlot", -1)
         try {
-            for (phone in phones) with(phone) {
+            for (phone in phones + c) with(phone) {
                 node.onRevoke = { check(!node.canAct) }
                 node.onPrepare = { app, _ -> "app_not_found".takeUnless { app == "Camera" || app.isEmpty() } }
                 node.onHost = { app, context ->
@@ -195,6 +204,11 @@ class MeshInteropTest {
             split = true // B is alone and does not know it.
             b.node.cut(a.id)
             b.node.cut(MAC_ID)
+            if (trial == "phones") {
+                // B has no links left, but its manually paired desktop is still eligible for retries.
+                assertTrue(b.state.reconnecting && b.state.connectionOngoing)
+                assertFalse(b.state.connected || b.state.connecting)
+            }
             held(MAC_ID, among = listOf(a), label = "Mac succeeds the lost phone")
             assertEquals("takeover", mac().getJSONArray("causes").let { it.getString(it.length() - 1) })
             b.node.disable()
@@ -241,11 +255,110 @@ class MeshInteropTest {
             a.node.reclaim()
             held(a.id, label = "reclaimed from the Mac")
 
+            // 10. The native UI can preview a destination on either side of the protocol.
+            // A cancelled decision is local only, and must not start a desktop session.
+            command("mute:off")
+            a.node.setMuted(true)
+            waitFor("desktop sees muted A and advertises its choice") {
+                mac().opt("ownerMuted") == true && a.state.mutedAt(MAC_ID) == false
+            }
+            assertTrue(a.node.transfer(targetId = MAC_ID))
+            assertEquals(MAC_ID, a.state.confirmationTargetId)
+            val discarded = a.state.confirmationId
+            assertTrue(a.node.cancel())
+            assertFalse(a.node.confirm(false, discarded))
+            held(a.id, label = "cancelling preserves A")
+
+            // The desktop chooses to stay muted. A phone can then explicitly take the microphone.
+            command("claim:muted")
+            held(MAC_ID, label = "desktop takes over muted")
+            waitFor("muted desktop reported to both phones") {
+                mac().opt("selfMuted") == true && phones.all { it.state.ownerMuted == true }
+            }
+            b.node.reclaim()
+            assertEquals(b.id, b.state.confirmationTargetId)
+            assertTrue(b.node.confirm(false, b.state.confirmationId))
+            held(b.id, label = "B confirms listening")
+            waitFor("desktop observes B listening") { mac().opt("ownerMuted") == false }
+            assertFalse(b.state.selfMuted)
+
+            // And the same confirmations in the other direction.
+            command("mute:off")
+            b.node.setMuted(true)
+            waitFor("B mute reaches the desktop") {
+                mac().opt("ownerMuted") == true && b.state.mutedAt(MAC_ID) == false
+            }
+            command("claim:listen")
+            held(MAC_ID, label = "desktop explicitly listens")
+            waitFor("desktop microphone on") { phones.all { it.state.ownerMuted == false } }
+            a.node.setMuted(false)
+            command("mute:on")
+            waitFor("A sees the desktop mute") { a.state.ownerMuted == true }
+            assertFalse(a.node.requestClaim())
+            assertTrue(a.node.confirm(true, a.state.confirmationId))
+            held(a.id, label = "A takes control silently")
+            waitFor("A's confirmed mute reaches everyone") {
+                a.state.selfMuted && b.state.ownerMuted == true && mac().opt("ownerMuted") == true
+            }
+
+            // 11. C scans a standby phone. It learns the existing holder's ready and mute state
+            // from the live mesh, without needing a replay of the original acknowledgement.
+            phones += c
+            scan(b, c)
+            meshed(3)
+            held(a.id, label = "third phone joins while A holds control")
+            waitFor("four stable device numbers and ready state") {
+                slots().sorted() == listOf(0, 1, 2, 3) &&
+                    phones.all { it.state.listening && it.state.ownerMuted == true }
+            }
+            val agreed = slots()
+            // No microphone, GPU or model is used. Only the model connection is a stand-in.
+            val service = BodyTest.Service()
+            val scope = CoroutineScope(currentCoroutineContext())
+            for (phone in listOf(b, c)) {
+                phone.node.body.onPrepare = { null }
+                phone.node.body.onStart = { client ->
+                    scope.launch { check(client.connect(560, 1264) == null) }
+                    true
+                }
+            }
+            a.node.body.attach(service)
+            waitFor("shared connection available") { phones.all { it.state.keepsMic(it.id) } }
+            fun seesBody(id: String) = phones.all { it.state.ownerId == a.id && it.state.bodyId == id } &&
+                mac().optString("ownerId") == a.id && mac().optString("bodyId") == id
+            assertTrue(a.node.transfer(targetId = b.id))
+            waitFor("desktop sees B operated with A still muted") { seesBody(b.id) }
+            assertTrue(b.node.transfer(targetId = c.id))
+            waitFor("desktop sees C operated with A still muted") { seesBody(c.id) }
+            assertTrue(c.node.transfer(targetId = a.id))
+            waitFor("operation returns to A") { seesBody("") }
+            a.node.body.detach(service)
+            waitFor("next handoff will move the microphone") { !c.state.keepsMic(c.id) }
+
+            // Full handoff through all four endpoints, with the identical phone names still distinct.
+            c.node.reclaim()
+            assertTrue(c.node.confirm(true, c.state.confirmationId))
+            held(c.id, label = "third phone takes the muted turn")
+            command("claim:muted")
+            held(MAC_ID, label = "desktop reclaims from the third phone")
+            command("transfer:${b.id}")
+            held(b.id, label = "desktop chooses the other identically named phone")
+            assertTrue(b.node.transfer(targetId = a.id))
+            held(a.id, label = "turn returns to A")
+            assertEquals(agreed, slots())
+            assertTrue(phones.all { it.state.selfMuted })
+
             command("done")
-            waitFor("Mac departure") { phones.all { it.state.peers.size == 1 && it.state.meshReady } }
+            waitFor("Mac departure") { phones.all { it.state.peers.size == 2 && it.state.meshReady } }
+            // B explicitly left twice and returned on one-use introductions, which must not be saved.
+            if (trial == "mac") assertTrue("a saved desktop keeps reconnecting", a.state.reconnecting)
+            assertFalse("an introduction is not a saved credential", b.state.reconnecting || c.state.reconnecting)
             assertTrue("An idle Mac leaving must not stop the phones", phones.all { it.state.ownerId == a.id })
         } finally {
             phones.forEach { it.node.disable() }
+            // The TLS read thread dispatches onClosed after releasing its key. Drain it before resetMain.
+            withTimeout(20_000) { while (phones.any { it.platform.activeKeys.get() > 0 }) delay(10) }
+            delay(100)
         }
     }
 }

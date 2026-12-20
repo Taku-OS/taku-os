@@ -3,6 +3,7 @@ package org.agentos.live.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -44,7 +47,8 @@ import org.agentos.live.data.SettingsSnapshot
 import org.agentos.live.data.SpeechVoice
 import org.agentos.live.data.Spending
 import org.agentos.live.data.ThemeMode
-import org.agentos.live.handoff.HANDOFF_TITLE
+import org.agentos.agent.home.R
+import org.agentos.live.handoff.switching
 import org.agentos.live.local.LocalEndpoint
 import org.agentos.live.recording.RecordingFile
 import org.agentos.live.recording.RecordingState
@@ -85,20 +89,13 @@ internal fun TakuLiveSettingsPanel(
         ) {
             Row(Modifier.fillMaxWidth().padding(vertical = TakuSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
                 GlyphButton(TakuIcons.Back, "返回", actions::closeSettings, size = 24.dp)
-                PanelText("设置", TakuTheme.type.headingLg, Modifier.padding(start = TakuSpacing.xs))
+                PanelText("Taku Live", TakuTheme.type.headingLg, Modifier.padding(start = TakuSpacing.xs))
             }
             Column(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = TakuSpacing.sm, bottom = TakuSpacing.xl),
                 verticalArrangement = Arrangement.spacedBy(TakuSpacing.xl),
             ) {
-                Group {
-                    PanelRow(
-                        HANDOFF_TITLE,
-                        detail = "一个开关：和已配对的手机、Mac 保持连接，谁拿到控制权谁聆听",
-                        value = if (!settings.continuity) "已关闭" else state.handoffLabel.takeUnless { it == HANDOFF_TITLE } ?: "已开启",
-                        onClick = actions::openHandoff,
-                    ) { Disclosure(open = false) }
-                }
+                DeviceSettings(state, actions)
                 Backend(state, actions)
                 Group("开始", footnote = longPressNotice(settings.backend) + if (settings.liveMic) "" else "需要先打开麦克风。") {
                     SwitchRow("麦克风", settings.liveMic, actions::setLiveMic, detail = if (settings.liveMic) null else "关闭时仍可打字，或用系统听写")
@@ -131,6 +128,62 @@ internal fun TakuLiveSettingsPanel(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DeviceSettings(state: PanelState, actions: PanelActions) {
+    val group = state.group
+    val settings = state.settings
+    Group(
+        stringResource(R.string.live_handoff_handoff),
+        footnote = if (settings.continuity) stringResource(
+            if (settings.singleSession) R.string.live_handoff_mode_hint else R.string.live_handoff_move_hint,
+        ) else null,
+    ) {
+        PanelRow(
+            stringResource(R.string.live_handoff_paired),
+            detail = stringResource(R.string.live_handoff_handoff_summary),
+            value = stringResource(when {
+                !settings.continuity -> R.string.live_handoff_handoff_off
+                group.connected -> R.string.live_handoff_handoff_on
+                group.reconnecting -> R.string.live_handoff_reconnecting
+                else -> R.string.live_handoff_handoff_ready
+            }),
+            onClick = actions::openHandoff,
+        ) { Disclosure(open = false) }
+        if (settings.continuity) {
+            Hairline()
+            val title = stringResource(R.string.live_handoff_phone_handoff)
+            val options = listOf(true to stringResource(R.string.live_handoff_keep_mic), false to stringResource(R.string.live_handoff_move_mic))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (maxWidth < 268.dp * LocalDensity.current.fontScale) {
+                    Column(Modifier.fillMaxWidth().selectableGroup()) {
+                        PanelText(title, TakuTheme.type.bodyLgMedium, Modifier.padding(TakuSpacing.lg))
+                        for ((value, label) in options) {
+                            OptionRow(label, settings.singleSession == value) { actions.setSingleSession(value) }
+                        }
+                    }
+                } else {
+                    ChoiceRow(title, options, settings.singleSession, actions::setSingleSession)
+                }
+            }
+            Hairline()
+            val muteTitle = stringResource(R.string.live_handoff_mute_preference)
+            if (state.session.active || group.switching || group.confirmationId.isNotEmpty()) {
+                PanelRow(muteTitle, detail = stringResource(R.string.live_handoff_mic_preference_live),
+                    value = stringResource(if (settings.handoffMuted) R.string.live_handoff_status_muted else R.string.live_handoff_mic_on))
+            } else {
+                SwitchRow(muteTitle, settings.handoffMuted, actions::setHandoffMuted,
+                    detail = stringResource(R.string.live_handoff_mic_preference_hint))
+            }
+            Hairline()
+            PanelRow(
+                stringResource(R.string.live_handoff_mic_access),
+                value = stringResource(if (state.micPermission) R.string.live_handoff_allowed else R.string.live_handoff_ask),
+                onClick = actions::openMicAccess,
+            ) { Disclosure(open = false) }
         }
     }
 }

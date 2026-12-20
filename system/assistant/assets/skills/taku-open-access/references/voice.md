@@ -370,11 +370,11 @@ The user must personally enable **Taku Live** in Android Accessibility
 settings. Each session needs the user's confirmation in the panel, or a physical
 long press of the power button after the user turned on **长按电源键直接开始**
 (`longPressStart`, off by default) on the phone. Opening the panel only brings
-it forward. IPC cannot grant access or sign in, and it starts no session and no
-audio capture, with one exception the user switches on: with **多设备接续**
-(`continuity`, off by default) this phone may be handed control by a paired
-device or by `reclaim` below, and then starts listening by itself. An assistant
-launch by an app or a shell command never starts one.
+it forward. IPC cannot grant access or sign in. An ordinary assistant launch
+by an app or a shell command cannot start Live. If the user enabled
+**跨设备交接** (`continuity`), a trusted group member can hand this phone an
+operation or an authorized Agent can request `reclaim`. Either can start a
+session on an unlocked phone, subject to the handoff and mic rules below.
 Status never returns a credential, raw screen frame or input command. Only the
 dedicated handoff invitation operation below returns a temporary pairing code.
 These methods cannot submit prompts or issue taps, swipes or text input.
@@ -393,47 +393,53 @@ taku_call "$A" assistant/taku-live-set-mic '{"sessionId":"SESSION_ID","muted":tr
 taku_call "$A" assistant/taku-live-stop '{"sessionId":"SESSION_ID"}'
 ```
 
-### 多设备接续 (handoff on the local network)
+### 跨设备交接 (handoff on the local network)
 
-Several of the user's devices form one group on the same LAN: up to four,
-including at most one Mac. Exactly one of them holds control. **The holder is
-the device that listens and acts**, with its own microphone and speaker. No
-sound travels between devices. The others stay linked and silent.
+Up to four trusted devices on one LAN can form a group, including at most
+one computer. A single device holds the model session. The orange pointer
+identifies the screen being operated. The mic line identifies where to speak
+or says that the mic is muted. A phone can have the pointer while another
+phone holds the mic. Audio is never forwarded between devices.
 
-One switch governs all of it: **多设备接续** in the Taku Live settings and at
-the top of the devices dialog, `continuity` in `taku-live-get` and
-`taku-live-configure`. Off by default. On means: this phone may pair, stays
-linked in the background, looks for its remembered Mac again after a restart,
-and may be handed control at any time, after which it starts its own Live
-session. Off leaves the group. An Agent may switch it off at any time, and on
-only after the user switched it on once on the phone (`continuityConsent`),
-otherwise `CONSENT_REQUIRED`. There is no per-session standby to join any more
-and no microphone forwarding to agree to.
+Open Taku Live for the switch card. Tap a destination on the operated phone
+or **在这台手机继续** on a waiting phone. The row previews the mic after
+the switch. Opening the local panel pauses this phone's capture. Use
+**继续共享** to return to the app, including during a pending handoff.
+Ending Live stops the whole group and leaves its links in place.
 
-To pair, switch it on, then choose **显示本机二维码** on a phone or **添加设备**
-on the Mac, and on the new device **扫描手机或 Mac 的二维码**. A new device
-scans one member and is connected to all of them. End Live on the phone doing
-the pairing first. Phone-to-phone pairings last as long as the app process;
-only the Mac pairing is stored.
+Use **跨设备交接** on the unpaired panel, or **设置 → 跨设备交接 → 已配对设备**
+for enrollment. The switch (`continuity`) is off by default. The user must
+turn it on here once before an Agent may enable it (`continuityConsent`,
+otherwise `CONSENT_REQUIRED`). Turning it off leaves the group. With the
+switch on, the phone keeps its links in the background and looks for a saved
+computer on restart. Pairing alone does not start capture.
 
-Every member has a number, 0 to 3, shown wherever the device is named. The
-device that showed the first code is 0, the one that scanned it is 1, and each
-newcomer gets the lowest free number. Numbers do not change when someone
-leaves. The user switches by saying 切到 1 号, by **切到本机** on the device
-that should listen, or by a long press of its power button.
+End Live before adding a device. Choose **显示本机二维码** on any phone in
+the group or add a device on the computer. Choose **扫描配对码** on the new
+phone and confirm the connection. Joining one member connects the newcomer
+to the others. Phone pairings last for the app process. A supported computer
+pairing is saved encrypted. Device numbers 0–3 distinguish identical phones
+and stay fixed while connected. Members receive the lowest free number.
+Always use a fresh device ID for commands, never a name or a list index.
 
-Between phones the group keeps one connection to the model. The phone that holds control
-(`ownerId`) is the only one that connects, listens and speaks. A switch to another phone
-only changes which phone the model sees and operates: `handoff.bodyId` and `bodySlot` name
-it, and are empty and `-1` while the holder operates itself. On the operated phone `bodyId`
-equals `selfId`, its `role` stays `standby`, `quiet.code` is `BODY`, and its Live session
-has `mode` `body` in the session log. `transfer` to a phone, `reclaim` on a standby phone and
-"切到 N 号" all move the body. `reclaim` on the holder brings it back. A body that locks, ends
-its session or drops off the network falls back to the holder. A transfer to or from the Mac
-moves control itself and connects again, as before. `singleSession` (default `true`, read in
-`taku-live-get`, set with `taku_call "$A" assistant/taku-live-configure '{"singleSession":false}'`)
-restores a control transfer with a new connection for every switch between phones. It has no
-row in the panel and needs no consent.
+In **设置 → 跨设备交接 → 手机间交接**, choose one of two policies.
+
+- **只换操作** (`singleSession: true`, default). If both phones support and
+  select this mode and the holder can keep the session, the original phone
+  keeps the model connection, speaker and mic. The other phone supplies
+  its screen and executes actions. Its session log has `mode` `body`.
+  A locked or disconnected screen returns operation to the holder.
+- **收音一起换** (`singleSession: false`). The target starts its own session
+  and uses its own mic preference. Switching to or from the computer also
+  uses this path. Check `keepsMic` for the actual route before requesting it.
+
+Each device remembers its own mute choice. A transition from muted to
+an open mic requires a new choice. The user can enable that mic, keep the
+switch muted, or cancel. A remembered setting never grants system permission.
+In `assistant/taku-live-get`, `result.handoffMuted` is this phone's saved
+preference. `result.liveMic` and `result.micPermission` describe the Live
+setting and Android access. `result.micMuted` can also indicate a temporary
+pause while the panel is in front.
 
 Read `result.handoff` from `assistant/taku-live-get`:
 
@@ -442,10 +448,18 @@ Read `result.handoff` from `assistant/taku-live-get`:
 | `continuity`, `continuityConsent` | The switch, and whether the user ever switched it on here. |
 | `enabled`, `connected`, `connecting`, `inviting`, `saved` | Group membership, links, pairing in progress, and whether a Mac pairing is stored. |
 | `selfId`, `selfName`, `selfSlot` | This phone. `selfSlot` is its number, -1 while it has none. |
-| `peers[]` | Each linked device's `id`, `name` and `slot`. |
+| `peers[]` | Each linked device's `id`, `name`, `slot`, `muted` (null if unknown) and `keepsMic` for a switch to it. |
+| `operatedId` | Screen with the confirmed pointer. Empty before the session is ready or while paused. |
+| `bodyId`, `bodySlot` | Another phone being operated by the holder. Empty and -1 when the holder operates itself. |
+| `selfMuted`, `ownerMuted` | Local mic preference and the holder's mute state. Unknown is null. |
+| `keepsMic` | Whether switching back to this phone keeps the current mic. |
+| `listening` | The holder has acknowledged readiness. This includes a ready, muted session. |
+| `pendingTargetId`, `canCancel` | A switch in progress and whether it can still be cancelled. |
+| `confirmationTargetId`, `confirmationId` | Target and unique pending mic decision. Both clear when it ends. |
+| `reconnecting` | The link is being restored. |
 | `ownerId` | The holder. Empty while Live is off (`paused`) or this phone has no group. |
 | `role` | `off`, `waiting` (no group yet), `host` (this phone holds control), `standby` (another device does), `transferring` (control is moving, or the holder is lost and being replaced), `paused` (Live is off for the group). |
-| `takingOver` | This phone holds control and its session does not hear the user yet. |
+| `takingOver` | This phone holds control and its session has yet to confirm readiness. |
 | `holderLost` | The holder is unreachable, or said it cannot listen. A member is about to take over. |
 | `waitingForHandoff` | This phone's session is waiting: for control it asked for, or to hear that the device it handed to is listening. |
 | `meshReady` | Every pair of members is linked. Informational: nothing waits for it. |
@@ -456,30 +470,32 @@ Removed with control v3: `relayRequested`, `relayAllowed`, the `mic` argument,
 the `standby` action, the `uncertain` error and the `STANDBY`,
 `STANDBY_NOT_JOINED`, `RELAYING`, `UNCERTAIN` and `MESH_INCOMPLETE` codes.
 
-Three rules keep somebody listening:
+Recovery and stop follow three rules.
 
-1. A device that is given control has to say that it hears the user. If it
+1. A device that is given control must confirm readiness, even when muted. If it
    says it cannot, stays silent for 12 seconds or drops off the network, the
-   previous holder takes control back and listens again (`error` `reverted`,
+   previous holder takes control back (`error` `reverted`,
    `refusal` the reason).
 2. If the holder disappears, or its session breaks, the previous holder takes
    over after 3 seconds, otherwise the remaining members in id order, the Mac
-   last. A member that cannot listen itself is skipped.
+   last. An unavailable member is skipped.
 3. A stop ends Live for the whole group and changes nothing else. Starting
    Live on any member afterwards makes that member the holder.
 
 To learn why a phone does not react when spoken to, read `result.handoff.quiet`.
 `code` is one of the values below and `detail` is the sentence the phone itself
-shows. The panel, the notifications and this call use the same computation.
+shows. The card and notifications summarize these states.
 
 | `code` | Meaning |
 | --- | --- |
 | `OK` | This phone is listening. |
 | `OFF` | No group and no Live session. |
 | `HOST_IDLE` | This phone holds control, but Live is not running on it. |
-| `NOT_HOST` | Another device is listening. This phone does not. |
-| `TAKING_OVER` | This phone was given control and is starting to listen. |
-| `HANDING_OFF` | This phone gave control away and waits to hear that the other device listens. It takes control back if not. |
+| `NOT_HOST` | The mic belongs to another device. Check `ownerMuted` before asking the user to speak. |
+| `BODY` | This phone is being operated. The holder retains its mic choice. |
+| `CONFIRM_MIC` | Awaiting the user's choice before a mic could open. |
+| `TAKING_OVER` | This phone was given control and is starting its session. |
+| `HANDING_OFF` | This phone is waiting for the new holder to confirm readiness. |
 | `HOLDER_LOST` | The holder is unreachable. Another member is taking over. |
 | `TRANSFERRING` | Control is moving. |
 | `PAUSED` | Live is off for the group. `detail` names the cause. Start on any member to continue. |
@@ -487,6 +503,10 @@ shows. The panel, the notifications and this call use the same computation.
 | `LOCKED` | The screen is locked or off. |
 | `PANEL_FOREGROUND` | The Taku Live panel is in front, which pauses sharing and the microphone. |
 | `MIC_MUTED` | The user muted the microphone. |
+
+A cancelled switch leaves the previous state in place. If `refusal` or `error`
+is `mic_changed`, refresh the preview and ask again. Never replay a previous
+confirmation after a timeout, reconnect, cancellation or preference change.
 
 `error` is `denied` after a declined transfer or claim, `reverted` when control
 came back because the other device could not listen, `unready` when Live ended
@@ -536,6 +556,8 @@ Use each command independently. While Live is active, include the current
 
 ```sh
 taku_call "$A" assistant/taku-live-configure '{"continuity":true}'
+taku_call "$A" assistant/taku-live-configure '{"singleSession":false}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"mutePreference","muted":true}'
 taku_call "$A" assistant/taku-live-handoff '{"action":"panel"}'
 taku_call "$A" assistant/taku-live-handoff '{"action":"invite"}'
 taku_call "$A" assistant/taku-live-handoff '{"action":"getInvite"}'
@@ -544,6 +566,9 @@ taku_call "$A" assistant/taku-live-handoff '{"action":"pair","code":"ONE_TIME_CO
 taku_call "$A" assistant/taku-live-handoff '{"action":"connect"}'
 taku_call "$A" assistant/taku-live-handoff '{"action":"transfer","targetId":"DEVICE_ID","sessionId":"SESSION_ID"}'
 taku_call "$A" assistant/taku-live-handoff '{"action":"reclaim"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"confirm","targetId":"DEVICE_ID","confirmationId":"DECISION_ID","muted":true,"sessionId":"SESSION_ID"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"cancel","confirmationId":"DECISION_ID","sessionId":"SESSION_ID"}'
+taku_call "$A" assistant/taku-live-handoff '{"action":"cancel","sessionId":"SESSION_ID"}'
 taku_call "$A" assistant/taku-live-handoff '{"action":"stop","sessionId":"SESSION_ID"}'
 taku_call "$A" assistant/taku-live-handoff '{"action":"disconnect"}'
 taku_call "$A" assistant/taku-live-handoff '{"action":"forget"}'
@@ -557,15 +582,29 @@ chat. Prefer the secure QR panel. `cancelInvite` leaves other links intact.
 by the authenticated Mac. Temporary phone invitations are never saved. Pairing
 needs `continuity` on, otherwise `PAIRING_REQUIRED`.
 
-`transfer` hands control from this phone, which must hold it, to `targetId`
-from a fresh read. The target refuses, with a reason, unless it is unlocked,
-has `continuity` on and could start a Live session with its microphone. The
-only app a phone opens for another device is the system Camera. `reclaim` is
-the user's 切到本机: it starts Live on this unlocked phone, which then asks the
-holder for control, or simply takes it when Live is off or the holder is gone.
-`HANDOFF` as `pauseReason` means this phone's session does not hold control.
+`panel` opens enrollment. Use `assistant/taku-live-open` for the main card.
+`mutePreference` sets a boolean preference on this unlocked phone while idle.
+During a session use the mic command on the holder. Only enable a mic at
+the user's express request.
 
-Read again after a transfer or reclaim to verify the role. `stop` ends Live for
+`transfer` uses a `targetId` from a fresh read. It can be requested on the
+holder or the currently operated phone. The latter asks its holder to make
+the switch. `reclaim` requests operation here. A holder operating another
+phone can bring the screen back without changing its mic. A waiting phone
+can request a switch or start a paused group. `HANDOFF` as `pauseReason`
+means the local session does not hold control. A target must be unlocked,
+enrolled and able to start the requested kind of session. Only a session that
+needs the mic checks mic access. The only app a phone opens directly for
+another device through the handoff request is the system Camera.
+
+Read again after any switch request. When `confirmationId` is present,
+wait for the user. Use `confirm` with that exact ID, `confirmationTargetId`
+as `targetId` and a boolean `muted`. `true` keeps this switch muted. Use
+`false` only if the user expressly chose to enable the target mic. To
+decline, send `cancel` with the decision ID. During a transfer without a
+decision, omit `confirmationId` and cancel only if `canCancel` is true.
+A successful request can still be pending. Verify `operatedId`, `ownerId`,
+`ownerMuted` and `quiet` before reporting the outcome. `stop` ends Live for
 the group and keeps every link, number and setting. `disconnect` closes local
 links and keeps the encrypted Mac pairing. `forget` also removes that pairing.
 A stale ID returns `SESSION_CHANGED`, an unsupported action or argument returns

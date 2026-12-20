@@ -272,7 +272,8 @@ internal class AndroidSkydiveSession(
 
     /** Main thread. */
     private fun applyMicrophone() {
-        val listening = frameFor != null && microphoneProblem == null
+        // A foreground panel or a stale last frame must not reopen capture on an unmute.
+        val listening = body == null && frameFor != null && frameFor == backgroundSince.value && microphoneProblem == null
         model.sound?.open = listening
         if (::peer.isInitialized) peer.listen(listening)
     }
@@ -399,12 +400,13 @@ internal class AndroidSkydiveSession(
 
     fun vibrating() = peer.vibrating()
 
-    fun toggleMute() {
-        if (silent != null) return
+    fun toggleMute(): Boolean {
+        if (body != null || (userMuted && (silent != null || microphone() != null))) return false
         userMuted = !userMuted
         val active = microphoneProblem == null && visibleSinceMillis != null && screen.overlayHost() != null
         applyMicrophone()
         onMuteChanged(!active)
+        return true
     }
 
     /** False while another phone is the one in use: then this screen is neither looked at nor touched, and nothing is wrong. */
@@ -432,7 +434,7 @@ internal class AndroidSkydiveSession(
         withContext(Dispatchers.Default) {
             checkScreen()
             silent = microphone()
-            if (goal.isBlank() && !resumed) silent?.let { throw SkydiveFailure("$it 可输入文字发起会话。") }
+            if (goal.isBlank() && !resumed && !userMuted) silent?.let { throw SkydiveFailure("$it 可输入文字发起会话。") }
             withContext(Dispatchers.Main.immediate) {
                 // Both need seconds the first time: reading the app names, and starting the speech engine.
                 TakuLiveApps.prepare(app)

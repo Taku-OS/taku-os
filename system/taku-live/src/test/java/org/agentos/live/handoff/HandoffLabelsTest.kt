@@ -17,7 +17,7 @@ class HandoffLabelsTest {
     )
 
     @Test fun idleLabelNamesTheFeatureBeforeFirstPairing() {
-        assertEquals("多设备接续", HandoffState().statusText())
+        assertEquals("跨设备交接", HandoffState().statusText())
     }
 
     @Test fun roleRemainsLegibleForLongNames() {
@@ -31,7 +31,7 @@ class HandoffLabelsTest {
         assertEquals("正在接替", remote.copy(role = "transferring", holderLost = true).statusText())
         assertEquals("本机接手中", host.copy(takingOver = true).statusText())
         assertEquals("本机待命", remote.copy(ownerId = "").statusText())
-        assertEquals("8300", HandoffPeer("c123aaaa", "WP500 Ultra").shortName())
+        assertEquals("8300 C123", HandoffPeer("c123aaaa", "WP500 Ultra").shortName())
     }
 
     @Test fun onlyAnExplicitUnambiguousDeviceCanBeSelected() {
@@ -53,6 +53,29 @@ class HandoffLabelsTest {
         assertEquals(pixelA, sameAsLocal.voiceTarget("pixel-1a2b"))
         val collision = host.copy(peers = listOf(pixelA, pixelB.copy(id = "1a2b9999")))
         assertNull(collision.voiceTarget("pixel-1a2b"))
+    }
+
+    @Test fun aModelNumberIsNotASlotAndDuplicateNamesNeedAnExplicitTarget() {
+        val a = HandoffPeer("b4560000", phoneLabel("WP500 Ultra", "b4560000"), 1)
+        val b = HandoffPeer("cdef0000", phoneLabel("8300", "cdef0000"), 2)
+        assertEquals("8300 · B456", a.name)
+        assertEquals("8300 (WP500 Ultra) · B456", a.displayName())
+        assertEquals("1 号 · 8300 B456", a.numbered())
+        assertEquals("Model · CDEF", phoneLabel("Model", b.id))
+        val one = host.copy(selfName = "Pixel 9", peers = listOf(a, mac))
+        assertEquals(a, one.voiceTarget("8300"))
+        assertNull(one.voiceProblem("8300"))
+        val both = one.copy(peers = listOf(b, a))
+        assertNull(both.voiceTarget("8300"))
+        assertEquals(a, both.voiceTarget("8300-b456"))
+        assertEquals(b, both.voiceTarget("8300-CDEF"))
+        assertTrue(both.voiceDevices().contains("8300-b456"))
+        assertTrue(both.voiceDevices().contains("8300-cdef"))
+        val local = host.copy(peers = listOf(a))
+        assertNull(local.voiceTarget("8300"))
+        assertEquals(a, local.voiceTarget("8300-b456"))
+        assertNull(local.voiceTarget("8300-c123"))
+        assertNull(both.voiceTarget("8300-1"))
     }
 
     @Test fun arbitraryPeerNamesAreNotSentToTheModel() {

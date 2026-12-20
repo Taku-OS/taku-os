@@ -26,6 +26,10 @@ import org.agentos.live.handoff.LiveFacts
 import org.agentos.live.handoff.Quiet
 import org.agentos.live.handoff.quiet
 import org.agentos.live.handoff.LiveHandoff
+import org.agentos.live.handoff.canClaim
+import org.agentos.live.handoff.claimNeedsMic
+import org.agentos.live.handoff.switching
+import org.agentos.live.handoff.compactStatus
 import org.agentos.live.handoff.ownerName
 import org.agentos.live.data.Spending
 import org.agentos.live.data.SpeechVoice
@@ -105,7 +109,7 @@ class TakuLiveController(
     private var activeSession: AndroidSkydiveSession? = null
     private val handoff = LiveHandoff(
         app, backgroundSince,
-        problem = { startProblem(arriving = true)?.first },
+        problem = { startProblem(arriving = true, listens = !Handoff.sessionMuted)?.first },
         bodyProblem = { startProblem(arriving = true, listens = false)?.first },
         continuity = { settings.current.continuity },
         hearing = { hearing() },
@@ -115,11 +119,28 @@ class TakuLiveController(
     )
     init {
         Handoff.body.single = { settings.current.singleSession }
+        Handoff.bindMute({ settings.current.handoffMuted }, settings::setHandoffMuted)
         // The model's words are said by the phone that listens, whichever phone it operates.
         Handoff.body.speak = { text -> activeSession?.speak(text) ?: "Speech is unavailable." }
     }
 
     val waitingForHandoff get() = handoff.standby && isSessionActive()
+    /** A panel pause silences this session temporarily. It never changes the user's mute choice. */
+    val mutedByChoice get() = if (handoff.participating) handoff.muted else activeSession?.isMicrophoneMuted ?: true
+    val canToggleMic get() = activeSession != null && !handoff.standby && !handoff.asBody && wantsMicrophone()
+
+    fun setSingleSession(enabled: Boolean) {
+        settings.setSingleSession(enabled)
+        Handoff.optionsChanged()
+    }
+
+    /** A saved preference cannot change the microphone during a session or a pending decision. */
+    fun setHandoffMuted(muted: Boolean): Boolean {
+        val state = Handoff.state.value
+        if (isSessionActive() || state.switching || state.confirmationId.isNotEmpty()) return false
+        Handoff.setMuted(muted)
+        return true
+    }
     val visibleMarkCount get() = activeSession?.markCount ?: 0
     val micSignal get() = activeSession?.hasMicSignal == true
 
@@ -296,7 +317,7 @@ class TakuLiveController(
         val blocked = SystemTakuLive.blocked(app)
         return when {
             group.inviting || group.connecting -> "pairing" to "请先完成配对或取消邀请。"
-            group.enabled && settings.current.backend != LiveBackend.SKYDIVE -> "wrong_backend" to "多设备接续需要在设置中选用 Skydive。"
+            group.enabled && settings.current.backend != LiveBackend.SKYDIVE -> "wrong_backend" to "跨设备交接需要在设置中选用 Skydive。"
             !hasAccount -> "no_account" to
                 if (settings.current.backend == LiveBackend.QWEN) "请先在设置里填写百炼 API Key。" else "请先登录 ChatGPT。"
             settings.current.overLimit(LocalDate.now()) != null -> "over_limit" to settings.current.overLimit(LocalDate.now()).orEmpty()
@@ -304,7 +325,7 @@ class TakuLiveController(
             blocked == "VOICE_BUSY" -> "voice_busy" to "请先结束其他语音会话。"
             !TakuLiveScreenService.available() -> "screen_access_off" to "请检查系统屏幕授权。"
             activeJob?.isActive == true -> "previous_session_ending" to "请等待上次会话结束。"
-            // Whoever holds control is the one that listens, so a phone that cannot hear is not handed it.
+            // A muted turn, or just being operated, does not require the microphone.
             listens && microphoneProblem() != null -> "microphone_off" to microphoneProblem().orEmpty()
             arriving && !TakuLiveService.notificationsEnabled(app) -> "notifications_off" to TakuLiveService.NOTIFICATION_REQUIRED
             else -> null
@@ -341,6 +362,16 @@ class TakuLiveController(
         // Unless the holder has just asked to see and operate this phone: then it keeps control and this phone is its body.
         val forBody = handoff.bodyPending
         val claim = !forBody && group.enabled && group.role != "host" && group.role != "waiting"
+        // Keep the panel up while consent is pending. Starting a service here would also
+        // hide the decision and leave a session waiting for a transfer nobody requested.
+        if (claim && (!group.canClaim || !Handoff.requestClaim())) return
+        if (claim && group.claimNeedsMic) {
+            microphoneProblem()?.let { reason ->
+                handoff.failed("microphone_off")
+                refuse("microphone_off", reason)
+                return
+            }
+        }
         val pressed = SystemClock.elapsedRealtime()
         // A phone that is only seen and operated opens no connection of its own.
         if (!forBody) warmUp(connect = true)
@@ -520,19 +551,21 @@ class TakuLiveController(
     }
 
     fun toggleMute() {
-        handoff.toggleMute()
-        activeSession?.toggleMute()
+        val session = activeSession ?: return
+        if (!canToggleMic || (mutedByChoice && !org.agentos.agent.home.ScreenState.usable(app))) return
+        if (session.toggleMute()) handoff.toggleMute()
     }
 
-    /** The session hears the user. */
+    /** The live session reached its listening phase, whether the user wants audio or silence. */
     private var heard = false
 
     private fun hearing(): Boolean {
         val state = mutableSession.value
-        return heard && state.active && !state.micMuted && backgroundSince.value != null && activeSession != null
+        return heard && state.active && !handoff.asBody && (!state.micMuted || handoff.muted) &&
+            backgroundSince.value != null && activeSession != null
     }
 
-    /** Tells the group once this phone, holding control, really listens: connected, unmuted and not paused. */
+    /** A muted turn is ready too. The audible cue still requires a real microphone signal. */
     private fun announceListening() {
         if (hearing()) handoff.listening()
     }
@@ -574,6 +607,7 @@ class TakuLiveController(
         val details =
             when {
                 paused -> state.latestReply ?: "已暂停画面和语音共享。"
+                remote.connected -> remote.compactStatus(app)
                 else -> state.latestReply ?: state.statusLine.ifBlank { "正在与 Taku Live 共享屏幕。" }
             } + if (settings.current.backend == LiveBackend.LOCAL) "\n本机局域网模型 · 免费 · ¥0" else ""
         return NotificationSnapshot(
@@ -581,7 +615,7 @@ class TakuLiveController(
             details = details,
             pausedInApp = paused,
             micMuted = state.micMuted,
-            canToggleMic = settings.current.liveMic && hasMicPermission(),
+            canToggleMic = canToggleMic,
             recordingSince = (recording.value as? RecordingState.Running)?.since,
         )
     }

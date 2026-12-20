@@ -295,7 +295,7 @@ internal class SkydiveCommands(
             }
             "handoff" -> {
                 val target = rest.substringBefore(' ').lowercase()
-                if (!target.matches(Regex("[0-3]|mac|8300|(?:pixel|phone)(?:-[a-z0-9_-]{4})?"))) {
+                if (!target.matches(Regex("[0-3]|mac|(?:8300|pixel|phone)(?:-[a-z0-9_-]{4})?"))) {
                     throw SkydiveRejected("choose one target from @taku devices")
                 }
                 val next = rest.substringAfter(' ', "").trim()

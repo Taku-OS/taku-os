@@ -2,7 +2,7 @@ package org.agentos.live.handoff
 
 import android.os.Build
 
-internal const val HANDOFF_TITLE = "多设备接续"
+internal const val HANDOFF_TITLE = "跨设备交接"
 
 /** Only generated aliases reach the model. A LAN peer's display name is never an instruction. */
 private fun family(name: String) = when {
@@ -11,7 +11,15 @@ private fun family(name: String) = when {
     else -> "phone"
 }
 
-private fun displayName(model: String) = if (family(model) == "8300") "8300 (WP500 Ultra)" else model
+private fun displayName(model: String) =
+    if (family(model) == "8300") "8300 (WP500 Ultra)" + model.substringAfterLast(" · ", "")
+        .takeIf { it.matches(Regex("[A-F0-9]{4}")) }?.let { " · $it" }.orEmpty() else model
+
+/** A short installation label is shared with peers, never a hardware serial. */
+internal fun phoneLabel(model: String, id: String): String {
+    val name = if (family(model) == "8300") "8300" else model.trim().take(39).ifBlank { "Phone" }
+    return suffix(id)?.let { "$name · $it" } ?: name
+}
 
 internal fun HandoffState.localName() = displayName(selfName.ifBlank { Build.MODEL.orEmpty().ifBlank { "本机" } })
 
@@ -21,7 +29,7 @@ private fun suffix(id: String) = id.take(4).uppercase().takeIf { it.matches(Rege
 
 internal fun HandoffPeer.shortName(): String = when {
     id == "mac" -> "Mac"
-    family(name) == "8300" -> "8300"
+    family(name) == "8300" -> suffix(id)?.let { "8300 $it" } ?: "8300"
     else -> {
         val label = if (family(name) == "pixel") "Pixel" else "手机"
         suffix(id)?.let { "$label $it" } ?: label
@@ -42,15 +50,40 @@ internal fun HandoffState.selfNumbered(): String = slotLabel(selfSlot).let { if 
 internal fun HandoffState.ownerName(): String = when {
     role == "host" -> localName()
     ownerId.isEmpty() -> ""
-    else -> peers.singleOrNull { it.id == ownerId }?.displayName().orEmpty()
+    else -> peers.singleOrNull { it.id == ownerId }?.numbered().orEmpty()
+}
+
+/** The microphone stays with the holder. A second phone can be the one operated instead. */
+internal val HandoffState.operatedId: String
+    get() = when {
+        !enabled || !listening || holderLost || takingOver || role !in setOf("host", "standby", "transferring") -> ""
+        else -> bodyId.ifEmpty { ownerId }
+    }
+
+internal val HandoffState.localOperation: Boolean
+    get() = selfId.isNotEmpty() && operatedId == selfId
+
+internal val HandoffState.switching: Boolean
+    get() = pendingTargetId.isNotEmpty() || bodyAsked || takingOver || holderLost || role == "transferring" ||
+        !listening && role in setOf("host", "standby")
+
+/** A screen being operated can ask its holder to make a selection. Do not grant it tool authority. */
+internal val HandoffState.canChooseDevice: Boolean
+    get() = connected && !switching && confirmationTargetId.isEmpty() &&
+        (role == "host" || (role == "standby" && localOperation))
+
+internal fun HandoffState.switchPeer(targetId: String?): HandoffPeer? {
+    if (!canChooseDevice) return null
+    val selected = if (targetId == null) peers.singleOrNull() else peers.singleOrNull { it.id == targetId }
+    return selected?.takeIf { it.id.isNotBlank() && it.id != selfId && it.id != operatedId }
 }
 
 internal fun HandoffState.statusText(): String {
     val mine = slotLabel(selfSlot)
     return when (role) {
-        "host" -> peers.singleOrNull { it.id == bodyId }?.let { "${mine.ifEmpty { "本机" }}聆听 · 操作 ${it.callName()}" }
+        "host" -> peers.singleOrNull { it.id == bodyId }?.let { "操作 ${it.callName()}" }
             ?: if (takingOver) "本机接手中" else if (mine.isEmpty()) "本机控制" else "$mine · 本机控制"
-        "standby" -> if (bodyId == selfId && selfId.isNotEmpty()) "本机被操作中" else peers.singleOrNull { it.id == ownerId }?.let { if (it.slot >= 0) "${it.slot} 号控制" else "${it.shortName()} 控制" } ?: "本机待命"
+        "standby" -> if (localOperation) "本机操作中" else peers.singleOrNull { it.id == operatedId }?.let { if (it.slot >= 0) "${it.slot} 号控制" else "${it.shortName()} 控制" } ?: "本机待命"
         "transferring" -> if (holderLost) "正在接替" else "正在交接"
         "paused" -> "已暂停"
         "waiting" -> when {
@@ -73,6 +106,16 @@ internal val HandoffState.readyForTransfer: Boolean
 internal val HandoffState.canClaim: Boolean
     get() = enabled && (role == "standby" || role == "paused" || holderLost)
 
+/** Voice starts outside a group still need local access, even if the last paired session was muted. */
+internal val HandoffState.claimNeedsMic: Boolean
+    get() = !canClaim || !keepsMic(selfId) && !selfMuted
+
+/** A delayed tap or provider call must never act on a replacement decision. */
+internal fun HandoffState.acceptsDecision(id: String, target: String?) =
+    id.isNotBlank() && id == confirmationId && !target.isNullOrBlank() && target == confirmationTargetId
+
+internal fun HandoffState.acceptsCancellation(id: String?) = canCancel && id.orEmpty() == confirmationId
+
 /** Never guess an ID, even if a user chose a target just before a disconnection. */
 internal fun HandoffState.transferPeer(targetId: String?): HandoffPeer? {
     if (!readyForTransfer) return null
@@ -83,7 +126,6 @@ internal fun HandoffState.transferPeer(targetId: String?): HandoffPeer? {
 private fun HandoffPeer.alias(): String {
     if (id == "mac") return "mac"
     val type = family(name)
-    if (type == "8300") return type
     return suffix(id)?.let { "$type-${it.lowercase()}" } ?: type
 }
 
@@ -91,7 +133,7 @@ private fun HandoffPeer.kind() = if (id == "mac") "mac" else "phone"
 
 /** What stands in the way of a spoken target, in words for the model. Null when [voiceTarget] finds it. */
 internal fun HandoffState.voiceProblem(token: String): String? {
-    val number = token.toIntOrNull()
+    val number = token.toIntOrNull()?.takeIf { it in 0..3 }
     return when {
         !readyForTransfer -> "this phone does not hold control"
         number != null && number == selfSlot -> "device $number is this phone, which already has control"
@@ -106,8 +148,9 @@ internal fun HandoffState.voiceProblem(token: String): String? {
 internal fun HandoffState.voiceTarget(token: String): HandoffPeer? {
     if (!readyForTransfer) return null
     val key = token.lowercase()
-    key.toIntOrNull()?.let { number ->
-        if (number !in 0..3 || number == selfSlot) return null
+    // 8300 is a product name, not a slot.
+    key.toIntOrNull()?.takeIf { it in 0..3 }?.let { number ->
+        if (number == selfSlot) return null
         return peers.singleOrNull { it.slot == number }?.let { transferPeer(it.id) }
     }
     val local = HandoffPeer(selfId, selfName)
@@ -122,9 +165,14 @@ internal fun HandoffState.voiceTarget(token: String): HandoffPeer? {
 internal fun HandoffState.voiceDevices(): String {
     if (!readyForTransfer) return "Transfer unavailable. This phone does not hold control."
     val local = HandoffPeer(selfId, selfName, selfSlot)
-    val me = if (selfSlot >= 0) "You are device $selfSlot (${local.alias()})." else "You are ${local.alias()}."
-    val others = peers.filter { voiceTarget(it.alias()) != null || (it.slot >= 0 && voiceTarget(it.slot.toString()) != null) }
-        .joinToString { if (it.slot >= 0) "${it.slot} (${it.kind()}, also ${it.alias()})" else it.alias() }
+    val mine = if (family(selfName) == "8300" && peers.none { it.id != "mac" && family(it.name) == "8300" }) "8300" else local.alias()
+    val me = if (selfSlot >= 0) "You are device $selfSlot ($mine)." else "You are $mine."
+    val others = peers.mapNotNull { peer ->
+        val alias = peer.alias().takeIf { voiceTarget(it)?.id == peer.id }
+        if (peer.slot !in 0..3 || voiceTarget(peer.slot.toString())?.id != peer.id) alias
+        else if (alias == null) "${peer.slot} (${peer.kind()})"
+        else "${peer.slot} (${peer.kind()}, also $alias)"
+    }.joinToString()
     return "$me Others: ${others.ifBlank { "none" }}."
 }
 
@@ -137,15 +185,17 @@ internal fun HandoffState.missingAppTarget(name: String): HandoffPeer? {
 
 internal fun handoffError(error: String): String? =
     when (error) {
-        "" -> null
+        "", "cancelled" -> null
         "invalid" -> "配对码无效，请重新扫码。"
         "disconnected" -> "连接中断。请检查其他设备是否在同一局域网。"
         "denied" -> "对方拒绝了请求，请检查设备的授权。"
+        "mic_changed" -> "收音设置已改变，请确认设备列表后重试。"
         "busy" -> "对方正在使用，稍后再试。"
         "timeout" -> "设备未响应，请检查当前控制设备。"
         "upgrade" -> "对方的 Taku 版本较旧，无法加入。请先把所有设备更新到同一版本，再重新配对。"
-        "reverted" -> "对方没能开始聆听，控制权已交回。"
-        "unready" -> "接手的设备没能开始聆听，Live 已结束。"
+        "reverted" -> "对方未能接手，操作已交回原设备。"
+        "unready" -> "设备未能接手，Live 已结束。"
+        "confirm_mic" -> "请选择接手后是否收音。"
         "restarted" -> "控制设备重新启动过，Live 已结束。请重新开始。"
         else -> "暂时无法交接。请检查对方设备。"
     }
@@ -153,12 +203,14 @@ internal fun handoffError(error: String): String? =
 /** What the device that refused, or could not listen, said. Null for a reason this build does not know. */
 internal fun refusalText(why: String): String? =
     when {
-        why == "continuity_off" -> "对方没有打开“多设备接续”，无法接手。"
+        why == "mic_changed" -> handoffError("mic_changed")
+        why == "upgrade" -> handoffError("upgrade")
+        why == "continuity_off" -> "对方没有打开“跨设备交接”，无法接手。"
         why == "screen_locked" -> "对方已锁屏或熄屏，请先解锁。"
         why == "screen_access_off" -> "对方没有打开 Taku Live 的屏幕操作授权（无障碍服务）。"
         why == "microphone_off" -> "对方的麦克风不可用：没有授权，或在 Taku Live 设置里关闭了。"
-        why == "no_account" -> "对方还没有登录 ChatGPT。"
-        why == "wrong_backend" -> "对方的 Taku Live 没有选用 Skydive。"
+        why == "no_account" -> "请先在对方设备上登录。"
+        why == "wrong_backend" -> "请先在对方设备的设置中选择支持交接的实时服务。"
         why == "over_limit" -> "对方已达到今天的花费上限。"
         why == "voice_busy" -> "对方正在进行另一场语音会话。"
         why == "previous_session_ending" -> "对方上一场会话还在收尾，稍后再试。"
@@ -170,8 +222,8 @@ internal fun refusalText(why: String): String? =
         why == "unsafe_context" -> "交接内容里含有指令，已拦下。"
         why == "no_session" -> "对方的 Taku Live 还没有准备好。"
         why == "transfer_in_progress" || why == "releasing" -> "对方正在进行另一次交接，稍后再试。"
-        why == "target_declined" -> "对方拒绝了请求。请确认它已解锁，并打开了“多设备接续”。"
-        why == "timeout" -> "对方没有在限定时间内开始聆听。"
+        why == "target_declined" -> "对方拒绝了请求。请确认它已解锁，并打开了“跨设备交接”。"
+        why == "timeout" -> "对方未能及时接手。"
         why == "link_lost" -> "对方在接手时断开了连接。"
         else -> null
     }

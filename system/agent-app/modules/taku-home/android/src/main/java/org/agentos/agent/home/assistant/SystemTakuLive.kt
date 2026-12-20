@@ -14,8 +14,12 @@ import android.view.accessibility.AccessibilityEvent
 import org.agentos.live.TakuLiveHost
 import org.agentos.live.handoff.Handoff
 import org.agentos.live.handoff.HandoffPairing
-import org.agentos.live.handoff.canClaim
-import org.agentos.live.handoff.transferPeer
+import org.agentos.live.handoff.operatedId
+import org.agentos.live.handoff.switchPeer
+import org.agentos.live.handoff.returnRoute
+import org.agentos.live.handoff.claimNeedsMic
+import org.agentos.live.handoff.acceptsCancellation
+import org.agentos.live.handoff.acceptsDecision
 import org.agentos.live.TakuLivePanelActivity
 import org.agentos.live.recording.RecordingState
 import org.agentos.live.data.TakuLiveSettings
@@ -103,7 +107,7 @@ internal object SystemTakuLive {
     val app = context.applicationContext
     main.postDelayed({
       if (settings(app).current.longPressStart) TakuLiveHost.get(app).controller.warmUp(connect = false)
-      // 多设备接续 is on: link up with the remembered devices again without being asked.
+      // 跨设备交接 is on: link up with the remembered devices again without being asked.
       if (settings(app).current.continuity) runCatching { HandoffPairing.restore(app) }
     }, SETTLE_MS)
   }
@@ -136,11 +140,13 @@ internal object SystemTakuLive {
 
   private fun missing(context: Context): TakuLiveLongPress.Missing? {
     val host = TakuLiveHost.get(context)
+    val group = Handoff.state.value
+    val needsMic = group.claimNeedsMic
     return TakuLiveLongPress.missing(
       signedIn = host.controller.hasAccount,
       screenService = TakuLiveScreenService.available(),
-      liveVoice = host.settings.current.liveMic,
-      microphone = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+      liveVoice = !needsMic || host.settings.current.liveMic,
+      microphone = !needsMic || context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
       notifications = TakuLiveService.notificationsEnabled(context),
     )
   }
@@ -151,13 +157,14 @@ internal object SystemTakuLive {
     host.panelStart?.let { return it() }
     AssistantSession.get(context).let { if (it.state.value.entry != EntryMode.None) it.closeEntry() }
     host.controller.startOrFollowUp(null) { shareWhenClear(context, id, SystemClock.elapsedRealtime() + CLEAR_WITHIN_MS) }
-    if (running.value) notice(context, R.string.assistant_taku_live_starting, CONNECT_WITHIN_MS)
+    if (running.value) startingNotice(context)
+    else if (Handoff.state.value.confirmationId.isNotBlank()) open(context)
     else SessionNotice.show(context, host.controller.sessionState.value.errorBanner
       ?: context.getString(R.string.assistant_taku_live_unavailable), SessionNotice.LONG_MS)
   }
 
   /**
-   * Control has just been given to this phone by its group, which the user allowed with 多设备接续. Starts the
+   * Control has just been given to this phone by its group, which the user allowed with 跨设备交接. Starts the
    * session that listens. False when nothing started; the controller has then told the group why.
    */
   fun takeOver(context: Context): Boolean {
@@ -170,8 +177,14 @@ internal object SystemTakuLive {
     host.controller.startOrFollowUp(null) {
       if (leave != null && host.panelVisible) leave() else shareWhenClear(context, id, SystemClock.elapsedRealtime() + CLEAR_WITHIN_MS)
     }
-    if (running.value) notice(context, R.string.assistant_taku_live_starting, CONNECT_WITHIN_MS)
+    if (running.value) startingNotice(context)
     return running.value
+  }
+
+  private fun startingNotice(context: Context) {
+    val group = Handoff.state.value
+    if (group.enabled) notice(context, R.string.live_handoff_connecting, CONNECT_WITHIN_MS)
+    else notice(context, R.string.assistant_taku_live_starting, CONNECT_WITHIN_MS)
   }
 
   /**
@@ -245,10 +258,10 @@ internal object SystemTakuLive {
     if (options.longPressStart != null && !settings.setLongPressStartByAgent(options.longPressStart))
       throw AssistantException("CONSENT_REQUIRED", "The user must turn this on once in the Taku Live panel on the phone")
     if (options.continuity != null && !HandoffPairing.setContinuity(context, options.continuity, byUser = false))
-      throw AssistantException("CONSENT_REQUIRED", "The user must turn 多设备接续 on once in the Taku Live panel on the phone")
+      throw AssistantException("CONSENT_REQUIRED", "The user must turn 跨设备交接 on once in the Taku Live panel on the phone")
     options.speech?.let(settings::setSpeech)
     options.speechVoice?.let(settings::setSpeechVoice)
-    options.singleSession?.let(settings::setSingleSession)
+    options.singleSession?.let(TakuLiveHost.get(context).controller::setSingleSession)
   }
 
   private fun snapshot(context: Context): JSONObject {
@@ -256,7 +269,7 @@ internal object SystemTakuLive {
     val state = host?.controller?.sessionState?.value
     return JSONObject().apply {
       put("active", running.value)
-      put("handoff", HandoffPairing.status(context))
+      put("handoff", HandoffPairing.status(context).put("operatedId", Handoff.state.value.operatedId))
       put("sessionId", id ?: JSONObject.NULL)
       put("panelVisible", host?.panelVisible == true)
       val paused = running.value && permit() == null
@@ -288,6 +301,9 @@ internal object SystemTakuLive {
       put("longPressConsent", settings.longPressConsent)
       put("continuity", settings.continuity)
       put("singleSession", settings.singleSession)
+      put("handoffMuted", settings.handoffMuted)
+      put("liveMic", settings.liveMic)
+      put("micPermission", context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
       put("speech", settings.speech)
       put("speechVoice", settings.speechVoice.name)
       // Whether there is one, never the key. It can only be entered in the panel.
@@ -310,17 +326,29 @@ internal object SystemTakuLive {
       }
       "cancelInvite" -> if (state.inviting) Handoff.cancelInvite()
       "pair", "connect" -> if (!HandoffPairing.activate(context, request.code))
-        throw AssistantException("PAIRING_REQUIRED", "Turn 多设备接续 on, unlock, allow LAN access, end Live and check the pairing")
+        throw AssistantException("PAIRING_REQUIRED", "Turn 跨设备交接 on, unlock, allow LAN access, end Live and check the pairing")
       "disconnect", "forget" -> HandoffPairing.disconnect(context, forget = request.action == "forget")
       "stop" -> Handoff.stop()
       "reclaim" -> {
-        // Asking for control starts this phone listening, the same as its own start button.
-        if (!ScreenState.usable(context) || !state.canClaim) unavailable()
+        if (!ScreenState.usable(context) || state.returnRoute() == null) unavailable()
         if (running.value) Handoff.reclaim() else if (!takeControl(context)) unavailable()
       }
       "transfer" -> {
-        val peer = state.transferPeer(request.targetId) ?: unavailable()
+        val peer = state.switchPeer(request.targetId) ?: unavailable()
         if (!ScreenState.usable(context) || !Handoff.transfer(targetId = peer.id)) unavailable()
+      }
+      "confirm" -> {
+        if (!ScreenState.usable(context)) throw AssistantException("DEVICE_LOCKED", "Unlock the phone first")
+        val decision = request.confirmationId ?: unavailable()
+        if (!state.acceptsDecision(decision, request.targetId) ||
+          !Handoff.confirm(request.muted ?: unavailable(), decision)) unavailable()
+      }
+      "cancel" -> {
+        if (!state.acceptsCancellation(request.confirmationId) || !Handoff.cancel()) unavailable()
+      }
+      "mutePreference" -> {
+        if (!ScreenState.usable(context)) throw AssistantException("DEVICE_LOCKED", "Unlock the phone first")
+        if (!TakuLiveHost.get(context).controller.setHandoffMuted(request.muted ?: unavailable())) unavailable()
       }
     }
     return snapshot(context)
@@ -335,7 +363,7 @@ internal object SystemTakuLive {
     host.controller.startOrFollowUp(null) {
       if (leave != null && host.panelVisible) leave() else shareWhenClear(context, id, SystemClock.elapsedRealtime() + CLEAR_WITHIN_MS)
     }
-    return running.value
+    return running.value || Handoff.state.value.confirmationTargetId.isNotEmpty()
   }
 
   /** Never accepts session credentials, screen data, prompts or input commands over IPC. */
@@ -346,16 +374,15 @@ internal object SystemTakuLive {
       "assistant/taku-live-configure" -> configure(context, TakuLiveOptions.parse(args))
       "assistant/taku-live-open" -> open(context)?.let { throw AssistantException(it, "Cannot open realtime controls") }
       "assistant/taku-live-stop", "assistant/taku-live-set-mic" -> {
-        val controller = TakuLiveHost.current?.controller
-        val expected = args.opt("sessionId") as? String
-        if (expected.isNullOrBlank()) throw AssistantException("INVALID_ARGUMENT", "sessionId required")
-        if (expected != id || controller == null || !controller.isSessionActive())
-          throw AssistantException("SESSION_CHANGED", "Realtime operation no longer current")
+        val current = TakuLiveHost.current?.controller
+        requireLiveSession(args, id, current?.isSessionActive() == true)
+        val controller = checkNotNull(current)
         if (method == "assistant/taku-live-stop") stop() else {
           val muted = args.opt("muted") as? Boolean ?: throw AssistantException("INVALID_ARGUMENT", "muted required")
           if (!muted && !ScreenState.usable(context)) throw AssistantException("DEVICE_LOCKED", "Unlock the phone first")
-          if (!muted && !controller.wantsMicrophone()) throw AssistantException("VOICE_UNAVAILABLE", "Mic unavailable in this session")
-          if (controller.sessionState.value.micMuted != muted) controller.toggleMute()
+          if (!controller.canToggleMic) throw AssistantException("VOICE_UNAVAILABLE", "Mic unavailable in this session")
+          if (controller.mutedByChoice != muted) controller.toggleMute()
+          if (controller.mutedByChoice != muted) throw AssistantException("VOICE_UNAVAILABLE", "Mic unavailable in this session")
         }
       }
       else -> throw AssistantException("UNKNOWN_METHOD", "Unknown realtime control")
