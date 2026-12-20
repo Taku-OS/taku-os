@@ -17,6 +17,9 @@ internal object TaskDetails {
     fun validTaskId(value: String?): Boolean = value != null && taskIdPattern.matches(value)
 
     @JvmStatic
+    fun taskExists(filesDir: File, taskId: String): Boolean = taskDirectory(filesDir, taskId).exists()
+
+    @JvmStatic
     fun notificationThread(filesDir: File, taskId: String): String? = try {
         val directory = taskDirectory(filesDir, taskId)
         val request = readRecord(File(directory, "request.json"), taskId)
@@ -30,8 +33,33 @@ internal object TaskDetails {
 
     @JvmStatic
     @Throws(IOException::class)
-    fun notificationState(filesDir: File, taskId: String): JSONObject =
-        readState(taskDirectory(filesDir, taskId), taskId)
+    fun notificationState(filesDir: File, taskId: String): JSONObject {
+        val directory = taskDirectory(filesDir, taskId)
+        return readState(directory, taskId).also { state ->
+            val request = readRecord(File(directory, "request.json"), taskId)
+            // Confirmation persists on the request, but the wake keeps its original kind.
+            state.put("eventProposal", request.optJSONObject("eventWake")?.optString("kind") == "proposal" &&
+                request.optLong("confirmedAt") <= 0L)
+            val thread = (request.opt("conversationId") as? String)?.takeIf(AgentGatewayProtocol::isUuid)
+            state.remove("threadId")
+            state.remove("threadRemoved")
+            if (thread != null) {
+                state.put("threadId", thread)
+                // The broker's existing marker also fences late completion broadcasts after removal.
+                val marker = directory.parentFile?.parentFile?.let { runtime ->
+                    readBounded(File(runtime, "thread-availability/$thread.json"), maxRecordBytes)
+                }?.let { runCatching { JSONObject(it) }.getOrNull() }
+                val removed = marker?.optString("schema") == "taku.thread-availability/1" &&
+                    marker.optString("threadId") == thread && marker.optString("state") in setOf("deleted", "archived")
+                // Removing a parent retires its children's existing tasks, never the child thread itself.
+                val retired = readBounded(File(directory, "notification-retired.json"), 1024)
+                    ?.let { runCatching { JSONObject(it) }.getOrNull() }
+                state.put("threadRemoved", removed || (retired?.opt("id") == taskId &&
+                    retired.opt("conversationId") == thread && request.optLong("createdAt") > 0L &&
+                    retired.opt("createdAt") == request.opt("createdAt")))
+            }
+        }
+    }
 
     /**
      * The task page and Live Talk's history: the public fields plus, when recorded, the task's

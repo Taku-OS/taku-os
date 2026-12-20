@@ -83,6 +83,13 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             try {
                 JSONObject input = AgentGatewayProtocol.request("live/calls", arg);
                 LiveCallStore.INSTANCE.deleteThread(ctx, input.getString("threadId"));
+                long identity = Binder.clearCallingIdentity();
+                try { TaskNotifications.cancelForThread(ctx, input.getString("threadId")); }
+                catch (Exception failure) {
+                    // The call history was already removed. A notification error must not retry deletion.
+                    android.util.Log.w("AgentOSNotify", "Thread notification cleanup deferred", failure);
+                }
+                finally { Binder.restoreCallingIdentity(identity); }
                 out.putString("result", "{\"ok\":true}");
             } catch (Exception failed) {
                 out.putString("result", error("LIVE_CALL_CLEANUP_FAILED").toString());
@@ -227,7 +234,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
-                result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "proactiveEvents").put("action", method.substring(7)));
+                result = TaskNotifications.events(context, method.substring(7), input);
             }
             else if (method.startsWith("card-view/")) result = PanelRegistry.get(getContext()).cardView(method.substring(10), input);
             // The Connector page's source of truth. Trusted callers only (AgentOpenAccessPolicy.denial).
@@ -300,7 +307,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.equals("jev/enable")) { only(input); result = AiConnections.enableJev(getContext()); }
             else if (method.equals("jev/connect")) { only(input, "key"); result = AiConnections.connectJev(getContext(), input.getString("key")); }
             else if (method.equals("sessions/removals")) {
-                result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+                result = TaskNotifications.removals(context, input);
             }
             else if (method.startsWith("workspaces/")) result = WorkspaceCommands.call(context, method, input, caller);
             else if (method.startsWith("capture/")) result = AssistantCaptureBackend.execute(context, method, input);

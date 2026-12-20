@@ -72,6 +72,61 @@ Open-access trusts root, system, ADB shell and supported platform-signed compone
 - **First-party sources** (`notification`, `location_arrival`, `calendar`, `subagent`, `memory_nudge`, and the Android device sources `album_photo`, `screenshot`, `file_download`, `sms`, `device_context`, `missed_call`) accept only their registered producer (`EVENT_PRODUCER_NOT_AUTHORIZED` otherwise), and every one except `subagent` is private: only the user surface can bind it. An agent's `subscribe` or `wait` on a private source, silent buffers included, returns `EVENT_SOURCE_USER_GRANT_REQUIRED`. See [First-party sources](#first-party-p0-sources) and [Android device sources](#android-device-sources).
 - **Removal.** Deleting or archiving a conversation removes its bindings, buffer and open proposals.
 
+## Task notifications
+
+Each task owns Android notification `(tag="task-<taskId>", id=1)` on `codex_tasks`, grouped
+under `taku_tasks`. Updates replace only that task; the old untagged ID `42` is cancelled.
+`running` is ongoing, `needs_user` asks for attention, and `completed`, `failed`, `cancelled`
+are dismissible terminal notices. `declined`, `expired` and a future `snoozeUntil` cancel the
+slot. Queued or unknown states do not claim completion. The immutable, updateable PendingIntent
+uses `taku-task:<taskId>` and the exact task ID; `PanelActivity` resolves that task's conversation
+(or its task-detail page if the conversation is unavailable).
+
+The Assistant reads the same `state.json` as task details. In `request.json`, a proposal wake
+with a positive `confirmedAt` has already started its execution lifecycle. Later requests
+for user input, such as signing in again, remain visible after the proposal leaves the bus.
+Older brokers encode declined proposals as `cancelled` with
+`Event proposal declined. Nothing was run.` and expire only the bus record. For proposals still
+marked `needs_user`, the Assistant reconciles against `events/proposals`: an absent proposal
+cancels its stale notice, and an open proposal supplies its authoritative `snoozeUntil`.
+The GUI gateway refreshes notices after confirm, decline and delete. Open-access callers can
+also use `events/snooze` and `events/purge`. Collapsing a proposal in chat does not snooze it.
+A non-wakeup alarm checks active task notices every minute
+(subject to Android alarm batching/idle delays) for removed tasks, removed conversations,
+expired proposals and direct native-broker edits. It stops when no task notices remain.
+Ordinary task updates leave the deadline in place. The broker posts the same slot again
+when the proposal resurfaces. Notification handling does not rewrite task or bus records.
+The updated broker sends proposal broadcasts after committing the batch and releasing the
+event lock. This allows a pending notification check to read proposals even when Android
+queues the new task broadcast behind that check.
+
+The broker persists pending delivery with each new or resurfaced proposal. On restart it
+retries outstanding broadcasts and skips acknowledged, snoozed and settled proposals.
+Acknowledgements apply only to that delivery generation. If the process stops between
+dispatch and acknowledgement, a retry targets the same task slot. A successful broadcast
+does not guarantee visibility when the user has disabled notifications.
+
+If the last task update was missed, a check replaces a still-visible running notice once
+its saved state changes. It leaves unchanged and dismissed notices alone. If channel setup
+or the notification snapshot fails, the Assistant retries after 15, 30 and 60 seconds,
+subject to Android batching. An earlier scheduled check keeps its deadline. After three
+failed retries the next task update can restart normal scheduling.
+
+On archive or deletion, the root thread's availability record suppresses late updates.
+Once a family removal completes, the updated broker also writes a small
+`notification-retired.json` beside each existing child task's request. It matches only the
+task ID, conversation ID and creation time of requests created by the time of submission.
+The next check or task update clears those notices. New tasks in a restored child still work.
+This cleanup is best effort. An older broker only records the root's availability.
+
+Read active slots with `dumpsys notification --noredact` or `cmd notification list` and compare
+with `events/proposals` and task detail. Notification delivery errors are logged as
+`AgentOSNotify`; a committed event action still returns its broker result. Broker lookup failure
+preserves existing notices for retry instead of treating unavailable data as an expired proposal.
+Some older brokers sample the clock twice for `delayMinutes:1`, so the strict one-minute minimum
+can return `EVENT_SNOOZE_OUT_OF_RANGE`. On those versions use `snoozeUntil` with a small margin
+beyond one minute (or `delayMinutes:2`); the Assistant preserves the broker's validation/error.
+
 ## First-party (P0) sources
 
 Five sources come from real device modules. Producers are thin: each sends the fields it observed; [`ProactiveEventSources`](../system/assistant/broker/org/agentos/lab/ProactiveEventSources.java) is the single place that checks the producer, clips every field (so the 8 KiB bus limit can never drop an event), derives `matchKey` and `dedupeKey`, and applies the loop guards. `events/status` lists the registry under `firstPartySources`.
