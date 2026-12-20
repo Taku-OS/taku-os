@@ -230,6 +230,12 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
                     top = topInset,
                     bottom = bottomInset,
                   )
+                  panelId != null && org.agentos.agent.home.panels.LivePanels.isLive(panelId) -> org.agentos.agent.home.panels.LivePanelPage(
+                    panelId = panelId,
+                    mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
+                    top = topInset,
+                    bottom = bottomInset,
+                  )
                   panelId != null -> PanelPage(
                     panelId = panelId,
                     title = controller.panelTitle(panelId),

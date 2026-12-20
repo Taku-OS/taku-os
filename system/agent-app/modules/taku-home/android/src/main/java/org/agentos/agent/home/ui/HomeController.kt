@@ -285,6 +285,17 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   private val directory = org.agentos.agent.home.panels.PanelDirectory.get(context)
   var panelEntries by mutableStateOf<List<org.agentos.agent.home.panels.PanelDirectory.Entry>>(emptyList())
     private set
+  private var pinnedEntries = emptyList<org.agentos.agent.home.panels.PanelDirectory.Entry>()
+  private var liveEntries = emptyList<org.agentos.agent.home.panels.PanelDirectory.Entry>()
+
+  /** The pages are the live panels, then the pinned ones of the directory. */
+  private fun showPanels(moved: Boolean) {
+    val next = liveEntries + pinnedEntries
+    val reordered = moved || next.map { it.panelId } != panelIds
+    panelEntries = next
+    if (reordered) directoryRevision++
+  }
+
   /** True once the directory answered at least once, so an open request can be judged. */
   var panelsLoaded by mutableStateOf(false)
     private set
@@ -412,14 +423,21 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
     // The panel pages are the native directory, so insertion, reorder and removal reach the pager.
     scope.launch {
       directory.state.collect { next ->
-        val ids = next.ids
+        pinnedEntries = next.entries
         val required = next.updateRequired
-        val moved = ids != panelIds || required != panelsUpdateRequired
-        panelEntries = next.entries
+        val moved = required != panelsUpdateRequired
         panelsUpdateRequired = required
+        showPanels(moved)
         panelsLoaded = true
         directoryReads = next.read.toInt()
-        if (moved) directoryRevision++
+      }
+    }
+    // Panels shaped by voice come first: they are what the user is working on.
+    org.agentos.agent.home.panels.LivePanels.start(context)
+    scope.launch {
+      org.agentos.agent.home.panels.LivePanels.state.collect { live ->
+        liveEntries = live.map { org.agentos.agent.home.panels.PanelDirectory.Entry(it.id, it.title, 0) }
+        showPanels(false)
       }
     }
     scope.launch { HomeEditSession.state.collect {

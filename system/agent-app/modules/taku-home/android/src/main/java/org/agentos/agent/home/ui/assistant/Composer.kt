@@ -108,7 +108,10 @@ import androidx.compose.ui.graphics.BlendMode
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BoxScope.TextComposer(scene: GraphicsLayer, open: Boolean, state: AssistantState, voice: VoiceState, session: AssistantSession, screenWidth: Float, screenHeight: Float) {
+fun BoxScope.TextComposer(
+  scene: GraphicsLayer, open: Boolean, state: AssistantState, voice: VoiceState, session: AssistantSession,
+  screenWidth: Float, screenHeight: Float, hardwareEntry: Boolean = false,
+) {
   val density = LocalDensity.current
   val colors = TakuTheme.colors
   val morph = remember { Animatable(0f) }
@@ -195,6 +198,9 @@ fun BoxScope.TextComposer(scene: GraphicsLayer, open: Boolean, state: AssistantS
       .padding(TakuSpacing.md),
   ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(TakuSpacing.sm)) {
+      if (TakuLiveEntry.visible(open, hardwareEntry, dictating)) {
+        TakuLiveButton(enabled = !state.sending, onOpened = session::closeEntry)
+      }
       Row(Modifier.fillMaxWidth().weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm)) {
         // 1-5 (node 1:4164) while capturing: one 40 dp line beside the meter and the stop button.
         Column(Modifier.weight(1f).padding(start = 4.dp).then(if (capturing) Modifier.height(TakuSize.control) else Modifier.verticalScroll(textScroll))) {

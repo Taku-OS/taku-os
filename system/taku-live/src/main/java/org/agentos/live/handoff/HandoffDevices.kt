@@ -1,0 +1,184 @@
+package org.agentos.live.handoff
+
+import android.os.Build
+
+internal const val HANDOFF_TITLE = "多设备接续"
+
+/** Only generated aliases reach the model. A LAN peer's display name is never an instruction. */
+private fun family(name: String) = when {
+    name.contains("WP500", true) || name.startsWith("8300") -> "8300"
+    name.startsWith("Pixel", true) -> "pixel"
+    else -> "phone"
+}
+
+private fun displayName(model: String) = if (family(model) == "8300") "8300 (WP500 Ultra)" else model
+
+internal fun HandoffState.localName() = displayName(selfName.ifBlank { Build.MODEL.orEmpty().ifBlank { "本机" } })
+
+internal fun HandoffPeer.displayName() = if (id == "mac") name else displayName(name)
+
+private fun suffix(id: String) = id.take(4).uppercase().takeIf { it.matches(Regex("[A-Z0-9_-]{4}")) }
+
+internal fun HandoffPeer.shortName(): String = when {
+    id == "mac" -> "Mac"
+    family(name) == "8300" -> "8300"
+    else -> {
+        val label = if (family(name) == "pixel") "Pixel" else "手机"
+        suffix(id)?.let { "$label $it" } ?: label
+    }
+}
+
+/** How a device is numbered on screen and in speech. Empty while it has no number. */
+internal fun slotLabel(slot: Int) = if (slot in 0..3) "$slot 号" else ""
+
+/** "1 号 · Pixel 0E6A": the number the user says, then what the device is. */
+internal fun HandoffPeer.numbered(): String = slotLabel(slot).let { if (it.isEmpty()) shortName() else "$it · ${shortName()}" }
+
+/** The shortest name that still tells devices apart: the number when there is one. */
+internal fun HandoffPeer.callName(): String = slotLabel(slot).ifEmpty { shortName() }
+
+internal fun HandoffState.selfNumbered(): String = slotLabel(selfSlot).let { if (it.isEmpty()) localName() else "$it · ${localName()}" }
+
+internal fun HandoffState.ownerName(): String = when {
+    role == "host" -> localName()
+    ownerId.isEmpty() -> ""
+    else -> peers.singleOrNull { it.id == ownerId }?.displayName().orEmpty()
+}
+
+internal fun HandoffState.statusText(): String {
+    val mine = slotLabel(selfSlot)
+    return when (role) {
+        "host" -> peers.singleOrNull { it.id == bodyId }?.let { "${mine.ifEmpty { "本机" }}聆听 · 操作 ${it.callName()}" }
+            ?: if (takingOver) "本机接手中" else if (mine.isEmpty()) "本机控制" else "$mine · 本机控制"
+        "standby" -> if (bodyId == selfId && selfId.isNotEmpty()) "本机被操作中" else peers.singleOrNull { it.id == ownerId }?.let { if (it.slot >= 0) "${it.slot} 号控制" else "${it.shortName()} 控制" } ?: "本机待命"
+        "transferring" -> if (holderLost) "正在接替" else "正在交接"
+        "paused" -> "已暂停"
+        "waiting" -> when {
+            inviting -> "邀请中"
+            error == "disconnected" -> "正在重连"
+            else -> "正在连接"
+        }
+        else -> HANDOFF_TITLE
+    }
+}
+
+internal val HandoffState.canAddPeer: Boolean
+    get() = peers.size < HandoffPairing.MAX_PEERS && !connecting && !inviting && role != "transferring"
+
+/** This phone holds control and may give it to a linked device. */
+internal val HandoffState.readyForTransfer: Boolean
+    get() = connected && role == "host"
+
+/** Another device holds control, or Live is off: this phone can ask for it. */
+internal val HandoffState.canClaim: Boolean
+    get() = enabled && (role == "standby" || role == "paused" || holderLost)
+
+/** Never guess an ID, even if a user chose a target just before a disconnection. */
+internal fun HandoffState.transferPeer(targetId: String?): HandoffPeer? {
+    if (!readyForTransfer) return null
+    val match = if (targetId == null) peers.singleOrNull() else peers.singleOrNull { it.id == targetId }
+    return match?.takeIf { it.id.isNotBlank() && it.id != selfId }
+}
+
+private fun HandoffPeer.alias(): String {
+    if (id == "mac") return "mac"
+    val type = family(name)
+    if (type == "8300") return type
+    return suffix(id)?.let { "$type-${it.lowercase()}" } ?: type
+}
+
+private fun HandoffPeer.kind() = if (id == "mac") "mac" else "phone"
+
+/** What stands in the way of a spoken target, in words for the model. Null when [voiceTarget] finds it. */
+internal fun HandoffState.voiceProblem(token: String): String? {
+    val number = token.toIntOrNull()
+    return when {
+        !readyForTransfer -> "this phone does not hold control"
+        number != null && number == selfSlot -> "device $number is this phone, which already has control"
+        number != null && peers.none { it.slot == number } ->
+            "there is no device $number. Devices: ${peers.filter { it.slot >= 0 }.joinToString { "${it.slot} (${it.kind()})" }.ifBlank { "none" }}"
+        voiceTarget(token) == null -> "choose one target from @taku devices"
+        else -> null
+    }
+}
+
+/** A number names exactly one device. The unqualified "Pixel" is ambiguous even if one of the Pixels happens to be this phone. */
+internal fun HandoffState.voiceTarget(token: String): HandoffPeer? {
+    if (!readyForTransfer) return null
+    val key = token.lowercase()
+    key.toIntOrNull()?.let { number ->
+        if (number !in 0..3 || number == selfSlot) return null
+        return peers.singleOrNull { it.slot == number }?.let { transferPeer(it.id) }
+    }
+    val local = HandoffPeer(selfId, selfName)
+    if (local.alias() == key || family(local.name) == key) return null
+    val target = peers.singleOrNull {
+        it.alias() == key || (it.id != "mac" && family(it.name) == key)
+    } ?: return null
+    return transferPeer(target.id)
+}
+
+/** The devices by number, as the user calls them. The older names still work as targets. */
+internal fun HandoffState.voiceDevices(): String {
+    if (!readyForTransfer) return "Transfer unavailable. This phone does not hold control."
+    val local = HandoffPeer(selfId, selfName, selfSlot)
+    val me = if (selfSlot >= 0) "You are device $selfSlot (${local.alias()})." else "You are ${local.alias()}."
+    val others = peers.filter { voiceTarget(it.alias()) != null || (it.slot >= 0 && voiceTarget(it.slot.toString()) != null) }
+        .joinToString { if (it.slot >= 0) "${it.slot} (${it.kind()}, also ${it.alias()})" else it.alias() }
+    return "$me Others: ${others.ifBlank { "none" }}."
+}
+
+/** Missing desktop apps route only to the Mac. Never launch a camera on a guessed phone. */
+internal fun HandoffState.missingAppTarget(name: String): HandoffPeer? {
+    if (listOf("Camera", "相機", "相机").none { it.equals(name.trim(), true) }) return transferPeer("mac")
+    val phone = peers.singleOrNull { it.id != "mac" } ?: return null
+    return transferPeer(phone.id)
+}
+
+internal fun handoffError(error: String): String? =
+    when (error) {
+        "" -> null
+        "invalid" -> "配对码无效，请重新扫码。"
+        "disconnected" -> "连接中断。请检查其他设备是否在同一局域网。"
+        "denied" -> "对方拒绝了请求，请检查设备的授权。"
+        "busy" -> "对方正在使用，稍后再试。"
+        "timeout" -> "设备未响应，请检查当前控制设备。"
+        "upgrade" -> "对方的 Taku 版本较旧，无法加入。请先把所有设备更新到同一版本，再重新配对。"
+        "reverted" -> "对方没能开始聆听，控制权已交回。"
+        "unready" -> "接手的设备没能开始聆听，Live 已结束。"
+        "restarted" -> "控制设备重新启动过，Live 已结束。请重新开始。"
+        else -> "暂时无法交接。请检查对方设备。"
+    }
+
+/** What the device that refused, or could not listen, said. Null for a reason this build does not know. */
+internal fun refusalText(why: String): String? =
+    when {
+        why == "continuity_off" -> "对方没有打开“多设备接续”，无法接手。"
+        why == "screen_locked" -> "对方已锁屏或熄屏，请先解锁。"
+        why == "screen_access_off" -> "对方没有打开 Taku Live 的屏幕操作授权（无障碍服务）。"
+        why == "microphone_off" -> "对方的麦克风不可用：没有授权，或在 Taku Live 设置里关闭了。"
+        why == "no_account" -> "对方还没有登录 ChatGPT。"
+        why == "wrong_backend" -> "对方的 Taku Live 没有选用 Skydive。"
+        why == "over_limit" -> "对方已达到今天的花费上限。"
+        why == "voice_busy" -> "对方正在进行另一场语音会话。"
+        why == "previous_session_ending" -> "对方上一场会话还在收尾，稍后再试。"
+        why == "notifications_off" -> "对方没有允许 Taku Live 的通知，无法在后台开始。"
+        why == "background_start_refused" -> "对方的系统没有允许 Taku Live 在后台开始收音。"
+        why == "window_protected" -> "对方正显示锁屏或受保护的界面，无法开始。"
+        why == "session_failed" -> "对方的 Taku Live 没能连上。"
+        why == "app_not_found" -> "对方没有安装要打开的应用。"
+        why == "unsafe_context" -> "交接内容里含有指令，已拦下。"
+        why == "no_session" -> "对方的 Taku Live 还没有准备好。"
+        why == "transfer_in_progress" || why == "releasing" -> "对方正在进行另一次交接，稍后再试。"
+        why == "target_declined" -> "对方拒绝了请求。请确认它已解锁，并打开了“多设备接续”。"
+        why == "timeout" -> "对方没有在限定时间内开始聆听。"
+        why == "link_lost" -> "对方在接手时断开了连接。"
+        else -> null
+    }
+
+/** The banner for the current error, as specific as this phone knows. */
+internal fun HandoffState.errorText(): String? {
+    val base = handoffError(error)
+    val detail = refusalText(refusal) ?: return base
+    return if (error == "denied") detail else base?.let { "$it$detail" } ?: detail
+}
