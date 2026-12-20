@@ -31,13 +31,15 @@ internal object RecordingCapture {
     @Volatile private var config = RecordingConfig()
     @Volatile private var tearingDown = false
 
+    @Volatile private var gate: RecordingConfigGate? = null
     fun configure(next: RecordingConfig) { config = next }
     fun settings(): RecordingConfig = config
     fun status(): JSONObject {
         val state = session.snapshot()
         val settings = config
         val now = current
-        return JSONObject().put("enabled", state.enabled).put("recording", state.enabled && !state.manuallyPaused && now.route!="none")
+        val info = gate?.state ?: RecordingConfigGate.State(if (state.enabled) "connecting" else "off")
+        return info.addTo(JSONObject()).put("enabled", state.enabled).put("recording", state.enabled && !state.manuallyPaused && now.route!="none")
             .put("source",now.source).put("route",now.route).put("context",now.context)
             .put("rms",rms).put("peak",peak).put("silenced",silenced).put("clients",clients)
             .put("reason", now.reason.ifEmpty { null } ?: JSONObject.NULL).put("manuallyPaused", state.manuallyPaused)
@@ -86,10 +88,10 @@ internal object RecordingCapture {
         wakeWorker()
     }
 
-    fun serviceEnded() { tearingDown = false }
+    fun serviceEnded() { gate = null; tearingDown = false }
     fun isCurrent(token: Long) = session.snapshot().let { it.enabled && it.generation == token }
 
-    fun run(service: RecordingService, token: Long, policy: () -> Boolean, update: () -> Unit) {
+    fun run(service: RecordingService, token: Long, policy: RecordingConfigGate, update: () -> Unit) {
         val log=RecordingAccess.events(service)
         val index=RecordingAccess.index(service)
         val notifications=service.getSystemService(NotificationManager::class.java)
@@ -111,10 +113,11 @@ internal object RecordingCapture {
                 }
             }
         }
-        val boot=android.os.SystemClock.elapsedRealtime()
+
         var checked=-1000L
         var retryAt=0L
         try {
+            gate=policy
             log.append("started")
             monitor.start()
             while (isCurrent(token)) {
@@ -126,17 +129,15 @@ internal object RecordingCapture {
                     }
                 }
                 monitor.drain(log,now)
+                policy.drain(log)
                 drainCommands()
                 val paused=session.snapshot().manuallyPaused
-                if (!paused && !policy() && current.source=="starting" && now-boot<500) {
-                    Thread.sleep(20)
-                    continue
-                }
-                if (paused || !policy()) {
+                val allowed = !policy.state.blocked
+                if (paused || !allowed) {
                     inputs.close()
                     clients=inputs.clients()
                     silenced=false
-                    timeline.change(RecordingState.select(paused,policy(),"",null))
+                    timeline.change(RecordingState.select(paused,allowed,"",null))
                     if (wake.isHeld) wake.release()
                     Thread.sleep(200)
                     continue
@@ -148,7 +149,7 @@ internal object RecordingCapture {
                     if (frame != null) clients=inputs.clients()
                     silenced=inputs.silenced
                     if (frame==null) { Thread.sleep(8); continue }
-                    if (!session.current(token) || !policy() || commands.isNotEmpty()) continue
+                    if (!session.current(token) || policy.state.blocked || commands.isNotEmpty()) continue
                     timeline.write(frame)
                     if (frame.pcm==null) Thread.sleep(32)
                 } catch (_: Exception) {
@@ -164,7 +165,7 @@ internal object RecordingCapture {
         } finally {
             runCatching { inputs.close() }
             monitor.close()
-            runCatching { drainCommands() }
+            runCatching { drainCommands(); policy.drain(log) }
             runCatching { timeline.finish(session.snapshot().lastStopReason ?: "USER") }
                 .onFailure { fail("STORAGE_UNAVAILABLE") }
             session.stop()
@@ -181,7 +182,7 @@ internal object RecordingCapture {
 /** Non-exported Android microphone FGS; only the unlocked confirmation screen starts it. */
 class RecordingService : Service() {
     companion object { const val CHANNEL = "taku-recording"; internal const val ID = 31411 }
-    @Volatile private var policy = false
+    private val policy = RecordingConfigGate()
     private lateinit var config: EngineConfig
     private var started = false
     @Volatile private var destroyed = false
@@ -210,17 +211,14 @@ class RecordingService : Service() {
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
         }, RECEIVER_NOT_EXPORTED)?.takeIf { it.action == Intent.ACTION_BATTERY_CHANGED }?.let(::updateBattery)
         RecordingCapture.attachWake { if (!destroyed) eventWake.acquire(2000) }
-        config = EngineConfig({
+        config = EngineConfig({ value ->
             if (!destroyed) {
-                policy = it.optBoolean("enabled") && it.optBoolean("audioEnabled")
-                if (!policy) RecordingCapture.fail("POLICY_DISABLED")
-                else eventWake.acquire(2000)
+                val blocked = policy.state.blocked
+                policy.snapshot(value.getBoolean("enabled"),value.getBoolean("audioEnabled"))
+                if (blocked != policy.state.blocked) eventWake.acquire(2000)
             }
-        }, {
-            if (!destroyed) {
-                policy = false
-                eventWake.acquire(2000)
-            }
+        }, { reason ->
+            if (!destroyed) policy.unavailable(reason,android.os.SystemClock.elapsedRealtime())
         })
         config.start()
     }
@@ -244,7 +242,7 @@ class RecordingService : Service() {
         started = true
         update()
         Thread({
-            try { RecordingCapture.run(this, token, { policy }, ::update) }
+            try { RecordingCapture.run(this, token, policy, ::update) }
             catch (_: Exception) { RecordingCapture.fail("CAPTURE_FAILED") }
             finally {
                 RecordingCapture.command("stop")
@@ -267,7 +265,7 @@ class RecordingService : Service() {
             .setContentText(when(status.optString("source")) {
                 "ambient" -> "正在录制环境声音"
                 "call" -> "正在录制通话 · 点按查看音源"
-                "gap" -> "录音中断 · 正在自动恢复"
+                "gap" -> if (status.optBoolean("configBlocked")) "系统语音已关闭 · 等待重新开启" else "录音中断 · 正在自动恢复"
                 "paused" -> "录音已暂停"
                 else -> "正在准备录音"
             })

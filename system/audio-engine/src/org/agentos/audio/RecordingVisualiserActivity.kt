@@ -24,6 +24,7 @@ class RecordingVisualiserActivity : Activity() {
     private val time = SimpleDateFormat("HH:mm:ss",Locale.CHINA)
     private lateinit var title: TextView
     private lateinit var detail: TextView
+    private lateinit var warning: TextView
     private lateinit var loudness: TextView
     private lateinit var meter: Meter
     private lateinit var strip: Strip
@@ -46,6 +47,8 @@ class RecordingVisualiserActivity : Activity() {
         loudness = ui.text("",12)
         ui.add(live,title)
         ui.add(live,detail,6)
+        warning = ui.text("",13,red)
+        ui.add(live,warning,6)
         live.addView(meter,-1,ui.dp(54))
         ui.add(live,loudness)
         val scale = ui.text("最近 3 小时   ·   点按放大到 6 分钟",13,AudioUi.MUTED,true)
@@ -100,6 +103,13 @@ class RecordingVisualiserActivity : Activity() {
                 source=="off" -> "从录音页面开始"
                 else -> "  ·  "+ (s.optJSONArray("clients")?.length() ?: 0)+" 个其他录音客户端"
             }
+            warning.text=when(s.optString("configState")) {
+                "unavailable" -> configIssue(s.optString("configError"),s.optLong("configFailures")) +
+                    if (s.optBoolean("configBlocked")) " · 保留关闭状态" else " · 正在重试"
+                "disabled" -> "系统语音已关闭，开启后可继续录音"
+                else -> ""
+            }
+            warning.visibility=if (warning.text.isEmpty()) View.GONE else View.VISIBLE
             meter.rms=db(s.optInt("rms"))
             meter.high=db(s.optInt("peak"))
             meter.tint=color(source)
@@ -139,6 +149,10 @@ class RecordingVisualiserActivity : Activity() {
     private fun describe(e: JSONObject): Pair<String,String> = when(e.optString("type")) {
         "started" -> "●" to "开始录音"
         "stopped" -> "■" to ("录音结束 · "+why(e.optString("reason")))
+        "configUnavailable" -> "!" to configIssue(e.optString("reason"),e.optLong("count"))
+        "configRecovered" -> "✓" to "已重新连接系统配置"
+        "configDisabled" -> "Ⅱ" to "系统语音已关闭"
+        "configEnabled" -> "▶" to "系统语音已开启"
         "paused" -> "Ⅱ" to "已手动暂停"
         "resumed" -> "▶" to "已手动继续"
         "sourceChanged" -> "↔" to (sourceName(e.getString("to"))+" · "+why(e.optString("reason")))
@@ -160,6 +174,18 @@ class RecordingVisualiserActivity : Activity() {
         "powerSave" -> "ϟ" to if(e.optBoolean("enabled")) "省电模式已开启" else "省电模式已关闭"
         "speech" -> "≈" to if(e.optBoolean("enabled")) "检测到人声" else "未检测到人声"
         else -> "!" to why(e.optString("reason"))
+    }
+    private fun configIssue(code: String, count: Long): String {
+        val label = when {
+            code.startsWith("CONNECT") -> "无法连接系统配置"
+            code.startsWith("PEER") -> "系统配置服务验证失败"
+            code.startsWith("WRITE") -> "配置请求发送失败"
+            code.endsWith("TIMEOUT") -> "等待系统配置超时"
+            code.startsWith("FIRST_FRAME") -> "收到配置前连接中断"
+            code.startsWith("STREAM") -> "系统配置连接中断"
+            else -> "系统配置读取失败"
+        }
+        return "$label · 累计 ${count} 次"
     }
     private fun why(code: String) = when(code) {
         "USER" -> "手动停止"; "USER_PAUSED" -> "已手动暂停"; "USER_RESUMED" -> "继续录音"

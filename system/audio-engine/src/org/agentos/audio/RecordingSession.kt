@@ -46,7 +46,7 @@ internal data class RecordingState(val source: String, val route: String = "none
         fun select(manual: Boolean, policy: Boolean, context: String, route: String?,
                    failure: String = "NO_INPUT"): RecordingState = when {
             manual -> RecordingState("paused", reason="USER_PAUSED")
-            !policy -> RecordingState("gap", reason="POLICY_UNAVAILABLE")
+            !policy -> RecordingState("gap", reason="POLICY_DISABLED")
             route == null -> RecordingState("gap", reason=failure, context=context)
             else -> RecordingState(if (context=="ambient") "ambient" else "call", route, context=context)
         }

@@ -563,11 +563,26 @@ can activate it. A non-exported microphone FGS with a public notification
 provides Pause/Resume/Stop without exposing history or transcript content.
 The timeline switches between ambient, call, gap and explicit pause. Power
 saver, low battery, Doze and competing clients are observations. Only a
-manual resume clears a user pause. A missing policy stream, unavailable
-inputs or a recoverable recording error opens a gap. Input recovery is
-automatic. Revoked policy, lost notification permission or service death
-ends the session. Process loss is marked on the next log open. There is no
-boot restart.
+manual resume clears a user pause. Unavailable inputs or a recoverable
+recording error open a gap. Input recovery is automatic. Lost notification
+permission or service death ends the session. Process loss is marked on the
+next log open. There is no boot restart.
+
+Owner confirmation authorizes local capture immediately. The optional
+configuration stream can suspend that run when a valid authenticated snapshot
+has enabled=false or audioEnabled=false. POLICY_DISABLED holds until a
+snapshot enables both switches. Losing contact cannot clear that veto. A
+missing, late or unreadable snapshot by itself leaves capture running. This
+rule applies only to the local archive. Wake, remote providers and credential
+access retain their existing authorization checks.
+
+The engine retries a broken subscription after 1.5 seconds. Read timeouts
+are 5 seconds for the first frame and 30 seconds thereafter, allowing for
+the 10-second heartbeat. EngineConfig warnings give the channel, fixed
+failure code and cumulative count at most once per channel per 30 seconds.
+The visualiser uses recording/status and the same configUnavailable,
+configRecovered, configDisabled and configEnabled events as trusted clients.
+No request, broker payload or exception text is logged.
 
 Ambient uses VOICE_RECOGNITION. Cellular capture requests VOICE_CALL with
 downlink, uplink and local mic fallbacks. A successful open cannot establish

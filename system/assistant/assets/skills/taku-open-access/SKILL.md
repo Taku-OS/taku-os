@@ -186,7 +186,19 @@ content call --uri "$AUDIO" --method recording/visualiser --arg '{}'
   incomplete. Audio mode alone does not identify a peer. Live is inferred
   from the Agent's communication microphone. Zero levels cannot prove mute.
 - Battery, saver and competing clients do not pause recording. Temporary
-  input loss or broker unavailability opens a gap. Manual pause requires
-  resume. Policy revocation, disabled notifications and process death stop
-  capture. PROCESS_LOST marks an unfinished log on next open. Recording
+  input loss opens a gap. Manual pause requires resume. Disabled
+  notifications and process death stop capture. PROCESS_LOST marks an unfinished log on next open. Recording
   remains off on restart. Never copy transcripts into Memory automatically.
+
+- Local recording starts on owner confirmation even while the configuration
+  broker is unreachable. Status shows configState (off, connecting, available,
+  unavailable or disabled), configError (stage and failure code or null),
+  configFailures (run total) and configBlocked. An unavailable broker alone
+  does not predict a gap. A positive system or voice disable causes a
+  POLICY_DISABLED gap until both are confirmed enabled, even across a
+  disconnect. Manual pause still takes precedence.
+- Events include configUnavailable (first failure, then at most once per
+  30 seconds), configRecovered, configDisabled and configEnabled. Each
+  carries reason, count and blocked. FIRST_FRAME_EOF means the connection
+  closed before any snapshot. STREAM_TIMEOUT means the heartbeat stopped.
+  Neither identifies the underlying broker exception.
