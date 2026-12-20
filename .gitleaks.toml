@@ -1,5 +1,5 @@
 # Exact reviewed false positives in the initial source snapshot.
-# Only the generic detector is customized; every other detector remains enabled.
+# Detector exceptions below are scoped to reviewed paths and values.
 # A different value or the same value at an unreviewed path remains detectable.
 title = "Taku source publication secret scan"
 
@@ -315,3 +315,20 @@ paths = ['''^system/agent\-app/src/model/(preset|panel|composed)ReplyFixture\.js
 regexes = [
     '''^reply\-84aabd204ca0fcf1eff94484a118767c$''',
 ]
+
+[[rules.allowlists]]
+description = "SharedPreferences lookup name for the encrypted handoff pairing"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^system/taku-live/src/main/java/org/agentos/live/handoff/HandoffPairing\.kt$''']
+regexes = ['''^handoff\.peer\.v1$''']
+
+[[rules]]
+id = "sentry-access-token"
+
+[[rules.allowlists]]
+description = "SHA-256 of TakuLiveSettingsEntryTest.kt in the ee475d51 Agent pin"
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^image/runtime-assets\.lock\.json$''']
+regexes = ['''^379246261a5e7110a784085fbec2cf204d5b4c6b5523d882d36e51ba417e7ffd$''']

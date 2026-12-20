@@ -234,6 +234,12 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/notebook/src/org/agentos/notebook/NotebookProvider.java',
     },
+    # Launcher and Settings open the same panel. Extras select UI only.
+    ('system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml', 'activity-alias', 'org.agentos.live.TakuLiveIcon'): {
+        'kind': 'launcher_activity_alias',
+        'target': 'org.agentos.live.TakuLivePanelActivity',
+        'actions': {LAUNCHER_MAIN_ACTION, 'com.android.settings.action.IA_SETTINGS'},
+    },
     ('system/notebook/AndroidManifest.xml', 'activity-alias', '.NotebookLauncher'): {
         'kind': 'launcher_activity_alias',
         'target': '.NotebookLibraryActivity',
@@ -376,7 +382,7 @@ def validate_exported_components(root: pathlib.Path, registry=AUDITED_PERMISSION
         elif kind == 'launcher_activity_alias':
             if info['target'] != spec['target']:
                 raise AssertionError(f'Launcher activity-alias {key} unexpected targetActivity: {info["target"]!r}')
-            if set(actions) != {LAUNCHER_MAIN_ACTION} or LAUNCHER_CATEGORY not in info['categories']:
+            if set(actions) != spec.get('actions', {LAUNCHER_MAIN_ACTION}) or LAUNCHER_CATEGORY not in info['categories']:
                 raise AssertionError(f'Launcher activity-alias {key} unexpected intent-filter: {info}')
         else:
             raise AssertionError(f'Unknown component category {kind!r} for {key}')
@@ -393,7 +399,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 38)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 39)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):

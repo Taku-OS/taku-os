@@ -18,6 +18,7 @@ APK = 'SYSTEM_EXT/priv-app/TakuAudioEngine/TakuAudioEngine.apk'
 POLICY = 'SYSTEM_EXT/etc/permissions/privapp-permissions-org.agentos.audio.xml'
 # The approved privileged permissions of the engine; permissions/org.agentos.audio.xml lists exactly these.
 APPROVED_PRIVILEGES = frozenset({
+    'android.permission.CAPTURE_VOICE_COMMUNICATION_OUTPUT',
     'android.permission.CAPTURE_AUDIO_OUTPUT', 'android.permission.MODIFY_AUDIO_ROUTING',
     'android.permission.CALL_AUDIO_INTERCEPTION', 'android.permission.BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION',
     'android.permission.START_FOREGROUND_SERVICES_FROM_BACKGROUND', 'android.permission.CAPTURE_VIDEO_OUTPUT',

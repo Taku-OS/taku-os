@@ -129,9 +129,9 @@ class AudioHomeActivity : Activity() {
         wakeStatus = ui.text("", 12).apply { id = ui.id("audio_wake_status") }
         ui.add(wake, wakeStatus, top = 4)
 
-        ui.section(root, "Recordings")
+        ui.section(root, ui.s("audio_home_recordings"))
         val recordings = ui.card(root)
-        ui.action(recordings, "Local recording and history — off by default", "audio_recording") {
+        ui.action(recordings, ui.s("audio_home_recording_history"), "audio_recording") {
             startActivity(Intent(this, RecordingActivity::class.java))
         }
 
