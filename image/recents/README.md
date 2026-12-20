@@ -21,6 +21,28 @@ animations remain Quickstep operations. The backdrop reads `feed/home/wallpaper.
 a hardware RenderEffect; it is never synthesized from captured user screens. If Taku is unavailable,
 Quickstep retains its system wallpaper and native depth/blur fallback.
 
+A translucent app over Taku Home (the Taku Agent chat, which blurs what lies under its window)
+brings HOME into the overview animation: Shell leaves that separate HOME in its "below" layer
+space, while Quickstep draws a live card below Recents at `Integer.MIN_VALUE + 2000`. HOME then
+covered the app inside the card's live-tile hole, so the card showed the Home grid at full size
+(issue #308). `TransformParams` keeps HOME at `Integer.MIN_VALUE + 1000` whenever it animates
+with another app: under the app, above the wallpaper. The card shows the app's own window,
+including its live blur of HOME. Swiping up from HOME itself is unchanged.
+
+For #308, install the matching Taku Agent and Quickstep together. The chat uses Android's
+blur-behind layer so its saved snapshot contains the translucent tint and chat content.
+WindowManager hides that layer during the gesture. For the Agent's MainActivity animated
+with HOME, Quickstep blurs behind the cropped animation surface using the task background
+to distinguish the chat's light and dark modes. The blur radii follow `chatTheme.ts` and
+`TakuAgentModule.applyBackdrop`. Saved thumbnails stay on the platform snapshot path.
+
+To check both paths, open an Agent conversation over a page of app icons. Set
+`adb shell settings put secure taku_chat_appearance light`, swipe up and hold, and check
+that the chat remains readable over blurred icons. Return to the chat, go Home, then enter
+Recents from Home or Settings. The saved Agent card should have a light background with
+dark text. Tap it to return to live blur. Repeat with `dark`, check the system blur toggle
+off and on, and restore the previous chat appearance and blur settings.
+
 Visible side cards are interactive: explicit drawing and touch ordering agree **at the touch point**,
 not a rule that only the center card can be manipulated. Tapping an exposed side card launches that
 task; dragging upward there dismisses that task. All cards whose bounds intersect the screen load
@@ -37,6 +59,15 @@ launcher entry patch. It requires upstream commit `818f72b74e6f914cbca2b465776d6
 input/output file hashes and supports an already-applied patch. Unknown or partial source changes
 stop without resetting the checkout. Its receipt proves source application only, never APK build or
 device acceptance. `python3 tests/recents-patches.test.py` exercises real upstream fixtures.
+
+**Paired Agent build (#308).** The live-card fix has two halves: this Quickstep patch and the Taku
+Agent's translucent chat window (`TakuAgentModule.kt`, `plugins/withTakuAgent.js`). The Agent half
+ships only through the pinned `TakuAgent.apk` in `image/runtime-assets.lock.json`. An image built with
+an Agent pinned from older source gets this patch without the matching chat window. Before an image
+release that includes this patch, rebuild the Agent from source containing that change, pin it
+(`python3 image/agent_ui.py pin --release-tag …`, see `image/README.md`), and confirm
+`python3 image/agent_ui.py check` passes: it fails while the pin's recorded source inputs differ from
+the tracked source.
 
 ## Agent interface
 

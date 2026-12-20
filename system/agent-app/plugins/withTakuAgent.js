@@ -22,7 +22,14 @@ function configureTranslucentThemes(styles) {
 }
 
 function configureConversationActivity(contents) {
-  return configurePickerState(configureConversationRoutes(contents));
+  const activity = configurePickerState(configureConversationRoutes(contents));
+  // Create a translucent rendering surface before the first frame. If React attaches
+  // the backdrop later, an opaque renderer can accumulate the tint on each redraw.
+  const format = 'window.setFormat(android.graphics.PixelFormat.TRANSLUCENT)';
+  if (activity.includes(format)) return activity;
+  const restore = 'ComposerPickerState.restore(this, savedInstanceState)';
+  if (!activity.includes(restore)) throw new Error('Taku Agent: expected the picker restore hook.');
+  return activity.replace(restore, `${format}\n    ${restore}`);
 }
 
 function configureConversationRoutes(contents) {
