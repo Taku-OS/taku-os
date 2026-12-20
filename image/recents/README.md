@@ -60,6 +60,15 @@ input/output file hashes and supports an already-applied patch. Unknown or parti
 stop without resetting the checkout. Its receipt proves source application only, never APK build or
 device acceptance. `python3 tests/recents-patches.test.py` exercises real upstream fixtures.
 
+**Paired Agent build (#308).** The live-card fix has two halves: this Quickstep patch and the Taku
+Agent's translucent chat window (`TakuAgentModule.kt`, `plugins/withTakuAgent.js`). The Agent half
+ships only through the pinned `TakuAgent.apk` in `image/runtime-assets.lock.json`. An image built with
+an Agent pinned from older source gets this patch without the matching chat window. Before an image
+release that includes this patch, rebuild the Agent from source containing that change, pin it
+(`python3 image/agent_ui.py pin --release-tag …`, see `image/README.md`), and confirm
+`python3 image/agent_ui.py check` passes: it fails while the pin's recorded source inputs differ from
+the tracked source.
+
 ## Agent interface
 
 See the preinstalled `taku-open-access` documentation for `content://com.android.launcher3.taku.recents`.
