@@ -5,7 +5,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.function.Consumer;
 import org.json.JSONObject;
 
 /**
@@ -24,10 +23,11 @@ final class ProactiveEventJobs {
     static final String DECLINED = "Event proposal declined. Nothing was run.";
     static final String SNOOZED = "Event proposal snoozed until %s. It will ask again then; nothing runs before you confirm.";
     final File tasks;
-    private final Consumer<String> notify;
+    interface Notifier { void dispatch(String taskId) throws Exception; }
+    private final Notifier notify;
     private long last;
 
-    ProactiveEventJobs(File tasks, Consumer<String> notify) {
+    ProactiveEventJobs(File tasks, Notifier notify) {
         this.tasks = tasks;
         this.notify = notify;
     }
@@ -62,10 +62,10 @@ final class ProactiveEventJobs {
                         .put("eventIds", wake.getJSONArray("eventIds")));
     }
 
-    void notifyUser(String taskId) { notify.accept(taskId); }
+    void notifyUser(String taskId) throws Exception { notify.dispatch(taskId); }
 
-    /** Create the job and return whether a proposal needs a notification after commit. */
-    boolean materialize(JSONObject wake, long now) throws Exception {
+    /** Write the task files before the bus commits the proposal and its notification marker. */
+    void materialize(JSONObject wake, long now) throws Exception {
         File directory = directory(wake.getString("taskId"));
         File request = new File(directory, "request.json");
         if (!request.isFile()) write(request, request(wake, now).toString());
@@ -76,7 +76,6 @@ final class ProactiveEventJobs {
         if (auto) {
             if (!new File(directory, "ready").exists()) write(new File(directory, "ready"), "1");
         }
-        return !auto;
     }
 
     /** Show the user's binding label on the confirmation card/notification without interpreting event data. */

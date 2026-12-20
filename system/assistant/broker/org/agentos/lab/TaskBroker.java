@@ -197,20 +197,14 @@ public final class TaskBroker {
     }
 
     static void notifyUser(String id) {
-        try {
-            command(
-                    "/system/bin/am",
-                    "broadcast",
-                    "-a",
-                    "org.agentos.assistant.TASK_UPDATE",
-                    "-n",
-                    "org.agentos.assistant/.TaskNotificationReceiver",
-                    "--es",
-                    "task_id",
-                    id);
-        } catch (Exception e) {
-            System.err.println("notification: " + e);
-        }
+        try { dispatchTaskUpdate(id); }
+        catch (Exception e) { System.err.println("notification: " + e); }
+    }
+
+    // Proposal delivery must see command failures to retain its durable retry marker.
+    private static void dispatchTaskUpdate(String id) throws Exception {
+        command("/system/bin/am", "broadcast", "-a", "org.agentos.assistant.TASK_UPDATE",
+                "-n", "org.agentos.assistant/.TaskNotificationReceiver", "--es", "task_id", id);
     }
 
     static void recoverInterrupted() throws Exception {
@@ -280,7 +274,7 @@ public final class TaskBroker {
         // Before the native socket: agent tools and the user surface may use the bus as soon as they are served.
         // The bus runs its own one-second timer, since this loop is blocked while a task runs. Before
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
-        ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
+        ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::dispatchTaskUpdate);
         recoverInterrupted();
         retirePanelCapabilities();
         AccountBridge.start();

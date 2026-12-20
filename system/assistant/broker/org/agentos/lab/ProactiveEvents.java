@@ -4,7 +4,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.ZoneId;
-import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -13,7 +12,7 @@ import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -31,6 +30,7 @@ final class ProactiveEvents {
     /** Debounce and cooldown for `device_context` transitions, released by {@link #tick}. */
     final DeviceContextGate deviceContext = new DeviceContextGate();
     private final LongSupplier clock;
+    private final AtomicBoolean delivering = new AtomicBoolean();
     private long lastTick = Long.MIN_VALUE;
 
     ProactiveEvents(ProactiveEventBus bus, ProactiveEventJobs jobs, LongSupplier clock) {
@@ -40,7 +40,7 @@ final class ProactiveEvents {
     }
 
     /** Called once by TaskBroker before the native socket starts. A failure leaves the bus unavailable, not the broker. */
-    static synchronized void install(File storeDirectory, File tasks, Consumer<String> notify) {
+    static synchronized void install(File storeDirectory, File tasks, ProactiveEventJobs.Notifier notify) {
         if (shared != null) return;
         try {
             ProactiveEventBus bus = new ProactiveEventBus(new ProactiveEventStore(storeDirectory), System::currentTimeMillis, ZoneId.systemDefault());
@@ -72,16 +72,32 @@ final class ProactiveEvents {
     }
 
     int tick() throws Exception {
-        List<String> notices = new ArrayList<>();
-        try { return tickLocked(notices); }
-        finally {
-            // am broadcast can wait behind an alarm that is reading proposals via control().
-            // Release the monitor first, including when a later job failed during this tick.
-            for (String id : notices) jobs.notifyUser(id);
-        }
+        try { return tickLocked(); }
+        finally { deliverPending(); }
     }
 
-    private synchronized int tickLocked(List<String> notices) throws Exception {
+    private void deliverPending() throws Exception {
+        if (!delivering.compareAndSet(false, true)) return;
+        try {
+            for (ProactiveEventBus.Notice notice : bus.pendingNotices()) {
+                try {
+                    synchronized (this) {
+                        JSONObject proposal = bus.pendingProposal(notice);
+                        if (proposal == null) continue;
+                        // Also recover a crash between the snooze transition and its task file write.
+                        if (notice.snoozeCount() > 0 && !jobs.resurfaced(proposal, clock.getAsLong())) continue;
+                    }
+                    // Android can queue this broadcast behind an alarm reading proposals via control().
+                    jobs.notifyUser(notice.taskId());
+                    bus.noticeDispatched(notice);
+                } catch (Exception failure) {
+                    System.err.println("Proposal delivery deferred: " + failure.getClass().getSimpleName());
+                }
+            }
+        } finally { delivering.set(false); }
+    }
+
+    private synchronized int tickLocked() throws Exception {
         long now = clock.getAsLong();
         if (lastTick != Long.MIN_VALUE && now - lastTick < 1000) return 0;
         lastTick = now;
@@ -94,26 +110,21 @@ final class ProactiveEvents {
             if (wake.getString("state").equals("confirmed") && !new File(new File(jobs.tasks, task), "ready").exists()) jobs.confirmed(wake, now);
         }
         // Snoozed proposals whose time came ask the user again; settled device transitions become events.
-        for (JSONObject wake : bus.resurfaceDue()) {
-            try { if (jobs.resurfaced(wake, now)) notices.add(wake.getString("taskId")); }
-            catch (Exception failure) { System.err.println("Snoozed proposal not refreshed: " + failure.getMessage()); }
-        }
+        bus.resurfaceDue();
         ProactiveEventSources.publishSettled(bus, deviceContext, now);
         int created = 0;
-        for (JSONObject wake : bus.unmaterialized()) created += materialize(wake, now, notices);
+        for (JSONObject wake : bus.unmaterialized()) created += materialize(wake, now);
         List<JSONObject> due = bus.flushDue(at -> {
             try { return jobs.allocate(at); } catch (IOException full) { throw new UncheckedIOException(full); }
         });
-        for (JSONObject wake : due) created += materialize(wake, now, notices);
+        for (JSONObject wake : due) created += materialize(wake, now);
         return created;
     }
 
-    private int materialize(JSONObject wake, long now, List<String> notices) {
+    private int materialize(JSONObject wake, long now) {
         try {
-            boolean notify = jobs.materialize(wake, now);
-            String id = wake.getString("taskId");
-            bus.materialized(id);
-            if (notify) notices.add(id);
+            jobs.materialize(wake, now);
+            bus.materialized(wake.getString("taskId"));
             return 1;
         } catch (Exception failure) {
             // The wake stays `materializing` and is retried on the next tick with the same task ID.
