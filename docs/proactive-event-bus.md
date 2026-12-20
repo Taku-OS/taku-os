@@ -100,6 +100,18 @@ The updated broker sends proposal broadcasts after committing the batch and rele
 event lock. This allows a pending notification check to read proposals even when Android
 queues the new task broadcast behind that check.
 
+The broker persists pending delivery with each new or resurfaced proposal. On restart it
+retries outstanding broadcasts and skips acknowledged, snoozed and settled proposals.
+Acknowledgements apply only to that delivery generation. If the process stops between
+dispatch and acknowledgement, a retry targets the same task slot. A successful broadcast
+does not guarantee visibility when the user has disabled notifications.
+
+If the last task update was missed, a check replaces a still-visible running notice once
+its saved state changes. It leaves unchanged and dismissed notices alone. If channel setup
+or the notification snapshot fails, the Assistant retries after 15, 30 and 60 seconds,
+subject to Android batching. An earlier scheduled check keeps its deadline. After three
+failed retries the next task update can restart normal scheduling.
+
 On archive or deletion, the root thread's availability record suppresses late updates.
 Once a family removal completes, the updated broker also writes a small
 `notification-retired.json` beside each existing child task's request. It matches only the

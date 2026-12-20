@@ -34,6 +34,19 @@ public final class TaskNotificationPolicy {
         return armedAt > 0 ? armedAt : now + 60_000L;
     }
 
+    /** Retry an unavailable notification service at 15, 30 and 60 seconds without delaying another check. */
+    public static long retryCheck(long armedAt, long now, int attempt) {
+        if (attempt < 0 || attempt >= 3) return armedAt;
+        long retryAt = now + (15_000L << attempt);
+        return armedAt > 0 ? Math.min(armedAt, retryAt) : retryAt;
+    }
+
+    /** Only compare slots still visible after the bus read. A missed terminal update ends an ongoing slot. */
+    public static boolean needsRefresh(boolean ongoing, boolean sameProposal, JSONObject state) {
+        return state.optBoolean("threadRemoved") || sameProposal
+                || (ongoing && !"running".equals(state.optString("state")));
+    }
+
     public static Decision decide(String taskId, JSONObject state, long nowMs) {
         if (taskId == null || !taskId.matches("[0-9]{1,20}")) throw new IllegalArgumentException("INVALID_TASK_ID");
         String tag = "task-" + taskId;

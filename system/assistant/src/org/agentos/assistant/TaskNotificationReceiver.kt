@@ -50,7 +50,8 @@ class TaskNotificationReceiver : BroadcastReceiver() {
                         // Older brokers may wait for this broadcast while holding the bus lock.
                         // Never call back into that bus during a task-update broadcast.
                         try {
-                            if (id == null) TaskNotifications.onAlarm(context)
+                            if (id == null) TaskNotifications.onAlarm(context,
+                                intent.getIntExtra(TaskNotifications.RETRY_ATTEMPT, 0))
                             else TaskNotifications.reconcile(context, id, refreshBus = false)
                         }
                         catch (failure: Exception) { Log.e("AgentOSNotify", "Cannot update task notification", failure) }

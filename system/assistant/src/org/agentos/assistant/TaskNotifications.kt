@@ -15,6 +15,7 @@ import org.json.JSONObject
 /** Android delivery and reconciliation for brokers that do not broadcast proposal settlement. */
 internal object TaskNotifications {
     const val RECONCILE = "org.agentos.assistant.RECONCILE_TASK_NOTIFICATIONS"
+    const val RETRY_ATTEMPT = "taku_notification_retry"
     private const val PROPOSAL = "taku_event_proposal"
     private const val THREAD_ID = "threadId"
     private var alarmAt = 0L
@@ -60,9 +61,19 @@ internal object TaskNotifications {
         schedule(context, manager)
     }
 
-    fun onAlarm(context: Context) {
+    fun onAlarm(context: Context, attempt: Int) {
         synchronized(this) { alarmAt = 0L }
-        reconcile(context)
+        try {
+            reconcile(context)
+        } catch (failure: Exception) {
+            // Channel setup and even the first snapshot may fail before reconcile can schedule.
+            // Do not query the failed service again. Carry the retry budget across process death.
+            synchronized(this) {
+                val next = TaskNotificationPolicy.retryCheck(alarmAt, SystemClock.elapsedRealtime(), attempt)
+                if (next != alarmAt) arm(context, next, attempt + 1)
+            }
+            Log.w("AgentOSNotify", "Task notification check failed at attempt $attempt", failure)
+        }
     }
 
     fun reconcile(context: Context, changedTask: String? = null, refreshBus: Boolean = true) {
@@ -108,7 +119,8 @@ internal object TaskNotifications {
                     val sameProposal = notice != null && snapshot[id] == notice.postTime &&
                         notice.notification.extras.getBoolean(PROPOSAL)
                     val removed = state.optBoolean("threadRemoved")
-                    if (id != changedTask && !sameProposal && !removed) continue
+                    if (id != changedTask && (notice == null ||
+                            !TaskNotificationPolicy.needsRefresh(notice.isOngoing, sameProposal, state))) continue
                     val current = if (!removed && sameProposal && state.optBoolean("eventProposal") &&
                             state.optString("state") == "needs_user") {
                         if (proposals == null) continue
@@ -131,9 +143,14 @@ internal object TaskNotifications {
         val visible = posted || manager.activeNotifications.any { TaskNotificationPolicy.taskId(it.tag, it.id) != null }
         val next = TaskNotificationPolicy.nextCheck(alarmAt, SystemClock.elapsedRealtime(), visible)
         if (next != 0L && next == alarmAt) return
+        arm(context, next, 0)
+    }
+
+    private fun arm(context: Context, next: Long, attempt: Int) {
         val alarm = requireNotNull(context.getSystemService(AlarmManager::class.java))
         val pending = PendingIntent.getBroadcast(context, 0,
-            Intent(context, TaskNotificationReceiver::class.java).setAction(RECONCILE),
+            Intent(context, TaskNotificationReceiver::class.java).setAction(RECONCILE)
+                .putExtra(RETRY_ATTEMPT, attempt),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         if (next == 0L) alarm.cancel(pending)
         else alarm.set(AlarmManager.ELAPSED_REALTIME, next, pending)

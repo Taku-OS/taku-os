@@ -65,6 +65,24 @@ public final class TaskNotificationPolicyTest {
         for (long tick : new long[] {31_000, 61_000, 91_000})
             check(TaskNotificationPolicy.nextCheck(due, tick, true) == due);
         check(TaskNotificationPolicy.nextCheck(0, 91_000, true) == 151_000);
+        // An unavailable initial snapshot cannot tell us whether tasks are still visible.
+        long retry = TaskNotificationPolicy.retryCheck(0, due, 0);
+        check(retry == due + 15_000);
+        check(TaskNotificationPolicy.retryCheck(0, retry, 1) == retry + 30_000);
+        check(TaskNotificationPolicy.retryCheck(0, retry, 2) == retry + 60_000);
+        check(TaskNotificationPolicy.retryCheck(0, retry, 3) == 0);
+        check(TaskNotificationPolicy.retryCheck(due + 100, due, 0) == due + 100);
+        check(TaskNotificationPolicy.retryCheck(due + 60_000, due, 0) == retry);
+        check(TaskNotificationPolicy.retryCheck(due + 100, due, 3) == due + 100);
+        check(TaskNotificationPolicy.nextCheck(0, retry, true) == retry + 60_000);
+        check(TaskNotificationPolicy.nextCheck(0, retry, false) == 0);
+        check(!TaskNotificationPolicy.needsRefresh(true, false, state("running")));
+        for (String status : new String[]{"completed", "failed", "cancelled", "needs_user"}) {
+            check(TaskNotificationPolicy.needsRefresh(true, false, state(status)));
+            check(!TaskNotificationPolicy.needsRefresh(false, false, state(status)));
+        }
+        check(TaskNotificationPolicy.needsRefresh(false, true, state("needs_user")));
+        check(TaskNotificationPolicy.needsRefresh(true, false, state("running").put("threadRemoved", true)));
         check(TaskNotificationPolicy.nextCheck(due, 31_000, false) == 0);
         JSONObject proposalState = state("needs_user").put("eventProposal", true);
         cancel(TaskNotificationPolicy.reconcileProposal(proposalState, null));
