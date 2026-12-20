@@ -70,7 +70,7 @@ internal object RecordingAccess {
             }
             "recording/visualiser" -> {
                 context.startActivity(Intent(context, RecordingVisualiserActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 JSONObject().put("state","OPEN_REQUESTED")
             }
             "recording/start" -> {

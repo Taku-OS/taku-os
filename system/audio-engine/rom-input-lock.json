@@ -9,7 +9,7 @@
     "scripts/kotlin-env.sh": "91958a26f6ef40696d23c7723c8f51bb72c2b7678e6572f27636ac9b94ddf344",
     "system/ai/rom_formats.py": "ef0f895152a64614567721be67487f10d316e63cf37761d62c2018fb88482410",
     "system/audio-engine/Android.bp": "a7ab4e21e34431d25db7f70e79ca71c777f10a5f6f8d1ac85aac749e4d325da7",
-    "system/audio-engine/AndroidManifest.xml": "82d867c2532ba4efb386df066bfa3daf7456e1a1aff1ec729ad16acba9f85db3",
+    "system/audio-engine/AndroidManifest.xml": "6ad8a11b88a8a97c2ee23020856c9b7c78f3079ce5cb17da2dc5a2deb54f1740",
     "system/audio-engine/build.sh": "fd40174866d1662293f28f1eb3ab383dd1aab63ffd979d35202e2d54ad004e3b",
     "system/audio-engine/client/org/agentos/audio/AudioClient.kt": "e6d73822ad7e5ca0a335cdf84c49de71b559dfac88b0857193f5fc253aceeb29",
     "system/audio-engine/client/org/agentos/audio/AudioConversation.kt": "220f2411542026ccbde258ae048e3bb39dc6559efb95416150895e3d4aced1a4",
@@ -114,7 +114,7 @@
     "system/audio-engine/src/org/agentos/audio/PcmResampler.kt": "251f56c48baff9dd1248c16956b2952715c1e8a49b6e21920e0fcbb3812b56f8",
     "system/audio-engine/src/org/agentos/audio/PlatformCallCapture.kt": "db73ece9e9b5aac461458752821807c0c2720dee9b38cbdb244a8a74f9ad5eed",
     "system/audio-engine/src/org/agentos/audio/PlatformMediaCapture.kt": "e870cd179976c4995dc289433e0c8881d54739903ecdadb6b6f1b7d3289143cf",
-    "system/audio-engine/src/org/agentos/audio/RecordingAccess.kt": "f81eab37d785edd051f38a33240c18bf06eaa82ce6fde12f67ad9ed19e02169d",
+    "system/audio-engine/src/org/agentos/audio/RecordingAccess.kt": "c5ac9f73e8efefd3665b494a8d35ab92710a1097d071ff2beead4e37724efd35",
     "system/audio-engine/src/org/agentos/audio/RecordingActivity.kt": "d541f433b2be8e80c98f2a338e6817da972743d8c54cf61282272d16c3be6667",
     "system/audio-engine/src/org/agentos/audio/RecordingArchive.kt": "74a5779ba8a96104a79448d140dcb74a9f7051540eb2f6bbb4963dc505970430",
     "system/audio-engine/src/org/agentos/audio/RecordingAsr.kt": "04bd724b34ba2bd9041480e1877cd87c2a10b6cdebb369b9380847bb4f72c7d7",
@@ -154,7 +154,7 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "95d0e13e63d31c55dce54f5245649971a1ffeda06c86fb6d0f6321f6da27fe40",
+      "sha256": "387dc56229f4f93f4528f6db9940489b322be850d3a05da2d7b92acbb125f3c9",
       "bytes": 165202563
     },
     {
@@ -2129,7 +2129,7 @@
     }
   ],
   "apkEntries": {
-    "AndroidManifest.xml": "242f79c54854570fdbf2a025784c297eecd66a708741826ca3485f561057664a",
+    "AndroidManifest.xml": "3f4d9b6f11ccbe764ef0c0266432d23617c5553a48e4f1e5ec511c936034f169",
     "res/drawable/audio_dropdown.xml": "e264f67600326bfd7e95fbfd0f975fe9436d2aa00bf86391b59610b8e7ffcf9f",
     "res/drawable/taku_audio_icon.xml": "8b6ee68da0f5d66b3009eabb48b757ed6225f7722a047fb2a66fd55657786419",
     "res/drawable/taku_brand_mark.xml": "7c8f32d7719ad6076394e72df96cdd4e489c7dc83bd56f3197e4b8059f8896a8",
@@ -2156,7 +2156,7 @@
     "assets/matcha/phone-zh.fst": "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7",
     "assets/matcha/tokens.txt": "77fee8e5e5dd96b3547119e6159292c648e99e065c54c97777722e3ce710b9a4",
     "assets/matcha/vocos-16khz-univ.onnx": "b599142a1fb8ff03de3e84ac35ff537c619e56f4267a6fe894851a42844acf9e",
-    "classes.dex": "f4403f8808907d24573f10344ee718845755579ae9fbe18cf685d241d93a1d52",
+    "classes.dex": "a496421a2ab60117d676e29da1d10f628f68af35682db99d6c4c8c51c34b5a1b",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
