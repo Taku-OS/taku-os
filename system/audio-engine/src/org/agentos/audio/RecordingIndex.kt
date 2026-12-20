@@ -16,19 +16,19 @@ import java.util.UUID
 internal class RecordingIndex(private val root: File) {
     data class Segment(val id: String, val startedAt: Long, val endedAt: Long,
                        val durationMs: Long, val sizeBytes: Long, val state: String = "saved",
-                       val transcript: String? = null) {
+                       val transcript: String? = null, val source: String = "ambient", val route: String = "mic") {
         fun json() = JSONObject().put("segmentId", id).put("startedAt", startedAt)
             .put("endedAt", endedAt).put("durationMs", durationMs).put("sizeBytes", sizeBytes)
-            .put("state", state).apply { transcript?.let { put("transcript", it) } }
+            .put("source", source).put("route", route).put("state", state).apply { transcript?.let { put("transcript", it) } }
     }
-    data class Pending(val id: String, val startedAt: Long, val file: File)
+    data class Pending(val id: String, val startedAt: Long, val file: File, val source: String, val route: String)
 
     init { check(root.isDirectory || root.mkdirs()) }
 
     @Synchronized
-    fun begin(startedAt: Long): Pending {
+    fun begin(startedAt: Long, source: String = "ambient", route: String = "mic"): Pending {
         val id = UUID.randomUUID().toString()
-        return Pending(id, startedAt, file(id, ".partial"))
+        return Pending(id, startedAt, file(id, ".partial"), source, route)
     }
 
     @Synchronized
@@ -37,7 +37,7 @@ internal class RecordingIndex(private val root: File) {
         require(endedAt >= pending.startedAt)
         require(pending.file == file(pending.id, ".partial"))
         require(pending.file.isFile && pending.file.length() > 0)
-        val segment = Segment(pending.id, pending.startedAt, endedAt, durationMs, pending.file.length())
+        val segment = Segment(pending.id, pending.startedAt, endedAt, durationMs, pending.file.length(), source = pending.source, route = pending.route)
         // Commit metadata first: if interrupted before the media rename, recovery removes
         // the unpublished entry rather than returning an incomplete audio file.
         FileOutputStream(pending.file, true).use { it.fd.sync() }
@@ -81,7 +81,8 @@ internal class RecordingIndex(private val root: File) {
         if (value.getString("segmentId") != id || value.getLong("sizeBytes") != audio.length()) return null
         return Segment(id, value.getLong("startedAt"), value.getLong("endedAt"),
             value.getLong("durationMs"), value.getLong("sizeBytes"), value.getString("state"),
-            if (value.has("transcript")) value.getString("transcript") else null)
+            if (value.has("transcript")) value.getString("transcript") else null,
+            value.optString("source", "ambient"), value.optString("route", "mic"))
     }
 
     @Synchronized

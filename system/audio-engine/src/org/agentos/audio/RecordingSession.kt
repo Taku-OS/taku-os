@@ -39,47 +39,36 @@ internal class RecordingSession {
     @Synchronized fun current(token: Long) = enabled && !paused && token == generation
 }
 
-/** Resource claims are independent: only release of the final owner can wake a paused worker. */
-internal class RecordingBusyOwners(private val onReleased: () -> Unit = {}) {
-    private val owners = mutableSetOf<Any>()
-    @Synchronized fun busy() = owners.isNotEmpty()
-    @Synchronized fun set(owner: Any, value: Boolean): Boolean {
-        val before = owners.isNotEmpty()
-        if (value) owners.add(owner) else owners.remove(owner)
-        val released = before && owners.isEmpty()
-        if (released) onReleased()
-        return released
-    }
-}
-
-/** The worker's transition logic, with Android I/O supplied by the caller. */
-internal class RecordingRunController(
-    private val session: RecordingSession,
-    private val token: Long,
-    private val releaseMicrophone: () -> Unit,
-    private val resetInput: () -> Unit,
-    private val seal: () -> Unit,
-    private val failure: (String) -> Unit,
-) {
-    fun pauseReason(policy: Boolean, busy: Boolean, call: Boolean, battery: Int, charging: Boolean, saver: Boolean): String? =
-        if (!policy) "POLICY_UNAVAILABLE"
-        else RecordingPolicy.pauseReason(session.snapshot().manuallyPaused, true, busy, call, battery, charging, saver)
-
-    fun prepare(reason: String?, interrupted: Boolean): Boolean {
-        if (reason != null || interrupted) {
-            if (reason != null) releaseMicrophone()
-            resetInput()
-            seal()
+/** A change of context seals even if the surviving route is still the same microphone. */
+internal data class RecordingState(val source: String, val route: String = "none",
+                                  val reason: String = "", val context: String = "") {
+    companion object {
+        fun select(manual: Boolean, policy: Boolean, context: String, route: String?,
+                   failure: String = "NO_INPUT"): RecordingState = when {
+            manual -> RecordingState("paused", reason="USER_PAUSED")
+            !policy -> RecordingState("gap", reason="POLICY_UNAVAILABLE")
+            route == null -> RecordingState("gap", reason=failure, context=context)
+            else -> RecordingState(if (context=="ambient") "ambient" else "call", route, context=context)
         }
-        return reason == null && session.current(token)
+
+        fun context(cellular: Boolean, communication: Boolean, live: Boolean, voiceClient: Boolean) = when {
+            cellular -> "cellular"
+            live -> "live"
+            communication || voiceClient -> "communication"
+            else -> "ambient"
+        }
     }
 
-    fun checkDeadline(samples: Long, silentMs: Long, wallMs: Long, config: RecordingConfig) {
-        if (RecordingPolicy.shouldSeal(samples, silentMs, wallMs, config)) seal()
-    }
-
-    fun captured(count: Int): Boolean {
-        if (count < 0) { failure("CAPTURE_FAILED"); return false }
-        return true
+    fun transition(next: RecordingState): String = when {
+        next.reason.isNotEmpty() -> next.reason
+        source=="gap" -> "RECOVERED"
+        source=="paused" -> "USER_RESUMED"
+        context==next.context -> "ROUTE_CHANGED"
+        next.context=="live" -> "LIVE_STARTED"
+        context=="live" -> "LIVE_ENDED"
+        next.context=="cellular" -> "CALL_STARTED"
+        next.context=="communication" -> "COMMUNICATION"
+        context=="cellular" || context=="communication" -> "CALL_ENDED"
+        else -> "STARTED"
     }
 }

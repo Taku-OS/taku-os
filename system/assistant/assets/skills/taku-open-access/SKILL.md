@@ -132,7 +132,7 @@ The response has the standard `ok`, `result` or `code` fields.
   `CONFIRM_ON_DEVICE`. Do not simulate the confirmation.
 - `recording/pause`, `recording/resume`, `recording/stop`: `{}`.
 - `recording/configure`: e.g. `{"segmentSeconds":300,"maxBytes":524288000,"vad":false}`.
-  Segment range 60–900 seconds; 10–2048 MiB; optional local silence filter.
+  Segment range 60–900 seconds; 10–2048 MiB; optional local speech labels retain silence.
   Automatic transcription is disabled; do not set `autoTranscribe:true`.
 - `recording/list`: optional `from`, `until` (epoch milliseconds), `offset`,
   `limit` (1–100), returning metadata without transcript text.
@@ -146,10 +146,47 @@ locked for all content access and start/resume/configure/delete. Stop and Pause
 remain available without revealing archive history. `INVALID_ARGUMENT`,
 `NOT_FOUND`, `MODEL_UNAVAILABLE`, `STORAGE_UNAVAILABLE`, and `RESOURCE_BUSY`
 report invalid parameters, missing data/models, or temporary contention.
-Recording remains off on restart. Non-normal audio modes (including communication),
-other engine microphone sessions, low
-battery and battery saver temporarily pause capture. Never copy transcripts
-into long-term Memory automatically. Do not attempt to work around the
-device's lock or user confirmation; local playback is in Taku Audio.
 
-Recording status includes `lastStopReason` for unexpected stops. Temporary configuration broker unavailability pauses capture without granting new consent; explicit policy disable stops it. VAD segments are sealed after 30 seconds of silence or the configured wall-clock interval, whichever comes first. A stopped service posts a non-content reason notification when notifications are available.
+Read the same timeline shown by the notification and 查看录音时间线.
+
+```sh
+AUDIO=content://org.agentos.audio.open-access
+content call --uri "$AUDIO" --method recording/status --arg '{}'
+content call --uri "$AUDIO" --method recording/events --arg '{"since":0,"limit":50}'
+content call --uri "$AUDIO" --method recording/visualiser --arg '{}'
+```
+
+- Status returns enabled, recording, manuallyPaused, lastStopReason, reason,
+  source (starting, ambient, call, gap, paused or off), context (ambient,
+  cellular, communication or live when known), route, silenced (any input),
+  rms and peak (PCM16 magnitude, 0–32768), segmentSeconds, maxBytes, vad
+  and autoTranscribe. Unlocked clients contain uid, package, source (Android
+  source integer) and silenced. Unknown identities can be -1 or empty.
+- Events are oldest first. Pass the returned next as the exclusive since
+  cursor (nonnegative integer, default 0), limit 1–100 (default 50). Continue
+  while more is true. latest is the high-water mark. truncated means older
+  entries rotated out. Invalid parameters return INVALID_ARGUMENT. The log
+  reserves 2 MiB of the configured cap, so available history varies.
+- Each entry contains seq, at (epoch ms) and type. Look for started, paused,
+  resumed, stopped, sourceChanged (from, to, context, route, reason), gap,
+  recovered, silenced, unsilenced, clientJoined/Left (client), mode, battery,
+  thermal, powerSave, doze, error, signalRestored and optional speech.
+  segmentOpened/Closed include segmentId, source, route, startedAt, durationMs
+  and sizeBytes. List/read return source and route. level entries summarize
+  about five seconds or a shorter interval at a change, with rms, peak,
+  localPeak, callPeak and durationMs. No transcripts or raw audio in events.
+- visualiser returns OPEN_REQUESTED. If background launch is blocked, open
+  the notification or Taku Audio → Recordings. Events and visualiser require
+  unlock. User confirmation remains mandatory for start. Never automate it.
+- A call label indicates context. mic means local only. playback is an
+  eligible UID’s communication output. mic+playback mixes it with the local
+  mic. voiceCall requests both cellular directions, mic+voiceCall also has
+  a local fallback, downlink and uplink request individual directions, and
+  mic+downlink mixes local and incoming. Platform delivery can be silent or
+  incomplete. Audio mode alone does not identify a peer. Live is inferred
+  from the Agent's communication microphone. Zero levels cannot prove mute.
+- Battery, saver and competing clients do not pause recording. Temporary
+  input loss or broker unavailability opens a gap. Manual pause requires
+  resume. Policy revocation, disabled notifications and process death stop
+  capture. PROCESS_LOST marks an unfinished log on next open. Recording
+  remains off on restart. Never copy transcripts into Memory automatically.

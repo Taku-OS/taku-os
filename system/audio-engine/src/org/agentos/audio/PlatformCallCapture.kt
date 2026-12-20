@@ -35,6 +35,23 @@ class PlatformCallCapture(private val context: Context, val targetUid: Int, priv
         private const val ROLE_PLAYERS = 0
         private const val ROLE_INJECTOR = 1
 
+        const val COPY_PERMISSION = "android.permission.CAPTURE_VOICE_COMMUNICATION_OUTPUT"
+
+        // Hidden API on platform builds. Missing identity must never widen a mix to all UIDs.
+        fun clientUid(config: Any) = config.javaClass.getMethod("getClientUid").invoke(config) as Int
+
+        fun playingUids(manager: AudioManager) = manager.activePlaybackConfigurations.filter {
+            it.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION &&
+                it.javaClass.getMethod("isActive").invoke(it) == true
+        }.map { clientUid(it) }.distinct()
+
+        fun telephony(source: Int): AudioRecord {
+            require(source in setOf(MediaRecorder.AudioSource.VOICE_CALL, MediaRecorder.AudioSource.VOICE_DOWNLINK,
+                MediaRecorder.AudioSource.VOICE_UPLINK))
+            return AudioRecord(source, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT, SAMPLE_RATE * 4)
+        }
+
         fun uidFor(context: Context, packageName: String): Int {
             val app = context.packageManager.getApplicationInfo(packageName, 0)
             require(app.uid >= Process.FIRST_APPLICATION_UID && app.uid != Process.myUid()) { "Only call apps with an independent UID are supported" }
@@ -44,6 +61,7 @@ class PlatformCallCapture(private val context: Context, val targetUid: Int, priv
         }
 
         fun capabilities(context: Context): Map<String, Any> = linkedMapOf(
+            "communicationCopyPermission" to (context.checkSelfPermission(COPY_PERMISSION) == PackageManager.PERMISSION_GRANTED),
             "callInterceptionPermission" to (context.checkSelfPermission(CALL_PERMISSION) == PackageManager.PERMISSION_GRANTED),
             "routingPermission" to (context.checkSelfPermission(ROUTING_PERMISSION) == PackageManager.PERMISSION_GRANTED),
             "microphonePermission" to (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
@@ -54,12 +72,7 @@ class PlatformCallCapture(private val context: Context, val targetUid: Int, priv
         fun requireActiveTarget(context: Context, uid: Int, requireMicrophone: Boolean = true) {
             val manager = context.getSystemService(AudioManager::class.java)
             check(manager.mode in setOf(AudioManager.MODE_IN_COMMUNICATION, AudioManager.MODE_COMMUNICATION_REDIRECT)) { "Start a voice or video call in the target app first" }
-            fun clientUid(config: Any) = config.javaClass.getMethod("getClientUid").invoke(config) as Int
-            val playing = manager.activePlaybackConfigurations.any { config ->
-                clientUid(config) == uid && config.audioAttributes.usage == AudioAttributes.USAGE_VOICE_COMMUNICATION &&
-                    config.javaClass.getMethod("isActive").invoke(config) == true
-            }
-            check(playing) { "No accessible call playback track is available for the selected app" }
+            check(uid in playingUids(manager)) { "No accessible call playback track is available for the selected app" }
             if (requireMicrophone) {
                 check(!manager.isMicrophoneMute) { "The system microphone is muted. Unmute it first" }
                 check(manager.activeRecordingConfigurations.any { config ->
@@ -121,26 +134,48 @@ class PlatformCallCapture(private val context: Context, val targetUid: Int, priv
     } catch (error: InvocationTargetException) { throw (error.targetException as? Exception ?: error) }
     private fun intArg(value: Int) = Int::class.javaPrimitiveType!! to value
 
-    private fun mix(input: Boolean): Any {
+    private fun mix(input: Boolean, copy: Boolean = false): Any {
         val rule = type("android.media.audiopolicy.AudioMixingRule\$Builder").getConstructor().newInstance()
         val attributes = AudioAttributes.Builder()
         if (input) {
             invoke(attributes, "setInternalCapturePreset", intArg(MediaRecorder.AudioSource.VOICE_COMMUNICATION))
         } else attributes.setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-        invoke(attributes, "setForCallRedirection")
+        if (!copy) invoke(attributes, "setForCallRedirection")
         invoke(rule, "addMixRule", intArg(if (input) RULE_SOURCE else RULE_USAGE), Any::class.java to attributes.build())
         invoke(rule, "addMixRule", intArg(RULE_UID), Any::class.java to targetUid)
         invoke(rule, "setTargetMixRole", intArg(if (input) ROLE_INJECTOR else ROLE_PLAYERS))
         val builtRule = invoke(rule, "build")!!
         val builder = type("android.media.audiopolicy.AudioMix\$Builder").getConstructor(type("android.media.audiopolicy.AudioMixingRule")).newInstance(builtRule)
         invoke(builder, "setFormat", AudioFormat::class.java to format(false))
-        invoke(builder, "setRouteFlags", intArg(2)) // ROUTE_FLAG_LOOP_BACK: reroute, rather than copy and render.
+        invoke(builder, "setRouteFlags", intArg(if (copy) 3 else 2)) // LOOP_BACK plus RENDER only for passive recording.
         return invoke(builder, "build")!!
     }
 
     private fun format(input: Boolean) = AudioFormat.Builder().setSampleRate(SAMPLE_RATE)
         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
         .setChannelMask(if (input) AudioFormat.CHANNEL_IN_MONO else AudioFormat.CHANNEL_OUT_MONO).build()
+
+    private fun register(downMix: Any, upMix: Any?) {
+        val builder = type("android.media.audiopolicy.AudioPolicy\$Builder").getConstructor(Context::class.java).newInstance(context)
+        val mixClass = type("android.media.audiopolicy.AudioMix")
+        invoke(builder, "addMix", mixClass to downMix)
+        if (upMix != null) invoke(builder, "addMix", mixClass to upMix)
+        policy = invoke(builder, "build")!!
+        val policyClass = type("android.media.audiopolicy.AudioPolicy")
+        val registered = AudioManager::class.java.getMethod("registerAudioPolicy", policyClass).invoke(audio, policy) as Int
+        check(registered == 0) { "The system refused to register the target app's audio route" }
+        downlink = invoke(policy!!, "createAudioRecordSink", mixClass to downMix) as AudioRecord
+    }
+
+    /** The timeline only observes. Never redirect the player's output or replace its input. */
+    @Synchronized fun playbackCopy(): AudioRecord {
+        check(!closed.get() && policy == null)
+        check(context.checkSelfPermission(COPY_PERMISSION) == PackageManager.PERMISSION_GRANTED)
+        val pkg = context.packageManager.getPackagesForUid(targetUid)?.singleOrNull()
+        check(pkg != null && uidFor(context,pkg) == targetUid && targetUid in playingUids(audio))
+        register(mix(false, copy = true), null)
+        return checkNotNull(downlink)
+    }
 
     // A stop during native construction waits for construction before releasing everything.
     @Synchronized
@@ -153,15 +188,8 @@ class PlatformCallCapture(private val context: Context, val targetUid: Int, priv
             requireActiveTarget(context, targetUid, microphone)
             val downMix = mix(false)
             val upMix = mix(true)
-            val builder = type("android.media.audiopolicy.AudioPolicy\$Builder").getConstructor(Context::class.java).newInstance(context)
+            register(downMix, upMix)
             val mixClass = type("android.media.audiopolicy.AudioMix")
-            invoke(builder, "addMix", mixClass to downMix)
-            invoke(builder, "addMix", mixClass to upMix)
-            policy = invoke(builder, "build")!!
-            val policyClass = type("android.media.audiopolicy.AudioPolicy")
-            val registered = AudioManager::class.java.getMethod("registerAudioPolicy", policyClass).invoke(audio, policy) as Int
-            check(registered == 0) { "The system refused to register the target app's audio route" }
-            downlink = invoke(policy!!, "createAudioRecordSink", mixClass to downMix) as AudioRecord
             uplink = invoke(policy!!, "createAudioTrackSource", mixClass to upMix) as AudioTrack
             check(downlink!!.state == AudioRecord.STATE_INITIALIZED && uplink!!.state == AudioTrack.STATE_INITIALIZED) { "The device could not initialize the call audio path" }
             if (microphone) {

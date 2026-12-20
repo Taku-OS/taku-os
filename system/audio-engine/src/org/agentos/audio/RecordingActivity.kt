@@ -25,9 +25,9 @@ class RecordingActivity : Activity() {
             if (!RecordingArchive.unlocked(this@RecordingActivity)) { finish(); return }
             status.text = RecordingCapture.status().let {
                 when {
-                    !it.optBoolean("enabled") -> if (it.isNull("lastStopReason")) "Recording off" else "Recording stopped: " + it.getString("lastStopReason")
-                    it.optBoolean("recording") -> "Microphone recording"
-                    else -> "Paused: " + (if (it.isNull("reason")) "pending" else it.getString("reason"))
+                    !it.optBoolean("enabled") -> if (it.isNull("lastStopReason")) "未录音" else "录音已停止：" + it.getString("lastStopReason")
+                    it.optBoolean("recording") -> "录音中"
+                    else -> "当前状态：" + (if (it.isNull("reason")) "pending" else it.getString("reason"))
                 }
             }
             main.postDelayed(this, 500)
@@ -40,31 +40,32 @@ class RecordingActivity : Activity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 24) }
         setContentView(ScrollView(this).apply { addView(root) })
         status = TextView(this).also(root::addView)
-        root.addView(TextView(this).apply { text = "Record only when everyone present agrees. Audio is stored on this device, including while the screen is locked. Stop at any time from the persistent notification." })
-        button(root, "Start recording") {
-            dialog = AlertDialog.Builder(this).setTitle("Start recording?")
-                .setMessage("Microphone recording continues in the background and on the lock screen until stopped. Confirm everyone present consents.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Start") { _, _ ->
+        root.addView(TextView(this).apply { text = "获得所有参与者同意后再录音。设备锁定时也会录制环境声音与可用的通话双方音频，仅保存在本机。可从常驻通知随时停止。" })
+        button(root, "查看录音时间线") { startActivity(android.content.Intent(this, RecordingVisualiserActivity::class.java)) }
+        button(root, "开始录音") {
+            dialog = AlertDialog.Builder(this).setTitle("开始录音？")
+                .setMessage("将在后台和锁屏时持续录制环境声音和可用的通话音频。请确认所有参与者均已同意。")
+                .setNegativeButton("取消", null).setPositiveButton("开始") { _, _ ->
                     perform { RecordingCapture.start(this); JSONObject() }
                 }.show().also { it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
         }
-        for ((label, action) in listOf("Pause" to "pause", "Resume" to "resume", "Stop" to "stop")) {
+        for ((label, action) in listOf("暂停" to "pause", "继续" to "resume", "停止" to "stop")) {
             button(root, label) { perform { call("recording/$action") } }
         }
-        button(root, "Recording limits") {
+        button(root, "录音设置") {
             val fields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             val settings = RecordingCapture.status()
-            val seconds = android.widget.EditText(this).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; hint = "Segment seconds (60–900)"; setText(settings.getInt("segmentSeconds").toString()) }
-            val mb = android.widget.EditText(this).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; hint = "Storage MiB (10–2048)"; setText((settings.getLong("maxBytes") / 1048576).toString()) }
-            val vad = android.widget.CheckBox(this).apply { text = "Skip silence (local VAD)"; isChecked = settings.optBoolean("vad") }
+            val seconds = android.widget.EditText(this).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; hint = "片段秒数（60–900）"; setText(settings.getInt("segmentSeconds").toString()) }
+            val mb = android.widget.EditText(this).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; hint = "空间上限 MiB（10–2048）"; setText((settings.getLong("maxBytes") / 1048576).toString()) }
+            val vad = android.widget.CheckBox(this).apply { text = "标记语音活动（保留完整录音）"; isChecked = settings.optBoolean("vad") }
             fields.addView(seconds); fields.addView(mb); fields.addView(vad)
-            dialog = AlertDialog.Builder(this).setTitle("Recording limits").setView(fields)
-                .setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
+            dialog = AlertDialog.Builder(this).setTitle("录音设置").setView(fields)
+                .setNegativeButton("取消", null).setPositiveButton("保存") { _, _ ->
                     perform { call("recording/configure", JSONObject().put("segmentSeconds", seconds.text.toString().toInt()).put("maxBytes", mb.text.toString().toInt().toLong() * 1048576).put("vad", vad.isChecked)) }
                 }.show().also { it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
         }
-        button(root, "Stop playback") { stopPlayback() }
-        button(root, "Refresh recordings") { reload() }
+        button(root, "停止播放") { stopPlayback() }
+        button(root, "刷新录音") { reload() }
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }.also(root::addView)
     }
     override fun onResume() {
@@ -97,7 +98,7 @@ class RecordingActivity : Activity() {
                 val entry = entries.getJSONObject(i)
                 val id = entry.getString("segmentId")
                 val args = JSONObject().put("segmentId", id)
-                button(list, "Play " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(entry.getLong("startedAt")))) {
+                button(list,  "播放 " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(entry.getLong("startedAt")))) {
                     perform { play(id); JSONObject() }
                 }
                 button(list, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(entry.getLong("startedAt")))) {
@@ -110,7 +111,7 @@ class RecordingActivity : Activity() {
                             .setNeutralButton("Transcribe") { _, _ -> perform { call("recording/transcribe", args) } }
                             .setNegativeButton("Delete") { _, _ ->
                                 dialog = AlertDialog.Builder(this).setTitle("Delete this recording?")
-                                    .setNegativeButton("Cancel", null).setPositiveButton("Delete") { _, _ ->
+                                    .setNegativeButton("取消", null).setPositiveButton("Delete") { _, _ ->
                                         perform { call("recording/delete", args) }; reload()
                                     }.show().also { it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
                             }.show().also { it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
@@ -124,13 +125,11 @@ class RecordingActivity : Activity() {
     private fun stopPlayback() {
         player?.release()
         player = null
-        RecordingCapture.setBusy(this, false)
     }
     private fun play(id: String) {
         if (!RecordingArchive.unlocked(this)) throw AudioFailure("UNLOCK_REQUIRED", "Unlock the device first")
         stopPlayback()
         val file = RecordingAccess.index(this).sealedAudio(id) ?: throw AudioFailure("NOT_FOUND", "Recording not found")
-        RecordingCapture.setBusy(this, true)
         try {
             val next = android.media.MediaPlayer()
             player = next

@@ -91,7 +91,8 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertNotIn('android.permission.WRITE_SECURE_SETTINGS', requested)
         policy = ET.parse(ROOT / 'system/audio-engine/permissions/org.agentos.audio.xml').getroot()
         privileged = {p.get('name') for p in policy.iter('permission')}
-        self.assertEqual(len(privileged), 8)
+        self.assertEqual(len(privileged), 9)
+        self.assertIn("android.permission.CAPTURE_VOICE_COMMUNICATION_OUTPUT", privileged)
         self.assertIn('android.permission.REAL_GET_TASKS', privileged)
         self.assertLessEqual(privileged, requested)
         # Screen-share masking follows the keyguard at once, including on builds where this permission is privileged.
@@ -103,6 +104,7 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertEqual(service.get(ANDROID + 'exported'), 'false')
         self.assertEqual(service.get(ANDROID + 'foregroundServiceType'), 'microphone')
         self.assertEqual(self.component('activity', '.RecordingActivity').get(ANDROID + 'exported'), 'false')
+        self.assertEqual(self.component("activity", ".RecordingVisualiserActivity").get(ANDROID + "exported"), "false")
 
     def test_recording_foreground_promotion_precedes_cancelled_consent_guard(self):
         source = (ROOT / 'system/audio-engine/src/org/agentos/audio/RecordingCapture.kt').read_text()

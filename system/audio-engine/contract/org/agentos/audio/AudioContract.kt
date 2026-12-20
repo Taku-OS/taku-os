@@ -17,10 +17,6 @@ data class AudioRequest @JvmOverloads constructor(val purpose: String = "DICTATI
     val wake: String? = null,
     /** Live Talk only: the model speaks first, once at the start of the session (never after a reconnect). */
     val greet: Boolean = false)
-/** Only sessions that actually use the microphone exclude opt-in recording. */
-fun AudioRequest.usesMicrophone(): Boolean =
-    purpose in setOf("DICTATION", "LIVE_TALK", "CALL_TRANSLATE", "LEGACY_REALTIME") ||
-        purpose == "SPEAK" && interruptible
 
 data class AudioEvent(val sessionId: String, val sequence: Long, val phase: AudioPhase, val type: String,
     val text: String = "", val segment: Long = 0, val final: Boolean = false,

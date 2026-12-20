@@ -13,6 +13,10 @@ internal object RecordingAccess {
     @Synchronized fun index(context: Context): RecordingIndex =
         archive ?: RecordingIndex(context.filesDir.resolve("recordings")).also { it.recover(); archive = it }
 
+    private var history: RecordingEvents? = null
+    @Synchronized fun events(context: Context): RecordingEvents =
+        history ?: RecordingEvents(context.filesDir.resolve("recordings")).also { history = it }
+
     fun decode(raw: String?): JSONObject {
         try {
             require(raw == null || raw.length <= 16_000)
@@ -28,6 +32,7 @@ internal object RecordingAccess {
             throw AudioFailure(it, if (it == "UNLOCK_REQUIRED") "Unlock the device first" else "Recording access denied")
         }
         val allowed = when (method) {
+            "recording/events" -> setOf("since", "limit")
             "recording/list" -> setOf("from", "until", "offset", "limit")
             "recording/read", "recording/delete" -> setOf("segmentId")
             "recording/transcribe" -> setOf("segmentId", "language")
@@ -49,7 +54,19 @@ internal object RecordingAccess {
         if (method in setOf("recording/read", "recording/delete", "recording/transcribe") && !args.has("segmentId"))
             throw AudioFailure("INVALID_ARGUMENT", "A segment ID is required")
         return try { when (method) {
-            "recording/status" -> RecordingCapture.status()
+            "recording/status" -> RecordingCapture.status().apply {
+                if (!RecordingArchive.unlocked(context)) remove("clients")
+            }
+            "recording/events" -> {
+                val page = events(context).page(args.optLong("since",0),args.optInt("limit",50))
+                checkUnlocked(context)
+                page
+            }
+            "recording/visualiser" -> {
+                context.startActivity(Intent(context, RecordingVisualiserActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                JSONObject().put("state","OPEN_REQUESTED")
+            }
             "recording/start" -> {
                 // The public interface opens the same visible user confirmation as the GUI.
                 context.startActivity(Intent(context, RecordingActivity::class.java)
@@ -85,7 +102,7 @@ internal object RecordingAccess {
                 require(!args.optBoolean("autoTranscribe"))
                 if (config.vad && !ModelResources.vadReady(ModelResources.root(context))) throw AudioFailure("MODEL_UNAVAILABLE", "Local VAD is unavailable")
                 checkUnlocked(context)
-                if (!index(context).rotate(config.maxBytes)) throw AudioFailure("STORAGE_UNAVAILABLE", "Could not enforce recording limit")
+                if (!index(context).rotate(config.mediaBudget)) throw AudioFailure("STORAGE_UNAVAILABLE", "Could not enforce recording limit")
                 RecordingCapture.configure(config)
                 RecordingCapture.status()
             }

@@ -29,3 +29,4 @@ internal object ModelResources {
     fun root(context: Context): File = context.filesDir
     fun vadReady(root: File) = true
 }
+class RecordingVisualiserActivity

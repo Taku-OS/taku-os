@@ -21,7 +21,7 @@ fun main() {
             RecordingAccess.execute(context, "recording/$method", input, trusted)
         fun denied(code: String, operation: () -> Unit) =
             check((runCatching(operation).exceptionOrNull() as? AudioFailure)?.code == code)
-        for (method in listOf("list", "read", "transcribe", "delete", "start", "resume", "configure")) {
+        for (method in listOf("visualiser","events","list", "read", "transcribe", "delete", "start", "resume", "configure")) {
             RecordingArchive.unlocked = false
             denied("UNLOCK_REQUIRED") { call(method, args) }
             RecordingArchive.unlocked = true
@@ -47,6 +47,10 @@ fun main() {
         denied("INVALID_ARGUMENT") { call("read", JSONObject().put("segmentId", "../secret")) }
         denied("INVALID_ARGUMENT") { call("configure", JSONObject().put("segmentSeconds", "300")) }
         denied("INVALID_ARGUMENT") { call("configure", JSONObject().put("autoTranscribe", true)) }
+        RecordingAccess.events(context).append("started")
+        check(call("events").getLong("next")==1L)
+        denied("INVALID_ARGUMENT") { call("events",JSONObject().put("since",-1)) }
+        check(!call("events").toString().contains(secret))
         call("transcribe", args); check(RecordingArchive.transcriptions == 1)
         call("delete", args)
         check(index.read(segment.id) == null)

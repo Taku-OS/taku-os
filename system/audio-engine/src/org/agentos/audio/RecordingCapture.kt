@@ -10,33 +10,25 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.BatteryManager
 import android.os.IBinder
 import android.os.PowerManager
 import org.json.JSONObject
-import com.k2fsa.sherpa.onnx.SileroVadModelConfig
-import com.k2fsa.sherpa.onnx.TenVadModelConfig
-import com.k2fsa.sherpa.onnx.Vad
-import com.k2fsa.sherpa.onnx.VadModelConfig
 
 /** Process-scoped opt-in; no boot receiver, sticky restart, or persisted enabled bit. */
 internal object RecordingCapture {
     private val session = RecordingSession()
-    private val microphone = Any()
-    private var recorder: AudioRecord? = null
-    private val busyOwners = RecordingBusyOwners { wakeWorker() }
-    private fun busy() = busyOwners.busy()
+    @Volatile private var current = RecordingState("off")
+    @Volatile private var silenced = false
+    @Volatile private var clients = org.json.JSONArray()
+    @Volatile private var rms = 0
+    @Volatile private var peak = 0
+    fun level(value: Int, high: Int) { rms=value; peak=high }
+    private val commands = java.util.concurrent.ConcurrentLinkedQueue<String>()
     @Volatile private var wakeWorker: (() -> Unit)? = null
     fun attachWake(callback: (() -> Unit)?) { wakeWorker = callback }
     private fun wakeWorker() { wakeWorker?.invoke() }
-    @Volatile private var reason: String? = null
     @Volatile private var config = RecordingConfig()
-    @Volatile private var active = false
-    @Volatile private var interruption = 0L
     @Volatile private var tearingDown = false
 
     fun configure(next: RecordingConfig) { config = next }
@@ -44,13 +36,16 @@ internal object RecordingCapture {
     fun status(): JSONObject {
         val state = session.snapshot()
         val settings = config
-        return JSONObject().put("enabled", state.enabled).put("recording", active)
-            .put("reason", reason ?: JSONObject.NULL).put("manuallyPaused", state.manuallyPaused)
+        val now = current
+        return JSONObject().put("enabled", state.enabled).put("recording", state.enabled && !state.manuallyPaused && now.route!="none")
+            .put("source",now.source).put("route",now.route).put("context",now.context)
+            .put("rms",rms).put("peak",peak).put("silenced",silenced).put("clients",clients)
+            .put("reason", now.reason.ifEmpty { null } ?: JSONObject.NULL).put("manuallyPaused", state.manuallyPaused)
             .put("lastStopReason", state.lastStopReason ?: JSONObject.NULL)
             .put("segmentSeconds", settings.segmentSeconds).put("maxBytes", settings.maxBytes)
             .put("vad", settings.vad).put("autoTranscribe", false)
     }
-    fun start(context: Context) {
+    @Synchronized fun start(context: Context) {
         if (!RecordingArchive.unlocked(context)) throw AudioFailure("UNLOCK_REQUIRED", "Unlock the device first")
         val manager = context.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(RecordingService.CHANNEL, "Taku recording", NotificationManager.IMPORTANCE_LOW))
@@ -61,185 +56,122 @@ internal object RecordingCapture {
         if (session.snapshot().enabled) return
         if (tearingDown) throw AudioFailure("RESOURCE_BUSY", "Wait for the prior recording to finish")
         manager.cancel(RecordingService.ID + 1)
-        reason = "STARTING"
+        commands.clear()
+        current = RecordingState("starting")
         tearingDown = true
         val token = session.start().generation
         try {
             context.startForegroundService(Intent(context, RecordingService::class.java).putExtra("generation", token))
         } catch (error: Exception) {
-            session.stop("START_FAILED")
+            fail("START_FAILED")
             tearingDown = false
             throw error
         }
     }
 
-    fun command(action: String) {
+    @Synchronized fun command(action: String) {
+        val before=session.snapshot()
+        if (!before.enabled) return
         when (action) {
-            "pause" -> session.pause()
-            "resume" -> session.resume()
+            "pause" -> if (!before.manuallyPaused) { session.pause(); commands.add("paused") }
+            "resume" -> if (before.manuallyPaused) { session.resume(); commands.add("resumed") }
             "stop" -> session.stop()
         }
-        if (action != "resume") synchronized(microphone) { releaseMic() }
         wakeWorker()
-    }
-
-    /** Each host releases only its own claim, including late close callbacks from an old service. */
-    fun setBusy(owner: Any, value: Boolean) {
-        synchronized(microphone) {
-            busyOwners.set(owner, value)
-            if (busy()) releaseMic()
-        }
     }
 
     fun fail(code: String) {
         session.stop(code)
-        synchronized(microphone) { releaseMic() }
+        if (current.source=="starting") current=RecordingState("off")
         wakeWorker()
     }
 
-    fun interruptCapture() = synchronized(microphone) { releaseMic() }
-
-    private fun releaseMic() {
-        val old = recorder
-        recorder = null
-        active = false
-        if (old != null) {
-            interruption++
-            runCatching { old.stop() }
-            runCatching { old.release() }
-        }
-    }
-
     fun serviceEnded() { tearingDown = false }
-
     fun isCurrent(token: Long) = session.snapshot().let { it.enabled && it.generation == token }
 
     fun run(service: RecordingService, token: Long, policy: () -> Boolean, update: () -> Unit) {
-        val index = RecordingAccess.index(service)
-        val manager = service.getSystemService(AudioManager::class.java)
-        val power = service.getSystemService(PowerManager::class.java)
-        val notifications = service.getSystemService(NotificationManager::class.java)
-        val wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "taku:recording").apply { setReferenceCounted(false) }
-        val bytes = ByteArray(1024)
-        val samples = FloatArray(512)
-        val ring = PcmRingBuffer()
-        val gate = RecordingPolicy.VoiceGate()
-        var vad: Vad? = null
-        var filled = 0
-        var observedInterruption = interruption
-        var pending: RecordingIndex.Pending? = null
-        var codec: RecordingCodec? = null
-        var captureConfig = config
-        var openedAt = 0L
-        var lastWriteAt = 0L
-
-        fun seal() {
-            val file = pending
-            val encoder = codec
-            pending = null; codec = null
-            if (file != null && encoder == null) file.file.delete()
-            if (file != null && encoder != null) {
-                try {
-                    if (encoder.samples > 0) {
-                        val duration = encoder.finish()
-                        index.seal(file, maxOf(file.startedAt, System.currentTimeMillis()), duration)
-                        check(index.rotate(config.maxBytes))
-                    }
-                } finally { encoder.close(); file.file.delete() }
+        val log=RecordingAccess.events(service)
+        val index=RecordingAccess.index(service)
+        val notifications=service.getSystemService(NotificationManager::class.java)
+        val monitor=RecordingMonitor(service)
+        val wake=monitor.power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"taku:recording").apply { setReferenceCounted(false) }
+        val inputs=RecordingInputs(service,monitor,log)
+        val timeline=RecordingTimeline(service,index,log) { next ->
+            current=next
+            level(0,0)
+            update()
+        }
+        fun drainCommands() {
+            while (true) {
+                val action=commands.poll() ?: break
+                log.append(action,"reason" to "USER")
+                if (action=="paused") {
+                    inputs.close()
+                    timeline.change(RecordingState.select(true,true,"",null))
+                }
             }
         }
-        val controller = RecordingRunController(session, token,
-            releaseMicrophone = { synchronized(microphone) { releaseMic() } },
-            resetInput = { filled = 0; ring.clear(); gate.reset(); vad?.reset() },
-            seal = ::seal, failure = ::fail)
+        val boot=android.os.SystemClock.elapsedRealtime()
+        var checked=-1000L
+        var retryAt=0L
         try {
-            while (session.snapshot().let { it.enabled && it.generation == token }) {
-                if (!notifications.areNotificationsEnabled() || notifications.getNotificationChannel(RecordingService.CHANNEL).importance == NotificationManager.IMPORTANCE_NONE) {
-                    fail("NOTIFICATION_REQUIRED"); break
+            log.append("started")
+            monitor.start()
+            while (isCurrent(token)) {
+                val now=android.os.SystemClock.elapsedRealtime()
+                if (now-checked>=1000) {
+                    checked=now
+                    if (!notifications.areNotificationsEnabled() || notifications.getNotificationChannel(RecordingService.CHANNEL).importance == NotificationManager.IMPORTANCE_NONE) {
+                        fail("NOTIFICATION_REQUIRED"); break
+                    }
                 }
-                val battery = service.battery
-                val call = manager.mode != AudioManager.MODE_NORMAL
-                val next = controller.pauseReason(policy(), busy(), call, battery.percent, battery.charging, power.isPowerSaveMode)
-                if (next != reason) { reason = next; update() }
-                val currentInterruption = interruption
-                val interrupted = observedInterruption != currentInterruption
-                observedInterruption = currentInterruption
-                if (!controller.prepare(next, interrupted)) {
-                    if (wake.isHeld) wake.release()
-                    Thread.sleep(400)
+                monitor.drain(log,now)
+                drainCommands()
+                val paused=session.snapshot().manuallyPaused
+                if (!paused && !policy() && current.source=="starting" && now-boot<500) {
+                    Thread.sleep(20)
                     continue
                 }
-                if (!wake.isHeld) wake.acquire(60_000)
-                val elapsed = android.os.SystemClock.elapsedRealtime()
-                codec?.let { controller.checkDeadline(it.samples, elapsed - lastWriteAt, elapsed - openedAt, captureConfig) }
-                if (config.vad && vad == null) {
-                    val model = ModelResources.vadModel(ModelResources.root(service))
-                    vad = Vad(null, VadModelConfig(SileroVadModelConfig(model.path, 0.5f, 0.25f, 0.25f, 512, 10f), TenVadModelConfig(), 16000, 1, "cpu", false))
-                } else if (!config.vad && vad != null) {
-                    vad.release()
-                    vad = null
-                    ring.clear()
-                    gate.reset()
+                if (paused || !policy()) {
+                    inputs.close()
+                    clients=inputs.clients()
+                    silenced=false
+                    timeline.change(RecordingState.select(paused,policy(),"",null))
+                    if (wake.isHeld) wake.release()
+                    Thread.sleep(200)
+                    continue
                 }
-                var openedMic = false
-                val count = synchronized(microphone) {
-                    if (busy() || !session.current(token) || !policy() || service.lowPower() || manager.mode != AudioManager.MODE_NORMAL) -1 else {
-                        val capture = recorder ?: AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RecordingPolicy.RATE,
-                            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                            maxOf(RecordingPolicy.RATE * 2 * 2, AudioRecord.getMinBufferSize(RecordingPolicy.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT))).also {
-                            recorder = it
-                            check(it.state == AudioRecord.STATE_INITIALIZED)
-                            it.startRecording()
-                            check(it.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-                            active = true
-                            openedMic = true
-                        }
-                        capture.read(bytes, filled, bytes.size - filled, AudioRecord.READ_NON_BLOCKING)
-                    }
+                if (now<retryAt) { Thread.sleep(50); continue }
+                if (!wake.isHeld) wake.acquire(60000)
+                try {
+                    val frame=inputs.read()
+                    if (frame != null) clients=inputs.clients()
+                    silenced=inputs.silenced
+                    if (frame==null) { Thread.sleep(8); continue }
+                    if (!session.current(token) || !policy() || commands.isNotEmpty()) continue
+                    timeline.write(frame)
+                    if (frame.pcm==null) Thread.sleep(32)
+                } catch (_: Exception) {
+                    inputs.close()
+                    log.append("error","reason" to "CAPTURE_OR_STORAGE")
+                    runCatching { timeline.seal() }
+                    timeline.change(RecordingState("gap",reason="CAPTURE_OR_STORAGE"))
+                    retryAt=android.os.SystemClock.elapsedRealtime()+1000
                 }
-                if (openedMic) update()
-                if (count == -1 && (busy() || !session.current(token) || !policy() || service.lowPower() || manager.mode != AudioManager.MODE_NORMAL)) continue
-                if (!controller.captured(count)) break
-                if (count == 0) { Thread.sleep(30); continue }
-                if (!session.current(token) || busy() || !policy() || service.lowPower() || manager.mode != AudioManager.MODE_NORMAL || observedInterruption != interruption) { filled = 0; continue }
-                filled += count
-                if (filled < bytes.size) continue
-                filled = 0
-                val detector = vad
-                var pcm = bytes
-                if (detector != null) {
-                    for (i in samples.indices) {
-                        samples[i] = ((bytes[i * 2].toInt() and 255) or (bytes[i * 2 + 1].toInt() shl 8)).toShort() / 32768f
-                    }
-                    if (!gate.accept(detector.compute(samples))) {
-                        ring.write(bytes)
-                        continue
-                    }
-                    if (ring.size > 0) {
-                        pcm = ring.snapshot() + bytes
-                        ring.clear()
-                    }
-                }
-                if (codec == null) {
-                    captureConfig = config
-                    check(index.rotate((captureConfig.maxBytes - captureConfig.segmentSeconds * 5000L).coerceAtLeast(0)))
-                    pending = index.begin((System.currentTimeMillis() - pcm.size * 1000L / (2 * RecordingPolicy.RATE)).coerceAtLeast(0))
-                    codec = RecordingCodec(checkNotNull(pending).file)
-                    openedAt = android.os.SystemClock.elapsedRealtime()
-                }
-                val encoder = checkNotNull(codec)
-                encoder.append(pcm)
-                lastWriteAt = android.os.SystemClock.elapsedRealtime()
-                controller.checkDeadline(encoder.samples, 0, lastWriteAt - openedAt, captureConfig)
             }
-        } catch (_: Exception) { fail("CAPTURE_FAILED") }
-        finally {
-            synchronized(microphone) { releaseMic() }
-            runCatching { seal() }.onFailure { fail("STORAGE_UNAVAILABLE") }
+        } catch (_: Exception) {
+            fail("CAPTURE_FAILED")
+        } finally {
+            runCatching { inputs.close() }
+            monitor.close()
+            runCatching { drainCommands() }
+            runCatching { timeline.finish(session.snapshot().lastStopReason ?: "USER") }
+                .onFailure { fail("STORAGE_UNAVAILABLE") }
             session.stop()
-            reason = null
-            pending?.file?.delete()
-            runCatching { vad?.release() }
+            current=RecordingState("off")
+            level(0,0)
+            clients=org.json.JSONArray()
+            silenced=false
             if (wake.isHeld) wake.release()
             update()
         }
@@ -257,20 +189,10 @@ class RecordingService : Service() {
     internal data class Battery(val percent: Int = 0, val charging: Boolean = false)
     @Volatile internal var battery = Battery()
         private set
-    internal fun lowPower(): Boolean {
-        val state = battery
-        return getSystemService(PowerManager::class.java).isPowerSaveMode || !state.charging && state.percent < 15
-    }
-    private lateinit var modeManager: AudioManager
     private lateinit var eventWake: PowerManager.WakeLock
-    private val modeListener = AudioManager.OnModeChangedListener { mode ->
-        if (mode != AudioManager.MODE_NORMAL) RecordingCapture.interruptCapture()
-        if (started) eventWake.acquire(2000)
-    }
     private val powerEvents = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_BATTERY_CHANGED) updateBattery(intent)
-            if (lowPower()) RecordingCapture.interruptCapture()
             if (started) eventWake.acquire(2000)
         }
     }
@@ -283,9 +205,7 @@ class RecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onCreate() {
         super.onCreate()
-        modeManager = getSystemService(AudioManager::class.java)
         eventWake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "taku:recording-events").apply { setReferenceCounted(false) }
-        modeManager.addOnModeChangedListener(mainExecutor, modeListener)
         registerReceiver(powerEvents, IntentFilter(Intent.ACTION_BATTERY_CHANGED).apply {
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
         }, RECEIVER_NOT_EXPORTED)?.takeIf { it.action == Intent.ACTION_BATTERY_CHANGED }?.let(::updateBattery)
@@ -299,7 +219,6 @@ class RecordingService : Service() {
         }, {
             if (!destroyed) {
                 policy = false
-                RecordingCapture.interruptCapture()
                 eventWake.acquire(2000)
             }
         })
@@ -344,12 +263,19 @@ class RecordingService : Service() {
         val paused = status.optBoolean("manuallyPaused")
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Taku recording")
-            .setContentText(if (status.optBoolean("recording")) "Recording microphone" else if (status.isNull("reason")) "Recording paused" else "Recording paused: " + status.getString("reason"))
+            .setContentTitle("Taku 录音")
+            .setContentText(when(status.optString("source")) {
+                "ambient" -> "正在录制环境声音"
+                "call" -> "正在录制通话 · 点按查看音源"
+                "gap" -> "录音中断 · 正在自动恢复"
+                "paused" -> "录音已暂停"
+                else -> "正在准备录音"
+            })
+            .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true)
-            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, RecordingActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-            .addAction(Notification.Action.Builder(null, if (paused) "Resume" else "Pause", action(if (paused) "resume" else "pause")).setAuthenticationRequired(paused).build())
-            .addAction(Notification.Action.Builder(null, "Stop", action("stop")).build()).build()
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, RecordingVisualiserActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+            .addAction(Notification.Action.Builder(null, if (paused) "继续" else "暂停", action(if (paused) "resume" else "pause")).setAuthenticationRequired(paused).build())
+            .addAction(Notification.Action.Builder(null, "停止", action("stop")).build()).build()
     }
     private fun update() { if (!destroyed) getSystemService(NotificationManager::class.java).notify(ID, notification()) }
     override fun onDestroy() {
@@ -357,7 +283,6 @@ class RecordingService : Service() {
         RecordingCapture.attachWake(null)
         if (RecordingCapture.status().optBoolean("enabled")) RecordingCapture.fail("SERVICE_STOPPED")
         config.close()
-        modeManager.removeOnModeChangedListener(modeListener)
         unregisterReceiver(powerEvents)
         if (eventWake.isHeld) eventWake.release()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -369,7 +294,7 @@ class RecordingService : Service() {
                     Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_btn_speak_now)
                         .setContentTitle("Taku recording stopped").setContentText(reason)
                         .setVisibility(Notification.VISIBILITY_PUBLIC).setAutoCancel(true)
-                        .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, RecordingActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build())
+                        .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, RecordingVisualiserActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build())
             }
         }
         if (!started || workerFinished) RecordingCapture.serviceEnded()

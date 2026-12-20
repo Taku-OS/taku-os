@@ -98,7 +98,7 @@ if data_models != 'absent':
 service = adb('shell', 'getprop', 'init.svc.taku_broker')
 if service != 'running':
     raise SystemExit('Production Broker did not start from init: ' + service)
-permissions = ['CAPTURE_AUDIO_OUTPUT', 'MODIFY_AUDIO_ROUTING', 'CALL_AUDIO_INTERCEPTION',
+permissions = ['CAPTURE_AUDIO_OUTPUT', 'CAPTURE_VOICE_COMMUNICATION_OUTPUT', 'MODIFY_AUDIO_ROUTING', 'CALL_AUDIO_INTERCEPTION',
                'BYPASS_CONCURRENT_RECORD_AUDIO_RESTRICTION', 'START_FOREGROUND_SERVICES_FROM_BACKGROUND',
                'CAPTURE_VIDEO_OUTPUT', 'REAL_GET_TASKS']
 dump = adb('shell', 'dumpsys', 'package', 'org.agentos.audio')
