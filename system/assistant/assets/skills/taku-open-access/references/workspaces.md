@@ -181,3 +181,16 @@ ordinary cleanup behavior. A viewer launch failure cancels the hold. Public
 `ANDROID_USER_CHANGED` if the foreground user changes.
 
 `workspaces/list` shows `cleanup_failed` with `lastError:"SCREEN_CLEANUP_FAILED"`, `heldApps` and `cleanupRetryDelayMs`. The screen remains reserved. The worker retries after 30 seconds until close is confirmed. Wait and query while `stopping:true,admitted:false,canResume:false`. Empty `packageName` means current page unknown.
+
+### Framework recovery
+
+From a trusted system shell, run `/system_ext/bin/phone-display status default`
+to check the live host and Android display registration. A missing registration
+returns a nonzero exit. The broker uses `/system_ext/bin/phone-display start default`
+to reuse a healthy host or request its restart and wait for fresh status JSON.
+A failed replacement reports `Failed to start screen default` or a property
+error. Only the broker receives the dedicated init recovery grant. Named
+screens start on demand. After framework loss a running turn can report
+`BROKER_RESTARTED`. Check for actions already taken before submitting again.
+The broker preserves queued turns. Internal control RPCs with a durable
+response are reconciled as completed or failed without repeating the call.

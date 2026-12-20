@@ -7,6 +7,18 @@ import org.json.JSONObject;
 public final class AgentGatewaySubmissionTest {
     public static void main(String[] args) throws Exception {
         File root = Files.createTempDirectory("taku-gateway-test-").toFile();
+        File unpublished = Files.createDirectory(root.toPath().resolve("unpublished")).toFile();
+        try {
+            TaskPublication.publish(unpublished, new JSONObject().put("state", "queued"),
+                    () -> { throw new IllegalStateException("reservation failed"); });
+            throw new AssertionError("Missing publication failure");
+        } catch (IllegalStateException expected) {
+            if (!"reservation failed".equals(expected.getMessage())) throw expected;
+        }
+        if (new File(unpublished, "ready").exists()
+                || !Files.readString(new File(unpublished, "done").toPath()).equals("failed")
+                || !new JSONObject(Files.readString(new File(unpublished, "state.json").toPath())).getString("state").equals("failed"))
+            throw new AssertionError("Failed publication left a queued record");
         AgentGatewaySubmissions store = new AgentGatewaySubmissions(root);
         int[] calls = {0};
         JSONObject first = store.submit("first", "thread", "Hello", () -> {}, before -> { calls[0]++; before.persist("123"); return "123"; });

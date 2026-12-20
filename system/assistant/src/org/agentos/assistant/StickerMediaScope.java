@@ -12,7 +12,7 @@ import java.util.zip.CRC32;
 /** The only allowed downstream operations are a bounded candidate query and a PNG snapshot. */
 final class StickerMediaScope {
     static final String TARGET = "ai.taku.lab.stickermedia";
-    static final String CERT = "50f02b3a6c604a7ebae25f56df2e255d59c7aa4357821d15d2e6ef3146e9f52e";
+    static final String CERT = "bc90f715c453a66c25f46c031dfc6dbf89fad13aba27136727ac7ad1475a66df";
     static final String[] COLUMNS = {"handle", "modified_ms", "source_bytes", "source_sha256", "extension"};
     static final int MAX_PNG = 2 * 1024 * 1024;
     static final int MAX_ITEMS = 32;

@@ -40,6 +40,7 @@ import org.json.JSONObject;
 
 /** Owns a real independent Android display. The local socket exposes its actual frames and display-scoped input. */
 public final class VirtualDisplayHost {
+    private static android.os.IBinder framework;
     private static final int SYSTEM_UID = 1000;
     private static final int SHELL_UID = 2000;
     private static final int SHELL_GID = 2000;
@@ -419,6 +420,11 @@ public final class VirtualDisplayHost {
         // Only the new lock owner may clear stale requests from a previous run.
         new File(DIR,"capture.request").delete();
         new File(DIR,"display.id").delete();
+        // Keep a strong reference throughout main. Also covers service death
+        // without a zygote transition and hosts launched outside init.
+        framework = (android.os.IBinder) Class.forName("android.os.ServiceManager")
+                .getMethod("waitForService", String.class).invoke(null, "display");
+        framework.linkToDeath(() -> android.os.Process.killProcess(android.os.Process.myPid()), 0);
         Looper.prepareMainLooper();
         Object thread=Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
         Context ctx=(Context)thread.getClass().getMethod("getSystemContext").invoke(thread);

@@ -8,6 +8,18 @@ import org.json.JSONObject;
 final class TaskExecution {
     interface Command { String run(String... args) throws Exception; }
 
+    // Older builds left terminal RPCs marked queued. Trust only an atomic
+    // response for an agent_control request. Never replay it or expire a chat.
+    static void reconcileControl(File dir) throws Exception {
+        File response = new File(dir, "response.json");
+        if (!response.isFile()) return;
+        JSONObject status = new JSONObject(TaskBroker.read(new File(dir, "state.json")));
+        if (!"queued".equals(status.optString("state")) && new File(dir, "done").exists()) return;
+        JSONObject request = new JSONObject(TaskBroker.read(new File(dir, "request.json")));
+        if (!"agent_control".equals(request.optString("kind"))) return;
+        CodexAppServer.completeControl(dir, request, new JSONObject(TaskBroker.read(response)));
+    }
+
     static void run(File dir, Command command) throws Exception {
         if (!new File(dir, "ready").isFile() || new File(dir, "done").exists()) return;
         JSONObject r = new JSONObject(TaskBroker.read(new File(dir, "request.json")));

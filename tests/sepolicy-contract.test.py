@@ -12,6 +12,19 @@ SEPOLICY_DIR = ROOT / 'image/sepolicy'
 
 
 class SepolicyContractTests(unittest.TestCase):
+    def test_framework_restart_replaces_binder_owners_after_netguard(self):
+        rc = (ROOT / 'image/runtime/taku-runtime.rc').read_text()
+        for state, action in [('stopped', 'stop'), ('restarting', 'stop'), ('running', 'start')]:
+            trigger = f'on property:init.svc.zygote={state} && property:sys.taku.netguard_done=1'
+            block = rc.split(trigger + '\n', 1)[1].split('\n\n', 1)[0]
+            self.assertEqual(set(block.splitlines()), {f'    {action} taku_{name}' for name in ('broker', 'display')})
+        self.assertNotIn('on property:init.svc.taku_', rc)
+        contexts = self.read_te('property_contexts')
+        self.assertEqual([line for line in contexts.splitlines() if line.startswith('ctl.')],
+                         ['ctl.restart$taku_display u:object_r:taku_display_restart_prop:s0 exact string'])
+        self.assertEqual(re.findall(r'set_prop\(taku_broker, ([^)]+)\)', self.read_te('taku_broker.te')),
+                         ['taku_display_restart_prop'])
+
     def test_broker_can_report_enforcement_without_changing_it(self):
         broker = self.read_te('taku_broker.te')
         self.assertIn('allow taku_broker selinuxfs:file r_file_perms;', broker)

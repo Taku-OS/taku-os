@@ -70,16 +70,8 @@ case "${1:-}" in
         fi
         ;;
     display)
-        # Avoid duplicate ownership if TaskBroker's wrapper already started a host.
-        directory=/data/local/agentos/virtual-display
-        mkdir -p "$directory"
-        if [ -f "$directory/display.id" ]; then
-            existing=$(cat "$directory/display.id")
-            if cmd display get-displays --ids-only | grep -qx "$existing"; then
-                while cmd display get-displays --ids-only | grep -qx "$existing"; do sleep 3; done
-            fi
-        fi
-        rm -f "$directory/display.id" "$directory/stop.request" "$directory/capture.request"
+        # VirtualDisplayHost owns the slot lock and cleanup. A persisted
+        # display.id can refer to an unrelated display after framework death.
         export CLASSPATH=/system_ext/framework/agentos-virtual-display.jar
         exec /system/bin/app_process /system/bin org.agentos.lab.VirtualDisplayHost
         ;;

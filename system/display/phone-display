@@ -63,7 +63,7 @@ case "$action" in
   if control status "$screen_key" 2>/dev/null; then exit 0; fi
   # Host owns cleanup under its per-slot file lock. Never clear another owner's requests.
   if [ "$screen_key" = default ] && [ -n "$(getprop init.svc.taku_display)" ]; then
-   setprop ctl.start taku_display
+   setprop ctl.restart taku_display
   else
    # Long-lived hosts must not inherit the wrapper's lifecycle lock descriptor.
    setsid /system_ext/bin/taku-display-host "$screen_key" 9>&- </dev/null >"$D/host.log" 2>&1 &

@@ -75,5 +75,18 @@ on property:sys.boot_completed=1
 
 on property:sys.taku.netguard_done=1
     start taku_resolver
+
+# A zygote restart tears down system_server. Stop the old process groups
+# (including broker workers), then let the new framework satisfy binder waits.
+# The netguard gate is set only after boot. Never restart on our own state.
+on property:init.svc.zygote=restarting && property:sys.taku.netguard_done=1
+    stop taku_broker
+    stop taku_display
+
+on property:init.svc.zygote=stopped && property:sys.taku.netguard_done=1
+    stop taku_broker
+    stop taku_display
+
+on property:init.svc.zygote=running && property:sys.taku.netguard_done=1
     start taku_display
     start taku_broker

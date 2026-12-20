@@ -976,6 +976,13 @@ public final class CodexAppServer implements AutoCloseable {
             answer.put("ok", false).put("message", NativeBridge.publicError(error));
         }
         TaskBroker.write(new File(directory, "response.json"), answer.toString());
+        completeControl(directory, request, answer);
+    }
+
+    // A control is a synchronous RPC, never a subagent completion or user notification.
+    static void completeControl(File directory, JSONObject request, JSONObject answer) throws Exception {
+        boolean ok = answer.getBoolean("ok");
+        TaskBroker.state(directory, request, ok ? "completed" : "failed", "");
         TaskBroker.write(new File(directory, "done"), "control");
     }
 

@@ -130,7 +130,7 @@ public final class ClawExportProvider extends ContentProvider {
 
     // This is a single fixed, local transfer. No caller-supplied component, URI, flags or display.
     private static final String PREVIEW_CERT =
-            "4e65ca4f509791938b92bc120fe8ac56c0747cae349d5a3b8609fa337d199d1c";
+            "0acfdaf5238870fc106b0a16e082941a5a8cd6f9972c7f396412c240ed3d0e1b";
 
     // Only the pinned preview app may mirror its own counters. Unlike preview/export this
     // endpoint cannot launch anything. The sole PendingIntent returns to its protected alias.

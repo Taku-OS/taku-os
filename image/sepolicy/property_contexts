@@ -1,1 +1,2 @@
 sys.taku.netguard_done u:object_r:taku_netguard_prop:s0 exact string
+ctl.restart$taku_display u:object_r:taku_display_restart_prop:s0 exact string

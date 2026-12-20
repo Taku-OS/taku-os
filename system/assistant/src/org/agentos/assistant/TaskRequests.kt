@@ -121,15 +121,15 @@ internal object TaskRequests {
                 if (options != null) appendOptions(request, options, conversation)
             }
             write(File(directory, "request.json"), request.toString())
-            write(File(directory, "state.json"), JSONObject()
+            val state = JSONObject()
                 .put("id", id)
                 .put("state", "queued")
                 .put("prompt", prompt)
                 .put("message", "Queued for background execution")
-                .toString())
-            write(File(TaskRuntime.ROOT, "latest.id"), id)
-            beforePublish?.persist(id)
-            write(File(directory, "ready"), "1")
+            TaskPublication.publish(directory, state) {
+                write(File(TaskRuntime.ROOT, "latest.id"), id)
+                beforePublish?.persist(id)
+            }
             id
         }
     }
@@ -190,13 +190,12 @@ internal object TaskRequests {
                 .put("method", method)
                 .put("params", params)
                 .toString())
-            write(File(directory, "state.json"), JSONObject()
+            val state = JSONObject()
                 .put("id", id)
                 .put("state", "queued")
                 .put("prompt", "")
                 .put("message", "")
-                .toString())
-            write(File(directory, "ready"), "1")
+            TaskPublication.publish(directory, state) {}
 
             val response = File(directory, "response.json")
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(if (method.startsWith("skills/community/")) 120 else 40)

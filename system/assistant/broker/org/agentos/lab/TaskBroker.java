@@ -14,6 +14,7 @@ import java.util.concurrent.*;
 
 /** Device-local worker. UI never receives or reads the Codex login cache. */
 public final class TaskBroker {
+    private static android.os.IBinder framework;
     static FileOutputStream guard;
     static java.nio.channels.FileLock guardLock;
     static final File ROOT = new File("/data/local/agentos/runtime"),
@@ -211,9 +212,15 @@ public final class TaskBroker {
         File[] directories = TASKS.listFiles();
         if (directories == null) return;
         for (File directory : directories) {
-            if (!directory.isDirectory()
-                    || !new File(directory, "ready").exists()
-                    || new File(directory, "done").exists()) continue;
+            if (!directory.isDirectory() || !new File(directory, "ready").isFile()) continue;
+            try {
+                TaskExecution.reconcileControl(directory);
+            } catch (Exception unreadable) {
+                // Preserve terminal history even if its old response cannot be decoded.
+                if (!new File(directory, "done").exists()) quarantine(directory);
+                continue;
+            }
+            if (new File(directory, "done").exists()) continue;
             try {
                 JSONObject status = new JSONObject(read(new File(directory, "state.json")));
                 if ("running".equals(status.optString("state"))) {
@@ -257,6 +264,11 @@ public final class TaskBroker {
         bindEarly("taku-agent-account", AccountBridge::bindEarly);
         bindEarly("taku-agent-native", NativeBridge::bindEarly);
         try { AudioConfigBridge.bindEarly(); } catch (IOException unavailable) { System.err.println("audio config socket unavailable: " + unavailable); }
+        // Keep a strong reference throughout main. Also covers service death
+        // without a zygote transition and hosts launched outside init.
+        framework = (android.os.IBinder) Class.forName("android.os.ServiceManager")
+                .getMethod("waitForService", String.class).invoke(null, "package");
+        framework.linkToDeath(() -> android.os.Process.killProcess(android.os.Process.myPid()), 0);
         waitForUnlock();
         try { command("/system_ext/bin/taku-runtime-start", "broker-setup"); }
         catch (Exception setup) { System.err.println("broker setup failed: " + setup.getMessage()); }

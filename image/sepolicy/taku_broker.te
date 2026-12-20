@@ -101,3 +101,6 @@ r_dir_file(taku_broker, taku_agent_worker)
 allow taku_broker taku_agent_worker:process { signal sigkill sigstop signull };
 
 allow { taku_system_app platform_app_all priv_app shell taku_agent_worker } taku_broker:unix_stream_socket connectto;
+
+# Only phone-display recovery of the init-managed default host.
+set_prop(taku_broker, taku_display_restart_prop)

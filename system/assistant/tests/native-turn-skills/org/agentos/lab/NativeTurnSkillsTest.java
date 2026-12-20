@@ -435,6 +435,8 @@ public final class NativeTurnSkillsTest {
             CodexAppServer.control(rig.root, new JSONObject().put("method", "thread/start"));
             JSONObject response = new JSONObject(TaskBroker.read(new File(rig.root, "response.json")));
             check(response.getBoolean("ok"), "legacy thread/start still succeeds: " + response);
+            check("completed".equals(new JSONObject(TaskBroker.read(new File(rig.root, "state.json"))).getString("state")),
+                    "successful control is terminal");
             String thread = response.getJSONObject("result").getJSONObject("thread").getString("id");
             check(HarnessContext.background(thread).contains(HarnessStore.hash(V2)), "legacy thread/start seeds the updated catalog");
             check(rig.requests("skills/list").size() == 1, "legacy thread/start refreshes exactly once");
@@ -680,6 +682,28 @@ public final class NativeTurnSkillsTest {
             immediateMemory();
             concurrentPreparation();
             legacyEntrypoints();
+            try (Rig rig = new Rig(false, "")) {
+                File dir = rig.root;
+                File status = new File(dir, "state.json");
+                File request = new File(dir, "request.json");
+                File done = new File(dir, "done");
+                TaskBroker.write(request, new JSONObject().put("kind", "agent_control").put("id", "1").put("prompt", "").toString());
+                for (boolean ok : List.of(true, false)) {
+                    TaskBroker.write(status, "{\"state\":\"queued\"}");
+                    TaskBroker.write(new File(dir, "response.json"), new JSONObject().put("ok", ok).toString());
+                    if (ok) TaskBroker.write(done, "control");
+                    else Files.delete(done.toPath()); // framework died after publishing response
+                    TaskExecution.reconcileControl(dir);
+                    check(TaskBroker.read(done).equals("control"), "no replay after restart");
+                    check(new JSONObject(TaskBroker.read(status)).getString("state").equals(ok ? "completed" : "failed"),
+                            "control outcome follows durable response");
+                }
+                TaskBroker.write(request, "{}");
+                TaskBroker.write(status, "{\"state\":\"queued\"}");
+                Files.delete(done.toPath());
+                TaskExecution.reconcileControl(dir);
+                check(!done.exists(), "never expire a real queued turn");
+            }
             System.out.println("NativeTurnSkillsTest: " + checks + " checks passed (real native/context/skill code; device and RPC fixtures)");
         } finally { skillsHome(original); }
     }

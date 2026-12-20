@@ -36,7 +36,7 @@ with open(os.environ['DISPLAY_TEST_LOG'], 'a') as f:
 if name == 'getprop':
     print('running')
 elif name == 'setprop':
-    if args == ['ctl.start', 'taku_display']: (state / 'default').write_text(str(uuid.uuid4()))
+    if args == ['ctl.restart', 'taku_display']: (state / 'default').write_text(str(uuid.uuid4()))
     elif args == ['ctl.stop', 'taku_display']: (state / 'default').unlink(missing_ok=True)
 elif name == 'setsid':
     os.execvp(args[0], args)
@@ -121,7 +121,13 @@ elif name == 'app_process':
     assert sentinel.read_text() == 'preserve me' and sentinel.stat().st_mode & 0o777 == 0o600
     lock.unlink()
     assert json.loads(run('start'))['screenKey'] == 'default'
-    assert ['setprop', 'ctl.start', 'taku_display'] in calls()
+    assert ['setprop', 'ctl.restart', 'taku_display'] in calls()
+    # init still reports running, but system_server lost the display.
+    (state / 'default').unlink()
+    before = len(calls())
+    assert json.loads(run('start'))['screenKey'] == 'default'
+    run('start')  # A healthy replacement must not restart again.
+    assert [c for c in calls()[before:] if c[0] == 'setprop'] == [['setprop', 'ctl.restart', 'taku_display']]
     for key in ('xiaohongshu', 'maps', 'meituan'):
         before = len(calls())
         assert json.loads(run('start', key))['screenKey'] == key
