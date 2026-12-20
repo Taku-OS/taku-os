@@ -57,4 +57,4 @@ done
 JAVA_HOME="$JDK" TAKU_TEST_JSON_JAR="$task_json" bash system/assistant/test-video-understand-host.sh
 
 # Notification projection shares the proposal lifecycle contract.
-JAVA_HOME="$JDK" bash system/assistant/test-task-notifications-host.sh
+JAVA_HOME="$JDK" TAKU_TEST_JSON_JAR="$task_json" bash system/assistant/test-task-notifications-host.sh
