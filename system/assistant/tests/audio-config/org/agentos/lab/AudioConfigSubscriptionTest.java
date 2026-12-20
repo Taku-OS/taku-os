@@ -20,6 +20,16 @@ public final class AudioConfigSubscriptionTest {
   }
 
   public static void main(String[] args) throws Exception {
+    android.os.ServiceManager.current = null;
+    check(!AudioConfigBridge.trusted(10290), "no trust if package manager is down");
+    android.os.ServiceManager.current = new android.content.pm.IPackageManager(true);
+    check(AudioConfigBridge.trusted(10290), "engine identity verified");
+    check(!AudioConfigBridge.trusted(10291), "wrong package denied");
+    android.os.ServiceManager.current = new android.content.pm.IPackageManager(false);
+    check(!AudioConfigBridge.trusted(10290), "new package manager rejects mismatched signature");
+    android.os.ServiceManager.current = new android.content.pm.IPackageManager(true);
+    check(AudioConfigBridge.trusted(10290), "trust recovers after framework replacement");
+
     BlockingQueue<String> engine = new ArrayBlockingQueue<>(16), secondary = new ArrayBlockingQueue<>(16);
     Socket engineSocket = new Socket(), secondarySocket = new Socket();
 

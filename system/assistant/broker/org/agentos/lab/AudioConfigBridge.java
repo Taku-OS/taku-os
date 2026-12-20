@@ -37,8 +37,14 @@ final class AudioConfigBridge {
   new ArrayBlockingQueue<>(REQUEST_QUEUE),r->{Thread t=new Thread(r,"audio-config-peer");t.setDaemon(true);return t;});
  static final Semaphore SUBSCRIPTIONS=new Semaphore(MAX_SUBSCRIPTIONS);
  private static void closeQuietly(LocalSocket socket){try{socket.close();}catch(IOException ignored){}}
- private static boolean trusted(int uid)throws Exception {
-  Object pm=Class.forName("android.app.ActivityThread").getDeclaredMethod("getPackageManager").invoke(null);
+ static boolean trusted(int uid)throws Exception {
+  // This standalone broker can outlive system_server. ActivityThread caches a dead package
+  // manager across a framework restart. Resolve the current service on each new connection.
+  Object binder=Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,"package");
+  if(binder==null)return false;
+  Object pm=Class.forName("android.content.pm.IPackageManager$Stub")
+   .getMethod("asInterface",android.os.IBinder.class).invoke(null,binder);
+  if(pm==null)return false;
   Class<?> api=Class.forName("android.content.pm.IPackageManager");
   String[] packages=(String[])api.getMethod("getPackagesForUid",int.class).invoke(pm,uid);
   if(packages==null||packages.length!=1||!packages[0].equals("org.agentos.audio"))return false;
