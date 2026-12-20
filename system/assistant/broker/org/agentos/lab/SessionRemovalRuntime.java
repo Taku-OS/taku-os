@@ -35,6 +35,9 @@ final class SessionRemovalRuntime {
                         screens.removalCancelled(session); NativeBridge.cancelRemovedSession(session); AgentViews.remove(session);
                     }
                     public void cleanup(JSONObject resource) throws Exception { screens.cleanupRemoval(resource); }
+                    public void retireChildNotifications(String root, Set<String> sessions, long acceptedAt) throws Exception {
+                        SessionRemovals.retireChildTasks(new File(TaskBroker.ROOT, "tasks"), root, sessions, acceptedAt, TaskBroker::write);
+                    }
                     public void deleteCalls(String threadId) throws Exception {
                         String reply = TaskBroker.command("/system/bin/content", "call", "--uri",
                                 "content://org.agentos.assistant.open-access", "--method", "live/cleanupDeletedThread",

@@ -123,3 +123,5 @@ when they accept, follow `taku-hyper3d` to deliver the GLB file.
    number the response or receipt gives; when neither gives one, say the figurine was billed in
    Taku credits. The 108 credits on the confirmation card is an estimate, never the charge. For
    printing, point to STL export in the app. Do not initiate printing.
+6. An STL must be sliced before a printer can run it. To send a sliced `.gcode` to a printer on the
+   local network, or stage a file on an OctoPrint printer, use the `taku-3d-printer` skill.

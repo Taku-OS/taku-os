@@ -13,6 +13,8 @@ public final class AccessibilityWindowInfo {
     public AccessibilityWindowInfo(){model=this;}
     private AccessibilityWindowInfo(AccessibilityWindowInfo model){this.model=model.model;}
     public static AccessibilityWindowInfo obtain(AccessibilityWindowInfo other){return new AccessibilityWindowInfo(other);}
+    public String title;
+    public CharSequence getTitle(){return model.title;}
     public int getId(){return model.id;}
     public int getType(){return model.type;}
     public int getDisplayId(){return model.displayId;}

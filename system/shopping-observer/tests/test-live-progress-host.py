@@ -8,9 +8,6 @@ Pass --pixel-adapter to additionally exercise an ignored phone-only source file.
 from pathlib import Path
 import argparse,os,subprocess,tempfile
 
-parser=argparse.ArgumentParser()
-parser.add_argument('--pixel-adapter',type=Path)
-args=parser.parse_args()
 module=Path(__file__).resolve().parents[1]
 sources=module/'src/org/agentos/shopping'
 stubs={
@@ -54,6 +51,15 @@ public class ProactivityClient implements AutoCloseable {
  public void close(){closed=true;}
 }''',
 }
+# Compile the service's actual failure transitions against the same notification fake.
+service=(sources/'ShoppingObserverService.java').read_text()
+for name in ('ObservationPolicy','LivePage','ProductTypeAnswer'):
+    path='org/agentos/shopping/'+name+'.java'
+    stubs[path]=(module/'core'/path).read_text()
+def service_method(signature):
+    start=service.index('    private void '+signature)
+    return service[start:service.index('\n    }', start)+6]
+
 main_test=r'''package org.agentos.shopping;
 import android.content.Context;import org.json.JSONObject;import java.util.*;import org.taku.tryon.common.IslandPublisher;
 public final class LiveFrameProgressTest {
@@ -62,15 +68,126 @@ public final class LiveFrameProgressTest {
  static final class Session implements LiveFrameProgressHost.Session {}
  static final class Host implements LiveFrameProgressHost {Listener listener;Card card;int shows,closes;boolean throwShow;public void show(Card card){if(throwShow)throw new IllegalStateException("presentation_unavailable");this.card=card;shows++;}public void close(){closes++;}}
  static Host host;
+ static final class OfferService extends Context {
+  final ObservationPolicy policy=new ObservationPolicy();
+  ObservationPolicy.Candidate offer;
+  LiveFrameProgress confirmation;
+  String phase,displayStatus,eventId="";
+  Reminder reminders;
+  static class Reminder {void close(){}}
+  static class Toast {
+   static final int LENGTH_SHORT=0;
+   static Toast makeText(Context c,String m,int duration){return new Toast();}
+   void show(){}
+  }
+  long now(){return 9000;}
+  boolean refreshCurrent(ObservationPolicy.Candidate c){return policy.isCurrent(c,now());}
+  boolean rejectAcceptance(String reason,String detail){return false;}
+  void cancelPendingAcceptance(){}
+  String progressNotifications(){return IslandPublisher.postResult?"ready":"channel_disabled";}
+  boolean beginExplicit(ObservationPolicy.Candidate candidate,boolean resumeSelection){
+   LiveFrameProgressHost.Session presentation=null;
+   // PROGRESS_GATE
+   throw new AssertionError("blocked progress must stop before capture");
+  }
+  // OFFER_METHODS
+  void blockedOffer(boolean legacy){
+   policy.configure(true,true,true,1000);
+   policy.observe(LivePage.of("com.zhiliaoapp.musically",5,"presenter",""),1000);
+   IslandPublisher.postResult=false;
+   if(legacy){
+    var viewed=policy.resolveVision(policy.poll(now()),true,now());
+    check(policy.published(viewed,now()),"legacy Viewed follows a published reminder");
+    offer=viewed;
+    showConfirmation(viewed);
+    check(offer==null&&confirmation==null&&ObserverActions.latest.isEmpty(),"blocked Viewed clears the offer and actions");
+    check("watching".equals(phase)&&displayStatus.contains("cancelled"),"Viewed must preserve synchronous cancellation");
+    check(!policy.accept(viewed,now()),"cancelled confirmation cannot start later");
+    IslandPublisher.postResult=true;
+    return;
+   }
+   var candidate=policy.explicit(now());
+   check(!beginExplicit(candidate,false),"manual and retry progress rejected");
+   IslandPublisher.postResult=true;
+   check(!policy.accept(candidate,now()),"rejected candidate cannot be accepted later");
+   var next=policy.poll(now()+policy.config().visionDwellMs());
+   check(next!=null&&next.kind()==ObservationPolicy.Kind.VISION,"same room resumes without waiting for offer expiry");
+  }
+ }
+ static final class FailureService extends Context {
+  static final class LiveFrameCapturePolicy {
+   static final long DEADLINE_MS=20000;
+   void cancel(){} Object source(){return this;}
+  }
+  record LiveFrameContinuity(Object source,long start,long end){enum Result {VERIFIED,CANCEL}}
+  static final class ObservationPolicy {
+   static final long ACCEPTED_RETRY_TTL_MS=120000;
+   void dismiss(Object candidate,long time){}
+  }
+  static final class Frame {long expiresAt=90000;}
+  final ObservationPolicy policy=new ObservationPolicy();
+  final java.util.concurrent.atomic.AtomicBoolean MODEL_CALL_ACTIVE=new java.util.concurrent.atomic.AtomicBoolean();
+  LiveFrameCapturePolicy liveFrame,failedLiveFrame;
+  Object liveFrameCandidate,failedLiveCandidate,liveContinuity,outfitPicker;
+  LiveFrameProgressHost.Session failedPresentationSession,livePresentationSession;
+  LiveFrameProgress liveProgress,confirmation;
+  LiveFrameContinuity failureContinuity;
+  Frame capturedOutfit;
+  String liveFrameEventId,phase,liveAnalysisStage,displayStatus,lastLiveFrameFailure;
+  boolean destroyed,captureBusy,decisionBusy;
+  long liveAcceptedAt,liveFailureExpiresAt;
+  int releases;
+  long now(){return 1000;}
+  boolean unlocked(){return true;}
+  void clearCapturedOutfit(){capturedOutfit=null;}
+  void closeAcceptedReminder(){releases++;}
+  void finishLiveDiagnostic(LiveFrameCapturePolicy s,String stage,String code){}
+  boolean selectable(LiveFrameCapturePolicy s){return capturedOutfit!=null;}
+  void retryLiveFrame(LiveFrameCapturePolicy s){throw new AssertionError("unexpected retry");}
+  void openOutfitPicker(LiveFrameCapturePolicy s){throw new AssertionError("unexpected selection");}
+  LiveFrameContinuity.Result failedLiveRoom(LiveFrameCapturePolicy s){return LiveFrameContinuity.Result.VERIFIED;}
+  // SERVICE_METHODS
+  void channelDisabled(boolean duringRefresh){
+   var attempt=new LiveFrameCapturePolicy();
+   liveFrame=attempt;liveFrameCandidate=new Object();capturedOutfit=new Frame();
+   liveProgress=new LiveFrameProgress(this,()->cancelLiveFrame(attempt));
+   liveProgress.show();
+   Runnable stale=ObserverActions.latest.get("cancel");
+   check(stale!=null,"Matching appeared before channel was disabled");
+   if(duringRefresh){
+    failLiveFrame(attempt,"model_unclear","Choose");
+    stale=ObserverActions.latest.get("retry");
+    check(stale!=null,"failure offered a retry before refresh");
+    capturedOutfit=null; // selection expired, so refresh must republish
+   }
+   IslandPublisher.postResult=false;
+   if(duringRefresh)updateLiveFrameFailure();
+   else failLiveFrame(attempt,"recognition_timeout","Timed out");
+   check(liveFrame==null&&failedLiveFrame==null&&liveProgress==null&&capturedOutfit==null&&releases==1,
+         "unpublishable failure releases the original attempt exactly once");
+   check(ObserverActions.latest.isEmpty(),"no invisible actions after synchronous cancellation");
+   IslandPublisher.postResult=true;
+   var next=new LiveFrameCapturePolicy();
+   liveFrame=next;
+   LiveFrameProgress replacement=new LiveFrameProgress(this,()->cancelLiveFrame(next));
+   liveProgress=replacement;replacement.show();
+   stale.run();cancelLiveFrame(attempt);
+   check(liveFrame==next&&liveProgress==replacement&&ObserverActions.latest.containsKey("cancel")&&releases==1,
+         "late callbacks cannot cancel the replacement");
+   replacement.close();
+  }
+ }
  public static void main(String[] ignored){
   Context context=new Context();LiveFrameProgressHost.installFactory(null);
   check(LiveFrameProgressHost.session(new JSONObject())==null,"normal build never parses optional capabilities");
   LiveFrameProgress progress=new LiveFrameProgress(context,()->cancelled++);progress.show();
   check(IslandPublisher.posts.size()==1&&IslandPublisher.posts.get(0).ongoing()&&IslandPublisher.posts.get(0).compact().equals("Matching…"),"default uses real notification publisher");
   Runnable stale=ObserverActions.latest.get("cancel");progress.showConfirmation(()->started++);stale.run();
+  check(IslandPublisher.posts.get(1).ongoing(),"confirmation stays actionable on v2");
   check(cancelled==0,"old notification cannot cancel a replacement card");
   Runnable start=ObserverActions.latest.get("try_on");start.run();start.run();check(started==1,"confirmation remains one-use");
   progress.showFailure("Not found",()->retried++,()->selected++);Runnable staleRetry=ObserverActions.latest.get("retry");
+  check(IslandPublisher.posts.get(2).ongoing(),"selection stays actionable on v2");
   progress.setRetryEnabled(false);check(!ObserverActions.latest.containsKey("retry")&&!ObserverActions.latest.containsKey("select"),"busy cleanup disables retry/select");
   staleRetry.run();check(retried==0,"stale retry cannot execute after disabled state");
   progress.setRetryEnabled(true);Runnable select=ObserverActions.latest.get("select");select.run();select.run();
@@ -102,9 +219,20 @@ public final class LiveFrameProgressTest {
   check(cancelled==5&&started==1&&ObserverActions.latest.isEmpty(),"undisplayable confirmation cancels without granting a start");progress.close();
   IslandPublisher.postResult=true;IslandPublisher.throwPost=true;progress=new LiveFrameProgress(context,()->cancelled++);progress.showFailure("Not found",()->retried++,()->selected++);
   check(cancelled==6&&ObserverActions.latest.isEmpty()&&retried==1&&selected==1,"notification exception cancels failure UI without exposing retry/select work");progress.close();IslandPublisher.throwPost=false;
+  new FailureService().channelDisabled(false);
+  new FailureService().channelDisabled(true);
+  new OfferService().blockedOffer(false);
+  new OfferService().blockedOffer(true);
   System.out.println("LiveFrameProgress production transport/callback checks: "+checks);
  }
 }'''
+gate=service.index('if(presentation==null){',service.index('private boolean beginExplicit('))
+main_test=main_test.replace('// PROGRESS_GATE',service[gate:service.index('if(!refreshCurrent(candidate))',gate)])
+main_test=main_test.replace('// OFFER_METHODS','\n'.join(service_method(sig) for sig in (
+    'showConfirmation(', 'cancelConfirmation()', 'withdraw()')))
+main_test=main_test.replace('// SERVICE_METHODS','\n'.join(service_method(sig) for sig in (
+    'failLiveFrame(LiveFrameCapturePolicy session, String code', 'renderLiveFailure(', 'updateLiveFrameFailure(',
+    'cancelLiveFrame(', 'dismissLiveFrameFailure()', 'dismissLiveFrameFailure(boolean', 'closeLiveProgress(')))
 pixel_test=r'''package org.agentos.shopping;
 import android.content.Context;import android.os.SystemClock;import java.util.*;import org.json.*;import org.agentos.proactivity.api.ProactivityClient;
 public final class PixelProgressHostTest {
@@ -150,15 +278,20 @@ public final class PixelProgressHostTest {
   System.out.println("Pixel raw presentation protocol checks: "+checks);
  }
 }'''
-home=os.environ.get('JAVA_HOME');javac=str(Path(home)/'bin/javac') if home else 'javac';java=str(Path(home)/'bin/java') if home else 'java'
-with tempfile.TemporaryDirectory(prefix='taku-live-progress-') as temporary:
-    target=Path(temporary);files=[]
-    stubs['org/agentos/shopping/LiveFrameProgressTest.java']=main_test
-    if args.pixel_adapter:stubs['org/agentos/shopping/PixelProgressHostTest.java']=pixel_test
-    for name,source in stubs.items():
-        path=target/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(source);files.append(str(path))
-    files.extend(str(sources/name) for name in ['LiveFrameProgress.java','LiveFrameProgressHost.java'])
-    if args.pixel_adapter:files.append(str(args.pixel_adapter.resolve(strict=True)))
-    subprocess.run([javac,'--release','17','-encoding','UTF-8','-d',temporary,*files],check=True)
-    subprocess.run([java,'-cp',temporary,'org.agentos.shopping.LiveFrameProgressTest'],check=True,timeout=15)
-    if args.pixel_adapter:subprocess.run([java,'-cp',temporary,'org.agentos.shopping.PixelProgressHostTest'],check=True,timeout=15)
+
+if __name__ == '__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--pixel-adapter',type=Path)
+    args=parser.parse_args()
+    home=os.environ.get('JAVA_HOME');javac=str(Path(home)/'bin/javac') if home else 'javac';java=str(Path(home)/'bin/java') if home else 'java'
+    with tempfile.TemporaryDirectory(prefix='taku-live-progress-') as temporary:
+        target=Path(temporary);files=[]
+        stubs['org/agentos/shopping/LiveFrameProgressTest.java']=main_test
+        if args.pixel_adapter:stubs['org/agentos/shopping/PixelProgressHostTest.java']=pixel_test
+        for name,source in stubs.items():
+            path=target/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(source);files.append(str(path))
+        files.extend(str(sources/name) for name in ['LiveFrameProgress.java','LiveFrameProgressHost.java'])
+        if args.pixel_adapter:files.append(str(args.pixel_adapter.resolve(strict=True)))
+        subprocess.run([javac,'--release','17','-encoding','UTF-8','-d',temporary,*files],check=True)
+        subprocess.run([java,'-cp',temporary,'org.agentos.shopping.LiveFrameProgressTest'],check=True,timeout=15)
+        if args.pixel_adapter:subprocess.run([java,'-cp',temporary,'org.agentos.shopping.PixelProgressHostTest'],check=True,timeout=15)

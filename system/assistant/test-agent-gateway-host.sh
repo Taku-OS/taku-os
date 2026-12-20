@@ -16,6 +16,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
  system/assistant/broker/org/agentos/lab/MailArgumentPrivacy.java \
  system/assistant/src/org/agentos/assistant/AgentGatewayProtocol.kt \
+ system/assistant/src/org/agentos/assistant/GatewayAdmission.kt \
  system/assistant/src/org/agentos/assistant/FigurinePackage.java \
  system/assistant/src/org/agentos/assistant/LegacyMenuFrame.kt \
  system/assistant/src/org/agentos/assistant/ComposerDelivery.kt \
@@ -34,6 +35,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
  system/assistant/src/org/agentos/assistant/TaskDetails.kt \
  system/assistant/src/org/agentos/assistant/ComposerOptions.kt \
+ system/assistant/src/org/agentos/assistant/NativeAnswer.kt \
  system/assistant/src/org/agentos/assistant/NativeClient.kt \
  system/assistant/src/org/agentos/assistant/SceneRoutes.java \
  system/assistant/src/org/agentos/assistant/DiningPollGroupSearch.java \
@@ -55,6 +57,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/tests/agent-gateway/org/agentos/assistant/*.java \
  system/assistant/tests/frontend-route/org/agentos/assistant/*.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AgentGatewayProtocolTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.GatewayAdmissionTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.NativeAnswerTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerStateTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.InvocationGrantTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.InvocationScreenshotsTest
@@ -100,3 +104,13 @@ mkdir -p "$delivery_classes"
  system/assistant/tests/matter-runtime/android/os/UserManager.java \
  system/assistant/tests/composer-delivery/org/agentos/assistant/ComposerDeliveryTest.java
 "$JDK/bin/java" -cp "$delivery_classes:$connection_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerDeliveryTest
+
+# The actual attachment sweep, with the delivery host's files directory; it replaces the delivery stub.
+sweep_classes="$task_out/sweep-classes"
+rm -rf "$sweep_classes"
+JAVACMD="$JDK/bin/java" "$KOTLINC" -jvm-target 17 -no-stdlib -no-reflect -Xfriend-paths="$task_out/classes" \
+ -classpath "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" -d "$sweep_classes" \
+ system/assistant/src/org/agentos/assistant/ComposerAttachments.kt
+"$JDK/bin/javac" --release 17 -cp "$sweep_classes:$delivery_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
+ -d "$sweep_classes" system/assistant/tests/composer-delivery/org/agentos/assistant/ComposerAttachmentsSweepTest.java
+"$JDK/bin/java" -cp "$sweep_classes:$delivery_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerAttachmentsSweepTest

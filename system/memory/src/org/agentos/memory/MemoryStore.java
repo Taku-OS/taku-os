@@ -21,10 +21,16 @@ import java.util.*;
 final class MemoryStore extends SQLiteOpenHelper {
  static final Uri URI=Uri.parse("content://org.agentos.memory");
  static MemoryStore instance;
- static synchronized MemoryStore get(Context c){if(instance==null){instance=new MemoryStore(c.getApplicationContext());instance.startSystemSettings();}return instance;}
+ static synchronized MemoryStore get(Context c){if(instance==null){instance=new MemoryStore(c.getApplicationContext());instance.startSystemSettings();instance.decisions.start();}return instance;}
  final MemoryIntents intents;
  final ImmediateRecall immediate;
  final ExplicitMemory explicit = new ExplicitMemory(this);
+ final ScheduleDecisions decisions=new ScheduleDecisions(this);
+ final InvitationSessions sessions=new InvitationSessions(this);
+ final InvitationConflicts invitations = new InvitationConflicts(this);
+ synchronized JSONObject invitationStatus() throws Exception {
+    return invitations.read(now());
+ }
  final Context context; final SharedPreferences prefs; final Runnable notification;
  final java.util.concurrent.ExecutorService systemSettingsWorker=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-system-settings");t.setDaemon(true);return t;});
  ContentObserver systemSettingsObserver;
@@ -106,7 +112,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   // Legacy whole-page records: first line becomes head, the rest incremental content; maintenance computes missing vectors.
   d.execSQL("UPDATE memories SET head=CASE WHEN instr(body,char(10))>0 THEN substr(body,1,instr(body,char(10))-1) ELSE body END,fresh=CASE WHEN instr(body,char(10))>0 THEN substr(body,instr(body,char(10))+1) ELSE '' END");
  }
- @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);ExplicitMemory.open(d);ImmediateRecall.open(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
+ @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);ExplicitMemory.open(d);ScheduleDecisions.open(d);ImmediateRecall.open(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
   Set<String> nc=new HashSet<>();try(Cursor c=d.rawQuery("PRAGMA table_info(nudges)",null)){while(c.moveToNext())nc.add(c.getString(1));}
   for(String col:new String[]{"context","task","card","feedback"})if(!nc.contains(col))d.execSQL("ALTER TABLE nudges ADD COLUMN "+col+" TEXT NOT NULL DEFAULT ''");}}
  static void createQueue(SQLiteDatabase d){d.execSQL("CREATE TABLE analysis_queue(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,queued_at INTEGER NOT NULL,due_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,lease TEXT NOT NULL DEFAULT '',lease_until INTEGER NOT NULL DEFAULT 0)");}
@@ -229,6 +235,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
   if(input.has("queryEnabled") && !input.getBoolean("queryEnabled")) explicit.revokeAll();
   if(withdrewRead)markRevoked();
+  if(input.has("retentionDays"))decisions.signal();
   if(feedWas&&!feedOn())ProactiveNotice.withdrawLater(context,this);   // Home cards or proactive speech disabled: retract Memory's Home cards.
   if(chatsWere!=chatsOn())tellBroker();
   return config();
@@ -260,14 +267,19 @@ final class MemoryStore extends SQLiteOpenHelper {
  java.time.LocalDate retentionCutoff(){int days=prefs.getInt("retentionDays",0);return days<=0?null:today().minusDays(days);}
  void failed(String what,Exception e){StackTraceElement[] st=e.getStackTrace();String at=st.length>0?st[0].getFileName()+":"+st[0].getLineNumber():"";android.util.Log.w("TakuMemory",what+" write failed",e);prefs.edit().putString("lastError",what+"："+e.getClass().getSimpleName()+" "+e.getMessage()+" @"+at).putLong("errors",prefs.getLong("errors",0)+1).apply();}
  /** Never forgets by default (retentionDays 0). A user-chosen 1–30 day limit still removes old evidence and what depends on it. */
+ long retentionMillis(){return prefs.getInt("retentionDays",0)*86400000L;}
+ long retentionStartMillis(){
+  long retention=retentionMillis();
+  return retention==0?Long.MIN_VALUE:System.currentTimeMillis()-retention;
+ }
  boolean pruning;   // prune → remove → read must not recurse into prune while retention is enabled.
  synchronized void prune(){
   if(pruning)return;pruning=true;try{pruneOnce();}finally{pruning=false;}
  }
  void pruneOnce(){
   SQLiteDatabase d=getWritableDatabase();d.delete("forgotten","until_at<?",new String[]{""+System.currentTimeMillis()});
-  int days=prefs.getInt("retentionDays",0);if(days<=0)return;
-  long until=System.currentTimeMillis()-days*86400000L;List<String> old=new ArrayList<>();
+  long until=retentionStartMillis();if(until==Long.MIN_VALUE)return;
+  List<String> old=new ArrayList<>();
   explicit.expire(until);
   d.delete("boards","t<?",new String[]{""+until});d.delete("profiles2","t<?",new String[]{""+until});
   try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE first_seen<?",new String[]{""+until})){while(c.moveToNext())old.add(c.getString(0));}
@@ -312,6 +324,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(r.fresh.isEmpty())return null;   // Every page line is already stored.
   embedLater(id,Recall.evidenceText(title,r.head,r.show),now);changed();requestAnalysis();
   // Proactive speech defaults off and currently uses only notifications with one clear sender. Multi-person page captures caused replay false positives.
+  // Invitation checks only expose read-only decisions. This remains the one reminder producer.
   if(note)Proactive.captured(context,this,source,title,body,now());
   return read(id,false);
  }

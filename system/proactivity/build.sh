@@ -11,7 +11,7 @@ mkdir -p "$task_out/sdk/classes" "$task_out/host/classes" "$task_out/host/dex" "
 "$JDK/bin/jar" --create --file "$task_out/taku-proactivity-client.jar" -C "$task_out/sdk/classes" .
 "$TOOLS/aapt2" compile --dir res -o "$task_out/host/resources.zip"
 "$TOOLS/aapt2" link -o "$task_out/host/resources.apk" -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java "$task_out/host/generated" "$task_out/host/resources.zip"
-"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR:$task_out/taku-proactivity-client.jar:../surfaces/out/taku-surfaces-client.jar" -d "$task_out/host/classes" "$task_out/host/generated/org/agentos/proactivity/R.java" src/org/agentos/proactivity/*.java
+"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR:$task_out/taku-proactivity-client.jar:../surfaces/out/taku-surfaces-client.jar" -d "$task_out/host/classes" "$task_out/host/generated/org/agentos/proactivity/R.java" src/org/agentos/proactivity/*.java ../tryon/common/org/taku/tryon/common/IslandPayloadV2.java
 "$JDK/bin/jar" --create --file "$task_out/host/classes.jar" -C "$task_out/host/classes" .
 JAVA_HOME="$JDK" "$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$task_out/host/dex" "$task_out/host/classes.jar" "$task_out/taku-proactivity-client.jar" ../surfaces/out/taku-surfaces-client.jar
 cp "$task_out/host/resources.apk" "$task_out/host/unsigned.apk"

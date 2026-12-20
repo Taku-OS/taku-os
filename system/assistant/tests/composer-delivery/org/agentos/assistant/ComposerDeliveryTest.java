@@ -17,6 +17,8 @@ public final class ComposerDeliveryTest {
             // The signed Agent UI (AgentGatewayProvider) marks its messages as the user's words; open-access callers do not.
             for (boolean agentUi : new boolean[]{true, false})
                 for (boolean active : new boolean[]{true, false}) testSteer(files, active, agentUi);
+            testScreenshotStagedOutsideComposerLock(files);
+            for (boolean granted : new boolean[]{false, true}) testSwitchTurnedOffWhileScreenshotStaged(files, granted);
         } finally {
             try (var paths = Files.walk(files)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
@@ -85,6 +87,104 @@ public final class ComposerDeliveryTest {
             check(TaskRequests.publishedOptions.optBoolean("userWords") == agentUi, agentUi
                     ? "the Agent UI's published task carries the user's-words mark"
                     : "an open-access published task carries no user's-words mark");
+        }
+    }
+
+    /**
+     * The invocation screenshot is encoded and synced before the reservation, outside the composer
+     * lock: the draft stays readable while it is written, and the submission still goes through.
+     */
+    private static void testScreenshotStagedOutsideComposerLock(Path files) throws Exception {
+        Context context = new Context(files.toFile());
+        SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
+        check(prefs.edit().putString("modelConnectionMode", "magpie").commit(), "select the Magpie connection");
+        String thread = UUID.randomUUID().toString();
+        String revision = ComposerState.write(prefs, thread, "", "Look at this").getString("revision");
+        JSONObject input = new JSONObject().put("action", "steer").put("threadId", thread).put("expectedTurnId", "turn-a")
+                .put("requestId", UUID.randomUUID().toString()).put("revision", revision).put("attachmentIds", new JSONArray());
+        NativeClient.transport = request -> {
+            if ("state".equals(request.getString("op"))) return new JSONObject().put("ready", true).put("activeTurnId", "turn-a");
+            return switch (request.getString("method")) {
+                case "model/list" -> new JSONObject().put("data", new JSONArray().put(new JSONObject().put("model", "group/current")));
+                case "turn/steer" -> new JSONObject().put("turnId", "turn-a");
+                default -> throw new AssertionError(request);
+            };
+        };
+        var locked = new AtomicReference<Boolean>();
+        var draftRead = new AtomicReference<Throwable>();
+        AssistantInvocationCapture.staging = id -> {
+            locked.set(Thread.holdsLock(ComposerPreferences.class));
+            Thread reader = new Thread(() -> {
+                try { ComposerState.read(prefs, thread); } catch (Throwable failure) { draftRead.set(failure); }
+            });
+            reader.start();
+            try { reader.join(2000); } catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+            if (reader.isAlive()) draftRead.set(new AssertionError("composer/read waited for the screenshot to be written"));
+            return StagedScreenshot.NONE;
+        };
+        try {
+            JSONObject receipt = ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_SUBMIT, input, true);
+            check("accepted".equals(receipt.getString("state")), "the submission goes through after its screenshot is staged");
+        } finally {
+            AssistantInvocationCapture.staging = id -> StagedScreenshot.NONE;
+        }
+        check(Boolean.FALSE.equals(locked.get()), "the screenshot is staged outside the composer lock");
+        check(draftRead.get() == null, "the draft stays readable while the screenshot is written: " + draftRead.get());
+    }
+
+    /**
+     * The composer screenshot switch is on as the screenshot is chosen and written, outside the
+     * composer lock, and turned off before the reservation takes the lock. A screenshot only the
+     * switch asked for is then not sent and its written file is deleted; the power-key one-shot
+     * grant ([granted]) does not depend on the switch, so its screenshot still goes with the message.
+     */
+    private static void testSwitchTurnedOffWhileScreenshotStaged(Path files, boolean granted) throws Exception {
+        Context context = new Context(files.toFile());
+        SharedPreferences prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE);
+        check(prefs.edit().putString("modelConnectionMode", "magpie").putBoolean("includeScreenshot", true).commit(), "screenshots on");
+        String thread = UUID.randomUUID().toString(), requestId = UUID.randomUUID().toString();
+        String prompt = "What is on screen?";
+        String revision = ComposerState.write(prefs, thread, "", prompt).getString("revision");
+        JSONObject input = new JSONObject().put("action", "steer").put("threadId", thread).put("expectedTurnId", "turn-a")
+                .put("requestId", requestId).put("revision", revision).put("attachmentIds", new JSONArray());
+        NativeClient.transport = request -> {
+            if ("state".equals(request.getString("op"))) return new JSONObject().put("ready", true).put("activeTurnId", "turn-a");
+            return switch (request.getString("method")) {
+                case "model/list" -> new JSONObject().put("data", new JSONArray().put(new JSONObject().put("model", "group/current")));
+                case "turn/steer" -> new JSONObject().put("turnId", "turn-a");
+                default -> throw new AssertionError(request);
+            };
+        };
+        Path screenshots = Files.createDirectories(files.resolve("screenshots-" + granted));
+        Path target = screenshots.resolve("screen-" + requestId + ".png"), staged = screenshots.resolve(target.getFileName() + ".tmp");
+        InvocationScreenshots<String> shots = new InvocationScreenshots<>(120_000L, () -> 1_000L);
+        String invocation = granted ? UUID.randomUUID().toString() : null;
+        shots.receive(shots.begin(1_000L, invocation, granted), "Maps", false, () -> "screen");
+        AssistantInvocationCapture.staging = id -> {
+            JSONObject decision = new JSONObject().put("includeScreenshot", prefs.getBoolean("includeScreenshot", false));
+            boolean claimed = shots.reserve(id, decision, invocation, prompt, () -> true, image -> {
+                try { Files.writeString(staged, image); return true; } catch (java.io.IOException failure) { return false; }
+            });
+            check(claimed == granted && decision.getBoolean("includeScreenshot") && Files.isRegularFile(staged), "the screenshot is written before the reservation");
+            // The user turns the switch off while the screenshot was being written.
+            check(prefs.edit().putBoolean("includeScreenshot", false).commit(), "screenshots off");
+            return new StagedScreenshot(decision, staged.toFile(), target.toFile(), claimed);
+        };
+        try {
+            JSONObject receipt = ComposerDelivery.call(context, AgentGatewayProtocol.COMPOSER_SUBMIT, input, true);
+            check("accepted".equals(receipt.getString("state")), "the message is still sent");
+        } finally {
+            AssistantInvocationCapture.staging = id -> StagedScreenshot.NONE;
+        }
+        JSONObject options = ComposerState.INSTANCE.submission(prefs, requestId).getJSONObject("options");
+        check(!Files.exists(staged), "no written screenshot is left behind");
+        if (granted) {
+            check(options.getBoolean("includeScreenshot") && requestId.equals(options.getString("invocationScreenshot"))
+                    && Files.isRegularFile(target), "the power-key grant still carries its screenshot");
+            check(requestId.equals(shots.current(() -> true).getGrant().getClaimedBy()), "the request keeps the grant it claimed");
+        } else {
+            check(!options.getBoolean("includeScreenshot") && !options.has("invocationScreenshot") && !Files.exists(target),
+                    "a screenshot only the switch asked for is not sent once the switch is off");
         }
     }
 

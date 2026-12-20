@@ -119,6 +119,8 @@ export interface TaskFailure {
   /** False means no positive start evidence; it never proves the request was not executed. */
   turnStarted: boolean;
 }
+/** readSession's `nativeStatus` for a first frame whose runtime state did not arrive in time. */
+export const NATIVE_PENDING = 'pending';
 export interface SessionView {
   id: string;
   title: string;
@@ -129,6 +131,8 @@ export interface SessionView {
   /** Every native turn in order, including turns that produced no visible block. */
   turnIds: string[];
   ready: boolean;
+  /** The saved history is shown but the runtime state has not arrived yet (readSession firstFrame): not ready, not sendable. */
+  nativePending: boolean;
   error: string;
   historyComplete: boolean;
   knownEmpty: boolean;
@@ -514,7 +518,7 @@ export function projectSession(value: unknown): SessionView {
     id, title: label(thread.name) || label(thread.preview), blocks,
     questions: list(native.requests).map(record).filter(q => label(q.key) && id && record(q.params).threadId === id)
       .map(q => ({key: string(q.key), method: string(q.method), params: record(q.params)})),
-    running, activeTurnId, ready: native.ready === true,
+    running, activeTurnId, ready: native.ready === true, nativePending: root.nativeStatus === NATIVE_PENDING,
     turnIds: turns.map((raw, turnIndex) => label(record(raw).id) || `turn-${turnIndex}`),
     error: string(native.error), historyComplete: complete, knownEmpty,
     historyStatus: complete ? 'complete' : root.historyStatus === 'partial' || blocks.length ? 'partial' : 'unknown',

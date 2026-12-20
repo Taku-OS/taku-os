@@ -1,7 +1,8 @@
 # Pixel 9 development-host compatibility target
 
-This optional target supports Proactivity 8, the standard explicit-choice protocol
-on Proactivity 9, and the legacy island restoration build. Presentation leases and
+For SystemUI v2, pair Pixel observer 41 with Proactivity 11. The settings page registers with `subscribe=false`. The active observer owns callbacks. The host sends the standard choice and the observer posts its own ongoing progress without a lease. Reapprove the update and check notification permissions for both apps.
+
+This target also supports Proactivity 8, the standard explicit-choice protocol on Proactivity 9, and the legacy island restoration build. Presentation leases and
 existing permission checks still apply to the flows that use them.
 
 `generate.py` derives the two instrumented wire clients from current source. Every
@@ -27,7 +28,7 @@ development installation requires its original signer; supply an existing
 `TAKU_OBSERVER_KEYSTORE`, `TAKU_OBSERVER_KEY_ALIAS`, `TAKU_OBSERVER_STORE_PASS`
 and optionally `TAKU_OBSERVER_KEY_PASS`. No signing key belongs in the delivery.
 
-The current build recognizes the legacy, TikTok 47.9.3, and TikTok 48.0.4 LIVE layouts.
+The current build recognizes the legacy, 47.9.3, 48.0.4 and 48.2.4 TikTok LIVE layouts.
 The newer pinned card can expose its bounds without an accessible product title.
 In that case reminders use the existing opted-in image recognition path.
 

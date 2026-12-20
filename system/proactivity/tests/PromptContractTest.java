@@ -13,7 +13,7 @@ public final class PromptContractTest {
     private interface Checked {void run()throws Exception;}
     private static void rejects(Checked action)throws Exception{
         try{action.run();throw new AssertionError("Invalid change accepted");}
-        catch(IllegalArgumentException|IllegalStateException|org.json.JSONException expected){assertions++;}
+        catch(IllegalArgumentException|IllegalStateException|SecurityException|org.json.JSONException expected){assertions++;}
     }
     private static ObserverSpec legacy(){return new ObserverSpec("example.app.rule","Rule","example.app.changed",700,1500,3,10000,"Try it on?","Preview this item");}
     private static ObserverSpec choice(){var s=legacy();return new ObserverSpec(s.id(),s.name(),s.eventType(),s.quietMs(),s.cooldownMs(),s.maxRecords(),s.lookbackMs(),s.title(),s.summary(),new PromptSpec("Try on","Not now"));}
@@ -59,6 +59,36 @@ public final class PromptContractTest {
         check(RegistryStore.lastOfferAge(row,8,71_000,50_000)==61_000);
         check(RegistryStore.lastOfferAge(row,9,10,100_100)==100);
         check(RegistryStore.lastOfferAge(row,9,10,50_000)==-1);
+        // A Pixel 10 registration contains a private action. Never grandfather it as v2 consent.
+        String pkg="org.agentos.shopping",liveKey=pkg+"/"+pkg+".tiktok";
+        ObserverSpec live=new ObserverSpec(pkg+".tiktok","TikTok LIVE",pkg+".garment_ready",
+            500,60000,1,60000,"Try on?","Cloud AI",new PromptSpec("Try on","Not now"));
+        check(PromptPresentation.liveChoice(pkg,live) && !PromptPresentation.liveChoice("other.app",live));
+        check(!PromptPresentation.liveChoice(pkg,prompt));
+        JSONObject prior=store.register(pkg,"same-cert",39,live);
+        long priorVersion=prior.getLong("pendingRevision");
+        store.approve(liveKey,priorVersion);
+        var file=Path.of(args[0],"proactivity-v1.json");
+        JSONObject saved=new JSONObject(java.nio.file.Files.readString(file));
+        JSONObject item=saved.getJSONObject("items").getJSONObject(liveKey);
+        for(JSONObject version:new JSONObject[]{item.getJSONObject("registration"),RegistryStore.revision(item,priorVersion)}){
+            JSONObject s=version.getJSONObject("spec");s.remove("prompt");
+            s.put("action",new JSONObject().put("id","try_on")).put("hintPresentation","island");
+        }
+        java.nio.file.Files.writeString(file,saved.toString());
+        RegistryStore upgraded=new RegistryStore(context);
+        check(!RegistryStore.active(upgraded.item(liveKey)));
+        check(RegistryStore.displaySpec(RegistryStore.revision(upgraded.item(liveKey),priorVersion)).prompt()==null);
+        rejects(()->upgraded.approve(liveKey,priorVersion));
+        rejects(()->upgraded.register(pkg,"other-cert",40,live));
+        JSONObject updated=upgraded.register(pkg,"same-cert",40,live);
+        long next=updated.getLong("pendingRevision");
+        check(next>priorVersion && !RegistryStore.active(updated));
+        rejects(()->upgraded.rollback(liveKey,priorVersion));
+        upgraded.approve(liveKey,next);
+        check(RegistryStore.active(upgraded.item(liveKey)) && RegistryStore.activeSpec(upgraded.item(liveKey)).equals(live));
+        rejects(()->upgraded.rollback(liveKey,next));
+        check(RegistryStore.active(upgraded.item(key)));
         System.out.println(assertions+" proactivity prompt contract/approval assertions passed (offline; no model, emulator or ROM validation)");
     }
 }

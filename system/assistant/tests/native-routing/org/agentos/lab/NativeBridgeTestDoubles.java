@@ -318,9 +318,14 @@ final class PhoneAppCatalog {
 final class PluginCreator {static JSONObject catalogAdd(java.nio.file.Path path){return new JSONObject();}}
 final class SkillCredentials {static JSONObject control(JSONObject input){return new JSONObject();}}
 final class MagpieSettings {
+    static android.os.Handler handler;
     static void schedule() {}
     static void migrate() { throw new AssertionError("Magpie migration is outside this routing test"); }
+    static void migrate(SystemAiSettings.Store store, java.io.File source, java.io.File secretFile) { migrate(); }
     static void sync() { throw new AssertionError("Magpie sync is outside this routing test"); }
+    static void sync(SystemAiSettings.Store store, java.io.File source, java.io.File secretFile) { sync(); }
+    static JSONObject file(java.io.File file) { throw new AssertionError("Magpie secrets are outside this routing test"); }
+    static void save(java.io.File file, JSONObject value) { throw new AssertionError("Magpie secrets are outside this routing test"); }
 }
 
 /** These tests route phone tools; unrelated credential endpoints must not execute. */

@@ -13,6 +13,7 @@ import java.util.concurrent.*;
 public final class NotificationTap extends NotificationListenerService {
  final ExecutorService io=Executors.newSingleThreadExecutor();
  @Override public void onNotificationPosted(StatusBarNotification sbn){
+  boolean reserved=false;
   try{
    String pkg=sbn.getPackageName();
    if(pkg==null||!getSystemService(UserManager.class).isUserUnlocked())return;
@@ -23,19 +24,28 @@ public final class NotificationTap extends NotificationListenerService {
    String t=title==null?"":title.toString().trim(),b=text==null?"":text.toString().trim();
    String body=(t.isEmpty()?"":t+"\n")+b;
    if(Privacy.SECRET.matcher(body).find())return;
-   publishEvent(sbn,n,x,pkg,t,b);
    MemoryStore store=MemoryStore.get(this);
+   boolean compare=pkg.equals(store.invitations.source());
+   InvitationConflicts.Ticket ticket=null;
+   if(compare && !b.isBlank() && !ChatTurn.sensitive(body) && !Privacy.instruction(body)
+           && !Privacy.link(body) && !x.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION,false)
+           && sbn.getUser().equals(android.os.Process.myUserHandle())) {
+    ticket=store.invitations.posted(sbn.getKey(),pkg,sbn.getPostTime());
+    reserved=ticket!=null;
+   }
+   publishEvent(sbn,n,x,pkg,t,b,ticket);
    if(b.isEmpty()||!store.observing(pkg)||pkg.equals(getPackageName())||pkg.equals("org.agentos.assistant"))return;
    long generation=store.prefs.getLong("generation",0);String label=t.isEmpty()?pkg:t;
    io.execute(()->{try{store.ingest(pkg,"notification",label,body,generation);}catch(Exception e){store.failed("Notification",e);}});
   }catch(Exception e){try{MemoryStore.get(this).failed("Notification",e);}catch(Exception ignored){}}
+  finally{if(!reserved && MemoryStore.instance!=null)MemoryStore.instance.invitations.remove(sbn.getKey(),sbn.getPostTime());}
  }
  /**
   * The `notification` proactive event source: every app's notification (same skips as above), except Taku's own
   * packages, whose notifications an event-woken agent may itself have caused. The task service clips the text, keys the
   * event by package and deduplicates reposts; only bindings the user created receive it.
   */
- void publishEvent(StatusBarNotification sbn,Notification n,Bundle x,String pkg,String title,String text){
+ void publishEvent(StatusBarNotification sbn,Notification n,Bundle x,String pkg,String title,String text,InvitationConflicts.Ticket ticket){
   if(pkg.startsWith("org.agentos.")||pkg.startsWith("org.taku.")||title.isEmpty()&&text.isEmpty())return;
   try{
    String app=pkg;try{app=getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(pkg,0)).toString();}catch(Exception ignored){}
@@ -44,8 +54,26 @@ public final class NotificationTap extends NotificationListenerService {
     .put("text",text.length()>4000?text.substring(0,4000):text).put("key",sbn.getKey()).put("postedAt",sbn.getPostTime());
    if(conversation!=null)fields.put("conversation",conversation.toString());
    if(n.getGroup()!=null)fields.put("group",n.getGroup());
-   EventSourceClient.publish(this,"notification",fields);
-  }catch(Exception e){android.util.Log.w("TakuMemory","Notification event not published",e);}
+   if(ticket==null)EventSourceClient.publish(this,"notification",fields);
+   else {
+    InvitationConflicts conflicts=MemoryStore.get(this).invitations;
+    EventSourceClient.publish(this,"notification",fields.put("compareSchedule",true),
+            receipt->conflicts.accepted(ticket,receipt,text));
+   }
+  }catch(Exception e){
+   if(ticket!=null)MemoryStore.get(this).invitations.rejected(ticket);
+   android.util.Log.w("TakuMemory","Notification event not published",e);
+  }
  }
- @Override public void onDestroy(){io.shutdown();super.onDestroy();}
+ @Override public void onNotificationRemoved(StatusBarNotification sbn) {
+  if(MemoryStore.instance!=null)MemoryStore.instance.invitations.remove(sbn.getKey(),sbn.getPostTime());
+ }
+ @Override public void onListenerDisconnected(){
+  if(MemoryStore.instance!=null)MemoryStore.instance.invitations.disconnect();
+  super.onListenerDisconnected();
+ }
+ @Override public void onDestroy(){
+  if(MemoryStore.instance!=null)MemoryStore.instance.invitations.disconnect();
+  io.shutdown();super.onDestroy();
+ }
 }

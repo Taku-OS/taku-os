@@ -49,6 +49,8 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
   int callerUid=Binder.getCallingUid();
   if(method==null||method.isEmpty())return denied("INVALID_ARGUMENT","Missing memory method");
   boolean trusted=isTrustedCaller(callerUid);
+  boolean invitation="invitationStatus".equals(method)||"invitationSource".equals(method)||"invitationCheck".equals(method)||"invitationChanges".equals(method);
+  if(invitation&&!trusted)return denied("PERMISSION_DENIED","Trusted Memory settings only");
   if(!trusted){
    if("explicitRevokeAll".equals(method))return denied("PERMISSION_DENIED","Only trusted callers can revoke all individual grants");
    if("configure".equals(method)){
@@ -63,6 +65,22 @@ public final class MemoryOpenAccessProvider extends ContentProvider {
   long identity=Binder.clearCallingIdentity();
   try{
    JSONObject p=arg==null||arg.isEmpty()?new JSONObject():new JSONObject(arg);
+   if(invitation){
+    MemoryStore store=MemoryStore.get(getContext());
+    if("invitationSource".equals(method))store.invitations.select(p.getString("packageName"));
+    JSONObject result;
+    synchronized(store){
+     JSONObject snapshot=store.invitationStatus();
+     result=switch(method){
+      case "invitationCheck" -> InvitationConflicts.resolve(snapshot,p);
+      case "invitationChanges" -> store.decisions.changes(p.optLong("after",0));
+      default -> snapshot;
+     };
+    }
+    Bundle out=new Bundle();
+    out.putString("result",new JSONObject().put("ok",true).put("result",result).toString());
+    return out;
+   }
    boolean explicitWrite = "explicitSave".equals(method) || "explicitManage".equals(method)
            || "explicitRevokeAll".equals(method);
    if(trusted && (explicitWrite

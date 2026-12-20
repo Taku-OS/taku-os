@@ -146,11 +146,11 @@ fun main() {
   Cues().let { cues ->
     pending(cues) { live, gate ->
       // Spec B 2.1: muting while connecting keeps the call connecting (does not cancel credential read).
-      val closed = EngineConfig.closedReads
+      val read = live.field("credential") as EngineConfig.Control
       live.live(LiveAudioCommand.Mute(true))
       tick(2_000)
       waitFor("dialing continues while muted") { synchronized(cues) { cues.beats() } >= 1 }
-      check(EngineConfig.closedReads == closed) { "mute must not cancel pending credential read" }
+      check(read.closedReads == 0) { "mute must not cancel pending credential read" }
       gate.countDown()
       waitFor("the connection proceeds while muted") { live.field("socket") != null }
     }
@@ -171,15 +171,15 @@ fun main() {
     EngineConfig.pending = gate
     val live = MossLiveDriver(Context(), AudioRequest(purpose = "LIVE_TALK", profileId = "moss-live", video = "none"), http, cues)
     cues.driver = live
-    val closed = EngineConfig.closedReads
     try {
       live.start(Events())
       waitFor("the worker is waiting for the credential") { live.field("credential") != null }
+      val read = live.field("credential") as EngineConfig.Control
       tick(20_000)
       val worker = live.field("worker") as Thread
       worker.join(3_000)
       check(!worker.isAlive) { "the connect timeout ended the session" }
-      waitFor("the pending read was closed, not left to its timeout") { EngineConfig.closedReads == closed + 1 }
+      waitFor("the pending read was closed, not left to its timeout") { read.closedReads == 1 }
       check(synchronized(cues) { cues.effects().last() }.let { it is LiveConnectCuePolicy.Effect.Silence })
     } finally { EngineConfig.pending = null; gate.countDown(); live.close() }
   }

@@ -9,10 +9,12 @@ import java.util.Set;
 /** One validated settings path for the settings screen and the authenticated Agent API. */
 final class Preferences {
     static final String ENABLED = "enabled", CLASSIFICATION = "classification", VISION = "vision";
+    // The legacy "vision" consent covered only rooms without a product card.
+    private static final String VISION_NO_READABLE_TITLE = "vision_no_readable_title_v2";
     private static final Set<String> KEYS = Set.of(ENABLED, CLASSIFICATION, VISION);
     static SharedPreferences get(Context c) { return c.getSharedPreferences("shopping", Context.MODE_PRIVATE); }
     static boolean enabled(Context c) { return get(c).getBoolean(ENABLED, false); }
-    static boolean vision(Context c) { return get(c).getBoolean(VISION, false); }
+    static boolean vision(Context c) { return get(c).getBoolean(VISION_NO_READABLE_TITLE, false); }
     static boolean classification(Context c) { return get(c).getBoolean(CLASSIFICATION, false); }
     static Bundle read(Context c) {
         Bundle result = new Bundle();
@@ -24,8 +26,10 @@ final class Preferences {
         for (String key : changes.keySet())
             if (!KEYS.contains(key) || !(changes.get(key) instanceof Boolean))
                 throw new IllegalArgumentException("invalid_setting");
-        SharedPreferences.Editor edit = get(c).edit();
-        for (String key : changes.keySet()) edit.putBoolean(key, changes.getBoolean(key));
+        SharedPreferences.Editor edit = get(c).edit().remove(VISION);
+        for (String key : changes.keySet()) {
+            edit.putBoolean(VISION.equals(key) ? VISION_NO_READABLE_TITLE : key, changes.getBoolean(key));
+        }
         return edit.commit();
     }
     static void set(Context c, String key, boolean value) {

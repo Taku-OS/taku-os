@@ -32,14 +32,13 @@ import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Signed ordinary-UID UI to system-owned runtime boundary. */
 class AgentGatewayProvider : ContentProvider() {
-    private val calls = Semaphore(4)
+    private val admission = GatewayAdmission()
     private val streams = LinkedHashMap<String, SessionStream>()
     private val streamExpiry = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "agent-stream-expiry").apply { isDaemon = true }
@@ -165,7 +164,7 @@ class AgentGatewayProvider : ContentProvider() {
                 throw SecurityException("Native runtime only")
         } else enforceCaller(method = method)
         val output = Bundle()
-        if (!calls.tryAcquire()) return error(output, "BUSY")
+        val pass = admission.enter(AgentGatewayProtocol.lane(method)) ?: return error(output, "BUSY")
         val callerPid = Binder.getCallingPid()
         val identity = Binder.clearCallingIdentity()
         try {
@@ -219,7 +218,7 @@ class AgentGatewayProvider : ContentProvider() {
             error(output, normalized)
         } finally {
             Binder.restoreCallingIdentity(identity)
-            calls.release()
+            pass.close()
         }
         return output
     }
@@ -249,8 +248,7 @@ class AgentGatewayProvider : ContentProvider() {
             "cardView" -> return matters.panels.cardView(input.getString("operation"), input.getJSONObject("args"))
             // The event bus's user surface, exactly as `events/<operation>` reaches it from open access:
             // one `proactiveEvents` control call, validated and answered by the task service.
-            "events" -> return NativeClient.exchange(JSONObject(input.getJSONObject("args").toString())
-                .put("op", "proactiveEvents").put("action", input.getString("operation")))
+            "events" -> return TaskNotifications.events(context!!, input.getString("operation"), input.getJSONObject("args"))
             "readMatter" -> return matters.read(input.getString("matterId"))
             "subscribeMatter" -> return matterStreams.subscribe(input.getJSONArray("matterIds"), callerUid)
             "unsubscribeMatter" -> return matterStreams.unsubscribe(input.getString("subscriptionId"), callerUid)
@@ -338,7 +336,12 @@ class AgentGatewayProvider : ContentProvider() {
             "readJev" -> return AiConnections.jevStatus(context!!)
             "connectJev" -> return AiConnections.connectJev(context!!, input.getString("key"))
             "enableJev" -> return AiConnections.enableJev(context!!)
-            "listThreads" -> return AgentGatewayProtocol.clean(TaskRequests.control("thread/list", JSONObject()), 0) as JSONObject
+            "listThreads" -> {
+                val listed = TaskRequests.control("thread/list", JSONObject())
+                // TAKU's conversation by the same rule as readMainThread, against the rows just listed.
+                listed.put("mainThread", MainThread.read(preferences(), listed.optJSONArray("data")).get("threadId"))
+                return AgentGatewayProtocol.clean(listed, 0) as JSONObject
+            }
             "markThreadRead" -> return TaskRequests.control("thread/activity/markRead", JSONObject().put("threadId", thread))
             "readMainThread" -> return MainThread.read(preferences())
             "setMainThread" -> return MainThread.write(preferences(), thread)
@@ -353,13 +356,15 @@ class AgentGatewayProvider : ContentProvider() {
                 val resumed = TaskRequests.control("thread/read", JSONObject().put("threadId", thread))
                 if (resumed.optBoolean("threadUnavailable") || !resumed.optBoolean("loaded") || thread != resumed.optString("threadId"))
                     throw IOException("THREAD_UNAVAILABLE")
-                val selected = snapshot(thread, false)
+                // The chat reads the session itself; selectOnly spares it a second full snapshot.
+                val selected = if (input.optBoolean("selectOnly")) JSONObject().put("threadId", thread).put("selected", true)
+                    else snapshot(thread, false)
                 if (!preferences().edit().putString("conversation", thread).commit()) throw IOException("SELECTION_SAVE_FAILED")
                 return selected
             }
             "readSession" -> {
                 if (input.optBoolean("live")) requireLiveRead()
-                return snapshot(thread, input.optBoolean("refresh"), input.optBoolean("statusOnly"))
+                return snapshot(thread, input.optBoolean("refresh"), input.optBoolean("statusOnly"), input.optBoolean("firstFrame"))
             }
             "subscribeSession" -> return subscribe(input, callerUid)
             "unsubscribeSession" -> return unsubscribe(input.getString("subscriptionId"), callerUid)
@@ -532,14 +537,17 @@ class AgentGatewayProvider : ContentProvider() {
         return result
     }
 
-    private fun snapshot(threadId: String, refresh: Boolean): JSONObject = snapshot(threadId, refresh, false)
+    private fun snapshot(threadId: String, refresh: Boolean): JSONObject = snapshot(threadId, refresh, false, false)
 
-    private fun snapshot(threadId: String, refresh: Boolean, statusOnly: Boolean): JSONObject {
+    private fun snapshot(threadId: String, refresh: Boolean, statusOnly: Boolean, firstFrame: Boolean): JSONObject {
         val projection = File(TaskRuntime.ROOT, "agent-view/" + threadId + ".json")
-        val nativeState = try { NativeClient.state(threadId) } catch (failure: Exception) {
-            android.util.Log.w("AgentGateway", "native state unavailable for $threadId: ${failure.message}")
-            JSONObject().put("ready", false)
+        // A first frame with saved history to show waits for the runtime only briefly (readSession firstFrame).
+        val quick = firstFrame && projection.isFile
+        val session = AgentGatewayProtocol.sessionState(quick) {
+            if (quick) NativeClient.state(threadId, AgentGatewayProtocol.FIRST_FRAME_STATE_MS) else NativeClient.state(threadId)
         }
+        session.failure?.let { android.util.Log.w("AgentGateway", "native state unavailable for $threadId: ${it.message}") }
+        val nativeState = session.state
         val result: JSONObject
         if (statusOnly) result = JSONObject().put("thread", JSONObject().put("id", threadId))
             .put("native", AgentGatewayProtocol.nativeView(nativeState, threadId)).put("statusOnly", true)
@@ -597,6 +605,7 @@ class AgentGatewayProvider : ContentProvider() {
                 .put("historyComplete", complete).put("historyStatus", if (complete) "complete" else "unknown")
                 .put("knownEmpty", complete && turns != null && turns.length() == 0).put("totalTurns", if (turns == null) 0 else turns.length())
             if (historyError.isNotEmpty()) result.put("historyError", historyError)
+            if (session.pending) result.put("nativeStatus", AgentGatewayProtocol.NATIVE_PENDING)
         }
         val taskId = TaskPointers.shown(preferences(), threadId)
         if (java.util.regex.Pattern.matches("[0-9]+", taskId)) {
@@ -779,7 +788,7 @@ class AgentGatewayProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         enforceCaller(openFilePath = uri.pathSegments)
         if ("r" != mode || AgentGatewayProtocol.AUTHORITY != uri.authority) throw FileNotFoundException("Read only")
-        if (!calls.tryAcquire()) throw FileNotFoundException("BUSY")
+        val pass = admission.enter(AgentGatewayProtocol.lane(uri.pathSegments)) ?: throw FileNotFoundException("BUSY")
         val callerUid = Binder.getCallingUid()
         val identity = Binder.clearCallingIdentity()
         try {
@@ -827,7 +836,7 @@ class AgentGatewayProvider : ContentProvider() {
             throw FileNotFoundException("RESOURCE_UNAVAILABLE")
         } finally {
             Binder.restoreCallingIdentity(identity)
-            calls.release()
+            pass.close()
         }
     }
 

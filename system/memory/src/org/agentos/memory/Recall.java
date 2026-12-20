@@ -40,8 +40,20 @@ final class Recall {
   if(embedder!=null||embedderUnlinkable)return embedder;
   embedder=load(()->{
    new File(c.getFilesDir(),"bge-small-zh-v1.5.onnx").delete();   // the model before 0.17
-   File model=copied(c,"embed/model.onnx","embed-model.onnx");
-   return new Embedder(table(c),model.getPath());
+   // ONNX Runtime accepts a direct buffer. Map the uncompressed asset exactly as
+   // we map the tokenizer, so an APK update never copies the model on a chat turn.
+   Bpe tokenizer=table(c);
+   try(android.content.res.AssetFileDescriptor fd=c.getAssets().openFd("embed/model.onnx")){
+    java.nio.ByteBuffer model=new FileInputStream(fd.getFileDescriptor()).getChannel()
+            .map(java.nio.channels.FileChannel.MapMode.READ_ONLY,fd.getStartOffset(),fd.getLength());
+    Embedder encoder=new Embedder(tokenizer,model);
+    for(String old:new String[]{"embed-model.onnx","embed-model.onnx.stamp"})new File(c.getFilesDir(),old).delete();
+    return encoder;
+   }catch(FileNotFoundException missing){
+    // Development APKs may deliberately omit the model and supply it separately.
+    if(!BuildFlags.DEBUG)throw missing;
+    return new Embedder(tokenizer,new File(c.getFilesDir(),"embed-model.onnx").getPath());
+   }
   });
   return embedder;
   }
@@ -61,7 +73,7 @@ final class Recall {
   }catch(IOException|RuntimeException unmapped){return Bpe.open(copied(c,"embed/tokenizer.bin","embed-tokenizer.bin"));}
  }
  /**
-  * An asset copied into app storage (ONNX Runtime needs the model as a real file). It is copied again
+  * An unmappable tokenizer asset copied into app storage. It is copied again
   * whenever the app was installed or updated since the last copy (the package's lastUpdateTime, kept beside the copy), so
   * an update that ships a same-size model or table replaces the stale one. Without the asset (a development build that
   * skips the model) the last copy is reused.
@@ -118,15 +130,20 @@ final class Recall {
  }
  static synchronized void invalidateNodes(){nodes=null;nodeVecs=null;nodeVers=null;}
  static synchronized void resetVectors(){vecLoaded=false;vecIds=new String[0];vecSeen=new long[0];vecs=new float[0][];vecTaku=new boolean[0];vecCount=0;vecSet.clear();}
- static synchronized void loadNodes(SQLiteDatabase d)throws Exception{
+ private static synchronized void loadNodes(SQLiteDatabase d)throws Exception{
   if(nodes!=null)return;Map<String,List<JSONObject>> n=new LinkedHashMap<>();Map<String,List<float[]>> nv=new HashMap<>();Map<String,List<NodeVer>> vers=new LinkedHashMap<>();
   try(Cursor c=d.rawQuery("SELECT nid,data,v FROM nodes ORDER BY CAST(SUBSTR(nid,2) AS INTEGER),ver",null)){while(c.moveToNext()){String nid=c.getString(0);JSONObject v=new JSONObject(c.getString(1));float[] vec=c.isNull(2)?null:Embedder.unpack(c.getBlob(2));
    n.computeIfAbsent(nid,k->new ArrayList<>()).add(v);nv.computeIfAbsent(nid,k->new ArrayList<>()).add(vec);vers.computeIfAbsent(nid,k->new ArrayList<>()).add(new NodeVer(nid,v,vec));}}
   nodes=n;nodeVecs=nv;nodeVers=vers;
  }
- /** Latest version of each node visible at time t (ms). */
- static synchronized List<Object[]> nodeView(long t){
-  List<Object[]> out=new ArrayList<>();if(nodes==null)return out;
+ /**
+  * Get the database before taking the Recall lock. The index writer already holds
+  * MemoryStore when updating vectors. Acquiring the store here would invert that order.
+  * Loading and snapshotting under one lock also prevents invalidation between them.
+  */
+ static synchronized List<Object[]> nodeView(SQLiteDatabase db,long t)throws Exception{
+  loadNodes(db);
+  List<Object[]> out=new ArrayList<>();
   for(Map.Entry<String,List<JSONObject>> e:nodes.entrySet()){JSONObject v=null;float[] vec=null;List<JSONObject> vs=e.getValue();List<float[]> fv=nodeVecs.get(e.getKey());for(int i=0;i<vs.size();i++)if(vs.get(i).optLong("t")<=t){v=vs.get(i);vec=fv.get(i);}if(v!=null)out.add(new Object[]{e.getKey(),v,vec});}
   return out;
  }
@@ -357,8 +374,8 @@ final class Recall {
 
  /** Upcoming items: active nodes due in the next days, plus related ones (links, or same person's wishes, tasks, items). */
  static JSONArray agenda(MemoryStore s,int days,int k)throws Exception{
-  SQLiteDatabase d=s.getReadableDatabase();long now=s.now();synchronized(Recall.class){loadNodes(d);}
-  List<Object[]> nv=nodeView(now);java.time.LocalDate base=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+  SQLiteDatabase d=s.getReadableDatabase();long now=s.now();
+  List<Object[]> nv=nodeView(d,now);java.time.LocalDate base=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
   Set<String> win=new HashSet<>();for(int i=0;i<=days;i++){java.time.LocalDate x=base.plusDays(i);win.add(x.getMonthValue()+"-"+x.getDayOfMonth());}
   List<Object[]> due=new ArrayList<>();
   for(Object[] n:nv){JSONObject v=(JSONObject)n[1];java.util.regex.Matcher m=java.util.regex.Pattern.compile("^(\\d{1,2})-(\\d{1,2})").matcher(v.optString("when"));if(v.optString("status").equals("active")&&m.find()&&win.contains(Integer.parseInt(m.group(1))+"-"+Integer.parseInt(m.group(2))))due.add(n);}
@@ -501,10 +518,9 @@ final class Recall {
   * ("13 号起可领取") stay while still open, for a week. The user's own appointments stay; other people's conditions do not.
   */
  static List<String> dueSoon(MemoryStore s,long now,int days,int k)throws Exception{
-  synchronized(Recall.class){loadNodes(s.getReadableDatabase());}
   java.time.ZonedDateTime at=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault());java.time.LocalDate today=at.toLocalDate();
   String user=s.userName();List<Object[]> hit=new ArrayList<>();boolean fields=s.agendaFields();Map<String,JSONObject> view=new HashMap<>();
-  for(Object[] n:nodeView(now)){JSONObject v=(JSONObject)n[1];view.put((String)n[0],v);
+  for(Object[] n:nodeView(s.getReadableDatabase(),now)){JSONObject v=(JSONObject)n[1];view.put((String)n[0],v);
    if(!v.optString("status").equals("active")||!Set.of("event","task","item").contains(v.optString("type")))continue;
    String text=v.optString("title")+"："+v.optString("summary");
    // If the latest action date due precedes the event date, schedule by due: an inspection on the 4th may need rescheduling before the 3rd.
@@ -553,10 +569,15 @@ final class Recall {
   * node's latest version at `since` with its latest at `now`; new nodes are left to newlyAdded and the agenda.
   */
  static List<String> changes(MemoryStore s,long since,long now,int k)throws Exception{
-  synchronized(Recall.class){loadNodes(s.getReadableDatabase());}
-  Map<String,JSONObject> before=new HashMap<>();for(Object[] n:nodeView(since))before.put((String)n[0],(JSONObject)n[1]);
+  SQLiteDatabase db=s.getReadableDatabase();
+  List<Object[]> earlier,current;
+  synchronized(Recall.class){
+   earlier=nodeView(db,since);
+   current=nodeView(db,now);
+  }
+  Map<String,JSONObject> before=new HashMap<>();for(Object[] n:earlier)before.put((String)n[0],(JSONObject)n[1]);
   String user=s.userName();List<String> out=new ArrayList<>();java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
-  for(Object[] n:nodeView(now)){JSONObject v=(JSONObject)n[1],b=before.get((String)n[0]);if(b==null||out.size()>=k)continue;
+  for(Object[] n:current){JSONObject v=(JSONObject)n[1],b=before.get((String)n[0]);if(b==null||out.size()>=k)continue;
    if(!Set.of("event","task","item").contains(v.optString("type")))continue;
    String text=v.optString("title")+"："+v.optString("summary");if(Privacy.instruction(text)||Privacy.agendaSensitive(text,user,strings(v.optJSONArray("people"))))continue;
    String st=v.optString("status"),was=b.optString("status"),what=null;
@@ -621,11 +642,19 @@ final class Recall {
   * (or have no date yet): the evening is when the user should hear about a new commitment, not the night before it is due.
   */
  static List<String> newlyAdded(MemoryStore s,long now,int days,int k)throws Exception{
-  synchronized(Recall.class){loadNodes(s.getReadableDatabase());}
+  SQLiteDatabase db=s.getReadableDatabase();
+  List<Object[]> current;
   java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
   String user=s.userName();List<Object[]> out=new ArrayList<>();Map<String,Long> first=new HashMap<>();
-  synchronized(Recall.class){for(Map.Entry<String,List<JSONObject>> e:nodes.entrySet()){long f=Long.MAX_VALUE;for(JSONObject x:e.getValue())f=Math.min(f,x.optLong("t"));first.put(e.getKey(),f);}}
-  for(Object[] n:nodeView(now)){JSONObject v=(JSONObject)n[1];Long f=first.get((String)n[0]);
+  synchronized(Recall.class){
+   current=nodeView(db,now);
+   for(Map.Entry<String,List<JSONObject>> e:nodes.entrySet()){
+    long f=Long.MAX_VALUE;
+    for(JSONObject x:e.getValue())f=Math.min(f,x.optLong("t"));
+    first.put(e.getKey(),f);
+   }
+  }
+  for(Object[] n:current){JSONObject v=(JSONObject)n[1];Long f=first.get((String)n[0]);
    if(f==null||now-f>86400000L||!v.optString("status").equals("active")||!Set.of("task","item").contains(v.optString("type")))continue;
    java.util.regex.Matcher m=WHEN.matcher(v.optString("when").trim());String label="Date not set yet";
    if(m.find()){java.time.LocalDate d;try{d=near(Integer.parseInt(m.group(1)),Integer.parseInt(m.group(2)),today);}catch(RuntimeException bad){continue;}
