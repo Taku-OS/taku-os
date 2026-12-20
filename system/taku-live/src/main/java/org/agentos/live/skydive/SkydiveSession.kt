@@ -137,6 +137,12 @@ interface SkydiveSession {
     /** Throws [SkydiveRejected] when the task was not handed over. Its answer arrives through [notices]. */
     suspend fun startTask(prompt: String): Unit = throw SkydiveRejected("no background agent is available")
 
+    /** Returns what was done, for the model. Throws [SkydiveRejected] when nothing was. */
+    suspend fun home(ask: HomeAsk): String = throw SkydiveRejected("the home screen cannot be rearranged from here")
+
+    /** Returns what the model should know about what happened. Throws [SkydiveRejected] when nothing was done. */
+    suspend fun panel(ask: PanelAsk): String = throw SkydiveRejected("panels are unavailable")
+
     /** Magnify the area around [at] in the next frames the model receives. */
     fun look(at: ScreenPoint) {}
 

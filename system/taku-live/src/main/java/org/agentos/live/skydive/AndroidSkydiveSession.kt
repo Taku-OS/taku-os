@@ -21,6 +21,7 @@ import android.os.Looper
 import android.os.PowerManager
 import org.agentos.live.data.TakuLiveSettings
 import org.agentos.live.log.SessionLog
+import org.agentos.live.panel.DraftWriter
 import org.agentos.live.service.SessionNotice
 import org.agentos.live.skydive.overlay.SkydiveInkOverlay
 import kotlin.math.hypot
@@ -38,6 +39,9 @@ import org.agentos.live.control.ScreenOutline
 import org.agentos.live.control.ScreenPoint
 import org.agentos.live.control.ScreenTransport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -55,6 +59,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.agentos.agent.home.assistant.TakuLiveApps
+import org.agentos.agent.home.assistant.TakuLiveDraftModel
+import org.agentos.agent.home.assistant.TakuLiveHome
+import org.agentos.agent.home.assistant.TakuLivePanels
 import org.agentos.agent.home.assistant.TakuLiveTasks
 import org.agentos.agent.home.assistant.TakuLiveVoice
 import org.agentos.agent.home.ui.assistant.WorkingGlowOverlay
@@ -116,6 +123,8 @@ internal class AndroidSkydiveSession(
     // Main thread.
     private var voice: TakuLiveVoice? = null
     private var tasks: TakuLiveTasks? = null
+    private var panels: TakuLivePanels? = null
+    private val drafting = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lastSpoken = ""
     private var lastSpokenAt = 0L
     @Volatile private var userMuted = initiallyMuted
@@ -366,13 +375,53 @@ internal class AndroidSkydiveSession(
     override suspend fun startTask(prompt: String) {
         withContext(Dispatchers.Main.immediate) {
             checkScreen()
-            val link =
-                tasks ?: TakuLiveTasks(app) { update -> notices.trySend("${SkydiveSession.BACKGROUND_AGENT} ${update.text}") }.also { tasks = it }
-            link.send(prompt)?.let { throw SkydiveRejected(it) }
+            hand(prompt)
             // The user sees exactly what was handed over in their name.
             SessionNotice.show(app, "已交给后台 Agent：$prompt", SessionNotice.LONG_MS)
         }
     }
+
+    /** Main thread. Throws [SkydiveRejected] when the background agent did not take it. */
+    private fun hand(prompt: String) {
+        val link =
+            tasks ?: TakuLiveTasks(app) { update -> notices.trySend("${SkydiveSession.BACKGROUND_AGENT} ${update.text}") }.also { tasks = it }
+        link.send(prompt)?.let { throw SkydiveRejected(it) }
+    }
+
+    override suspend fun home(ask: HomeAsk): String {
+        withContext(Dispatchers.Main.immediate) {
+            checkScreen()
+            // By name it would rearrange this phone, while the model sees the other one.
+            if (body != null || away()) throw SkydiveRejected("the home screen can only be rearranged on the phone that holds this session")
+        }
+        // The panels shaped by voice are Home's own; the pinned ones are the Assistant's.
+        if (ask is HomeAsk.Panel) withContext(Dispatchers.Main.immediate) { livePanels().reorder(ask) }?.let { return it }
+        return withContext(Dispatchers.IO) { TakuLiveHome(app).arrange(ask) }
+    }
+
+    override suspend fun panel(ask: PanelAsk): String =
+        withContext(Dispatchers.Main.immediate) {
+            checkScreen()
+            // A panel is a page of this phone's home screen.
+            if (body != null || away()) throw SkydiveRejected("panels can only be shaped on the phone that holds this session")
+            val live = livePanels()
+            when (ask) {
+                is PanelAsk.Write -> live.write(ask.request, ask.fresh)
+                PanelAsk.Undo -> live.undo()
+                PanelAsk.Close -> live.close()
+                PanelAsk.Done -> live.done()
+            }
+        }
+
+    /** Main thread. */
+    private fun livePanels(): TakuLivePanels =
+        panels ?: TakuLivePanels(
+            drafting,
+            // The phone's own model unless the user has saved a key for the faster one.
+            writer = { settings.draftKey()?.let { DraftWriter(it) } ?: TakuLiveDraftModel(app) },
+            tell = { notices.trySend("$PHONE $it") },
+            open = TakuLivePanels.opener(screen.overlayHost() ?: app),
+        ).also { panels = it }
 
     private fun showGlow() {
         if (Build.VERSION.SDK_INT < 33 || glow != null) return
@@ -674,6 +723,7 @@ internal class AndroidSkydiveSession(
             onMuteChanged(liveProblem != null)
             // A live screen can also be shared in text-only or muted mode.
             if (resuming) showGlow()
+
         }
     }
 
@@ -769,6 +819,9 @@ internal class AndroidSkydiveSession(
             model.gate.onInterrupt = {}
             tasks?.close()
             tasks = null
+            panels?.shut()
+            panels = null
+            drafting.cancel()
         }
         withContext(Dispatchers.Default) {
             if (::peer.isInitialized) peer.close()
@@ -776,6 +829,9 @@ internal class AndroidSkydiveSession(
     }
 
     private companion object {
+        /** Begins what the phone tells the model about the draft. */
+        const val PHONE = "[Taku]"
+
         /** Long enough for the model to read the next few frames. */
         const val SHOWN_MS = 8_000L
         const val REPEAT_MS = 10_000L

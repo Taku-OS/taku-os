@@ -600,7 +600,7 @@ content read --uri content://org.agentos.agent.home-assistant/taku-live-logs    
 content read --uri content://org.agentos.agent.home-assistant/taku-live-logs/latest  # or a name; the last line is the summary
 ```
 
-`taku-live-get` reports `backend` (`SKYDIVE`, `QWEN` or `LOCAL`) and `qwenKeySaved`. Both
+`taku-live-get` reports `backend` (`SKYDIVE`, `QWEN` or `LOCAL`), `qwenKeySaved` and `draftKeySaved` (the key of the model that writes panel drafts). All
 are read-only here, because the backend decides who receives the screen and the
 voice: ask the user to change it in the panel's settings. Never ask for the key in
 chat.

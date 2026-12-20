@@ -348,6 +348,16 @@ class SkydiveCommandsTest {
     }
 
     @Test
+    fun `live actions explain panel changes without a done step`() {
+        val actions = SkydivePrompts.LIVE_ACTIONS
+        assertTrue(actions.contains("@taku panel REQUEST"))
+        assertTrue(actions.contains("press and hold"))
+        assertTrue(actions.contains("@taku panel undo"))
+        assertTrue(actions.contains("@taku panel close"))
+        assertFalse(actions.contains("@taku panel done", ignoreCase = true))
+    }
+
+    @Test
     fun `ordinary sessions do not advertise handoff`() {
         fun instructions(paired: Boolean) = SkydivePrompts.context(
             SkydiveDisplay(640, 1152, 1080, 1920), SkydiveSignaling.Replies.OVERLAY,
@@ -380,6 +390,39 @@ class SkydiveCommandsTest {
             ScreenCommand.Look(ScreenPoint(7, 8)),
             local.parse(Json.parseToJsonElement("""{"type":"computer.inspect","x":7,"y":8}""").jsonObject),
         )
+
+        assertEquals(ScreenCommand.Panel(PanelAsk.Write("番茄钟，25 分钟，\n可以开始和暂停", fresh = false)), local.parse(json("@taku panel 番茄钟，25 分钟，\n可以开始和暂停")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Write("save 按钮改成绿色", fresh = false)), local.parse(json("@taku panel save 按钮改成绿色")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Write("番茄钟", fresh = true)), local.parse(json("@taku panel new 番茄钟")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Done), local.parse(json("@taku panel done")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Done), local.parse(json("@taku panel Save")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Undo), local.parse(json("@taku panel undo")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Close), local.parse(json(" @taku  panel  close ")))
+        assertEquals("@taku panel needs what the panel should show, or undo or close", refusal("@taku panel"))
+        assertEquals("@taku panel is limited to 1000 characters", refusal("@taku panel ${"a".repeat(1_001)}"))
+        assertFalse(local.needsFrame(json("@taku panel 番茄钟")))
+
+        fun home(text: String) = (local.parse(json("@taku home $text")) as ScreenCommand.Home).ask
+        assertEquals(HomeAsk.Move("微信", 2, null), home("move 微信 to page 2"))
+        assertEquals(HomeAsk.Move("Google Maps", null, "相机"), home("Move \"Google Maps\" before 相机"))
+        assertEquals(HomeAsk.Group(listOf("滴滴", "携程", "Google Maps"), "出行"), home("group 滴滴, 携程，Google Maps as 出行"))
+        assertEquals(HomeAsk.Group(listOf("滴滴", "携程"), null), home("group 滴滴、携程"))
+        assertEquals(HomeAsk.Group(listOf("相机"), "出行"), home("group 相机 as 出行"))
+        assertEquals(HomeAsk.Ungroup("出行"), home("ungroup 出行"))
+        assertEquals(HomeAsk.Rename("出行", "旅行"), home("rename 出行 to 旅行"))
+        assertEquals(HomeAsk.Hide("备忘录"), home("hide 备忘录"))
+        assertEquals(HomeAsk.Show("备忘录"), home("show 备忘录"))
+        assertEquals(HomeAsk.Uninstall("滴滴"), home("uninstall 滴滴"))
+        assertEquals(HomeAsk.Panel("东京行程", null, first = true), home("panel 东京行程 first"))
+        assertEquals(HomeAsk.Panel("东京行程", null), home("panel 东京行程 Last"))
+        assertEquals(HomeAsk.Panel("番茄钟", "东京行程"), home("panel 番茄钟 before 东京行程"))
+        assertEquals("@taku home move needs \"to page N\" or \"before NAME\" at the end", refusal("@taku home move 微信"))
+        assertEquals("@taku home group needs two or more apps separated by commas", refusal("@taku home group 微信"))
+        assertEquals("@taku home rename needs FOLDER to NAME", refusal("@taku home rename 出行"))
+        assertEquals("@taku home panel needs first, last or \"before TITLE\" at the end", refusal("@taku home panel 番茄钟"))
+        assertEquals("@taku home hide needs a name of at most 80 characters", refusal("@taku home hide"))
+        assertEquals("unknown @taku home command", refusal("@taku home tidy"))
+        assertFalse(local.needsFrame(json("@taku home move 微信 to page 2")))
 
         assertEquals("@taku open needs an app name", refusal("@taku open"))
         assertEquals("@taku say needs the words to speak", refusal("@taku say "))

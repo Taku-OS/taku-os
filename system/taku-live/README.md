@@ -182,7 +182,8 @@ system/taku-live/session-log.py --list     # 全部文件名，--name 选一份�
 下面的 `@taku` 指令和画面反馈只用于默认后端。Qwen 改用工具 `phone`，动作清单在 [QwenTools](src/main/java/org/agentos/live/qwen/QwenTools.kt)，并以文字得知结果。
 
 - **打字**：Android 13 及以上。[ScreenKeyboard](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/ScreenKeyboard.kt) 通过无障碍输入连接写入当前焦点输入框，与用户的键盘并存，不读取输入框内容。支持任意语言、Enter、退格、Tab、方向键、Cmd+A/C/X/V/Z，Ctrl 组合按原键发送，终端里 Ctrl+C 是中断。终端这类没有文本类型的输入框逐字发送，因为系统一次只把一个字符转成按键。
-- **`@taku` 指令**：Skydive 协议没有自定义命令，本机扩展借用 `computer.text` 里以 `@taku` 开头的短语：`open` 按名称打开应用，`look` 放大局部画面，`say` 朗读，`task` 派给后台 Agent，`zoom` 双指缩放。模型只会得知本机实际可用的指令。
+- **`@taku` 指令**：Skydive 协议没有自定义命令，本机扩展借用 `computer.text` 里以 `@taku` 开头的短语：`open` 按名称打开应用，`look` 放大局部画面，`say` 朗读，`task` 派给后台 Agent，`zoom` 双指缩放，`panel` 起草面板（见[面板草稿](#面板草稿)），`home` 整理桌面。模型只会得知本机实际可用的指令。
+- **整理桌面**：`@taku home` 按名字改桌面，不靠拖图标：`move 名字 to page N`、`move 名字 before 另一个`、`group 甲, 乙 as 文件夹`、`ungroup`、`rename 文件夹 to 新名`、`hide`、`show`、`uninstall`，以及 `panel 标题 first|last|before 另一个` 调面板顺序。[TakuLiveHome](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLiveHome.kt) 调的是后台 Agent 用的同一套接口（`home-layout` 和面板目录），应用名沿用 `open` 的匹配。卸载只会弹出系统确认，由用户自己点。只在持有会话的手机上可用，未在真机验证。
 - **反馈**：协议不接受失败原因，所以原因和放大画面都画进发出的视频，用户屏幕上看不到。
 - **朗读**：[TakuLiveVoice](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLiveVoice.kt) 使用本机音频引擎的中英双语女声（Matcha，`zh-CN-local-200`，引擎版本 3 起自带）；旧引擎上改用 Taku Audio 里选好的朗读声音。这是默认声音，语速默认 1.2 倍，可在「设置 → 语速」里改。朗读期间上传的是静音，否则模型会把手机的声音当成用户。
 - **念出来的文字**：字幕保持原样，念的文字由 [SpokenChinese](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/SpokenChinese.kt) 另外写成汉字，规则参照 [WeTextProcessing](https://github.com/wenet-e2e/WeTextProcessing)：小数、单位、正负号、范围、分数、比分、日期时间、金额、百分比，电话和验证码逐位念，单个字母念字母名。本地语音会直接跳过没有读音的字符，所以有意义的符号都要先写成字；书名号、表情等有意不念，日文、韩文等念作「外文」。
@@ -192,6 +193,20 @@ system/taku-live/session-log.py --list     # 全部文件名，--name 选一份�
 - **什么时候开口**：提示词要求以屏幕标注为主，只在需要用户回答、标注说不清楚、或耗时任务结束时说一句短话。一句念完才念下一句。
 - **开口打断**：只用于 Fish Audio 的声音。本机 Matcha 的回声在 Pixel 9 上和真人一样响（8 次播放 8 次误触发），所以本机朗读一定会念完，期间听不到用户。Fish Audio 朗读时 [SpeechGate](src/main/java/org/agentos/live/skydive/SpeechGate.kt) 在本机比较麦克风音量和扬声器回声，开播一秒后，持续约 0.4 秒的人声会立刻停止朗读并恢复上传。这 0.4 秒本身不会上传。门槛来自 Pixel 9 在三档音量下的回声实测。
 - **后台任务**：[TakuLiveTasks](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLiveTasks.kt) 把语音请求送进同一个 agy 会话。空闲时开始一轮，运行中以 steer 送入：运行时能在当前一轮里接收插话时就并入这一轮，回答同时覆盖两次请求；这一轮刚结束时，网关把它作为下一轮发出。结果以文本回到 Taku Live 会话。关闭语音不会取消任务，答案留在聊天里。
+
+## 面板草稿
+
+说「做一个面板」时，面板立刻成为桌面上的一页，先是草稿，说「完成」后在原地变成能用的。草稿和成品是同一个东西的两个状态。只用于默认后端，且只在持有会话的那台手机上。这一版为演示而做，面板是桌面自己的，系统的 Panel 目录不知道它们。
+
+- **指令**：`@taku panel 要求`。屏幕上是某个面板的页面时，这是对它的修改；否则新建一个并跳到它的页面。`@taku panel new 要求` 在已有面板的页面上另起一个，`undo` 退回一步，`done` 让草稿能用，`close` 删除。草稿下方也有撤销、删除、完成三个按钮。
+- **一页面板**（[LivePanelPage](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/panels/LivePanelPage.kt)）：排在桌面翻页里已固定的 Panel 之前，标题旁标着草稿、实现中或已完成。清单（[LivePanels](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/panels/LivePanels.kt)）存在应用的私有文件里，重启后还在。`@taku home panel 标题 first|last|before 另一个` 调它们的顺序。
+- **草稿**：一段 HTML，配一份固定的样式表。每次请求都由模型重写整段，写完一次算一个版本，最多留 20 个（[DraftPanel](src/main/java/org/agentos/live/panel/DraftPanel.kt)）。改写途中又来一条请求时，取消正在写的，两条一起从上一个版本重写。
+- **指哪改哪**：点一下草稿里的元素就选中它，下一条修改会带上这个元素的 HTML，模型不用猜也不用报坐标。草稿里的按钮和勾选框在这一步不起作用，点它们也是选中。
+- **完成**：同一个模型拿到定稿，原样返回并在末尾加一段脚本，让计时、计数、勾选、计算这些动作真的发生。外观不变。改一个已完成的面板，它回到草稿，改完再说一次完成。面板里的动作只在面板内部，不接外部数据。
+- **草稿模型**：在「设置 → 面板草稿」里填了 OpenRouter 的 Key 时，用 `openai/gpt-oss-120b`，指定 Cerebras，其次 Groq（[DraftWriter](src/main/java/org/agentos/live/panel/DraftWriter.kt)）。没填时用手机自己的文本模型，即 Taku AI 里绑定给界面生成的那个（[TakuLiveDraftModel](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLiveDraftModel.kt)），速度没有实测过。两条通道都只收到用户的要求和面板本身，不含屏幕和声音。Key 加密保存，不再显示；`taku-live-get` 的 `draftKeySaved` 只说有没有。
+- **实测**（2026-12-19 至 20，Mac mini 经代理，每项五到六个要求各一次，样本很小）：现有 json-render 目录的两段式生成要 4 到 6 秒，版面约三分之二通过校验。写成 HTML 片段，`gpt-oss-120b`（Cerebras）新建 0.8 到 2.0 秒、修改 0.8 到 1.2 秒；让定稿能用 0.8 到 1.3 秒，六个里没有脚本报错。
+- **两个页面，两种权限**（[DraftShell](src/main/java/org/agentos/live/panel/DraftShell.kt)）：草稿页里模型写的内容不会执行，页面只放行一小批标签和属性，只有页面自己的脚本能运行，也只有它能把点选和按钮告诉手机。完成页里模型写的脚本会运行，所以那个页面完全没有通向手机的接口。两个页面都禁止一切网络请求，WebView 另外关掉网络加载、文件访问和跳转。让模型写的脚本在手机上跑，作为演示可以，作为产品还需要审查。
+- **真机验证到哪**（Pixel 9，2026-12-20）：预先放进去的两个面板显示为桌面的两页，完成的那个倒数在走、按钮计数正确，重启后还在。语音会话里的整条流程还没有跑过。
 
 ## Pixel 9 语音验收
 

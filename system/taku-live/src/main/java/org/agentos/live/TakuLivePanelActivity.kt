@@ -248,6 +248,7 @@ class TakuLivePanelActivity : ComponentActivity() {
             }
 
             override fun setQwenKey(key: String?) = controller.setQwenKey(key)
+            override fun setDraftKey(key: String?) = settings.setDraftKey(key)
 
             override fun setQwenWorkspace(text: String) = settings.setQwenWorkspace(text)
 

@@ -60,6 +60,7 @@ class PanelPicturesTest {
     override fun setFishKey(key: String?) = true
     override fun setBackend(backend: LiveBackend) = Unit
     override fun setQwenKey(key: String?) = true
+    override fun setDraftKey(key: String?) = true
     override fun setQwenWorkspace(text: String) = true
     override fun setLocalUrl(text: String) = true
     override fun setDailyLimit(yuan: Int) = Unit

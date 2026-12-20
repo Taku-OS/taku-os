@@ -490,6 +490,18 @@ class SkydiveAgent(
                             session.note("The background agent has this task. Its answer will arrive as a message.")
                         }
 
+                        is ScreenCommand.Home -> {
+                            kind = "home"
+                            session.note(session.home(action.ask))
+                            steps += PhoneActionStep(steps.size + 1, "home", action.ask.toString(), "ok", backend = session.backend)
+                        }
+
+                        is ScreenCommand.Panel -> {
+                            kind = "panel"
+                            session.note(session.panel(action.ask))
+                            steps += PhoneActionStep(steps.size + 1, "panel", (action.ask as? PanelAsk.Write)?.request ?: action.ask.toString(), "ok", backend = session.backend)
+                        }
+
                         is ScreenCommand.Look -> {
                             kind = "look"
                             session.look(action.at)

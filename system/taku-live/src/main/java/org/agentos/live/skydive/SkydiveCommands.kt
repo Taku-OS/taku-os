@@ -64,6 +64,76 @@ internal sealed interface ScreenCommand {
     data class Task(
         val prompt: String,
     ) : ScreenCommand
+
+    data class Home(
+        val ask: HomeAsk,
+    ) : ScreenCommand
+
+    /** Shape a panel with the user before it is built. */
+    data class Panel(
+        val ask: PanelAsk,
+    ) : ScreenCommand
+}
+
+/** One change to what is on the home screen, or to the order of the panels. Names are as the user said them. */
+sealed interface HomeAsk {
+    /** [name] is an app or a folder. Exactly one of [page], counted from 1, and [before]. */
+    data class Move(
+        val name: String,
+        val page: Int?,
+        val before: String?,
+    ) : HomeAsk
+
+    /** Put [apps] in one folder: the one called [folder] if there is one, else a new one of that name. */
+    data class Group(
+        val apps: List<String>,
+        val folder: String?,
+    ) : HomeAsk
+
+    data class Ungroup(
+        val folder: String,
+    ) : HomeAsk
+
+    data class Rename(
+        val folder: String,
+        val name: String,
+    ) : HomeAsk
+
+    /** Off the home screen, still installed. */
+    data class Hide(
+        val app: String,
+    ) : HomeAsk
+
+    data class Show(
+        val app: String,
+    ) : HomeAsk
+
+    data class Uninstall(
+        val app: String,
+    ) : HomeAsk
+
+    /** To the front when [first], before the panel called [before], else to the end. */
+    data class Panel(
+        val title: String,
+        val before: String?,
+        val first: Boolean = false,
+    ) : HomeAsk
+}
+
+sealed interface PanelAsk {
+    /** Change the panel on screen as [request] says, or draft a new one when none is on screen or [fresh] is set. */
+    data class Write(
+        val request: String,
+        val fresh: Boolean = false,
+    ) : PanelAsk
+
+    data object Undo : PanelAsk
+
+    /** The user is content with the draft: make it work. */
+    data object Done : PanelAsk
+
+    /** Remove the panel on screen. */
+    data object Close : PanelAsk
 }
 
 /**
@@ -311,6 +381,21 @@ internal class SkydiveCommands(
             }
             "say" -> ScreenCommand.Say(argument(1_000, "@taku say needs the words to speak"))
             "task" -> ScreenCommand.Task(argument(ScreenPrimitives.MAX_TEXT, "@taku task needs a prompt"))
+            "home" -> ScreenCommand.Home(home(rest))
+            "panel" ->
+                ScreenCommand.Panel(
+                    when (rest.lowercase()) {
+                        "undo" -> PanelAsk.Undo
+                        "done", "save" -> PanelAsk.Done
+                        "close" -> PanelAsk.Close
+                        else -> {
+                            val request = argument(MAX_PANEL_REQUEST, "@taku panel needs what the panel should show, or undo or close")
+                            if (request.equals("new", ignoreCase = true)) throw SkydiveRejected("@taku panel new needs what the panel should show")
+                            val fresh = request.startsWith("new ", ignoreCase = true)
+                            PanelAsk.Write(if (fresh) request.drop(4).trim() else request, fresh)
+                        }
+                    },
+                )
             "look" -> {
                 if (rest.isNotEmpty()) {
                     val point = rest.trim('(', ')').split(',', ' ').filter(String::isNotBlank).map { it.toDoubleOrNull() }
@@ -320,6 +405,56 @@ internal class SkydiveCommands(
                 ScreenCommand.Look(cursor)
             }
             else -> zoom(request.lowercase())
+        }
+    }
+
+    private fun home(request: String): HomeAsk {
+        val verb = verb(request)
+        val body = request.drop(verb.length).trim()
+
+        fun name(text: String): String =
+            text.trim().trim('"', '“', '”', '「', '」', '\'').trim().takeIf { it.isNotEmpty() && it.length <= 80 }
+                ?: throw SkydiveRejected("@taku home $verb needs a name of at most 80 characters")
+
+        /** What stands before and after the last [word]. */
+        fun around(word: String): Pair<String, String>? {
+            val at = body.lastIndexOf(" $word ", ignoreCase = true)
+            return if (at < 0) null else body.substring(0, at) to body.substring(at + word.length + 2)
+        }
+        return when (verb) {
+            "move" -> {
+                val page = TO_PAGE.find(body)
+                val before = around("before")
+                when {
+                    page != null -> HomeAsk.Move(name(body.substring(0, page.range.first)), page.groupValues[1].toInt(), null)
+                    before != null -> HomeAsk.Move(name(before.first), null, name(before.second))
+                    else -> throw SkydiveRejected("@taku home move needs \"to page N\" or \"before NAME\" at the end")
+                }
+            }
+
+            "group" -> {
+                val named = around("as")
+                val apps = (named?.first ?: body).split(',', '，', '、').filter(String::isNotBlank).map(::name)
+                if (apps.isEmpty() || apps.size < 2 && named == null) throw SkydiveRejected("@taku home group needs two or more apps separated by commas")
+                HomeAsk.Group(apps, named?.second?.let(::name))
+            }
+
+            "ungroup" -> HomeAsk.Ungroup(name(body))
+            "rename" -> around("to")?.let { HomeAsk.Rename(name(it.first), name(it.second)) } ?: throw SkydiveRejected("@taku home rename needs FOLDER to NAME")
+            "hide" -> HomeAsk.Hide(name(body))
+            "show" -> HomeAsk.Show(name(body))
+            "uninstall" -> HomeAsk.Uninstall(name(body))
+            "panel" -> {
+                val before = around("before")
+                when {
+                    before != null -> HomeAsk.Panel(name(before.first), name(before.second))
+                    body.endsWith(" first", ignoreCase = true) -> HomeAsk.Panel(name(body.dropLast(6)), null, first = true)
+                    body.endsWith(" last", ignoreCase = true) -> HomeAsk.Panel(name(body.dropLast(5)), null)
+                    else -> throw SkydiveRejected("@taku home panel needs first, last or \"before TITLE\" at the end")
+                }
+            }
+
+            else -> throw SkydiveRejected("unknown @taku home command")
         }
     }
 
@@ -636,6 +771,8 @@ internal class SkydiveCommands(
     }
 
     private companion object {
+        const val MAX_PANEL_REQUEST = 1_000
+        val TO_PAGE = Regex("""\s+to\s+page\s+(\d{1,2})\s*$""", RegexOption.IGNORE_CASE)
         /** Android ignores two fingers closer than 27 mm, which is 0.42 of the width of a phone. */
         const val INNER_SPAN_FRACTION = 0.44
         val SQRT_HALF = sqrt(0.5)

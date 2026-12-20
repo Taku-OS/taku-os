@@ -54,6 +54,8 @@ data class SettingsSnapshot(
     val backend: LiveBackend = LiveBackend.SKYDIVE,
     /** When the Model Studio key was saved, 0 without one. The key itself never leaves [TakuLiveSettings.qwenKey]. */
     val qwenKeySavedAt: Long = 0,
+    /** When the key of the model that writes panel drafts was saved, 0 without one. The key itself never leaves [TakuLiveSettings.draftKey]. */
+    val draftKeySavedAt: Long = 0,
     /** The workspace the key belongs to, empty for the shared address. */
     val qwenWorkspace: String = "",
     /** Where the user's own computer answers. */
@@ -176,6 +178,15 @@ class TakuLiveSettings(
 
     fun qwenKey(): String? = secrets.read(SECRET_QWEN_KEY)
 
+    /** Null removes the key. False, with nothing changed, when this cannot be a key. */
+    fun setDraftKey(key: String?): Boolean {
+        val savedAt = saveKey(key, SECRET_DRAFT_KEY, KEY_DRAFT_KEY_SAVED_AT) ?: return false
+        mutable.update { it.copy(draftKeySavedAt = savedAt) }
+        return true
+    }
+
+    fun draftKey(): String? = secrets.read(SECRET_DRAFT_KEY)
+
     /** The ID or an address that contains it. Blank goes back to the shared address. False, with nothing changed, for anything else. */
     fun setQwenWorkspace(text: String): Boolean {
         val id = if (text.isBlank()) "" else QwenEndpoint.workspace(text) ?: return false
@@ -289,6 +300,7 @@ class TakuLiveSettings(
             fishWhole = prefs.getBoolean(KEY_FISH_WHOLE, true),
             backend = LiveBackend.named(prefs.getString(KEY_BACKEND, null)) ?: LiveBackend.SKYDIVE,
             qwenKeySavedAt = prefs.getLong(KEY_QWEN_KEY_SAVED_AT, 0),
+            draftKeySavedAt = prefs.getLong(KEY_DRAFT_KEY_SAVED_AT, 0),
             qwenWorkspace = prefs.getString(KEY_QWEN_WORKSPACE, null).orEmpty(),
             localUrl = prefs.getString(KEY_LOCAL_URL, null)?.let(LocalEndpoint::url) ?: LocalEndpoint.DEFAULT,
             dailyLimit = prefs.getInt(KEY_DAILY_LIMIT, Spending.LIMIT).takeIf { it in Spending.LIMITS } ?: Spending.LIMIT,
@@ -325,8 +337,10 @@ class TakuLiveSettings(
         private const val KEY_FISH_WHOLE = "fish_whole"
         private const val KEY_BACKEND = "backend"
         private const val KEY_QWEN_KEY_SAVED_AT = "qwen_key_saved_at"
+        private const val KEY_DRAFT_KEY_SAVED_AT = "draft_key_saved_at"
         private const val KEY_QWEN_WORKSPACE = "qwen_workspace"
         private const val SECRET_QWEN_KEY = "qwen_key"
+        private const val SECRET_DRAFT_KEY = "draft_key"
         private const val KEY_LOCAL_URL = "local_url"
         private const val KEY_DAILY_LIMIT = "daily_limit"
         private const val KEY_RECORD_SESSION = "record_session"

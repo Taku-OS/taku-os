@@ -61,6 +61,13 @@ internal object TakuLiveApps {
     }
   }
 
+  /** The one installed app that [name] means, or null: [why] says which of the two it was. Any thread. */
+  fun find(name: String, apps: List<Named> = installed): Named? = match(name, apps).singleOrNull()
+
+  /** Why [find] has no answer, for the model. */
+  fun why(name: String, apps: List<Named> = installed): String =
+    if (apps.isEmpty()) "The app list is still loading. Try again in a moment." else unclear(name, match(name, apps))
+
   /** Whether there is one app that is called exactly this. False while nobody knows yet. */
   fun isName(name: String): Boolean = installed.filter { app -> app.names.any { words(it).joinToString("") == words(name).joinToString("") } }.distinctBy { it.pkg }.size == 1
 

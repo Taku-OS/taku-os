@@ -281,6 +281,7 @@ internal object SystemTakuLive {
       // Read only: the user decides in the panel who receives the screen and the microphone.
       put("backend", settings.backend.name)
       put("qwenKeySaved", settings.qwenKeySavedAt != 0L)
+      put("draftKeySaved", settings.draftKeySavedAt != 0L)
       // The film stays on the phone, but it is the user who is in it.
       put("recordSession", settings.recordSession)
       put("recording", host?.controller?.recording?.value is RecordingState.Running)

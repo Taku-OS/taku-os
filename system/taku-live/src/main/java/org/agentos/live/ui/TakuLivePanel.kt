@@ -152,6 +152,7 @@ internal interface PanelActions {
 
     /** Null removes the key. False when this cannot be a key. */
     fun setQwenKey(key: String?): Boolean
+    fun setDraftKey(key: String?): Boolean
 
     /** An ID or an address that contains it. False when there is none. */
     fun setQwenWorkspace(text: String): Boolean

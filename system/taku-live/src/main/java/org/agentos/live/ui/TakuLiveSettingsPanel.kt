@@ -282,6 +282,12 @@ private fun Backend(
         LiveBackend.QWEN -> ModelStudio(settings, actions)
         LiveBackend.LOCAL -> LocalServer(settings, actions)
     }
+    KeyGroup(
+        "面板草稿",
+        saved = settings.draftKeySavedAt != 0L,
+        footnote = "说“做一个面板”时，草稿默认由 Taku AI 里为界面生成选定的模型写出，不需要在这里填任何东西。想更快，可以粘贴一个 OpenRouter 的 API Key，草稿就改由那里的快速模型写。两种方式都只发送你的要求和草稿内容，不含屏幕和声音。",
+        onSave = actions::setDraftKey,
+    )
 }
 
 /** Where the user's own computer answers. */
