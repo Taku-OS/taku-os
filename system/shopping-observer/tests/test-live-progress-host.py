@@ -53,6 +53,9 @@ public class ProactivityClient implements AutoCloseable {
 }
 # Compile the service's actual failure transitions against the same notification fake.
 service=(sources/'ShoppingObserverService.java').read_text()
+for name in ('ObservationPolicy','LivePage','ProductTypeAnswer'):
+    path='org/agentos/shopping/'+name+'.java'
+    stubs[path]=(module/'core'/path).read_text()
 def service_method(signature):
     start=service.index('    private void '+signature)
     return service[start:service.index('\n    }', start)+6]
@@ -65,6 +68,52 @@ public final class LiveFrameProgressTest {
  static final class Session implements LiveFrameProgressHost.Session {}
  static final class Host implements LiveFrameProgressHost {Listener listener;Card card;int shows,closes;boolean throwShow;public void show(Card card){if(throwShow)throw new IllegalStateException("presentation_unavailable");this.card=card;shows++;}public void close(){closes++;}}
  static Host host;
+ static final class OfferService extends Context {
+  final ObservationPolicy policy=new ObservationPolicy();
+  ObservationPolicy.Candidate offer;
+  LiveFrameProgress confirmation;
+  String phase,displayStatus,eventId="";
+  Reminder reminders;
+  static class Reminder {void close(){}}
+  static class Toast {
+   static final int LENGTH_SHORT=0;
+   static Toast makeText(Context c,String m,int duration){return new Toast();}
+   void show(){}
+  }
+  long now(){return 9000;}
+  boolean refreshCurrent(ObservationPolicy.Candidate c){return policy.isCurrent(c,now());}
+  boolean rejectAcceptance(String reason,String detail){return false;}
+  void cancelPendingAcceptance(){}
+  String progressNotifications(){return IslandPublisher.postResult?"ready":"channel_disabled";}
+  boolean beginExplicit(ObservationPolicy.Candidate candidate,boolean resumeSelection){
+   LiveFrameProgressHost.Session presentation=null;
+   // PROGRESS_GATE
+   throw new AssertionError("blocked progress must stop before capture");
+  }
+  // OFFER_METHODS
+  void blockedOffer(boolean legacy){
+   policy.configure(true,true,true,1000);
+   policy.observe(LivePage.of("com.zhiliaoapp.musically",5,"presenter",""),1000);
+   IslandPublisher.postResult=false;
+   if(legacy){
+    var viewed=policy.resolveVision(policy.poll(now()),true,now());
+    check(policy.published(viewed,now()),"legacy Viewed follows a published reminder");
+    offer=viewed;
+    showConfirmation(viewed);
+    check(offer==null&&confirmation==null&&ObserverActions.latest.isEmpty(),"blocked Viewed clears the offer and actions");
+    check("watching".equals(phase)&&displayStatus.contains("cancelled"),"Viewed must preserve synchronous cancellation");
+    check(!policy.accept(viewed,now()),"cancelled confirmation cannot start later");
+    IslandPublisher.postResult=true;
+    return;
+   }
+   var candidate=policy.explicit(now());
+   check(!beginExplicit(candidate,false),"manual and retry progress rejected");
+   IslandPublisher.postResult=true;
+   check(!policy.accept(candidate,now()),"rejected candidate cannot be accepted later");
+   var next=policy.poll(now()+policy.config().visionDwellMs());
+   check(next!=null&&next.kind()==ObservationPolicy.Kind.VISION,"same room resumes without waiting for offer expiry");
+  }
+ }
  static final class FailureService extends Context {
   static final class LiveFrameCapturePolicy {
    static final long DEADLINE_MS=20000;
@@ -172,9 +221,15 @@ public final class LiveFrameProgressTest {
   check(cancelled==6&&ObserverActions.latest.isEmpty()&&retried==1&&selected==1,"notification exception cancels failure UI without exposing retry/select work");progress.close();IslandPublisher.throwPost=false;
   new FailureService().channelDisabled(false);
   new FailureService().channelDisabled(true);
+  new OfferService().blockedOffer(false);
+  new OfferService().blockedOffer(true);
   System.out.println("LiveFrameProgress production transport/callback checks: "+checks);
  }
 }'''
+gate=service.index('if(presentation==null){',service.index('private boolean beginExplicit('))
+main_test=main_test.replace('// PROGRESS_GATE',service[gate:service.index('if(!refreshCurrent(candidate))',gate)])
+main_test=main_test.replace('// OFFER_METHODS','\n'.join(service_method(sig) for sig in (
+    'showConfirmation(', 'cancelConfirmation()', 'withdraw()')))
 main_test=main_test.replace('// SERVICE_METHODS','\n'.join(service_method(sig) for sig in (
     'failLiveFrame(LiveFrameCapturePolicy session, String code', 'renderLiveFailure(', 'updateLiveFrameFailure(',
     'cancelLiveFrame(', 'dismissLiveFrameFailure()', 'dismissLiveFrameFailure(boolean', 'closeLiveProgress(')))

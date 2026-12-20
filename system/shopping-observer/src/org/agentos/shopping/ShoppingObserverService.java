@@ -756,11 +756,15 @@ public final class ShoppingObserverService extends AccessibilityService {
     private void showConfirmation(ObservationPolicy.Candidate candidate) {
         if (candidate == null || !refreshCurrent(candidate)) { withdraw(); return; }
         if (confirmation != null) confirmation.close();
-        confirmation = new LiveFrameProgress(this, null, this::cancelConfirmation);
-        confirmation.showConfirmation(() -> {
-            if (confirmation != null) { confirmation.close(); confirmation = null; }
+        LiveFrameProgress prompt = new LiveFrameProgress(this, null, this::cancelConfirmation);
+        confirmation = prompt;
+        prompt.showConfirmation(() -> {
+            if (confirmation != prompt) return;
+            prompt.close(); confirmation = null;
             beginExplicit(candidate, false);
         });
+        // A failed post invokes cancelConfirmation synchronously.
+        if (confirmation != prompt) return;
         phase = "awaiting_try_on_confirmation";
         displayStatus = "Choose Try on to capture the current LIVE outfit. Camera video uses billed cloud AI for up to 60 seconds.";
     }
@@ -788,6 +792,8 @@ public final class ShoppingObserverService extends AccessibilityService {
         if(presentation==null){
             String status=progressNotifications();
             if(!"ready".equals(status)){
+                // Manual starts and retries have no automatic rejection callback.
+                policy.dismiss(candidate, now());
                 Toast.makeText(this,"Enable Live Try-On notifications first",Toast.LENGTH_SHORT).show();
                 return rejectAcceptance("progress_unavailable",status);
             }
@@ -1085,11 +1091,14 @@ public final class ShoppingObserverService extends AccessibilityService {
         if (failedLiveFrame != session || capturedOutfit == null || !capturedOutfit.selected()) return;
         closeLiveProgress();
         if (confirmation != null) confirmation.close();
-        confirmation = new LiveFrameProgress(this, failedPresentationSession, () -> cancelLiveFrame(session));
-        confirmation.showConfirmation(() -> {
-            if (confirmation != null) { confirmation.close(); confirmation = null; }
+        LiveFrameProgress prompt = new LiveFrameProgress(this, failedPresentationSession, () -> cancelLiveFrame(session));
+        confirmation = prompt;
+        prompt.showConfirmation(() -> {
+            if (confirmation != prompt || failedLiveFrame != session) return;
+            prompt.close(); confirmation = null;
             retryLiveFrame(session, true);
         });
+        if (confirmation != prompt || failedLiveFrame != session) return;
         phase = "awaiting_selected_try_on_confirmation";
         displayStatus = "Outfit selected. Choose Try on to start a new attempt.";
     }
@@ -1330,6 +1339,7 @@ public final class ShoppingObserverService extends AccessibilityService {
                 || candidate.page().windowId() != previous.page().windowId()
                 || !candidate.page().hostKey().equals(previous.page().hostKey())
                 || !candidate.page().packageName().equals(previous.page().packageName())) {
+            policy.dismiss(candidate, now());
             retryState = "source_unverified"; clearCapturedOutfit(); closeAcceptedReminder(); return;
         }
         retryState = beginExplicit(candidate, retained != null && retained.selected(), presentation) ? "started" : "unavailable";
