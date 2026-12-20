@@ -9,6 +9,7 @@ public interface SharedPreferences {
     Editor edit();
     interface Editor {
         default Editor putBoolean(String key, boolean value) { throw new UnsupportedOperationException(); }
+        default Editor remove(String key) { throw new UnsupportedOperationException(); }
         Editor putLong(String key, long value);
         Editor putString(String key, String value);
         void apply();

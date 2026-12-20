@@ -13,3 +13,4 @@ task_java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
   src/org/agentos/proactivity/PromptPresentation.java src/org/agentos/proactivity/RegistryStore.java \
   tests/host/android/content/Context.java tests/host/android/util/AtomicFile.java tests/PromptContractTest.java
 "$task_java" -cp "$task_out:$task_json" org.agentos.proactivity.PromptContractTest "$task_out/registry"
+python3 -B tests/test-live-choice-host.py "$task_json"
