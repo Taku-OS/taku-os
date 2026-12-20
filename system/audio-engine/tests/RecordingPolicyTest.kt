@@ -5,12 +5,12 @@ fun main() {
     val config = RecordingConfig()
     check(config.segmentSeconds == 300)
     check(config.maxBytes == 500L * 1024 * 1024)
-    check(!config.autoTranscribe)
+    check(config.autoTranscribe)
     check(!RecordingPolicy.segmentComplete(4_799_999, config))
     check(RecordingPolicy.segmentComplete(4_800_000, config))
     check(runCatching { RecordingConfig(segmentSeconds = 0) }.isFailure)
     check(runCatching { RecordingConfig(maxBytes = Long.MAX_VALUE) }.isFailure)
-    for (method in listOf("recording/start", "recording/resume", "recording/list", "recording/read", "recording/transcribe", "recording/delete", "recording/configure")) {
+    for (method in listOf("recording/transcript","recording/start", "recording/resume", "recording/list", "recording/read", "recording/transcribe", "recording/delete", "recording/configure")) {
         check(RecordingPolicy.accessError(true, false, method) == "UNLOCK_REQUIRED")
         check(RecordingPolicy.accessError(false, true, method) == "PERMISSION_DENIED")
         check(RecordingPolicy.accessError(true, true, method) == null)

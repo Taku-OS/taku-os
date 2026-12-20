@@ -20,6 +20,8 @@ internal class RecordingTimeline(private val service: RecordingService, private 
     private var peak = 0
     private var local = 0
     private var remote = 0
+    val asr = RecordingAsr(service,index)
+    private var slices: SpeechSlices? = null
     private var vad: Vad? = null
     private var speech: Boolean? = null
     private var vadFailed = false
@@ -53,11 +55,12 @@ internal class RecordingTimeline(private val service: RecordingService, private 
     }
 
     private fun speech(pcm: ShortArray) {
-        if (!RecordingCapture.settings().vad) {
+        if (!settings.vad && !settings.autoTranscribe) {
             vad?.release(); vad=null; speech=null; vadFailed=false
             return
         }
         if (vadFailed) return
+        val before=System.nanoTime()
         try {
             val detector = vad ?: run {
                 val model = ModelResources.vadModel(ModelResources.root(service))
@@ -65,14 +68,16 @@ internal class RecordingTimeline(private val service: RecordingService, private 
                     TenVadModelConfig(),16000,1,"cpu",false)).also { vad=it }
             }
             val active = detector.compute(FloatArray(512) { pcm[it]/32768f }) >= 0.5f
-            if (speech != active) {
+            slices?.accept(pcm,active)
+            if (settings.vad && speech != active) {
                 speech=active
                 log.append("speech","enabled" to active)
             }
         } catch (_: Exception) {
+            slices=null
             vadFailed=true
             log.append("error","reason" to "VAD_UNAVAILABLE")
-        }
+        } finally { asr.vadCost(System.nanoTime()-before) }
     }
 
     fun write(frame: RecordingInputs.Frame) {
@@ -84,10 +89,14 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         val opening = codec == null
         if (codec == null) {
             settings=RecordingCapture.settings()
-            check(index.rotate((settings.mediaBudget-settings.segmentSeconds*5000L).coerceAtLeast(0)))
+            check(index.rotate((settings.mediaBudget-settings.segmentSeconds*5000L-RecordingRecall.LIMIT).coerceAtLeast(0)))
             val file=index.begin(capturedAt-32,frame.state.source,frame.state.route)
             pending=file
             codec=RecordingCodec(file.file)
+            vadFailed=false
+            if (settings.autoTranscribe) slices=SpeechSlices(
+                { start,end -> index.settle(file.id,start,end,"") },
+                { start,end,clip -> asr.submit(file.id,start,end,clip) })
         }
         var squares=0.0
         var high=0
@@ -100,6 +109,7 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         }
         val encoder=checkNotNull(codec)
         encoder.append(bytes)
+        index.progress(checkNotNull(pending).id,encoder.samples/16)
         if (switching) publish(frame.state)
         if (opening) {
             val file=checkNotNull(pending)
@@ -122,6 +132,8 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         val file=pending ?: return
         val encoder=codec
         pending=null; codec=null
+        runCatching { slices?.flush() }.onFailure { log.append("error","reason" to "ASR_UNAVAILABLE") }
+        slices=null
         try {
             if (encoder != null && encoder.samples>0) {
                 val duration=encoder.finish()
@@ -133,12 +145,14 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         } catch (e: Exception) {
             log.append("error","reason" to "SEGMENT_FAILED","segmentId" to file.id,"startedAt" to file.startedAt)
             throw e
-        } finally { encoder?.close(); file.file.delete() }
+        } finally { index.abandon(file); encoder?.close(); file.file.delete() }
     }
 
     fun finish(reason: String) {
         try { summary(); seal() }
         finally {
+            asr.finish()
+            runCatching { asr.report(log,true) }
             runCatching { vad?.release() }
             log.append("stopped","reason" to reason)
         }

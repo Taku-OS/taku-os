@@ -17,6 +17,7 @@ import org.json.JSONObject
 
 /** Process-scoped opt-in; no boot receiver, sticky restart, or persisted enabled bit. */
 internal object RecordingCapture {
+    @Volatile private var asr: RecordingAsr? = null
     private val session = RecordingSession()
     @Volatile private var current = RecordingState("off")
     @Volatile private var silenced = false
@@ -45,7 +46,8 @@ internal object RecordingCapture {
             .put("reason", now.reason.ifEmpty { null } ?: JSONObject.NULL).put("manuallyPaused", state.manuallyPaused)
             .put("lastStopReason", state.lastStopReason ?: JSONObject.NULL)
             .put("segmentSeconds", settings.segmentSeconds).put("maxBytes", settings.maxBytes)
-            .put("vad", settings.vad).put("autoTranscribe", false)
+            .put("vad", settings.vad).put("autoTranscribe", settings.autoTranscribe)
+            .put("asr",asr?.status() ?: JSONObject.NULL)
     }
     @Synchronized fun start(context: Context) {
         if (!RecordingArchive.unlocked(context)) throw AudioFailure("UNLOCK_REQUIRED", "Unlock the device first")
@@ -88,7 +90,7 @@ internal object RecordingCapture {
         wakeWorker()
     }
 
-    fun serviceEnded() { gate = null; tearingDown = false }
+    fun serviceEnded() { asr=null; gate = null; tearingDown = false }
     fun isCurrent(token: Long) = session.snapshot().let { it.enabled && it.generation == token }
 
     fun run(service: RecordingService, token: Long, policy: RecordingConfigGate, update: () -> Unit) {
@@ -103,6 +105,7 @@ internal object RecordingCapture {
             level(0,0)
             update()
         }
+        asr=timeline.asr
         fun drainCommands() {
             while (true) {
                 val action=commands.poll() ?: break
@@ -129,6 +132,7 @@ internal object RecordingCapture {
                     }
                 }
                 monitor.drain(log,now)
+                timeline.asr.report(log)
                 policy.drain(log)
                 drainCommands()
                 val paused=session.snapshot().manuallyPaused

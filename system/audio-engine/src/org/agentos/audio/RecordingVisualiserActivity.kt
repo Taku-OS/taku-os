@@ -147,6 +147,11 @@ class RecordingVisualiserActivity : Activity() {
     }
 
     private fun describe(e: JSONObject): Pair<String,String> = when(e.optString("type")) {
+        "asrCost" -> {
+            val stats=e.getJSONObject("asr")
+            "≈" to if (stats.optBoolean("thermalDeferred")) "设备较热，转写稍后继续"
+                else "本机转写 · 已处理 ${stats.optLong("audioMs")/1000} 秒 · 排队 ${stats.optInt("queue")} 条"
+        }
         "started" -> "●" to "开始录音"
         "stopped" -> "■" to ("录音结束 · "+why(e.optString("reason")))
         "configUnavailable" -> "!" to configIssue(e.optString("reason"),e.optLong("count"))

@@ -26,6 +26,9 @@ internal class RecordingIndex(private val root: File) {
     private val recall = RecordingRecall(root)
     @Synchronized fun progress(id: String, ms: Long) = recall.progress(id,ms)
     @Synchronized fun settle(id: String, start: Long, end: Long, text: String) = recall.settle(id,start,end,text)
+    @Synchronized fun recognized(id: String, start: Long, end: Long, text: String, budget: Long) {
+        if (recall.settle(id,start,end,text) && audioFile(id).exists()) check(rotate(budget))
+    }
     @Synchronized fun transcript(args: JSONObject, now: Long = System.currentTimeMillis()) = recall.query(args,now)
     @Synchronized fun abandon(pending: Pending) {
         if (!audioFile(pending.id).exists()) recall.remove(pending.id)

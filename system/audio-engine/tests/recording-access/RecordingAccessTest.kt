@@ -55,7 +55,10 @@ fun main() {
         check(!call("status").getBoolean("enabled")) // merely opening UI cannot start capture
         denied("INVALID_ARGUMENT") { call("read", JSONObject().put("segmentId", "../secret")) }
         denied("INVALID_ARGUMENT") { call("configure", JSONObject().put("segmentSeconds", "300")) }
-        denied("INVALID_ARGUMENT") { call("configure", JSONObject().put("autoTranscribe", true)) }
+        call("configure",JSONObject().put("autoTranscribe",false))
+        check(!RecordingCapture.settings().autoTranscribe)
+        call("configure",JSONObject().put("autoTranscribe",true))
+        check(RecordingCapture.settings().autoTranscribe)
         RecordingAccess.events(context).append("started")
         check(call("events").getLong("next")==1L)
         denied("INVALID_ARGUMENT") { call("events",JSONObject().put("since",-1)) }

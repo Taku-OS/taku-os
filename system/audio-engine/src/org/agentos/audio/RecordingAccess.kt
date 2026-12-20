@@ -104,9 +104,11 @@ internal object RecordingAccess {
             "recording/delete" -> JSONObject().put("deleted", index(context).delete(args.getString("segmentId")))
             "recording/configure" -> {
                 val current = RecordingCapture.settings()
-                val config = RecordingConfig(args.optInt("segmentSeconds", current.segmentSeconds), args.optLong("maxBytes", current.maxBytes), args.optBoolean("vad", current.vad))
-                require(!args.optBoolean("autoTranscribe"))
-                if (config.vad && !ModelResources.vadReady(ModelResources.root(context))) throw AudioFailure("MODEL_UNAVAILABLE", "Local VAD is unavailable")
+                val config = RecordingConfig(args.optInt("segmentSeconds", current.segmentSeconds), args.optLong("maxBytes", current.maxBytes), args.optBoolean("vad", current.vad),
+                    args.optBoolean("autoTranscribe",current.autoTranscribe))
+                if (config.autoTranscribe != current.autoTranscribe && RecordingCapture.status().optBoolean("enabled"))
+                    throw AudioFailure("RESOURCE_BUSY","Change automatic transcription before starting recording")
+                if ((config.vad || config.autoTranscribe) && !ModelResources.vadReady(ModelResources.root(context))) throw AudioFailure("MODEL_UNAVAILABLE", "Local VAD is unavailable")
                 checkUnlocked(context)
                 if (!index(context).rotate(config.mediaBudget)) throw AudioFailure("STORAGE_UNAVAILABLE", "Could not enforce recording limit")
                 RecordingCapture.configure(config)

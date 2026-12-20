@@ -133,7 +133,12 @@ The response has the standard `ok`, `result` or `code` fields.
 - `recording/pause`, `recording/resume`, `recording/stop`: `{}`.
 - `recording/configure`: e.g. `{"segmentSeconds":300,"maxBytes":524288000,"vad":false}`.
   Segment range 60–900 seconds; 10–2048 MiB; optional local speech labels retain silence.
-  Automatic transcription is disabled; do not set `autoTranscribe:true`.
+  `autoTranscribe` defaults to true for new recordings. Change it only
+  while stopped. The start confirmation explains local recognition. The
+  separate vad switch controls timeline labels. Status.asr and asrCost
+  show audioMs processed, workMs elapsed, cpuMs for the worker thread,
+  vadMs, queue depth, thermalDeferred, dropped and failures. No speech
+  leaves the device through automatic transcription.
 - `recording/list`: optional `from`, `until` (epoch milliseconds), `offset`,
   `limit` (1–100), returning metadata without transcript text.
 - `recording/read`: `{"segmentId":"UUID"}`, returns metadata and transcript if present.

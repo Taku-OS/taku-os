@@ -601,9 +601,30 @@ sample-perfect handoff guarantee.
 
 The private AAC/M4A archive is mono 16 kHz at 32 kbps, oldest first eviction.
 Defaults are 300 seconds and 500 MiB, configurable from 60–900 seconds and
-10–2048 MiB. The cap reserves 2 MiB for rotating event chunks. Optional
-local Silero VAD now labels speech while retaining all samples. Local
-transcription remains explicit. Configuration is process-local.
+10–2048 MiB. The cap reserves 2 MiB for rotating event chunks. Configuration is process-local.
+Start confirmation discloses local transcription when enabled (default).
+The autoTranscribe setting changes only while stopped. The separate vad
+switch enables speech labels. Neither removes samples from the archive.
+
+For recent speech recall Silero classifies 32 ms frames in memory. The
+worker receives only speech with up to 256 ms of preceding sound, 480 ms
+of trailing quiet, and at most eight seconds per clip. It uses a reusable
+one-thread Mandarin Zipformer model. Silence does not start the recognizer.
+Up to 24 clips wait in memory. At thermal severity 3 or higher, recognition
+defers and the model unloads. At 2 the worker rests four times its previous
+work duration. Below 2 it rests for the work duration on battery and
+coalesces jobs for 250 ms while charging. A full queue drops oldest work.
+Unresolved or dropped speech remains pending, including after process loss.
+Queries never decode audio. The active segment lives in memory. Its ranges
+are published alongside the sealed file in a bounded private .recall sidecar
+and removed with that file during explicit deletion or rotation. A manual
+whole-file transcription remains separate and requires unlock throughout.
+No automatic provider upload, transcript logging or Memory entry is made.
+Only trusted callers with an interactive unlocked device can query recall,
+including an authenticated platform-signed Agent acting for the user.
+The engine cannot determine who is speaking or verify session ownership
+from a provider call. The Live client must enforce user intent and session
+ownership. Current cost counters and the asrCost event contain no text.
 
 The timeline opens from the notification or Recordings. Tap the scale to
 switch between three hours and six minutes. The summary screen is capturable
