@@ -25,9 +25,9 @@ JSON_JAR=$(python3 scripts/pinned_json_jar.py)
   system/audio-engine/tests/config/*.kt -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -d "$TESTS/config.jar"
 "$JDK/bin/java" -cp "$TESTS/config.jar:$JSON_JAR" org.agentos.audio.ConfigTestKt
 # Execute the real recording dispatch and index against fake lock-state and capture controls.
-"$KOTLINC" system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt system/audio-engine/src/org/agentos/audio/RecordingEvents.kt system/audio-engine/src/org/agentos/audio/RecordingIndex.kt system/audio-engine/src/org/agentos/audio/RecordingAccess.kt system/audio-engine/tests/recording-access/*.kt -classpath $JSON_JAR -include-runtime -jvm-target 17 -nowarn -d $TESTS/recording-access.jar
+"$KOTLINC" system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt system/audio-engine/src/org/agentos/audio/RecordingEvents.kt system/audio-engine/src/org/agentos/audio/Recording{Index,Recall}.kt system/audio-engine/src/org/agentos/audio/RecordingAccess.kt system/audio-engine/tests/recording-access/*.kt -classpath $JSON_JAR -include-runtime -jvm-target 17 -nowarn -d $TESTS/recording-access.jar
 "$JDK/bin/java" -cp $TESTS/recording-access.jar:$JSON_JAR org.agentos.audio.RecordingAccessTestKt
-"$KOTLINC" system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt system/audio-engine/src/org/agentos/audio/RecordingEvents.kt system/audio-engine/src/org/agentos/audio/RecordingIndex.kt system/audio-engine/tests/RecordingIndexTest.kt -classpath $JSON_JAR -include-runtime -jvm-target 17 -d $TESTS/recording-index.jar
+"$KOTLINC" system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt system/audio-engine/src/org/agentos/audio/RecordingEvents.kt system/audio-engine/src/org/agentos/audio/Recording{Index,Recall}.kt system/audio-engine/tests/RecordingIndexTest.kt -classpath $JSON_JAR -include-runtime -jvm-target 17 -d $TESTS/recording-index.jar
 "$JDK/bin/java" -cp $TESTS/recording-index.jar:$JSON_JAR org.agentos.audio.RecordingIndexTestKt
 "$KOTLINC" system/audio-engine/contract/org/agentos/audio/*.kt system/audio-engine/src/org/agentos/audio/MossWireProtocol.kt system/audio-engine/src/org/agentos/audio/AudioParameters.kt system/audio-engine/client/org/agentos/audio/AudioOpenParams.kt system/audio-engine/tests/MossWireProtocolTest.kt system/audio-engine/tests/AudioParametersLiveTest.kt -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -d $TESTS/moss.jar
 "$JDK/bin/java" -cp $TESTS/moss.jar:"$JSON_JAR" org.agentos.audio.MossWireProtocolTestKt
@@ -112,6 +112,6 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$JDK/bin/java" -cp $TESTS/open-access.jar:"$JSON_JAR" org.agentos.audio.AudioHomeRequestsTestKt
 # Real source selection, configuration callbacks and PCM mixing on a scripted audio system.
 REC=system/audio-engine/src/org/agentos/audio
-"$KOTLINC" system/audio-engine/tests/recording-inputs/*.kt "$REC"/Recording{Session,Events,Monitor,Inputs,Index,Policy,Timeline}.kt \
+"$KOTLINC" system/audio-engine/tests/recording-inputs/*.kt "$REC"/Recording{Session,Events,Monitor,Inputs,Index,Recall,Policy,Timeline}.kt \
   -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d "$TESTS/recording-inputs.jar"
 "$JDK/bin/java" -cp "$TESTS/recording-inputs.jar:$JSON_JAR" org.agentos.audio.TestKt

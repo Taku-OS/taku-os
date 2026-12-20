@@ -114,17 +114,18 @@
     "system/audio-engine/src/org/agentos/audio/PcmResampler.kt": "251f56c48baff9dd1248c16956b2952715c1e8a49b6e21920e0fcbb3812b56f8",
     "system/audio-engine/src/org/agentos/audio/PlatformCallCapture.kt": "db73ece9e9b5aac461458752821807c0c2720dee9b38cbdb244a8a74f9ad5eed",
     "system/audio-engine/src/org/agentos/audio/PlatformMediaCapture.kt": "e870cd179976c4995dc289433e0c8881d54739903ecdadb6b6f1b7d3289143cf",
-    "system/audio-engine/src/org/agentos/audio/RecordingAccess.kt": "84decb32be3095fb87f4d01a37b8e60d598b5d01aff307385f46a8607bc45718",
+    "system/audio-engine/src/org/agentos/audio/RecordingAccess.kt": "d2ec765871686a315f76fe12dd9e76b7a37bad81ab75e4ffb321225960064c2a",
     "system/audio-engine/src/org/agentos/audio/RecordingActivity.kt": "49d3976be736c0f0a045c16e3276b8d2eddf2e23299057c3861546abf31ab268",
     "system/audio-engine/src/org/agentos/audio/RecordingArchive.kt": "7407eb603fd91595fd8a99e138f31a0976bb48649881173154b31e39fc69b72f",
     "system/audio-engine/src/org/agentos/audio/RecordingCapture.kt": "9e3a5ec197f0f6083e2c716f61b637d1720df75665ae2c259700d517c154a59b",
     "system/audio-engine/src/org/agentos/audio/RecordingCodec.kt": "8bc850e2f7aa99c2b440be34e4245557703c3f5a6241786ca3e1d46f34ac7b08",
     "system/audio-engine/src/org/agentos/audio/RecordingConfigGate.kt": "53862a6a4bc1f52d3bec7418c5668ecb6a2ffea797e8e7e06754af69f36b80a4",
     "system/audio-engine/src/org/agentos/audio/RecordingEvents.kt": "559fa8ec35198be3bf6ed7b69e65f467d3c09e13c4719f0b298ff7a575f12ee3",
-    "system/audio-engine/src/org/agentos/audio/RecordingIndex.kt": "f32612d85c305a2b088d8139e068d482dcd3d4820eaf080dfcb50a980d5c6a2a",
+    "system/audio-engine/src/org/agentos/audio/RecordingIndex.kt": "d3b0dc6a4b7d4cc3012f85c029ee0ff14d65bde6ec432bac4cf3523e7476c775",
     "system/audio-engine/src/org/agentos/audio/RecordingInputs.kt": "f0a1c625d8d74c4aa1da56bbf5e2361f84b2a8d98b1731a956ba2081f6586b8f",
     "system/audio-engine/src/org/agentos/audio/RecordingMonitor.kt": "d3913d7769426828bde62b15e85b5bdaa1f97aadc29f824a7fcd89d140c838af",
     "system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt": "2d65fa05887839c3ce0407063ce731596f297f90ca6baaa45053276431c1a249",
+    "system/audio-engine/src/org/agentos/audio/RecordingRecall.kt": "eee019e69f48b314f6386648ebe6b8ddb2696ab89177519e3d13220fcc49bc70",
     "system/audio-engine/src/org/agentos/audio/RecordingSession.kt": "5d825d7a5d3979c54ff063f3f61f6b5030959d0f659133e03ec978d3b22dc904",
     "system/audio-engine/src/org/agentos/audio/RecordingTimeline.kt": "c266f3ad0c4cf6beef548ae90d830c371ffe9e00eae09117d721210780490f90",
     "system/audio-engine/src/org/agentos/audio/RecordingVisualiserActivity.kt": "2c97f018cd1ea9a24ede5e6bdbbf0245a8054dc3bcb0919ba5c38aa982eefddc",
@@ -151,7 +152,7 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "f89edbf5a589da777b2b9deb00fe0286c89dcb525ded5f28491dc8227c849673",
+      "sha256": "b49b66323494b607952cd236e596db656b7ff3c5d05e59ffa21ac930c8d50dc0",
       "bytes": 165202563
     },
     {
@@ -2153,7 +2154,7 @@
     "assets/matcha/phone-zh.fst": "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7",
     "assets/matcha/tokens.txt": "77fee8e5e5dd96b3547119e6159292c648e99e065c54c97777722e3ce710b9a4",
     "assets/matcha/vocos-16khz-univ.onnx": "b599142a1fb8ff03de3e84ac35ff537c619e56f4267a6fe894851a42844acf9e",
-    "classes.dex": "c6154e3f79d23f0960f3803ed38a8b49c420b71d0bdcd059307d4946fed5c80b",
+    "classes.dex": "066f0a88dfcb989ce7e95d729020a1252685c92cf95245c542db0ba88505853c",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",

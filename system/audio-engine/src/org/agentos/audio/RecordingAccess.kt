@@ -32,6 +32,7 @@ internal object RecordingAccess {
             throw AudioFailure(it, if (it == "UNLOCK_REQUIRED") "Unlock the device first" else "Recording access denied")
         }
         val allowed = when (method) {
+            "recording/transcript" -> setOf("sinceMinutes","from","to","maxChars")
             "recording/events" -> setOf("since", "limit")
             "recording/list" -> setOf("from", "until", "offset", "limit")
             "recording/read", "recording/delete" -> setOf("segmentId")
@@ -56,6 +57,11 @@ internal object RecordingAccess {
         return try { when (method) {
             "recording/status" -> RecordingCapture.status().apply {
                 if (!RecordingArchive.unlocked(context)) remove("clients")
+            }
+            "recording/transcript" -> {
+                val result = index(context).transcript(args)
+                checkUnlocked(context)
+                result
             }
             "recording/events" -> {
                 val page = events(context).page(args.optLong("since",0),args.optInt("limit",50))

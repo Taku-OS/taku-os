@@ -202,3 +202,21 @@ content call --uri "$AUDIO" --method recording/visualiser --arg '{}'
   carries reason, count and blocked. FIRST_FRAME_EOF means the connection
   closed before any snapshot. STREAM_TIMEOUT means the heartbeat stopped.
   Neither identifies the underlying broker exception.
+
+### Recent local speech
+
+Call `recording/transcript` on the same audio URI with JSON
+`{"sinceMinutes":5,"maxChars":8000}` or `{"from":1797782600000,"to":1797782900000}`.
+Only trusted callers with an interactive, unlocked device can read it.
+Use the Agent's own active session only when the user requests recall.
+Never log the result or copy it automatically to Memory. Handle PERMISSION_DENIED,
+UNLOCK_REQUIRED, INVALID_ARGUMENT and CONFIG_UNAVAILABLE. An older engine can
+return UNSUPPORTED_OPERATION. Minutes are integers 1–60. Explicit windows
+are positive, at most an hour, in Unix ms, start inclusive, end exclusive.
+Optional maxChars is 1–12000 UTF-16 units, default 8000. Read result.utterances
+in order (start, end, source, text). The newest 256 overlapping utterances
+fit within the text limit. The oldest may be clipped. Check truncated.
+Coverage includes windowMs, transcribedMs, silenceMs, pendingMs and missingMs
+before truncation. Missing time has no retained capture. Pending includes
+unresolved speech and stalled or unavailable processing. Silence is estimated.
+The call source may represent local audio alone. No speaker identities are known.
