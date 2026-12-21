@@ -497,7 +497,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
     return JSONObject().put("id", id).put("removed", removed)
   }
 
-  /** The main model is correcting [id], or has stopped. [failure] says why it came to nothing. */
+  /** A model is correcting [id], or has stopped. [failure] says why it came to nothing. */
   internal fun liveFinalizing(id: String, finalizing: Boolean, failure: String? = null) {
     synchronized(lock) {
       val card = live[id] ?: return

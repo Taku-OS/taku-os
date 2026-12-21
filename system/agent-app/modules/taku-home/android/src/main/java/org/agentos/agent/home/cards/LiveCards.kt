@@ -164,7 +164,7 @@ internal class LiveCards(
           models@ for (model in finalModels()) {
             while (true) {
               val answer = try {
-                model.write(instructions(FINALIZE), prompt + feedback)
+                model.write(instructions(FINALIZE), prompt.take(16_000 - feedback.length) + feedback)
               } catch (cancelled: CancellationException) {
                 throw cancelled
               } catch (_: Exception) {
@@ -281,6 +281,10 @@ internal class LiveCards(
       if (!chinese) return "The correction did not pass validation: $issue"
       val reason = when {
         "Expected one JSON" in issue -> "模型没有返回完整的卡片"
+        "unknown component" in issue -> "卡片使用了不支持的组件"
+        "expected string" in issue -> "需要文字的地方使用了其他类型的数据"
+        "expected number" in issue -> "数值格式不正确"
+        "unsupported property" in issue -> "组件使用了不支持的属性"
         "action" in issue.lowercase() || "on.press" in issue -> "按钮或操作设置有误"
         "state" in issue || "timer" in issue -> "卡片数据或计时设置有误"
         else -> "组件或属性不符合要求"

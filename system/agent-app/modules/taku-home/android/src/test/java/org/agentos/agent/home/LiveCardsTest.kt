@@ -42,6 +42,7 @@ class LiveCardsTest {
   private var draft: suspend (String) -> String = { counter("乾杯計數") }
   private var final: suspend (String) -> String = { counter("乾杯計數", step = 1) }
   private var valid = true
+  private var fallback: CardModel? = null
 
   @Before fun start() {
     forget()
@@ -53,7 +54,7 @@ class LiveCardsTest {
   }
 
   private fun TestScope.cards(settleMs: Long = 30_000) = LiveCards(
-    repo, { CardModel { _, prompt -> asked += prompt; draft(prompt) } }, { listOf(CardModel { _, prompt -> asked += prompt; final(prompt) }) },
+    repo, { CardModel { _, prompt -> asked += prompt; draft(prompt) } }, { listOfNotNull(CardModel { _, prompt -> asked += prompt; final(prompt) }, fallback) },
     { "instructions for $it" }, { if (!valid) throw FeedException("INVALID_SPEC", "not sound") }, backgroundScope,
     StandardTestDispatcher(testScheduler), settleMs, chinese = { false },
   ).also { it.listener = { _, said -> told += said } }
@@ -162,6 +163,25 @@ class LiveCardsTest {
     assertEquals(2, count(id))
     assertTrue(told.last().contains("is finalised"))
     try { cards.finalize(id, FeedOrigin.GUI); fail() } catch (e: FeedException) { assertEquals("NO_DRAFT", e.code) }
+  }
+
+  @Test fun requestFailureUsesTheSystemModelAndInvalidOutputRetriesOnlyOnce() = runTest {
+    val cards = cards()
+    val id = cards.draft("計數", null, null, null, FeedOrigin.GUI).getString("id")
+    testScheduler.runCurrent()
+    final = { throw IOException("offline") }
+    var calls = 0
+    fallback = CardModel { _, prompt ->
+      calls++
+      if (calls == 1) "invalid" else {
+        assertTrue(prompt.contains("Expected one JSON card"))
+        counter("計數")
+      }
+    }
+    cards.finalize(id, FeedOrigin.GUI)
+    testScheduler.runCurrent()
+    assertEquals(2, calls)
+    assertTrue(repo.live(id)!!.formal != null)
   }
 
   @Test fun sessionEndSettlesBothVisibleAndStillWritingDraftsWithoutWaiting() = runTest {
