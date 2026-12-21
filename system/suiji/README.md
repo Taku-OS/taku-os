@@ -58,12 +58,12 @@ cannot serve playback. The rollback retains a data-partition APK overlay with ve
 
 ## Journal and privacy
 
-- No microphone or network permission. The engine owns consent, capture,
-  source switching and the lock notification. The two settings rows report
+- No microphone permission. Network access is used only for opt-in summaries. The engine owns consent, capture,
+  source switching and the lock notification. Two read-only rows report
   engine behavior because recording/configure has no switches for them.
 - Private credential-encrypted storage uses one atomic JSON file per local
   date. Merge by utterance start and source, segment ID and event identity.
-  Retain text indefinitely, deriving cuts and cited excerpts on read.
+  Retain text indefinitely, deriving cuts and local excerpts on read.
   Midnight and source changes split days and conversations. Fragments stay
   searchable. The fallback uses the first meaningful words and up to three
   distinct verbatim excerpts, without a generated gist or speaker names.
@@ -75,10 +75,51 @@ cannot serve playback. The rollback retains a data-partition APK overlay with ve
   24 hours old. The engine rotates by byte budget and can retain audio longer
   or shorter. 隨記 never deletes shared recordings. Segment access and trust
   rules are documented in the [agent reference](../assistant/assets/skills/taku-open-access/SKILL.md).
-- No cloud button. The [gateway](../assistant/agent-gateway.md) restricts
+- No 設為重點 button. The [gateway](../assistant/agent-gateway.md) restricts
   generation to the Agent package. This APK has no gateway permission.
 - Search ignores whitespace and case and permits one edit for queries of
   three or more characters. Exact short matches avoid a flood of false hits.
+
+## Titles and gists
+
+The unlocked Pixel 9 returned ML Kit Prompt 1.0.0 status 0 (UNAVAILABLE).
+AICore reported error 606 FEATURE_NOT_FOUND for feature 636. The active
+package was a production update over a factory stub. This was not the
+DOWNLOADABLE state. No local generation model was available to this client.
+
+The listening sheet's 雲端標題與摘要 switch starts off on a fresh installation.
+With owner consent, after installing the matching release, provision it with
+
+```sh
+python3 system/suiji/provision.py 48020DLAQ006XF
+pixel shell "content call --uri content://org.agentos.suiji --method cloud --arg '{\"enabled\":true}'"
+pixel shell content call --uri content://org.agentos.suiji --method key/status
+```
+
+The helper checks the installed APK hash, reads ~/.config/taku/openrouter-key
+and writes only the extracted credential via adb stdin. The app encrypts it
+with AES-256-GCM under a dedicated Android Keystore key requiring unlock.
+The credential is never returned. To remove it and disable generation use
+`pixel shell content call --uri content://org.agentos.suiji --method key/remove`.
+
+Only non-fragment conversations **starting after enablement** qualify.
+The first unlocked sync at least 120 seconds after the final utterance
+can queue one request. Foreground checks are every 15 seconds, background
+checks are best effort. With no network a future sync can pick up the work.
+The app sends only a JSON array of utterance texts and instructions, never
+audio, timestamps, segment IDs or the rest of the journal. The fixed HTTPS
+endpoint is OpenRouter, with Gemini 3.1 Flash-Lite on Google AI Studio,
+no provider fallback and data_collection set to deny. See the
+[synthetic comparison](bench/README.md) for measurement and limitations.
+
+The private summaries directory holds a persistent attempt marker and
+a validated title (up to 14 characters), gist (one sentence up to 55
+characters), source indices and a digest of the source lines. Failed
+attempts, invalid responses, changed lines or oversized input use the
+local fallback. There is no automatic resend after an attempt. Turning
+the switch off stops new submissions and hides cached summaries. Already
+sent requests cannot be recalled. Re-enabling shows matching cached notes
+without sending conversations from before or during the disabled period.
 
 ## Visual checks
 
@@ -99,6 +140,7 @@ Release builds ignore the extra and set FLAG_SECURE.
 | Earlier day | [Light](docs/light-past.png) | [Dark](docs/dark-past.png) |
 | Search | [Light](docs/light-search.png) | [Dark](docs/dark-search.png) |
 | Listening | [Light](docs/light-sheet.png) | [Dark](docs/dark-sheet.png) |
+| Cloud setting | [Light](docs/light-cloud.png) | [Dark](docs/dark-cloud.png) |
 
 [Lock screen](docs/lock.png) is the actual engine notification on stock
 API 36 with silent notifications visible. System styling depends on ROM.

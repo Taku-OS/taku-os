@@ -298,3 +298,43 @@ confirmation. Pause and resume are asynchronous. Stop affects shared capture.
 Errors include PERMISSION_DENIED, UNLOCK_REQUIRED, UNAVAILABLE, INVALID_ARGUMENT,
 UNSUPPORTED_OPERATION, FOREGROUND_REQUIRED, LINE_REQUIRED, NOT_FOUND and engine
 errors. REQUESTED means queued, check status for actual playback or screen.
+
+### 隨記 v0.2 cloud titles and gists
+
+Only enable with the owner's explicit permission to send new conversations'
+transcript text to OpenRouter and Google AI Studio for Gemini 3.1 Flash-Lite.
+No audio. No retrospective upload. The same unlocked trusted-caller gate
+applies to key management and the listening sheet's 雲端標題與摘要 switch.
+
+```sh
+J=content://org.agentos.suiji
+content call --uri "$J" --method key/status
+content call --uri "$J" --method cloud
+content call --uri "$J" --method cloud --arg '{"enabled":true}'
+content call --uri "$J" --method cloud --arg '{"enabled":false}'
+content call --uri "$J" --method key/remove
+```
+
+For provisioning only, stream one credential on stdin to
+`content write --uri content://org.agentos.suiji/key/save` from a trusted
+secret source. Never put a key in a shell argument, script, log or chat.
+Alternatively a trusted Android caller uses ContentResolver.call with
+method key/save, null arg and a Bundle containing the String key named
+`key`. The input must be a single OpenRouter token (maximum 486 ASCII
+characters). After EOF poll key/status. A pipe write is asynchronous.
+A rejected write preserves the old setting. No read-back is available.
+
+key/status and cloud return configured, enabled, since (Unix ms or zero),
+model, attempted and cached. configured reports local decryption, not account
+credit or online validation. key/remove disables future requests and removes
+the credential. KEY_REQUIRED means provision before enabling. INVALID_ARGUMENT
+covers wrong types or malformed input. PERMISSION_DENIED and UNLOCK_REQUIRED
+are SecurityExceptions on the write URI. No provider fallback is permitted.
+
+A conversation must start at or after since and have 120 seconds without
+further speech. Processing runs after unlocked sync, including an explicit
+sync. No network defers work. Once attempted, a failure leaves local excerpts
+without automatic resubmission. Off shows local titles and extracts. Matching
+cached results reappear when enabled. For a nonempty day.talks[].gist, the
+first citation array contains its zero-based source indices in lines. A
+citation links to evidence and does not guarantee model accuracy.
