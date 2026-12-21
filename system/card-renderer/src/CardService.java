@@ -1,0 +1,177 @@
+package org.taku.cardrenderer;
+
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.hardware.display.DisplayManager;
+import android.net.Uri;
+import android.os.*;
+import android.view.*;
+import android.webkit.*;
+import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import org.json.JSONObject;
+
+/** One surface and message endpoint per mounted document. Only the signed Home app can bind. */
+public final class CardService extends Service {
+    private static final String HOME = "org.agentos.agent";
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Map<IBinder,Page> pages = new HashMap<>();
+    private final Messenger service = new Messenger(new Handler(Looper.getMainLooper(), this::receive));
+
+    @Override public IBinder onBind(Intent intent) { return service.getBinder(); }
+    @Override public void onDestroy() {
+        for (Page page : new ArrayList<>(pages.values())) page.close();
+        super.onDestroy();
+    }
+    private boolean receive(Message m) {
+        PackageManager pm = getPackageManager();
+        if (m.replyTo == null || !Arrays.equals(pm.getPackagesForUid(m.sendingUid), new String[]{HOME})
+                || pm.checkSignatures(HOME,"android") != PackageManager.SIGNATURE_MATCH) return true;
+        IBinder key = m.replyTo.getBinder();
+        Page page = pages.get(key);
+        try {
+            if (m.what == 1 && page == null && pages.size() < 4) {
+                page = new Page(m.replyTo);
+                pages.put(key,page);
+                key.linkToDeath(page,0);
+                page.create(m);
+            } else if (page != null && m.what == 2 && page.port != null) {
+                page.port.postMessage(new WebMessage(m.getData().getString("json")));
+            } else if (page != null && m.what == 3) page.close();
+            else if (page != null && m.what == 4) page.host.relayout(m.arg1,m.arg2);
+            else if (m.what == 1) reply(m.replyTo,3,null);
+        } catch (Exception | LinkageError failure) {
+            if (page != null) page.close();
+            reply(m.replyTo,3,null);
+        }
+        return true;
+    }
+    static void reply(Messenger client,int what,Bundle data) {
+        Message m = Message.obtain();
+        m.what = what;
+        m.setData(data);
+        try { client.send(m); } catch (RemoteException ignored) { }
+    }
+
+    private final class Page implements IBinder.DeathRecipient {
+        final Messenger client;
+        final String domain = UUID.randomUUID()+".invalid";
+        final String origin = "https://"+domain;
+        final String nonce = UUID.randomUUID().toString();
+        SurfaceControlViewHost host;
+        WebView view;
+        WebMessagePort port;
+        volatile boolean closed;
+        Page(Messenger client) { this.client = client; }
+        public void binderDied() { main.post(this::close); }
+        void close() {
+            if (closed) return;
+            closed = true;
+            pages.remove(client.getBinder(),this);
+            client.getBinder().unlinkToDeath(this,0);
+            if (port != null) port.close();
+            if (host != null) host.release();
+            if (view != null) view.destroy();
+        }
+
+        WebResourceResponse resource(String path, JSONObject doc) {
+            String csp = "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; "+
+                "connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; "+
+                "frame-ancestors 'none'; sandbox allow-scripts allow-same-origin";
+            String html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
+                "<link rel=stylesheet href=/tokens.css><link rel=stylesheet href=/card.css>"+
+                "<body><main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>";
+            Map<String,String> headers = Map.of("Content-Security-Policy",csp,"Cache-Control","no-store",
+                "X-Content-Type-Options","nosniff","Permissions-Policy",
+                "accelerometer=(), gyroscope=(), magnetometer=(), camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=(), payment=()");
+            try {
+                String type = path.endsWith(".css") ? "text/css" : path.endsWith(".js") ? "text/javascript" : "text/html";
+                InputStream bytes = switch (path) {
+                    case "index.html" -> text(html);
+                    case "tokens.css", "bootstrap.js" -> getAssets().open(path);
+                    case "card.css" -> text(doc.optString("css"));
+                    case "presentation.js" -> text(doc.optString("presentation"));
+                    case "behavior.js" -> text(doc.optString("script"));
+                    default -> null;
+                };
+                if (bytes != null) return new WebResourceResponse(type,"UTF-8",200,"OK",headers,bytes);
+            } catch (IOException ignored) { }
+            return denied();
+        }
+        void create(Message m) throws Exception {
+            JSONObject doc = new JSONObject(m.getData().getString("json"));
+            Display display = getSystemService(DisplayManager.class).getDisplay(m.getData().getInt("display"));
+            Context context = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION,null);
+            host = new SurfaceControlViewHost(context,display,m.getData().getBinder("token"));
+            view = new WebView(context);
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) throw new IOException("Mute unavailable");
+            WebViewCompat.setAudioMuted(view,true);
+            WebSettings s = view.getSettings();
+            s.setBlockNetworkLoads(true);
+            s.setAllowContentAccess(false);
+            s.setAllowFileAccess(false);
+            s.setCacheMode(WebSettings.LOAD_NO_CACHE);
+            s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            s.setGeolocationEnabled(false);
+            s.setSupportMultipleWindows(true);
+            s.setJavaScriptEnabled(true);
+            CookieManager.getInstance().setAcceptCookie(false);
+            view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+            view.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
+            view.setFilterTouchesWhenObscured(true);
+            view.setOnLongClickListener(v -> true);
+            view.setDownloadListener((u,a,d,t,l) -> {});
+            view.setWebChromeClient(new WebChromeClient() {
+                @Override public void onPermissionRequest(PermissionRequest r) { r.deny(); }
+                @Override public boolean onJsAlert(WebView v,String u,String t,JsResult r) { r.cancel(); return true; }
+                @Override public boolean onJsConfirm(WebView v,String u,String t,JsResult r) { r.cancel(); return true; }
+                @Override public boolean onJsPrompt(WebView v,String u,String t,String d,JsPromptResult r) { r.cancel(); return true; }
+            });
+            WebViewAssetLoader loader = new WebViewAssetLoader.Builder().setDomain(domain)
+                .addPathHandler("/", path -> resource(path,doc)).build();
+            view.setWebViewClient(new WebViewClient() {
+                @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r) { return true; }
+                @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r) {
+                    WebResourceResponse response = loader.shouldInterceptRequest(r.getUrl());
+                    return response == null ? denied() : response;
+                }
+                @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail) {
+                    reply(client,3,null);
+                    close();
+                    return true;
+                }
+                @Override public void onPageFinished(WebView v,String url) {
+                    if (closed || port != null || !url.equals(origin+"/index.html")) return;
+                    WebMessagePort[] channel = view.createWebMessageChannel();
+                    port = channel[0];
+                    port.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+                        @Override public void onMessage(WebMessagePort p,WebMessage message) {
+                            String data = message.getData();
+                            if (closed || data == null || data.length() > 65536) return;
+                            Bundle body = new Bundle();
+                            body.putString("json",data);
+                            reply(client,2,body);
+                        }
+                    });
+                    view.postWebMessage(new WebMessage(doc.toString(),new WebMessagePort[]{channel[1]}),Uri.parse(origin));
+                }
+            });
+            host.setView(view,m.arg1,m.arg2);
+            Bundle surface = new Bundle();
+            surface.putParcelable("surface",host.getSurfacePackage());
+            reply(client,1,surface);
+            view.loadUrl(origin+"/index.html");
+        }
+    }
+
+    private static InputStream text(String value) { return new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8)); }
+    private static WebResourceResponse denied() {
+        return new WebResourceResponse("text/plain","UTF-8",403,"Denied",Map.of(),text(""));
+    }
+}
