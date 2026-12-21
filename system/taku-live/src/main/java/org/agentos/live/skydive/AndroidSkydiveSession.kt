@@ -21,7 +21,6 @@ import android.os.Looper
 import android.os.PowerManager
 import org.agentos.live.data.TakuLiveSettings
 import org.agentos.live.log.SessionLog
-import org.agentos.live.panel.DraftWriter
 import org.agentos.live.service.SessionNotice
 import org.agentos.live.skydive.overlay.SkydiveInkOverlay
 import kotlin.math.hypot
@@ -59,7 +58,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.agentos.agent.home.assistant.TakuLiveApps
-import org.agentos.agent.home.assistant.TakuLiveDraftModel
 import org.agentos.agent.home.assistant.TakuLiveHome
 import org.agentos.agent.home.assistant.TakuLivePanels
 import org.agentos.agent.home.assistant.TakuLiveRecall
@@ -125,7 +123,6 @@ internal class AndroidSkydiveSession(
     private var voice: TakuLiveVoice? = null
     private var tasks: TakuLiveTasks? = null
     private var panels: TakuLivePanels? = null
-    private val drafting = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var lastSpoken = ""
     private var lastSpokenAt = 0L
     @Volatile private var userMuted = initiallyMuted
@@ -423,9 +420,8 @@ internal class AndroidSkydiveSession(
     /** Main thread. */
     private fun livePanels(): TakuLivePanels =
         panels ?: TakuLivePanels(
-            drafting,
-            // The phone's own model unless the user has saved a key for the faster one.
-            writer = { settings.draftKey()?.let { DraftWriter(it) } ?: TakuLiveDraftModel(app) },
+            org.agentos.agent.home.cards.LiveCards.get(app),
+            org.agentos.agent.home.feed.FeedRepository.get(app),
             tell = { notices.trySend("$PHONE $it") },
             open = TakuLivePanels.opener(screen.overlayHost() ?: app),
         ).also { panels = it }
@@ -828,7 +824,6 @@ internal class AndroidSkydiveSession(
             tasks = null
             panels?.shut()
             panels = null
-            drafting.cancel()
         }
         withContext(Dispatchers.Default) {
             if (::peer.isInitialized) peer.close()

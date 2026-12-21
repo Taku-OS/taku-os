@@ -126,6 +126,11 @@ these card-body rules do not add network-image rendering to native pin pills.
 | `reportCardHeight(cardId, heightDp)` | sync | Native sizes the surface to this height. |
 | `dispatchAction(cardId, actionId, valuesJson)` | async → `string` | `{"ok":true,"result":{…}}` or `{"ok":false,"code","message"}`. |
 | `onCardChanged` | event `{cardId}` | Re-read with `getCard`. |
+| `getCardState(cardId)` | sync → `string \| null` | `{"state":{…},"revision":n}`: the realised state. The renderer's store reads only this. |
+| `cardInput(cardId, path, valueJson)` | sync → `boolean` | A bound control wrote `path`. False when the path cannot be written. |
+| `reportCardIssues(cardId, issuesJson)` | sync | What validation found in the version being shown: `[{"element","message"}]`, empty when sound. |
+| `selectCardElement(cardId, elementJson, rectJson)` | sync | The user pointed at an element (`{"id","type","props"}` and its bounds in dp inside the card), or `"null"` for none. The next draft request is about it. |
+| `onCardState` | event `{cardId}` | The realised state changed. Re-read with `getCardState`. |
 | `beginFeedGeneration(attemptId)` | sync → `boolean` | Internal headless-task claim for the exact active ReactContext. |
 | `completeFeedGeneration(attemptId, receiptJson)` | sync → `boolean` | Internal one-shot preparation receipt; never publishes. |
 | `panelNavigation()` | sync → `string` | Raw `{available: string[], visible: string[], selectedPanelId: string \| null}`. Never throws; before the first projection, with HomeActivity stopped or with a foreign Assistant contract it is `{"available":[],"visible":[],"selectedPanelId":null}`. |
@@ -540,7 +545,131 @@ outcome; read `feed/list` before choosing to resend. This is a create operation 
 automatic retry or deduplication across process death. Android callers must invoke it
 off the main thread.
 
+## Live cards: behaviour, state, drafts
+
+A card is one serialisable thing: what it shows (`ui.spec`), what it holds (`ui.state`) and what
+can be done to it (`actions`). The host supplies everything else. Four things vary on their own
+and are plain fields, not kinds of card: where the data comes from, where the card sits
+(`layout.placement`), whether it has a draft, and which effects the host offers. A person, the
+Live model and a device-local Agent all change a card through the same repository operations.
+
+### What a card may now contain
+
+* `source.id` `live`: written with the user, by voice in Taku Live, by hand or by an Agent
+  through `feed/draft`. It is stored apart from Agent-published cards (see Persistence).
+* `layout.placement`: `"feed"` (default, a card in the stream) or `"page"` (its own page of the
+  home pager, after the app pages and before pinned Panels). A `page` card is not in the stream;
+  pinning shows it in the pinned row as well.
+* Intent `{"type":"local","do":[step,…]}`: changes the card's own state and nothing else.
+  A step is `{"set":"/ui/<path>","to":expr}` or `{"timer":"/ui/<path>","run":"start"|"pause"|"reset"}`.
+* Catalog component `NumberInput {label, value}` (bind `value` with `$bindState`).
+* Intent `{"type":"task","prompt":string,"into":"/ui/<name>"}`: work only the assistant can do in other apps, done in
+  the background as one task of a conversation kept for the card (`CardTasks`). The host reports into the state object
+  at `into`: `status` is `running` from the start, then `done`, `failed`, or `needs_user` when only the user can go on
+  (a payment to confirm), and `message` is one short line. The assistant is told the card's id and writes there itself
+  with `feed/input`; what it leaves at `running` is settled when its task ends, with its answer as the message. It is
+  told never to pay or confirm what cannot be undone. A task is started only by a `SlideToAct` (`on.complete`): a
+  Button that would start one is turned into the slide when the card is written, and anything else is `INVALID_CARD`.
+  `feed/action` on a task answers `{effect:"task", taskId, into}`; `BUSY` while one is running, `TASK_NOT_STARTED`
+  when the assistant did not take it (the card then shows `failed`).
+
+### State
+
+`ui.state` is what the card starts with: nested objects under `ui`. A value in it is one of
+
+| Form | Meaning |
+|---|---|
+| a JSON literal | a value the user or an action changes |
+| an expr object | a derived value, recomputed after every change; never written to |
+| `{"seconds":n}` | a countdown of `n` seconds, started and stopped by actions |
+| `{"until":"HH:MM"}` | a countdown to that local clock time today, running by itself |
+
+`expr` is a literal, `{"$state":"/ui/path"}`, `{"$add"|"$sub"|"$mul"|"$div"|"$mod"|"$min"|"$max":[expr,expr]}`,
+`{"$round":[expr,decimals]}`, `{"$random":[low,high]}` (whole number, ends included),
+`{"$pick":arrayExpr}`, `{"$at":[arrayExpr,indexExpr]}`, `{"$length":arrayExpr}`,
+`{"$if":[cond,then,else]}` with `cond` `{"$eq"|"$lt"|"$gt":[expr,expr]}`. Division by zero is 0.
+An object with exactly one key from this list is an expr; anything else is data.
+
+Native code is the only place state changes (`CardState`): a press runs the action's steps, a
+bound input writes one path, and derived values are recomputed. What React Native and Agents
+read is the *realised* state: derived values computed, and each timer as
+`{"total":s,"left":s,"running":bool,"clock":"MM:SS"}` (`"H:MM:SS"` from one hour, and always for
+`until`). A running timer is kept as the time it ends, so it is right after a restart. Setting a
+timer's `running` or `left` with a `set` step does what the `timer` step does.
+
+The renderer never holds state of its own: `getCardState` is its store's snapshot, a bound
+control calls `cardInput`, a `local` action goes through `dispatchAction` like every other
+action, and `onCardState` says the snapshot changed. Two mounted roots of one card (its row and
+its pinned preview) therefore always agree.
+
+State is kept per card id with a revision that grows on every change. When a card is rewritten,
+a stored value is carried over if the same path still holds a value of the same JSON type;
+everything else starts from the new card.
+
+### Draft and formal
+
+A live card has a formal version, a draft, or both. What is shown and used is the draft when
+there is one. A draft is written by the fast model and is usable at once; finalising has the
+main model correct it, and only a card that passes validation replaces the formal version.
+
+| Operation | Effect |
+|---|---|
+| draft (prompt) | Writes a new card, or rewrites the shown version of an existing one, as its draft. Each finished rewrite is a revision; 20 are kept. A request that arrives while one is being written replaces it and both are written together. |
+| undo | Drops what is being written, else goes back one draft revision. |
+| discard | Drops the draft. A card with no formal version is removed. |
+| finalise | Checks the draft, has the main model correct it, validates the answer and makes it the formal version. The draft stays usable meanwhile; on failure it stays a draft and the reason is recorded. |
+| place | Moves the card between `feed` and `page`. Independent of draft state. |
+
+A draft is finalised when asked, when it has not been changed for 30 seconds
+(`LiveCards.SETTLE_MS`) and nothing is being written, and when the Live session that shaped it
+ends. Changing a formal card makes a draft of it; discarding that returns to the formal version.
+
+The check before finalising is the validation issues React Native reported for this revision
+(`reportCardIssues`), the behaviour problems `CardBehaviour.check` found, and a trace of what
+the card shows before and after each button is pressed twice and three seconds pass
+(`CardCheck.trace`). The model that finalises gets the requests, the draft and this check.
+
+### What `feed/get` and `feed/list` add
+
+`feed/get` adds `state` (the realised state), `stateRevision` and, for a live card,
+`live:{"status":"draft"|"formal","hasFormal":bool,"writing":bool,"finalizing":bool,"revisions":n,"requests":[…],"issues":[…],"failure":string|null}`.
+`feed/list` adds `pages` (cards placed on a page, in page order) and puts `status` and
+`placement` in each live card's summary.
+
+### Agent methods (same provider, same repository calls as the GUI and Taku Live)
+
+| Method | Arguments | Result |
+|---|---|---|
+| `feed/describe` | `{}` | `{catalog, instructions, finalizeInstructions}`: what a card may contain, as the models are told |
+| `feed/draft` | `{prompt, id?, placement?, selected?}` | Starts writing; `{id, created}`. Poll `feed/get` until `live.writing` is false |
+| `feed/undo` | `{id}` | `{id, revisions}`; `NOTHING_TO_UNDO` |
+| `feed/discard` | `{id}` | `{id, removed}` |
+| `feed/finalize` | `{id, card?}` | Without `card`: starts finalising, `{id, started}`. With `card` (`{summary, ui, actions}`): validates it and makes it the formal version, `{id, finalized:true}` or `INVALID_SPEC` / `INVALID_CARD` with `issues` |
+| `feed/place` | `{id, placement}` | `{id, placement}` |
+| `feed/state` | `{id}` | `{state, stateRevision}` |
+| `feed/input` | `{id, path, value}` | Writes one bound path; `{stateRevision}`; `READ_ONLY_STATE` for derived values, a timer's computed fields and paths outside `/ui`. A path under `/ui` that the card does not hold yet is created, since a control may bind one |
+| `feed/action` | unchanged | A `local` action answers `{effect:"local", stateRevision}` |
+
+Errors: `NOT_LIVE_CARD`, `NOT_FOUND`, `NO_DRAFT`, `NOTHING_TO_UNDO`, `BUSY`, `MODEL_UNAVAILABLE`
+(with the reason), `INVALID_ARGUMENT`. Events gain the operations `draft`, `undo`, `discard`,
+`finalize`, `place` and `state` (one per committed state change, with the action or path).
+
 ## React Native notes
+
+* **Live cards in the renderer.** `src/feed/cardStore.ts` is the json-render store of a card: an adapter whose snapshot is
+  `getCardState(cardId).state` and whose writes call `cardInput`; it keeps nothing of its own once native state exists
+  (without the native module, in the web gallery and in tests, it holds state in memory). `repairFeedSpec(spec, state,
+  actions)` in `feedCatalog.ts` applies the tolerant fixes before validation and returns a note per fix; what remains
+  after it is what `reportCardIssues` reports. Only model answers are repaired: a card handed to `feed/generate
+  {card}` or `feed/finalize {card}` is validated as it is.
+* **Pointing at an element.** While the card JSON carries `live` (it is a live card, draft or formal), every element is wrapped so that a
+  press held for 500 ms selects it (`selectCardElement` with its bounds in dp inside the card); the same element again,
+  or the root, clears it. Buttons and scrolling are not intercepted.
+* **Two prompts.** `cardInstructions()` and `finalizeInstructions()` (exported at build time to the APK assets
+  `feed/contract/card-instructions.txt` and `feed/contract/finalize-instructions.txt` by
+  `scripts/export-feed-contract.ts`) tell a model about local behaviour and are used for live cards only.
+  `feed/generate {prompt}` keeps the plain Feed prompt, and `feed/publish` / `feed/generate` reject local actions and
+  `layout.placement`: such cards are stored apart, so a build without live cards still reads every published card.
 
 Implementation: `src/feed/` (`feedCatalog.ts` = `taku-feed-1`, `feedRegistry.tsx` renderers,
 `FeedCardRoot.tsx` = `TakuFeedCard`, `native.ts` = `TakuHome` wrapper). `validateFeedSpec(spec, state, actionIds)`

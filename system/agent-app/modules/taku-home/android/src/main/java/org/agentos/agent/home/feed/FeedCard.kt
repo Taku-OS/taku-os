@@ -9,6 +9,8 @@ class FeedException(val code: String, message: String) : Exception(message)
 enum class CardSpan { FULL, HALF }
 /** card: glass Surface/900, radius 24, padding 12; control: Surface/600 track; media: no glass, no padding (the body draws a photo). */
 enum class CardSurface { CARD, CONTROL, MEDIA }
+/** feed: a card in the stream; page: its own page of the home pager. */
+enum class CardPlacement(val wire: String) { FEED("feed"), PAGE("page") }
 
 sealed interface PinIcon {
   data class Image(val src: String, val circle: Boolean) : PinIcon
@@ -46,6 +48,15 @@ sealed interface Intent {
   data object ConfirmDiningShare : Intent {
     const val ID = "confirm-dining-share"
   }
+  /** Changes the card's own state and nothing else: the steps [CardState.act] runs. */
+  class Local(val steps: JSONArray) : Intent
+  /**
+   * Work only the assistant can do, in the background: [prompt] says what, and the host reports how it is going into
+   * the state object at [into] (`status` and `message`). Started by a slide, never by a tap.
+   */
+  data class Task(val prompt: String, val into: String) : Intent {
+    companion object { const val MAX_PROMPT = 4_000 }
+  }
   data object Dismiss : Intent
   data object None : Intent
 }
@@ -63,6 +74,7 @@ data class FeedCard(
   val packageName: String?,
   val span: CardSpan,
   val surface: CardSurface,
+  val placement: CardPlacement,
   val rank: Double,
   val createdAt: Long,
   val expiresAt: Long?,
@@ -78,7 +90,7 @@ data class FeedCard(
     const val SCHEMA = "taku.feed-card/1"
     private val ID = Regex("^[A-Za-z0-9._:-]{1,96}$")
     private val DINING_RESERVATION = Regex("dining\\.reservation\\.(?:[0-9a-f]{24}|[0-9a-f]{40})")
-    private val SOURCES = setOf("sample", "agent", "recommendation", "system")
+    private val SOURCES = setOf("sample", "agent", "recommendation", "system", "live")
     private const val MAX_BYTES = 256 * 1024
     private val GENERATION_NUMBERS = arrayOf("rank", "createdAt", "expiresAt")
 
@@ -106,6 +118,10 @@ data class FeedCard(
         "card" -> CardSurface.CARD; "control" -> CardSurface.CONTROL; "media" -> CardSurface.MEDIA
         else -> fail("INVALID_CARD", "layout.surface must be card, control or media")
       }
+      val placement = when (layout.optString("placement", "feed")) {
+        "feed" -> CardPlacement.FEED; "page" -> CardPlacement.PAGE
+        else -> fail("INVALID_CARD", "layout.placement must be feed or page")
+      }
       val ui = raw.optJSONObject("ui") ?: fail("INVALID_CARD", "ui is required")
       if (ui.optString("catalog") != "taku-feed-1") fail("INVALID_CARD", "ui.catalog must be taku-feed-1")
       val spec = ui.optJSONObject("spec") ?: fail("INVALID_CARD", "ui.spec is required")
@@ -126,7 +142,7 @@ data class FeedCard(
       val expires = if (raw.isNull("expiresAt") || !raw.has("expiresAt")) null else raw.getLong("expiresAt")
       return FeedCard(
         id = id, sourceId = sourceId, app = app, packageName = source.optString("package").ifBlank { null },
-        span = span, surface = surface, rank = raw.optDouble("rank", 0.0),
+        span = span, surface = surface, placement = placement, rank = raw.optDouble("rank", 0.0),
         createdAt = raw.optLong("createdAt", 0L), expiresAt = expires,
         pinnedByDefault = raw.optBoolean("pinned", false),
         summary = raw.optString("summary").ifBlank { fail("INVALID_CARD", "summary is required") },
@@ -232,6 +248,13 @@ data class FeedCard(
             }
             Intent.ConfirmDiningShare
           }
+          "local" -> Intent.Local(i.optJSONArray("do") ?: fail("INVALID_CARD", "actions.$key.intent.do must be a list of steps"))
+          "task" -> Intent.Task(
+            (i.opt("prompt") as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= Intent.Task.MAX_PROMPT }
+              ?: fail("INVALID_CARD", "actions.$key.intent.prompt must contain 1 to ${Intent.Task.MAX_PROMPT} characters"),
+            (i.opt("into") as? String)?.takeIf { it.startsWith("/ui/") && it.length > 4 && !it.endsWith("/") }
+              ?: fail("INVALID_CARD", "actions.$key.intent.into must be a state path under /ui"),
+          )
           "dismiss" -> Intent.Dismiss
           "none" -> Intent.None
           else -> fail("INVALID_CARD", "actions.$key.intent.type is not supported")

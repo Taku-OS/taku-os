@@ -1,4 +1,4 @@
-import {FEED_CATALOG, feedCatalog, validateFeedSpec} from './feedCatalog.ts';
+import {FEED_CATALOG, feedCatalog, repairFeedSpec, validateFeedSpec} from './feedCatalog.ts';
 
 export type GenerationInput = {kind: 'prompt'; prompt: string} | {kind: 'card'; card: unknown};
 export type GenerationContext = {id: string; createdAt: number};
@@ -70,11 +70,67 @@ function validateContent(value: unknown, code: ContentError): Content {
     throw invalidSpec();
   }
   try {
+    // A model's answer is mended first; a card a caller supplied is published as written, so it is judged as written.
+    if (code === 'INVALID_MODEL_OUTPUT') repairFeedSpec(ui.spec, state, actions);
     if (validateFeedSpec(ui.spec, state, new Set(Object.keys(actions))).length) throw invalidSpec();
   } catch {
     throw invalidSpec();
   }
   return {summary: value.summary, ui, actions};
+}
+
+/** What the host runs inside a card (CONTRACT.md "Live cards: behaviour, state, drafts"), as the models are told. */
+const BEHAVIOUR = `LOCAL BEHAVIOUR. The host runs simple behaviour inside the card. Whenever the card can do the thing itself (counting, picking at random, stepping through a list, timers, sums, shares) use it instead of ask-taku.
+- ui.state is what the card starts with: nested objects under "ui", for example "state":{"ui":{"count":0}}. Keep every changing value there and show it with {"$state":"/ui/count"}, or inside text with {"$template":"\${/ui/count} / 8"}. Never write a changing value as a literal, and never use keys that contain "/".
+- A value in ui.state is one of: a JSON literal (a value the user or an action changes); an expr object (a derived value, recomputed after every change and never written to); {"seconds":n} (a countdown of n seconds, started and stopped by actions); {"until":"HH:MM"} (a countdown to that local clock time today, running by itself).
+- An action that changes state is {"label":string,"intent":{"type":"local","do":[step,...]}}. It changes the card's own state and nothing else. Steps run in order; a step is {"set":"/ui/path","to":expr} or {"timer":"/ui/path","run":"start"|"pause"|"reset"}.
+- expr is a literal, {"$state":"/ui/path"}, {"$add":[expr,expr]}, {"$sub":[expr,expr]}, {"$mul":[expr,expr]}, {"$div":[expr,expr]}, {"$mod":[expr,expr]}, {"$min":[expr,expr]}, {"$max":[expr,expr]}, {"$round":[expr,decimals]}, {"$random":[low,high]} (a whole number, both ends included), {"$pick":arrayExpr} (a random item of an array), {"$at":[arrayExpr,indexExpr]}, {"$length":arrayExpr}, or {"$if":[cond,thenExpr,elseExpr]} with cond {"$eq":[expr,expr]}, {"$lt":[expr,expr]} or {"$gt":[expr,expr]}. Division by zero is 0. An object with exactly one key from this list is an expr; anything else is data.
+- A derived value is written in ui.state as its expr: "state":{"ui":{"count":0,"progress":{"$div":[{"$state":"/ui/count"},8]}}}. Exprs are allowed only in action steps and as state values, never in props; props read state with $state, $template or $bindState. A set step never targets a derived value. Props that take a string (text, label, title, trailing) read numbers through $template: {"$template":"\${/ui/count}"}.
+- Timer: put {"seconds":1500} in state, for example "state":{"ui":{"timer":{"seconds":1500}}}, and nothing else in that object. The host turns it into {"total":s,"left":s,"running":bool,"clock":"MM:SS"} and counts down every second while it runs; the clock is "H:MM:SS" from one hour. Show {"$state":"/ui/timer/clock"}; read /ui/timer/left and /ui/timer/running the same way. Start, pause and reset it with timer steps. {"until":"21:00"} needs no action and its clock is always "H:MM:SS".
+- NumberInput {label:string, value:number|null} is a number field; bind value with {"$bindState":"/ui/path"} and start the path as a number or null in state.
+- Checklist: bind checked with {"$bindState":"/ui/done"} (state "done":[]); the number ticked is the state value {"$length":{"$state":"/ui/done"}}.
+Every Button still uses on.press with the dispatch action and an actionId from the actions map.`;
+
+const REWRITING = 'REWRITING. When the user message contains "Current card:" followed by JSON and "Change requested:", return the complete updated card as one JSON object in the same format (summary, ui, actions), not a patch. Make the requested change and leave everything that was not asked about exactly as it is: layout, wording, language, actions and state. Keep element ids and state paths stable, so the values the card already holds carry over.';
+
+/** A card hands work to the assistant and shows how it is going (CardTasks.kt), as the models are told. */
+const TASKS = `BACKGROUND TASKS. For something only the assistant can do in other apps for the user (order again, book, send, pay up to the confirmation) use an action {"label":string,"intent":{"type":"task","prompt":string,"into":"/ui/<name>"}}.
+- prompt says exactly what to do, in which app, with which choices, and where to stop. The assistant never pays or confirms something that cannot be undone; it stops there and the user confirms.
+- into names a state object the host reports to. Write it in ui.state as {"status":"idle","message":""}. The host sets status to "running" when it starts, then "done", "failed", or "needs_user" when only the user can go on, and message to one short line about how it is going.
+- Show the message with {"$state":"/ui/<name>/message"} and show or hide parts with "visible":{"$state":"/ui/<name>/status","eq":"idle"} (also "neq"). Never write "ordered", "sent" or any success as a literal: only the reported status and message say what happened.
+- A task is started by a SlideToAct, never a Button: {"type":"SlideToAct","props":{"label":"Slide to order"},"children":[],"on":{"complete":{"action":"dispatch","params":{"actionId":"order","select":["/ui/size"]}}}}. List in select every state path whose value the assistant needs. Show the slide only while status is "idle", "done" or "failed".`;
+
+const FINALISING = 'FINALISING. You are given what the user asked for, a draft card a fast model wrote, and the output of an automatic check (validation issues, and a trace of what the card showed before and after each button was pressed twice and three seconds passed). Return the corrected card as one complete JSON object in the same format. Fix everything that stops it from being valid or from doing what the user asked: buttons that change nothing, values written as literals that should change, timers that do not count, expressions used where they are not allowed, facts the user did not give. Keep the draft\'s layout, wording, ids and language wherever they are already right; do not redesign it.';
+
+/**
+ * [live] cards are written with the user and may act on their own state; they are stored apart and run by `CardState`.
+ * A card published into the Feed by `feed/generate` only hands things over, as before.
+ */
+function instructions(live: boolean): string {
+  return feedCatalog.prompt({mode: 'standalone', customRules: [
+    'Return exactly one complete JSON object with a nonblank summary string, a ui object, and optional actions:{}. The ui object contains catalog:"taku-feed-1", spec:{root,elements}, and state:{}. ui.state is required and belongs INSIDE ui, never at the top level. State and actions must be JSON objects. No Markdown, fences, JSONL, patches, or surrounding prose.',
+    'Return content only. The host supplies schema, id, source, layout, rank, createdAt, expiresAt, pinned, and pin.',
+    ...(live ? [
+      'Use at most 96 elements. Every child and dispatched actionId must exist. Each action is {label:string,intent:{...}}. The intent is {type:"local",do:[step,...]} (changes the card\'s own state and nothing else; see LOCAL BEHAVIOUR), {type:"ask-taku",prompt:string}, {type:"open-app",package:string,uri?:string}, {type:"open-url",url:string}, {type:"task",prompt:string,into:"/ui/<name>"} (the assistant does it in the background; see BACKGROUND TASKS), or {type:"dismiss"|"none"}. Prefer local over ask-taku whenever the card can do the thing itself; ask-taku opens a conversation for the user to continue, task is for work in other apps the user wants done for them. open-url action URLs must use HTTPS.',
+    ] : [
+      'Use at most 96 elements. Every child and dispatched actionId must exist. Each action is {label:string,intent:{type:"ask-taku",prompt:string}}, {label:string,intent:{type:"open-app",package:string,uri?:string}}, {label:string,intent:{type:"open-url",url:string}}, or {label:string,intent:{type:"dismiss"|"none"}}. open-url action URLs must use HTTPS.',
+    ]),
+    'Remote image URLs must use HTTPS. Never rewrite an HTTP URL to HTTPS or invent a replacement; omit unsupported images. Known bundled image references use asset:feed/<path>.',
+    'Use only facts supplied by the user. Do not invent facts, measurements, completed work, integrations, media URLs, or bundled asset paths. Use text and catalog glyphs when no verified media was supplied.',
+    'Generation creates a card only. Never execute an action during generation or claim an action has succeeded. Actions describe explicit future user interactions.',
+    'For a known kind of card (a flight, hotels, weather, an order, smart-home devices, a ride, a checklist, a battery, messages, music, posts or any list of results) make the root one *Preset component with its data prop, and its Buttons (each with on.press dispatch) as its children; it draws its own designed layout. Omit its text and span props in the Feed. Compose primitives only when no preset fits.',
+    ...(live ? [BEHAVIOUR, TASKS, REWRITING] : []),
+  ]});
+}
+
+/** The system prompt for writing a live card, or rewriting the one given in the user message. */
+export function cardInstructions(): string {
+  return instructions(true);
+}
+
+/** `cardInstructions()` for the model that corrects a draft before it becomes the formal version. */
+export function finalizeInstructions(): string {
+  return `${cardInstructions()}\n\n${FINALISING}`;
 }
 
 export async function prepareFeedGeneration(
@@ -99,17 +155,9 @@ export async function prepareFeedGeneration(
     if (input.kind !== 'prompt' || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 16000) {
       throw new FeedGenerationError('INVALID_REQUEST', 'The prompt must contain 1 to 16000 UTF16 units and cannot be blank.');
     }
-    const instructions = feedCatalog.prompt({mode: 'standalone', customRules: [
-      'Return exactly one complete JSON object with a nonblank summary string, a ui object, and optional actions:{}. The ui object contains catalog:"taku-feed-1", spec:{root,elements}, and state:{}. ui.state is required and belongs INSIDE ui, never at the top level. State and actions must be JSON objects. No Markdown, fences, JSONL, patches, or surrounding prose.',
-      'Return content only. The host supplies schema, id, source, layout, rank, createdAt, expiresAt, pinned, and pin.',
-      'Use at most 96 elements. Every child and dispatched actionId must exist. Each action is {label:string,intent:{type:"ask-taku",prompt:string}}, {label:string,intent:{type:"open-app",package:string,uri?:string}}, {label:string,intent:{type:"open-url",url:string}}, or {label:string,intent:{type:"dismiss"|"none"}}. open-url action URLs must use HTTPS.',
-      'Remote image URLs must use HTTPS. Never rewrite an HTTP URL to HTTPS or invent a replacement; omit unsupported images. Known bundled image references use asset:feed/<path>.',
-      'Use only facts supplied by the user. Do not invent facts, measurements, completed work, integrations, media URLs, or bundled asset paths. Use text and catalog glyphs when no verified media was supplied.',
-      'Generation creates a card only. Never execute an action during generation or claim an action has succeeded. Actions describe explicit future user interactions.',
-      'For a known kind of card (a flight, hotels, weather, an order, smart-home devices, a ride, a checklist, a battery, messages, music, posts or any list of results) make the root one *Preset component with its data prop, and its Buttons (each with on.press dispatch) as its children; it draws its own designed layout. Omit its text and span props in the Feed. Compose primitives only when no preset fits.',
-    ]});
-    if (instructions.length > 60000) throw new FeedGenerationError('GENERATION_FAILED', 'The Feed catalog instructions exceed the generation limit.');
-    const response = await generateUi({instructions, prompt: input.prompt, catalogVersion: FEED_CATALOG});
+    const text = instructions(false);
+    if (text.length > 60000) throw new FeedGenerationError('GENERATION_FAILED', 'The Feed catalog instructions exceed the generation limit.');
+    const response = await generateUi({instructions: text, prompt: input.prompt, catalogVersion: FEED_CATALOG});
     if (!isObject(response) || typeof response.text !== 'string' || exceedsByteLimit(response.text)
       || typeof response.model !== 'string' || !response.model.trim()) {
       throw new FeedGenerationError('INVALID_MODEL_OUTPUT', 'The model must return bounded JSON text and its actual nonblank model identity.');

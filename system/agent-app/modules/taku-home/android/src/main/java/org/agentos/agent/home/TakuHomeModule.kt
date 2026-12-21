@@ -36,7 +36,7 @@ class TakuHomeModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("TakuHome")
-    Events("onCardChanged", "onPanelsChanged", "onPanelNavigation")
+    Events("onCardChanged", "onCardState", "onPanelsChanged", "onPanelNavigation")
 
     View(VoiceEffectExpoView::class) {
       Prop("kind") { view: VoiceEffectExpoView, value: String -> view.effect.kind = value }
@@ -56,7 +56,40 @@ class TakuHomeModule : Module() {
     }
 
     Function("getCard") { cardId: String ->
-      FeedRepository.get(context).card(cardId)?.json?.toString()
+      val repo = FeedRepository.get(context)
+      val card = repo.card(cardId) ?: return@Function null
+      // A live card says whether it is a draft; the body may then offer to point at its elements.
+      repo.live(cardId)?.let { JSONObject(card.json.toString()).put("live", it.describe()).toString() } ?: card.json.toString()
+    }
+
+    Function("getCardState") { cardId: String ->
+      try {
+        FeedRepository.get(context).cardState(cardId).let { JSONObject().put("state", it.opt("state")).put("revision", it.opt("stateRevision")).toString() }
+      } catch (_: FeedException) { null }
+    }
+
+    Function("cardInput") { cardId: String, path: String, valueJson: String ->
+      try {
+        val value = org.json.JSONTokener(valueJson).nextValue()
+        FeedRepository.get(context).cardInput(cardId, path, if (value == JSONObject.NULL) null else value, FeedOrigin.GUI)
+        true
+      } catch (_: Exception) { false }
+    }
+
+    Function("reportCardIssues") { cardId: String, issuesJson: String ->
+      val issues = runCatching { org.json.JSONArray(issuesJson) }.getOrNull() ?: return@Function
+      FeedRepository.get(context).liveIssues(cardId, List(issues.length()) { index ->
+        issues.optJSONObject(index)?.let { "${it.optString("element")}: ${it.optString("message")}" } ?: issues.optString(index)
+      }.take(32))
+    }
+
+    Function("selectCardElement") { cardId: String, elementJson: String, rectJson: String ->
+      val rect = runCatching { JSONObject(rectJson) }.getOrNull()
+      val selection = if (elementJson == "null" || rect == null) null else org.agentos.agent.home.feed.CardSelection(
+        elementJson.take(org.agentos.agent.home.cards.LiveCards.MAX_SELECTED),
+        rect.optDouble("x", 0.0).toFloat(), rect.optDouble("y", 0.0).toFloat(), rect.optDouble("width", 0.0).toFloat(), rect.optDouble("height", 0.0).toFloat(),
+      )
+      FeedRepository.get(context).liveSelect(cardId, selection)
     }
 
     Function("readAssetText") { path: String ->
@@ -102,6 +135,7 @@ class TakuHomeModule : Module() {
     OnStartObserving {
       watcher?.cancel()
       watcher = scope.launch {
+        launch { FeedRepository.get(context).stateChanges.collect { id -> sendEvent("onCardState", mapOf("cardId" to id)) } }
         FeedRepository.get(context).changes.collect { id -> sendEvent("onCardChanged", mapOf("cardId" to id)) }
       }
     }

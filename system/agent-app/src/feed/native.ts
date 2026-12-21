@@ -10,7 +10,12 @@ type TakuHomeModule = {
   readAssetText(path: string): string | null;
   reportCardHeight(cardId: string, heightDp: number): void;
   dispatchAction(cardId: string, actionId: string, valuesJson: string): Promise<string>;
-  addListener(event: 'onCardChanged', listener: (event: {cardId: string}) => void): Subscription;
+  addListener(event: 'onCardChanged' | 'onCardState', listener: (event: {cardId: string}) => void): Subscription;
+  // Live cards; absent from native builds that predate them.
+  getCardState?(cardId: string): string | null;
+  cardInput?(cardId: string, path: string, valueJson: string): boolean;
+  reportCardIssues?(cardId: string, issuesJson: string): void;
+  selectCardElement?(cardId: string, elementJson: string, rectJson: string): void;
 };
 
 const nativeModule = requireOptionalNativeModule<TakuHomeModule>('TakuHome');
@@ -52,4 +57,30 @@ export async function dispatchAction(cardId: string, actionId: string, values: R
 
 export function onCardChanged(cardId: string, listener: () => void): Subscription {
   return nativeModule?.addListener('onCardChanged', event => { if (event.cardId === cardId) listener(); }) ?? {remove() {}};
+}
+
+/** `{"state":{…},"revision":n}`: the realised state, or null when native keeps none for this card. */
+export function getCardState(cardId: string): string | null {
+  try { return nativeModule?.getCardState?.(cardId) ?? null; } catch { return null; }
+}
+
+/** A bound control wrote `path`. False when native refused; null when this build cannot take input at all. */
+export function cardInput(cardId: string, path: string, valueJson: string): boolean | null {
+  if (!nativeModule?.cardInput) return null;
+  try { return nativeModule.cardInput(cardId, path, valueJson) === true; } catch { return false; }
+}
+
+export function reportCardIssues(cardId: string, issuesJson: string): void {
+  try { nativeModule?.reportCardIssues?.(cardId, issuesJson); } catch { /* reporting never breaks the card */ }
+}
+
+/** `elementJson` `{"id","type","props"}` with `rectJson` `{"x","y","width","height"}` in dp inside the card, or `"null"` for none. */
+export function selectCardElement(cardId: string, elementJson: string, rectJson: string): void {
+  try { nativeModule?.selectCardElement?.(cardId, elementJson, rectJson); } catch { /* as above */ }
+}
+
+export function onCardState(cardId: string, listener: () => void): Subscription {
+  try {
+    return nativeModule?.addListener('onCardState', event => { if (event.cardId === cardId) listener(); }) ?? {remove() {}};
+  } catch { return {remove() {}}; }
 }

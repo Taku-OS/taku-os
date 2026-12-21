@@ -348,13 +348,15 @@ class SkydiveCommandsTest {
     }
 
     @Test
-    fun `live actions explain panel changes without a done step`() {
+    fun `live actions explain panel changes and finalising`() {
         val actions = SkydivePrompts.LIVE_ACTIONS
         assertTrue(actions.contains("@taku panel REQUEST"))
         assertTrue(actions.contains("press and hold"))
         assertTrue(actions.contains("@taku panel undo"))
         assertTrue(actions.contains("@taku panel close"))
-        assertFalse(actions.contains("@taku panel done", ignoreCase = true))
+        // A draft is finalised by itself; done only brings that forward.
+        assertTrue(actions.contains("@taku panel done = when the user says it is finished"))
+        assertTrue(actions.contains("finalises it by itself"))
     }
 
     @Test

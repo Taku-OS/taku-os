@@ -6,10 +6,11 @@ import Svg, {Defs, LinearGradient, Path, Rect, Stop} from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
 import {defineRegistry, useBoundProp} from '@json-render/react-native';
 import {ICONS, feedCatalog, type IconName} from './feedCatalog';
-import {accent, containsCjk, content, fills, frosted, main, radii, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
+import {accent, containsCjk, content, fills, frosted, main, radii, spacing, surface, textStyle, tones, type Fill, type TextVariant, type Tone} from './feedTokens';
 import {levelAt} from './value';
 import {backdropFor, readableTone, readableIconAsset, type Backdrop} from './feedContrast';
 import {presetRenderers} from '../components/presets';
+import {NumberEditor} from '../components/genuiInputs';
 import {FeedButton, FeedCornerTag, FeedHeader, FeedImage, FeedInset, FeedItem, FeedProgress, FeedSelection, FeedTags, FeedText, FeedValue} from './feedVisual';
 
 /** Reports a failed dispatch so the card can say so instead of pretending it worked. */
@@ -153,6 +154,18 @@ function Segmented({options, value, binding, emit}: {options: {id: string; label
         <FeedText text={option.label} lines={1}/>
       </Pressable>;
     })}
+  </View>;
+}
+
+/** Number field (chat's label + field look). Commits a number, or null once the field is empty. */
+function NumberInput({label, value, binding, emit}: {label: string; value?: number | null; binding?: string; emit: (event: string) => void}) {
+  const [bound, setBound] = useBoundProp<number | null | undefined>(value, binding);
+  const [local, setLocal] = useState<number | null>(value ?? null);
+  const current = binding ? bound : local;
+  return <View style={styles.numberInput}>
+    <FeedText text={label} tone="secondary"/>
+    <NumberEditor label={label} value={typeof current === 'number' ? current : null}
+      onChange={next => { if (binding) setBound(next); else setLocal(next); emit('change'); }}/>
   </View>;
 }
 
@@ -393,6 +406,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
   </FeedItem>,
   MediaStack: ({props, emit}) => <MediaStack posts={props.posts} emit={emit}/>,
   SlideToAct: ({props, emit}) => <SlideToAct label={props.label} icon={props.icon} emit={emit}/>,
+  NumberInput: ({props, bindings, emit}) => <NumberInput label={props.label} value={props.value} binding={bindings?.value} emit={emit}/>,
   Pager: ({props, bindings, emit, children}) => <Pager index={props.index} binding={bindings?.index} emit={emit}>{children}</Pager>,
   Dots: ({props}) => <Dots count={props.count} index={props.index} variant={props.variant}/>,
   Cover: ({props, children}) => {
@@ -523,6 +537,7 @@ const styles = StyleSheet.create({
   slideLabel: {position: 'absolute', left: 0, right: 0, top: 16, alignItems: 'center'},
   chevrons: {position: 'absolute', right: 35.53, top: 22.25, width: 35.22, height: 11.5},
   thumb: {width: 56, height: 56, borderRadius: 28, backgroundColor: surface[900], alignItems: 'center', justifyContent: 'center'},
+  numberInput: {gap: spacing[6], minWidth: 0},
   pagerContent: {alignItems: 'flex-start'},
   dots: {flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, alignSelf: 'center'},
   dot: {width: 6, height: 6, borderRadius: 3, backgroundColor: content[200]},

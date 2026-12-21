@@ -39,10 +39,11 @@ same roles, so switching later is a change to `TakuColors.dark` and the `dark` a
 | `TakuIconButton` | `Inverse` (play), `Subtle` (prev/next), `Badge` (24 dp edit "−") |
 | `TakuSwitch` | 40×24 switch; display-only or toggleable |
 | `TakuTextField` | Single-line pill input (folder names) |
-| `AnchoredMenu` + `MenuAction` | Pill actions anchored below/above an element (card and icon menus) |
+| `AnchoredMenu` + `MenuAction` | Pill actions anchored below/above an element (card and icon menus); `more` is a second row for what does not fit beside the first |
 | `Scrim`, `TakuDialog` | Dismissable dimming layer; centred frosted panel (folders) |
-| `PageDots`, `Vinyl`, `PixelGlyph`, `TakuIcon` | Launcher dots, record behind album art, dot-matrix glyphs, Figma vector icons |
+| `PageDots`, `Vinyl`, `PixelGlyph`, `TakuIcon` | Launcher dots (a page in `LocalDraftPages` is a ring: it holds a draft card), record behind album art, dot-matrix glyphs, Figma vector icons |
 | `rememberAppear`, `Modifier.staggeredAppear` | Shared entrance motion |
+| `TakuMotion.set`, `TakuMotion.material` | A draft card setting into its formal material (one small overshoot); glass to card and ring to disc |
 | `WorkingDots` (`ui/assistant`) | Composer recognition indicator only. SystemUI owns island eyes, cards and compact animation. |
 
 Launcher dropdowns use `LauncherGlass`: a live scene layer with local σ8 dp blur, 24% milky

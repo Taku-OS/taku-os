@@ -8,6 +8,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.runBlocking
+import org.agentos.agent.home.cards.LiveCards
 import org.json.JSONObject
 import java.io.FileNotFoundException
 
@@ -44,8 +45,29 @@ class HomeFeedProvider : ContentProvider() {
         "feed/get" -> {
           awaitFirstPage(repo)
           val card = repo.card(id(p)) ?: throw FeedException("NOT_FOUND", "no loaded card ${id(p)}")
+          val state = repo.cardState(card.id)
           JSONObject().put("card", card.json).put("pinned", repo.state.value.pins.any { it.id == card.id })
             .put("removed", repo.isRemoved(card.id))
+            .put("state", state.opt("state")).put("stateRevision", state.opt("stateRevision"))
+            .also { o -> repo.live(card.id)?.let { o.put("live", it.describe()) } }
+        }
+        "feed/describe" -> JSONObject().put("catalog", "taku-feed-1")
+          .put("instructions", asset(ctx, "card")).put("finalizeInstructions", asset(ctx, "finalize"))
+        "feed/draft" -> LiveCards.get(ctx).draft(
+          p.optString("prompt"), p.optString("id").takeIf(String::isNotEmpty)?.also { id(p) }, placement(p, required = false),
+          (p.opt("selected") as? String)?.takeIf(String::isNotBlank), ORIGIN,
+        )
+        "feed/undo" -> LiveCards.get(ctx).undo(id(p), ORIGIN)
+        "feed/discard" -> LiveCards.get(ctx).discard(id(p), ORIGIN)
+        "feed/finalize" -> if (p.has("card")) LiveCards.get(ctx).finalizeWith(id(p),
+          p.optJSONObject("card") ?: throw FeedException("INVALID_ARGUMENT", "card must be an object"), ORIGIN)
+          else LiveCards.get(ctx).finalize(id(p), ORIGIN)
+        "feed/place" -> repo.livePlace(id(p), placement(p, required = true)!!, ORIGIN)
+        "feed/state" -> repo.cardState(id(p))
+        "feed/input" -> {
+          if (!p.has("value")) throw FeedException("INVALID_ARGUMENT", "value is required")
+          val path = p.optString("path").ifBlank { throw FeedException("INVALID_ARGUMENT", "path is required") }
+          repo.cardInput(id(p), path, p.opt("value").takeIf { it != JSONObject.NULL }, ORIGIN)
         }
         "feed/load-more" -> { repo.loadMore(); awaitIdle(repo); repo.snapshot() }
         "feed/remove" -> repo.remove(id(p), ORIGIN)
@@ -76,6 +98,16 @@ class HomeFeedProvider : ContentProvider() {
   }
 
   private fun id(p: JSONObject) = p.optString("id").also { if (!FeedCard.isValidId(it)) throw FeedException("INVALID_ARGUMENT", "id is required") }
+
+  private fun placement(p: JSONObject, required: Boolean): CardPlacement? = when (val asked = p.optString("placement")) {
+    "" -> if (required) throw FeedException("INVALID_ARGUMENT", "placement must be feed or page") else null
+    else -> CardPlacement.entries.firstOrNull { it.wire == asked } ?: throw FeedException("INVALID_ARGUMENT", "placement must be feed or page")
+  }
+
+  /** What the models are told a card may contain: written at build time from the catalog. */
+  private fun asset(context: android.content.Context, name: String): String = try {
+    context.assets.open("feed/contract/$name-instructions.txt").bufferedReader().use { it.readText() }
+  } catch (_: Exception) { throw FeedException("UNAVAILABLE", "the card instructions are not in this build") }
 
   private fun awaitFirstPage(repo: FeedRepository) { repo.ensureLoaded(); awaitIdle(repo) }
 

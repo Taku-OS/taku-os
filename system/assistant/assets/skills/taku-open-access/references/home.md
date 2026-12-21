@@ -219,6 +219,40 @@ Cards use `taku.feed-card/1`; repository schema and parameters are in `system/ag
 
 Feed errors: `NOT_FOUND`, `INVALID_ARGUMENT`, `INVALID_CARD`, `CARD_TOO_LARGE`, `CARD_REMOVED`, `INVALID_ORDER`, `ID_CONFLICT`, `NOT_AGENT_CARD`, `UNKNOWN_ACTION`, `APP_NOT_INSTALLED`, `NO_ACTIVITY`, `STATE_READ_FAILED`, `STATE_WRITE_FAILED`, `EVENT_TOO_LARGE`, `TIMEOUT`, `UNKNOWN_METHOD`. Streams also return `INVALID_CURSOR`, `CURSOR_EPOCH_MISMATCH`, `CURSOR_AHEAD`, `STREAM_BUSY`.
 
+### Live cards: drafts, state and finalising
+
+A card written with the user (by voice in Taku Live, by hand on the home screen, or by you) is a live card. You do
+everything a person can do to one, through the same provider. Read `feed/describe` before writing a card yourself.
+
+```sh
+taku_call "$F" feed/describe '{}'      # {catalog, instructions, finalizeInstructions}: what a card may contain
+taku_call "$F" feed/draft '{"prompt":"Count tonight'"'"'s toasts, one button adds one","placement":"page"}'   # {id, created}
+taku_call "$F" feed/draft '{"id":"CARD_ID","prompt":"Rename it to Christmas toasts"}'                       # rewrite as a draft
+taku_call "$F" feed/get '{"id":"CARD_ID"}'            # card, state, stateRevision, live:{status,writing,finalizing,issues,failure,…}
+taku_call "$F" feed/state '{"id":"CARD_ID"}'          # {state, stateRevision}
+taku_call "$F" feed/input '{"id":"CARD_ID","path":"/ui/total","value":480}'
+taku_call "$F" feed/action '{"id":"CARD_ID","actionId":"add","values":{}}'   # a local action answers {effect:"local", stateRevision}
+taku_call "$F" feed/undo '{"id":"CARD_ID"}'
+taku_call "$F" feed/discard '{"id":"CARD_ID"}'
+taku_call "$F" feed/finalize '{"id":"CARD_ID"}'       # the main model corrects the draft; poll feed/get until live.finalizing is false
+taku_call "$F" feed/finalize "$(printf '{"id":"CARD_ID","card":%s}' "$(cat /sdcard/Download/card.json)")"   # hand in the corrected card yourself
+taku_call "$F" feed/place '{"id":"CARD_ID","placement":"feed"}'              # feed | page
+```
+
+`feed/draft` returns at once: the fast model writes the draft in about a second and `live.writing` turns false. A draft
+works immediately and is finalised by itself 30 seconds after its last change, or at once with `feed/finalize`. A card
+handed in with `feed/finalize` is `{summary, ui:{catalog,spec,state}, actions}`; it replaces the draft only if it passes
+validation (`INVALID_CARD` names the behaviour problems, `INVALID_SPEC` means the body does not fit the catalog).
+`state` is the realised state: derived values computed and timers as `{total,left,running,clock}`. `feed/input` writes
+one value the card binds (`READ_ONLY_STATE` for derived values, timer fields the phone computes and paths outside `/ui`); to do what a button does, call
+`feed/action`. `feed/list` adds `pages` (cards on a page of their own) and `status`/`placement` per live card.
+A `task` action (`{"type":"task","prompt":…,"into":"/ui/<name>"}`) hands work to the main assistant in the background;
+`feed/action` on it answers `{effect:"task",taskId,into}`. When you are the one doing such a task, report on the card:
+write one short line to `<into>/message` with `feed/input` whenever something changes, then `"needs_user"`, `"done"` or
+`"failed"` to `<into>/status`. Never pay or confirm something that cannot be undone; stop there and set `needs_user`.
+`feed/publish` and `feed/generate` still make plain Feed cards and reject local and task actions and `layout.placement`.
+Errors: `NOT_LIVE_CARD`, `NOT_FOUND`, `NO_DRAFT`, `NOTHING_TO_UNDO`, `BUSY`, `INVALID_ARGUMENT`.
+
 ## Home apps, layout and widgets
 
 ```sh

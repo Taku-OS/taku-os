@@ -67,6 +67,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import org.agentos.agent.home.feed.FeedCard
+import org.agentos.agent.home.feed.LiveStatus
+import org.agentos.agent.home.ui.effects.Attention
+import org.agentos.agent.home.ui.effects.attentionGlow
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.lerp
 import org.agentos.agent.home.feed.PinIcon
 import org.agentos.agent.home.ui.effects.Shaders
 
@@ -76,7 +81,7 @@ import org.agentos.agent.home.ui.effects.Shaders
  * act. Long press enters edit mode (0-5) with glass "−" badges.
  */
 @Composable
-fun PinnedRow(pins: List<FeedCard>, controller: HomeController, backdrop: Backdrop?, modifier: Modifier = Modifier) {
+fun PinnedRow(pins: List<FeedCard>, controller: HomeController, backdrop: Backdrop?, modifier: Modifier = Modifier, live: Map<String, LiveStatus> = emptyMap()) {
   val state = rememberLazyListState()
   val fling = rememberSnapFlingBehavior(state, SnapPosition.Start)
   val density = LocalDensity.current.density
@@ -109,6 +114,8 @@ fun PinnedRow(pins: List<FeedCard>, controller: HomeController, backdrop: Backdr
         onRemove = { controller.unpin(card.id) },
         onTrailing = { action -> controller.pinAction(card.id, action) },
         modifier = Modifier.animateItem(fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow), placementSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+        live = live[card.id],
+        attention = Attention.on(live[card.id], focused = controller.shaping.focus == card.id),
       )
     }
   }
@@ -124,17 +131,20 @@ fun Pill(
   onRemove: () -> Unit,
   onTrailing: (String) -> Unit,
   modifier: Modifier = Modifier,
+  /** The card's draft state when it is a live card: a draft's icon is a ring, and the aurora follows the card here too. */
+  live: LiveStatus? = null,
+  attention: Attention = Attention.None,
 ) {
   val type = TakuTheme.type
   val pin = card.pin
   Box(modifier.semantics { contentDescription = "${card.app}: ${pin.label} ${pin.value ?: ""}".trim() }) {
-    GlassSurface(backdrop, Modifier.height(TakuSize.pill).longPressOver(onTap = onTap, onLongPress = onLongPress), shape = CircleShape) {
+    GlassSurface(backdrop, Modifier.height(TakuSize.pill).attentionGlow(attention) { it.height / 2f }.longPressOver(onTap = onTap, onLongPress = onLongPress), shape = CircleShape) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(TakuSpacing.md),
         modifier = Modifier.fillMaxHeight().padding(horizontal = TakuSpacing.md),
       ) {
-        PinIconView(pin.icon, hasVinyl = pin.trailing?.icon == "play")
+        PinIconView(pin.icon, hasVinyl = pin.trailing?.icon == "play", live = live)
         if (pin.label.isNotBlank() || pin.detail != null) {
           if (pin.detail != null) {
             Column {
@@ -160,20 +170,36 @@ fun Pill(
   }
 }
 
+/**
+ * A pin's icon. A live card ([live]) wears its glyph on a 40 dp disc, as the image icons are discs: filled once the
+ * card is formal, an outline while it is a draft. An image icon of a draft gets the same outline around it.
+ */
 @Composable
-fun PinIconView(icon: PinIcon, hasVinyl: Boolean = false) {
-  when (icon) {
-    is PinIcon.Pixel -> PixelGlyph(icon.glyph)
-    is PinIcon.Image -> if (!icon.src.startsWith("asset:")) PixelGlyph(icon.src.substringAfterLast('/')) else {
+fun PinIconView(icon: PinIcon, hasVinyl: Boolean = false, live: LiveStatus? = null) {
+  val c = TakuTheme.colors
+  val hollow by animateFloatAsState(if (live?.draft == true) 1f else 0f, TakuMotion.material(), label = "pin ring")
+  val glyph = when (icon) {
+    is PinIcon.Pixel -> icon.glyph
+    is PinIcon.Image -> if (!icon.src.startsWith("asset:")) icon.src.substringAfterLast('/') else null
+  }
+  when {
+    glyph != null && live == null -> PixelGlyph(glyph)
+    glyph != null -> Box(
+      contentAlignment = Alignment.Center,
+      modifier = Modifier.size(TakuSize.control).clip(CircleShape)
+        .background(c.surfaceInverse.copy(alpha = c.surfaceInverse.alpha * (1f - hollow)))
+        .then(if (hollow > 0f) Modifier.border(1.5.dp, c.icon.copy(alpha = c.icon.alpha * hollow), CircleShape) else Modifier),
+    ) { PixelGlyph(glyph, size = TakuSize.iconMd, color = lerp(c.iconOnInverse, c.icon, hollow)) }
+    icon is PinIcon.Image -> {
       val image = rememberAssetImage(icon.src)
       val shape = if (icon.circle) CircleShape else RoundedCornerShape(TakuRadius.md)
-      val c = TakuTheme.colors
       Box(Modifier.size(width = if (hasVinyl) 56.dp else 40.dp, height = 40.dp)) {
         if (hasVinyl) {
           // NowPlayingArt: a 32 dp disc peeking from behind the cover at (16, 4).
           Vinyl(Modifier.offset(16.dp, 4.dp).size(32.dp))
         }
-        Box(Modifier.size(40.dp).clip(shape).background(c.fillPlaceholder).border(0.58.dp, c.strokeHairline, shape)) {
+        Box(Modifier.size(40.dp).clip(shape).background(c.fillPlaceholder)
+          .border(0.58.dp + 0.92.dp * hollow, lerp(c.strokeHairline, c.icon, hollow), shape)) {
           if (image != null) Image(image, null, contentScale = ContentScale.Crop, modifier = Modifier.size(40.dp))
         }
       }

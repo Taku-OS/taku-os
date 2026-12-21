@@ -1,0 +1,79 @@
+package org.agentos.agent.home.ui.cards
+
+import org.agentos.agent.home.feed.LiveStatus
+
+/** What is happening to a card, as the status capsule names it. */
+internal enum class CardPhase { Writing, Draft, Finalising, Finalised, Failed }
+
+/** One line of status: the phase and the card's title, with the [reason] when something came to nothing. */
+internal data class CardStatusLine(val cardId: String, val phase: CardPhase, val title: String, val draft: Boolean, val reason: String? = null) {
+  /** The AI is at work on the card. */
+  val busy get() = phase == CardPhase.Writing || phase == CardPhase.Finalising
+}
+
+/**
+ * What the shell remembers between two feed states, so it can say what just happened: which live card changed last,
+ * which one has just been finalised and which one has just failed. The two "just" marks are cleared by whoever holds
+ * this, after [CardStatus.FINALISED_MS] and [CardStatus.FAILED_MS].
+ */
+internal data class CardStatusMemory(
+  val last: Map<String, LiveStatus> = emptyMap(),
+  val recent: String? = null,
+  val finalised: String? = null,
+  val failed: String? = null,
+) {
+  fun observe(live: Map<String, LiveStatus>): CardStatusMemory {
+    if (live == last) return this
+    var recent = recent?.takeIf { it in live }
+    var finalised = finalised?.takeIf { live[it]?.draft == false }
+    var failed = failed?.takeIf { live[it]?.failure != null }
+    for ((id, status) in live) {
+      val before = last[id]
+      if (before == status) continue
+      recent = id
+      // Only a draft that was being corrected sets. Discarding a draft also returns to the formal card, unchanged.
+      if (before != null && before.draft && before.finalizing && !status.draft) finalised = id
+      if (status.failure != null && status.failure != before?.failure) failed = id
+    }
+    return CardStatusMemory(live, recent, finalised, failed)
+  }
+}
+
+internal object CardStatus {
+  /** How long "Finalised" stays. */
+  const val FINALISED_MS = 2_000L
+  /** How long a failure is said before the capsule goes back to what the card is. */
+  const val FAILED_MS = 6_000L
+
+  fun phase(id: String, status: LiveStatus?, memory: CardStatusMemory): CardPhase? = when {
+    status == null -> null
+    status.writing -> CardPhase.Writing
+    status.finalizing -> CardPhase.Finalising
+    memory.failed == id && status.failure != null -> CardPhase.Failed
+    memory.finalised == id && !status.draft -> CardPhase.Finalised
+    status.draft -> CardPhase.Draft
+    else -> null
+  }
+
+  /**
+   * The card the capsule is about: the card whose page is showing; on the Feed the live card that changed last, if
+   * it is there and has something to say, else the first draft in it. Elsewhere none.
+   */
+  fun subject(pageCard: String?, onFeed: Boolean, feed: List<String>, live: Map<String, LiveStatus>, memory: CardStatusMemory): String? {
+    if (pageCard != null) return pageCard.takeIf { phase(it, live[it], memory) != null }
+    if (!onFeed) return null
+    memory.recent?.takeIf { it in feed && phase(it, live[it], memory) != null }?.let { return it }
+    return feed.firstOrNull { phase(it, live[it], memory) != null }
+  }
+
+  fun line(subject: String?, live: Map<String, LiveStatus>, memory: CardStatusMemory, title: (String) -> String): CardStatusLine? {
+    val id = subject ?: return null
+    val status = live[id] ?: return null
+    val phase = phase(id, status, memory) ?: return null
+    return CardStatusLine(id, phase, title(id), status.draft, status.failure.takeIf { phase == CardPhase.Failed })
+  }
+
+  /** The pager pages whose card is a draft: drawn as rings in the page indicator. [pageCards] is the card id of each page, or null. */
+  fun draftPages(pageCards: List<String?>, live: Map<String, LiveStatus>): Set<Int> =
+    pageCards.indices.filterTo(LinkedHashSet()) { index -> pageCards[index]?.let { live[it]?.draft } == true }
+}

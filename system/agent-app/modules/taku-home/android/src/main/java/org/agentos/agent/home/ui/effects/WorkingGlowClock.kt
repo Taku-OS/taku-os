@@ -33,9 +33,36 @@ internal object LiveEdgeGlowSpec {
   )
 }
 
+/**
+ * The same light around one card, pill or element instead of the screen: where the AI's attention is. The Live spec
+ * is tuned for a whole display, so its lengths are scaled with the target, and the light is drawn in a rectangle
+ * [haloDp] larger than the target so that it sits around it.
+ */
+internal object AttentionGlowSpec {
+  /** The short side of the display the Live spec was tuned on, dp. */
+  const val REFERENCE_DP = 412f
+  /** A single line of text still gets a readable light; a tall card never spills past the 16 dp gutter. */
+  const val SCALE_MIN = 0.28f
+  const val SCALE_MAX = 0.5f
+  /** How much faster the light fades inside the target than outside it, so it does not cover content. */
+  const val INNER = 2.5f
+  /** Reach outside the target in spec units: 2.6 σ at full reach, plus the colour offset and the warp. */
+  val HALO = 2.6f * LiveEdgeGlowSpec.SIGMA_DP * LiveEdgeGlowSpec.REACH_MAX + LiveEdgeGlowSpec.OFFSET_DP + LiveEdgeGlowSpec.WARP_DP
+  /** A draft in focus: slower and softer than the screen edge. Being written or finalised: faster and brighter. */
+  const val CALM_SPEED = 0.7f
+  const val CALM_INTENSITY = 0.36f
+  const val WORKING_SPEED = 2.6f
+  const val WORKING_INTENSITY = 0.62f
+
+  fun scale(shortSideDp: Float): Float = (shortSideDp / REFERENCE_DP).coerceIn(SCALE_MIN, SCALE_MAX)
+  fun haloDp(scale: Float): Float = HALO * scale
+}
+
 /** Designer's reversible linear envelope with smoothstep output and a continuous flow clock. */
 internal class WorkingGlowClock {
   var working = false
+  /** How fast the light flows; a change never jumps, because time is what accumulates. */
+  var speed = 1f
   var progress = 0f
     private set
   var timeSeconds = 0f
@@ -46,7 +73,7 @@ internal class WorkingGlowClock {
   fun advance(deltaMillis: Float) {
     val dt = deltaMillis.coerceIn(0f, 64f)
     if (!visible) return
-    timeSeconds += dt / 1000f
+    timeSeconds += dt / 1000f * speed
     progress = if (working) (progress + dt / 200f).coerceAtMost(1f)
       else (progress - dt / 400f).coerceAtLeast(0f)
   }

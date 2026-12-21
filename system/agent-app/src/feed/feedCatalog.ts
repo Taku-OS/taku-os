@@ -98,6 +98,8 @@ export const feedComponents = {
     description: 'Fanned stack of up to 3 social posts (front post, then left and right posts tilted behind). Each post: author avatar + name, square image, likes.'},
   SlideToAct: {props: z.object({label: z.string().max(40), icon: icon.optional()}), slots: [], events: ['complete'],
     description: 'Slide-to-confirm control for consequential actions: drag the thumb to the end to fire on.complete (with haptic), then it resets. Use as the root of a control-surface card.'},
+  NumberInput: {props: z.object({label: z.string(), value: z.number().nullish()}), slots: [], events: ['change'],
+    description: 'Number field with its label above. Bind value with {"$bindState":"/ui/<name>"}; it holds a number, or null while empty. on.change fires after each committed number.'},
   Pager: {props: z.object({index: z.number().int().min(0).nullish()}), slots: ['default'], events: ['change'],
     description: 'Horizontally swipeable pages; each child is one page (pages may contain their own AppHeader, e.g. "Message 2/3"). Bind index with {"$bindState":"/ui/page"} and show Dots bound to the same path.'},
   Cover: {props: z.object({...box, src: asset, sheen: z.boolean().optional()}), slots: ['default'],
@@ -355,4 +357,144 @@ export function dispatchedActionIds(params: unknown): string[] {
   const value = isObject(params) ? params.actionId : undefined;
   const leaves = (node: unknown): string[] => typeof node === 'string' ? [node] : isObject(node) && '$cond' in node ? [...leaves(node.$then), ...leaves(node.$else)] : [];
   return leaves(value);
+}
+
+// ---- Tolerant repair -------------------------------------------------------------------------
+
+type Def = {type: string; innerType?: z.ZodType; shape?: Record<string, z.ZodType>; element?: z.ZodType};
+const defOf = (shape: z.ZodType): Def => (shape as unknown as {def: Def}).def;
+/** The schema under optional/nullable/default wrappers, and whether the key may be left out. */
+function unwrap(shape: z.ZodType): {shape: z.ZodType; optional: boolean} {
+  let optional = false;
+  for (let def = defOf(shape); def.innerType && ['optional', 'nullable', 'default'].includes(def.type); def = defOf(shape)) {
+    if (def.type !== 'nullable') optional = true;
+    shape = def.innerType;
+  }
+  return {shape, optional};
+}
+const hasExpression = (value: unknown): boolean => Array.isArray(value) ? value.some(hasExpression)
+  : isObject(value) && Object.entries(value).some(([key, item]) => key.startsWith('$') || hasExpression(item));
+const STATE_TEMPLATE = /\$\{\/[^}\s]+\}/;
+/** The one prop a control writes its value to; a stray binding beside it belongs there. */
+const BOUND_PROP: Record<string, string> = {NumberInput: 'value', Segmented: 'value', Checklist: 'checked', Pager: 'index', LevelTrack: 'value'};
+const VALUE_VARIANT = {lg: 'heading-lg', xl: 'heading-xl', '2xl': 'heading-2xl'} as const;
+
+/** Literal strings that read state with `${/path}` only do so inside a `$template`. */
+function templateStrings(value: unknown, fixed: () => void): unknown {
+  if (typeof value === 'string') { if (!STATE_TEMPLATE.test(value)) return value; fixed(); return {$template: value}; }
+  if (Array.isArray(value)) { value.forEach((item, i) => { value[i] = templateStrings(item, fixed); }); return value; }
+  if (isObject(value) && !Object.keys(value).some(key => key.startsWith('$'))) for (const key of Object.keys(value)) value[key] = templateStrings(value[key], fixed);
+  return value;
+}
+
+/** The literal container holding the last key of `path`, when every step to it is plain data. */
+function literalParent(props: Record<string, unknown>, path: PropertyKey[]): Record<string, unknown> | unknown[] | undefined {
+  let at: unknown = props;
+  for (const key of path.slice(0, -1)) {
+    at = Array.isArray(at) ? at[Number(key)] : isObject(at) && !Object.keys(at).some(k => k.startsWith('$')) ? at[String(key)] : undefined;
+  }
+  return Array.isArray(at) || isObject(at) && !Object.keys(at).some(k => k.startsWith('$')) ? at : undefined;
+}
+
+/** How many leading steps of `path` end on the deepest key its object schema lets a card leave out (0: none). */
+function droppableDepth(shape: z.ZodType, path: PropertyKey[]): number {
+  let depth = 0;
+  for (let i = 0; i < path.length; i++) {
+    const def = defOf(unwrap(shape).shape);
+    if (def.type === 'array' && def.element) { shape = def.element; continue; }
+    const child = def.type === 'object' ? def.shape?.[String(path[i])] : undefined;
+    if (!child) break;
+    if (unwrap(child).optional) depth = i + 1;
+    shape = child;
+  }
+  return depth;
+}
+
+/**
+ * Deterministic fixes for the slips models make most, applied in place before `validateFeedSpec`.
+ * A fix never removes a required prop and never changes what an element means; whatever cannot be
+ * mended safely is left for validation to report. Returns one note per fix.
+ */
+export function repairFeedSpec(spec: unknown, state: unknown = {}, actions?: Record<string, unknown>): string[] {
+  const notes: string[] = [];
+  if (!isObject(spec) || !isObject(spec.elements)) return notes;
+  const stateModel = isObject(state) ? state : {};
+  const definitions: Record<string, Entry> = feedComponents;
+  for (const [id, element] of Object.entries(spec.elements)) {
+    if (!isObject(element) || typeof element.type !== 'string') continue;
+    const note = (text: string) => notes.push(`${element.type} ${id}: ${text}`);
+    if (element.children === undefined) { element.children = []; note('added children []'); }
+    const merge = (source: Record<string, unknown>) => {
+      const on: Record<string, unknown> = isObject(element.on) ? element.on : {};
+      for (const [event, binding] of Object.entries(source)) if (!(event in on)) on[event] = binding;
+      element.on = on;
+    };
+    if (isObject(element.events) && (element.on === undefined || isObject(element.on))) { merge(element.events); delete element.events; note('renamed events to on'); }
+    const definition = definitions[element.type];
+    const shapes = definition?.props ? defOf(definition.props).shape : undefined;
+    if (!definition?.props || !shapes) continue;
+    if (element.props === undefined) { element.props = {}; note('added props {}'); }
+    const props = element.props;
+    if (!isObject(props)) continue;
+    if (isObject(props.on) && !('on' in shapes) && (element.on === undefined || isObject(element.on))) { merge(props.on); delete props.on; note('moved on out of props'); }
+
+    if (isObject(element.on)) for (const [event, binding] of Object.entries(element.on)) {
+      // {"action":"<actionId>"} names a card action where the dispatch action belongs.
+      for (const b of Array.isArray(binding) ? binding : [binding]) {
+        if (isObject(b) && typeof b.action === 'string' && b.action !== 'dispatch' && b.params === undefined && actions && Object.hasOwn(actions, b.action)) {
+          note(`on.${event} runs ${b.action} through dispatch`);
+          b.params = {actionId: b.action}; b.action = 'dispatch';
+        }
+      }
+    }
+
+    const bound = BOUND_PROP[element.type];
+    if (bound && props[bound] == null) for (const stray of ['$bindState', 'bindState']) {
+      const path = isObject(props[stray]) ? (props[stray] as Record<string, unknown>).$bindState : props[stray];
+      if (typeof path !== 'string' || !path.startsWith('/')) continue;
+      props[bound] = {$bindState: path}; delete props[stray]; note(`bound ${bound} to ${path}`);
+      break;
+    }
+
+    for (const key of Object.keys(props)) {
+      if (!(key in shapes)) { delete props[key]; note(`dropped unknown prop ${key}`); continue; }
+      props[key] = templateStrings(props[key], () => note(`${key} reads state through $template`));
+      const value = props[key];
+      if (defOf(unwrap(shapes[key]).shape).type !== 'string' || !isObject(value) || typeof value.$state !== 'string' || Object.keys(value).length !== 1) continue;
+      const held = getByPath(stateModel, value.$state);
+      if (held === null || typeof held === 'number' || typeof held === 'boolean') { props[key] = {$template: `\${${value.$state}}`}; note(`${key} reads ${value.$state} through $template`); }
+    }
+
+    // What the schema itself reports, a few rounds because one fix can uncover the next.
+    for (let round = 0; round < 4; round++) {
+      let resolved: unknown;
+      try { resolved = resolvePropValue(props, {stateModel}); } catch { break; }
+      const parsed = definition.props.safeParse(resolved);
+      if (parsed.success) break;
+      let changed = false;
+      for (const issue of parsed.error.issues) {
+        if (issue.code === 'unrecognized_keys') {
+          const holder = literalParent(props, [...issue.path, '']);
+          if (isObject(holder)) for (const key of issue.keys) if (key in holder) { delete holder[key]; changed = true; note(`dropped unknown ${[...issue.path, key].join('.')}`); }
+          continue;
+        }
+        if (element.type === 'Value' && issue.path.length === 1 && issue.path[0] === 'text' && issue.code === 'too_big') {
+          element.type = 'Text';
+          element.props = {text: props.text, variant: VALUE_VARIANT[props.size as keyof typeof VALUE_VARIANT] ?? 'heading-xl', ...(props.tone === undefined ? {} : {tone: props.tone})};
+          notes.push(`Value ${id}: text is longer than a Value holds; shown as Text`);
+          changed = false; round = 4;
+          break;
+        }
+        const depth = droppableDepth(definition.props, issue.path);
+        if (!depth) continue;
+        const path = issue.path.slice(0, depth), holder = literalParent(props, path), key = path[depth - 1];
+        if (!isObject(holder) || !Object.hasOwn(holder, String(key)) || hasExpression(holder[String(key)])) continue;
+        // What a control holds is the control; without it the fault would only be hidden.
+        if (depth === 1 && key === bound) continue;
+        delete holder[String(key)]; changed = true; note(`dropped invalid optional ${path.join('.')}`);
+      }
+      if (!changed) break;
+    }
+  }
+  return notes;
 }

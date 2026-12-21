@@ -95,6 +95,9 @@ internal object SystemTakuLive {
   /** A read must not create the host: it owns the account store. */
   private fun settings(context: Context): TakuLiveSettings = TakuLiveHost.current?.settings ?: TakuLiveSettings(context)
 
+  /** The user's key for the fast draft model, or null when none is saved. It stays inside this process. */
+  fun draftKey(context: Context): String? = runCatching { settings(context).draftKey() }.getOrNull()?.takeIf(String::isNotBlank)
+
   /**
    * After a boot or an update, when the screen service comes up: the first long press should not pay for loading. The
    * network is left alone until the user starts something, or the service would learn when this phone is in use.

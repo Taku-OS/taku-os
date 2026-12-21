@@ -18,6 +18,7 @@
     "build:android": "bash scripts/build-android.sh",
     "lint": "eslint . --max-warnings 0",
     "patch:markdown": "node scripts/patch-enriched-markdown.cjs",
+    "export:feed-contract": "node scripts/export-feed-contract.ts",
     "prepare:feed-assets": "node scripts/prepare-feed-assets.cjs",
     "postinstall": "npm run patch:markdown && npm run prepare:feed-assets",
     "doctor": "env npm_config_loglevel=notice expo-doctor",

@@ -246,4 +246,8 @@ object TakuMotion {
   const val STAGGER = 0.12f
   /** Island and input morphs. */
   fun <T> morph(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.78f, stiffness = 300f)
+  /** A draft card setting into its formal material: back to full size with one small overshoot. */
+  fun <T> set(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.5f, stiffness = Spring.StiffnessMediumLow)
+  /** Material changes that are not movement: glass to card, ring to disc. */
+  fun <T> material(): FiniteAnimationSpec<T> = tween(600)
 }

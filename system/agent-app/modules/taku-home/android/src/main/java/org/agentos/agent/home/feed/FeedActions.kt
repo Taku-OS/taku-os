@@ -34,6 +34,8 @@ object FeedActions {
       is Intent.ShareText -> shareText(context, intent)
       Intent.ConfirmDiningShare -> if (origin == FeedOrigin.GUI) JSONObject().put("effect", Intent.ConfirmDiningShare.ID)
         else requestDiningShareConfirmation(context, card, accepted.cursor)
+      is Intent.Local -> JSONObject().put("effect", "local").put("stateRevision", accepted.stateRevision)
+      is Intent.Task -> org.agentos.agent.home.cards.CardTasks.get(context).start(card, action, intent, selected)
       Intent.Dismiss -> repo.remove(cardId, origin).put("effect", "dismiss")
       Intent.None -> JSONObject().put("effect", "none").put("note", "This card has no connected integration; nothing was executed.")
     }

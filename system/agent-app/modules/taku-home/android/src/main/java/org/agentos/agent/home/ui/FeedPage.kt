@@ -69,6 +69,15 @@ import org.agentos.agent.home.feed.CardSpan
 import org.agentos.agent.home.feed.CardSurface
 import org.agentos.agent.home.feed.FeedCard
 import org.agentos.agent.home.feed.FeedState
+import org.agentos.agent.home.feed.LiveStatus
+import org.agentos.agent.home.ui.cards.attentionTarget
+import org.agentos.agent.home.ui.cards.drawLift
+import org.agentos.agent.home.ui.cards.rememberCardMaterial
+import org.agentos.agent.home.ui.effects.Attention
+import org.agentos.agent.home.ui.effects.rememberAttentionGlow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -130,7 +139,7 @@ fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, 
     ) {
       item(key = "header", contentType = "header") { Header(Modifier.padding(horizontal = TakuSpacing.gutter)) { controller.openProfile() } }
       item(key = "pins", contentType = "pins") {
-        PinnedRow(state.pins, controller, backdrop, Modifier.onGloballyPositioned { pinnedBounds = it.boundsInRoot() })
+        PinnedRow(state.pins, controller, backdrop, Modifier.onGloballyPositioned { pinnedBounds = it.boundsInRoot() }, live = state.live)
       }
       // Home's own My projects card (not a published FeedCard): Open Panel slides to its page.
       if (paired) item(key = "my-projects", contentType = "my-projects") {
@@ -144,7 +153,7 @@ fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, 
             .fillMaxWidth()
             .animateItem(fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow), placementSpec = spring(dampingRatio = 0.82f, stiffness = 380f)),
         ) {
-          for (card in row.cards) FeedCardItem(card, controller, backdrop, leaving = card.id in state.leaving, reported = state.heights[card.id], modifier = Modifier.weight(1f))
+          for (card in row.cards) FeedCardItem(card, controller, backdrop, leaving = card.id in state.leaving, reported = state.heights[card.id], modifier = Modifier.weight(1f), live = state.live[card.id])
           if (row.cards.size == 1 && row.cards[0].span == CardSpan.HALF) Spacer(Modifier.weight(1f))
         }
       }
@@ -186,20 +195,29 @@ private fun Header(modifier: Modifier = Modifier, onProfile: () -> Unit) {
 
 /**
  * One feed card: the shared [CardFrame] registered with the controller, so the long-press menu
- * can redraw the card above the scrim and the dissolve can snapshot it.
+ * can redraw the card above the scrim and the dissolve can snapshot it. [live] is the card's draft
+ * state when it is a live card; the frame shows it as material and light.
  */
 @Composable
-fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?, leaving: Boolean, reported: Float?, modifier: Modifier = Modifier) {
+fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?, leaving: Boolean, reported: Float?, modifier: Modifier = Modifier, live: LiveStatus? = null) {
   val haptics = LocalHapticFeedback.current
   val layer = rememberGraphicsLayer()
   DisposableEffect(card.id, layer) {
     controller.register(card.id, layer)
     onDispose { controller.unregister(card.id, layer) }
   }
+  // The draft has set: one light tick, as the material settles. Not on a card composed after the fact.
+  var seen by remember(card.id) { mutableStateOf(controller.shaping.memory.finalised) }
+  val finalised = controller.shaping.memory.finalised
+  LaunchedEffect(finalised) {
+    if (finalised == card.id && seen != card.id) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    seen = finalised
+  }
   CardFrame(card, controller.pool, backdrop, cardSizing(card, reported, squareHalf = true), modifier, layer, leaving,
     onPlaced = { controller.place(card.id, it) },
     onTap = controller::feedCardTapped,
-    onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); controller.openMenu(card.id) })
+    onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); controller.openMenu(card.id) },
+    live = live, attention = Attention.on(live, focused = controller.shaping.focus == card.id))
 }
 
 /** The card's frame height: control 64, half square (feed) or the reported body plus padding. */
@@ -223,6 +241,11 @@ fun cardPadding(surface: CardSurface): Dp = when (surface) {
  * wallpaper + Surface/900, radius 24, padding 12; the fully-rounded Surface/600 control track;
  * or no glass for a media card whose body draws a photo) hosting the card's React Native body.
  * Everything is recorded into [layer] (menus and dissolves redraw it).
+ *
+ * A live card's state is in the frame, never in a bar beside it. A draft ([live]) is glass (Surface/600 with the
+ * glass rim), held at 0.975 with a shadow around it; when it becomes formal it sets into the card surface. The
+ * aurora ([attention]) is around the card, or around the one element the user pointed at. Neither the shadow nor
+ * the light is part of [layer].
  */
 @Composable
 fun CardFrame(
@@ -231,17 +254,32 @@ fun CardFrame(
   onPlaced: (Rect) -> Unit = {}, onLongPress: (() -> Unit)? = null,
   /** Observes a tap without consuming it; the React body still handles the tap. */
   onTap: (() -> Unit)? = null,
+  live: LiveStatus? = null,
+  attention: Attention = Attention.None,
 ) {
   var origin by remember { mutableStateOf(Offset.Zero) }
   val control = card.surface == CardSurface.CONTROL
   val media = card.surface == CardSurface.MEDIA
   val shape = if (control) CircleShape else RoundedCornerShape(TakuRadius.card)
-  val fill = if (control) TakuTheme.colors.surfaceGlass else TakuTheme.colors.surfaceCard
+  val colors = TakuTheme.colors
+  val material = rememberCardMaterial(live)
+  val glow = rememberAttentionGlow(attention)
+  val shadow = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+  val inset = cardPadding(card.surface)
   Box(
     modifier
       .then(sizing)
       .onGloballyPositioned { origin = it.positionInRoot(); onPlaced(it.boundsInRoot()) }
-      .graphicsLayer { alpha = if (leaving) 0f else 1f }
+      .graphicsLayer { alpha = if (leaving) 0f else 1f; scaleX = material.scale; scaleY = material.scale }
+      .drawWithContent {
+        val corner = if (control) size.height / 2f else TakuRadius.card.toPx()
+        if (!media) drawLift(corner, colors.shadowMenu, material.glass, shadow)
+        drawContent()
+        if (glow != null) {
+          val (target, radius) = material.attentionTarget(Rect(0f, 0f, size.width, size.height), corner, inset.toPx(), density, TakuRadius.lg.toPx())
+          glow.draw(this, target, radius)
+        }
+      }
       .drawWithContent {
         layer.record { this@drawWithContent.drawContent() }
         drawLayer(layer)
@@ -250,13 +288,18 @@ fun CardFrame(
       .drawBehind {
         if (media) return@drawBehind
         if (backdrop != null) with(backdrop) { drawBlurredAt(origin) }
-        drawRect(fill)
+        val glass = material.glass
+        drawRect(if (control) colors.surfaceGlass else lerp(colors.surfaceCard, colors.surfaceGlass, glass))
+        if (glass > 0f) {
+          val corner = if (control) size.height / 2f else TakuRadius.card.toPx()
+          drawRoundRect(colors.glassRim, cornerRadius = CornerRadius(corner), style = Stroke(2.dp.toPx()), alpha = glass)
+        }
       }
       .then(if (onLongPress != null) Modifier.longPressOver(enabled = !leaving, onTap = onTap) { onLongPress() } else Modifier)
       .semantics { contentDescription = "${card.app}: ${card.summary}" }
-      .padding(cardPadding(card.surface)),
+      .padding(inset),
   ) {
-    CardBody(card, pool)
+    CardBody(card, pool, if (live == null) Modifier else Modifier.graphicsLayer { alpha = material.body })
   }
 }
 
