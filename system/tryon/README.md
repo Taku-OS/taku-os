@@ -32,6 +32,10 @@ The host suite checks all 512 combinations of preview prerequisites and session 
 stop and retry availability, and verifies that unknown errors never echo service responses.
 It also covers the API argument and credential-write gates, credential pipes, manifest and source
 boundaries, and the system preview host and its failure path with deterministic Android doubles.
+Editor checks cover Stop during incoming frames, late taps after closure and stale start or retry
+requests. Preview host tests verify that frame counters keep advancing without redrawing unchanged
+controls and that a stopped session reports a closed presentation. Video tests cover the I420
+sample conversion, plane strides and the provider-specific units in the diagnostics dialog.
 The layout suite checks 9,600 combinations of screen size, density, display cutout, window size,
 position, mode and presentation. These offline checks do not exercise camera frames, RTC transport
 or a live model session. The observed Lucy/fal `INTERNAL_ERROR` during initialization remains unresolved.
@@ -74,6 +78,11 @@ The GUI and API check the overlay permission of Taku Try-On itself, even for pri
 During a preview, the floating toolbar stays above the video. Hold the video or the full-screen
 comparison button to see local camera frames, then release to return to the result. The comparison
 path does not open a second camera or store frames on disk.
+
+Video diagnostics shows XMax upload and decoder rates from the Agora callback. These rates do
+not count frames drawn to the screen. The local pipeline still admits only one frame at a time.
+For standard, even-sized returns it packs the I420 planes for JPEG encoding directly and preserves
+the existing rotation and byte limits. Other sizes use the bitmap path for scaling and odd edges.
 
 Open the native editor and inspect its state with the following commands.
 

@@ -12,6 +12,7 @@ mkdir -p "$OUT"
 APP="$MODULE_ROOT/app/src/org/taku/tryon"
 SOURCES=("$APP/api/ApiArguments.java" "$APP/api/CredentialWriteGate.java"
   "$APP/realtime/ShoppingIslandGeometry.java" "$APP/realtime/ShoppingPreviewLayout.java"
+  "$APP/realtime/RtcPixelConversion.java"
   "$APP/realtime/TryOnStep.java" "$APP/realtime/TryOnFeedback.java"
   "$MODULE_ROOT/contract/org/taku/cosplay/api/CosplayContract.java")
 "$JDK/bin/javac" --release 17 -encoding UTF-8 -d "$OUT" "${SOURCES[@]}" \
@@ -21,8 +22,11 @@ SOURCES=("$APP/api/ApiArguments.java" "$APP/api/CredentialWriteGate.java"
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.TryOnStepTest
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.TryOnFeedbackTest
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.ShoppingPreviewLayoutTest
+"$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.RtcPixelConversionTest
 
 python3 "$MODULE_ROOT/tests/check-boundaries.py"
+python3 "$MODULE_ROOT/tests/presentation/test-editor-actions.py"
+python3 "$MODULE_ROOT/tests/presentation/test-video-diagnostics.py"
 python3 "$MODULE_ROOT/tests/api-pipes/test-credential-pipes.py"
 python3 "$MODULE_ROOT/tests/presentation/test-system-host.py"
 python3 "$MODULE_ROOT/tests/presentation/test-host-failure.py"

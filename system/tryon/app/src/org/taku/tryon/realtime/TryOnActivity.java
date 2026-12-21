@@ -64,7 +64,17 @@ public class TryOnActivity extends Activity {
 
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
-            if (stale()) render();
+            // Camera counters change with every frame. The editor only shows time and presentation.
+            CallTryOnService.Snapshot next = CallTryOnService.snapshot();
+            if (step == TryOnStep.ACTIVE && next.active && busy == CallTryOnService.busy()
+                    && changes == TryOnController.changes() && expired == isExpired()) {
+                boolean changed = snapshot.remainingSeconds != next.remainingSeconds
+                        || !snapshot.detail.equals(next.detail) || !snapshot.presentation.equals(next.presentation);
+                snapshot = next;
+                if (changed) renderAction();
+            } else if (stale()) {
+                render();
+            }
             main.postDelayed(this, 500);
         }
     };
@@ -377,6 +387,12 @@ public class TryOnActivity extends Activity {
     }
 
     private void act() {
+        // A new video frame must never swallow Stop. A late tap after cleanup only refreshes.
+        if (step == TryOnStep.ACTIVE || step == TryOnStep.CLOSING) {
+            if (CallTryOnService.busy()) result(TryOnController.stop(this));
+            else render();
+            return;
+        }
         // A change from the Agent or a previous attempt must not turn a setup tap into a start.
         if (stale()) { render(); return; }
         switch (step) {
@@ -385,7 +401,6 @@ public class TryOnActivity extends Activity {
             case CAMERA -> permission(Manifest.permission.CAMERA, CAMERA);
             case OVERLAY -> openOverlay();
             case START, RETRY -> startPreview();
-            case ACTIVE, CLOSING -> result(TryOnController.stop(this));
             default -> { }
         }
     }
