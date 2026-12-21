@@ -17,6 +17,28 @@ test keys. Never use those keys in production. Tests run with
 for the separate engine build and lock process. For this lock use Kotlin
 2.3.20, JDK 21, platform 36, build-tools 36.0.0 and Python 3.12.
 
+## Version 4 with engine 8, staged trial
+
+Open 逐字稿 → 辨識我的聲音, select only your own retained solo speech in order
+until the selection reaches 30 seconds, and confirm the biometric disclosure.
+No speaker features run before enrolment. Remove from the listening sheet
+with 移除我的聲紋. Both the enrolment sample selection and the match action
+use the same journal and engine validation as the [Agent commands](../assistant/assets/skills/taku-open-access/SKILL.md#隨記-v4-and-engine-v8-speaker-trial).
+
+The background worker checks new closed talks at unlocked sync, at most once
+per minute, over the current import horizon. Calls show unambiguous sides.
+Tap 重新辨識本段 to process older retained audio. Tap a time to mark an unknown
+turn manually, or a label to change it or give that speaker a name within
+this talk. The local sidecar keys labels by immutable raw ID and checks the
+conversation start and enrolment epoch. A new estimate replaces only an
+earlier estimate. Explicit unlabelling is a manual decision and survives
+recomputation. Missing or deleted audio cannot generate a new estimate.
+Removal clears all speaker labels, including manual labels and names.
+Search, notes, title/gist generation, text cleanup and audio correction use
+the same original inputs as before. No names, speaker decisions or embeddings
+are added to those requests. Audio correction, if separately enabled, can
+still transmit voices. See [measured limits](../audio-engine/tests/speakers/RESULTS.md).
+
 ## Version 3 with engine 7
 
 The Pixel v6 deployment and exact v5 rollback

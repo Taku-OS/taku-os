@@ -266,3 +266,29 @@ pixel shell content call --uri content://org.agentos.audio.open-access --method 
 # Confirm on the phone
 pixel shell content call --uri content://org.agentos.audio.open-access --method recording/status
 ```
+
+## Engine 8 speaker trial
+
+[Pixel benchmark, scoring and limits](tests/speakers/RESULTS.md) ·
+[Journal controls](../suiji/README.md#version-4-with-engine-8-staged-trial) ·
+[Agent access](../assistant/assets/skills/taku-open-access/SKILL.md#隨記-v4-and-engine-v8-speaker-trial)
+
+The locked 1.13.8 SDK already supports speaker extraction and offline
+diarization. Only the 28,281,139-byte Mandarin CAM++ export ships in
+the APK. No changes to dictation, wake, synthesis or the external pack.
+The optional owner profile is a normalized 192-float mean of six five-second
+examples. Its 768 bytes are encrypted with an Android Keystore AES-GCM key
+in private, backup-disabled storage. Removal deletes the key and stored
+ciphertext. The explicit owner profile survives eviction of those examples.
+Other embeddings exist only in the engine during processing. The trusted
+unlocked provider has no vector getter. A control grant cannot grant access.
+
+The worker processes batches of up to twelve sealed spans on a background
+thread at unlocked sync after conversation close. Lock or moderate heat
+interrupts processing. Eviction or prior correction can leave no audio to
+process. The label layer is optional. A match indicates similarity and
+must never authorize an operation. For calls, uplink is local, downlink
+and playback are remote. In mic+downlink or mic+playback a side is known
+only if the opposite input was digital silence through the entire retained
+span. Mixed HAL routes, mic alone and both-active spans remain unknown.
+A route can identify a device end even if several people are speaking there.

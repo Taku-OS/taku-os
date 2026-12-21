@@ -244,7 +244,7 @@ fit within the text limit. The oldest may be clipped. Check truncated.
 Coverage includes windowMs, transcribedMs, silenceMs, pendingMs and missingMs
 before truncation. Missing time has no retained capture. Pending includes
 unresolved speech and stalled or unavailable processing. Silence is estimated.
-The call source may represent local audio alone. No speaker identities are known.
+The call source may represent local audio alone. A capture route alone does not identify a person.
 
 For a consented device test, `recording/configure` accepts two more
 booleans while stopped. Both default to false. `diagnostics` enables a
@@ -303,8 +303,7 @@ and talks including fragments, title, gist (empty for extracts), citations
 start to lines for text and segmentId when known. day and lines offset is
 zero-based, 100 items per page. search returns up to 30 newest hits including
 fragments. status exposes engine state, rms, stored bytes, retention, foreground
-screen, appearance, counts and player state. No speaker identity, guaranteed
-transcription, or independent capture switches for calls and lock are available.
+screen, appearance, counts and player state. Speaker estimates require the optional v4 interface below. Transcription accuracy and independent switches for calls and lock are unavailable.
 
 open queues day, month, sheet, search (optional q), note or script in the
 foreground app. Omitting start selects the latest card or fragment. play
@@ -318,6 +317,28 @@ confirmation. Pause and resume are asynchronous. Stop affects shared capture.
 Errors include PERMISSION_DENIED, UNLOCK_REQUIRED, UNAVAILABLE, INVALID_ARGUMENT,
 UNSUPPORTED_OPERATION, FOREGROUND_REQUIRED, LINE_REQUIRED, NOT_FOUND and engine
 errors. REQUESTED means queued, check status for actual playback or screen.
+
+### 隨記 v4 and engine v8 speaker trial
+
+Only on builds with these versions or later. Use an unlocked, interactive device and a trusted caller as above. Check support with help. Do not enrol anyone, or analyse historical conversations, without the owner's explicit consent to the specific audio. No microphone is used for enrolment. Never send voiceprints or label data to a cloud service.
+
+```sh
+J=content://org.agentos.suiji
+content call --uri "$J" --method speakers
+# After explicit agreement only. Substitute actual local date, talk start in ms and raw IDs from lines.
+content call --uri "$J" --method speakers --arg '{"action":"enrol","date":"2026-12-21","start":1000,"rawIds":["id1","id2","id3","id4","id5","id6"],"confirmSoloOwner":true}'
+content call --uri "$J" --method speakers --arg '{"action":"list","date":"2026-12-21","start":1000,"offset":0}'
+content call --uri "$J" --method speakers --arg '{"action":"analyse","date":"2026-12-21","start":1000,"confirm":true}'
+content call --uri "$J" --method speakers --arg '{"action":"assign","date":"2026-12-21","start":1000,"rawId":"id1","label":"A"}'
+content call --uri "$J" --method speakers --arg '{"action":"rename","date":"2026-12-21","start":1000,"label":"A","name":"Example"}'
+content call --uri "$J" --method speakers --arg '{"action":"remove"}'
+```
+
+Status returns enabled, since (Unix ms), model and crossConversationOthers (always false). Enrolment activates the trial. Select retained ambient speech only with offsetMs 0, each 3000–7999 ms, no media, no other speakers. Supply distinct IDs in order until the first 30 s are covered, maximum 16. Inconsistent samples may fail. Remove before replacing. New conversations starting after enrolment become eligible after two minutes of inactivity at unlocked sync. Explicit analyse can also process a closed earlier talk with retained speech. The journal keeps manual labels on recomputation.
+
+List, analyse, assign and rename return total and up to 100 rows from zero-based offset. Rows include rawId, index, label (unknown if absent), display when known, and model and createdAt when processed. Owner cosine confidence is similarity, never proof of identity. Confidence 1 for route/1 and manual/1 describes the source, not verified human identity. Local and remote denote call sides. Assign accepts owner, A through F or an empty string for unknown. Rename uses the existing label key, including local or remote, and up to 32 characters. Empty name restores the default. Removing enrolment also clears names and labels. There is no automatic cross-conversation recognition of other people.
+
+The engine also accepts recording/voices on content://org.agentos.audio.open-access with JSON action status (default), enrol (ids containing segment IDs and confirmSoloOwner true), analyse (ids of at most 16 retained segments), or remove. This lower-level operation returns only state and matching labels with segment times and scores. Use the journal API for talk membership, consent, persistence and removal of journal labels. No embedding read operation exists. Errors include PERMISSION_DENIED, UNLOCK_REQUIRED, ENROL_REQUIRED, NOT_FOUND, INVALID_ARGUMENT (including open talk or unsuitable samples), RESOURCE_BUSY (thermal pause) and UNAVAILABLE. Check status before retrying.
 
 ### 隨記 v0.3 cloud titles, gists and text cleaning
 
