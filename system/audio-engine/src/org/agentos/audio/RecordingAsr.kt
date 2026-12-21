@@ -93,7 +93,7 @@ internal class RecordingAsr(private val service: RecordingService, private val i
                     val text = model.utterance(job.pcm)
                     decodedMs+=job.end-job.start
                     if (text.isNotBlank()) {
-                        index.recognized(job.id,job.start,job.end,text.take(512),RecordingCapture.settings().mediaBudget)
+                        index.recognized(job.id,job.start,job.end,text.take(512),RecordingCapture.settings().mediaBudget,modelId)
                         recognized++
                     } else {
                         // Keep the span unresolved. VAD activity alone cannot establish silence.

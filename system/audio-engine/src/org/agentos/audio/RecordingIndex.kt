@@ -16,20 +16,55 @@ import java.util.UUID
 internal class RecordingIndex(private val root: File) {
     data class Segment(val id: String, val startedAt: Long, val endedAt: Long,
                        val durationMs: Long, val sizeBytes: Long, val state: String = "saved",
-                       val transcript: String? = null, val source: String = "ambient", val route: String = "mic") {
+                       val transcript: String? = null, val source: String = "ambient", val route: String = "mic",
+                       val speech: Boolean = false, val media: Boolean = false,
+                       val revisions: List<String> = emptyList()) {
         fun json() = JSONObject().put("segmentId", id).put("startedAt", startedAt)
             .put("endedAt", endedAt).put("durationMs", durationMs).put("sizeBytes", sizeBytes)
-            .put("source", source).put("route", route).put("state", state).apply { transcript?.let { put("transcript", it) } }
+            .put("source", source).put("route", route).put("state", state)
+            .put("speech",speech).put("media",media).apply {
+                transcript?.let { put("transcript", it) }
+                if (revisions.isNotEmpty()) put("rawVersions",org.json.JSONArray(revisions.map { JSONObject(it) }))
+            }
     }
-    data class Pending(val id: String, val startedAt: Long, val file: File, val source: String, val route: String)
+    data class Pending(val id: String, val startedAt: Long, val file: File, val source: String, val route: String, val speech: Boolean, val media: Boolean)
 
+    // Avoid scanning and reparsing an entire day of short speech files on each cut.
+    private val catalog = mutableMapOf<String,Segment>()
+    private val order = java.util.TreeSet(compareBy<Segment> { it.startedAt }.thenBy { it.id })
+    private val sizes = mutableMapOf<String,Long>()
+    private var bytes = 0L
+    private fun register(s: Segment) {
+        val size=s.sizeBytes + metadata(s.id).length() + file(s.id,".recall").length()
+        bytes += size - (sizes.put(s.id,size) ?: 0L)
+        catalog.put(s.id,s)?.let { order.remove(it) }
+        order.add(s)
+    }
+    @Synchronized fun audioState(id: String): String {
+        val file=audioFile(id)
+        return when {
+            recall.active(id) -> "pending"
+            file.isFile && metadata(id).isFile -> "available"
+            else -> "deleted"
+        }
+    }
     private val recall = RecordingRecall(root)
     @Synchronized fun progress(id: String, ms: Long) = recall.progress(id,ms)
     @Synchronized fun settle(id: String, start: Long, end: Long, text: String) = recall.settle(id,start,end,text)
-    @Synchronized fun recognized(id: String, start: Long, end: Long, text: String, budget: Long) {
-        if (recall.settle(id,start,end,text) && audioFile(id).exists()) check(rotate(budget))
+    @Synchronized fun recognized(id: String, start: Long, end: Long, text: String, budget: Long, model: String) {
+        if (recall.settle(id,start,end,text,model) && audioFile(id).exists()) {
+            catalog[id]?.let { register(it) }
+            check(rotate(budget))
+        }
     }
-    @Synchronized fun transcript(args: JSONObject, now: Long = System.currentTimeMillis()) = recall.query(args,now)
+    @Synchronized fun transcript(args: JSONObject, now: Long = System.currentTimeMillis()) = recall.query(args,now).apply {
+        val rows=getJSONArray("utterances")
+        for (i in 0 until rows.length()) {
+            val row=rows.getJSONObject(i)
+            val entry=catalog[row.getString("segmentId")] ?: continue
+            row.put("speech",entry.speech).put("media",entry.media)
+        }
+    }
     @Synchronized fun abandon(pending: Pending) {
         if (!audioFile(pending.id).exists()) recall.remove(pending.id)
     }
@@ -37,10 +72,10 @@ internal class RecordingIndex(private val root: File) {
     init { check(root.isDirectory || root.mkdirs()) }
 
     @Synchronized
-    fun begin(startedAt: Long, source: String = "ambient", route: String = "mic", disposable: Boolean=false): Pending {
+    fun begin(startedAt: Long, source: String = "ambient", route: String = "mic", disposable: Boolean=false, speech: Boolean=false, media: Boolean=false): Pending {
         val id = UUID.randomUUID().toString()
         if (disposable) check(file(id,".discard").createNewFile())
-        return Pending(id, startedAt, file(id, ".partial"), source, route).also { recall.begin(it) }
+        return Pending(id, startedAt, file(id, ".partial"), source, route, speech, media).also { recall.begin(it) }
     }
 
     @Synchronized
@@ -49,7 +84,7 @@ internal class RecordingIndex(private val root: File) {
         require(endedAt >= pending.startedAt)
         require(pending.file == file(pending.id, ".partial"))
         require(pending.file.isFile && pending.file.length() > 0)
-        val segment = Segment(pending.id, pending.startedAt, endedAt, durationMs, pending.file.length(), source = pending.source, route = pending.route)
+        val segment = Segment(pending.id, pending.startedAt, endedAt, durationMs, pending.file.length(), source = pending.source, route = pending.route, speech=pending.speech, media=pending.media)
         // Commit metadata first: if interrupted before the media rename, recovery removes
         // the unpublished entry rather than returning an incomplete audio file.
         FileOutputStream(pending.file, true).use { it.fd.sync() }
@@ -62,6 +97,7 @@ internal class RecordingIndex(private val root: File) {
         }
         // A failed auxiliary write must never discard an already sealed recording.
         runCatching { recall.closed(segment) }
+        register(segment)
         return segment
     }
 
@@ -83,7 +119,8 @@ internal class RecordingIndex(private val root: File) {
                     runCatching { audioFile(id).delete() }
                 } else {
                     recall.closed(entry)
-                    if (entry.state == "transcribing") write(entry.copy(state = "failed"))
+                    register(entry)
+                    if (entry.state == "transcribing") updateTranscript(id,"failed")
                 }
             } else if (f.name.endsWith(".m4a")) {
                 val id = f.name.removeSuffix(".m4a")
@@ -102,7 +139,8 @@ internal class RecordingIndex(private val root: File) {
         return Segment(id, value.getLong("startedAt"), value.getLong("endedAt"),
             value.getLong("durationMs"), value.getLong("sizeBytes"), value.getString("state"),
             if (value.has("transcript")) value.getString("transcript") else null,
-            value.optString("source", "ambient"), value.optString("route", "mic"))
+            value.optString("source", "ambient"), value.optString("route", "mic"),value.optBoolean("speech"),value.optBoolean("media"),
+            value.optJSONArray("rawVersions")?.let { a -> List(a.length()) { a.getJSONObject(it).toString() } }.orEmpty())
     }
 
     @Synchronized
@@ -114,14 +152,27 @@ internal class RecordingIndex(private val root: File) {
     }
 
     @Synchronized
-    fun updateTranscript(id: String, state: String, transcript: String? = null): Segment? {
+    fun updateTranscript(id: String, state: String, transcript: String? = null, model: String? = null): Segment? {
         require(state in listOf("transcribing", "transcribed", "failed"))
         require((state == "transcribed") == (transcript != null))
         val current = read(id) ?: return null
         if (state == "transcribing" && current.state == "transcribing") return null
         if (state != "transcribing" && current.state != "transcribing") return null
-        val next = current.copy(state = state, transcript = transcript)
+        val history = current.revisions.toMutableList()
+        fun append(text: String, recognizer: String?) {
+            val row = JSONObject().put("text",text).put("version",history.size+1)
+                .put("segmentId",id).put("offsetMs",0).put("durationMs",current.durationMs)
+                .put("source",current.source).put("model",recognizer ?: JSONObject.NULL)
+            if (recognizer!=null) row.put("modelVersion",RecordingConfig.revision(recognizer))
+                .put("createdAt",System.currentTimeMillis())
+            history.add(row.toString())
+        }
+        if (history.isEmpty()) current.transcript?.let { append(it,null) }
+        if (transcript != null) append(transcript,model)
+        require(history.sumOf { it.toByteArray().size } <= 192*1024)
+        val next = current.copy(state = state, transcript = transcript ?: current.transcript, revisions=history)
         write(next)
+        register(next)
         return next
     }
 
@@ -140,23 +191,23 @@ internal class RecordingIndex(private val root: File) {
         if (!recall.remove(id)) return false
         if (audio.exists() && !audio.delete()) return false
         if (metadata(id).exists() && !metadata(id).delete()) return false
+        bytes -= sizes.remove(id) ?: 0L
+        catalog.remove(id)?.let { order.remove(it) }
         val marker=file(id,".discard")
         return !marker.exists() || marker.delete()
     }
 
     @Synchronized
     fun rotate(maxBytes: Long): Boolean {
-        val entries = all()
-        // Account for sidecars, including transcriptions, as well as media bytes.
-        val stored = entries.map { RecordingPolicy.Stored(it.id, it.startedAt, it.sizeBytes + metadata(it.id).length() + file(it.id,".recall").length()) }
-        return RecordingPolicy.evictions(stored, maxBytes).all { delete(it) }
+        require(maxBytes>=0)
+        while (bytes>maxBytes) if (!delete(order.first().id)) return false
+        return true
     }
 
     @Synchronized
     fun sealedAudio(id: String): File? = read(id)?.let { audioFile(id) }
 
-    private fun all() = root.listFiles().orEmpty().filter { it.name.endsWith(".json") }
-        .mapNotNull { runCatching { read(it.name.removeSuffix(".json")) }.getOrNull() }
+    private fun all() = catalog.values
 
     private fun write(segment: Segment) {
         val temp = file(segment.id, ".json.tmp")

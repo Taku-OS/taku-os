@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 
 open class Context {
+    val packageName = "org.agentos.audio"
     open val applicationContext: Context get() = this
     open val packageManager: PackageManager = PackageManager()
     open val contentResolver: ContentResolver = ContentResolver()

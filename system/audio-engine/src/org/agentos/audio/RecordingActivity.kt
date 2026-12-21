@@ -45,6 +45,7 @@ class RecordingActivity : Activity() {
         button(root, "开始录音", silent = true) {
             dialog = AlertDialog.Builder(this).setTitle("开始录音？")
                 .setMessage("将在后台和锁屏时持续录制环境声音和可用的通话音频。" +
+                    (if (RecordingCapture.settings().speechOnly) "只保存检测到的语音片段。" else "") +
                     (if (RecordingCapture.settings().autoTranscribe) "将自动在本机转写语音，转写内容随录音删除。" else "") +
                     (if (RecordingCapture.settings().diagnostics) "测试期间将提供每秒音量统计。" else "") +
                     (if (RecordingCapture.settings().discardOnStop) "停止后自动删除本次录音和转写。" else "") +
@@ -64,8 +65,12 @@ class RecordingActivity : Activity() {
             val settings = RecordingCapture.status()
             val seconds = android.widget.EditText(this).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; hint = "片段秒数（60–900）"; setText(settings.getInt("segmentSeconds").toString()) }
             val mb = android.widget.EditText(this).apply { inputType = android.text.InputType.TYPE_CLASS_NUMBER; hint = "空间上限 MiB（10–2048）"; setText((settings.getLong("maxBytes") / 1048576).toString()) }
-            val vad = android.widget.CheckBox(this).apply { text = "标记语音活动（保留完整录音）"; isChecked = settings.optBoolean("vad") }
+            val vad = android.widget.CheckBox(this).apply { text = "在时间线上标记语音活动"; isChecked = settings.optBoolean("vad") }
             val recall = android.widget.CheckBox(this).apply { text = "自动在本机转写语音"; isChecked = settings.optBoolean("autoTranscribe") }
+            val speechOnly = android.widget.CheckBox(this).apply {
+                text = "只保存检测到的语音（可能漏掉远处或轻声说话）"
+                isChecked = settings.getBoolean("speechOnly")
+            }
             val legacy = android.widget.CheckBox(this).apply {
                 text = "改用旧版中文转写（默认使用中英双语 X-ASR）"
                 isChecked = settings.getString("asrModel") == RecordingConfig.LEGACY_ASR
@@ -73,11 +78,11 @@ class RecordingActivity : Activity() {
             val levels = android.widget.CheckBox(this).apply { text="测试模式 · 每秒音量统计"; isChecked=settings.optBoolean("diagnostics") }
             val discard = android.widget.CheckBox(this).apply { text="停止后删除本次录音和转写"; isChecked=settings.optBoolean("discardOnStop") }
             fields.addView(levels); fields.addView(discard)
-            fields.addView(seconds); fields.addView(mb); fields.addView(vad); fields.addView(recall); fields.addView(legacy)
-            dialog = AlertDialog.Builder(this).setTitle("录音设置").setView(fields)
+            fields.addView(seconds); fields.addView(mb); fields.addView(vad); fields.addView(recall); fields.addView(legacy); fields.addView(speechOnly)
+            dialog = AlertDialog.Builder(this).setTitle("录音设置").setView(ScrollView(this).apply { addView(fields) })
                 .setNegativeButton("取消", null).setPositiveButton("保存") { _, _ ->
                     perform { call("recording/configure", JSONObject().put("segmentSeconds", seconds.text.toString().toInt()).put("maxBytes", mb.text.toString().toInt().toLong() * 1048576).put("vad", vad.isChecked).put("autoTranscribe",recall.isChecked)
-                        .put("asrModel",if (legacy.isChecked) RecordingConfig.LEGACY_ASR else RecordingConfig.DEFAULT_ASR)
+                        .put("speechOnly",speechOnly.isChecked).put("asrModel",if (legacy.isChecked) RecordingConfig.LEGACY_ASR else RecordingConfig.DEFAULT_ASR)
                         .put("diagnostics",levels.isChecked).put("discardOnStop",discard.isChecked)) }
                 }.show().also { it.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
         }

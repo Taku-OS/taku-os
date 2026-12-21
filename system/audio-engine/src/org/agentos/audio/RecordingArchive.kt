@@ -42,13 +42,14 @@ internal object RecordingArchive {
                     recognizer.finish()
                 }
                 check(unlocked(context))
-                index.updateTranscript(id, "transcribed", parts.joinToString(" "))
+                index.updateTranscript(id, "transcribed", parts.joinToString(" "),
+                    if (language=="zh-CN") RecordingConfig.LEGACY_ASR else "zipformer-en")
                 index.rotate(RecordingCapture.settings().mediaBudget)
             } catch (_: Exception) { runCatching { index.updateTranscript(id, "failed") } }
         }
     }
 
-    private fun decode(file: File, allowed: () -> Boolean, sink: (ShortArray) -> Unit) {
+    internal fun decode(file: File, allowed: () -> Boolean, sink: (ShortArray) -> Unit) {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         try {

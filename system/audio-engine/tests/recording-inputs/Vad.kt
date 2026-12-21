@@ -6,5 +6,5 @@ class VadModelConfig(vararg args:Any)
 class Vad(handle: Any?, config:VadModelConfig) {
     fun reset() {}
     fun release() {}
-    fun compute(pcm:FloatArray)=0f
+    fun compute(pcm:FloatArray)=if (pcm.first()>0.1f) 0.3f else 0f
 }

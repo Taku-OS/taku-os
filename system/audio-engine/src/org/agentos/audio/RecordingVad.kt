@@ -13,7 +13,8 @@ internal class RecordingVad(base: File) {
         SileroVadModelConfig(ModelResources.vadModel(base).path, 0.5f, 0.25f, 0.25f, 512, 10f),
         TenVadModelConfig(), 16000, 1, "cpu", false))
 
-    fun active(frame: ShortArray) = detector.compute(FloatArray(512) { frame[it]/32768f }) >= 0.5f
+    fun score(frame: ShortArray) = detector.compute(FloatArray(512) { frame[it]/32768f })
+    fun active(frame: ShortArray) = score(frame) >= 0.2f
     fun reset() = detector.reset()
     fun release() = detector.release()
 }

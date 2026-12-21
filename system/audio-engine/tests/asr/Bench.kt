@@ -51,6 +51,27 @@ fun main(args: Array<String>) {
     val base=File("/system_ext/etc/taku-audio/models").takeIf { it.isDirectory } ?: File("models")
     val before=System.nanoTime()
     val vad=RecordingVad(base)
+    if (kind=="vad") {
+        try {
+            for (file in File(data).listFiles()!!.filter { it.extension=="wav" }.sorted()) {
+                val samples=pcm(file)
+                vad.reset()
+                val scores = samples.indices.step(512).map { i ->
+                    vad.score(samples.copyOfRange(i,minOf(samples.size,i+512)).copyOf(512))
+                }
+                for (threshold in listOf(.5f,.3f,.2f,.1f)) {
+                    var retained=0L
+                    val slices=SpeechSlices({_,_->}) { a,b,_ ->
+                        retained+=minOf(samples.size.toLong(),b*16)-a*16
+                    }
+                    scores.forEach { slices.accept(ShortArray(512),it>=threshold) }
+                    slices.flush()
+                    println(listOf(file.nameWithoutExtension,threshold,samples.size,retained).joinToString("\t"))
+                }
+            }
+        } finally { vad.release() }
+        return
+    }
     val online=if (kind=="base") StreamingRecognizer(base,"zh-CN",1) { _,_ -> } else null
     val decoder=if (online==null) offline(kind,File(path)) else null
     println("init\t${System.nanoTime()-before}")
@@ -72,7 +93,7 @@ fun main(args: Array<String>) {
             }
             for (i in samples.indices step 512) {
                 val frame=samples.copyOfRange(i,minOf(samples.size,i+512)).copyOf(512)
-                slices.accept(frame,vad.active(frame))
+                slices.accept(frame,vad.score(frame) >= (System.getenv("VAD_THRESHOLD")?.toFloat() ?: 0.5f))
             }
             slices.flush()
             val elapsed=System.nanoTime()-start

@@ -24,6 +24,44 @@ internal class RecordingTimeline(private val service: RecordingService, private 
     private var speech: Boolean? = null
     private var vadFailed = false
     private var lastFrame = 0L
+    private var origin = 0L
+    private var frames = 0
+    private var lastMediaMs = -1L
+    private val encoderWorker = java.util.concurrent.ThreadPoolExecutor(1,1,0L,
+        java.util.concurrent.TimeUnit.MILLISECONDS,java.util.concurrent.ArrayBlockingQueue(24))
+    @Volatile private var storageFailed = false
+
+    /** A speech file has exactly one VAD span. Its sample offset is always zero.
+     * Encode away from capture so flushing an eight-second slice cannot stall the microphone. */
+    private fun keep(start: Long, clip: ShortArray, state: RecordingState, playing: Boolean) {
+        val transcribe = settings.autoTranscribe
+        encoderWorker.execute {
+            val outcome = runCatching {
+                val file = index.begin(start,state.source,state.route,disposable,speech=true,media=playing)
+                try {
+                    val duration = RecordingCodec(file.file).let { encoder ->
+                        try {
+                            val pcm = java.nio.ByteBuffer.allocate(clip.size*2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                            pcm.asShortBuffer().put(clip)
+                            encoder.append(pcm.array())
+                            encoder.finish()
+                        } finally { encoder.close() }
+                    }
+                    val entry=index.seal(file,start+duration,duration)
+                    metrics?.closed(entry)
+                    log.append("segmentClosed","segmentId" to file.id,"startedAt" to start,
+                        "durationMs" to duration,"source" to file.source,"route" to file.route,"sizeBytes" to entry.sizeBytes)
+                    check(index.rotate(RecordingCapture.settings().mediaBudget))
+                    if (transcribe) asr.submit(file.id,0,duration,clip)
+                } finally { index.abandon(file); file.file.delete() }
+            }
+            if (outcome.isFailure) {
+                storageFailed=true
+                metrics?.error()
+                log.append("error","reason" to "SPEECH_STORAGE_FAILED")
+            }
+        }
+    }
 
     private fun summary() {
         if (samples == 0) return
@@ -54,7 +92,7 @@ internal class RecordingTimeline(private val service: RecordingService, private 
     }
 
     private fun speech(pcm: ShortArray) {
-        if (!settings.vad && !settings.autoTranscribe) {
+        if (!settings.speechOnly && !settings.vad && !settings.autoTranscribe) {
             vad?.release(); vad=null; speech=null; vadFailed=false
             return
         }
@@ -72,6 +110,7 @@ internal class RecordingTimeline(private val service: RecordingService, private 
             slices=null
             vadFailed=true
             log.append("error","reason" to "VAD_UNAVAILABLE")
+            if (settings.speechOnly) error("Speech recording unavailable")
         } finally { asr.vadCost(System.nanoTime()-before) }
     }
 
@@ -81,8 +120,17 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         // A recovery becomes observable only after the first frame is accepted.
         val switching = current != frame.state
         if (switching) { summary(); seal() }
-        val opening = codec == null
-        if (codec == null) {
+        if (storageFailed) { storageFailed=false; error("Speech storage failed") }
+        val opening = frames == 0
+        if (opening && settings.speechOnly) {
+            origin=capturedAt-32
+            vadFailed=false
+            lastMediaMs=-1L
+            slices=SpeechSlices({_,_->}) { start,_,clip ->
+                keep(origin+start,clip,frame.state,lastMediaMs >= start)
+            }
+        }
+        if (!settings.speechOnly && codec == null) {
             settings=RecordingCapture.settings()
             check(index.rotate((settings.mediaBudget-settings.segmentSeconds*5000L-RecordingRecall.LIMIT).coerceAtLeast(0)))
             val file=index.begin(capturedAt-32,frame.state.source,frame.state.route,disposable)
@@ -102,12 +150,18 @@ internal class RecordingTimeline(private val service: RecordingService, private 
             high=maxOf(high,abs(x))
             squares+=x.toDouble()*x
         }
-        val encoder=checkNotNull(codec)
-        encoder.append(bytes)
+        if (settings.speechOnly) {
+            if (frames % 8 == 0 && runCatching { service.mediaPlaying() }.getOrDefault(false))
+                lastMediaMs = frames * 32L + 255
+        } else {
+            val encoder=checkNotNull(codec)
+            encoder.append(bytes)
+            index.progress(checkNotNull(pending).id,encoder.samples/16)
+        }
+        frames++
         metrics?.add(pcm)
-        index.progress(checkNotNull(pending).id,encoder.samples/16)
         if (switching) publish(frame.state)
-        if (opening) {
+        if (opening && !settings.speechOnly) {
             val file=checkNotNull(pending)
             log.append("segmentOpened","segmentId" to file.id,"source" to file.source,"route" to file.route,
                 "startedAt" to file.startedAt,"durationMs" to 0,"sizeBytes" to 0)
@@ -121,10 +175,18 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         local=maxOf(local,frame.localPeak)
         speech(pcm)
         if (samples>=5*16000) summary()
-        if (RecordingPolicy.segmentComplete(encoder.samples,settings)) seal()
+        if (RecordingPolicy.segmentComplete(frames*512L,settings)) seal()
     }
 
     fun seal() {
+        frames=0
+        if (settings.speechOnly) {
+            val tail=slices
+            slices=null
+            tail?.flush()
+            settings=RecordingCapture.settings()
+            return
+        }
         val file=pending ?: return
         val encoder=codec
         pending=null; codec=null
@@ -149,6 +211,8 @@ internal class RecordingTimeline(private val service: RecordingService, private 
     fun finish(reason: String) {
         try { summary(); seal() }
         finally {
+            encoderWorker.shutdown()
+            while (!encoderWorker.awaitTermination(1,java.util.concurrent.TimeUnit.SECONDS)) { /* drain before discard */ }
             asr.finish()
             if (disposable && !index.discardMarked()) {
                 metrics?.error()

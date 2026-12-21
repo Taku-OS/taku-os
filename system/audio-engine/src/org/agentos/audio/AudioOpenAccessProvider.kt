@@ -48,11 +48,20 @@ class AudioOpenAccessProvider : ContentProvider() {
         try {
             if (method.startsWith("recording/")) {
                 if (extras != null && !extras.isEmpty) throw AudioSettings.failure("INVALID_ARGUMENT")
-                val trusted = isTrustedCaller(appContext, callerUid)
+                val pm=appContext.packageManager
+                val journal=pm.getPackagesForUid(callerUid)?.contains("org.agentos.suiji")==true &&
+                    pm.checkSignatures(appContext.packageName,"org.agentos.suiji")==PackageManager.SIGNATURE_MATCH
+                val trusted = journal || isTrustedCaller(appContext, callerUid)
                 if (!trusted) {
                     // Permission Center is consulted, but general control grants do not grant access to recordings.
                     isControlGranted(appContext, callerUid)
                     throw AudioFailure("PERMISSION_DENIED", "Recording access requires a trusted local caller")
+                }
+                if (method=="recording/correction") {
+                    if (!journal && !RecordingArchive.unlocked(appContext))
+                        throw AudioFailure("UNLOCK_REQUIRED","Unlock first")
+                    val sample=RecordingCorrection.execute(appContext,RecordingAccess.decode(arg))
+                    return envelope(JSONObject().put("ok",true).put("result",sample))
                 }
                 val result = RecordingAccess.execute(appContext, method, RecordingAccess.decode(arg), trusted)
                 return envelope(JSONObject().put("ok", true).put("result", result))

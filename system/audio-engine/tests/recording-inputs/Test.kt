@@ -15,6 +15,8 @@ internal class RecordingDecoder(service:RecordingService,model:String) {
     fun close() {}
 }
 class RecordingService {
+    var playing=false
+    fun mediaPlaying() = playing
     val mainExecutor=Any()
     val packageManager=android.content.pm.PackageManager()
     var grant=0
@@ -147,6 +149,14 @@ fun main() {
         check(index.transcript(query).getJSONArray("utterances").getJSONObject(0).getString("text") == "本地测试，OK？")
         index.abandon(pending)
         check(index.transcript(query).getJSONArray("utterances").length()==0)
+        RecordingCapture.speechOnly=true
+        service.playing=true
+        val recorder=RecordingTimeline(service,index,log) {}
+        val ambient=RecordingState.select(false,true,"ambient","mic","ANDROID_SILENCED")
+        for (i in 0 until 100) recorder.write(RecordingInputs.Frame(ambient,ShortArray(512){ if (i in 40..59) 8000 else 0 }))
+        recorder.finish("USER")
+        val span=index.list().single { it.speech }
+        check(span.media && span.durationMs==(8+20+15)*32L)
         println("RecordingInputsTest passed: low battery, saver, idle, clients, silence, Live mix, partial and cellular fallback")
     } finally { dir.deleteRecursively() }
 }
@@ -156,7 +166,8 @@ object ModelResources {
     fun vadModel(f: java.io.File)=f
 }
 internal object RecordingCapture {
-    fun settings()=RecordingConfig(vad=true)
+    var speechOnly=false
+    fun settings()=RecordingConfig(vad=true,speechOnly=speechOnly)
     fun level(rms:Int,peak:Int) {}
 }
 class RecordingCodec(val file:java.io.File) {

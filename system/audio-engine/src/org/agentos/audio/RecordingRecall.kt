@@ -10,12 +10,13 @@ import java.nio.file.StandardCopyOption
 /** All operations are serialized by RecordingIndex, including publishing a late ASR result. */
 internal class RecordingRecall(private val root: File) {
     private data class Track(val at: Long, val source: String, var duration: Long, var sealed: Boolean)
-    private data class Span(val start: Long, val end: Long, val text: String)
+    private data class Span(val start: Long, val end: Long, val text: String, val model: String? = null, val revision: String? = null)
     private val tracks = mutableMapOf<String, Track>()
     private val cache = object : LinkedHashMap<String, MutableList<Span>>(32, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MutableList<Span>>) =
             size > 64 && tracks[eldest.key]?.sealed == true
     }
+    fun active(id: String) = tracks[id]?.sealed == false
     private fun file(id: String) = File(root, "$id.recall")
     fun begin(p: RecordingIndex.Pending) {
         tracks[p.id] = Track(p.startedAt,p.source,0,false)
@@ -40,14 +41,14 @@ internal class RecordingRecall(private val root: File) {
             val a = JSONArray(f.readText())
             MutableList(a.length()) { i ->
                 val row = a.getJSONArray(i)
-                Span(row.getLong(0),row.getLong(1),row.getString(2))
+                Span(row.getLong(0),row.getLong(1),row.getString(2),row.opt(3) as? String,row.opt(4) as? String)
             }
         }.getOrElse { mutableListOf() }
     }
     private fun save(id: String, spans: List<Span>) {
         if (spans.isEmpty()) return
         val bytes = JSONArray().apply {
-            for (s in spans) put(JSONArray().put(s.start).put(s.end).put(s.text))
+            for (s in spans) put(JSONArray().put(s.start).put(s.end).put(s.text).put(s.model ?: JSONObject.NULL).put(s.revision ?: JSONObject.NULL))
         }.toString().toByteArray()
         require(bytes.size <= LIMIT)
         val tmp = File(root, "$id.recall.tmp")
@@ -58,7 +59,7 @@ internal class RecordingRecall(private val root: File) {
     }
 
     // Offsets use the sample clock. Empty text denotes VAD silence only. Unresolved time stays pending.
-    fun settle(id: String, start: Long, end: Long, text: String): Boolean {
+    fun settle(id: String, start: Long, end: Long, text: String, model: String? = null): Boolean {
         val track = tracks[id] ?: return false
         require(start >= 0 && end > start && end <= track.duration && text.length <= 512)
         val spans = rows(id)
@@ -71,7 +72,7 @@ internal class RecordingRecall(private val root: File) {
             spans[pos-1] = prev.copy(end=end)
         } else {
             if (spans.size >= 4096) return false
-            spans.add(pos,Span(start,end,text))
+            spans.add(pos,Span(start,end,text,model,model?.let { RecordingConfig.revision(it) }))
         }
         if (track.sealed) save(id,spans)
         return true
@@ -116,7 +117,10 @@ internal class RecordingRecall(private val root: File) {
                 decoded += ms
                 if (utterances.size == 256) { truncated=true; utterances.removeFirst() }
                 utterances.addLast(JSONObject().put("start",start).put("end",end)
-                    .put("source",t.source).put("text",span.text))
+                    .put("source",t.source).put("text",span.text)
+                    .put("segmentId",id).put("offsetMs",span.start)
+                    .put("model",span.model ?: JSONObject.NULL).put("modelVersion",span.revision ?: JSONObject.NULL)
+                    .put("audioState",if (t.sealed) "available" else "pending"))
             }
         }
         var remaining = limit.toInt()

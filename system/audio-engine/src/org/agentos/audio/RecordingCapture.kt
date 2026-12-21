@@ -49,7 +49,7 @@ internal object RecordingCapture {
             .put("lastStopReason", state.lastStopReason ?: JSONObject.NULL)
             .put("segmentSeconds", settings.segmentSeconds).put("maxBytes", settings.maxBytes)
             .put("vad", settings.vad).put("autoTranscribe", settings.autoTranscribe)
-            .put("asrModel",settings.asrModel)
+            .put("asrModel",settings.asrModel).put("speechOnly",settings.speechOnly)
             .put("asr",asr?.status() ?: JSONObject.NULL)
             .put("diagnostics",settings.diagnostics).put("discardOnStop",settings.discardOnStop)
             .put("finishing",!state.enabled && tearingDown)
@@ -193,6 +193,7 @@ internal object RecordingCapture {
 /** Non-exported Android microphone FGS; only the unlocked confirmation screen starts it. */
 class RecordingService : Service() {
     companion object { const val CHANNEL = "taku-recording"; internal const val ID = 31411 }
+    fun mediaPlaying() = getSystemService(android.media.AudioManager::class.java).isMusicActive
     private val policy = RecordingConfigGate()
     private lateinit var config: EngineConfig
     private var started = false

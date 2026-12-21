@@ -170,7 +170,38 @@ include only the provider host and exception type, never credentials, audio addr
 explicit `-e mode live` mode uploads `/data/local/tmp/taku-voice-check.pcm` using the device's saved
 FAL credential. Supply synthetic test audio only. It reports the real transcript and elapsed time.
 
-## Continuous recording transcription (engine 6, 0.6.0)
+## Speech retention (engine 7, 0.7.0)
+
+Recording still needs session consent and monitors continuously. By default
+`speechOnly` seals a separate 16 kHz mono AAC-LC file for each positive Silero
+cut (threshold 0.2, three positive frames, up to 256 ms before / 480 ms after,
+eight seconds maximum). One bounded encoder worker runs before queued ASR.
+The `vad` switch controls activity events independently. To keep continuous
+files again, uncheck 只保存检测到的语音 while stopped, or use
+
+```sh
+content call --uri content://org.agentos.audio.open-access --method recording/configure --arg '{"speechOnly":false}'
+```
+
+Silence, missed speech and deleted audio will all contribute to missing
+coverage. The engine tags overlapping local music activity, which cannot
+establish that the sound actually reached the microphone. Empty decodes
+and tagged files still rotate under the normal budget. The 500 MiB default
+counts logical archive bytes with a 2 MiB event reserve. Filesystem blocks
+and the separate 隨記 journal need additional space.
+
+Every automatic line now names the segment, sample-relative offset in ms,
+source, model and revision. Old recall rows have unknown model fields.
+Explicit transcribe appends rawVersions in the segment sidecar, retaining
+the previous text even after a failed retry. These local versions live only
+as long as the segment. Read the [journal design](../suiji/README.md) for
+durable raw lines, separate consent and validated correction retention.
+The engine itself makes no cloud recording requests. Its private correction
+operation permits the matching signed journal to fetch one exact sealed
+speech span while charging, screen off and below moderate thermal load.
+No general locked history or file descriptor access was added.
+
+## Continuous recording transcription (introduced in engine 6)
 
 The default for new automatic transcripts is the bilingual punctuated
 [X-ASR zh-en](https://huggingface.co/GilgameshWind/X-ASR-zh-en)
@@ -215,10 +246,11 @@ out=system/audio-engine/out
 # Only before the initial v6 upgrade
 test -e "$out/Pixel-v5.apk" || pixel pull "$(pixel shell pm path org.agentos.audio | sed 's/^package://')" "$out/Pixel-v5.apk"
 python3 system/audio-engine/build-rollback.py
-pixel install --no-incremental -r "$out/TakuAudioEngine.apk"
+pixel install --no-incremental -r "$out/Pixel-v6.apk"
 ```
 
-For rollback use this install instead. It keeps versionCode 6 and restores
+Use the retained Pixel-v6.apk from e3975385 for v6. New builds produce v7.
+For rollback from v6 use this install instead. It keeps versionCode 6 and restores
 versionName 0.5.0. No uninstall, data clear, ROM write or 隨記 change is needed.
 
 ```sh

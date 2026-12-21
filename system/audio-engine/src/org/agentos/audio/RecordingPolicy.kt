@@ -10,6 +10,7 @@ internal data class RecordingConfig(
     val diagnostics: Boolean = false,
     val discardOnStop: Boolean = false,
     val asrModel: String = DEFAULT_ASR,
+    val speechOnly: Boolean = true,
 ) {
     val mediaBudget get() = maxBytes - 32L * 65536
     init {
@@ -20,6 +21,12 @@ internal data class RecordingConfig(
     companion object {
         const val DEFAULT_ASR = "x-asr-zh-en-punct-int8"
         const val LEGACY_ASR = "zipformer-zh-14m"
+        fun revision(model: String) = when (model) {
+            DEFAULT_ASR -> "2026-06-03"
+            LEGACY_ASR -> "2023-02-23"
+            "zipformer-en" -> "2023-06-26"
+            else -> error("Unknown ASR")
+        }
         const val MIN_BYTES = 10L * 1024 * 1024
         const val MAX_BYTES = 2L * 1024 * 1024 * 1024
     }

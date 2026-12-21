@@ -99,3 +99,11 @@ conservative test cutoffs. A stopped run is incomplete. Retain its cost
 and TSV files separately before restarting on any remaining clips.
 On an emulator without ROM weights, stage manifest.json, asr-zh and vad
 from out/model-pack in the CLI working directory under models/.
+
+### VAD sweep
+
+Use `vad` as the CLI model and a placeholder model directory for per-clip
+threshold, total samples and retained samples at .5, .3, .2 and .1. Set
+`VAD_THRESHOLD=0.2` in the device process for the v7 X-ASR pass. The CLI
+defaults to .5 to reproduce the v6 results. Public controls and scoring
+are described in [the correction benchmark](../../../suiji/bench/CORRECTION.md).
