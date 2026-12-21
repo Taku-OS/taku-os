@@ -181,3 +181,23 @@ for narration. Dropped connections may still be billed. The entire run
 logged about 160 transport failures. Even reserving USD .012 per failure
 and a few cents for emulator checks keeps the estimate below USD 5.
 This is an estimate from usage responses, not an account statement.
+
+## End-to-end check on a disposable Android 36 emulator
+
+Two runs used the same four public ASCEND files twice per run. Each run
+had six eligible spans, one device-media flag and one simulated call.
+The latter two never entered the upload queue. A forced screen-on job
+used zero budget. The first screen-off request failed after about 20 s.
+The next job resumed, with four accepted corrections and one rejected
+answer. All eight files remained under two-day retention. Switching to
+immediate removed only those four after the correction files were readable.
+Two successive local X-ASR requests on a retained span gave versions 1 and 2.
+
+With immediate deletion from the start, the second run accepted six and
+removed six. The journal retained all 16 raw lines. All ten accepted
+results still linked to raw IDs, times, segment IDs and WAV hashes.
+The remaining six had available audio. The daily counter read 14,444
+microdollars including the failed reservation, below the test cap of
+20,000. Exhaustion, actual multi-day expiry and thermal transitions were
+not exercised end-to-end. No playback was used. The test key was removed
+and both upload flags were false before the disposable emulator was retired.
