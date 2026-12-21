@@ -74,6 +74,11 @@ fun main() {
         denied("INVALID_ARGUMENT") { call("events",JSONObject().put("since",-1)) }
         check(!call("events").toString().contains(secret))
         call("transcribe", args); check(RecordingArchive.transcriptions == 1)
+        call("transcribe", JSONObject(args.toString()).put("asrModel",RecordingConfig.DEFAULT_ASR))
+        denied("INVALID_ARGUMENT") { call("transcribe",JSONObject(args.toString()).put("asrModel","unknown")) }
+        call("configure",JSONObject().put("speechOnly",false))
+        check(!RecordingCapture.settings().speechOnly)
+        call("configure",JSONObject().put("speechOnly",true))
         call("delete", args)
         check(index.read(segment.id) == null)
         println("RecordingAccessTest passed: D3 on dispatch and response, third-party denial, explicit confirmation, metadata only list, local transcript and mutation")

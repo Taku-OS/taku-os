@@ -38,7 +38,7 @@ internal object RecordingAccess {
             "recording/events" -> setOf("since", "limit")
             "recording/list" -> setOf("from", "until", "offset", "limit")
             "recording/read", "recording/delete" -> setOf("segmentId")
-            "recording/transcribe" -> setOf("segmentId", "language")
+            "recording/transcribe" -> setOf("segmentId", "language", "asrModel")
             "recording/configure" -> setOf("segmentSeconds", "maxBytes", "vad", "autoTranscribe", "diagnostics", "discardOnStop", "asrModel", "speechOnly")
             else -> emptySet()
         }
@@ -114,7 +114,9 @@ internal object RecordingAccess {
                 result
             }
             "recording/transcribe" -> {
-                RecordingArchive.transcribe(context, index(context), args.getString("segmentId"), args.optString("language", "zh-CN"))
+                val model=args.opt("asrModel") as? String
+                require(model==null || model==RecordingConfig.DEFAULT_ASR && !args.has("language"))
+                RecordingArchive.transcribe(context,index(context),args.getString("segmentId"),args.optString("language","zh-CN"),model)
                 JSONObject().put("state", "transcribing")
             }
             "recording/delete" -> JSONObject().put("deleted", index(context).delete(args.getString("segmentId")))

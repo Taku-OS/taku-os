@@ -40,13 +40,13 @@ class RecordingActivity : Activity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 24) }
         setContentView(ScrollView(this).apply { addView(root) })
         status = TextView(this).also(root::addView)
-        root.addView(TextView(this).apply { text = "获得所有参与者同意后再录音。设备锁定时也会录制环境声音与可用的通话双方音频，仅保存在本机。可从常驻通知随时停止。" })
+        root.addView(TextView(this).apply { text = "获得所有参与者同意后再录音。设备锁定时也会录制环境声音与可用的通话双方音频，录音默认只保存在本机。隨記可另行开启云端语音校正和通话上传。可从常驻通知随时停止。" })
         button(root, "查看录音时间线") { startActivity(android.content.Intent(this, RecordingVisualiserActivity::class.java)) }
         button(root, "开始录音", silent = true) {
             dialog = AlertDialog.Builder(this).setTitle("开始录音？")
                 .setMessage("将在后台和锁屏时持续录制环境声音和可用的通话音频。" +
                     (if (RecordingCapture.settings().speechOnly) "只保存检测到的语音片段。" else "") +
-                    (if (RecordingCapture.settings().autoTranscribe) "将自动在本机转写语音，转写内容随录音删除。" else "") +
+                    (if (RecordingCapture.settings().autoTranscribe) "将自动在本机转写语音，隨記可在原音删除后继续保留文字。" else "") +
                     (if (RecordingCapture.settings().diagnostics) "测试期间将提供每秒音量统计。" else "") +
                     (if (RecordingCapture.settings().discardOnStop) "停止后自动删除本次录音和转写。" else "") +
                     "请确认所有参与者均已同意。")

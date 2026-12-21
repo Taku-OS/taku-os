@@ -25,7 +25,7 @@ internal object RecordingArchive {
         calls++
         return unlocked && !(lockOnSecondCheck && calls >= 2)
     }
-    fun transcribe(context: Context, index: RecordingIndex, id: String, language: String) { transcriptions++ }
+    fun transcribe(context: Context, index: RecordingIndex, id: String, language: String, model: String?) { transcriptions++ }
 }
 internal object ModelResources {
     fun root(context: Context): File = context.filesDir

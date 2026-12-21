@@ -22,10 +22,11 @@ internal object RecordingArchive {
         !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
         context.getSystemService(PowerManager::class.java).isInteractive
 
-    fun transcribe(context: Context, index: RecordingIndex, id: String, language: String) {
+    fun transcribe(context: Context, index: RecordingIndex, id: String, language: String, model: String?) {
         require(language in listOf("en-US", "zh-CN"))
         if (!unlocked(context)) throw AudioFailure("UNLOCK_REQUIRED", "Unlock the device first")
         val current = index.read(id) ?: throw AudioFailure("NOT_FOUND", "Recording not found")
+        if (model!=null) require(current.speech && current.durationMs in 96..8000)
         val file = index.sealedAudio(id) ?: throw AudioFailure("NOT_FOUND", "Recording not found")
         if (current.state == "transcribing" || index.updateTranscript(id, "transcribing") == null)
             throw AudioFailure("RESOURCE_BUSY", "Transcription already pending")
@@ -34,7 +35,19 @@ internal object RecordingArchive {
                 // Do not begin or continue a content-reading operation after locking.
                 check(unlocked(context))
                 val parts = mutableListOf<String>()
-                StreamingRecognizer(ModelResources.root(context), language) { text, final ->
+                if (model!=null) {
+                    val clip=ShortArray(current.durationMs.toInt()*16)
+                    var offset=0
+                    decode(file,{ unlocked(context) }) { pcm ->
+                        val count=minOf(pcm.size,clip.size-offset)
+                        pcm.copyInto(clip,offset,0,count)
+                        offset+=count
+                    }
+                    check(unlocked(context) && offset==clip.size)
+                    val text=RecordingDecoder(context,model).use { it.utterance(clip) }
+                    check(text.isNotBlank() && text.length<=512)
+                    parts.add(text)
+                } else StreamingRecognizer(ModelResources.root(context), language) { text, final ->
                     if (final) parts.add(text)
                 }.use { recognizer ->
                     decode(file, { unlocked(context) }) { pcm -> recognizer.accept(pcm) }
@@ -43,7 +56,7 @@ internal object RecordingArchive {
                 }
                 check(unlocked(context))
                 index.updateTranscript(id, "transcribed", parts.joinToString(" "),
-                    if (language=="zh-CN") RecordingConfig.LEGACY_ASR else "zipformer-en")
+                    model ?: if (language=="zh-CN") RecordingConfig.LEGACY_ASR else "zipformer-en")
                 index.rotate(RecordingCapture.settings().mediaBudget)
             } catch (_: Exception) { runCatching { index.updateTranscript(id, "failed") } }
         }
