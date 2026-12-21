@@ -93,20 +93,28 @@ final class ImmediateRecall {
     }
 
     private void collect(List<Candidate> out, boolean saved, Embedder encoder, RecallModel.Query query,
-                         String prompt, long from, long to, boolean automatic) throws Exception {
+                         String prompt, long from, long to, boolean automatic, boolean history) throws Exception {
+        long now = store.now();
         String sql = saved
                 ? "SELECT m.id,m.body,m.revision,m.created,m.modified,m.source,v.v FROM explicit_memory m"
                 + " LEFT JOIN explicit_vectors v ON v.id=m.id AND v.revision=m.revision AND v.model=?"
-                + " WHERE m.allowed=1 AND m.body IS NOT NULL AND m.created BETWEEN ? AND ? ORDER BY m.modified DESC"
+                + " WHERE m.allowed=1 AND m.body IS NOT NULL AND m.created BETWEEN ? AND ?"
+                + (history ? "" : " AND NOT EXISTS (SELECT 1 FROM memory_schedule WHERE memory_id=m.id AND end_at<=?)")
+                + " ORDER BY m.modified DESC"
                 : "SELECT m.id,m.body,m.revision,m.first_seen,m.last_seen,m.source,v.v FROM memories m"
                 + " LEFT JOIN vectors v ON v.id=m.id WHERE m.source=? AND m.speaker='user'"
-                + " AND m.first_seen BETWEEN ? AND ? ORDER BY m.first_seen DESC LIMIT " + RECENT_LIMIT;
-        String[] args = {saved ? Embedder.MODEL_ID : ChatTurn.SOURCE, Long.toString(from), Long.toString(to)};
+                + " AND m.first_seen BETWEEN ? AND ? ORDER BY m.first_seen DESC";
+        List<String> args = new ArrayList<>(List.of(saved ? Embedder.MODEL_ID : ChatTurn.SOURCE,
+                Long.toString(from), Long.toString(to)));
+        if (saved && !history) args.add(Long.toString(now));
         // Cover the interval between the commit and its asynchronous embedding.
         // Backfills run on the maintenance worker, never synchronously scan-encode a library.
-        int pending = MAX_ITEMS;
-        try (Cursor c = store.getReadableDatabase().rawQuery(sql, args)) {
+        MemoryValidity validity = saved ? null : store.validity(now);
+        int pending = MAX_ITEMS, recent = 0;
+        try (Cursor c = store.getReadableDatabase().rawQuery(sql, args.toArray(new String[0]))) {
             while (c.moveToNext()) {
+                if (!saved && !validity.allows(c.getString(0), history)) continue;
+                if (!saved && recent++ >= RECENT_LIMIT) break;
                 String body = c.getString(1);
                 if (automatic && body.equalsIgnoreCase(prompt)) continue;
                 float[] vector;
@@ -126,13 +134,13 @@ final class ImmediateRecall {
     // A deliberate search can use short keywords even when the personalization
     // classifier would abstain. Keep literal matches first and respect date scope.
     JSONArray search(String query, Recall.Scope window, int limit) throws Exception {
-        JSONArray items = store.explicit.list(false, query, window, limit, 0);
+        JSONArray items = store.explicit.list(false, query, window, limit, 0, !window.history);
         if (query.isBlank() || items.length() >= limit) return items;
         float[] vector = Recall.queryVector(store.context, query);
         if (vector == null) return items;
         List<Candidate> candidates = new ArrayList<>();
         collect(candidates, true, Recall.embedder(store.context), model.new Query(vector),
-                query, window.from, window.to, false);
+                query, window.from, window.to, false, window.history);
         candidates.sort(ORDER);
         java.util.Set<String> seen = new java.util.HashSet<>();
         for (int i = 0; i < items.length(); i++) seen.add(items.getJSONObject(i).getString("id"));
@@ -188,7 +196,7 @@ final class ImmediateRecall {
     void markCitationEligibility(JSONObject row) throws Exception {
         boolean saved = "explicit".equals(row.optString("kind")) && row.optBoolean("allowUse");
         boolean chat = ChatTurn.SOURCE.equals(row.optString("source")) && "user".equals(row.optString("speaker"))
-                && chatCitationsEnabled();
+                && chatCitationsEnabled() && !"historical".equals(row.optString("validity"));
         row.put("citationEligible", (saved || chat) && row.optInt("revision") > 0
                 && !row.optString("id").isEmpty() && !row.optString("body").isBlank());
     }
@@ -196,7 +204,7 @@ final class ImmediateRecall {
     private Candidate current(JSONObject ref) throws Exception {
         String id = ref.getString("id");
         boolean saved = id.startsWith("m-");
-        if (!saved && !chatCitationsEnabled()) return null;
+        if (!saved && (!chatCitationsEnabled() || !store.validity(store.now()).allows(id, false))) return null;
         String sql = saved
                 ? "SELECT body,created,modified,source FROM explicit_memory WHERE allowed=1 AND body IS NOT NULL"
                 : "SELECT body,first_seen,last_seen,source FROM memories WHERE speaker='user' AND source=?";
@@ -273,7 +281,7 @@ final class ImmediateRecall {
         boolean shared = store.explicit.shared();
         JSONObject board = history ? store.agentBoardView() : new JSONObject();
         long now = store.now(), built = profile ? store.profileTime(now) : 0;
-        JSONObject card = built > 0 ? store.profile() : new JSONObject();
+        JSONObject card = built > 0 ? store.validity(now).currentProfile(store.profile()) : new JSONObject();
         JSONArray items = new JSONArray(), habits = new JSONArray();
         String state = profile || shared ? "no_match" : "disabled";
         float[] vector = null;
@@ -285,9 +293,9 @@ final class ImmediateRecall {
                 RecallModel.Query query = model.new Query(vector);
                 if (query.personalize) {
                     List<Candidate> candidates = new ArrayList<>();
-                    if (shared) collect(candidates, true, encoder, query, prompt, 0, now, true);
+                    if (shared) collect(candidates, true, encoder, query, prompt, 0, now, true, false);
                     if (profile) {
-                        collect(candidates, false, encoder, query, prompt, Math.max(now - RECENT_MS, built + 1), now, true);
+                        collect(candidates, false, encoder, query, prompt, Math.max(now - RECENT_MS, built + 1), now, true, false);
                         JSONArray me = card.optJSONArray("me");
                         for (int i = 0; me != null && i < me.length(); i++) {
                             String fact = me.getJSONObject(i).getString("item");
