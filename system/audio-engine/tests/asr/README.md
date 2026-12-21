@@ -46,7 +46,7 @@ The host TSVs contain public hypotheses. Never point this tool at private audio.
 ## Scoring
 
 Each mono PCM16 16 kHz canonical WAV is one independent segment. Reset
-Silero, zero-pad the final 512-sample frame, use the recorder's 0.5
+Silero, zero-pad the final 512-sample frame, use the v6 recorder's 0.5
 threshold and production SpeechSlices including pre-roll, minimum activity,
 hangover, 8 s bound and final flush. Join decodes with a space for scoring.
 Empty hypotheses and missed intervals count. Compute corpus Levenshtein
