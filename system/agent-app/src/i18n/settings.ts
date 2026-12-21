@@ -445,6 +445,10 @@ const en = {
   keyUnreadable: 'Saved key cannot be read. Add it again.',
   addKey: 'Add',
 
+  groupProfile: 'Profile',
+  callYou: 'What to call you',
+  callYouNote: 'Taku and Memory use this name',
+  callYouInvalid: 'Enter a name of up to 20 characters.',
   // App access and workspaces
   appFilter: 'Show',
   accessScopes: 'Access',
@@ -897,6 +901,10 @@ const zh: Record<keyof typeof en, string> = {
   mossKeyNote: 'MOSS-Live',
   keyUnreadable: '已保存的密钥无法读取，请重新添加。',
   addKey: '添加',
+  groupProfile: '个人资料',
+  callYou: '怎么称呼你',
+  callYouNote: 'Taku 和记忆都使用这个称呼',
+  callYouInvalid: '请输入不超过 20 个字的称呼。',
   appFilter: '显示',
   accessScopes: '访问权限',
   jevClose: '使用 Jev 关闭后台画面',

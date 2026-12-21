@@ -1,7 +1,7 @@
 import React from 'react';
 import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {agyView, type AgyStatus} from '../../model/agyGemini';
-import {AudioKeys, OpenRouterKeys} from '../AccountSettings';
+import {AudioKeys, OpenRouterKeys, ProfileName} from '../AccountSettings';
 import {failureText, NotedGroup, Page, useOperation, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {TakuCreditsAccount} from '../TakuCreditsAccount';
@@ -22,6 +22,7 @@ export function AccountPage({params}: {params: Record<string, string>}) {
 
   return <Page title={t('accountName')}>
     <TakuCreditsAccount fromConnectors={fromConnectors} onChanged={refreshSystem} onSignedIn={() => { if (fromConnectors) back(); }} />
+    <ProfileName />
     <NotedGroup title={t('groupRuntimes')} note={t('runtimeChooseInModels')}>
       {runtimes.value ? runtimes.value.runtimes.filter(runtime => runtime.builtIn !== false || runtime.id === 'codex').map(runtime => {
         const status = runtimeStatus(runtime, t);

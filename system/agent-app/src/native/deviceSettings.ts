@@ -6,7 +6,7 @@ import {AgentGatewayError} from './agent';
  * owners, the same `content` APIs Agents use (DeviceSettingsBridge in modules/taku-agent).
  */
 type DeviceNativeModule = {
-  deviceSettings(target: 'audio' | 'keyboard', arg: string): Promise<string>;
+  deviceSettings(target: 'audio' | 'keyboard' | 'memoryName', arg: string): Promise<string>;
   deviceSettingsKey(fieldId: string, action: AudioKeyAction): Promise<string>;
   voicePermissions(): {microphone: boolean; notifications: boolean};
   requestVoicePermissions(wake: boolean): Promise<void>;
@@ -20,6 +20,8 @@ export type DevicePage = 'audioApp' | 'audioOverlay' | 'sound' | 'inputMethods' 
 export interface DeviceGateway {
   audio<T>(request: Record<string, unknown>): Promise<T>;
   keyboard<T>(request: Record<string, unknown>): Promise<T>;
+  /** Memory's `status` (no fields) or `configure {userName}`: the name Account and Memory share. */
+  memoryName<T>(request: {userName?: string}): Promise<T>;
   /** Saves a Taku Audio key straight from the mounted native field [fieldId]. */
   audioKey<T>(fieldId: string, action: AudioKeyAction): Promise<T>;
   permissions(): {microphone: boolean; notifications: boolean};
@@ -44,6 +46,7 @@ function result<T>(envelope: string): T {
 export const nativeDeviceGateway: DeviceGateway = {
   audio: async request => result(await native().deviceSettings('audio', JSON.stringify(request))),
   keyboard: async request => result(await native().deviceSettings('keyboard', JSON.stringify(request))),
+  memoryName: async request => result(await native().deviceSettings('memoryName', JSON.stringify(request))),
   audioKey: async (fieldId, action) => result(await native().deviceSettingsKey(fieldId, action)),
   permissions: () => { try { return native().voicePermissions(); } catch { return {microphone: false, notifications: false}; } },
   requestPermissions: wake => native().requestVoicePermissions(wake),

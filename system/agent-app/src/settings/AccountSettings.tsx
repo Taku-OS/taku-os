@@ -1,11 +1,11 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, Linking, View} from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import {ListGroup, ListRow, SkeletonRow, SmoothSurface, TakuText, radius, space, useTakuTheme} from '../design-system';
+import {ListGroup, ListRow, SkeletonRow, SmoothSurface, TakuText, TextField, radius, space, useTakuTheme} from '../design-system';
 import {holdSecureScreen} from '../native/agent';
 import {agyView, type AgyStatus} from '../model/agyGemini';
 import {accountFailure} from './accountErrors';
-import {confirm, Note, SecretDialog, useOverlay, useSettings} from './kit';
+import {confirm, InlineDialog, Note, SecretDialog, useOverlay, useSettings} from './kit';
 import {officialPage, planName} from './model';
 
 /** `accounts/read`: `code` and `url` are present only while a sign-in is pending. */
@@ -271,4 +271,46 @@ export function AudioKeys() {
       noteTone={entry.key.error ? 'destructive' : 'secondary'} value={entry.key.masked ?? (entry.key.configured ? '••••' : t('addKey'))}
       onPress={() => edit(entry)} />)}
   </ListGroup>;
+}
+
+/** What to call you: the name Memory and Taku Home use, read and saved through Memory itself. */
+export function ProfileName() {
+  const {t, device, toast} = useSettings();
+  const overlay = useOverlay();
+  const [name, setName] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void device.memoryName<{userName?: string}>({}).then(status => { if (alive) setName(status.userName ?? ''); }, () => { if (alive) setUnavailable(true); });
+    return () => { alive = false; };
+  }, [device]);
+  if (unavailable) return null;
+  // Memory stores "我" until a name is set.
+  const shown = name && name !== '我' ? name : '';
+  const edit = () => overlay.present(<NameDialog initial={shown} onSave={async next => {
+    const saved = await device.memoryName<{userName?: string}>({userName: next});
+    setName(saved.userName ?? next);
+    toast(t('updated'));
+  }} />);
+  return <ListGroup title={t('groupProfile')}>
+    {name === null ? <SkeletonRow /> : <ListRow label={t('callYou')} note={t('callYouNote')} value={shown || t('notSet')} onPress={edit} />}
+  </ListGroup>;
+}
+
+function NameDialog({initial, onSave}: {initial: string; onSave: (name: string) => Promise<void>}) {
+  const {t} = useSettings();
+  const overlay = useOverlay();
+  const [value, setValue] = useState(initial);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const save = () => {
+    const next = value.trim();
+    if (!next || next.length > 20) { setError(t('callYouInvalid')); return; }
+    setBusy(true);
+    void onSave(next).then(overlay.dismiss, () => { setBusy(false); setError(t('updateFailed')); });
+  };
+  return <InlineDialog title={t('callYou')} confirmLabel={t('save')} cancelLabel={t('cancel')} busy={busy} onCancel={overlay.dismiss} onConfirm={save}>
+    <TextField value={value} onChangeText={next => { setValue(next); setError(''); }} autoFocus maxLength={20} returnKeyType="done"
+      onSubmitEditing={save} error={error || undefined} />
+  </InlineDialog>;
 }

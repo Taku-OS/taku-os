@@ -132,6 +132,7 @@ export function createDeviceFixture(): DeviceGateway {
   return {
     audio: async <T,>(request: Record<string, unknown>) => structuredClone(String(request.action).endsWith('Translation') ? translation : audio) as T,
     keyboard: async <T,>() => structuredClone(keyboard) as T,
+    memoryName: async <T,>() => ({userName: 'Alex'}) as T,
     audioKey: async <T,>() => structuredClone(audio) as T,
     permissions: () => ({microphone: true, notifications: true}),
     requestPermissions: async () => undefined,

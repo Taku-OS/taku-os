@@ -24,15 +24,26 @@ internal object DeviceSettingsBridge {
     "audio" to "content://org.agentos.audio.open-access",
     "keyboard" to "content://org.agentos.inputmethod.ai-replies",
   )
+  private const val MEMORY = "content://org.agentos.memory.open-access"
   /** Audio actions whose `key` is a provider credential. */
   val SECRET_ACTIONS = setOf("saveFalKey", "saveLiveKey", "saveMossKey")
 
   fun call(context: Context, target: String, arg: String): String {
-    val uri = providers[target] ?: throw IOException("INVALID_ARGUMENT")
     // The request must be one JSON object; the provider validates its fields.
-    JSONObject(arg)
+    val request = JSONObject(arg)
+    // Memory is reached only for the name it shares with Account (What to call you).
+    val (uri, method) = when (target) {
+      "memoryName" -> MEMORY to if (request.has("userName")) {
+        if (request.length() != 1) throw IOException("INVALID_ARGUMENT")
+        "configure"
+      } else {
+        if (request.length() != 0) throw IOException("INVALID_ARGUMENT")
+        "status"
+      }
+      else -> (providers[target] ?: throw IOException("INVALID_ARGUMENT")) to "settings"
+    }
     val response = try {
-      context.contentResolver.call(Uri.parse(uri), "settings", arg, null)
+      context.contentResolver.call(Uri.parse(uri), method, arg, null)
     } catch (_: IllegalArgumentException) {
       null
     } ?: return JSONObject().put("ok", false).put("code", "FEATURE_UNAVAILABLE").put("message", "Settings are unavailable").toString()

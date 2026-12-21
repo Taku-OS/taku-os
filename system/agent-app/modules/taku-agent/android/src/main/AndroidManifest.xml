@@ -6,6 +6,7 @@
     <!-- Settings › Voice and Keyboard use Taku Audio's and the Taku keyboard's settings owners. -->
     <provider android:authorities="org.agentos.audio.open-access" />
     <provider android:authorities="org.agentos.inputmethod.ai-replies" />
+    <provider android:authorities="org.agentos.memory.open-access" />
     <package android:name="org.agentos.audio" />
     <package android:name="org.agentos.inputmethod" />
     <intent>
