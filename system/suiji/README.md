@@ -19,13 +19,51 @@ for the separate engine build and lock process. For this lock use Kotlin
 
 ## Version 3 with engine 7
 
-These are staging builds. The Pixel v6 deployment and exact v5 rollback
+The Pixel v6 deployment and exact v5 rollback
 are in the [engine README](../audio-engine/README.md#pixel-update-and-binary-rollback-from-v5).
 The v6 field run on 21 December had 64 active, unsilenced samples over
 1,211 seconds, 28 nonempty decodes, eight blanks, no queue drops,
 exceptions, configuration failures or observed thermal deferrals.
 The checked 16 new utterances matched the journal exactly, all with
 punctuation. Chinese dictation reported available after starting its host.
+
+### Pixel v7 and journal v3 rollback
+
+The original APK backups are `before7-audio.apk` and `before7-suiji.apk`
+in system/audio-engine/out. The local rollback copies keep the installed
+version codes 7 and 3, since this phone blocks downgrades. Their manifests
+differ from the backups only in versionCode. All other payload entries and
+the signer were verified against the installed APKs.
+
+Use an unlocked, idle phone. Preserve v3 journal files privately on the
+device first because v2 can read the first four fields but drops newer
+provenance on a subsequent save. The following example assumes root adb.
+Do not copy the private journal to the workstation. Only replace the two
+packages when rollback is explicitly requested.
+
+```sh
+pixel() { "$HOME/Library/Android/sdk/platform-tools/adb" -s 48020DLAQ006XF "$@"; }
+out=system/audio-engine/out
+uri=content://org.agentos.audio.open-access
+pixel shell content call --uri content://org.agentos.suiji --method sync
+pixel shell 'cd /data/user/0/org.agentos.suiji/files && test ! -e journal-v3-backup && cp -a journal journal-v3-backup'
+# Confirm the preceding copy succeeded. Never overwrite a previous backup.
+pixel install --no-incremental -r "$out/suiji-v2-code3.apk"
+pixel shell content call --uri "$uri" --method recording/stop
+pixel shell content call --uri "$uri" --method recording/status
+# Wait for enabled=false and finishing=false so the current span is sealed.
+pixel install --no-incremental -r "$out/audio-v6-code7.apk"
+pixel shell content call --uri "$uri" --method recording/start
+# Select 开始录音 and confirm 开始 immediately on the device.
+pixel shell content call --uri "$uri" --method recording/status
+```
+
+Check recording=true and silenced=false. Restoring the old APKs does not
+merge future v2 changes back into a v3 backup. Avoid rolling back the
+journal unless necessary. Existing sealed continuous files stay under
+the same engine cap after an upgrade. Replacing a running engine interrupts
+capture and can lose its current unsealed file. On future upgrades stop
+and wait for sealing just before installing the replacement.
 
 ## Historical v4 to v5 installation, only at that revision
 
