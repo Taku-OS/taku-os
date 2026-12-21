@@ -1,6 +1,7 @@
 /* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 package com.android.systemui.taku.island
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -10,22 +11,20 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.PathParser
 import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import org.json.JSONObject
-import kotlin.math.sin
 
 /**
  * Native SystemUI Live Talk call card for `template = "call"` (Spec B 2.4 & 2.5). Zero text status:
  * mute and sharing show only as button states.
  *
- * - Expanded island (`lockScreen = false`), laid out like the iPhone's in-call Dynamic Island on the
- *   island's black card: a top row with the Bot avatar, the call's name and its running duration, and
- *   the live waveform at the right; below it the round Share screen (when supported), Mic and Hang up
- *   buttons spread across the card's width, the first under the avatar and the last at the right
- *   edge. A tap on the blank card opens the chat in full-screen Live; the grabber collapses it.
+ * - Expanded island: Bot, live waveform and the three call controls share a single glass row.
+ *   Tap the card to reopen Live or the bottom handle to collapse it.
  * - Lock screen (`lockScreen = true`), drawn like the lock screen's notification cards (Figma 979:835
  *   "Slack Card": a 24 dp rounded rect of white at 64 %, 12 dp padding, a 48 dp picture, Label/18 title
  *   over a Body/14 line): avatar, name, duration, then Mic and Hang up only (no Share, no transcript).
@@ -40,29 +39,25 @@ internal class IslandLiveCallCard(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var current: IslandActivity? = null
     private var connectedAtMs = 0L
-    private val ink = if (lockScreen) LOCK_INK else IslandStyle.TEXT_PRIMARY
-
-    private val avatar = ImageView(context).apply {
+    private val avatar = if (lockScreen) ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(if (lockScreen) 0x14000000 else IslandStyle.CHIP)
-        }
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x14000000) }
         clipToOutline = true
-    }
-
-    private val wave = LiveWaveView(context)
-    private val titleView = IslandStyle.label(context, 18f, ink, IslandStyle.medium(context)).apply { maxLines = 1 }
-    private val timerView = IslandStyle.label(context, 14f, if (lockScreen) LOCK_SECONDARY else IslandStyle.TEXT_SECONDARY).apply {
+    } else null
+    private val wave = if (lockScreen) null else LiveWaveView(context)
+    private val titleView = if (lockScreen) IslandStyle.label(context, 18f, LOCK_INK, IslandStyle.medium(context)).apply {
+        maxLines = 1
+    } else null
+    private val timerView = if (lockScreen) IslandStyle.label(context, 14f, LOCK_SECONDARY).apply {
         maxLines = 1
         fontFeatureSettings = "tnum"
-    }
+    } else null
 
     private val shareBtn = CircleCallButton(context, CircleCallButton.Kind.SHARE, lockScreen)
     private val micBtn = CircleCallButton(context, CircleCallButton.Kind.MIC, lockScreen)
     private val stopBtn = CircleCallButton(context, CircleCallButton.Kind.HANGUP, lockScreen)
 
-    /** The duration ticks once a second while the card is shown, in both forms. */
+    /** Only the lock screen draws a timer. The collapsed capsule has its own clock. */
     private val tick = object : Runnable {
         override fun run() {
             updateTimerText()
@@ -78,11 +73,12 @@ internal class IslandLiveCallCard(
         stopBtn.setOnClickListener { sendAction("live_stop") }
     }
 
-    /** One horizontal row: avatar, name over duration, and [trailing] buttons at the right. */
-    private fun infoRow(avatarDp: Int, vararg trailing: Pair<View, Int>): LinearLayout = LinearLayout(context).apply {
+    private fun buildLockScreen() {
+        val pad = dp(LOCK_PADDING_DP)
+        setPadding(pad, pad, pad, pad)
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        addView(avatar, LayoutParams(dp(avatarDp), dp(avatarDp)).apply { marginEnd = dp(INFO_GAP_DP) })
+        addView(avatar, LayoutParams(dp(LOCK_AVATAR_DP), dp(LOCK_AVATAR_DP)).apply { marginEnd = dp(12) })
         val info = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER_VERTICAL
@@ -90,32 +86,26 @@ internal class IslandLiveCallCard(
             addView(timerView)
         }
         addView(info, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        trailing.forEachIndexed { index, (view, size) ->
-            addView(view, LayoutParams(dp(size), dp(size)).apply { if (index > 0) marginStart = dp(BUTTON_GAP_DP) })
-        }
-    }
-
-    private fun buildLockScreen() {
-        setPadding(dp(LOCK_PADDING_DP), dp(LOCK_PADDING_DP), dp(LOCK_PADDING_DP), dp(LOCK_PADDING_DP))
-        addView(infoRow(LOCK_AVATAR_DP, micBtn to LOCK_BUTTON_DP, stopBtn to LOCK_BUTTON_DP),
-            LayoutParams(LayoutParams.MATCH_PARENT, dp(LOCK_AVATAR_DP)))
+        addView(micBtn, LayoutParams(dp(BUTTON_DP), dp(BUTTON_DP)))
+        addView(stopBtn, LayoutParams(dp(BUTTON_DP), dp(BUTTON_DP)).apply { marginStart = dp(12) })
     }
 
     private fun buildIsland() {
-        val pad = dp(IslandStyle.PADDING_DP)
-        setPadding(pad, pad, pad, 0)
-        // The waveform takes the iPhone card's top-right place (its info button).
-        val top = infoRow(ISLAND_AVATAR_DP)
-        top.addView(wave, LayoutParams(dp(WAVE_WIDTH_DP), dp(WAVE_HEIGHT_DP)))
-        addView(top, LayoutParams(LayoutParams.MATCH_PARENT, dp(ISLAND_AVATAR_DP)))
-
-        // The buttons spread across the card, as the iPhone's row does: first and last on the edges.
-        val buttons = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        listOf(shareBtn, micBtn, stopBtn).forEachIndexed { index, button ->
-            if (index > 0) buttons.addView(View(context), LayoutParams(0, 1, 1f))
-            buttons.addView(button, LayoutParams(dp(ISLAND_BUTTON_DP), dp(ISLAND_BUTTON_DP)))
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), 0, dp(HANDLE_AREA_DP), 0)
+            addView(BotFace(context), LayoutParams(dp(32), dp(32)))
+            addView(wave, LayoutParams(0, dp(28), 1f).apply { marginStart = dp(10) })
+            for (button in listOf(shareBtn, micBtn, stopBtn)) {
+                addView(button, LayoutParams(dp(BUTTON_DP), dp(BUTTON_DP)).apply { marginStart = dp(10) })
+            }
         }
-        addView(buttons, LayoutParams(LayoutParams.MATCH_PARENT, dp(ISLAND_BUTTON_DP)).apply { topMargin = dp(ROW_GAP_DP) })
+        addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(BUTTON_DP)).apply { topMargin = dp(HANDLE_AREA_DP) })
+        foreground = GradientDrawable().apply {
+            cornerRadius = dp(ISLAND_HEIGHT_DP / 2).toFloat()
+            setStroke(dp(1).coerceAtLeast(1), 0x29ffffff)
+        }
 
         val handleWrap = LinearLayout(context).apply {
             gravity = Gravity.CENTER
@@ -157,16 +147,15 @@ internal class IslandLiveCallCard(
         val speaking = call.optBoolean("speaking", false)
         val level = call.optDouble("level", 0.0).toFloat().coerceIn(0f, 1f)
 
-        val icon = activity.pics["taku"] ?: activity.pics[IslandActivity.APP_PIC]
-        if (icon != null) avatar.setImageIcon(icon)
-
-        titleView.text = activity.title
-        updateTimerText()
-        mainHandler.removeCallbacks(tick)
-        if (isAttachedToWindow && connectedAtMs > 0L) mainHandler.postDelayed(tick, 1_000L)
-
-        if (!lockScreen) {
-            wave.setState(level, speaking, muted)
+        if (lockScreen) {
+            avatar?.setImageIcon(activity.pics["taku"] ?: activity.pics[IslandActivity.APP_PIC])
+            titleView?.text = activity.title
+            updateTimerText()
+            mainHandler.removeCallbacks(tick)
+            if (isAttachedToWindow && connectedAtMs > 0L) mainHandler.postDelayed(tick, 1_000L)
+        } else {
+            contentDescription = activity.title
+            wave?.setState(level, speaking, muted)
             shareBtn.isEnabled = shareSupported
             shareBtn.alpha = if (shareSupported) 1f else 0.35f
             shareBtn.setInverted(sharing)
@@ -179,12 +168,12 @@ internal class IslandLiveCallCard(
     }
 
     private fun updateTimerText() {
-        timerView.text = formatDuration(connectedAtMs, System.currentTimeMillis())
+        timerView?.text = formatDuration(connectedAtMs, System.currentTimeMillis())
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (connectedAtMs > 0L) {
+        if (lockScreen && connectedAtMs > 0L) {
             mainHandler.removeCallbacks(tick)
             mainHandler.post(tick)
         }
@@ -197,13 +186,13 @@ internal class IslandLiveCallCard(
 
     fun desiredHeight(): Int = dp(
         if (lockScreen) LOCK_PADDING_DP * 2 + LOCK_AVATAR_DP
-        else IslandStyle.PADDING_DP + ISLAND_AVATAR_DP + ROW_GAP_DP + ISLAND_BUTTON_DP + HANDLE_AREA_DP)
+        else ISLAND_HEIGHT_DP)
 
     fun state(): JSONObject = JSONObject()
         .put("lockScreen", lockScreen)
         .put("connectedAt", connectedAtMs)
-        .put("title", titleView.text.toString())
-        .put("duration", timerView.text.toString())
+        .put("title", current?.title.orEmpty())
+        .put("duration", formatDuration(connectedAtMs, System.currentTimeMillis()))
         .put("muted", micBtn.inverted)
         .put("sharing", shareBtn.inverted)
 
@@ -218,15 +207,9 @@ internal class IslandLiveCallCard(
         private const val LOCK_SECONDARY = 0xa3000000.toInt()
         private const val LOCK_PADDING_DP = 12
         private const val LOCK_AVATAR_DP = 48
-        private const val LOCK_BUTTON_DP = 44
-        private const val ISLAND_AVATAR_DP = 48
-        private const val ISLAND_BUTTON_DP = 52
-        private const val INFO_GAP_DP = 12
-        private const val BUTTON_GAP_DP = 12
-        private const val ROW_GAP_DP = 16
-        private const val HANDLE_AREA_DP = 20
-        private const val WAVE_WIDTH_DP = 44
-        private const val WAVE_HEIGHT_DP = 24
+        private const val BUTTON_DP = 44
+        private const val HANDLE_AREA_DP = 14
+        private const val ISLAND_HEIGHT_DP = BUTTON_DP + 2 * HANDLE_AREA_DP
 
         /** `m:ss`, or `h:mm:ss` from an hour; `0:00` before the call connects. */
         fun formatDuration(connectedAtMs: Long, nowMs: Long): String {
@@ -239,39 +222,47 @@ internal class IslandLiveCallCard(
         }
     }
 
-    /** Compact 5-bar waveform drawn directly on Canvas; pure visual with zero text status. */
-    private class LiveWaveView(context: Context) : View(context) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.FILL
+    /** Small Taku Bot face on the expanded island, independent of the publisher app icon. */
+    private class BotFace(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        override fun onDraw(canvas: Canvas) {
+            val r = width / 2f
+            paint.color = Color.WHITE
+            canvas.drawCircle(r, r, r, paint)
+            paint.color = 0xff1b1b1b.toInt()
+            val eye = r * 0.12f
+            for (side in intArrayOf(-1, 1)) {
+                val x = r + side * r * 0.28f
+                canvas.drawRoundRect(x - eye, r * 0.76f, x + eye, r * 1.24f, eye, eye, paint)
+            }
         }
-        private var level = 0f
-        private var active = false
-        private var phase = 0f
+    }
+
+    private class LiveWaveView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        private val waveform = IslandLiveWaveform()
+        private val density = resources.displayMetrics.density
+        private var flat = false
 
         fun setState(level: Float, speaking: Boolean, muted: Boolean) {
-            this.level = if (muted && !speaking) 0f else level.coerceIn(0f, 1f)
-            this.active = speaking || (!muted && level > 0.04f)
-            phase += 0.45f
+            flat = muted && !speaking
+            waveform.sample(SystemClock.uptimeMillis(), if (flat) 0f else level)
             invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {
-            val bars = 5
-            val gap = width / (bars * 2f)
-            val barW = gap * 0.85f
-            val totalW = bars * barW + (bars - 1) * gap
-            var x = (width - totalW) * 0.5f
-            val cy = height * 0.5f
-            val weights = floatArrayOf(0.45f, 0.85f, 1.0f, 0.80f, 0.45f)
-            paint.alpha = if (active) 235 else 110
-            for (i in 0 until bars) {
-                val wobble = if (active) (0.5f + 0.5f * sin(phase + i * 0.9f)) else 0.12f
-                val amp = (0.18f + (0.25f + 0.75f * level) * wobble) * weights[i]
-                val h = (height * amp).coerceIn(barW, height * 0.86f)
-                canvas.drawRoundRect(RectF(x, cy - h * 0.5f, x + barW, cy + h * 0.5f), barW * 0.5f, barW * 0.5f, paint)
-                x += barW + gap
+            val animate = !flat && ValueAnimator.areAnimatorsEnabled()
+            val now = SystemClock.uptimeMillis()
+            val bar = 3f * minOf(density, width / 66f)
+            val span = minOf(width.toFloat(), 138f * density)
+            val step = (span - bar) / (IslandLiveWaveform.COUNT - 1)
+            val cy = height / 2f
+            for (i in 0 until IslandLiveWaveform.COUNT) {
+                val x = (width - span) / 2f + i * step
+                val h = if (flat) bar else waveform.height(i, now, animate) * height / 28f
+                canvas.drawRoundRect(x, cy - h / 2, x + bar, cy + h / 2, bar / 2, bar / 2, paint)
             }
+            if (animate && isShown && windowVisibility == VISIBLE) postInvalidateOnAnimation()
         }
     }
 
@@ -291,7 +282,6 @@ internal class IslandLiveCallCard(
             strokeJoin = Paint.Join.ROUND
             strokeWidth = resources.displayMetrics.density * 1.8f
         }
-        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
         init {
             isClickable = true
@@ -323,7 +313,6 @@ internal class IslandLiveCallCard(
                 else -> Color.WHITE
             }
             iconPaint.color = fg
-            fillPaint.color = fg
             val s = r * 0.40f
             when (kind) {
                 Kind.SHARE -> {
@@ -346,20 +335,24 @@ internal class IslandLiveCallCard(
                     }
                 }
                 Kind.HANGUP -> {
-                    // Phone receiver bar rotated down.
-                    val p = Path().apply {
-                        moveTo(cx - s * 1.05f, cy + s * 0.15f)
-                        quadTo(cx, cy - s * 0.55f, cx + s * 1.05f, cy + s * 0.15f)
-                        lineTo(cx + s * 0.85f, cy + s * 0.55f)
-                        quadTo(cx, cy + s * 0.05f, cx - s * 0.85f, cy + s * 0.55f)
-                        close()
-                    }
-                    canvas.drawPath(p, fillPaint)
+                    // Match LiveHangupIcon's 30-unit viewport centred on (12, 11).
+                    canvas.save()
+                    canvas.translate(cx, cy)
+                    canvas.scale(s / 15f, s / 15f)
+                    canvas.translate(-12f, -11f)
+                    canvas.rotate(135f, 12f, 12f)
+                    iconPaint.strokeWidth = 2.5f
+                    canvas.drawPath(phone, iconPaint)
+                    canvas.restore()
                 }
             }
         }
 
         private companion object {
+            // Lucide phone (ISC). See the source and license in system/island/README.md.
+            val phone = PathParser.createPathFromPathData(
+                "M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384"
+            )
             const val HANGUP = 0xFFF14E42.toInt()
             /** main/foreground. */
             const val FOREGROUND = 0xFF1B1B1B.toInt()
