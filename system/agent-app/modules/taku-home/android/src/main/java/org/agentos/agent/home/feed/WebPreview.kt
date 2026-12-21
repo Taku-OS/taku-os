@@ -1,5 +1,6 @@
 package org.agentos.agent.home.feed
 
+import org.agentos.agent.home.feed.CardRendererMessages.*
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -39,7 +40,7 @@ internal object WebPreview {
         val messenger = Messenger(binder)
         channel = messenger
         val message = Message.obtain().apply {
-          what = 6
+          what = PREVIEW
           if (action != null) data.putString("localAction",action.toString())
           replyTo = sink
           data.putString("json",document.toString())
@@ -59,7 +60,7 @@ internal object WebPreview {
     } catch (failure: FeedException) { throw failure }
     catch (_: Exception) { throw FeedException("INVALID_CARD","预览未通过，已保留之前的卡片") }
     finally {
-      runCatching { connection.channel?.send(Message.obtain().apply { what = 3; replyTo = sink }) }
+      runCatching { connection.channel?.send(Message.obtain().apply { what = CLOSE; replyTo = sink }) }
       context.unbindService(connection)
     }
   }

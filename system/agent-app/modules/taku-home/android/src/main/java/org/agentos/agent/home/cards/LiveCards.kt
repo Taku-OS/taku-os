@@ -73,7 +73,7 @@ internal class LiveCards(
   fun request(prompt: String, id: String?, placement: CardPlacement?, selected: String?, origin: FeedOrigin): JSONObject {
     val request = prompt.trim().also { if (it.isEmpty() || it.length > MAX_PROMPT) throw FeedException("INVALID_ARGUMENT", "prompt must contain 1 to $MAX_PROMPT characters") }
     if (repo.web.enabled && (id == null || repo.web.knows(id))) {
-      return author.request(request,id,placement ?: placementFor(request))
+      return author.request(request,id,placement ?: if (id == null) placementFor(request) else null)
     }
     val created = id == null
     val card = id ?: repo.liveBegin(request.take(TITLE), placement ?: placementFor(request) ?: CardPlacement.PAGE)

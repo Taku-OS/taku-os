@@ -484,3 +484,27 @@ The final paired layout comparison uses the generic instructions plus JSON respo
 | Full file | 584.5 / 1333 | 495 / 1350 | 390.5 / 500 |
 
 The nearest-rank p90 for a whole file is not the sum of the individual percentiles. Full-file size includes inline styles and metadata. See round30-sizes.csv and round33-sizes.csv in the local web-spikes directory. While the usage grant dialog remained open the original process IDs were unchanged and the single waiting page measured 248.9 MiB summed PSS with 822.2 MiB free and 3584.6 MiB available. gfxinfo over the entire mixed session showed 206/1880 janky Home frames and 89/74039 renderer frames. These include other work and are not swipe-only counts or compositor drops. No gesture test while owner consent is pending.
+
+### Review disposition and remaining decision gates
+
+- S1 and S2 in 029437b3, e1d2473e and 8faa98cc. Generic samples and prompts, with the regressions above. Metadata for exported adapters is shared. Private matter adapters have no public card contract.
+- S3 in 005f46c4 and ff8bce98. Shared live storage and repository lifecycle. Remaining differences include format-specific revision payloads and old web rows imported lazily. A legacy web row removed before migration may be absent from the global removed list until rewritten.
+- F1 in 005f46c4. F2 and F3 in 3def0b8c. F4 in e89b76a5. F5 in 271d9ca3. F6 in 8faa98cc and e89b76a5. F7 data-only comparison in 271d9ca3. A universal single-module replacement is unproven. Older web scripts relying on the removed time.now or data.stream convenience methods would need an edit. None of the sampled JSON-mode files used them.
+- Minor findings. The explicit Live create tool can supply feed or page. Old free-form requests without placement still use placementFor to keep the original voice and Agent interfaces working. Web edits no longer infer a move from words in the edit. Use place to move. The two APKs share Messenger constants without a new IPC framework. JSON mode and fence removal in 8faa98cc. JSON Pointer escaping and disjoint initial state names in 029437b3. Widget cleanup in ff8bce98. Keep the existing non-exported share confirmation Activity name because pending confirmations may reference its component. It rechecks revision and target before dispatch. No second confirmation screen.
+
+### Scrolling evidence from API 36, emulator 5586 only
+
+The Pixel dialog prevented swipes and additional launches. On 5586, generated magnetic heading, bill split, battery, battery plus storage, step count and shopping cards exercised the new shell. Some sources were ungranted. PSS includes Home, the renderer service and its bound WebView child. Each row uses sequential dumpsys meminfo reads and /proc/meminfo. These numbers cannot substitute for the Pixel.
+
+| Cards or transition | PSS MiB | Free MiB | Available MiB |
+|---|---:|---:|---:|
+| 0 | 194.5 | 230.4 | 1572.0 |
+| 1 | 257.6 | 203.4 | 1545.2 |
+| 3 | 256.3 | 212.3 | 1554.2 |
+| 6 | 264.2 | 218.3 | 1560.2 |
+| Pager away | 254.4 | 240.8 | 1582.7 |
+| Pager back after eight swipes | 263.5 | 213.8 | 1555.8 |
+| Feed away | 275.1 | 204.3 | 1546.6 |
+| Feed back after eight scrolls | 274.5 | 215.9 | 1558.3 |
+
+Reset gfxinfo on the emulator before each eight-gesture sequence. Pager Home 8/351 janky, p95 20 ms, renderer 21/36, p95 34 ms. Feed Home 9/405, p95 19 ms, renderer 12/20, p95 34 ms. The renderer only draws a subset of gesture frames. Do not sum denominators or interpret these as compositor drops. The isolated Chromium child changed repeatedly on pager transitions. Event logs showed “isolated not needed” reclaims. Feed scrolling preserved a child. Screenshots showed that dragging over a card scrolled the outer feed, excess white space on short pages and a dark area near the lower edge of a partly visible surface. Long clicks on the WebView are already intercepted. Standard inputs retain platform editing and keyboard focus cues. Check nested scrolling, selection, touch response, Chinese font fallback, real frame deadlines and surface recreation on the Pixel before deciding. No replacement rendering technology was started.

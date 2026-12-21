@@ -53,13 +53,13 @@ internal class TakuLivePanels(
 
   private var removed: String? = null
 
-  fun operation(verb: String, value: String): String = guarded {
+  fun operation(verb: String, value: String, placement: String? = null): String = guarded {
     val id = when (verb) {
       "create" -> null
       "undo" -> removed ?: current() ?: throw SkydiveRejected(NONE)
       else -> current() ?: throw SkydiveRejected(NONE)
     }
-    val p = JSONObject().put("verb",verb).put("id",id)
+    val p = JSONObject().put("verb",verb).put("id",id).put("placement",placement)
     when (verb) {
       "create","edit" -> p.put("request",value)
       "place" -> p.put("placement",value)

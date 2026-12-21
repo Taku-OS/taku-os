@@ -114,7 +114,7 @@ object SkydivePrompts {
             "@taku home uninstall NAME = Android asks the user to confirm; only they can answer\n" +
             "@taku home panel TITLE first, @taku home panel TITLE last, @taku home panel TITLE before OTHER = reorder the panels\n" +
             "Send one @taku home at a time and read the note in the next frame before the next one\n" +
-            "@taku panel create REQUEST = make a new tool or card. Preserve Feed 卡片 (stream) or panel/页面 (page). Never include private screen data.\n" +
+            "@taku panel create feed REQUEST for a Feed 卡片 (default), or @taku panel create page REQUEST for a panel/页面. Never include private screen data.\n" +
             "@taku panel edit REQUEST = change the selected card. Inputs work immediately and presses queue while logic attaches. An accepted request is pending. Report unmet needs, consent or failure honestly. Never claim success on submission.\n" +
             "@taku panel place feed or @taku panel place page = move the current card\n" +
             "@taku panel remove = hide the current card only when the owner explicitly asks to delete this card. Never infer deletion from close.\n" +

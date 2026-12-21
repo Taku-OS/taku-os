@@ -1,6 +1,7 @@
 package org.taku.cardrenderer;
 
 import android.app.Service;
+import static org.agentos.agent.home.feed.CardRendererMessages.*;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -36,12 +37,12 @@ public final class CardService extends Service {
         IBinder key = m.replyTo.getBinder();
         Page page = pages.get(key);
         try {
-            if ((m.what == 1 || m.what == 6) && page == null && pages.size() < 5) {
+            if ((m.what == MOUNT || m.what == PREVIEW) && page == null && pages.size() < 5) {
                 page = new Page(m.replyTo);
                 pages.put(key,page);
                 key.linkToDeath(page,0);
                 page.create(m);
-            } else if (page != null && m.what == 2 && page.port != null) {
+            } else if (page != null && m.what == MESSAGE && page.port != null) {
                 String value = m.getData().getString("json");
                 JSONObject body = new JSONObject(value);
                 if ("attach".equals(body.optString("event"))) {
@@ -50,19 +51,19 @@ public final class CardService extends Service {
                     value = body.toString();
                 }
                 page.port.postMessage(new WebMessage(value));
-            } else if (page != null && m.what == 3) page.close();
-            else if (page != null && m.what == 4) page.host.relayout(m.arg1,m.arg2);
-            else if (page != null && m.what == 7) {
+            } else if (page != null && m.what == CLOSE) page.close();
+            else if (page != null && m.what == RESIZE) page.host.relayout(m.arg1,m.arg2);
+            else if (page != null && m.what == TOUCH) {
                 MotionEvent touch = m.getData().getParcelable("touch", MotionEvent.class);
                 if (touch != null) {
                     try { page.view.dispatchTouchEvent(touch); }
                     finally { touch.recycle(); }
                 }
-            } else if (m.what == 1 || m.what == 6) reply(m.replyTo,3,null);
+            } else if (m.what == MOUNT || m.what == PREVIEW) reply(m.replyTo,CLOSE,null);
         } catch (Exception | LinkageError failure) {
             android.util.Log.w("CardSurface","Cannot create surface: "+failure.getClass().getSimpleName()+" "+failure.getStackTrace()[0]);
             if (page != null) page.close();
-            reply(m.replyTo,3,null);
+            reply(m.replyTo,CLOSE,null);
         }
         return true;
     }
@@ -125,11 +126,11 @@ public final class CardService extends Service {
             behavior = doc.isNull("script") ? null : doc.optString("script");
             Display display = getSystemService(DisplayManager.class).getDisplay(m.getData().getInt("display"));
             Context context = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION,null);
-            doc.put("preview",m.what == 6);
+            doc.put("preview",m.what == PREVIEW);
             doc.remove("localAction");
-            if (m.what == 6 && m.getData().containsKey("localAction"))
+            if (m.what == PREVIEW && m.getData().containsKey("localAction"))
                 doc.put("localAction",new JSONObject(m.getData().getString("localAction")));
-            if (m.what != 6) host = new SurfaceControlViewHost(context,display,m.getData().getBinder("token"));
+            if (m.what != PREVIEW) host = new SurfaceControlViewHost(context,display,m.getData().getBinder("token"));
             view = new WebView(context);
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) throw new IOException("Mute unavailable");
             WebViewCompat.setAudioMuted(view,true);
@@ -159,7 +160,7 @@ public final class CardService extends Service {
             view.setWebViewRenderProcessClient(new WebViewRenderProcessClient() {
                 @Override public void onRenderProcessUnresponsive(WebView v, WebViewRenderProcess process) {
                     if (closed) return;
-                    reply(client,3,null);
+                    reply(client,CLOSE,null);
                     close();
                     if (process != null) process.terminate();
                 }
@@ -172,7 +173,7 @@ public final class CardService extends Service {
                     return response == null ? denied() : response;
                 }
                 @Override public boolean onRenderProcessGone(WebView v,RenderProcessGoneDetail detail) {
-                    reply(client,3,null);
+                    reply(client,CLOSE,null);
                     close();
                     return true;
                 }
@@ -187,7 +188,7 @@ public final class CardService extends Service {
                             long now = SystemClock.elapsedRealtime();
                             if (now-rateWindow >= 1000) { rateWindow = now; messages = 0; }
                             if (data.length() > 65536 || ++messages > 160) {
-                                reply(client,3,null);
+                                reply(client,CLOSE,null);
                                 close();
                                 return;
                             }
@@ -199,16 +200,16 @@ public final class CardService extends Service {
                             if (host != null && ("ready".equals(event) || "frame".equals(event) || "attached".equals(event))) {
                                 view.postVisualStateCallback(now,new WebView.VisualStateCallback() {
                                     @Override public void onComplete(long ignored) {
-                                        if (!closed) reply(client,2,body);
+                                        if (!closed) reply(client,MESSAGE,body);
                                     }
                                 });
-                            } else reply(client,2,body);
+                            } else reply(client,MESSAGE,body);
                         }
                     });
                     view.postWebMessage(new WebMessage(doc.toString(),new WebMessagePort[]{channel[1]}),Uri.parse(origin));
                 }
             });
-            if (m.what == 6) {
+            if (m.what == PREVIEW) {
                 int width = (int)(340*getResources().getDisplayMetrics().density);
                 int height = (int)(400*getResources().getDisplayMetrics().density);
                 view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
@@ -220,7 +221,7 @@ public final class CardService extends Service {
             host.setView(view,m.arg1,m.arg2);
             Bundle surface = new Bundle();
             surface.putParcelable("surface",host.getSurfacePackage());
-            reply(client,1,surface);
+            reply(client,MOUNT,surface);
             view.loadUrl(origin+"/index.html");
         }
     }

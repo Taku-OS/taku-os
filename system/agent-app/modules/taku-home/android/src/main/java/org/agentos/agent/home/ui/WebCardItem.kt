@@ -1,5 +1,6 @@
 package org.agentos.agent.home.ui
 
+import org.agentos.agent.home.feed.CardRendererMessages.*
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -78,7 +79,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
         if (view.isFocused) view.clearFocus()
         view.requestFocus()
       }
-      send(7, touch = event)
+      send(TOUCH, touch = event)
       true
     }
     if (Build.VERSION.SDK_INT >= 34) setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
@@ -148,7 +149,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     if (!attached || inFlight != null) return
     val next = store.next(card.id,revision) ?: return
     inFlight = next.getString("eventId")
-    send(2,next)
+    send(MESSAGE,next)
   }
 
   private fun ready() {
@@ -158,9 +159,9 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
         if (visible && connection != null) when (event.optString("event")) {
           "drain" -> drain()
           "reschedule" -> if (attached) schedule()
-          "refreshRegions" -> { regions.clear(); send(2,event) }
+          "refreshRegions" -> { regions.clear(); send(MESSAGE,event) }
           "failure" -> fail(event.getString("reason"))
-          else -> send(2,event)
+          else -> send(MESSAGE,event)
         }
       }
     }
@@ -169,7 +170,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       status("attaching","正在连接操作 · 可以先按")
       if (document.isNull("script")) {
         val file = store.get(card.id)?.getJSONObject("card")
-        if (file != null && !file.isNull("script")) send(2,JSONObject().put("event","attach").put("script",file.getString("script")))
+        if (file != null && !file.isNull("script")) send(MESSAGE,JSONObject().put("event","attach").put("script",file.getString("script")))
       }
     }
   }
@@ -184,7 +185,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       val result = when (message.getString("method")) {
         "state.get" -> store.state(card.id,revision)
         "state.set" -> store.state(card.id,revision,args.getJSONObject("values"),args.getLong("version")).also {
-          post { if (endpoint === remote) send(2,JSONObject(it.toString()).put("event","state").put("input",true)) }
+          post { if (endpoint === remote) send(MESSAGE,JSONObject(it.toString()).put("event","state").put("input",true)) }
         }
         "time.schedule" -> store.timer(card.id,revision,args.getString("key"),args.getLong("at"))
         "time.cancel" -> store.timer(card.id,revision,args.getString("key"),null)
@@ -198,7 +199,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     } catch (failure: Exception) {
       out.put("ok",false).put("code",(failure as? org.agentos.agent.home.feed.FeedException)?.code ?: "DENIED")
     }
-    post { if (endpoint === remote) send(2,out) }
+    post { if (endpoint === remote) send(MESSAGE,out) }
   }
 
   private fun schedule() {
@@ -208,7 +209,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     val at = timers.getLong(key)
     clock.postDelayed({
       if (store.takeDue(card.id,revision,key,at)) {
-        send(2,JSONObject().put("event","due").put("key",key).put("at",at))
+        send(MESSAGE,JSONObject().put("event","due").put("key",key).put("at",at))
       }
       schedule()
     },(at-System.currentTimeMillis()).coerceAtLeast(0))
@@ -308,7 +309,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
   }
   override fun surfaceCreated(holder: SurfaceHolder) { made = true }
   override fun surfaceDestroyed(holder: SurfaceHolder) { made = false; stop() }
-  override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { send(4) }
+  override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { send(RESIZE) }
 
   private fun start() {
     started = SystemClock.elapsedRealtime()
@@ -342,7 +343,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     session?.cancel()
     session = null
     liveLeases.forEach { it.cancel() }
-    send(3)
+    send(CLOSE)
     incoming = null
     endpoint = null
     if (bound) context.unbindService(this)
@@ -357,7 +358,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       arg1 = surface.width
       arg2 = surface.height
       replyTo = incoming
-      if (kind == 1) {
+      if (kind == MOUNT) {
         data.putBinder("token",surface.hostToken)
         data.putInt("display",surface.display.displayId)
       }
@@ -365,7 +366,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       if (json != null) data.putString("json",json.toString())
     }
     try { remote.send(msg) } catch (_: RemoteException) {
-      if (kind != 3) post { if (endpoint === remote) rendererLost() }
+      if (kind != CLOSE) post { if (endpoint === remote) rendererLost() }
     }
   }
 
@@ -393,14 +394,14 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     incoming = Messenger(Handler(Looper.getMainLooper()) { m ->
       if (endpoint === remote && m.sendingUid == uid) runCatching {
         when (m.what) {
-          1 -> surface.setChildSurfacePackage(m.data.getParcelable("surface",SurfaceControlViewHost.SurfacePackage::class.java)!!)
-          2 -> receive(JSONObject(m.data.getString("json")!!))
+          MOUNT -> surface.setChildSurfacePackage(m.data.getParcelable("surface",SurfaceControlViewHost.SurfacePackage::class.java)!!)
+          MESSAGE -> receive(JSONObject(m.data.getString("json")!!))
           else -> rendererLost()
         }
       }.onFailure { fail("网页响应无效") }
       true
     })
-    send(1,JSONObject(document.toString()).put("initial",store.get(card.id)?.getJSONObject("state")))
+    send(MOUNT,JSONObject(document.toString()).put("initial",store.get(card.id)?.getJSONObject("state")))
   }
 
   private fun status(phase: String, label: String) {
@@ -422,7 +423,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     }
     when (message.getString("event")) {
       "region" -> regions.layout(message)
-      "refreshRegions" -> send(2,message)
+      "refreshRegions" -> send(MESSAGE,message)
       "ready" -> ready()
       "press" -> {
         if (message.getString("name") in localActions) {
@@ -452,7 +453,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
         val change = JSONObject().put(message.getString("name"),message.get("value"))
         writes.launch {
           runCatching { store.state(card.id,revision,change) }
-            .onSuccess { state -> post { if (endpoint === remote) send(2,state.put("event","state").put("input",true)) } }
+            .onSuccess { state -> post { if (endpoint === remote) send(MESSAGE,state.put("event","state").put("input",true)) } }
             .onFailure { post { if (endpoint === remote) fail("输入未保存") } }
         }
       }
@@ -542,7 +543,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       ledger.put(name,JSONObject(o.toString()).apply { remove("value") })
       store.record(card.id,revision,"ledger",ledger)
       status("needsConsent","点击管理授权 · "+awaiting.values.joinToString("、"))
-      send(2,JSONObject().put("event","observation").put("name",name).put("value",o))
+      send(MESSAGE,JSONObject().put("event","observation").put("name",name).put("value",o))
       return
     }
     awaiting.remove(name)
@@ -558,7 +559,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       labels[name] = if (id == "shortcut.result") "$label · $provider · $time" else "$label · $time"
       sourceStatus()
     }
-    send(2,JSONObject().put("event","observation").put("name",name).put("value",o))
+    send(MESSAGE,JSONObject().put("event","observation").put("name",name).put("value",o))
   }
 
   private fun sourceStatus() {

@@ -410,7 +410,7 @@ internal class AndroidSkydiveSession(
             if (body != null || away()) throw SkydiveRejected("panels can only be shaped on the phone that holds this session")
             val live = livePanels()
             when (ask) {
-                is PanelAsk.Operation -> live.operation(ask.verb, ask.value)
+                is PanelAsk.Operation -> live.operation(ask.verb, ask.value, ask.placement)
                 is PanelAsk.Write -> live.write(ask.request, ask.fresh)
                 PanelAsk.Undo -> live.undo()
                 PanelAsk.Close -> live.close()

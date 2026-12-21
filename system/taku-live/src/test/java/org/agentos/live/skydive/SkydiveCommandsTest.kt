@@ -350,7 +350,7 @@ class SkydiveCommandsTest {
     @Test
     fun `live actions explain placement and non-destructive close`() {
         val actions = SkydivePrompts.LIVE_ACTIONS
-        assertTrue(actions.contains("@taku panel create REQUEST"))
+        assertTrue(actions.contains("@taku panel create page REQUEST"))
         assertTrue(actions.contains("@taku panel edit REQUEST") && actions.contains("@taku panel remove"))
         assertTrue(actions.contains("@taku panel undo"))
         assertTrue(actions.contains("@taku panel close"))
@@ -400,6 +400,8 @@ class SkydiveCommandsTest {
         assertEquals(ScreenCommand.Panel(PanelAsk.Operation("remove")), local.parse(json("@taku panel remove")))
         assertEquals(ScreenCommand.Panel(PanelAsk.Operation("place","feed")), local.parse(json("@taku panel place feed")))
         assertEquals(ScreenCommand.Panel(PanelAsk.Operation("edit","放大时钟")), local.parse(json("@taku panel edit 放大时钟")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Operation("create","番茄钟","page")), local.parse(json("@taku panel create page 番茄钟")))
+        assertEquals(ScreenCommand.Panel(PanelAsk.Operation("create","天气","feed")), local.parse(json("@taku panel create feed 天气")))
         assertEquals(ScreenCommand.Panel(PanelAsk.Operation("create","番茄钟")), local.parse(json("@taku panel create 番茄钟")))
         assertEquals(ScreenCommand.Panel(PanelAsk.Done), local.parse(json("@taku panel Save")))
         assertEquals(ScreenCommand.Panel(PanelAsk.Undo), local.parse(json("@taku panel undo")))
