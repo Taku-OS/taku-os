@@ -143,6 +143,22 @@ public final class PhoneExecutionScreensTest {
             check(!WorkspacePolicy.isAppAllowed("com.eg.android.AlipayGphone"),"unrelated patch preserves default blocked sensitive apps");
             WorkspacePolicy.configure(new JSONObject().put("blockedPackages",new JSONArray().put(pkg(2))));
             check(WorkspacePolicy.isAppAllowed("com.eg.android.AlipayGphone")&&!WorkspacePolicy.isAppAllowed(pkg(2)),"explicit user blockedPackages patch overrides default list");
+            check(WorkspaceAccess.read(file).getJSONArray("blockedPackages").getString(0).equals(pkg(2)),
+                    "the Assistant sees the broker's explicit policy");
+            if (Files.getFileStore(directory).supportsFileAttributeView("posix")) {
+                var originalMode = Files.getPosixFilePermissions(directory);
+                try {
+                    Files.setPosixFilePermissions(directory, Set.of());
+                    if (!file.exists()) { // Root test runners may still have access.
+                        boolean denied = false;
+                        try { WorkspaceAccess.read(file); }
+                        catch (AccessDeniedException expected) { denied = true; }
+                        check(denied, "an inaccessible parent is not a missing policy");
+                    }
+                } finally {
+                    Files.setPosixFilePermissions(directory, originalMode);
+                }
+            }
             Files.writeString(file.toPath(),"{broken");
             boolean failed=false;try{WorkspacePolicy.isAppAllowed(pkg(2));}catch(Exception expected){failed=true;}
             check(failed,"corrupt policy is rejected");

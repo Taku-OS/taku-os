@@ -21,6 +21,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" system/assistant/broke
  system/assistant/broker/org/agentos/lab/PhoneSubAgents.java \
  system/assistant/broker/org/agentos/lab/PhoneExecutionScreens.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
+ system/assistant/broker/org/agentos/lab/WorkspaceAccess.java \
  system/assistant/broker/org/agentos/lab/WorkspacePolicy.java \
  system/assistant/broker/org/agentos/lab/WorkspaceAdmissions.java \
  system/assistant/broker/org/agentos/lab/WorkspaceControl.java \

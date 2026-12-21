@@ -23,6 +23,8 @@ Notebook 把用户主动保存的截图、来源和笔记放在同一个收藏�
 - [默认权限配置](default-permissions.xml) 向 Notebook 授予可撤回的照片和通知权限。定位权限由 TakuArrival 持有。[镜像校验](../../image/verify-artifacts.py) 要求整包包含 `/system_ext/app/TakuNotebook/TakuNotebook.apk` 和 `/system_ext/etc/default-permissions/taku-notebook.xml`。
 - 目前由用户从 Notebook 设置进入 Android 无障碍设置，手动开启 **Taku Notebook screenshots**。服务监听窗口变化以识别截图来源 App，负责前摄附近的跨 App 浮窗，也能在独立后台屏读取控件、派发手势以取得原帖分享链接。首启引导或镜像预配由系统负责人确认。
 - 使用 Android SDK 36、Build Tools 36.0.0 和 JDK 17+，运行 `bash system/notebook/build.sh`。默认 AOSP 测试签名仅适用于相应的开发系统。为目标 ROM 提供独立更新时，设置 `TAKU_NOTEBOOK_SIGNING_DIR` 指向受控的平台签名目录，运行 `bash system/notebook/build.sh /path/to/base-TakuNotebook.apk`。脚本在输出 `system/notebook/out/TakuNotebook.apk` 前核对包名、签名和递增的版本号。
+- 开发设备原地复验可用 `python3 scripts/push-l3-apk.py notebook --serial SERIAL --backup-dir out/notebook-backup`，保留已装 `versionCode` 和应用数据，验证签名并备份旧 APK。构建脚本通过 `TAKU_NOTEBOOK_VERSION_CODE` 接收该版本号。
+- 手动运行 `bash system/notebook/test-apk-version.sh`，检查默认版本和指定版本是否写入最终 APK。脚本在临时目录构建两次，不连接设备。
 - 原帖回链和 Agent 工具需同步更新 TakuAssistant 与 Task Broker。`bash system/assistant/build.sh` 生成 `system/assistant/out/AgentOSAssistant.apk` 和 `system/assistant/out/task-broker.jar`。系统镜像中的 Broker 安装在 `/system_ext/framework/agentos-task-broker.jar`。独立后台屏使用系统 `phone-display`。
 - Taku AI 的 [`AiPolicy`](../assistant/broker/org/agentos/lab/AiPolicy.java) 默认允许 `org.agentos.notebook`。Taku AI 总开关及已保存的 Notebook 关闭设置仍然生效。原帖查找使用支持图片的 Codex 订阅模型，或成员均为 Codex 订阅模型的路由组。优先使用 `org.agentos.notebook.image`，未配置时沿用系统读屏路由 `screen`。可单独配置 `org.agentos.notebook.filing` 负责归类。摘要使用 Notebook 图片路由。
 
@@ -50,6 +52,8 @@ Notebook 界面和 Agent 读写同一份本机收藏。先用 `taku_phone.notebo
 在 Notebook 设置中打开 **到达时提醒我**，开启系统定位和 Notebook 通知。模型识别具体地点后，Notebook 只把地点名称和原文能支持的区域提交给 Android 地点解析。地理编码结果须唯一并符合原文支持的区域。服务只返回地址时，带区域和仅用地名的两次查询须指向同一个具体街道地址。场馆、商铺和餐馆用 200 米，景点 300 米，沙滩 450 米。宽泛的地点类别和国家级意图暂不登记。
 
 手机离线或地点解析服务不可用时，收藏与其他后台任务照常保留。到达开启期间，地点查询会由后台任务重试。空结果、歧义、离线及服务不可用显示在详情和 `placeReminderIntent` 的 `resolution.status`。可用状态为 `analyzing`、`pending`、`reminders_off`、`no_specific_place`、`resolved`、`offline`、`geocoder_unavailable`、`not_found` 和 `ambiguous`。只有系统地理编码成功才会产生坐标。
+
+原文区域可以是逗号分隔的城市与行政区（如 `Paris, Île-de-France`），每一部分都须与 Android 地址中的完整区域字段匹配。美国地址允许该州的标准邮政缩写（如 `New York, NY`），不会把其他国家或其他州当作匹配。地理编码只返回道路、没有场所名称和门牌号时，仍为 `not_found`，不会仅凭道路坐标建立到达提醒。匹配规则升级会重试旧的失败缓存，已解析的提醒保持有效。
 
 Notebook 按地点去重，把最近的最多 16 个已解析地点交给 [TakuArrival](../environment-signals/arrival/README.md)。监测 23 小时有效，系统后台任务在临近到期时续期。TakuArrival 需要先观察到围栏外的定位，再观察到两次围栏内定位。启用、重启和应用更新后恢复登记，关闭或删除收藏会取消不再适用的登记。由 TakuArrival 采样和发到达事件，Notebook 按事件 ID 发布并确认，通知不会常驻。
 
