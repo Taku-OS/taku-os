@@ -161,6 +161,8 @@ internal data class RuntimeAccountStatus(
 
 internal data class RuntimeDownload(
     val state: String, val total: Long, val received: Long, val remaining: Long, val error: String, val busy: Boolean,
+    /** False while local files are still being checked: [remaining] may drop once they verify. */
+    val costConfirmed: Boolean,
 )
 
 internal data class AgentRuntimeInfo(
@@ -723,7 +725,7 @@ internal class TakuAiClient(private val context: Context) {
             capabilities = caps,
             download = o.optJSONObject("download")?.let {
                 RuntimeDownload(it.optString("state"), it.optLong("totalBytes"), it.optLong("downloadedBytes"),
-                    it.optLong("remainingBytes"), it.optString("error"), it.optBoolean("busy"))
+                    it.optLong("remainingBytes"), it.optString("error"), it.optBoolean("busy"), it.optBoolean("costConfirmed", true))
             },
             account = parseRuntimeAccount(o.optJSONObject("account") ?: JSONObject(), o.optString("id")),
         )

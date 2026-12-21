@@ -240,6 +240,44 @@ class NightlyPipelineTests(unittest.TestCase):
                 (root / "node").write_bytes(b"tampered")
                 with self.assertRaises(NP.NightlyError):
                     NP.publish_acp_downloads(r2, root)
+                (root / "node").write_bytes(b"node")
+                # Stored objects of the right length but the wrong content stop publication, reused or uploaded.
+                for name in ("node", "modules.tar.gz"):
+                    key = f"runtimes/sha256/{NP.sha256_bytes(name.encode())}/{name}"
+                    data, headers = server.objects[key]
+                    server.objects[key] = (b"X" * len(data), headers)
+                    puts = sum(method == "PUT" for method, _, _ in server.requests)
+                    with self.assertRaisesRegex(NP.NightlyError, "does not match its pin"):
+                        NP.publish_acp_downloads(r2, root)
+                    self.assertEqual(sum(method == "PUT" for method, _, _ in server.requests), puts)
+                    server.objects[key] = (data, headers)
+                NP.publish_acp_downloads(r2, root)
+        finally:
+            server.close()
+
+    def test_acp_publish_verifies_uploaded_object(self):
+        server = MockR2Server()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                rows = []
+                for name in ("node", "modules.tar.gz"):
+                    (root / name).write_bytes(name.encode())
+                    digest = NP.sha256_bytes(name.encode())
+                    rows.append(f"{name} {digest} {len(name)} {NP.DEFAULT_PUBLIC_URL}/runtimes/sha256/{digest}/{name}")
+                (root / "downloads.txt").write_text("\n".join(rows + ["claude vendor-only"]))
+                r2 = server.client()
+                original = r2.put_file
+
+                def corrupting_put(key, path, **kwargs):
+                    original(key, path, **kwargs)
+                    data, headers = server.objects[key]
+                    server.objects[key] = (b"X" * len(data), headers)
+
+                r2.put_file = corrupting_put
+                with self.assertRaisesRegex(NP.NightlyError, "does not match its pin"):
+                    NP.publish_acp_downloads(r2, root)
+                self.assertEqual(len(server.objects), 1, "publication stops at the first wrong object")
         finally:
             server.close()
 

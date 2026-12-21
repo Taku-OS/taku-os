@@ -47,16 +47,6 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean opened;
         Payload(int uid, byte[] bytes) { this.uid = uid; this.bytes = bytes; }
     }
-    /** Methods that hand out or replace a credential; trusted callers only. */
-    private static final Set<String> CREDENTIAL_METHODS = new HashSet<>(Arrays.asList("account/login/start", "jev/connect",
-            // Signing in or out moves the device's Taku Credits spending to another account.
-            "taku_account/login_password", "taku_account_login_password",
-            "taku_account/login_email_code", "taku_account_login_email_code",
-            "taku_account/login_oauth_start", "taku_account_login_oauth_start",
-            "taku_account/logout", "taku_account_logout",
-            "runtime/configure", "runtime/select", "runtime/remove",
-            "runtime/install", "runtime/install/cancel", "runtime/uninstall",
-            "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth"));
     private static final int MAX_PASSWORD_BYTES = 4096;
     @Override public boolean onCreate() {
         Context context = getContext();
@@ -141,14 +131,6 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 out.putString("result", error(code).toString());
                 return out;
             }
-        }
-        // Credentials stay with trusted callers (root, system, shell, platform-signed), whatever
-        // the Permission Center grants: a ChatGPT sign-in hands out its device code, a Jev key
-        // replaces the user's own, and a Taku sign-in or sign-out changes whose Credits the device
-        // spends, as Taku Audio refuses Fal key changes.
-        if (CREDENTIAL_METHODS.contains(method) && !trusted) {
-            out.putString("result", error("PERMISSION_DENIED").toString());
-            return out;
         }
         JSONObject management = null;
         if (method.equals("manageAssistant")) {

@@ -14,6 +14,9 @@ internal class RuntimeRegistry(
     private val runtimeRoot: File = TaskBroker.ROOT,
     private val secretRoot: File = File("/data/local/agentos/private/runtimes"),
     private val hosted: Boolean = RuntimeHostClient.enabled,
+    /** Whether the on-demand host owns [RuntimeProfile]'s files, and whether they are installed (host tests replace both). */
+    private val managed: (RuntimeProfile) -> Boolean = RuntimeHostClient::manages,
+    private val hostInstalled: (String) -> Boolean = RuntimeHostClient::installed,
 ) {
     private val configFile = File(runtimeRoot, "agent-runtime.json")
     private val threadsDir = File(runtimeRoot, "threads")
@@ -22,8 +25,10 @@ internal class RuntimeRegistry(
     fun activeRuntimeId(): String {
         val state = readState()
         val active = state.optString("active", CODEX_ID)
-        val profile = profile(active) ?: return CODEX_ID
-        return if (RuntimeHostClient.manages(profile) && !isInstalled(profile)) CODEX_ID else active
+        // The user's choice stands while its files are missing or the host does not answer: a new
+        // task then fails with a runtime error the user can repair or switch from, and is never sent
+        // to Codex, another provider and account, in its place.
+        return if (profile(active) != null) active else CODEX_ID
     }
 
     @Synchronized
@@ -67,7 +72,7 @@ internal class RuntimeRegistry(
     fun isInstalled(profile: RuntimeProfile): Boolean = when (profile.transport) {
         RuntimeProfile.TRANSPORT_CODEX -> File(profile.command).let { it.isFile && it.canExecute() }
         RuntimeProfile.TRANSPORT_ACP_STDIO ->
-            (!RuntimeHostClient.manages(profile) || RuntimeHostClient.installed(profile.id)) &&
+            (!managed(profile) || hostInstalled(profile.id)) &&
                 profile.command.isNotEmpty() && File(profile.command).let { it.isFile && it.canExecute() }
         RuntimeProfile.TRANSPORT_ACP_TCP -> profile.endpoint.isNotEmpty()
         else -> false

@@ -12,6 +12,15 @@ import android.os.Process
 import java.io.File
 import java.io.IOException
 
+/**
+ * Who may call the host: only the system server's UID (the Assistant broker), and only while
+ * the host runs as its own app UID. Root, ADB shell and apps use the broker's public entry
+ * points, which apply the Permission Center first.
+ */
+internal object RuntimeHostAccess {
+    fun allowed(callingUid: Int, myUid: Int): Boolean = callingUid == SYSTEM_UID && myUid in 10000..19999
+    private const val SYSTEM_UID = 1000
+}
 
 /** Internal, owner-only transport. Neither commands nor paths come from the requester. */
 class RuntimeHost : ContentProvider() {
@@ -27,8 +36,7 @@ class RuntimeHost : ContentProvider() {
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
-        if (Binder.getCallingUid() != Process.SYSTEM_UID || Process.myUid() !in 10000..19999)
-            throw SecurityException("PERMISSION_DENIED")
+        if (!RuntimeHostAccess.allowed(Binder.getCallingUid(), Process.myUid())) throw SecurityException("PERMISSION_DENIED")
         val id = requireNotNull(arg)
         require(id == "claude" || id == "dsh")
         val response = Bundle()

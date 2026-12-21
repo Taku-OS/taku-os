@@ -28,9 +28,14 @@ internal object RuntimeUiBridge {
         "runtime/account/auth",
     )
 
+    /**
+     * The Broker request for [method] with its validated [input], the same for the Agent / ADB
+     * path and the UI gateway (Taku Agent, Taku AI). Credentials passed as file descriptors are
+     * added by [execute].
+     */
     @JvmStatic
-    @Throws(Exception::class)
-    fun execute(method: String, input: JSONObject, extras: Bundle?): JSONObject {
+    @Throws(IOException::class)
+    fun brokerRequest(method: String, input: JSONObject): JSONObject {
         val action = when (method) {
             "runtime/list" -> {
                 PanelProtocol.exact(input, emptySet())
@@ -86,7 +91,14 @@ internal object RuntimeUiBridge {
             }
             else -> throw IOException("UNKNOWN_METHOD")
         }
-        val payload = JSONObject(input.toString()).put("op", "runtime").put("action", action)
+        return JSONObject(input.toString()).put("op", "runtime").put("action", action)
+    }
+
+    @JvmStatic
+    @Throws(Exception::class)
+    fun execute(method: String, input: JSONObject, extras: Bundle?): JSONObject {
+        val payload = brokerRequest(method, input)
+        val action = payload.getString("action")
         if (action == "configure") {
             val fromFd = AssistantAccounts.credentialText(extras)
             if (fromFd != null) {

@@ -344,7 +344,7 @@ class TakuAiActivity : Activity() {
         }
     }
 
-    private fun downloading() = runtimes?.runtimes?.any { it.download?.busy == true } == true
+    private fun downloading() = runtimes?.runtimes?.any { it.download?.busy == true || it.download?.costConfirmed == false } == true
 
     private fun schedulePollingIfNeeded() {
         main.removeCallbacks(pollRunnable)
@@ -722,11 +722,16 @@ class TakuAiActivity : Activity() {
             }
         }
         card.addView(acts)
-        if (rt.download != null && !subPending && !isActive) addDownload(card, rt)
+        if (rt.download != null && !subPending) addDownload(card, rt, isActive)
         return card
     }
 
-    private fun addDownload(card: LinearLayout, rt: AgentRuntimeInfo) {
+    /**
+     * The runtime's download: its cost, progress and actions. The selected runtime keeps its card
+     * actions when its files are missing (an update changed them, or the host did not answer):
+     * new tasks fail with a runtime error until it is installed or the user switches to Codex.
+     */
+    private fun addDownload(card: LinearLayout, rt: AgentRuntimeInfo, isActive: Boolean) {
         val d = rt.download ?: return
         fun size(bytes: Long) = android.text.format.Formatter.formatFileSize(this, bytes)
         fun change(action: String) = runMutation {
@@ -739,12 +744,20 @@ class TakuAiActivity : Activity() {
             "removing" -> "Removing…"
             "pausing" -> "Pausing…"
             "failed", "unavailable" -> TakuAiLabels.friendlyError(d.error)
-            "paused" -> "Paused · ${size(d.remaining)} left"
+            "checking" -> "Checking files on this device…"
+            "paused" -> if (d.error == "RUNTIME_COST_CHANGED") "Paused · needs ${size(d.remaining)}, more than shown before"
+                else "Paused · ${size(d.remaining)} left"
             "installed" -> ""
             else -> if (d.remaining == 0L) "Shared files ready" else "${size(d.remaining)} to download · Wi-Fi recommended"
         }
         if (summary.isNotEmpty()) card.addView(bodyNote(summary))
-        if (d.state == "unavailable" || d.state == "pausing") return
+        if (isActive && !rt.installed && d.state != "downloading" && d.state != "removing") {
+            card.addView(bodyNote("New tasks cannot start until ${rt.name} is installed. Install it, or use Codex instead."))
+            card.addView(style.button("Use Codex", compact = true) {
+                runMutation("Switched runtime to Codex") { runtimes = client.selectRuntime("codex") }
+            })
+        }
+        if (d.state == "unavailable" || d.state == "pausing" || !d.costConfirmed) return
         if (d.state == "downloading") {
             if (d.remaining == 0L) return
             card.addView(style.button("Pause", compact = true) { change("install/cancel") })
@@ -760,13 +773,13 @@ class TakuAiActivity : Activity() {
             card.addView(style.button(label, primary = true, compact = true) {
                 android.app.AlertDialog.Builder(this)
                     .setTitle("Install ${rt.name}?")
-                    .setMessage(if (d.remaining == 0L) "Use the shared files already on this device."
+                    .setMessage(if (d.remaining == 0L) "Use the verified files already on this device."
                         else "Download ${size(d.remaining)}. Wi-Fi is recommended. You can pause and resume later.")
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(label) { _, _ -> change("install") }.show()
             })
         }
-        if (rt.installed || d.state in setOf("paused", "failed")) {
+        if (!isActive && (rt.installed || d.state in setOf("paused", "failed"))) {
             card.addView(style.button("Remove download", destructive = true, compact = true) {
                 android.app.AlertDialog.Builder(this)
                     .setTitle("Remove ${rt.name}?")

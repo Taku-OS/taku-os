@@ -472,7 +472,7 @@ internal object RuntimeManager {
     @Synchronized
     private fun acquireAcp(runtimeId: String): AcpAgentRuntime {
         val profile = registry.profile(runtimeId) ?: throw IOException("RUNTIME_NOT_FOUND")
-        if (!registry.isInstalled(profile)) throw IOException("RUNTIME_NOT_INSTALLED")
+        if (!registry.isInstalled(profile)) throw IOException(missingRuntimeCode(profile))
         val existing = acpInstances[runtimeId]
         if (existing != null && existing.isReady) return existing
         val created = AcpAgentRuntime(
@@ -544,6 +544,19 @@ internal object RuntimeManager {
             code = res.optString("code"),
             url = res.optString("url"),
         )
+    }
+
+    /**
+     * Why the selected runtime cannot start: its download is not installed (Install, or Repair after
+     * an update changed its pins) or the runtime host did not answer (retry). Either way the task
+     * fails here and the selection is kept; switching to Codex is the user's choice.
+     */
+    private fun missingRuntimeCode(profile: RuntimeProfile): String {
+        if (!RuntimeHostClient.manages(profile)) return "RUNTIME_NOT_INSTALLED"
+        return when (RuntimeHostClient.status(profile.id).optString("state")) {
+            "unavailable" -> "RUNTIME_UNAVAILABLE"
+            else -> "RUNTIME_NOT_INSTALLED"
+        }
     }
 
     private fun resolveClaudeCli(): File? {

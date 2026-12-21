@@ -382,6 +382,49 @@ class R2Client:
         require(status == 200, f"R2 GET {key} returned HTTP {status}")
         return body
 
+    def object_sha256(self, key: str, max_attempts: int = 3) -> tuple[int, str] | None:
+        """Stream the stored object and return its (size, SHA-256), or None when it does not exist."""
+        canonical_uri = self._canonical_uri(key)
+        last_err: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            headers = self._signed_headers(method="GET", canonical_uri=canonical_uri, canonical_qs="",
+                                           payload_sha256=sha256_bytes(b""))
+            conn: http.client.HTTPConnection | None = None
+            try:
+                if self.use_tls:
+                    conn = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout,
+                                                       context=ssl.create_default_context())
+                else:
+                    conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+                conn.request("GET", canonical_uri, headers=headers)
+                resp = conn.getresponse()
+                if resp.status >= 500 and attempt < max_attempts:
+                    resp.read()
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
+                if resp.status == 404:
+                    return None
+                require(resp.status == 200, f"R2 GET {key} returned HTTP {resp.status}")
+                digest = hashlib.sha256()
+                size = 0
+                while chunk := resp.read(1024 * 1024):
+                    digest.update(chunk)
+                    size += len(chunk)
+                return size, digest.hexdigest()
+            except (OSError, http.client.HTTPException) as exc:
+                last_err = exc
+                if attempt < max_attempts:
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
+                raise NightlyError(f"R2 GET {key} failed: {type(exc).__name__}") from None
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+        raise NightlyError(f"R2 request failed after retries: {last_err}")
+
     def head_object(self, key: str) -> dict[str, str] | None:
         status, hdrs, _body = self._request("HEAD", key)
         if status == 404:
@@ -1318,12 +1361,15 @@ def publish_acp_downloads(r2: R2Client, stage: Path) -> None:
         size = path.stat().st_size
         key = f"runtimes/sha256/{digest}/{name}"
         require(row == f"{name} {digest} {size} {DEFAULT_PUBLIC_URL}/{key}", f"Bad ACP pin for {name}")
-        headers = r2.head_object(key)
-        if headers is None:
+        # Devices check the pinned SHA-256: hash what the store serves, reused or just uploaded.
+        # A wrong object stops publication; its immutable key must be deleted before a rerun.
+        stored = r2.object_sha256(key)
+        if stored is None:
             r2.put_file(key, path, cache_control="public, max-age=31536000, immutable")
-            headers = r2.head_object(key)
-        require(headers is not None and int(headers.get("content-length", -1)) == size,
-                f"Missing or incomplete ACP object: {name}")
+            stored = r2.object_sha256(key)
+        require(stored is not None, f"Missing ACP object: {name}")
+        require(stored == (size, digest),
+                f"ACP object {key} does not match its pin (stored {stored[0]} bytes, SHA-256 {stored[1]}); delete it and rerun")
 
 
 def build_tokay_target(
