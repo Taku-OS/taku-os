@@ -15,9 +15,14 @@ mkdir -p out
 work=$(mktemp -d out/.notebook-build.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/classes" "$work/dex"
+version_args=()
+if [ -n "${TAKU_NOTEBOOK_VERSION_CODE:-}" ]; then
+    [[ "$TAKU_NOTEBOOK_VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid Notebook versionCode' >&2; exit 2; }
+    version_args=(--replace-version --version-code "$TAKU_NOTEBOOK_VERSION_CODE")
+fi
 "$TOOLS/aapt2" compile --dir res -o "$work/resources.zip"
 "$TOOLS/aapt2" link -o "$work/unsigned.apk" -I "$ANDROID_JAR" --manifest AndroidManifest.xml -A assets \
-    --java "$work/generated" "$work/resources.zip"
+    ${version_args[@]+"${version_args[@]}"} --java "$work/generated" "$work/resources.zip"
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$work/classes" src/org/agentos/notebook/*.java \
     ../ai/client/org/agentos/ai/AiClient.java ../ai/client/org/agentos/ai/NotebookSocialSource.java \
     "$work/generated/org/agentos/notebook/R.java"
