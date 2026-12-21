@@ -1,0 +1,104 @@
+package org.agentos.suiji
+
+import android.content.*
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.net.Uri
+import android.os.Binder
+import android.os.Bundle
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+
+/** Same unlocked journal and engine commands as the activity. No transcript in errors or logs. */
+class JournalProvider : ContentProvider() {
+    override fun onCreate() = true
+
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        val ctx = requireNotNull(context)
+        val uid = Binder.getCallingUid()
+        val identity = Binder.clearCallingIdentity()
+        val reply = try {
+            val trusted = uid in listOf(0,1000,2000,android.os.Process.myUid()) ||
+                ctx.packageManager.checkSignatures(uid,1000) == PackageManager.SIGNATURE_MATCH
+            if (!trusted) {
+                runCatching {
+                    ctx.contentResolver.call(Uri.parse("content://org.agentos.assistant.permissions"),"check",
+                        JSONObject().put("uid",uid).put("scope","taku.control").toString(),null)
+                }
+                throw Failure("PERMISSION_DENIED")
+            }
+            if (!ctx.unlocked()) throw Failure("UNLOCK_REQUIRED")
+            val result = execute(ctx,method,JSONObject(arg ?: "{}"))
+            if (!ctx.unlocked()) throw Failure("UNLOCK_REQUIRED")
+            JSONObject().put("ok",true).put("result",result)
+        } catch (e: Exception) {
+            JSONObject().put("ok",false).put("code",when(e) {
+                is Failure -> e.code
+                is IllegalArgumentException, is org.json.JSONException, is java.time.DateTimeException -> "INVALID_ARGUMENT"
+                else -> "UNAVAILABLE"
+            })
+        } finally { Binder.restoreCallingIdentity(identity) }
+        return Bundle().apply { putString("result",reply.toString()) }
+    }
+
+    private fun execute(ctx: Context, method: String, args: JSONObject): Any {
+        val db = ctx.store()
+        val engine = Engine(ctx)
+        val offset = args.optInt("offset",0)
+        require(offset >= 0)
+        val date = args.optString("date").takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) } ?: LocalDate.now()
+        return when (method) {
+            "help" -> "status, sync, days, day(date,offset), lines(date,start,offset), search(q), start, pause, resume, stop"
+            "status","start","pause","resume","stop" -> {
+                val s = engine.status(method)
+                JSONObject().put("enabled",s.enabled).put("paused",s.paused).put("recording",s.recording)
+                    .put("call",s.call).put("rms",s.rms).put("bytes",db.bytes()).put("audioHours",24)
+                    .put("textRetention","indefinite").put("screen",screen).put("playing",playing).put("positionMs",position)
+            }
+            "sync" -> { engine.sync(true); db.days().size }
+            "days" -> JSONArray(db.days().map { it.toString() })
+            "day" -> {
+                val d = db.read(date)
+                JSONObject().put("talks",JSONArray(d.talks.drop(offset).take(100).map {
+                    JSONObject().put("start",it.start).put("end",it.end).put("call",it.call)
+                        .put("title",it.note.title).put("gist",it.note.gist).put("citations",JSONArray(it.note.citations))
+                        .put("fragment",it.fragment).put("lines",it.lines.size)
+                })).put("gaps",JSONArray(d.gaps(System.currentTimeMillis()).map {
+                    JSONArray(listOf(it.start,it.end,it.reason))
+                })).put("count",d.cards.size).put("spokenMs",d.spoken)
+            }
+            "lines" -> {
+                val day = db.read(date)
+                val start = args.getLong("start")
+                val talk = day.talks.find { it.start == start } ?: throw Failure("NOT_FOUND")
+                JSONArray(talk.lines.drop(offset).take(100).map {
+                    JSONObject().put("text",it.text).put("start",it.start).put("end",it.end)
+                        .put("segmentId",day.segment(it)?.id ?: JSONObject.NULL)
+                })
+            }
+            "search" -> JSONArray(db.search(args.getString("q")).map {
+                JSONObject().put("date",it.date.toString()).put("start",it.talk.start).put("index",it.index)
+                    .put("text",it.talk.lines[it.index].text)
+            })
+            else -> throw Failure("UNSUPPORTED_OPERATION")
+        }
+    }
+
+    companion object {
+        @Volatile var screen = "closed"
+        @Volatile var playing = false
+        @Volatile var position = 0
+    }
+
+    override fun getType(uri: Uri) = "application/json"
+    override fun query(uri: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, s: String?, a: Array<out String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, s: String?, a: Array<out String>?) = 0
+}
+
+fun Journal.segment(line: Line): Segment? {
+    if (date != LocalDate.now() || System.currentTimeMillis()-line.start >= DAY) return null
+    return segments.firstOrNull { it.call == line.call && line.start >= it.start && line.start < it.end }
+}
