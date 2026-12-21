@@ -40,6 +40,8 @@ const pages = {
 const pollMs = 3000;
 const toastMs = 3000;
 
+export type SettingsPosition = {stack: PageRef[]; offsets: Map<number, number | 'end'>};
+
 export interface SettingsAppProps {
   language: Language;
   call: Gateway;
@@ -57,7 +59,8 @@ export interface SettingsAppProps {
    */
   focused?: boolean;
   /** Opens another screen of the app. */
-  route: (path: string) => void;
+  route: (path: string, position: SettingsPosition) => void;
+  offsets?: Map<number, number | 'end'>;
   /** The web catalog: no native views, no gateway. */
   preview?: boolean;
   /** The web catalog's fixed appearance; on a device Settings follows Settings → Appearance → Theme. */
@@ -73,7 +76,7 @@ export function SettingsApp(props: SettingsAppProps) {
   return <TakuThemeProvider appearance={props.appearance ?? appearance}><SettingsFrame {...props} /></TakuThemeProvider>;
 }
 
-function SettingsFrame({language, call, device, permissions: givenPermissions, initial, onExit, route, preview = false, focused = true}: SettingsAppProps) {
+function SettingsFrame({language, call, device, permissions: givenPermissions, initial, onExit, route, offsets, preview = false, focused = true}: SettingsAppProps) {
   const [fonts, fontError] = useTakuFonts();
   const {colors, scheme} = useTakuTheme();
   const insets = useSafeAreaInsets();
@@ -82,7 +85,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
     [call, givenPermissions]);
   const accountText = useMemo(() => accountTextFor(language), [language]);
   const [stack, setStack] = useState<PageRef[]>(initial.length ? initial : [{name: 'home'}]);
-  const [scrollMemory] = useState(() => new Map<number, number>());
+  const [scrollMemory] = useState(() => new Map<number, number | 'end'>(offsets));
   const [system, setSystem] = useState<SystemAiState | null>(null);
   const [systemFailed, setSystemFailed] = useState(false);
   const [toastState, setToastState] = useState<{message: string; tone: ToastTone; action?: ToastAction; id: number} | null>(null);
@@ -131,7 +134,8 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
   }, [back, focused]);
 
   const value = useMemo<SettingsContextValue>(() => ({
-    language, t, accountText, call, device, permissions, route, system, systemFailed, refreshSystem, preview, back,
+    language, t, accountText, call, device, permissions, system, systemFailed, refreshSystem, preview, back,
+    route: path => route(path, {stack, offsets: new Map(scrollMemory)}),
     depth: stack.length - 1, scrollMemory,
     push: page => setStack(current => {
       // A page opened afresh starts at its top.
@@ -139,7 +143,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
       return [...current, page];
     }),
     toast: (message, tone = 'success', action) => setToastState({message, tone, action, id: Date.now()}),
-  }), [accountText, back, call, device, language, permissions, preview, refreshSystem, route, scrollMemory, stack.length, system, systemFailed, t]);
+  }), [accountText, back, call, device, language, permissions, preview, refreshSystem, route, scrollMemory, stack, system, systemFailed, t]);
 
   const Current = pages[top.name] ?? HomePage;
   const ready = (fonts || fontError) && (system || systemFailed);

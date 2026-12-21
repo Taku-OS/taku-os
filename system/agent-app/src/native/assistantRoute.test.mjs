@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import {redirectSystemPath} from './assistantRoute.ts';
 
 const open = (path, initial = true) => redirectSystemPath({path, initial});
@@ -51,4 +52,18 @@ test('other assistant links keep their own destinations and validated parameters
   const management = `section=queue&threadId=${threadId}&taskId=42`;
   assert.equal(open(`taku-agent:///assistant-management?${management}`), `/assistant-management?${management}`);
   assert.equal(open('taku-agent:///assistant-management?threadId=invalid&taskId=1%2f2'), '/assistant-management');
+});
+
+test('the direct Audio entry and the Assistant launcher accept the same repeatable Settings links', () => {
+  const entry = readFileSync(new URL('../../modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/SystemAiEntryActivity.kt', import.meta.url), 'utf8');
+  const launcher = readFileSync(new URL('../../../assistant/src/org/agentos/assistant/AgentFrontendLauncher.kt', import.meta.url), 'utf8');
+  const sections = source => [...source.match(/sections = setOf\(([^)]+)\)/i)[1].matchAll(/"([^"]+)"/g)].map(match => match[1]).sort();
+  assert.deepEqual(sections(entry), sections(launcher));
+  assert.match(entry, /appendQueryParameter\("open", [^)]*elapsedRealtime/);
+  for (const section of sections(entry)) {
+    for (const nonce of [1001, 1002]) {
+      const path = `/system-ai?section=${section}&open=${nonce}`;
+      assert.equal(open('taku-agent://' + path, false), path);
+    }
+  }
 });

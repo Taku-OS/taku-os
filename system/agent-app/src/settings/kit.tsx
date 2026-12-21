@@ -8,7 +8,7 @@
  * (`holdSecureScreen`) does not cover.
  */
 import React, {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import {BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, useWindowDimensions} from 'react-native';
+import {BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {
   BottomSheet, Button, Header, ListGroup, ListRow, Scrim, SmoothSurface, TakuText, Toast, overColor, radius, size, space,
@@ -22,7 +22,7 @@ import type {AppPermissionsRepository} from '../model/appPermissions';
 import type {AccountText} from '../i18n/accounts';
 import type {Language} from '../i18n';
 import type {SettingsText, SettingsTextKey} from '../i18n/settings';
-import type {SystemAiState} from './model';
+import {settingsScrollPosition, type SystemAiState} from './model';
 
 export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'models' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge'
   | 'voice' | 'voiceInput' | 'translation' | 'reading' | 'audioStatus' | 'keyboard' | 'appAccess' | 'appDetail' | 'workspaces' | 'workspace';
@@ -52,7 +52,7 @@ export interface SettingsContextValue {
   preview: boolean;
   /** The open page's place in the stack, and each place's last scroll offset: Back returns to where the parent was. */
   depth: number;
-  scrollMemory: Map<number, number>;
+  scrollMemory: Map<number, number | 'end'>;
 }
 
 export const SettingsContext = createContext<SettingsContextValue | null>(null);
@@ -149,19 +149,31 @@ export function Page({title, children, footer}: {title: string; children: ReactN
   const insets = useSafeAreaInsets();
   const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
   // Where this page was when a page opened over it; restored once its content is tall enough again.
-  const restore = useRef(scrollMemory.get(depth) ?? 0);
+  const [target] = useState(() => scrollMemory.get(depth) ?? 0);
+  const restoring = useRef(target !== 0);
+  // A fast fling can settle between two onScroll callbacks. Save its final offset as well.
+  const saveScroll = ({nativeEvent: event}: NativeSyntheticEvent<NativeScrollEvent>) => {
+    // Programmatic scrolls while skeletons are visible must not replace the user's target.
+    if (restoring.current) return;
+    scrollMemory.set(depth, settingsScrollPosition(event.contentOffset.y, event.contentSize.height, event.layoutMeasurement.height));
+  };
+  const restoreScroll = () => {
+    if (!restoring.current) return;
+    // Resolve the bottom against the native view after layout, including asynchronous rows.
+    requestAnimationFrame(() => {
+      if (!restoring.current) return;
+      if (target === 'end') scroller.current?.scrollToEnd({animated: false});
+      else scroller.current?.scrollTo({y: target, animated: false});
+    });
+  };
   return (
     <View style={{flex: 1, backgroundColor: colors.backgrounds.primary, paddingTop: insets.top}}>
       <Header title={title} leading={{icon: 'chevronLeft', accessibilityLabel: t('back'), onPress: back}} />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{flex: 1}}>
-        <ScrollView ref={scroller} keyboardShouldPersistTaps="handled" scrollEventThrottle={100}
-          onScroll={event => scrollMemory.set(depth, event.nativeEvent.contentOffset.y)}
-          onContentSizeChange={(_, height) => {
-            if (restore.current > 0 && height > restore.current) {
-              scroller.current?.scrollTo({y: restore.current, animated: false});
-              restore.current = 0;
-            }
-          }}
+        <ScrollView ref={scroller} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
+          onScroll={saveScroll} onScrollEndDrag={saveScroll} onMomentumScrollEnd={saveScroll}
+          onScrollBeginDrag={() => { restoring.current = false; }}
+          onLayout={restoreScroll} onContentSizeChange={restoreScroll}
           contentContainerStyle={{paddingHorizontal: space.standard, paddingTop: space.small, paddingBottom: insets.bottom + space.large, gap: space.section}}>
           {children}
           {footer}

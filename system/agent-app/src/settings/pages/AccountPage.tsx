@@ -15,12 +15,14 @@ export function AccountPage({params}: {params: Record<string, string>}) {
   const {t, accountText, call, push, back, refreshSystem} = useSettings();
   const {run} = useOperation();
   const fromConnectors = params.from === 'connectors';
+  const voiceFirst = params.from === 'translation';
   const runtimes = useGatewayRead<RuntimeList>('runtime/list', {}, {intervalMs: 2000,
     follow: list => list.runtimes.some(runtime => runtimeStatus(runtime, t).signingIn)});
   const agy = useGatewayRead<AgyStatus>('accounts/agyRead');
   const agySummary = agy.value ? agyView(agy.value) : null;
 
   return <Page title={t('accountName')}>
+    {voiceFirst ? <AudioKeys /> : null}
     <TakuCreditsAccount fromConnectors={fromConnectors} onChanged={refreshSystem} onSignedIn={() => { if (fromConnectors) back(); }} />
     <ProfileName />
     <NotedGroup title={t('groupRuntimes')} note={t('runtimeChooseInModels')}>
@@ -38,6 +40,6 @@ export function AccountPage({params}: {params: Record<string, string>}) {
         onPress={() => void run(async () => { await call('openMagpieManagement'); }, problem => failureText(problem, t))} />
     </ListGroup>
     <OpenRouterKeys onChanged={refreshSystem} />
-    <AudioKeys />
+    {!voiceFirst ? <AudioKeys /> : null}
   </Page>;
 }

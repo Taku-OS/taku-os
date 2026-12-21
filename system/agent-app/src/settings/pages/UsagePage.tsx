@@ -2,7 +2,7 @@ import React from 'react';
 import {EmptyState, ListGroup, ListRow, Meter, SkeletonRow} from '../../design-system';
 import {NotedGroup, Page, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {limitWindows, planName, tokenRows, windowLabel, type Limits} from '../model';
+import {limitWindows, chatGptAccountPage, planName, tokenRows, windowLabel, type Limits} from '../model';
 
 const accountTypes: Record<string, string> = {chatgpt: 'ChatGPT', apiKey: 'API key', apikey: 'API key'};
 
@@ -35,7 +35,7 @@ export function UsagePage() {
     </ListGroup>
     <NotedGroup title={t('groupLimits')} note={t('limitsOther')}>
       {!limits.value && !limits.failed ? <><SkeletonRow note /><SkeletonRow note /></>
-        : signedOut ? <ListRow label={t('limitsSignIn')} note={t('limitsSignInNote')} onPress={() => push({name: 'account'})} />
+        : signedOut ? <ListRow label={t('limitsSignIn')} note={t('limitsSignInNote')} onPress={() => push(chatGptAccountPage)} />
           : limits.value?.limitsError || limits.failed ? <ListRow type="info" label={t('noLimits')} note={t('limitsUnavailable')} noteTone="destructive" />
           : windows.length ? windows.map(window => <Meter key={window.id} label={windowLabel(window, t)}
             value={t('usedPercent', {n: Math.round(window.usedPercent ?? 0)})} fraction={(window.usedPercent ?? 0) / 100}

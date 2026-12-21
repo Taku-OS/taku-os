@@ -5,7 +5,7 @@ import {hasSettingsText} from '../../i18n/settings';
 import {NotedGroup, Page, SelectSheet, useOperation, useSettings, type SelectOption} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {
-  CODEX, bindingView, boundGroup, compatible, directCredential, featureScenes, groupName, membersLine, modelName, sceneName,
+  CODEX, bindingView, boundGroup, chatGptAccountPage, compatible, directCredential, featureScenes, groupName, membersLine, modelName, sceneName,
   type Connection, type RuntimeAccount, type RuntimeList,
 } from '../model';
 
@@ -78,7 +78,7 @@ export function ModelsPage() {
     const signedIn = chatGpt.value?.connected ?? system.connected;
     assistantOptions.push({key: 'openai', label: t('chatGptSubscription'), note: signedIn ? t('chatGptSubscriptionNote') : t('chatGptSignInFirst'),
       selected: system.assistantMode === 'openai' && !gemini?.active, next: true,
-      onSelect: () => { if (signedIn) openModels('openai'); else { setSheet(null); push({name: 'account'}); } }});
+      onSelect: () => { if (signedIn) openModels('openai'); else { setSheet(null); push(chatGptAccountPage); } }});
     if (gemini && (gemini.canUse || gemini.active || gemini.canSignIn)) assistantOptions.push({key: 'gemini', label: t('geminiOption'),
       note: gemini.canSignIn ? t('geminiSignInFirst') : t('geminiOptionNote'), selected: gemini.active, next: true,
       onSelect: () => { if (gemini.canSignIn) { setSheet(null); push({name: 'gemini'}); } else openModels('gemini'); }});

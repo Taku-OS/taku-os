@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
   bindingView, callReason, callSections, compatible, directCredential, groupName, initials, limitWindows, modelName, move,
-  officialPage, readingLanguages, runtimeStatus, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
+  officialPage, readingLanguages, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
@@ -147,4 +147,11 @@ test('local reading lists every language the phone has voices for, with the engi
     {language: 'zh-CN', voiceId: 'zh-CN-local-20', speed: 1.25, saved: true},
   ]);
   assert.deepEqual(readingLanguages({reading: {}, localVoices: []}), []);
+});
+
+test('Settings preserves the bottom across a list reload, without snapping a partial scroll to the end', () => {
+  assert.equal(settingsScrollPosition(0, 600, 800), 0);
+  assert.equal(settingsScrollPosition(-10, 1200, 800), 0);
+  assert.equal(settingsScrollPosition(225, 1200, 800), 225);
+  assert.equal(settingsScrollPosition(399.7, 1200, 800), 'end');
 });

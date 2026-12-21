@@ -272,7 +272,8 @@ export function TranslationPage({params}: {params: Record<string, string>}) {
   const otherRunning = active && state.session.page !== (call ? 'call' : 'video');
   // fal models need the fal key: say so before starting, with the way to Account › API keys.
   const needsFal = falProfiles.has(page.profileId) || call && falProfiles.has(page.outgoingProfileId ?? '');
-  const missingKey = needsFal && audio.snapshot !== null && !audio.snapshot.fal.configured;
+  const keyUnknown = needsFal && (audio.failed || !audio.snapshot);
+  const missingKey = needsFal && !audio.failed && audio.snapshot?.fal.configured === false;
   const start = () => { setAttempted(true); send({action: 'startTranslation', page: call ? 'call' : 'video'}); };
   const ended = attempted && !active && state.session.status ? state.session.status : '';
 
@@ -300,9 +301,10 @@ export function TranslationPage({params}: {params: Record<string, string>}) {
       <ListRow type="info" label={active ? (otherRunning ? t('sessionOtherPage') : state.session.status || title) : t('sessionIdle')}
         status={active ? {tone: 'active', label: t('on')} : undefined} />
       {active ? <ListRow type="destructive" label={t('stopTranslation')} disabled={busy} onPress={() => send({action: 'stopTranslation'})} />
-        : <ListRow type="action" label={call ? t('startCall') : t('startVideo')} disabled={busy || missingKey} onPress={start} />}
+        : <ListRow type="action" label={call ? t('startCall') : t('startVideo')} disabled={busy || keyUnknown || missingKey} onPress={start} />}
+      {!active && needsFal && audio.failed ? <ListRow label={t('retry')} note={t('featureUnavailable')} onPress={audio.read} /> : null}
       {!active && missingKey ? <ListRow label={t('addFalKey')} note={t('error.PROVIDER_NOT_CONFIGURED')} noteTone="destructive"
-        onPress={() => push({name: 'account'})} /> : null}
+        onPress={() => push({name: 'account', params: {from: 'translation'}})} /> : null}
       {state.overlay.permitted ? <ListRow type="toggle" label={t('floatingEntry')} note={t('floatingEntryNote')} selected={state.overlay.enabled} disabled={busy}
         onValueChange={enabled => send({action: 'setTranslationOverlay', enabled})} />
         : <ListRow type="external" label={t('overlayPermission')} note={t('overlayPermissionNote')}
@@ -335,7 +337,8 @@ export function ReadingPage() {
     {languages.map(settings => {
       const language = settings.language;
       return <ListGroup key={language} title={label(t, `language.${language}`, language)}>
-        <ListRow label={t('readingVoice')} value={voiceLabel(settings.voiceId)} note={settings.saved ? undefined : t('readingDefault')}
+        {/* Local voices may differ only by the last digit. Let the full name wrap. */}
+        <ListRow label={t('readingVoice')} note={voiceLabel(settings.voiceId)} value={settings.saved ? undefined : t('readingDefault')}
           disabled={busy} onPress={() => setSheet({language, kind: 'voice'})} />
         <ListRow label={t('readingSpeed')} value={`${settings.speed}×`} disabled={busy} onPress={() => setSheet({language, kind: 'speed'})} />
         {settings.saved ? <ListRow type="action" label={t('useDefaults')} disabled={busy} onPress={() => apply({action: 'resetReading', language})} /> : null}

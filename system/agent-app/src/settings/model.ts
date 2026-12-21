@@ -72,6 +72,7 @@ export type AgentRuntime = {
 export type RuntimeList = {active: string; runtimes: AgentRuntime[]};
 
 export const CODEX = 'codex';
+export const chatGptAccountPage: PageRef = {name: 'runtime', params: {id: CODEX}};
 
 /** The model-group features the Models page lists. The main assistant and Jev have their own rows. */
 export const featureScenes = ['ime.vision', 'screen', 'memory.text', 'org.agentos.assistant.text'] as const;
@@ -266,6 +267,11 @@ export function move<T>(items: T[], index: number, delta: number): T[] {
 export function initials(name: string): string {
   const letters = name.replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean).map(part => part[0]);
   return (letters.slice(0, 2).join('') || 'T').toUpperCase();
+}
+
+/** Remember the bottom edge independently of row heights while rows are still loading. */
+export function settingsScrollPosition(y: number, height: number, viewport: number): number | 'end' {
+  return y > 0 && height > viewport && y + viewport >= height - 1 ? 'end' : Math.max(0, y);
 }
 
 /** Deep-link sections (`/system-ai?section=…`, kept for native callers) and the page each opens. */

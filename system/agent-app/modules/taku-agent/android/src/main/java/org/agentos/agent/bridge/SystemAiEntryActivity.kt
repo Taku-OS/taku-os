@@ -8,15 +8,18 @@ import android.widget.Toast
 
 /**
  * The Settings tile and `org.agentos.action.AI_SETTINGS`. A caller may name one page of the
- * settings in the `section` extra: `connection`, `account`, `usage`, `jev` or `routing`. It
- * opens the Settings of Taku Agent (TAKU-581), the only settings screen for Taku AI.
+ * Taku Agent settings in the `section` extra.
  */
 class SystemAiEntryActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     val section = intent?.getStringExtra("section")?.takeIf { it in SECTIONS }
     try {
-      startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("taku-agent:///system-ai" + (section?.let { "?section=$it" } ?: "")))
+      // Audio and the launcher target this activity directly, bypassing Assistant's launcher.
+      val uri = Uri.parse("taku-agent:///system-ai").buildUpon()
+      section?.let { uri.appendQueryParameter("section", it) }
+      uri.appendQueryParameter("open", android.os.SystemClock.elapsedRealtime().toString())
+      startActivity(Intent(Intent.ACTION_VIEW, uri.build())
         .setClassName(packageName, "$packageName.MainActivity")
         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     } catch (_: android.content.ActivityNotFoundException) {
@@ -26,6 +29,6 @@ class SystemAiEntryActivity : Activity() {
   }
 
   private companion object {
-    val SECTIONS = setOf("connection", "account", "usage", "jev", "routing", "voice", "voice-input", "video-translation", "call-translation", "reading", "audio-status", "keyboard")
+    val SECTIONS = setOf("taku", "connection", "account", "usage", "jev", "routing", "voice", "voice-input", "video-translation", "call-translation", "reading", "audio-status", "keyboard", "app-access", "workspaces")
   }
 }

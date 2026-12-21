@@ -257,7 +257,11 @@ class TakuAgentModule : Module() {
     content.addView(observer, ViewGroup.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT))
   }
 
+  private val BACKDROP_FLAGS = WindowManager.LayoutParams.FLAG_BLUR_BEHIND or WindowManager.LayoutParams.FLAG_DIM_BEHIND
+
   private class Backdrop(val sigmaDp: Double, val tint: Int, val fallback: Int) {
+    var originalFlags = 0
+    var originalDim = 0f
     var listener: Consumer<Boolean>? = null
     /** Where [listener] is registered; unregistering must not depend on the current activity. */
     var windowManager: android.view.WindowManager? = null
@@ -267,7 +271,12 @@ class TakuAgentModule : Module() {
   private fun releaseBackdrop(previous: Backdrop?) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       previous?.listener?.let { listener -> previous.windowManager?.removeCrossWindowBlurEnabledListener(listener) }
-      previous?.activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+      previous?.activity?.window?.let { window ->
+        window.attributes = window.attributes.apply {
+          flags = (flags and BACKDROP_FLAGS.inv()) or previous.originalFlags
+          dimAmount = previous.originalDim
+        }
+      }
     }
     previous?.activity?.window?.setBackgroundDrawableResource(R.color.taku_conversation_background)
     previous?.listener = null
@@ -311,7 +320,11 @@ class TakuAgentModule : Module() {
     // The blur belongs behind the task. A window background blur samples black during
     // task-only capture and bakes opaque grey into the saved light snapshot (#308).
     window.attributes = window.attributes.apply {
-      flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+      next.originalFlags = flags and BACKDROP_FLAGS
+      next.originalDim = dimAmount
+      // On Android 17 a zero-alpha task dim layer may be culled even with a blur radius.
+      flags = flags or BACKDROP_FLAGS
+      dimAmount = 0.01f
       blurBehindRadius = radius
     }
     val listener = Consumer<Boolean> { enabled ->
