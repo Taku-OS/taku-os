@@ -104,14 +104,14 @@ class FeedRepository private constructor(context: Context, private val sources: 
       preferences = store.restore(published)
       eventHead = store.head()
       // A live card that no longer reads is left in its row and out of the Feed, instead of taking the Feed with it.
-      for ((id, json) in store.liveCards()) runCatching { LiveCard.parse(id, json) }
+      for ((id, json) in store.liveCards()) if (!web.knows(id)) runCatching { LiveCard.parse(id, json) }
         .onSuccess { live[id] = it }.onFailure { Log.e(TAG, "live card $id does not read", it) }
       pageOrder = store.pageOrder()
       if (sources.isEmpty()) {
         // Push-only live Feed: retire legacy sample preferences without touching published cards.
         val next = preferences.copy(
-          pins = preferences.pins.filter { it in published || it in live },
-          removed = LinkedHashSet(preferences.removed.filter { it in published || it in live }), defaultsApplied = true,
+          pins = preferences.pins.filter { it in published || it in live || web.knows(it) },
+          removed = LinkedHashSet(preferences.removed.filter { it in published || it in live || web.knows(it) }), defaultsApplied = true,
         )
         store.applyDefaults(next)
         preferences = next

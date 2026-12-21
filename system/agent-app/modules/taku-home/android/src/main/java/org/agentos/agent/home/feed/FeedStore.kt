@@ -156,6 +156,26 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
     it.getLong(0)
   }
 
+  internal fun writeLive(card: FeedCardWrite.Live) {
+    val db = writableDatabase
+    if (card.json == null) {
+      db.delete("live_cards", "id = ?", arrayOf(card.id))
+      db.delete("card_states", "id = ?", arrayOf(card.id))
+    } else {
+      val values = ContentValues().apply { put("json", card.json) }
+      if (db.update("live_cards", values, "id = ?", arrayOf(card.id)) == 0) {
+        values.put("id", card.id)
+        db.insertOrThrow("live_cards", null, values)
+      }
+    }
+  }
+
+  internal fun writeState(card: FeedCardWrite.State) {
+    writableDatabase.insertWithOnConflict("card_states", null, ContentValues().apply {
+      put("id", card.id); put("json", card.json); put("revision", card.revision)
+    }, SQLiteDatabase.CONFLICT_REPLACE)
+  }
+
   fun commit(event: FeedEvent, preferences: FeedPreferences? = null, cards: FeedCardWrite? = null, also: FeedCardWrite? = null): FeedCursor {
     try {
       val db = writableDatabase
@@ -170,19 +190,8 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
             db.delete("live_cards", null, null)
             db.delete("card_states", null, null)
           }
-          is FeedCardWrite.Live -> if (cards.json == null) {
-            db.delete("live_cards", "id = ?", arrayOf(cards.id))
-            db.delete("card_states", "id = ?", arrayOf(cards.id))
-          } else {
-            val values = ContentValues().apply { put("json", cards.json) }
-            if (db.update("live_cards", values, "id = ?", arrayOf(cards.id)) == 0) {
-              values.put("id", cards.id)
-              db.insertOrThrow("live_cards", null, values)
-            }
-          }
-          is FeedCardWrite.State -> db.insertWithOnConflict("card_states", null, ContentValues().apply {
-            put("id", cards.id); put("json", cards.json); put("revision", cards.revision)
-          }, SQLiteDatabase.CONFLICT_REPLACE)
+          is FeedCardWrite.Live -> writeLive(cards)
+          is FeedCardWrite.State -> writeState(cards)
         }
         if (preferences != null) putMeta(db, "preferences", preferences.json().toString())
         sequence = append(db, event, epoch)

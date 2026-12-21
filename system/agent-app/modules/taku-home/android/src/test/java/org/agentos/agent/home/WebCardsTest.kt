@@ -140,4 +140,32 @@ class WebCardsTest {
     web.timer(id,revision,"one",null)
     assertFalse(web.takeDue(id,revision,"one",3L))
   }
+
+  @Test fun stateWritesLeaveLiveDocumentAloneAndUnmountEndsReady() {
+    val created = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)))
+    assertEquals("submitted",created.getString("status"))
+    val id = created.getString("id")
+    val rev = created.getString("revision")
+    val raw = store.liveCards().single { it.first == id }.second
+    assertFalse(JSONObject(raw).has("state"))
+    web.state(id,rev,JSONObject().put("input","text"),0)
+    assertEquals(raw,store.liveCards().single { it.first == id }.second)
+    assertEquals(1L,store.state(id)!!.second)
+    val mount = web.mount(id,rev) {}
+    web.record(id,rev,"status",JSONObject().put("phase","ready"))
+    mount.close()
+    assertEquals("unmounted",web.get(id)!!.getJSONObject("status").getString("phase"))
+    val restored = WebCards(RuntimeEnvironment.getApplication(),store) {}
+    assertEquals("text",restored.state(id,rev).getJSONObject("values").getString("input"))
+  }
+
+  @Test fun rejectedEffectsCanRetryTheSameRequest() {
+    val denied = JSONObject(doc)
+    denied.getJSONObject("actions").getJSONObject("add").put("capability","pay")
+    val id = web.call("feed/skeleton",JSONObject().put("skeleton",denied)).getString("id")
+    repeat(2) {
+      val request = JSONObject().put("actionId","add").put("requestId","same")
+      assertEquals("CONFIRMATION_REQUIRED",assertThrows(FeedException::class.java) { web.action(id,request) }.code)
+    }
+  }
 }

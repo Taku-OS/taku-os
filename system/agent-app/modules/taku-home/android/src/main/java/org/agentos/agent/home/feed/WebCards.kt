@@ -17,29 +17,55 @@ internal class WebCards(
   private val changed: () -> Unit,
 ) {
   @Volatile var onReceipt: ((String,String)->Unit)? = null
+  private val legacyRows = mutableSetOf<String>()
   private val rows = LinkedHashMap<String,JSONObject>()
   private val db get() = store.writableDatabase
   @Volatile var enabled = false
     private set
 
   init {
-    db.rawQuery("SELECT id,json FROM web_cards ORDER BY rowid",null).use { cur ->
+    // Import the earlier separate rows on first write. Current live rows always win.
+    db.rawQuery("SELECT id,json FROM web_cards WHERE id NOT IN (SELECT id FROM live_cards) ORDER BY rowid",null).use { cur ->
       while (cur.moveToNext()) {
         val id = cur.getString(0)
         runCatching {
           val row = JSONObject(cur.getString(1))
-          if (id == MODE) enabled = row.getBoolean("enabled") else rows[id] = row
+          if (id == MODE) enabled = row.getBoolean("enabled") else { legacyRows += id; rows[id] = row }
         }
       }
     }
+    for ((id,text) in store.liveCards()) {
+      val row = runCatching { JSONObject(text) }.getOrNull() ?: continue
+      if (row.optJSONObject("card")?.optString("format") != "taku-web-1") continue
+      store.state(id)?.let { (json,version) -> row.put("state",JSONObject(json)).put("stateRevision",version) }
+      rows[id] = row
+    }
+    for (row in rows.values) row.remove("status")
   }
 
   private fun save(id: String, obj: JSONObject) {
-    val text = obj.toString()
+    if (id == MODE) {
+      db.insertWithOnConflict("web_cards",null,ContentValues().apply {
+        put("id",id); put("json",obj.toString())
+      },SQLiteDatabase.CONFLICT_REPLACE)
+      enabled = obj.getBoolean("enabled")
+      return
+    }
+    val persisted = JSONObject(obj.toString())
+    persisted.remove("state")
+    persisted.remove("stateRevision")
+    persisted.remove("status")
+    val text = persisted.toString()
     if (text.toByteArray().size > 768*1024) throw FeedException("TOO_LARGE","卡片及历史记录过大")
-    val values = ContentValues().apply { put("id",id); put("json",text) }
-    if (db.update("web_cards",values,"id=?",arrayOf(id)) == 0) db.insertOrThrow("web_cards",null,values)
-    if (id == MODE) enabled = obj.getBoolean("enabled") else rows[id] = obj
+    db.beginTransaction()
+    try {
+      store.writeLive(FeedCardWrite.Live(id,text))
+      store.writeState(FeedCardWrite.State(id,obj.getJSONObject("state").toString(),obj.optLong("stateRevision")))
+      db.delete("web_cards","id=?",arrayOf(id))
+      db.setTransactionSuccessful()
+    } finally { db.endTransaction() }
+    legacyRows.remove(id)
+    rows[id] = obj
   }
 
   @Synchronized fun projection(): List<FeedCard> = if (!enabled) emptyList() else rows.values.filterNot { it.optBoolean("removed") }.map { row ->
@@ -59,7 +85,8 @@ internal class WebCards(
   @Synchronized fun record(id: String, revision: String, field: String, value: JSONObject) {
     val row = get(id) ?: return
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision) return
-    save(id,row.put(field,value))
+    row.put(field,JSONObject(value.toString()))
+    if (field == "status") rows[id] = row else save(id,row)
     if (field == "status" || field == "ledger") acknowledge(id,row)
   }
 
@@ -130,7 +157,15 @@ internal class WebCards(
   @Synchronized fun mount(id: String, revision: String, callback: (JSONObject)->Unit): AutoCloseable {
     val slot = Pair(revision,callback)
     mounted[id] = slot
-    return AutoCloseable { synchronized(this) { if (mounted.remove(id,slot) && selected == id) selected = null } }
+    return AutoCloseable {
+      synchronized(this) {
+        if (mounted.remove(id,slot)) {
+          if (selected == id) selected = null
+          rows[id]?.takeIf { it.optString("revision") == revision }
+            ?.put("status",JSONObject().put("phase","unmounted").put("message","未在屏幕上显示"))
+        }
+      }
+    }
   }
   @Synchronized fun signal(id: String, revision: String, event: JSONObject) {
     if (!enabled || rows[id]?.optString("revision") != revision) return
@@ -163,15 +198,20 @@ internal class WebCards(
   fun reveal(id: String) = org.agentos.agent.home.assistant.TakuLivePanels.opener(context)(id)
 
   @Synchronized fun state(id: String, rev: String, values: JSONObject? = null, version: Long? = null): JSONObject {
-    val row = get(id) ?: missing()
+    val row = rows[id] ?: missing()
     if (!enabled || row.optBoolean("removed") || row.getString("revision") != rev) throw FeedException("CONFLICT","卡片已更改")
-    val data = row.getJSONObject("state")
+    val data = JSONObject(row.getJSONObject("state").toString())
     if (values != null) {
       if (version != null && row.optLong("stateRevision") != version) throw FeedException("CONFLICT","数据已更改")
       values.keys().forEach { data.put(it,values.get(it)) }
       require(data.toString().toByteArray().size <= 65536)
-      row.put("stateRevision",row.optLong("stateRevision")+1)
-      save(id,row)
+      val next = row.optLong("stateRevision")+1
+      if (id in legacyRows) {
+        save(id,JSONObject(row.toString()).put("state",data).put("stateRevision",next))
+      } else {
+        store.writeState(FeedCardWrite.State(id,data.toString(),next))
+      }
+      row.put("state",data).put("stateRevision",next)
     }
     return JSONObject().put("values",data).put("version",row.optLong("stateRevision"))
   }
@@ -201,6 +241,8 @@ internal class WebCards(
     save(id,row)
     return true
   }
+
+  private val launching = mutableSetOf<Pair<String,String>>()
 
   fun action(id: String, p: JSONObject, rev: String? = null): JSONObject {
     val row = get(id) ?: missing()
@@ -251,14 +293,18 @@ internal class WebCards(
       if (!enabled || latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
       if (latest.optJSONArray("completed")?.strings()?.contains(eventId) == true)
         return JSONObject().put("eventId",eventId).put("status","alreadyRequested")
-      rememberEvent(id,latest,eventId)
+      if (!launching.add(id to eventId)) throw FeedException("BUSY","正在请求操作")
     }
-    val result = if (capability == "send") {
-      Intent.ShareText(args.getString("package"),args.getString("text"))
-      FeedActions.confirmWebShare(context,id,current,name,eventId)
+    try {
+      val result = if (capability == "send") {
+        Intent.ShareText(args.getString("package"),args.getString("text"))
+        FeedActions.confirmWebShare(context,id,current,name,eventId)
+      } else FeedActions.web(context,capability,args)
+      synchronized(this) { get(id)?.let { rememberEvent(id,it,eventId) } }
+      return result.put("eventId",eventId)
+    } finally {
+      synchronized(this) { launching.remove(id to eventId) }
     }
-      else FeedActions.web(context,capability,args)
-    return result.put("eventId",eventId)
   }
 
   private fun rememberEvent(id: String,row: JSONObject,token: String) {
@@ -325,7 +371,7 @@ internal class WebCards(
             it.put("request",progress[id])
           }
         }
-        if (create && old != null) throw FeedException("CONFLICT","卡片已存在")
+        if (create && (old != null || store.liveCards().any { it.first == id })) throw FeedException("CONFLICT","卡片已存在")
         val row = old ?: JSONObject().put("id",id).put("created",System.currentTimeMillis()).put("placement","page")
         if (p.has("base") && p.getString("base") != row.optString("revision")) throw FeedException("CONFLICT","卡片已更改")
         when (method) {
@@ -429,7 +475,7 @@ internal class WebCards(
         save(id,row)
         if (author != null) progress[id]?.put("revision",row.getString("revision"))
         JSONObject().put("id",id).put("revision",row.getString("revision")).put("placement",row.getString("placement"))
-          .put("status","applied").put("changed",JSONArray(changedFields)).put("unmet",row.getJSONObject("card").getJSONArray("unmet"))
+          .put("status",if (method == "feed/skeleton") "submitted" else "applied").put("changed",JSONArray(changedFields)).put("unmet",row.getJSONObject("card").getJSONArray("unmet"))
       }
     }
     changed()

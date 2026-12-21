@@ -164,14 +164,17 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     }
   }
 
-  private fun bridge(message: JSONObject) {
+  // Keep input, state RPCs and dependent presses in port order off the UI thread.
+  private val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+  private fun bridge(message: JSONObject, remote: Messenger) {
     val out = JSONObject().put("id",message.getString("id"))
     val args = message.getJSONObject("params")
     try {
       val result = when (message.getString("method")) {
         "state.get" -> store.state(card.id,revision)
         "state.set" -> store.state(card.id,revision,args.getJSONObject("values"),args.getLong("version")).also {
-          send(2,JSONObject(it.toString()).put("event","state").put("input",true))
+          post { if (endpoint === remote) send(2,JSONObject(it.toString()).put("event","state").put("input",true)) }
         }
         "time.now" -> JSONObject().put("unixMs",System.currentTimeMillis()).put("elapsedMs",SystemClock.elapsedRealtime())
           .put("zone",java.util.TimeZone.getDefault().id)
@@ -187,7 +190,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     } catch (failure: Exception) {
       out.put("ok",false).put("code",(failure as? org.agentos.agent.home.feed.FeedException)?.code ?: "DENIED")
     }
-    send(2,out)
+    post { if (endpoint === remote) send(2,out) }
   }
 
   private fun schedule() {
@@ -369,14 +372,23 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private fun fail(reason: String) = status("failed","未连接：$reason")
 
   private fun receive(message: JSONObject) {
-    if (message.has("method")) return bridge(message)
+    val remote = endpoint ?: return
+    if (message.has("method")) {
+      writes.launch {
+        runCatching { bridge(message,remote) }.onFailure { post { if (endpoint === remote) fail("网页请求无效") } }
+      }
+      return
+    }
     when (message.getString("event")) {
       "region" -> regions.layout(message)
       "refreshRegions" -> send(2,message)
       "ready" -> ready()
       "press" -> {
         if (message.getString("name") in localActions) {
-          store.action(card.id,JSONObject().put("actionId",message.getString("name")),revision)
+          writes.launch {
+            runCatching { store.action(card.id,JSONObject().put("actionId",message.getString("name")),revision) }
+              .onFailure { post { if (endpoint === remote) fail("操作执行失败") } }
+          }
           if (!attached && message.getString("name") in expected) status("attaching","已记住操作 · 正在连接")
         }
       }
@@ -396,8 +408,12 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       }
       "error" -> fail("网页内容或脚本无效")
       "input" -> {
-        val state = store.state(card.id,revision,JSONObject().put(message.getString("name"),message.get("value")))
-        send(2,state.put("event","state").put("input",true))
+        val change = JSONObject().put(message.getString("name"),message.get("value"))
+        writes.launch {
+          runCatching { store.state(card.id,revision,change) }
+            .onSuccess { state -> post { if (endpoint === remote) send(2,state.put("event","state").put("input",true)) } }
+            .onFailure { post { if (endpoint === remote) fail("输入未保存") } }
+        }
       }
       "frame" -> {
         val name = message.getString("name")
