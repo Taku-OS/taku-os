@@ -66,6 +66,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     ? "UI_INSPECT_UNAVAILABLE" : "SOURCE_UNAVAILABLE").toString());
             return out;
         }
+        if (AppBudgetAccess.OWNER_QUERY.equals(method))
+            return AppBudgetAccess.ownerPolicy(caller, getCallingPackage());
         if ("live/cleanupDeletedThread".equals(method)) {
             // Private acknowledgement to the root Broker's durable removal worker.
             if (caller != 0) {
@@ -124,7 +126,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 method.startsWith("runtime/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
                 method.startsWith("connectors/") || method.startsWith("taku_service/") || method.startsWith("events/") ||
-                method.equals("nativeContentWellbeing") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
+                method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
             if (code != null) {
@@ -215,7 +217,13 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     RuntimeUiBridge.redactChallenges(result);
                 }
             }
-            else if (method.equals("nativeContentWellbeing")) result = ContentBudgetManager.execute(context, input);
+            else if (method.equals("nativeContentWellbeing")) {
+                // Unlike owner-only conversation data, usage belongs to the active Android user.
+                if (!AppPermissionCatalog.isSystemOrShellUid(caller)
+                        && !android.os.UserHandle.getUserHandleForUid(caller).equals(android.os.Process.myUserHandle()))
+                    throw new SecurityException("USAGE_CURRENT_USER_ONLY");
+                result = ContentBudgetManager.execute(context, input);
+            }
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
@@ -300,7 +308,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 // A granted third-party app sees sign-in progress, not the one-time code or its page.
                 result = AssistantAccounts.command(context, method, input, extras, agent);
             }
-            else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, trusted);
+            else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, trusted, null, context);
             else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, management, extras);
             else if (method.equals("readTaskDetail")) {
                 String taskId = AgentGatewayProtocol.request(method, arg).getString("taskId");

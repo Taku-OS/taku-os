@@ -1,5 +1,8 @@
 {
+ "bash system/assistant/test-app-budget-approval-host.sh": 1.7,
+ "bash system/assistant/test-content-wellbeing-host.sh": 3.0,
  "bash system/island/test.sh": 10.6,
+ "bash system/notebook/test-place-locality-host.sh": 1.5,
  "bash system/proactivity/test.sh": 2.2,
  "bash system/surfaces/test.sh": 2.5,
  "bash system/web-preview/tests/host.sh": 20.9,

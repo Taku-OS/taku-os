@@ -9,6 +9,7 @@ device), then binds the build identity and OTA baseline into the receipt.
 import datetime,hashlib,io,json,pathlib,runpy,ssl,struct,sys,tempfile,zipfile
 REPOSITORY=pathlib.Path(__file__).resolve().parents[1]
 device_gate=runpy.run_path(str(REPOSITORY/'image/devices/tokay/verify-device-artifacts.py'),run_name='tokay_device_gate')
+board_config_gate=runpy.run_path(str(REPOSITORY/'image/devices/tokay/board_config.py'),run_name='tokay_board_config_gate')
 core_gate=runpy.run_path(str(REPOSITORY/'image/core/verify-core-artifacts.py'),run_name='core_gate')
 EXPECTED_ANDROID_RELEASE='17'
 EXPECTED_ANDROID_SDK='37'
@@ -143,6 +144,21 @@ with zipfile.ZipFile(packages[0]) as archive:
         if entry not in names:raise SystemExit('Missing OTA baseline metadata: '+entry)
     misc_info=properties('META/misc_info.txt')
     if misc_info.get('ab_update')!='true':raise SystemExit('Target-files is not an A/B update baseline')
+    try:
+        board_config_evidence=board_config_gate['verify_target_files_misc_info'](misc_info)
+    except ValueError as error:
+        raise SystemExit(str(error))
+    partition_layout=dict(board_config_evidence)
+    if 'META/dynamic_partitions_info.txt' in names:
+        import mixed_build as _mixed_build
+        try:
+            _tokay_pack=_mixed_build.load_device('tokay')
+            _,_dyn_total,_dyn_limit,_factory_super=_mixed_build.dynamic_layout(archive,misc_info,_tokay_pack)
+            partition_layout['expandedDynamicBytes']=_dyn_total
+            partition_layout['dynamicErrorLimitBytes']=_dyn_limit
+            partition_layout['factorySuper']=_factory_super
+        except ValueError as error:
+            raise SystemExit(str(error))
     ab_partitions=archive.read('META/ab_partitions.txt').decode().split()
     if not ab_partitions:raise SystemExit('Empty OTA baseline A/B partition list')
     metadata_hashes={entry:hashlib.sha256(archive.read(entry)).hexdigest() for entry in required_metadata}
@@ -399,6 +415,7 @@ if release_variant_evidence:
     state['releaseVariant']=release_variant_evidence['variant']
 receipt['coreVerification']=core_integration
 receipt['deviceVerification']=device_integration
+receipt['partitionLayout']=partition_layout
 receipt_path=results/'baseline-receipt.json'
 receipt_bytes=(json.dumps(receipt,indent=2)+'\n').encode()
 temporary=receipt_path.with_suffix('.tmp');temporary.write_bytes(receipt_bytes);temporary.replace(receipt_path)

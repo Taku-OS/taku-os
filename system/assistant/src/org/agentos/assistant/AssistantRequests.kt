@@ -57,6 +57,7 @@ internal object AssistantRequests {
         extras: Bundle?,
         trusted: Boolean,
         uiContext: Context? = null,
+        displayContext: Context? = uiContext,
     ): JSONObject {
         val fields = when (method) {
             "requests/list" -> setOf("threadId")
@@ -79,7 +80,10 @@ internal object AssistantRequests {
         // cancelling it over OpenAccess would decline the user's card on their behalf.
         if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
         return when (method) {
-            "requests/read" -> form(request)
+            "requests/read" -> {
+                displayContext?.let { AppBudgetApproval.localize(it, request.method, request.params) }
+                form(request)
+            }
             "requests/submit" -> {
                 // A phone question or approval requires an explicit response.
                 if (request.isPhoneCard) throw IOException("INVALID_ARGUMENT")

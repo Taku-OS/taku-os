@@ -8,11 +8,11 @@ public final class ContentWellbeingPolicy {
         return in!=null && "evaluate".equals(in.optString("action"));
     }
     public static void gate(String mode, boolean confirmed) {
-        if("readOnly".equals(mode)) throw new SecurityException("CONTENT_BUDGET_READ_ONLY");
+        if(!"ask".equals(mode) && !"full".equals(mode)) throw new SecurityException("CONTENT_BUDGET_READ_ONLY");
         if(!confirmed) throw new SecurityException("CONTENT_BUDGET_CONFIRMATION_REQUIRED");
     }
     public static JSONObject budget(JSONObject in) throws Exception {
-        return new JSONObject().put("packageName",ContentSignals.pkg(in))
+        return new JSONObject().put("packageName",ContentSignals.usagePackage(in))
             .put("dailyLimitMinutes",ContentSignals.number(in,"dailyLimitMinutes",1,1440))
             .put("warnAtPercent",in.has("warnAtPercent")?ContentSignals.number(in,"warnAtPercent",1,99):80);
     }

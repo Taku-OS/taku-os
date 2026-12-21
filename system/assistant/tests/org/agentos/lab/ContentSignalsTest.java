@@ -16,7 +16,7 @@ public final class ContentSignalsTest {
     static JSONObject usage() throws Exception {return new JSONObject().put("packageName",PKG).put("from",NOW-600_000).put("to",NOW).put("foregroundMs",300_000).put("sessionMs",120_000).put("coverage","lower_bound");}
     static JSONObject budget() throws Exception {return new JSONObject().put("packageName",PKG).put("usage",usage()).put("policy",new JSONObject().put("userRuleRef","user-rule:1").put("windowBudgetMs",300_000));}
     public static void main(String[] args) throws Exception {
-        windows(); entities(); budgets();
+        windows(); entities(); usagePackages(); budgets();
         System.out.println("ContentSignalsTest: "+checks+" checks passed");
     }
     static void windows() {
@@ -49,6 +49,17 @@ public final class ContentSignalsTest {
         entities.getJSONObject(0).put("label","sample").put("type","person_location_guess");rejects(()->ContentSignals.entities(in,NOW));
         rejects(()->ContentSignals.evidence(proof("stale").put("observedAt",NOW-8*ContentSignals.DAY),NOW,ContentSignals.DAY));
         rejects(()->ContentSignals.evidence(proof("future").put("observedAt",NOW+1),NOW,ContentSignals.DAY));
+    }
+    static void usagePackages() throws Exception {
+        for (String pkg : new String[]{"com.zhiliaoapp.musically", "com.google.android.youtube", "com.twitter.android",
+                "com.whatsapp", "com.reddit.frontpage", "com.spotify.music", "net.Example.App_v2"}) {
+            JSONObject in=new JSONObject().put("packageName",pkg).put("entities",new JSONArray());
+            check(pkg.equals(ContentSignals.usagePackage(in)),"exact package preserved for "+pkg);
+            rejects(()->ContentSignals.entities(in,NOW));
+        }
+        for (Object pkg : new Object[]{123,"android","com."," .com.test","com.X; x","com..app","com.foo/bar",
+                "com.1foo","com._abc","pkg.test\n","com."+"x".repeat(117)})
+            rejects(()->ContentSignals.usagePackage(new JSONObject().put("packageName",pkg)));
     }
     static void budgets() throws Exception {
         JSONObject in=budget(),out=ContentSignals.budget(in,NOW);check(out.getJSONArray("reasons").length()==1,"threshold equality triggers the budget");

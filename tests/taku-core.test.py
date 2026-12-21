@@ -207,7 +207,7 @@ class TakuCoreTest(unittest.TestCase):
             (modules / 'x86.node').write_bytes(elf + b'\x3e\0')
             (modules / 'arm.node').write_bytes(elf + b'\xb7\0')
 
-            rom['stage_nodes'](root, root)
+            rom['stage_nodes'](root, root, required_natives=('node_modules/arm.node',))
             with tarfile.open(root / 'modules.tar.gz') as archive:
                 names = archive.getnames()
                 self.assertCountEqual(names, [*rom['REQUIRED'], 'node_modules/arm.node',

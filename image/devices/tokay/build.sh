@@ -112,6 +112,7 @@ personal='TAKU_PREINSTALL_PERSONAL_PROXY := true'
 if personal not in s:s=s.replace(line,personal+'\n'+line)
 if p.read_text()!=s:p.write_text(s)
 PY
+    python3 /taku/image/devices/tokay/board_config.py apply --source-root /src
     updater_integrator=/taku/image/apply-updater-patches.py
     if [ -f /taku/image/product-branding.json ]; then
         updater_integrator=/taku/image/apply-product-branding.py
@@ -131,6 +132,7 @@ if [[ "${1:-}" = "--incremental" || "${1:-}" = "--updater-only" || "${1:-}" = "-
 elif [[ "${1:-}" = "--resume" || "${1:-}" = "--verify-only" ]]; then
     phase resume-check
     python3 /taku/image/resume-check.py
+    python3 /taku/image/devices/tokay/board_config.py verify-source --source-root /src
     python3 /taku/image/ime_signer.py verify-source --source-root /src --results-dir /results
     integrate_pixel_camera --verify-only
     python3 /taku/image/core/integrate.py --source-root /src --results-dir /results --verify-only
@@ -262,10 +264,20 @@ release_vars=()
 # Values as Kati resolved them (WITH_AVB included), not this script's own exports.
 for name in TARGET_BUILD_VARIANT TAKU_RELEASE_VARIANT PRODUCT_NOT_DEBUGGABLE_IN_USERDEBUG WITH_ADB_INSECURE \
         WITH_AVB BOARD_AVB_ENABLE BOARD_AVB_MAKE_VBMETA_IMAGE_ARGS; do
-    release_vars+=(--var "$name=$(get_build_var "$name")")
+    val=$(get_build_var "$name") || { echo "get_build_var $name failed" >&2; exit 1; }
+    release_vars+=(--var "$name=$val")
 done
 python3 /taku/image/release_variant.py check-build-vars --hardened "$TAKU_RELEASE_HARDENED" \
     --build-variant "$variant" "${release_vars[@]}" --output /results/release-variant.json
+board_vars=()
+for name in WITHOUT_RESERVED_SIZE BOARD_PRODUCTIMAGE_PARTITION_RESERVED_SIZE \
+        BOARD_SYSTEMIMAGE_PARTITION_RESERVED_SIZE BOARD_SYSTEM_EXTIMAGE_PARTITION_RESERVED_SIZE \
+        BOARD_SUPER_PARTITION_SIZE BOARD_SUPER_PARTITION_ERROR_LIMIT; do
+    val=$(get_build_var "$name") || { echo "get_build_var $name failed" >&2; exit 1; }
+    board_vars+=(--var "$name=$val")
+done
+python3 /taku/image/devices/tokay/board_config.py check-build-vars \
+    "${board_vars[@]}" --output /results/tokay-board-config.json
 phase compile
 # Android envsetup functions intentionally use optional, unset shell variables.
 # Binfmt's Rosetta interpreter can be outside the container mount namespace.
