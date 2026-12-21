@@ -42,7 +42,7 @@ class CardTasksTest {
     forget()
     repo = FeedRepository.get(RuntimeEnvironment.getApplication())
     id = repo.liveBegin("咖啡", CardPlacement.FEED)
-    repo.liveDraft(id, JSONObject(CARD), listOf("一鍵點咖啡"), FeedOrigin.GUI)
+    repo.liveSkeleton(id, JSONObject(CARD), listOf("一鍵點咖啡"), FeedOrigin.GUI)
   }
 
   @After fun forget() {

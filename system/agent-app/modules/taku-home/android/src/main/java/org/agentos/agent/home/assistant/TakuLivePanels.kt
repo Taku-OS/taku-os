@@ -28,7 +28,7 @@ internal class TakuLivePanels(
   /** The card whose page the user is looking at, or null. */
   private val shown: () -> String? = { PanelNavigation.state.value.let { now -> now.selectedPanelId?.takeIf { it in now.visible } } },
 ) {
-  /** What this session shaped: finalised when it ends instead of after the wait. */
+  /** Sessions accelerate any pending work on the cards they touched. */
   private val shaped = LinkedHashSet<String>()
 
   init {
@@ -44,7 +44,7 @@ internal class TakuLivePanels(
       open(current)
       return@guarded "Moved the card to ${destination.wire}."
     }
-    val id = cards.draft(request, current, null, null, FeedOrigin.GUI).getString("id")
+    val id = cards.request(request, current, null, null, FeedOrigin.GUI).getString("id")
     shaped += id
     if (current == null || destination != null) open(id)
     "Making the card in ${repo.card(id)?.placement?.wire}. Inputs work on arrival. Presses wait for logic. Wait for the user."
@@ -85,7 +85,7 @@ internal class TakuLivePanels(
     return "The panel ${moved.pin.label} is now " + (before?.let { "before ${it.pin.label}." } ?: "the last one.")
   }
 
-  /** The session is over. The cards stay; what is still a draft is finalised now. */
+  /** Start any outstanding attachments before releasing the session. */
   fun shut() {
     cards.listener = null
     cards.settle(shaped, FeedOrigin.GUI)
@@ -100,7 +100,6 @@ internal class TakuLivePanels(
       ?: shaped.lastOrNull { repo.card(it)?.placement == CardPlacement.FEED && !repo.isRemoved(it) }
   }
 
-  private fun title(id: String) = repo.card(id)?.pin?.label.orEmpty()
 
   private inline fun guarded(run: () -> String): String = try { run() } catch (refused: FeedException) {
     throw SkydiveRejected(when (refused.code) {

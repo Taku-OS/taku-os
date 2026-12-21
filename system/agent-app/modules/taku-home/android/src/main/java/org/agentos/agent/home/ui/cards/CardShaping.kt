@@ -89,7 +89,7 @@ internal class CardShaping(private val context: Context, private val repo: FeedR
   }
 
   /** There is something to undo for [id]. */
-  fun canUndo(id: String): Boolean = repo.live(id)?.let { CardMenus.canUndo(it.writing, it.drafts.size, it.formal != null) } == true
+  fun canUndo(id: String): Boolean = repo.live(id)?.let { CardMenus.canUndo(it.writing, it.versions.size, it.ready != null) } == true
 
   fun change(id: String) {
     expanded = false
@@ -110,7 +110,7 @@ internal class CardShaping(private val context: Context, private val repo: FeedR
   fun submit(text: String): String? {
     val open = prompt ?: return null
     return try {
-      val answer = cards.draft(text, open.cardId, null, null, FeedOrigin.GUI)
+      val answer = cards.request(text, open.cardId, null, null, FeedOrigin.GUI)
       if (answer.optBoolean("created")) {
         val id = answer.getString("id")
         awaited = id
@@ -138,7 +138,7 @@ internal class CardShaping(private val context: Context, private val repo: FeedR
 
   fun finalize(id: String) {
     expanded = false
-    attempt { cards.finalize(id, FeedOrigin.GUI) }
+    attempt { cards.hydrate(id, FeedOrigin.GUI) }
   }
 
   fun place(id: String, placement: CardPlacement) {

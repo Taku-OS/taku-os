@@ -5,7 +5,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.agentos.agent.home.cards.CardModel
 import org.agentos.agent.home.cards.LiveCards
@@ -31,7 +30,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.IOException
 
-/** Drafts, finalising and card state, against the real repository and its database. Models are stand-ins. */
+/** Skeletons, hydration and card state, against the real repository and its database. Models are stand-ins. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
@@ -39,10 +38,17 @@ class LiveCardsTest {
   private lateinit var repo: FeedRepository
   private val asked = ArrayList<String>()
   private val told = ArrayList<String>()
-  private var draft: suspend (String) -> String = { counter("乾杯計數") }
-  private var final: suspend (String) -> String = { counter("乾杯計數", step = 1) }
-  private var valid = true
-  private var fallback: CardModel? = null
+  private val skeleton = """{"summary":"Count","root":"r","elements":{
+    "r":{"type":"Column","props":{},"children":["count","add","clear","amount"]},
+    "count":{"type":"Text","props":{"text":"0"}},
+    "add":{"type":"Button","props":{"label":"+"},"intent":"increment"},
+    "clear":{"type":"Button","props":{"label":"Reset"},"intent":"reset"},
+    "amount":{"type":"NumberInput","props":{"label":"Amount","value":1}}}}"""
+  private val lead = """{"state":{"ui":{"count":0}},"bindings":{"count":{"text":{"${'$'}template":"${'$'}{/ui/count}"}}},"actions":{"add":{"type":"local","do":[{"set":"/ui/count","to":{"${'$'}add":[{"${'$'}state":"/ui/count"},{"${'$'}state":"/ui/amount"}]}}]}}}"""
+  private val rest = """{"actions":{"clear":{"type":"local","do":[{"set":"/ui/count","to":0}]}}}"""
+  private var layout: suspend (String) -> String = { skeleton }
+  private var logic = CardModel { _, _ -> "$lead\n$rest" }
+  private val gui = FeedOrigin.GUI
 
   @Before fun start() {
     forget()
@@ -53,203 +59,127 @@ class LiveCardsTest {
     FeedRepository::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
   }
 
-  private fun TestScope.cards(settleMs: Long = 30_000) = LiveCards(
-    repo, { CardModel { _, prompt -> asked += prompt; draft(prompt) } }, { listOfNotNull(CardModel { _, prompt -> asked += prompt; final(prompt) }, fallback) },
-    { "instructions for $it" }, { if (!valid) throw FeedException("INVALID_SPEC", "not sound") }, backgroundScope,
-    StandardTestDispatcher(testScheduler), settleMs, chinese = { false },
+  private fun TestScope.cards(fallback: CardModel? = null) = LiveCards(
+    repo, { CardModel { _, prompt -> asked += prompt; layout(prompt) } }, { listOfNotNull(logic, fallback) },
+    { it }, {}, backgroundScope, StandardTestDispatcher(testScheduler),
+    replay = { id, key, _, origin -> repo.acceptAction(FeedActionRequest.Declared(id, key, FeedSelectionValues.EMPTY), origin) },
   ).also { it.listener = { _, said -> told += said } }
 
-  private fun press(id: String, action: String = "add") = repo.acceptAction(FeedActionRequest.Declared(id, action, FeedSelectionValues.EMPTY), FeedOrigin.GUI)
-  private fun count(id: String) = repo.cardState(id).getJSONObject("state").getJSONObject("ui").getInt("count")
+  private fun LiveCards.create() = request("Count", null, null, null, gui).getString("id")
+  private fun state(id: String) = repo.cardState(id).getJSONObject("state").getJSONObject("ui")
+  private fun status(id: String) = repo.live(id)!!.describe().getString("status")
 
-  @Test fun aRequestBecomesADraftOnItsOwnPageAndWorksAtOnce() = runTest {
-    val cards = cards()
-    val id = cards.draft("記今晚乾杯幾次", null, null, null, FeedOrigin.GUI).getString("id")
-    // On screen from the first word.
-    assertTrue(repo.state.value.live.getValue(id).writing)
-    assertEquals(listOf(id), repo.state.value.pages.map { it.id })
-    testScheduler.runCurrent()
-    val status = repo.state.value.live.getValue(id)
-    assertTrue(status.draft); assertFalse(status.writing); assertFalse(status.hasFormal)
-    assertEquals("乾杯計數", repo.card(id)!!.pin.label)
-    press(id); press(id)
-    assertEquals(2, count(id))
-    assertEquals("記今晚乾杯幾次", asked.single())
-  }
-
-  @Test fun aChangeIsWrittenFromTheCardAsItStandsAndKeepsItsState() = runTest {
-    val cards = cards()
-    val id = cards.draft("記乾杯", null, null, null, FeedOrigin.GUI).getString("id")
-    testScheduler.runCurrent()
-    press(id); press(id); press(id)
-    draft = { counter("聖誕乾杯") }
-    cards.draft("標題改成聖誕乾杯", id, null, """{"id":"title"}""", FeedOrigin.GUI)
-    testScheduler.runCurrent()
-    val prompt = asked.last()
-    assertTrue(prompt.startsWith("Current card:\n{"))
-    assertTrue(prompt.contains("The user pointed at this element"))
-    assertTrue(prompt.contains("- 標題改成聖誕乾杯"))
-    assertEquals("聖誕乾杯", repo.card(id)!!.pin.label)
-    // The same path still holds a number: the count goes on.
-    assertEquals(3, count(id))
-    assertEquals(2, repo.live(id)!!.drafts.size)
-    assertEquals(listOf("記乾杯", "標題改成聖誕乾杯"), repo.live(id)!!.requests)
-  }
-
-  @Test fun aRequestDuringAnotherReplacesItAndBothAreWrittenTogether() = runTest {
-    val cards = cards()
+  @Test fun primaryArrivesEarlyAndReplayRespectsOrderAndInput() = runTest {
     val gate = CompletableDeferred<Unit>()
-    draft = { gate.await(); counter("第一版") }
-    val id = cards.draft("計分板", null, null, null, FeedOrigin.GUI).getString("id")
-    testScheduler.runCurrent()
-    draft = { counter("兩隊計分") }
-    cards.draft("加上藍隊", id, null, null, FeedOrigin.GUI)
-    testScheduler.runCurrent()
-    assertEquals("Make one card from these requests, in order:\n- 計分板\n- 加上藍隊", asked.last())
-    assertEquals("兩隊計分", repo.card(id)!!.pin.label)
-    assertEquals(1, repo.live(id)!!.drafts.size)
-  }
-
-  @Test fun undoGoesBackOneRevisionAndDiscardRemovesWhatWasNeverFinalised() = runTest {
-    val cards = cards()
-    val id = cards.draft("記乾杯", null, null, null, FeedOrigin.GUI).getString("id")
-    testScheduler.runCurrent()
-    draft = { counter("第二版") }
-    cards.draft("改標題", id, null, null, FeedOrigin.GUI)
-    testScheduler.runCurrent()
-    cards.undo(id, FeedOrigin.GUI)
-    assertEquals("乾杯計數", repo.card(id)!!.pin.label)
-    try { cards.undo(id, FeedOrigin.GUI); fail() } catch (e: FeedException) { assertEquals("NOTHING_TO_UNDO", e.code) }
-    assertTrue(cards.discard(id, FeedOrigin.GUI).getBoolean("removed"))
-    assertNull(repo.card(id))
-    assertTrue(repo.state.value.pages.isEmpty())
-  }
-
-  @Test fun aDraftThatNeverArrivesLeavesNothingBehind() = runTest {
-    val cards = cards()
-    draft = { throw IOException("the draft model could not be reached") }
-    val id = cards.draft("記乾杯", null, null, null, FeedOrigin.GUI).getString("id")
-    testScheduler.runCurrent()
-    assertNull(repo.card(id))
-    assertTrue(told.single().contains("could not be reached"))
-  }
-
-  @Test fun finalisingReplacesTheDraftOnlyWithACardThatPasses() = runTest {
-    val cards = cards()
-    val id = cards.draft("記乾杯", null, null, null, FeedOrigin.GUI).getString("id")
-    testScheduler.runCurrent()
-    press(id)
-    valid = false
-    cards.finalize(id, FeedOrigin.GUI)
-    assertTrue(repo.state.value.live.getValue(id).finalizing)
-    testScheduler.runCurrent()
-    var status = repo.state.value.live.getValue(id)
-    assertTrue(status.draft); assertFalse(status.finalizing)
-    assertTrue(status.failure!!.contains("did not pass validation"))
-    assertEquals(3, asked.size)
-    assertTrue(asked.last().contains("not sound"))
-    assertTrue(status.failure!!.contains("not sound"))
-    assertTrue(LiveCards.validationFailure("timer: bad state", true).contains("计时"))
-    // Still the draft, still working.
-    press(id)
-    assertEquals(2, count(id))
-
-    valid = true
-    cards.finalize(id, FeedOrigin.GUI)
-    testScheduler.runCurrent()
-    status = repo.state.value.live.getValue(id)
-    assertFalse(status.draft); assertTrue(status.hasFormal); assertNull(status.failure)
-    assertTrue(asked.last().contains("The draft card:\n{") && asked.last().contains("Automatic check:"))
-    assertEquals(2, count(id))
-    assertTrue(told.last().contains("is finalised"))
-    try { cards.finalize(id, FeedOrigin.GUI); fail() } catch (e: FeedException) { assertEquals("NO_DRAFT", e.code) }
-  }
-
-  @Test fun requestFailureUsesTheSystemModelAndInvalidOutputRetriesOnlyOnce() = runTest {
-    val cards = cards()
-    val id = cards.draft("計數", null, null, null, FeedOrigin.GUI).getString("id")
-    testScheduler.runCurrent()
-    final = { throw IOException("offline") }
-    var calls = 0
-    fallback = CardModel { _, prompt ->
-      calls++
-      if (calls == 1) "invalid" else {
-        assertTrue(prompt.contains("Expected one JSON card"))
-        counter("計數")
+    logic = object : CardModel {
+      override suspend fun write(instructions: String, prompt: String) = error("expected streaming")
+      override suspend fun logic(instructions: String, prompt: String, line: suspend (String) -> Unit) {
+        line(lead)
+        gate.await()
+        line(rest)
       }
     }
-    cards.finalize(id, FeedOrigin.GUI)
-    testScheduler.runCurrent()
-    assertEquals(2, calls)
-    assertTrue(repo.live(id)!!.formal != null)
-  }
-
-  @Test fun sessionEndSettlesBothVisibleAndStillWritingDraftsWithoutWaiting() = runTest {
     val cards = cards()
-    val first = cards.draft("一", null, null, null, FeedOrigin.GUI).getString("id")
+    val id = cards.create()
     testScheduler.runCurrent()
-    val second = cards.draft("二", null, null, null, FeedOrigin.GUI).getString("id")
-    cards.settle(listOf(first, second), FeedOrigin.GUI)
+    assertEquals("skeleton", status(id))
+    repo.cardInput(id, "/ui/amount", 5, gui)
+    for (key in listOf("add", "add", "clear", "add")) assertTrue(cards.enqueue(id, key, JSONObject(), gui))
     testScheduler.runCurrent()
-    assertTrue(repo.live(first)!!.formal != null && repo.live(second)!!.formal != null)
-    assertEquals(4, asked.size)
-  }
-
-  @Test fun aDraftLeftAloneIsFinalisedByItself() = runTest {
-    val cards = cards(settleMs = 30_000)
-    val id = cards.draft("記乾杯", null, null, null, FeedOrigin.GUI).getString("id")
+    assertEquals("attaching", status(id))
+    assertEquals(10, state(id).getInt("count"))
+    gate.complete(Unit)
     testScheduler.runCurrent()
-    advanceTimeBy(29_000); testScheduler.runCurrent()
-    assertTrue(repo.state.value.live.getValue(id).draft)
-    advanceTimeBy(2_000); testScheduler.runCurrent()
-    assertFalse(repo.state.value.live.getValue(id).draft)
-  }
-
-  @Test fun changingAFormalCardMakesADraftThatCanBeDiscardedBackToIt() = runTest {
-    val cards = cards()
-    val id = cards.draft("記乾杯", null, null, null, FeedOrigin.GUI).getString("id")
-    testScheduler.runCurrent()
-    cards.finalize(id, FeedOrigin.GUI); testScheduler.runCurrent()
-    draft = { counter("改過的") }
-    cards.draft("改標題", id, null, null, FeedOrigin.GUI); testScheduler.runCurrent()
-    assertTrue(repo.state.value.live.getValue(id).let { it.draft && it.hasFormal })
-    assertFalse(cards.discard(id, FeedOrigin.GUI).getBoolean("removed"))
-    assertEquals("乾杯計數", repo.card(id)!!.pin.label)
-    assertFalse(repo.state.value.live.getValue(id).draft)
-  }
-
-  @Test fun cardsAndTheirStateAreThereAgainAfterARestart() = runTest {
-    val cards = cards()
-    val id = cards.draft("記乾杯", null, null, null, FeedOrigin.GUI).getString("id")
-    testScheduler.runCurrent()
-    press(id); press(id)
-    repo.livePlace(id, CardPlacement.FEED, FeedOrigin.AGENT)
+    assertEquals("ready", status(id))
+    assertEquals(5, state(id).getInt("count"))
+    assertFalse(cards.enqueue(id, "add", JSONObject(), gui))
+    assertEquals(5, state(id).getInt("amount"))
     forget()
-    val again = FeedRepository.get(RuntimeEnvironment.getApplication())
-    assertNotNull(again.card(id))
-    assertTrue(again.state.value.live.getValue(id).draft)
-    assertEquals(CardPlacement.FEED, again.card(id)!!.placement)
-    assertEquals(listOf(id), again.state.value.cards.map { it.id })
-    assertEquals(2, again.cardState(id).getJSONObject("state").getJSONObject("ui").getInt("count"))
+    repo = FeedRepository.get(RuntimeEnvironment.getApplication())
+    assertEquals(5, state(id).getInt("count"))
+    assertNotNull(repo.live(id)?.skeleton)
   }
 
-  @Test fun anAgentWritesABoundPathAndCannotWriteWhatIsDerived() = runTest {
+  @Test fun speculativeStartAndSessionEndDuringWriting() = runTest {
     val cards = cards()
-    draft = { counter("喝水", extra = ""","half":{"${'$'}div":[{"${'$'}state":"/ui/count"},2]}""") }
-    val id = cards.draft("記喝水", null, null, null, FeedOrigin.AGENT).getString("id")
+    val first = cards.create()
     testScheduler.runCurrent()
-    assertTrue(repo.cardInput(id, "/ui/count", 6, FeedOrigin.AGENT).getBoolean("changed"))
-    assertEquals(3, repo.cardState(id).getJSONObject("state").getJSONObject("ui").getInt("half"))
-    try { repo.cardInput(id, "/ui/half", 1, FeedOrigin.AGENT); fail() } catch (e: FeedException) { assertEquals("READ_ONLY_STATE", e.code) }
+    advanceTimeBy(1499)
+    assertEquals("skeleton", status(first))
+    advanceTimeBy(2)
+    assertEquals("ready", status(first))
+    val other = cards.create()
+    cards.settle(listOf(other), gui)
+    testScheduler.runCurrent()
+    assertEquals("ready", status(other))
   }
 
-  private fun counter(title: String, step: Int = 1, extra: String = "") = """
-    {"summary":"$title","ui":{"catalog":"taku-feed-1","spec":{"root":"root","elements":{
-      "root":{"type":"Column","props":{"gap":12},"children":["title","count","add"]},
-      "title":{"type":"AppHeader","props":{"title":"$title"},"children":[]},
-      "count":{"type":"Text","props":{"text":{"${'$'}template":"${'$'}{/ui/count} 次"}},"children":[]},
-      "add":{"type":"Button","props":{"label":"乾杯"},"children":[],"on":{"press":{"action":"dispatch","params":{"actionId":"add"}}}}}},
-      "state":{"ui":{"count":0$extra}}},
-     "actions":{"add":{"label":"乾杯","intent":{"type":"local","do":[{"set":"/ui/count","to":{"${'$'}add":[{"${'$'}state":"/ui/count"},$step]}}]}}}}
-  """.trimIndent()
+  @Test fun aBadRewriteOrTreeReplacementNeverReachesTheScreen() = runTest {
+    val cards = cards()
+    val id = cards.create()
+    testScheduler.runCurrent()
+    val before = repo.card(id)
+    logic = CardModel { _, prompt -> asked += prompt; """{"elements":{},"actions":{}}""" }
+    cards.hydrate(id, gui)
+    testScheduler.runCurrent()
+    assertTrue(before === repo.card(id))
+    assertEquals("failed", status(id))
+    assertTrue(repo.live(id)!!.failure!!.contains("elements"))
+    assertEquals(3, asked.size)
+    assertTrue(asked.last().contains("elements"))
+    layout = { skeleton.replace("\"0\"", """{"${'$'}state":"/ui/missing"}""") }
+    cards.request("rewrite", id, null, null, gui)
+    testScheduler.runCurrent()
+    assertTrue(before === repo.card(id))
+  }
+
+  @Test fun rewriteSupersedesAStreamAndUndoRestoresPriorSkeleton() = runTest {
+    val gate = CompletableDeferred<String>()
+    logic = CardModel { _, _ -> gate.await() }
+    val cards = cards()
+    val id = cards.create()
+    testScheduler.runCurrent()
+    cards.hydrate(id, gui)
+    testScheduler.runCurrent()
+    layout = { skeleton.replace("Count", "Second") }
+    cards.request("edit", id, null, null, gui)
+    testScheduler.runCurrent()
+    gate.complete("$lead\n$rest")
+    testScheduler.runCurrent()
+    assertEquals("Second", repo.card(id)?.summary)
+    cards.undo(id, gui)
+    assertEquals("Count", repo.card(id)?.summary)
+    cards.discard(id, gui)
+    assertNull(repo.card(id))
+  }
+
+  @Test fun transportFailureUsesSystemFallback() = runTest {
+    val fallback = logic
+    logic = CardModel { _, _ -> throw IOException("offline") }
+    val cards = cards(fallback)
+    val id = cards.create()
+    cards.settle(listOf(id), gui)
+    testScheduler.runCurrent()
+    assertEquals("ready", status(id))
+  }
+
+  @Test fun voiceAndAgentSharePlacementAndCloseNeverRemoves() = runTest {
+    val cards = cards()
+    var opened = ""
+    val panels = org.agentos.agent.home.assistant.TakuLivePanels(cards, repo, {}, { opened = it }, { opened })
+    panels.write("做一个Feed卡片，用于下单美团的咖啡", true)
+    val id = opened
+    testScheduler.runCurrent()
+    assertEquals(CardPlacement.FEED, repo.card(id)?.placement)
+    panels.write("移到页面", false)
+    assertEquals(CardPlacement.PAGE, repo.card(id)?.placement)
+    panels.done()
+    testScheduler.runCurrent()
+    assertEquals("ready", status(id))
+    panels.close()
+    panels.close()
+    assertFalse(repo.isRemoved(id))
+    assertEquals(1, asked.size)
+    assertEquals(CardPlacement.PAGE, LiveCards.placementFor("做一个番茄钟的panel"))
+  }
 }

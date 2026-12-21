@@ -106,8 +106,8 @@ class FeedRepository private constructor(context: Context, private val sources: 
       if (sources.isEmpty()) {
         // Push-only live Feed: retire legacy sample preferences without touching published cards.
         val next = preferences.copy(
-          pins = preferences.pins.filter { it in published },
-          removed = LinkedHashSet(preferences.removed.filter { it in published }), defaultsApplied = true,
+          pins = preferences.pins.filter { it in published || it in live },
+          removed = LinkedHashSet(preferences.removed.filter { it in published || it in live }), defaultsApplied = true,
         )
         store.applyDefaults(next)
         preferences = next
@@ -162,7 +162,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
     .put("pin", card.json.optJSONObject("pin"))
     .put("actions", JSONArray(card.actions.values.map { JSONObject().put("id", it.id).put("label", it.label) }))
     .put("placement", card.placement.wire)
-    .also { o -> live[card.id]?.let { o.put("status", if (it.isDraft) "draft" else "formal") } }
+    .also { o -> live[card.id]?.let { o.put("status", it.phase) } }
 
   // ---- Paging ------------------------------------------------------------------------
 
@@ -426,12 +426,12 @@ class FeedRepository private constructor(context: Context, private val sources: 
     return id
   }
 
-  /** The live card [id], making one of a published or source card first: what it is now becomes its formal version. */
+  /** The live card [id], making one of a published or source card first: what it is now becomes its ready version. */
   internal fun liveAdopt(id: String): LiveCard = synchronized(lock) {
     live[id] ?: run {
       val card = find(id) ?: notFound(id)
       if (id in preferences.removed) throw FeedException("CARD_REMOVED", "restore $id before changing it")
-      LiveCard(id, formal = LiveRevision(card, emptyList())).also { live[id] = it; revision++ }
+      LiveCard(id, ready = LiveRevision(card, emptyList())).also { live[id] = it; revision++ }
     }
   }
 
@@ -439,8 +439,8 @@ class FeedRepository private constructor(context: Context, private val sources: 
   internal fun liveWriting(id: String, writing: Boolean, failure: String? = null) {
     synchronized(lock) {
       val card = live[id] ?: return
-      // A first draft that never arrived leaves nothing to show.
-      if (!writing && !card.stored) live.remove(id) else live[id] = card.copy(writing = writing, failure = if (writing) null else failure)
+      // Preserve a failed first request with its explanation until dismissed or retried.
+      if (!writing && !card.stored && failure == null) live.remove(id) else live[id] = card.copy(writing = writing, failure = if (writing) null else failure)
       revision++
     }
     _changes.tryEmit(id)
@@ -448,15 +448,15 @@ class FeedRepository private constructor(context: Context, private val sources: 
   }
 
   /** [content] ({summary, ui, actions}) becomes the next draft revision of [id]. */
-  internal fun liveDraft(id: String, content: JSONObject, requests: List<String>, origin: FeedOrigin): JSONObject {
+  internal fun liveSkeleton(id: String, content: JSONObject, requests: List<String>, origin: FeedOrigin, skeleton: JSONObject? = null): JSONObject {
     val revisions: Int
     synchronized(lock) {
       val card = live[id] ?: throw FeedException("NOT_LIVE_CARD", "$id is not a live card")
       val base = card.shown
       val next = LiveCard.card(id, content, base.placement, base.rank, base.createdAt, base.json.optJSONObject("layout")?.optString("span", "full") ?: "full")
-      val drafts = (card.drafts + LiveRevision(next, requests)).takeLast(LiveCard.MOST)
-      revisions = drafts.size
-      store(card.copy(drafts = drafts, pending = null, writing = false, issues = emptyList(), failure = null, selection = null),
+      val versions = (card.versions + LiveRevision(next, requests, skeleton)).takeLast(LiveCard.MOST)
+      revisions = versions.size
+      store(card.copy(versions = versions, pending = null, writing = false, issues = emptyList(), failure = null, selection = null, target = null),
         FeedEvent.mutation(origin, FeedOperation.DRAFT, id, JSONObject().put("revisions", revisions)))
     }
     shownChanged(id)
@@ -468,10 +468,10 @@ class FeedRepository private constructor(context: Context, private val sources: 
     val revisions: Int
     synchronized(lock) {
       val card = live[id] ?: throw FeedException("NOT_LIVE_CARD", "$id is not a live card")
-      if (card.drafts.isEmpty() || card.drafts.size == 1 && card.formal == null) throw FeedException("NOTHING_TO_UNDO", "there is nothing earlier to go back to")
-      val drafts = card.drafts.dropLast(1)
-      revisions = drafts.size
-      store(card.copy(drafts = drafts, issues = emptyList(), failure = null, selection = null),
+      if (card.versions.isEmpty() || card.versions.size == 1 && card.ready == null) throw FeedException("NOTHING_TO_UNDO", "there is nothing earlier to go back to")
+      val versions = card.versions.dropLast(1)
+      revisions = versions.size
+      store(card.copy(versions = versions, issues = emptyList(), failure = null, selection = null, target = null),
         FeedEvent.mutation(origin, FeedOperation.UNDO, id, JSONObject().put("revisions", revisions)))
     }
     shownChanged(id)
@@ -483,42 +483,55 @@ class FeedRepository private constructor(context: Context, private val sources: 
     val removed: Boolean
     synchronized(lock) {
       val card = live[id] ?: throw FeedException("NOT_LIVE_CARD", "$id is not a live card")
-      removed = card.formal == null
-      if (!removed && card.drafts.isEmpty()) throw FeedException("NO_DRAFT", "$id has no draft")
+      removed = card.ready == null
+      if (!removed && card.versions.isEmpty()) throw FeedException("NO_DRAFT", "$id has no draft")
       val event = FeedEvent.mutation(origin, FeedOperation.DISCARD, id, JSONObject().put("removed", removed))
       if (removed) {
         live.remove(id); states.remove(id)
         val next = preferences.copy(pins = preferences.pins.filterNot { it == id }, removed = LinkedHashSet(preferences.removed).apply { remove(id) })
         if (card.stored) commit(event, next, FeedCardWrite.Live(id, null)) else this.preferences = next
         revision++
-      } else store(card.copy(drafts = emptyList(), writing = false, finalizing = false, issues = emptyList(), failure = null, selection = null), event)
+      } else store(card.copy(versions = emptyList(), writing = false, attaching = false, issues = emptyList(), failure = null, selection = null, target = null), event)
     }
     shownChanged(id)
     return JSONObject().put("id", id).put("removed", removed)
   }
 
   /** A model is correcting [id], or has stopped. [failure] says why it came to nothing. */
-  internal fun liveFinalizing(id: String, finalizing: Boolean, failure: String? = null) {
+  internal fun liveAttaching(id: String, attaching: Boolean, failure: String? = null) {
     synchronized(lock) {
       val card = live[id] ?: return
-      live[id] = card.copy(finalizing = finalizing, failure = if (finalizing) null else failure)
+      live[id] = card.copy(attaching = attaching, failure = if (attaching) null else failure)
       revision++
     }
     _changes.tryEmit(id)
     publish()
   }
 
-  /** [content] becomes the formal version of [id]; its drafts are done with. */
-  internal fun liveFinalize(id: String, content: JSONObject, origin: FeedOrigin): JSONObject {
+  /** Publish an independently usable prefix of the logic without adding an undo revision. */
+  internal fun livePrefix(id: String, content: JSONObject, origin: FeedOrigin) {
+    synchronized(lock) {
+      val card = live.getValue(id)
+      val base = card.shown
+      val prefix = LiveCard.card(id, content, base.placement, base.rank, base.createdAt, base.json.getJSONObject("layout").getString("span"))
+      val revision = LiveRevision(prefix, card.requests, card.skeleton)
+      store(card.copy(versions = card.versions.dropLast(1) + revision),
+        FeedEvent.mutation(origin, FeedOperation.DRAFT, id, JSONObject().put("partial", true)))
+    }
+    shownChanged(id)
+  }
+
+  /** [content] becomes the ready version of [id]; its versions are done with. */
+  internal fun liveReady(id: String, content: JSONObject, origin: FeedOrigin): JSONObject {
     synchronized(lock) {
       val card = live[id] ?: throw FeedException("NOT_LIVE_CARD", "$id is not a live card")
       val base = card.shown
-      val formal = LiveCard.card(id, content, base.placement, base.rank, base.createdAt, base.json.optJSONObject("layout")?.optString("span", "full") ?: "full")
-      store(card.copy(formal = LiveRevision(formal, card.requests), drafts = emptyList(), pending = null, writing = false, finalizing = false,
-        issues = emptyList(), failure = null, selection = null), FeedEvent.mutation(origin, FeedOperation.FINALIZE, id))
+      val ready = LiveCard.card(id, content, base.placement, base.rank, base.createdAt, base.json.optJSONObject("layout")?.optString("span", "full") ?: "full")
+      store(card.copy(ready = LiveRevision(ready, card.requests, card.skeleton), versions = emptyList(), pending = null, writing = false, attaching = false,
+        issues = emptyList(), failure = null, selection = null, target = null), FeedEvent.mutation(origin, FeedOperation.FINALIZE, id))
     }
     shownChanged(id)
-    return JSONObject().put("id", id).put("finalized", true)
+    return JSONObject().put("id", id).put("ready", true)
   }
 
   /** Moves a card between the stream and a page of its own. Any card can be placed; doing so makes it a live card. */
@@ -527,8 +540,8 @@ class FeedRepository private constructor(context: Context, private val sources: 
       val card = liveAdopt(id)
       if (card.shown.placement != placement) {
         fun moved(revision: LiveRevision) = LiveRevision(FeedCard.parse(JSONObject(revision.card.json.toString())
-          .apply { getJSONObject("layout").put("placement", placement.wire) }, forcedSource = "live"), revision.requests)
-        val next = card.copy(formal = card.formal?.let(::moved), drafts = card.drafts.map(::moved),
+          .apply { getJSONObject("layout").put("placement", placement.wire) }, forcedSource = "live"), revision.requests, revision.skeleton)
+        val next = card.copy(ready = card.ready?.let(::moved), versions = card.versions.map(::moved),
           pending = card.pending?.let { moved(LiveRevision(it, emptyList())).card })
         val event = FeedEvent.mutation(origin, FeedOperation.PLACE, id, JSONObject().put("placement", placement.wire))
         if (next.stored) store(next, event) else { live[id] = next; revision++ }
@@ -551,6 +564,16 @@ class FeedRepository private constructor(context: Context, private val sources: 
   }
 
   /** The user pointed at an element of [id], or at nothing. */
+  internal fun liveTarget(id: String, target: CardSelection?) {
+    synchronized(lock) {
+      val card = live[id] ?: return
+      if (!card.needsLogic || card.target == target) return
+      live[id] = card.copy(target = target)
+      revision++
+    }
+    publish()
+  }
+
   internal fun liveSelect(id: String, selection: CardSelection?) {
     synchronized(lock) {
       val card = live[id] ?: return

@@ -53,24 +53,29 @@ class HomeFeedProvider : ContentProvider() {
         }
         "feed/describe" -> JSONObject().put("catalog", "taku-feed-1")
           .put("instructions", asset(ctx, "card")).put("finalizeInstructions", asset(ctx, "finalize"))
-        "feed/draft" -> LiveCards.get(ctx).draft(
+        "feed/skeleton" -> LiveCards.get(ctx).publish(p.getJSONObject("skeleton"), placement(p, required = false) ?: CardPlacement.PAGE, ORIGIN, p.optBoolean("manual"))
+        "feed/hydrate" -> if (p.has("logic")) LiveCards.get(ctx).attach(id(p), p.getJSONObject("logic"), ORIGIN)
+          else LiveCards.get(ctx).hydrate(id(p), ORIGIN)
+        "feed/draft" -> LiveCards.get(ctx).request(
           p.optString("prompt"), p.optString("id").takeIf(String::isNotEmpty)?.also { id(p) }, placement(p, required = false),
           (p.opt("selected") as? String)?.takeIf(String::isNotBlank), ORIGIN,
         )
         "feed/undo" -> LiveCards.get(ctx).undo(id(p), ORIGIN)
         "feed/discard" -> LiveCards.get(ctx).discard(id(p), ORIGIN)
-        "feed/finalize" -> if (p.has("card")) LiveCards.get(ctx).finalizeWith(id(p),
+        "feed/finalize" -> if (p.has("card")) LiveCards.get(ctx).attach(id(p),
           p.optJSONObject("card") ?: throw FeedException("INVALID_ARGUMENT", "card must be an object"), ORIGIN)
-          else LiveCards.get(ctx).finalize(id(p), ORIGIN)
+          else LiveCards.get(ctx).hydrate(id(p), ORIGIN)
         "feed/place" -> repo.livePlace(id(p), placement(p, required = true)!!, ORIGIN)
         "feed/state" -> repo.cardState(id(p))
         "feed/input" -> {
           if (!p.has("value")) throw FeedException("INVALID_ARGUMENT", "value is required")
           val path = p.optString("path").ifBlank { throw FeedException("INVALID_ARGUMENT", "path is required") }
-          repo.cardInput(id(p), path, p.opt("value").takeIf { it != JSONObject.NULL }, ORIGIN)
+          repo.cardInput(id(p), path, p.opt("value").takeIf { it != JSONObject.NULL }, ORIGIN).also {
+            LiveCards.get(ctx).settle(listOf(id(p)), ORIGIN)
+          }
         }
         "feed/load-more" -> { repo.loadMore(); awaitIdle(repo); repo.snapshot() }
-        "feed/remove" -> repo.remove(id(p), ORIGIN)
+        "feed/remove" -> repo.remove(id(p), ORIGIN).also { LiveCards.get(ctx).stop(id(p)) }
         "feed/restore" -> repo.restore(id(p), ORIGIN)
         "feed/pin" -> repo.pin(id(p), ORIGIN, if (p.has("index")) p.getInt("index") else null)
         "feed/unpin" -> repo.unpin(id(p), ORIGIN)

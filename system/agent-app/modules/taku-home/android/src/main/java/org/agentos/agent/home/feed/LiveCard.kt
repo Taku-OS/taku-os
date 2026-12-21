@@ -5,8 +5,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** One version of a live card, with everything that was asked for up to it, oldest first. */
-internal class LiveRevision(val card: FeedCard, val requests: List<String>) {
-  fun json(): JSONObject = JSONObject().put("card", card.json).put("requests", JSONArray(requests))
+internal class LiveRevision(val card: FeedCard, val requests: List<String>, val skeleton: JSONObject? = null) {
+  fun json(): JSONObject = JSONObject().put("card", card.json).put("skeleton", skeleton).put("requests", JSONArray(requests))
 }
 
 /** Where the user pointed inside a card: the element as JSON and its bounds in dp inside the card. */
@@ -14,12 +14,12 @@ data class CardSelection(val element: String, val x: Float, val y: Float, val wi
 
 /** What the shell needs to draw a live card's state. Cards that are not live have none. */
 data class LiveStatus(
-  /** Shown is a draft: there is no formal version yet, or a draft stands in front of it. */
+  /** Shown is a draft: there is no ready version yet, or a draft stands in front of it. */
   val draft: Boolean,
   val hasFormal: Boolean,
   /** A rewrite of the draft is on its way. */
   val writing: Boolean,
-  /** The main model is correcting the draft. */
+  /** The logic stream is active. */
   val finalizing: Boolean,
   /** Why the last finalising or rewrite came to nothing, until the next one. */
   val failure: String?,
@@ -28,41 +28,47 @@ data class LiveStatus(
 
 /**
  * A card written with the user: by voice in Taku Live, by hand, or by an Agent through `feed/draft`. It is one thing
- * from its first word on. Shown and used is the last draft, else the formal version, else [pending], which stands in
+ * from its first word on. Shown and used is the last draft, else the ready version, else [pending], which stands in
  * while the first draft is being written and is never stored.
  */
 internal data class LiveCard(
   val id: String,
-  val formal: LiveRevision? = null,
-  val drafts: List<LiveRevision> = emptyList(),
+  val ready: LiveRevision? = null,
+  val versions: List<LiveRevision> = emptyList(),
   val pending: FeedCard? = null,
   val writing: Boolean = false,
-  val finalizing: Boolean = false,
+  val attaching: Boolean = false,
   /** What validation found in [shown], as the renderer reported it. */
   val issues: List<String> = emptyList(),
   val failure: String? = null,
   val selection: CardSelection? = null,
+  val target: CardSelection? = null,
 ) {
-  val shown: FeedCard get() = drafts.lastOrNull()?.card ?: formal?.card ?: checkNotNull(pending)
-  val isDraft get() = drafts.isNotEmpty() || formal == null
+  val shown: FeedCard get() = versions.lastOrNull()?.card ?: ready?.card ?: checkNotNull(pending)
+  val skeleton get() = (versions.lastOrNull() ?: ready)?.skeleton
+  val needsLogic get() = versions.isNotEmpty() || ready == null
   /** Worth keeping: something whole has been written. */
-  val stored get() = formal != null || drafts.isNotEmpty()
-  val requests: List<String> get() = (drafts.lastOrNull() ?: formal)?.requests.orEmpty()
-  val status get() = LiveStatus(isDraft, formal != null, writing, finalizing, failure, selection)
+  val stored get() = ready != null || versions.isNotEmpty()
+  val requests: List<String> get() = (versions.lastOrNull() ?: ready)?.requests.orEmpty()
+  val status get() = LiveStatus(needsLogic, ready != null, writing, attaching, failure, selection ?: target?.takeIf { attaching })
 
+  // Keep legacy column keys so an APK rollback can still read these cards.
   fun json(): JSONObject = JSONObject()
-    .put("formal", formal?.json() ?: JSONObject.NULL)
-    .put("drafts", JSONArray(drafts.map(LiveRevision::json)))
+    .put("formal", ready?.json() ?: JSONObject.NULL)
+    .put("drafts", JSONArray(versions.map(LiveRevision::json)))
 
   /** The `live` object of `feed/get`. */
+  val phase get() = when { writing -> "writing"; failure != null -> "failed"; attaching -> "attaching"; needsLogic -> "skeleton"; else -> "ready" }
+
   fun describe(): JSONObject = JSONObject()
-    .put("status", if (isDraft) "draft" else "formal").put("hasFormal", formal != null)
-    .put("writing", writing).put("finalizing", finalizing).put("revisions", drafts.size)
+    .put("status", phase)
+    .put("skeleton", skeleton).put("hasFormal", ready != null)
+    .put("writing", writing).put("attaching", attaching).put("finalizing", attaching).put("revisions", versions.size)
     .put("requests", JSONArray(requests)).put("issues", JSONArray(issues))
     .put("failure", failure ?: JSONObject.NULL)
 
   companion object {
-    /** Draft revisions kept to go back to. */
+    /** Skeleton versions retained for undo. */
     const val MOST = 20
     const val PREFIX = "live."
 
@@ -70,10 +76,10 @@ internal data class LiveCard(
       val json = JSONObject(text)
       fun revision(o: JSONObject) = LiveRevision(
         FeedCard.parse(o.getJSONObject("card"), forcedSource = "live").also { require(it.id == id) { "stored live card identity mismatch" } },
-        o.optJSONArray("requests")?.strings().orEmpty(),
+        o.optJSONArray("requests")?.strings().orEmpty(), o.optJSONObject("skeleton"),
       )
-      val drafts = json.optJSONArray("drafts") ?: JSONArray()
-      return LiveCard(id, json.optJSONObject("formal")?.let(::revision), List(drafts.length()) { revision(drafts.getJSONObject(it)) })
+      val versions = json.optJSONArray("drafts") ?: JSONArray()
+      return LiveCard(id, json.optJSONObject("formal")?.let(::revision), List(versions.length()) { revision(versions.getJSONObject(it)) })
         .also { require(it.stored) { "stored live card is empty" } }
     }
 
@@ -131,10 +137,12 @@ internal data class LiveCard(
       return text("AppHeader", "title") ?: text("Text", "text", heading = true)
     }
 
-    /** What is on screen from the first word until the first draft lands: the words of the request as a heading. */
+    /** Temporary frame while the first validated tree is being written. */
     fun pending(id: String, title: String, placement: CardPlacement, rank: Double, createdAt: Long): FeedCard {
       val spec = JSONObject().put("root", "root").put("elements", JSONObject()
-        .put("root", JSONObject().put("type", "Column").put("props", JSONObject().put("gap", 12)).put("children", JSONArray().put("title")))
+        .put("root", JSONObject().put("type", "Column").put("props", JSONObject().put("gap", 12)).put("children", JSONArray().put("title").put("progress").put("hint")))
+        .put("progress", JSONObject().put("type", "ProgressBar").put("props", JSONObject().put("value", 0.15).put("tone", "brand")).put("children", JSONArray()))
+        .put("hint", JSONObject().put("type", "Text").put("props", JSONObject().put("text", "正在生成布局和控件…").put("tone", "secondary")).put("children", JSONArray()))
         .put("title", JSONObject().put("type", "Text").put("props", JSONObject().put("text", title).put("variant", "heading-lg")).put("children", JSONArray())))
       return card(id, JSONObject().put("summary", title).put("ui", JSONObject().put("spec", spec).put("state", JSONObject())), placement, rank, createdAt)
     }

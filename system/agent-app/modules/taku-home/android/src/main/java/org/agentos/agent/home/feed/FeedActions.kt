@@ -19,9 +19,12 @@ import java.util.UUID
 object FeedActions {
   private const val CONVERSATION = "org.agentos.agent.MainActivity"
 
-  suspend fun dispatch(context: Context, cardId: String, actionId: String, values: JSONObject, origin: FeedOrigin): JSONObject {
+  suspend fun dispatch(context: Context, cardId: String, actionId: String, values: JSONObject, origin: FeedOrigin, replaying: Boolean = false): JSONObject {
     val repo = FeedRepository.get(context)
     val captured = FeedSelectionValues.capture(values)
+    if (!replaying && org.agentos.agent.home.cards.LiveCards.get(context).enqueue(cardId, actionId, values, origin)) {
+      return JSONObject().put("effect", "queued").put("cardId", cardId).put("actionId", actionId)
+    }
     val accepted = repo.acceptAction(FeedActionRequest.Declared(cardId, actionId, captured), origin)
     val card = accepted.card
     val action = accepted.action
