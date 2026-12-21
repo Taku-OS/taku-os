@@ -441,3 +441,15 @@ taku_call "$D" jev/status '{}'
 taku_call "$D" jev/enable '{}'
 taku_call "$D" jev/connect '{"key":"apikey_..."}'
 ```
+
+### Card sources
+
+Trusted callers use `content call --uri content://org.agentos.assistant.open-access --method sources/list --arg '{}'`.
+`sources/grants {}` shows the current Android user's decisions. `sources/consent {"source":"sensor.heading","operation":"grant"}`
+shares consent across cards. Only grant on the owner's explicit decision. Use deny or revoke to stop streams and discard the cached reading.
+`sources/read {"source":"sensor.heading"}` returns magnetic degrees, Android accuracy and monotonic timestampNs.
+Accuracy 0 is unreliable. `sources/last` returns the dated stale observation or empty.
+`sources/stream {"source":"sensor.heading","hz":30}` (1–60) gives a lease and single-use streamUri.
+Use `content read --uri "$streamUri"` as the same UID for newline JSON {seq,observation} for up to 120 seconds.
+Close with `sources/close {"lease":"ID"}`. Sensor rates are best effort. An observation carries source, status, observedAt (epoch ms) and value.
+Handle needsConsent, denied, unavailable and empty without inventing values. Invalid source arguments return INVALID_ARGUMENT.

@@ -106,6 +106,11 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             out.putString("result", error(denied).toString());
             return out;
         }
+        if (method.startsWith("sources/")) {
+            long token = Binder.clearCallingIdentity();
+            try { return CardSources.call(ctx, caller, method, arg, false); }
+            finally { Binder.restoreCallingIdentity(token); }
+        }
         if (method.startsWith(VaultOpenAccess.PREFIX)) {
             try {
                 return transport(out, VaultOpenAccess.call(ctx, method, arg), caller);
@@ -498,6 +503,12 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         payloads.values().removeIf(payload -> now >= payload.expires);
     }
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if ("r".equals(mode) && uri.getPathSegments().size() == 2 && "source-events".equals(uri.getPathSegments().get(0))) {
+            int uid = Binder.getCallingUid();
+            long token = Binder.clearCallingIdentity();
+            try { return CardSources.open(uri.getLastPathSegment(), uid); }
+            finally { Binder.restoreCallingIdentity(token); }
+        }
         if ("r".equals(mode) && uri.getPathSegments().size() == 2
                 && ("recording-frame".equals(uri.getPathSegments().get(0)) || "run-frame".equals(uri.getPathSegments().get(0)))) {
             boolean isRun = "run-frame".equals(uri.getPathSegments().get(0));

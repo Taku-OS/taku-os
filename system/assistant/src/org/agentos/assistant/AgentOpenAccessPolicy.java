@@ -71,6 +71,7 @@ public final class AgentOpenAccessPolicy {
     }
 
     public static String denial(String method, boolean trusted, Predicate<String> allowed) {
+        if (method.startsWith("sources/")) return trusted ? null : "PERMISSION_DENIED";
         // Workspace leases and shared conversation stores have no third-party UID ownership.
         if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
         if (CREDENTIAL_METHODS.contains(method) && !trusted) return "PERMISSION_DENIED";

@@ -172,6 +172,7 @@ class AgentGatewayProvider : ContentProvider() {
         val callerPid = Binder.getCallingPid()
         val identity = Binder.clearCallingIdentity()
         try {
+            if (method.startsWith("sources/")) return CardSources.call(context!!, callerUid, method, arg, true)
             if (method == "assistCapture" || method == "assistInvocation") {
                 if (arg == null || arg.length > 4096) throw IOException("INVALID_ARGUMENT")
                 val result = if (method == "assistCapture") AssistantCaptureBackend.receive(context!!, JSONObject(arg), extras)
@@ -799,6 +800,7 @@ class AgentGatewayProvider : ContentProvider() {
         val identity = Binder.clearCallingIdentity()
         try {
             val parts = uri.pathSegments
+            if (parts.size == 2 && parts[0] == "source-events") return CardSources.open(parts[1], callerUid)
             if (parts.size == 2 && parts[0] == "events") return openSession(parts[1], callerUid)
             if (parts.size == 2 && parts[0] == "matter-events") return matterStreams.open(parts[1], callerUid)
             if (parts.size == 2 && (parts[0] == "audio" || parts[0] == "audio-transcript")) {
