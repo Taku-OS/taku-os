@@ -58,12 +58,13 @@ final class ShoppingPreviewLayout {
         int top=clamp(safeTop,0,bottom-1),margin=Math.min(dp(8,density),Math.max(0,(right-left-1)/2));
         int availableWidth=Math.max(1,right-left-margin*2);
         int availableHeight=Math.max(1,bottom-top-Math.min(dp(8,density),Math.max(0,bottom-top-1)));
-        int controlsTop=Math.min(dp(8,density),Math.max(0,availableHeight/4));
-        int header=Math.min(Math.max(0,availableHeight-1),controlsTop+dp(TOOLBAR_DP,density)+dp(12,density));
-        int maxWidth=Math.min(availableWidth,Math.max(1,Math.round(Math.max(1,availableHeight-header)/1.2f)));
-        // 44dp grip + two 48dp controls, their gap and side insets, when the display permits it.
+        int header=Math.min(Math.max(0,availableHeight-1),dp(TOOLBAR_DP,density));
+        // Character frames use FIT_CENTER. Match their portrait ratio to avoid side bars by the grip.
+        float heightRatio=character?4f/3f:1.2f;
+        int maxWidth=Math.min(availableWidth,Math.max(1,Math.round(Math.max(1,availableHeight-header)/heightRatio)));
+        // Leave room for a drag region and both full-size touch targets.
         int width=clamp(requestedWidth>0?requestedWidth:Math.round((right-left)*.45f),Math.min(maxWidth,dp(164,density)),maxWidth);
-        int videoHeight=Math.min(Math.max(1,availableHeight-header),Math.max(1,Math.round(width*1.2f)));
+        int videoHeight=Math.min(Math.max(1,availableHeight-header),Math.max(1,Math.round(width*heightRatio)));
         int height=Math.min(availableHeight,header+videoHeight);
         // The outfit card still opens horizontally centered on the lens. The drag handle and
         // actions always rest below the status bar, including on the first frame after a drag.
@@ -73,7 +74,7 @@ final class ShoppingPreviewLayout {
         int y=clamp(moved?previousY:top,top,Math.max(top,bottom-height));
         return new ShoppingIslandGeometry.Layout(new ShoppingIslandGeometry.Box(x,y,width,height),
                 new ShoppingIslandGeometry.Box(0,header,width,Math.max(1,height-header)),header,
-                Math.min(controlsTop,Math.max(0,header-1)),height,height,-1,-1,dp(32,density),dp(104,density),0);
+                0,height,height,-1,-1,dp(32,density),dp(104,density),0);
     }
 
     static boolean movable(boolean attached, boolean closed, boolean closing, boolean captureHidden,
@@ -133,7 +134,7 @@ final class ShoppingPreviewLayout {
         int top=clamp(layout.headerContentTop(),0,Math.max(0,window.height()-1));
         int room=Math.max(1,layout.video().y()-top);
         int target=Math.max(1,Math.min(dp(TOOLBAR_DP,density),Math.min(window.width()/2,Math.min(window.height(),room))));
-        int edge=Math.min(dp(12,density),Math.max(0,window.width()-target*2));
+        int edge=Math.min(Math.max(dp(4,density),layout.video().x()),Math.max(0,window.width()-target*2));
         int x=Math.max(0,window.width()-target*2-edge);
         return new ShoppingIslandGeometry.Box(x,Math.min(top,Math.max(0,window.height()-target)),
                 Math.min(window.width(),target*2),target);

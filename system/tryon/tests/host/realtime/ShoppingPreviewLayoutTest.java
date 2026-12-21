@@ -37,6 +37,14 @@ public final class ShoppingPreviewLayoutTest {
                             || window.bottom() > h - screen.insetBottom()) throw new AssertionError(layout);
                     if (mode != Mode.COMPACT) {
                         var buttons = ShoppingPreviewLayout.shoppingControls(layout, density);
+                        if (mode == Mode.PREVIEW) {
+                            if (buttons.y() != 0 || layout.video().y() != buttons.height()
+                                    || window.width() - buttons.right() != Math.round(4 * density)
+                                    || buttons.x() < Math.round(48 * density))
+                                throw new AssertionError("Floating actions must fit in one touch row " + layout);
+                            if (character && Math.abs(layout.video().height() - window.width() * 4f / 3f) > 1)
+                                throw new AssertionError("Unexpected portrait viewport " + layout);
+                        }
                         if (buttons.x() < 0 || buttons.right() > window.width()
                                 || window.y() + buttons.y() < screen.insetTop()
                                 || buttons.bottom() > layout.video().y()

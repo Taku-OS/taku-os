@@ -270,7 +270,8 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
         pillVisual = new FrameLayout(context);
         pill.addView(pillVisual, new FrameLayout.LayoutParams(-1, dp(32), Gravity.CENTER_VERTICAL));
         compactMark = chrome.compactMark();
-        FrameLayout.LayoutParams compactMarkPosition = new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER);
+        int markSize = dp(TakuSize.FLOATING_CONTROL_ICON_SMALL);
+        FrameLayout.LayoutParams compactMarkPosition = new FrameLayout.LayoutParams(markSize, markSize, Gravity.CENTER);
         pillVisual.addView(compactMark, compactMarkPosition);
         workingDots=new ShoppingIslandStyle.Dots(context);
         pillVisual.addView(workingDots,new FrameLayout.LayoutParams(dp(16),dp(16),Gravity.CENTER));
@@ -912,28 +913,32 @@ final class ShoppingPreviewWindow implements LocalShoppingFrameBridge.Source {
     private void installResize(View handle) {
         handle.setOnTouchListener(new View.OnTouchListener() {
             float downX, downY;
-            int startWidth;
+            int startWidth, startX, startY;
             boolean changed;
             @Override public boolean onTouch(View view, MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    view.setPressed(false);
+                    return true;
+                }
                 if (closed || closing || captureHidden || collapsed || expanded || movingPresentation) return false;
                 if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                    downX = event.getRawX(); downY = event.getRawY(); startWidth = params.width; changed = false;
+                    view.setPressed(true);
+                    downX = event.getRawX(); downY = event.getRawY();
+                    startX = params.x; startY = params.y; startWidth = params.width; changed = false;
                     releaseOriginal(); return true;
                 }
                 if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
                     float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
                     if (Math.abs(dx) + Math.abs(dy) < dp(3) && !changed) return true;
                     changed = true;
+                    // Keep the opposite corner fixed, including on the first resize before a move.
+                    floatingFrame.move(startX, startY);
                     floatingFrame.resize(ShoppingPreviewGeometry.resizedWidth(startWidth, dx, dy));
                     // This only updates the existing overlay/View bounds; the CameraDevice, stream,
                     // TextureView and active model remain owned by the same shopping session.
                     layout(false); return true;
                 }
-                if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                    if (!changed) view.performClick();
-                    return true;
-                }
-                return event.getActionMasked() == MotionEvent.ACTION_CANCEL;
+                return false;
             }
         });
     }

@@ -3,6 +3,8 @@ package org.taku.tryon.realtime;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
@@ -23,6 +25,7 @@ import org.agentos.design.TakuIcons;
 import org.agentos.design.TakuRadius;
 import org.agentos.design.TakuShapes;
 import org.agentos.design.TakuSize;
+import org.agentos.design.TakuSpace;
 import org.agentos.design.TakuText;
 import org.agentos.design.TakuTheme;
 
@@ -53,8 +56,15 @@ final class ShoppingPreviewChrome {
         header = new FrameLayout(context);
         grip = new View(context);
         grip.setBackground(TakuShapes.fill(context, COLORS.labelsQuaternary, TakuRadius.FULL));
-        header.addView(grip, new FrameLayout.LayoutParams(dp(28), dp(4), Gravity.CENTER));
-        minimize = iconButton(TakuIcon.MINUS, "Minimize preview. The session keeps running.", false);
+        // The header grows with the drag area. Keep the grip aligned with the status chip.
+        FrameLayout.LayoutParams gripLayout = new FrameLayout.LayoutParams(
+                dp(28), dp(4), Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        gripLayout.leftMargin = dp(TakuSpace.REGULAR);
+        header.addView(grip, gripLayout);
+        minimize = new ImageButton(context);
+        minimize.setContentDescription("Minimize preview. The session keeps running.");
+        minimize.setTooltipText(minimize.getContentDescription());
+        styleIconButton(minimize, TakuIcon.MINUS, false, false);
         header.addView(minimize, new FrameLayout.LayoutParams(dp(TakuSize.TOUCH_TARGET), -1, Gravity.LEFT));
 
         statusChip = new TextView(context);
@@ -64,13 +74,16 @@ final class ShoppingPreviewChrome {
         statusChip.setEllipsize(TextUtils.TruncateAt.END);
         statusChip.setGravity(Gravity.CENTER);
         statusChip.setCompoundDrawablePadding(dp(6));
-        statusChip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        statusChip.setPadding(dp(8), dp(6), dp(8), dp(6));
         statusChip.setBackground(TakuShapes.fill(context, COLORS.backgroundsTranslucentPrimary, TakuRadius.FULL));
 
         toolbar = new LinearLayout(context);
         toolbar.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        fullscreen = iconButton(TakuIcon.EXPAND, "Expand try-on to full screen", false);
-        shoppingClose = iconButton(TakuIcon.CLOSE, "Stop and close try-on", true);
+        fullscreen = new ImageButton(context);
+        shoppingClose = new ImageButton(context);
+        shoppingClose.setContentDescription("Stop and close try-on");
+        shoppingClose.setTooltipText("Stop try-on");
+        updateToolbar();
         toolbar.addView(fullscreen, new LinearLayout.LayoutParams(0, -1, 1));
         toolbar.addView(shoppingClose, new LinearLayout.LayoutParams(0, -1, 1));
 
@@ -93,24 +106,50 @@ final class ShoppingPreviewChrome {
         compare.setText("Hold to compare");
         compare.setContentDescription("Compare with the original camera view");
 
-        ImageView corner = new ImageView(context);
-        corner.setContentDescription("Drag the window corner to resize, or pinch with two fingers");
-        corner.setTooltipText("Drag corner to resize");
-        corner.setBackground(ripple(COLORS.backgroundsTranslucentPrimary, 10));
-        corner.setRotation(90);
-        TakuIcons.apply(corner, TakuIcon.EXPAND, COLORS.iconsPrimary, 16);
-        resizeTarget = corner;
+        resizeTarget = new ResizeGrip(context);
+        resizeTarget.setContentDescription("Drag the window corner to resize, or pinch with two fingers");
+        resizeTarget.setTooltipText("Drag corner to resize");
     }
 
-    private ImageButton iconButton(TakuIcon icon, String description, boolean stop) {
-        ImageButton button = new ImageButton(context);
-        button.setContentDescription(description);
-        button.setTooltipText(description);
-        button.setPadding(0, 0, 0, 0);
-        button.setBackground(ripple(stop ? COLORS.actionsDestructiveBackground : COLORS.fillsControlBackground, 4));
-        TakuIcons.apply(button, icon, stop ? COLORS.labelsOnDestructive : COLORS.iconsPrimary,
-                TakuSize.ICON_BUTTON_ICON_COMFORTABLE);
-        return button;
+    /** Follow the window outline so this reads as a draggable edge, even over bright video. */
+    private final class ResizeGrip extends View {
+        private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        ResizeGrip(Context context) {
+            super(context);
+            line.setStyle(Paint.Style.STROKE);
+            line.setStrokeCap(Paint.Cap.ROUND);
+        }
+
+        @Override protected void drawableStateChanged() {
+            super.drawableStateChanged();
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float x = getWidth() - dp(TakuRadius.CARDS_AND_MENUS);
+            float y = getHeight() - dp(TakuRadius.CARDS_AND_MENUS);
+            float radius = dp(TakuRadius.CARDS_AND_MENUS - 8);
+            float stroke = (isPressed() ? 4f : 2.5f) * density;
+            line.setStrokeWidth(stroke + 1.5f * density);
+            line.setColor(COLORS.overlaysScrim);
+            canvas.drawArc(x - radius, y - radius, x + radius, y + radius, 4, 82, false, line);
+            line.setStrokeWidth(stroke);
+            line.setColor(COLORS.labelsPrimary);
+            canvas.drawArc(x - radius, y - radius, x + radius, y + radius, 4, 82, false, line);
+        }
+    }
+
+    private void styleIconButton(ImageButton button, TakuIcon icon, boolean stop, boolean small) {
+        float diameter = small ? TakuSize.FLOATING_CONTROL_SMALL : TakuSize.FLOATING_CONTROL_MEDIUM;
+        int inset = Math.round((TakuSize.TOUCH_TARGET - diameter) / 2);
+        float size = small ? TakuSize.FLOATING_CONTROL_ICON_SMALL : TakuSize.ICON_BUTTON_ICON_COMFORTABLE;
+        button.setBackground(ripple(stop ? COLORS.actionsDestructiveBackground : COLORS.fillsControlBackground, inset));
+        TakuIcons.apply(button, icon, stop ? COLORS.labelsOnDestructive : COLORS.iconsPrimary, size);
+        // Native vectors have a 24dp intrinsic size. Constrain the glyph, not the 48dp hit area.
+        int padding = small ? Math.round((dp(TakuSize.TOUCH_TARGET) - dp(size)) / 2f) : 0;
+        button.setScaleType(small ? ImageView.ScaleType.FIT_CENTER : ImageView.ScaleType.CENTER);
+        button.setPadding(padding, padding, padding, padding);
     }
 
     private Drawable ripple(int fill, int inset) {
@@ -125,12 +164,12 @@ final class ShoppingPreviewChrome {
             exit.setContentDescription("Stop and close cosplay");
             exit.setTooltipText("Stop cosplay");
         }
-        setExpandAction();
+        updateToolbar();
     }
 
-    private void setExpandAction() {
-        TakuIcons.apply(fullscreen, full ? TakuIcon.COLLAPSE : TakuIcon.EXPAND,
-                COLORS.iconsPrimary, TakuSize.ICON_BUTTON_ICON_COMFORTABLE);
+    private void updateToolbar() {
+        styleIconButton(fullscreen, full ? TakuIcon.COLLAPSE : TakuIcon.EXPAND, false, !full);
+        styleIconButton(shoppingClose, TakuIcon.CLOSE, true, !full);
         String subject = character ? "cosplay" : "try-on";
         String label = full ? "Return to the floating " + subject + " window" : "Expand " + subject + " to full screen";
         fullscreen.setContentDescription(label);
@@ -140,17 +179,18 @@ final class ShoppingPreviewChrome {
     void layout(ShoppingIslandGeometry.Layout layout, boolean expanded) {
         if (expanded != full) {
             full = expanded;
-            setExpandAction();
+            updateToolbar();
         }
         var controls = ShoppingPreviewLayout.shoppingControls(layout, density);
         var video = layout.video();
-        int edge = dp(12), target = controls.height();
+        int edge = dp(TakuSpace.REGULAR), target = controls.height();
         place(toolbar, controls.width(), target, controls.x(), controls.y());
         header.setVisibility(View.VISIBLE);
         grip.setVisibility(full ? View.GONE : View.VISIBLE);
         header.setContentDescription(full ? null : "Drag to move the preview. Double tap to minimize.");
         minimize.setVisibility(full ? View.VISIBLE : View.GONE);
-        place(header, Math.max(1, controls.x() - edge), target, edge, controls.y());
+        int dragLeft = full ? edge : 0;
+        place(header, Math.max(1, controls.x() - dragLeft), target, dragLeft, controls.y());
 
         if (full) {
             int left = edge + target + dp(4);
@@ -158,7 +198,7 @@ final class ShoppingPreviewChrome {
             place(statusChip, -2, target, left, controls.y());
         } else {
             // Keep the floating label at the bottom, away from the toolbar and corner grip.
-            statusChip.setMaxWidth(Math.max(1, video.width() - edge * 2 - (character ? target : 0)));
+            statusChip.setMaxWidth(Math.max(1, video.width() - edge - (character ? target : edge)));
             place(statusChip, -2, -2, edge, edge, Gravity.LEFT | Gravity.BOTTOM);
         }
         place(compare, -2, dp(TakuSize.TOUCH_TARGET), 0, edge, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -169,9 +209,9 @@ final class ShoppingPreviewChrome {
 
     /** The timer follows the service snapshot. Only the decoder can promote a camera frame to Live. */
     void state(boolean cameraReady, boolean result, boolean original, long seconds) {
-        if (result != showingResult) {
+        if (result != showingResult || comparing != original) {
             showingResult = result;
-            statusChip.setCompoundDrawablesRelative(result ? liveDot : null, null, null, null);
+            statusChip.setCompoundDrawablesRelative(result && !original ? liveDot : null, null, null, null);
             compare.setVisibility(full && result ? View.VISIBLE : View.GONE);
         }
         String label = !cameraReady ? "Opening camera" : !result ? "Connecting"
@@ -192,7 +232,9 @@ final class ShoppingPreviewChrome {
 
     View compactMark() {
         ImageView mark = new ImageView(context);
-        TakuIcons.apply(mark, TakuIcon.CLOSE, COLORS.dynamicIslandForeground, 16);
+        TakuIcons.apply(mark, TakuIcon.CLOSE, COLORS.dynamicIslandForeground, TakuSize.FLOATING_CONTROL_ICON_SMALL);
+        // Centering the 24dp vector at its intrinsic size cuts off the ends in the compact slot.
+        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
         mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return mark;
     }
