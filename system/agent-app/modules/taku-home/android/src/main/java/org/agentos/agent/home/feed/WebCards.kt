@@ -209,8 +209,10 @@ internal class WebCards(
   fun source(id: String) = directory[id] ?: throw FeedException("INVALID_CARD","此数据源尚不可用")
 
   fun sources() = directory.values.joinToString("\n") { spec ->
-    val fields = listOf("id","title","modes","argsSchema","valueSchema","examples")
-    JSONObject().apply { fields.forEach { put(it,spec.get(it)) } }.toString()
+    JSONObject().put("id",spec.getString("id")).put("title",spec.getString("title"))
+      .put("mode",spec.getJSONArray("modes").strings().first { it != "read" })
+      .put("argsSchema",spec.getJSONObject("argsSchema")).put("valueSchema",spec.getJSONObject("valueSchema"))
+      .put("examples",spec.getJSONArray("examples")).toString()
   }
 
   fun canReuseBehavior(old: JSONObject, next: JSONObject): Boolean {
