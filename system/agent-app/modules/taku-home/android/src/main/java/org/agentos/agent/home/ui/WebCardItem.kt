@@ -100,6 +100,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private var made = false
   private var redraws = 0
   private var visible = false
+  private var retryAt = 0L
   private val watchVisibility = object : Runnable {
     override fun run() {
       if (!isAttachedToWindow) return
@@ -113,7 +114,8 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       val target = if (nativeOnly) this@WebCardView else surface
       val now = (nativeOnly || made) && resumed && windowVisibility == View.VISIBLE && target.getGlobalVisibleRect(bounds) &&
         bounds.width() > target.width / 2 && bounds.height() > 20
-      if (now != visible) {
+      if (!now) retryAt = 0L
+      if (now != visible && (!now || SystemClock.elapsedRealtime() >= retryAt)) {
         visible = now
         if (now) start() else stop()
       }
@@ -318,12 +320,25 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       if (touch != null) data.putParcelable("touch",touch)
       if (json != null) data.putString("json",json.toString())
     }
-    try { remote.send(msg) } catch (_: RemoteException) { fail("渲染服务连接中断") }
+    try { remote.send(msg) } catch (_: RemoteException) {
+      if (kind != 3) post { if (endpoint === remote) rendererLost() }
+    }
   }
 
-  override fun onServiceDisconnected(name: ComponentName) {
+  override fun onServiceDisconnected(name: ComponentName) = rendererLost()
+  override fun onBindingDied(name: ComponentName) = rendererLost()
+
+  private fun rendererLost() {
+    if (!bound) return
     stop()
-    fail("渲染服务连接中断")
+    // One fresh WebView per visible episode. Never leave a sensor lease on a dead page.
+    if (retryAt == 0L) {
+      retryAt = SystemClock.elapsedRealtime() + 1000
+      status("reconnecting","渲染中断，正在重新连接…")
+    } else {
+      retryAt = Long.MAX_VALUE
+      fail("无法加载网页，请重新打开卡片")
+    }
   }
 
   override fun onServiceConnected(name: ComponentName, service: IBinder) {
@@ -336,7 +351,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
         when (m.what) {
           1 -> surface.setChildSurfacePackage(m.data.getParcelable("surface",SurfaceControlViewHost.SurfacePackage::class.java)!!)
           2 -> receive(JSONObject(m.data.getString("json")!!))
-          else -> fail("无法加载网页")
+          else -> rendererLost()
         }
       }.onFailure { fail("网页响应无效") }
       true
@@ -401,7 +416,8 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     session = CoroutineScope(Dispatchers.Main).launch {
       needs.keys().forEach { name ->
         launch(Dispatchers.IO) {
-          val request = needs.getJSONObject(name)
+          val request = JSONObject(needs.getJSONObject(name).toString())
+          if (request.optString("source") == "sensor.heading" && !request.has("hz")) request.put("hz",10)
           val method = "sources/"+request.getString("mode")
           while (isActive) {
             var lease: String? = null
