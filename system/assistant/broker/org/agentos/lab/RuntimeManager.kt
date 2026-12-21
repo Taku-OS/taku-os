@@ -143,20 +143,7 @@ internal object RuntimeManager {
                     ModelConnection.control(JSONObject().put("action", "select").put("mode", targetMode).put("model", model))
                     resolveAccountStatus(registry.profile(id)!!)
                 } else {
-                    val baseUrl = input.optString("baseUrl")
-                    val apiKey = if (input.has("apiKey")) input.optString("apiKey") else null
-                    val saved = if (input.has("connectionMode")) {
-                        registry.saveAccount(
-                            id = id,
-                            connectionMode = input.getString("connectionMode"),
-                            authKind = input.optString("authKind"),
-                            magpieModel = input.optString("magpieModel"),
-                            baseUrl = baseUrl,
-                            apiKey = apiKey,
-                        )
-                    } else {
-                        registry.saveAccount(id, input.getString("authMode"), baseUrl, apiKey)
-                    }
+                    val saved = registry.saveAccount(id, input)
                     closeInstance(id)
                     saved
                 }
@@ -299,7 +286,10 @@ internal object RuntimeManager {
     @Synchronized
     fun createAcpThread(): JSONObject {
         val runtimeId = registry.activeRuntimeId()
-        acquireAcp(runtimeId)
+        val profile = registry.profile(runtimeId) ?: throw IOException("RUNTIME_NOT_FOUND")
+        // An empty chat has no turn to release the OpenCode child. Validate now and
+        // let runReserved start the transport with the first message.
+        if (profile.isLocalOpenCode) registry.requireSelectable(profile) else acquireAcp(runtimeId)
         val threadId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis() / 1000L
         // Allocate the remote session with the first real turn's tool descriptor.

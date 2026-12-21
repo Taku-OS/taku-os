@@ -37,7 +37,7 @@ The [setup prompt](screenshots/setup-required.png) and [active profile](screensh
 
 ## Verify on the phone
 
-1. Open **Taku AI → Runtimes → OpenCode → Use**. Start a **new** conversation. Ask for a short code and ask for it again without including it in the second message.
+1. Open **Taku AI → Runtimes → OpenCode → Use**. Start a **new** conversation and leave it empty for 30 seconds. On an otherwise idle Pixel, verify that `adb shell pidof opencode oc-ld` prints no PIDs before sending a message. Ask for a short code and ask for it again without including it in the second message.
 2. Ask for the installed calculator's exact package name. Then ask the agent to reserve the calculator workspace, read the phone model and Android version and release the workspace without opening the app.
 3. In a test conversation with the permission setting **Ask**, request the calculator workspace and decline the one-time approval. Verify that no workspace is allocated. Send the identical request again, grant it once, and check that a third request asks again. Decline the third request and release the test workspace. In **Full** mode eligible phone tools can run without a card. The local adapter refuses generic ACP action requests in every mode. This preview permits only `apps`, `request_apps`, `device_info`, and `release_apps` on the phone bridge. Native OpenCode shell, file and other tools are denied by the launcher policy. These controls do not constitute OS process isolation.
 4. Start a long answer, tap Stop while text is arriving, and send a short follow-up. Check for a cancelled task, an interrupted turn and no stale text in the follow-up.
@@ -46,7 +46,7 @@ The [setup prompt](screenshots/setup-required.png) and [active profile](screensh
 
 ### Session boundaries
 
-The broker launches a fresh OpenCode process for each turn and restores the persisted session. OpenCode shares named MCP servers, and session updates do not uniquely identify a turn. Closing the previous transport prevents stale approvals or tool credentials from reaching the next prompt. Duplicate terminal updates for one tool are ignored. A stop during approval dismisses the card and marks unfinished tool entries as interrupted. A stopped local process that disconnects or ignores cancellation is closed. An unexpected disconnect without a stop remains a failure. A failed restore leaves the conversation intact. The next prompt may take longer to start. An idle profile can show as installed without a running process.
+Opening an empty local OpenCode chat checks installation and account settings without starting the engine. The first message starts the process and performs the handshake. Each subsequent turn launches a fresh process and restores the persisted session. OpenCode shares named MCP servers, and session updates do not uniquely identify a turn. Closing the previous transport prevents stale approvals or tool credentials from reaching the next prompt. Duplicate terminal updates for one tool are ignored. A stop during approval dismisses the card and marks unfinished tool entries as interrupted. A stopped local process that disconnects or ignores cancellation is closed. An unexpected disconnect without a stop remains a failure. A failed restore leaves the conversation intact. The next prompt may take longer to start. An idle profile can show as installed without a running process.
 
 ### Permission and timeout behavior
 

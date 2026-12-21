@@ -79,12 +79,18 @@ internal class RuntimeRegistry(
     }
 
     @Synchronized
+    internal fun requireSelectable(target: RuntimeProfile) {
+        if (!isInstalled(target)) throw IOException("RUNTIME_NOT_INSTALLED")
+        if (target.isLocalOpenCode) {
+            if (!target.useMagpie || target.args != listOf("acp")) throw IOException("INVALID_RUNTIME_CONFIG")
+            if (!accountStatus(target.id).optBoolean("configured")) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+        }
+    }
+
+    @Synchronized
     fun setActive(id: String): RuntimeProfile {
         val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
-        if (!isInstalled(target)) throw IOException("RUNTIME_NOT_INSTALLED")
-        if (target.isLocalOpenCode && !accountStatus(id).optBoolean("configured")) {
-            throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
-        }
+        requireSelectable(target)
         val state = readState()
         state.put("active", target.id).put("updatedAt", System.currentTimeMillis())
         writeState(state)
@@ -368,6 +374,24 @@ internal class RuntimeRegistry(
         return arr
     }
 
+    /** Keep all supplied fields until the local OpenCode policy has validated the route. */
+    @Synchronized
+    fun saveAccount(id: String, input: JSONObject): JSONObject {
+        val baseUrl = input.optString("baseUrl")
+        val apiKey = if (input.has("apiKey")) input.optString("apiKey") else null
+        val legacy = !input.has("connectionMode")
+        if (legacy || input.has("authMode")) {
+            val mode = input.getString("authMode")
+            if (profile(id)?.isLocalOpenCode == true) {
+                if (mode.trim() != "magpie") throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+            } else if (legacy) {
+                return saveAccount(id, mode, baseUrl, apiKey)
+            }
+        }
+        return saveAccount(id, if (legacy) "magpie" else input.getString("connectionMode"),
+            input.optString("authKind"), input.optString("magpieModel"), baseUrl, apiKey)
+    }
+
     @Synchronized
     fun saveAccount(
         id: String,
@@ -450,7 +474,7 @@ internal class RuntimeRegistry(
     fun saveAccount(id: String, authMode: String, baseUrl: String, apiKey: String?): JSONObject {
         val m = authMode.trim()
         return when (m) {
-            "magpie" -> saveAccount(id, "magpie", "none", "", baseUrl, null)
+            "magpie" -> saveAccount(id, "magpie", "none", "", baseUrl, apiKey)
             "api_key" -> saveAccount(id, "direct", "api_key", "", baseUrl, apiKey)
             "acp_oauth", "subscription" -> saveAccount(id, "direct", "subscription", "", baseUrl, null)
             else -> throw IOException("INVALID_ARGUMENT")

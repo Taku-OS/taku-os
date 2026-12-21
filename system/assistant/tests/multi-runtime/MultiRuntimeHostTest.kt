@@ -581,6 +581,20 @@ object MultiRuntimeHostTest {
                 registry.saveAccount(oc, "direct", "api_key", "", "", "fixture")
             }
             reject("UNSUPPORTED_RUNTIME_CAPABILITY") { registry.saveAccount(oc, "api_key", "", "fixture") }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") { registry.saveAccount(oc, "magpie", "", "fixture") }
+            fun legacyMagpie() = JSONObject().put("authMode", "magpie")
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
+                registry.saveAccount(oc, legacyMagpie().put("apiKey", "fixture"))
+            }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
+                registry.saveAccount(oc, legacyMagpie().put("authKind", "subscription"))
+            }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
+                registry.saveAccount(oc, JSONObject().put("connectionMode", "magpie").put("authMode", "api_key"))
+            }
+            reject("INVALID_ARGUMENT") {
+                registry.saveAccount(oc, legacyMagpie().put("magpieModel", "bad:model"))
+            }
             reject("UNSUPPORTED_RUNTIME_CAPABILITY") { registry.saveAccount(oc, "magpie", "none", "", "", "fixture") }
             reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
                 registry.saveAccount(oc, "magpie", "none", "", "https://example.org", null)
@@ -593,6 +607,10 @@ object MultiRuntimeHostTest {
             val tcp = JSONObject().put("id", oc).put("transport", "acp_tcp").put("endpoint", "127.0.0.1:31992")
             reject("INVALID_RUNTIME_CONFIG") { registry.configure(tcp, null) }
             check(registry.profile(oc)?.transport == RuntimeProfile.TRANSPORT_ACP_STDIO)
+            check(registry.saveAccount(oc, legacyMagpie()).getString("magpieModel").isEmpty())
+            check(registry.saveAccount(oc, legacyMagpie().put("magpieModel", route)).getString("magpieModel") == route)
+            check(registry.saveAccount(oc, JSONObject().put("connectionMode", "magpie")
+                .put("magpieModel", route)).getString("magpieModel") == route)
             // Do not silently reroute legacy Direct requests or launch a broken model.
             File(secrets, "acp_opencode.apikey").writeText("fixture")
             for (legacy in listOf(
@@ -610,6 +628,7 @@ object MultiRuntimeHostTest {
             registry.configure(tcp, null)
             val custom = registry.saveAccount(oc, "api_key", "", "fixture")
             check(!custom.getBoolean("magpieOnly") && custom.getBoolean("configured"))
+            check(registry.saveAccount(oc, legacyMagpie().put("magpieModel", "ignored")).getString("magpieModel").isEmpty())
 
             val clearedClaude = registry.clearAccount("claude")
             check(!clearedClaude.getBoolean("configured"))
