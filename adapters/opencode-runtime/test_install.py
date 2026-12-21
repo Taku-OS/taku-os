@@ -1,13 +1,151 @@
 """Host-only checks for registration, device compatibility and the launcher policy."""
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import install
+
+
+class LocalDevice(install.Device):
+    """Run the installer shell in a temporary filesystem with synthetic root metadata."""
+    def __init__(self, root):
+        self.root = root
+        self.interrupt = None
+        self.pushed = []
+
+    def require_root_broker(self):
+        pass
+
+    def run(self, action, *args):
+        if action == 'push':
+            if self.interrupt in ('push', 'disconnect'):
+                raise ValueError('Interrupted transfer')
+            self.pushed.append(args[0])
+            shutil.copyfile(args[0], self.root / args[1])
+            return ''
+        script, = args
+        if script.endswith('getprop ro.product.cpu.abi'):
+            return '0\nuserdebug\narm64-v8a'
+        if script.endswith('bin/opencode --version'):
+            return install.LOCK['version']
+        if self.interrupt == 'disconnect' and 'rm -rf ' in script:
+            raise ValueError('Device disconnected')
+        if self.interrupt and 'mv -Tn ' in script and f' phone/{self.interrupt}\n' in script:
+            raise ValueError('Interrupted publish')
+        # BSD and GNU stat/mv have different flags. Keep the real file modes.
+        stat = 'stat -Lf "0:%OLp"' if sys.platform == 'darwin' else 'stat -Lc "0:%a"'
+        script = script.replace('stat -Lc %u:%a', stat)
+        if sys.platform == 'darwin':
+            script = script.replace('mv -Tn ', 'mv -n ')
+            if not shutil.which('sha256sum'):
+                script = script.replace('sha256sum ', 'shasum -a 256 ')
+        result = subprocess.run(['/bin/sh', '-c', script], cwd=self.root, capture_output=True, text=True)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or 'Fixture command failed')
+        return result.stdout.strip()
+
+
+class RecoveryTest(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.device = LocalDevice(Path(tmp))
+        self.phone = Path(tmp) / 'phone'
+        self.home = self.phone / 'runtimes/acp_opencode'
+        self.home.mkdir(parents=True)
+        (self.home / 'session').write_text('keep')
+        files = {}
+        for asset in install.LOCK['assets']:
+            path = Path(tmp) / Path(asset['path']).name
+            path.write_text(asset['path'])
+            files[install.RUNTIME + '/' + asset['path']] = install.File(
+                path, hashlib.sha256(path.read_bytes()).hexdigest(), asset['mode'])
+        files['oc-ld'] = files[install.RUNTIME + '/lib/ld-musl-aarch64.so.1']
+        launcher = Path(tmp) / 'launcher'
+        launcher.write_text('launcher')
+        files['bin/opencode'] = install.File(launcher, hashlib.sha256(launcher.read_bytes()).hexdigest(), '0700')
+        self.enterContext(patch.object(install, 'BASE', 'phone'))
+        self.enterContext(patch.object(install, 'Device', return_value=self.device))
+        self.enterContext(patch.object(install, 'payload', return_value=files))
+
+    def run_install(self, *args):
+        with patch.object(sys, 'argv', ['install.py', '--serial', 'fixture', *args]):
+            install.main()
+
+    def test_retry_after_transfer_and_each_publish_boundary(self):
+        for failure in ('push', 'oc-ld', 'bin/opencode'):
+            self.device.interrupt = failure
+            with self.assertRaisesRegex(SystemExit, 'Interrupted'):
+                self.run_install()
+            self.assertFalse((self.phone / 'bin/opencode').exists())
+            self.assertFalse(list(self.phone.glob('.opencode-*')))
+            with self.assertRaises(SystemExit):
+                self.run_install('--check')
+        self.device.interrupt = None
+        self.run_install()
+        self.run_install('--check')
+        self.run_install()
+        self.assertEqual([Path(p).name for p in self.device.pushed].count('opencode'), 1)
+        self.assertEqual((self.home / 'session').read_text(), 'keep')
+
+    def test_disconnect_keeps_first_error_and_never_removes_another_stage(self):
+        self.device.interrupt = 'disconnect'
+        with patch.object(sys, 'stderr', io.StringIO()) as errors:
+            with self.assertRaisesRegex(SystemExit, 'Interrupted transfer'):
+                self.run_install()
+        stage, = self.phone.glob('.opencode-*')
+        self.assertIn(stage.name, errors.getvalue())
+        self.device.interrupt = None
+        self.run_install()
+        self.assertTrue(stage.is_dir())
+
+    def test_unrecognized_or_changed_files_prevent_retry(self):
+        loader = self.phone / 'oc-ld'
+        loader.write_text('foreign')
+        with self.assertRaises(SystemExit):
+            self.run_install()
+        self.assertEqual(loader.read_text(), 'foreign')
+        self.assertFalse(self.device.pushed)
+        loader.unlink()
+        self.device.interrupt = 'oc-ld'
+        with self.assertRaisesRegex(SystemExit, 'Interrupted'):
+            self.run_install()
+        self.device.interrupt = None
+        self.device.pushed.clear()
+        binary = self.phone / install.RUNTIME / 'opencode'
+        binary.write_text('modified')
+        with self.assertRaisesRegex(SystemExit, 'SHA-256 mismatch'):
+            self.run_install()
+        self.assertEqual(binary.read_text(), 'modified')
+        self.assertFalse(self.device.pushed)
+        self.assertFalse(loader.exists())
+
+    def test_writable_directory_or_external_loader_stops_publish(self):
+        self.device.interrupt = 'bin/opencode'
+        with self.assertRaisesRegex(SystemExit, 'Interrupted'):
+            self.run_install()
+        self.device.interrupt = None
+        self.device.pushed.clear()
+        lib = self.phone / install.RUNTIME / 'lib'
+        lib.chmod(0o777)
+        with self.assertRaisesRegex(SystemExit, 'Unsafe OpenCode runtime directory'):
+            self.run_install()
+        lib.chmod(0o755)
+        loader = self.phone / 'oc-ld'
+        loader.rename(self.phone / 'external')
+        loader.symlink_to('external')
+        with self.assertRaisesRegex(SystemExit, 'Incorrect link: oc-ld'):
+            self.run_install()
+        self.assertFalse(self.device.pushed)
+        self.assertFalse((self.phone / 'bin/opencode').exists())
 
 
 class FakeBroker:

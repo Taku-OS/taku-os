@@ -66,8 +66,8 @@ class Device:
     def shell(self, script):
         return self.run('shell', 'set -eu\n' + script)
 
-    def installed(self):
-        # Reject redirected shared paths, dangling links and partial installs before any writes.
+    def installed_targets(self):
+        # Only a prefix of the publish order can result from an interrupted install.
         if self.shell('id -u\ngetprop ro.build.type\ngetprop ro.product.cpu.abi').splitlines() != [
                 '0', 'userdebug', 'arm64-v8a']:
             raise ValueError('Requires root adbd on an ARM64 userdebug build')
@@ -81,9 +81,10 @@ done
 for name in {' '.join(TARGETS)}; do
     if [ -e "{BASE}/$name" ] || [ -L "{BASE}/$name" ]; then echo "$name"; fi
 done""")
-        if found and found.splitlines() != list(TARGETS):
-            raise ValueError('Partial OpenCode installation found. Refusing to modify it.')
-        return bool(found)
+        targets = tuple(found.splitlines())
+        if targets != TARGETS[:len(targets)]:
+            raise ValueError('Conflicting OpenCode installation. Refusing to modify it.')
+        return targets
 
     def require_root_broker(self):
         # Root adbd alone cannot make the mode-0700 launcher usable by a system-UID broker.
@@ -98,17 +99,26 @@ grep '^Uid:' "/proc/$pid/status"
             raise ValueError('This development runtime requires a root taku_broker. Refusing to install.')
 
     def verify(self, root, files):
-        expected = {RUNTIME, RUNTIME + '/lib', *(name for name in files if name.startswith(RUNTIME + '/'))}
-        expected.update(RUNTIME + '/' + name for name in LOCK['symlinks'])
-        entries = self.shell(f'cd {root}\nfind {RUNTIME} -print').splitlines()
-        if set(entries) != expected:
-            raise ValueError('Unexpected OpenCode runtime contents')
         commands = [f'cd {root}']
-        for name, target in LOCK['symlinks'].items():
-            commands.append(f'[ "$(readlink {RUNTIME}/{name})" = "{target}" ] || '
-                            f'{{ echo "Incorrect link: {name}" >&2; exit 1; }}')
+        runtime_files = {name for name in files if name.startswith(RUNTIME + '/')}
+        if runtime_files:
+            expected = {RUNTIME, RUNTIME + '/lib', *runtime_files}
+            expected.update(RUNTIME + '/' + name for name in LOCK['symlinks'])
+            entries = self.shell(f'cd {root}\nstat -Lc %u:%a {RUNTIME} {RUNTIME}/lib\n'
+                                 f'find {RUNTIME} -print').splitlines()
+            if len(entries) < 2 or not all(re.fullmatch(r'0:7[0145][0145]', mode) for mode in entries[:2]):
+                raise ValueError('Unsafe OpenCode runtime directory')
+            if len(entries) != len(expected) + 2 or set(entries[2:]) != expected:
+                raise ValueError('Unexpected OpenCode runtime contents')
+            for name, target in LOCK['symlinks'].items():
+                commands.append(f'[ "$(readlink {RUNTIME}/{name})" = "{target}" ] || '
+                                f'{{ echo "Incorrect link: {name}" >&2; exit 1; }}')
+        if 'oc-ld' in files:
+            # A legacy symlink must point inside the verified tree, never at a mutable external copy.
+            loader = RUNTIME + '/lib/ld-musl-aarch64.so.1'
+            commands.append(f'if [ -L oc-ld ]; then case "$(readlink oc-ld)" in {loader}|{BASE}/{loader}) ;; '
+                            '*) echo "Incorrect link: oc-ld" >&2; exit 1 ;; esac; fi')
         for name in files:
-            # The loader can also be an existing symlink to the verified musl library.
             regular = '' if name == 'oc-ld' else f'[ ! -L {name} ] && '
             executable = f'[ -x {name} ] && ' if name in ('oc-ld', 'bin/opencode', RUNTIME + '/opencode') else ''
             commands.append(f'{regular}{executable}[ -f {name} ] || '
@@ -126,9 +136,15 @@ grep '^Uid:' "/proc/$pid/status"
             if lines[i * 2 + 1].partition(' ')[0] != file.digest:
                 raise ValueError(f'SHA-256 mismatch: {name}')
 
-    def install(self, files):
+    def install(self, files, existing=()):
         # Stage on the same filesystem. Publish the launcher last, never replacing an existing path.
         self.require_root_broker()
+        pending = TARGETS[len(existing):]
+        if existing:
+            # The runtime directory is the first atomic move. Only standalone files can be missing.
+            published = {name: file for name, file in files.items() if name not in pending}
+            self.verify(BASE, published)
+            files = {name: files[name] for name in pending}
         tmp = BASE + '/.opencode-' + secrets.token_hex(12)
         self.shell(f'umask 022\nmkdir -p {BASE}/bin {BASE}/runtimes\nmkdir -m 0700 {tmp}')
         try:
@@ -136,17 +152,26 @@ grep '^Uid:' "/proc/$pid/status"
             for name, file in files.items():
                 self.run('push', str(file.source), tmp + '/' + name)
             setup = [f'chmod {file.mode} {tmp}/{name}' for name, file in files.items()]
-            setup += [f'ln -s {target} {tmp}/{RUNTIME}/{name}' for name, target in LOCK['symlinks'].items()]
+            if RUNTIME in pending:
+                setup += [f'ln -s {target} {tmp}/{RUNTIME}/{name}' for name, target in LOCK['symlinks'].items()]
             self.shell('\n'.join(setup))
             self.verify(tmp, files)
-            if self.installed():
-                raise ValueError('Another installation appeared while staging')
+            if self.installed_targets() != existing:
+                raise ValueError('OpenCode installation changed while staging')
+            if existing:
+                self.verify(BASE, published)
             self.require_root_broker()
-            for name in TARGETS:
+            for name in pending:
                 self.shell(f'mv -Tn {tmp}/{name} {BASE}/{name}\n[ ! -e {tmp}/{name} ]')
         finally:
             # Only this invocation's private random staging directory is disposable.
-            self.shell(f'rm -rf {tmp}')
+            failure = sys.exception()
+            try:
+                self.shell(f'rm -rf {tmp}')
+            except (ValueError, OSError, subprocess.SubprocessError):
+                if failure is None:
+                    raise
+                print(f'Could not clean the interrupted staging directory: {tmp}', file=sys.stderr)
 
 
 PROFILE = {
@@ -203,10 +228,13 @@ def main():
     try:
         device = Device(args.serial)
         files = payload()
-        if not device.installed():
+        existing = device.installed_targets()
+        if existing != TARGETS:
             if args.check:
+                if existing:
+                    raise ValueError('Incomplete OpenCode installation. Rerun the installer without --check.')
                 raise ValueError('OpenCode is not installed')
-            device.install(files)
+            device.install(files, existing)
         device.verify(BASE, files)
         version = device.shell(BASE + '/bin/opencode --version')
         if version not in (LOCK['version'], 'opencode v' + LOCK['version']):
