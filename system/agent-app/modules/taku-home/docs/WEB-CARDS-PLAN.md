@@ -367,3 +367,7 @@ feed/timer and the JS schedule/cancel methods use the same host deadline store. 
 ### Renderer recovery and heading rate
 
 On API 36 the renderer was reinstalled with a visible compass. The new process restored the note, reported a newer sensor observation, and reached ready in 290 ms from remount (180 ms for the original mount). This is an emulator measurement. Home closes subscriptions on renderer loss and retries once after one second while visible. On another failure the footer tells the owner to reopen the card. Default Home heading requests now use 10 Hz because renderer CPU fell from about 31% of one emulator core at 30 Hz and 44% at 60 Hz to about 14% at 10 Hz. Explicit rates still work. The figures include animation and emulator rendering overhead.
+
+### Native region geometry on scroll
+
+API 36 Feed swipe with DeskClock revealed a remaining two-pixel red test border at the right edge. innerWidth rounds the viewport to whole CSS pixels. Pass devicePixelRatio for the native conversion, retain the previous width-based calculation for older renderers and clip to the surface. The repeated swipe kept widget ID 5 read-only and attached. Full-resolution horizontal and vertical scans through the clock showed no red seam, and unbind returned bound=false.

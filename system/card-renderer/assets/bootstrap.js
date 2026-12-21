@@ -101,7 +101,7 @@
                 getComputedStyle(el).transform !== 'none' || r.top < 0 || r.left < 0 ||
                 r.right > innerWidth+1 || r.bottom > innerHeight+1) { hidden(); continue }
             occupied.push(r)
-            send({event:'region',slot,visible:true,x:r.x,y:r.y,width:r.width,height:r.height,viewport:innerWidth})
+            send({event:'region',slot,visible:true,x:r.x,y:r.y,width:r.width,height:r.height,scale:devicePixelRatio,viewport:innerWidth})
           }
         }
         if (slots.length) {

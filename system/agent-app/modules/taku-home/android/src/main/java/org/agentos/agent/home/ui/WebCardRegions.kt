@@ -43,11 +43,13 @@ internal class WebCardRegions(
     val id = event.getString("slot")
     val spec = definitions?.optJSONObject(id) ?: return
     if (!event.optBoolean("visible")) return remove(id)
-    val scale = container.width.toDouble()/event.getDouble("viewport")
+    // WebView rounds innerWidth to a CSS pixel. Use its actual device scale for native bounds.
+    val scale = event.optDouble("scale",container.width.toDouble()/event.getDouble("viewport"))
+    if (!scale.isFinite() || scale <= 0) return remove(id)
     val x = kotlin.math.floor(event.getDouble("x")*scale).toInt()
     val y = kotlin.math.floor(event.getDouble("y")*scale).toInt()
-    val w = kotlin.math.ceil((event.getDouble("x")+event.getDouble("width"))*scale).toInt()-x
-    val h = kotlin.math.ceil((event.getDouble("y")+event.getDouble("height"))*scale).toInt()-y
+    val w = kotlin.math.ceil((event.getDouble("x")+event.getDouble("width"))*scale).toInt().coerceAtMost(container.width)-x
+    val h = kotlin.math.ceil((event.getDouble("y")+event.getDouble("height"))*scale).toInt().coerceAtMost(container.height)-y
     if (x < 0 || y < 0 || w < 90*density || h < 80*density ||
         w > container.width-x+1 || h > container.height-y+1) return remove(id)
     val box = slots.getOrPut(id) {
