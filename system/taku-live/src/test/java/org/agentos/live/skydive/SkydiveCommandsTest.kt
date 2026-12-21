@@ -348,15 +348,15 @@ class SkydiveCommandsTest {
     }
 
     @Test
-    fun `live actions explain panel changes and finalising`() {
+    fun `live actions explain placement and non-destructive close`() {
         val actions = SkydivePrompts.LIVE_ACTIONS
         assertTrue(actions.contains("@taku panel REQUEST"))
         assertTrue(actions.contains("press and hold"))
         assertTrue(actions.contains("@taku panel undo"))
         assertTrue(actions.contains("@taku panel close"))
-        // A draft is finalised by itself; done only brings that forward.
+        assertTrue(actions.contains("preserving the card"))
         assertTrue(actions.contains("@taku panel done = when the user says it is finished"))
-        assertTrue(actions.contains("finalises it by itself"))
+        assertTrue(actions.contains("presses queue while logic attaches"))
     }
 
     @Test

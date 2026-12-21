@@ -38,14 +38,16 @@ internal class TakuLivePanels(
   /** A new card when [fresh] or when none is in view, else a change to the one that is. */
   fun write(request: String, fresh: Boolean): String = guarded {
     val current = if (fresh) null else current()
-    val result = cards.draft(request, current, if (current == null) CardPlacement.PAGE else null, null, FeedOrigin.GUI)
-    val id = result.getString("id")
+    val destination = LiveCards.placementFor(request)
+    if (current != null && destination != null && Regex("^(移到|移回|放到|放回|改成|换成|move to) *(feed|信息流|页面|单独一页|panel|面板)(卡片)?$", RegexOption.IGNORE_CASE).matches(request.trim())) {
+      repo.livePlace(current, destination, FeedOrigin.GUI)
+      open(current)
+      return@guarded "Moved the card to ${destination.wire}."
+    }
+    val id = cards.draft(request, current, null, null, FeedOrigin.GUI).getString("id")
     shaped += id
-    if (current == null) {
-      open(id)
-      "A new panel is being made on its own page of the home screen. It is a draft that works as soon as it is there, and it is " +
-        "checked and finalised by itself a little after the last change. Wait for what the user says next."
-    } else "The panel \"${title(id)}\" is being changed in place. Wait for what the user says next."
+    if (current == null || destination != null) open(id)
+    "Making the card in ${repo.card(id)?.placement?.wire}. Inputs work on arrival. Presses wait for logic. Wait for the user."
   }
 
   fun undo(): String = guarded {
@@ -54,21 +56,16 @@ internal class TakuLivePanels(
     "The panel is back to how it was before."
   }
 
-  /** Removes the card in view: a draft that was never finalised is dropped, anything else leaves the Feed. */
+  /** A model's close command navigates away. Only the owner's Remove operation changes visibility. */
   fun close(): String = guarded {
-    val id = current() ?: throw SkydiveRejected(NONE)
-    val title = title(id)
-    if (repo.live(id)?.formal == null) cards.discard(id, FeedOrigin.GUI) else { cards.stop(id); repo.remove(id, FeedOrigin.GUI) }
-    shaped -= id
-    "The panel \"$title\" is removed."
+    open(HOME)
+    "Returned home. All cards are saved."
   }
 
-  /** Finalise now instead of after the wait. */
   fun done(): String = guarded {
     val id = current() ?: throw SkydiveRejected(NONE)
-    if (repo.live(id)?.isDraft != true) return@guarded "The panel \"${title(id)}\" is finalised already. Nothing to do."
-    cards.finalize(id, FeedOrigin.GUI)
-    "The panel \"${title(id)}\" is being checked and finalised. It keeps working meanwhile. You will be told when it is done."
+    cards.settle(listOf(id), FeedOrigin.GUI)
+    "Attaching any pending logic now."
   }
 
   /** The order among the pages of placed cards, or null when [ask] is not about one of them. */
@@ -100,6 +97,7 @@ internal class TakuLivePanels(
     val live = repo.state.value.live
     return shown()?.takeIf { repo.card(it) != null && repo.state.value.pages.any { page -> page.id == it } }
       ?: live.entries.lastOrNull { it.value.selection != null }?.key
+      ?: shaped.lastOrNull { repo.card(it)?.placement == CardPlacement.FEED && !repo.isRemoved(it) }
   }
 
   private fun title(id: String) = repo.card(id)?.pin?.label.orEmpty()
@@ -113,6 +111,7 @@ internal class TakuLivePanels(
   }
 
   internal companion object {
+    const val HOME = "@home"
     const val NONE = "no panel is in view. The user opens its page or presses and holds a part of a card first, or asks for a new one"
 
     /** Opens the home screen on the page of [id]. */

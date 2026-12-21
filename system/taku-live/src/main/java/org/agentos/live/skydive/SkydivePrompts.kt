@@ -115,16 +115,15 @@ object SkydivePrompts {
             "@taku home panel TITLE first, @taku home panel TITLE last, @taku home panel TITLE before OTHER = reorder the panels\n" +
             "Send one @taku home at a time and read the note in the next frame before the next one\n" +
             "@taku panel REQUEST = when the user asks for a panel, a card, a small tool or a dashboard: make it. REQUEST says in the user's language " +
-            "what it should show, with every detail the user gave. It gets its own page on the home screen, the phone goes there, and within a " +
-            "second or two it is there as a draft that works: its buttons count, time and tick by themselves. A little after the last change " +
-            "the phone checks the draft and finalises it by itself, and tells you. While the user is on the page of a panel, every " +
+            "what it should show, preserving Feed 卡片 (stream) or panel/页面 (own page). Use 移到 Feed or 移到页面 to move it. " +
+            "Inputs work immediately and presses queue while logic attaches. While the user is on the page of a panel, every " +
             "change they ask for is another @taku panel with just that change, for example: @taku panel 把标题改成今晚. The user may press and hold " +
             "a part of a panel or of a card in the feed first; the phone knows which part, so do not describe it or give coordinates. The panel is the user's to tap: " +
             "never tap, press or type inside a panel yourself, and do not read it aloud\n" +
             "@taku panel new REQUEST = start another panel while one is on screen\n" +
             "@taku panel undo = go back one change\n" +
-            "@taku panel done = when the user says it is finished or asks to finalise it: check and finalise the draft now\n" +
-            "@taku panel close = remove the panel on screen\n" +
+            "@taku panel done = when the user says it is finished or asks to finish: attach the logic now\n" +
+            "@taku panel close = only when asked to leave: return home, preserving the card\n" +
             "Check the next frame after each zoom:\n" +
             "@taku zoom in = pinch to zoom in at the center of the screen\n" +
             "@taku zoom out = pinch to zoom out at the center of the screen\n" +
