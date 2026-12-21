@@ -33,9 +33,11 @@ fun main() {
         val journal = Journal(date,listOf(a,c),spans,listOf(Event(5,"started")))
         store.save(journal)
         store.save(journal.copy(lines=listOf(c),segments=emptyList()))
-        store.save(Journal(old,listOf(a.copy(text="甘特圖"))))
+        val punctuated = "甘特圖，demo 準備好了嗎？OK！"
+        store.save(Journal(old,listOf(a.copy(text=punctuated))))
         val reopened = Store(folder)
         check(reopened.days() == listOf(date,old))
+        check(reopened.read(old).talks.single().lines.single().text == punctuated)
         check(reopened.read(date) == journal)
         check(reopened.search("甘 特圓").single().date == old)
         check(reopened.read(date).cards.single().note == journal.cards.single().note)
