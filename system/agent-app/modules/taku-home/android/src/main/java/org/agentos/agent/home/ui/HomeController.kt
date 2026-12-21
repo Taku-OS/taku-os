@@ -312,9 +312,9 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   var directoryRevision by mutableIntStateOf(0)
     private set
   val panelIds: List<String> get() = panelEntries.map { it.panelId }
-  /** The panel ids the desktop may show; a foreign contract shows no panels at all. */
-  val availablePanelIds: List<String> get() = if (panelsUpdateRequired) emptyList() else panelIds
-  private val panelSlots: Int get() = if (panelsUpdateRequired) 1 else panelEntries.size
+  /** The panel ids the desktop may show; local pages remain available independently of the directory. */
+  val availablePanelIds: List<String> get() = panelIds
+  private val panelSlots: Int get() = panelEntries.size + if (panelsUpdateRequired) 1 else 0
   /** The Panel the pager last settled on; null on the feed, a home page or the update notice. */
   var selectedPanelId by mutableStateOf<String?>(null)
     private set
@@ -330,10 +330,10 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   /** The pager page of home page [homePage]. */
   fun pagerPage(homePage: Int): Int = pagerOrder.homePage(homePage)
   fun panelAt(page: Int): String? =
-    if (panelsUpdateRequired) null else pagerOrder.panelAt(page)?.let(availablePanelIds::getOrNull)
+    pagerOrder.panelAt(page)?.let(availablePanelIds::getOrNull)
   /** The page of [panelId], or null when the directory does not hold it now. */
   fun panelPage(panelId: String): Int? = availablePanelIds.indexOf(panelId).takeIf { it >= 0 }?.let(pagerOrder::panelPage)
-  val updateRequiredPage: Int? get() = if (panelsUpdateRequired) pagerOrder.panelPage(0) else null
+  val updateRequiredPage: Int? get() = if (panelsUpdateRequired) pagerOrder.panelPage(panelEntries.size) else null
   /** Home's built-in My projects page, right after the home pages; never a directory Panel. */
   val myProjectsPage: Int get() = pagerOrder.builtinPage(0)
   /** The page's stable key: a Panel page is its `panelId`, so a moved page keeps its identity. */
@@ -427,7 +427,7 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
     // The panel pages are the native directory, so insertion, reorder and removal reach the pager.
     scope.launch {
       directory.state.collect { next ->
-        pinnedEntries = next.entries
+        pinnedEntries = if (next.updateRequired) emptyList() else next.entries
         val required = next.updateRequired
         val moved = required != panelsUpdateRequired
         panelsUpdateRequired = required
