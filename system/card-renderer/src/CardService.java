@@ -36,7 +36,7 @@ public final class CardService extends Service {
         IBinder key = m.replyTo.getBinder();
         Page page = pages.get(key);
         try {
-            if (m.what == 1 && page == null && pages.size() < 4) {
+            if ((m.what == 1 || m.what == 6) && page == null && pages.size() < 5) {
                 page = new Page(m.replyTo);
                 pages.put(key,page);
                 key.linkToDeath(page,0);
@@ -52,7 +52,7 @@ public final class CardService extends Service {
                 page.port.postMessage(new WebMessage(value));
             } else if (page != null && m.what == 3) page.close();
             else if (page != null && m.what == 4) page.host.relayout(m.arg1,m.arg2);
-            else if (m.what == 1) reply(m.replyTo,3,null);
+            else if (m.what == 1 || m.what == 6) reply(m.replyTo,3,null);
         } catch (Exception | LinkageError failure) {
             android.util.Log.w("CardSurface","Cannot create surface: "+failure.getClass().getSimpleName()+" "+failure.getStackTrace()[0]);
             if (page != null) page.close();
@@ -118,7 +118,8 @@ public final class CardService extends Service {
             behavior = doc.isNull("script") ? null : doc.optString("script");
             Display display = getSystemService(DisplayManager.class).getDisplay(m.getData().getInt("display"));
             Context context = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION,null);
-            host = new SurfaceControlViewHost(context,display,m.getData().getBinder("token"));
+            doc.put("preview",m.what == 6);
+            if (m.what != 6) host = new SurfaceControlViewHost(context,display,m.getData().getBinder("token"));
             view = new WebView(context);
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) throw new IOException("Mute unavailable");
             WebViewCompat.setAudioMuted(view,true);
@@ -172,6 +173,15 @@ public final class CardService extends Service {
                     view.postWebMessage(new WebMessage(doc.toString(),new WebMessagePort[]{channel[1]}),Uri.parse(origin));
                 }
             });
+            if (m.what == 6) {
+                int width = (int)(340*getResources().getDisplayMetrics().density);
+                int height = (int)(400*getResources().getDisplayMetrics().density);
+                view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));
+                view.layout(0,0,width,height);
+                view.loadUrl(origin+"/index.html");
+                return;
+            }
             host.setView(view,m.arg1,m.arg2);
             Bundle surface = new Bundle();
             surface.putParcelable("surface",host.getSurfacePackage());

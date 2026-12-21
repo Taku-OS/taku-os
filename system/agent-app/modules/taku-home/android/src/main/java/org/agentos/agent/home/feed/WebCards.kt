@@ -119,7 +119,24 @@ internal class WebCards(private val context: android.content.Context, private va
   }
 
   fun call(method: String,p: JSONObject, create: Boolean = false): JSONObject {
+    if (!enabled && method != "feed/webMode") throw FeedException("WEB_DISABLED","网页卡片已关闭")
     if (method == "feed/action") return action(p.getString("id"),p,p.optString("base").ifBlank { null })
+    val review = when (method) {
+      "feed/skeleton","feed/review" -> {
+        val doc = p.getJSONObject("skeleton")
+        validate(doc)
+        WebPreview.review(context,doc)
+      }
+      "feed/hydrate" -> {
+        val row = get(p.getString("id")) ?: missing()
+        if (row.getString("revision") != p.getString("base")) throw FeedException("CONFLICT","卡片已更改")
+        val doc = row.getJSONObject("card").put("script",p.getString("script"))
+        validate(doc)
+        WebPreview.review(context,doc)
+      }
+      else -> null
+    }
+    if (method == "feed/review") return checkNotNull(review)
     val result = synchronized(this) {
       if (method == "feed/webMode") {
         if (p.has("enabled")) save(MODE,JSONObject().put("enabled",p.getBoolean("enabled")))
@@ -157,6 +174,12 @@ internal class WebCards(private val context: android.content.Context, private va
             if (!create && p.has("id") && old == null) missing()
             val doc = JSONObject(p.getJSONObject("skeleton").toString())
             validate(doc)
+            val previous = old?.optJSONObject("card")
+            if (previous != null && old.optJSONObject("review")?.toString() == review.toString() &&
+              listOf("needs","actions","script","presentation","regions").all { previous.optString(it) == doc.optString(it) }) {
+              throw FeedException("NO_CHANGE","预览没有可见变化，保留了原版")
+            }
+            row.put("review",review)
             row.put("card",doc).put("state",old?.optJSONObject("state") ?: doc.getJSONObject("initial"))
             row.put("removed",false)
           }

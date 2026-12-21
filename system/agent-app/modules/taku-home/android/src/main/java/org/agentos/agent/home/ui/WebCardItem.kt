@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.os.*
 import android.view.SurfaceControlViewHost
@@ -18,10 +17,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import org.agentos.agent.home.design.TakuTheme
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.*
-import org.agentos.agent.home.R
+import org.agentos.agent.home.feed.WebPreview
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.feed.FeedCard
 import org.agentos.agent.home.feed.WebCards
@@ -29,9 +30,10 @@ import org.json.JSONObject
 
 @Composable
 internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: Modifier) {
-  key(card.id, card.json.getString("revision")) {
+  val colors = TakuTheme.colors
+  key(card.id, card.json.getString("revision"), colors.canvas) {
     AndroidView(
-      factory = { WebCardView(it,card,controller.repo.web) },
+      factory = { WebCardView(it,card,controller.repo.web,colors.canvas.toArgb(),colors.textPrimary.toArgb()) },
       onRelease = { it.stop() },
       modifier = modifier.fillMaxWidth().height(card.json.getJSONObject("document").optInt("height",360).coerceIn(160,720).dp),
     )
@@ -39,7 +41,7 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: M
 }
 
 /** Native chrome and permissions remain outside the permissionless surface. */
-private class WebCardView(context: Context, val card: FeedCard, val store: WebCards) :
+private class WebCardView(context: Context, val card: FeedCard, val store: WebCards, canvas: Int, ink: Int) :
     LinearLayout(context), SurfaceHolder.Callback, ServiceConnection {
   private val pkg = "org.taku.cardrenderer"
   private val revision = card.json.getString("revision")
@@ -47,8 +49,8 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
   private val gateway = AgentGateway(context.contentResolver)
   private val surface = SurfaceView(context)
   private val footer = TextView(context).apply {
-    setBackgroundColor(0xff202333.toInt())
-    setTextColor(0xffe6edff.toInt())
+    setBackgroundColor(canvas)
+    setTextColor(ink)
     textSize = 13f
     setPadding(28,18,28,18)
     text = "正在连接…"
@@ -204,9 +206,7 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
 
   private fun start() {
     started = SystemClock.elapsedRealtime()
-    val pm = context.packageManager
-    val cert = context.getString(R.string.card_renderer_signer)
-    if (cert.length != 64 || !pm.hasSigningCertificate(pkg,cert.chunked(2).map { it.toInt(16).toByte() }.toByteArray(),PackageManager.CERT_INPUT_SHA256)) {
+    if (!WebPreview.trusted(context)) {
       fail("渲染服务未安装或签名不匹配")
       return
     }
@@ -383,7 +383,11 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
       ledger.put(name,entry)
       store.record(card.id,revision,"ledger",ledger)
       val time = if (good) android.text.format.DateFormat.format("HH:mm",at) else "未获数据"
-      labels[name] = "$provider · $time"
+      labels[name] = when (id) {
+        "usage.apps" -> "系统使用记录 · 仅含观测时段 · $time"
+        "sensor.heading" -> "系统磁北传感器 · $time"
+        else -> "$provider · $time"
+      }
       status(if (good) "ready" else "unavailable",labels.values.joinToString("  "))
     }
     send(2,JSONObject().put("event","observation").put("name",name).put("value",o))

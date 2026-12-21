@@ -475,3 +475,6 @@ Never treat "accepted" as a successful change. Use `feed/input {"id":"ID","value
 Use `feed/hydrate {"id":"ID","base":"REV","script":"export default async function attach(taku){...}"}` for a skeleton with declared script actions.
 `feed/action {"id":"ID","actionId":"up","requestId":"EVENT_ID"}` queues local script actions until attached. Offscreen actions wait for the next mount.
 Navigation targets and assistant drafts are fixed by the declared capability. Pay and send without a trusted confirmation flow return CONFIRMATION_REQUIRED.
+
+`feed/review {"skeleton":DOCUMENT}` returns text and computed layout in an isolated fixture view without publishing.
+Do not provide personal data in the file. An invalid preview returns INVALID_CARD and a visually unchanged edit returns NO_CHANGE.

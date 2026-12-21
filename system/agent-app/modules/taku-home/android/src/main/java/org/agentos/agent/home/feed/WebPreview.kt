@@ -1,0 +1,65 @@
+package org.agentos.agent.home.feed
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.*
+import org.agentos.agent.home.R
+import org.json.JSONObject
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+/** Disposable renderer instance with fixture data and no capability dispatcher. */
+internal object WebPreview {
+  const val PACKAGE = "org.taku.cardrenderer"
+  fun trusted(context: Context): Boolean {
+    val cert = context.getString(R.string.card_renderer_signer)
+    return cert.length == 64 && context.packageManager.hasSigningCertificate(PACKAGE,
+      cert.chunked(2).map { it.toInt(16).toByte() }.toByteArray(),PackageManager.CERT_INPUT_SHA256)
+  }
+
+  fun review(context: Context, document: JSONObject): JSONObject {
+    if (Looper.myLooper() == Looper.getMainLooper()) throw FeedException("BUSY","请稍后重试")
+    if (!trusted(context)) throw FeedException("UNAVAILABLE","无法验证渲染服务")
+    val uid = context.packageManager.getApplicationInfo(PACKAGE,0).uid
+    val result = CompletableFuture<JSONObject>()
+    val sink = Messenger(Handler(Looper.getMainLooper()) { message ->
+      if (message.sendingUid == uid && !result.isDone) {
+        val body = runCatching { JSONObject(message.data.getString("json")!!) }.getOrNull()
+        if (body?.optString("event") == "review") result.complete(body)
+        else result.completeExceptionally(IllegalStateException("Invalid document"))
+      }
+      true
+    })
+    val connection = object : ServiceConnection {
+      var channel: Messenger? = null
+      override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+        val messenger = Messenger(binder)
+        channel = messenger
+        val message = Message.obtain().apply {
+          what = 6
+          replyTo = sink
+          data.putString("json",document.toString())
+        }
+        try { messenger.send(message) } catch (e: RemoteException) { result.completeExceptionally(e) }
+      }
+      override fun onServiceDisconnected(name: ComponentName) {
+        result.completeExceptionally(IllegalStateException("Renderer stopped"))
+      }
+    }
+    val intent = Intent().setClassName(PACKAGE,"$PACKAGE.CardService")
+    if (!context.bindService(intent,connection,Context.BIND_AUTO_CREATE)) throw FeedException("UNAVAILABLE","无法启动预览")
+    try {
+      val report = result.get(4,TimeUnit.SECONDS)
+      if (!report.getBoolean("ok")) throw FeedException("INVALID_CARD", report.getString("reason"))
+      return report
+    } catch (failure: FeedException) { throw failure }
+    catch (_: Exception) { throw FeedException("INVALID_CARD","预览未通过，已保留之前的卡片") }
+    finally {
+      runCatching { connection.channel?.send(Message.obtain().apply { what = 3; replyTo = sink }) }
+      context.unbindService(connection)
+    }
+  }
+}

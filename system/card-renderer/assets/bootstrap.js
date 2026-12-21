@@ -107,6 +107,57 @@
           send({event:'attached',names:local})
         } catch { fail() }
       }
+      if (doc.preview) {
+        const report = reason => send({event:'review',ok:false,reason})
+        const text = () => root.innerText.trim()
+        if (!text() && !root.querySelector('input,button,textarea,select,canvas,progress')) return report('卡片内容为空')
+        const before = text()
+        const fixture = (source,turn) => {
+          if (source === 'usage.apps') return {apps:[{label:'Sample A',foregroundMs:2000},{label:'Sample B',foregroundMs:turn?500000:300000}]}
+          if (source === 'sensor.heading') return {degrees:turn?100:270,accuracy:3}
+          return null
+        }
+        const elements = () => [...root.querySelectorAll('*')]
+        const controls = elements().filter(el => el.matches('button,input,textarea,select'))
+        if (controls.some(el => !el.name)) return report('控件缺少名稱')
+        const names = Object.keys(doc.actions)
+        if (names.some(name => !buttons.some(b => b.name === name))) return report('操作与按钮不匹配')
+        for (const [name,need] of Object.entries(doc.needs)) {
+          const value = fixture(need.source,false)
+          if (!value) continue
+          data[name] = {status:'ok',value}
+          if (need.source === 'usage.apps' && !render) return report('使用记录缺少列表')
+        }
+        if (render && Object.keys(data).length) render(data,root)
+        if (Object.values(doc.needs).some(need=>need.source==='usage.apps')) {
+          const output = text()
+          if (output.includes('Sample A') && output.indexOf('Sample B') > output.indexOf('Sample A')) return report('请将使用时长从大到小排列')
+          if (!output.includes('Sample A') || !output.includes('Sample B')) return report('使用记录没有显示应用')
+          if (/Sample A\s*0\s*(分钟|分|m)/u.test(output)) return report('短时间需要显示秒数')
+          if (/\d+\s*(小时|分钟|秒)/.test(before)) return report('读取前不可写入虚构时间')
+        }
+        if (doc.script) {
+          const refs = elements()
+          const snapshot = refs.map(el => [el.id,el.name,el.tagName])
+          const fixtureState = structuredClone(doc.initial)
+          const logic = await import('/behavior.js')
+          await logic.default({...api,state:{
+            get:async()=>({values:fixtureState,version:0}),
+            set:async()=>{throw Error('state write on attach')}
+          }})
+          if (local.some(name => !handlers.has(name))) return report('操作未连接')
+          const next = elements()
+          if (refs.length !== next.length || refs.some((el,i) => el !== next[i] ||
+            el.id !== snapshot[i][0] || el.name !== snapshot[i][1])) return report('连接操作时改变了原有结构')
+        }
+        const layout = elements().slice(0,100).map(el => {
+          const r = el.getBoundingClientRect(), style = getComputedStyle(el)
+          return [el.tagName,Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height),style.fontSize,style.color,style.backgroundColor]
+        })
+        if (document.documentElement.scrollWidth > innerWidth+2) return report('内容超出卡片宽度')
+        send({event:'review',ok:true,text:before.slice(0,800),layout})
+        return
+      }
       port.onmessage = async e => {
         try {
           const m = JSON.parse(e.data)

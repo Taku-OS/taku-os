@@ -44,7 +44,7 @@ internal class WebAuthor(
       try {
         val previous = old?.getJSONObject("card")
         val input = if (previous == null) prompt else "$prompt\nEdit this author file. Keep unrelated controls and keys.\n$previous"
-        val doc = parse(fast().write(AUTHOR,input))
+        var doc = parse(fast().write(AUTHOR,input))
         ensureActive()
         WebCards.validate(doc)
         if (previous != null && listOf("html","css","presentation","actions","needs").all { previous.optString(it) == doc.optString(it) }) {
@@ -73,10 +73,19 @@ internal class WebAuthor(
         if (old != null && needsLogic) attach()
         ensureActive()
         val mutation = JSONObject().put("id",id).put("placement",place).put("base",base).put("skeleton",doc)
-        val applied = web.call("feed/skeleton",mutation,create = old == null)
+        val applied = try {
+          web.call("feed/skeleton",mutation,create = old == null)
+        } catch (invalid: FeedException) {
+          if (invalid.code !in setOf("INVALID_CARD","NO_CHANGE") || old != null && needsLogic) throw invalid
+          ensureActive()
+          doc = parse(fast().write(AUTHOR,"$input\nReview: ${invalid.message}. Correct this file: $doc"))
+          WebCards.validate(doc)
+          ensureActive()
+          web.call("feed/skeleton",mutation.put("skeleton",doc),create = old == null)
+        }
         published = applied.getString("revision")
         if (place == "page") web.reveal(id)
-        if (old == null && needsLogic) {
+        if (doc.isNull("script") && WebCards.needsLogic(doc)) {
           report("attaching","已显示布局，正在连接操作")
           attach()
           ensureActive()
