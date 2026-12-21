@@ -166,12 +166,23 @@
       for (const [alias,need] of Object.entries(doc.needs)) {
         data[alias] = {status:'pending',value:null,observedAt:null,source:{id:need.source}}
       }
+      // One subscription may drive several RFC 6901 pointers. Old documents
+      // stored the pointer on the need.
+      const bindings = name => [...root.querySelectorAll('output[name]')].filter(el => el.name === name)
+      function pointed(el,value) {
+        const path = el.dataset.field ?? doc.needs[el.name].field ?? ''
+        if (!/^(\/([^~/]|~[01])*)*$/.test(path)) throw Error('invalid pointer')
+        for (const token of path.split('/').slice(1)) {
+          const key = token.replaceAll('~1','/').replaceAll('~0','~')
+          if (value == null || typeof value !== 'object' || !Object.hasOwn(value,key)) return
+          value = value[key]
+        }
+        return value
+      }
       function observe(name,o) {
         data[name] = o
-        for (const el of root.querySelectorAll('output[name]')) {
-          if (el.name !== name) continue
-          let v = o.value
-          for (const field of (doc.needs[name].field || '').split('/').slice(1)) v = v?.[field.replaceAll('~1','/').replaceAll('~0','~')]
+        for (const el of bindings(name)) {
+          const v = pointed(el,o.value)
           const value = v == null || typeof v === 'object' ? '暂无数据' : typeof v === 'number' ? numbers.format(v) : String(v)
           if (el.textContent !== value) el.textContent = value
         }
@@ -204,10 +215,16 @@
         for (const [name] of needs) sample(name,'ok',doc.samples[name][0])
         for (const [name] of needs) {
           const [a,b] = doc.samples[name]
+          const outputs = bindings(name)
           const first = text()
+          const readings = outputs.map(el => el.innerText)
+          if (outputs.some(el => !el.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
+            [a,b].every(value => pointed(el,value) == null || typeof pointed(el,value) === 'object')))
+            return report(name+' 没有可见的标量读数')
           sample(name,'ok',b)
-          if (text() === first) return report(name+' 的测试数据改变后没有可见变化')
+          if (outputs.length ? outputs.some((el,i) => readings[i] === el.innerText) : text() === first) return report(name+' 的测试数据改变后没有可见变化')
           sample(name,'denied')
+          if (outputs.some(el => el.innerText !== '暂无数据')) return report(name+' 没有清除读数')
           const cleared = text()
           sample(name,'ok',a)
           if (cleared === text()) return report(name+' 在拒绝授权后仍显示读数')

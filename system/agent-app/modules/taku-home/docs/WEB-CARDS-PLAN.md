@@ -526,3 +526,5 @@ Reset gfxinfo on the emulator before each eight-gesture sequence. Pager Home 8/3
 ## Second architecture review of 75f41c70..7f6a4b11
 
 1. FeedRepository.commitWeb now commits creation, revision, placement on edit, hydration, lifecycle, input, action and timer events with their writes under one monitor. The repository trims undo history and updates removal preferences. WebCards retains document validation and mounted state. The webMode setting uses the same Feed transaction. The optional card_states.runtime column holds pending actions, deadlines and receipts beside the original values JSON so older readers still see the same state. Old combined rows migrate on write. Status and source ledger stay in memory. Use sources/last for persisted observations. The store test checks the event count, unchanged live document and reopened queue, timer and values. Raw skeleton submission returns submitted.
+
+2. Each output uses its own data-field JSON Pointer into the observation value. Outputs sharing a name use one lease. Preview checks scalar existence, visibility and clearing per output. Existing need.field bindings remain readable for stored cards.
