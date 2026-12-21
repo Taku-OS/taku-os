@@ -310,7 +310,7 @@ open queues day, month, sheet, search (optional q), note or script in the
 foreground app. Omitting start selects the latest card or fragment. play
 uses the current script's zero-based index. Always set silent true in tests.
 Omitting silent permits audible playback. Audio requires a sealed segment
-from today and engine 5. The engine can rotate it sooner. With the owner's
+with an exact link. Rotation or correction policy can delete it. With the owner's
 authorization, use start, pause, resume or stop without arguments. start
 opens engine consent and returns current state. Check status again after
 confirmation. Pause and resume are asynchronous. Stop affects shared capture.
@@ -319,12 +319,12 @@ Errors include PERMISSION_DENIED, UNLOCK_REQUIRED, UNAVAILABLE, INVALID_ARGUMENT
 UNSUPPORTED_OPERATION, FOREGROUND_REQUIRED, LINE_REQUIRED, NOT_FOUND and engine
 errors. REQUESTED means queued, check status for actual playback or screen.
 
-### 隨記 v0.2 cloud titles and gists
+### 隨記 v0.3 cloud titles, gists and text cleaning
 
 Only enable with the owner's explicit permission to send new conversations'
-transcript text to OpenRouter and Google AI Studio for Gemini 3.1 Flash-Lite.
+transcript text to OpenRouter and Google AI Studio for Gemini Helium.
 No audio. No retrospective upload. The same unlocked trusted-caller gate
-applies to key management and the listening sheet's 雲端標題與摘要 switch.
+applies to key management and the listening sheet's 雲端標題、摘要與逐字稿清理 switch.
 
 ```sh
 J=content://org.agentos.suiji
@@ -358,3 +358,68 @@ without automatic resubmission. Off shows local titles and extracts. Matching
 cached results reappear when enabled. For a nonempty day.talks[].gist, the
 first citation array contains its zero-based source indices in lines. A
 citation links to evidence and does not guarantee model accuracy.
+
+### Engine 7 speech spans and journal 3 evidence
+
+Use the trusted and unlocked commands below. Only change capture settings
+while stopped. Do not start recording without the consent screen. Changing
+the storage cap may evict files immediately. The default is 524288000 bytes.
+
+```sh
+A=content://org.agentos.audio.open-access
+J=content://org.agentos.suiji
+content call --uri "$A" --method recording/status
+content call --uri "$A" --method recording/configure --arg '{"speechOnly":true}'
+content call --uri "$A" --method recording/audioState --arg '{"ids":["SEGMENT_UUID"]}'
+content call --uri "$A" --method recording/transcribe --arg '{"segmentId":"SEGMENT_UUID","asrModel":"x-asr-zh-en-punct-int8"}'
+content call --uri "$A" --method recording/read --arg '{"segmentId":"SEGMENT_UUID"}'
+content call --uri "$J" --method correction
+content call --uri "$J" --method correction --arg '{"retention":"days","days":7,"dailyCapCents":100}'
+content call --uri "$J" --method correction --arg '{"enabled":false}'
+```
+
+Replace SEGMENT_UUID with an actual ID. speechOnly defaults true. False
+stores continuous files. vad only controls activity markers. In speech
+mode gaps may be deliberate silence removal or missed speech. list and
+transcript expose speech and media. utterances include segmentId, offsetMs,
+audioState, model and modelVersion. Legacy values may be null. audioState
+accepts 1–200 UUIDs and returns pending, available or deleted by ID.
+transcribe with asrModel requires a retained speech file. Omit asrModel for
+language zh-CN or en-US. Poll read for transcribing, transcribed or failed.
+rawVersions appends each successful local decode. Removing a segment removes
+its archive versions. RESOURCE_BUSY requires waiting for the current job
+or stopping capture for configuration. MODEL_UNAVAILABLE indicates missing
+resources. STORAGE_UNAVAILABLE indicates a storage failure.
+
+Journal lines returns text unchanged, id, source, start/end, segmentId,
+offsetMs, audioState (also unknown), model, modelVersion, speech, deviceMedia,
+modelMedia, cleaned and corrected. Search checks all three texts and returns
+line metadata. In script open pass index and layer default, raw, cleaned or
+corrected. Default prefers corrected, then cleaned. Each derived text maps
+to exactly one rawId and interval and includes model, createdAt and
+promptVersion. Audio correction adds audioSha256 and confidence. Speaker
+identities and word timings are unavailable. Treat deleted audio as
+原音已删除，无法核对. Never present generated text as verified speech.
+
+The correction method reads or patches the listening sheet's audio
+settings. It is independent of cloud. **Never enable it without separate
+explicit authorization to send actual recordings, including others'
+voices, to OpenRouter and Google.** The calls field needs additional
+explicit authorization for both sides of calls. Both default false.
+With authorization use `--method correction --arg '{"enabled":true,"calls":false}'`.
+Enabling stores a separately wrapped key usable while locked. Disabling
+clears call consent and the wrapped copy. since and callsSince are Unix ms.
+Only newly consented closed conversations with synced linked speech are
+eligible. Charging, screen off, unmetered validated network and cool device
+are required. The engine's private recording/correction bridge allows the
+matching signed journal to sample a single sealed span while idle, without
+general locked reads. Never retrieve or log the sample.
+
+dailyCapCents is 1–10000 (default 100). usedMicros counts estimated daily
+USD millionths including uncertain reservations. last reports none,
+reserved, accepted, rejected or failed. retention is immediate (default),
+days (days 1–3650 since validation), or cap. A policy change affects
+already corrected recordings, even with upload off. Immediate deletion is
+irreversible. Failed, skipped and rejected audio stays under the ordinary
+storage cap. KEY_REQUIRED means provision first. INVALID_ARGUMENT includes
+invalid types, ranges and enabling calls without audio.

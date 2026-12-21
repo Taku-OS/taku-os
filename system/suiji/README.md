@@ -17,7 +17,17 @@ test keys. Never use those keys in production. Tests run with
 for the separate engine build and lock process. For this lock use Kotlin
 2.3.20, JDK 21, platform 36, build-tools 36.0.0 and Python 3.12.
 
-## Install and revert
+## Version 3 with engine 7
+
+These are staging builds. The Pixel v6 deployment and exact v5 rollback
+are in the [engine README](../audio-engine/README.md#pixel-update-and-binary-rollback-from-v5).
+The v6 field run on 21 December had 64 active, unsilenced samples over
+1,211 seconds, 28 nonempty decodes, eight blanks, no queue drops,
+exceptions, configuration failures or observed thermal deferrals.
+The checked 16 new utterances matched the journal exactly, all with
+punctuation. Chinese dictation reported available after starting its host.
+
+## Historical v4 to v5 installation, only at that revision
 
 The engine is shared with Live. Replacing it terminates running engine
 services. Wait until idle and preserve the exact previous APK before updating.
@@ -58,11 +68,11 @@ cannot serve playback. The rollback retains a data-partition APK overlay with ve
 
 ## Journal and privacy
 
-- No microphone permission. Network access is used only for opt-in summaries. The engine owns consent, capture,
+- No microphone permission. Network access is used only for the separately consented cloud features. The engine owns consent, capture,
   source switching and the lock notification. Two read-only rows report
   engine behavior because recording/configure has no switches for them.
 - Private credential-encrypted storage uses one atomic JSON file per local
-  date. Merge by utterance start and source, segment ID and event identity.
+  date. Merge raw lines by SHA-256 of start, end, call flag and exact UTF-8 text.
   Retain text indefinitely, deriving cuts and local excerpts on read.
   Midnight and source changes split days and conversations. Fragments stay
   searchable. The fallback uses the first meaningful words and up to three
@@ -71,9 +81,9 @@ cannot serve playback. The rollback retains a data-partition APK overlay with ve
   refresh overlaps the prior 15 minutes. Truncated replies are bisected.
   A locked or sleeping phone cannot sync. Material rotated out before the
   next unlocked read is unrecoverable. A missing transcript need not mean silence.
-- No local audio copies. Playback is limited to today's sealed segments under
-  24 hours old. The engine rotates by byte budget and can retain audio longer
-  or shorter. 隨記 never deletes shared recordings. Segment access and trust
+- No local audio copies. Playback requires an exact retained segment
+  and offset. The journal checks the engine on day and line reads.
+  Deletion after correction is described below. Segment access and trust
   rules are documented in the [agent reference](../assistant/assets/skills/taku-open-access/SKILL.md).
 - No 設為重點 button. The [gateway](../assistant/agent-gateway.md) restricts
   generation to the Agent package. This APK has no gateway permission.
@@ -87,7 +97,7 @@ AICore reported error 606 FEATURE_NOT_FOUND for feature 636. The active
 package was a production update over a factory stub. This was not the
 DOWNLOADABLE state. No local generation model was available to this client.
 
-The listening sheet's 雲端標題與摘要 switch starts off on a fresh installation.
+The listening sheet's 雲端標題、摘要與逐字稿清理 switch starts off on a fresh installation.
 With owner consent, after installing the matching release, provision it with
 
 ```sh
@@ -104,9 +114,9 @@ The credential is never returned. To remove it and disable generation use
 
 Only non-fragment conversations **starting after enablement** qualify.
 The first unlocked sync at least 120 seconds after the final utterance
-can queue one request. Foreground checks are every 15 seconds, background
+can queue a summary and text cleaning requests in groups of up to 16 lines. Foreground checks are every 15 seconds, background
 checks are best effort. With no network a future sync can pick up the work.
-The app sends only a JSON array of utterance texts and instructions, never
+This text switch sends only a JSON array of utterance texts and instructions, never
 audio, timestamps, segment IDs or the rest of the journal. The fixed HTTPS
 endpoint is OpenRouter, with Gemini Helium on Google AI Studio (minimal
 reasoning; the model rejects reasoning off),
@@ -145,3 +155,76 @@ Release builds ignore the extra and set FLAG_SECURE.
 
 [Lock screen](docs/lock.png) is the actual engine notification on stock
 API 36 with silent notifications visible. System styling depends on ROM.
+
+## Evidence and idle correction
+
+The four old fields remain the prefix of each row. Schema 2 appends
+segment ID, offset ms, model, model revision, availability, speech-only
+flag and device playback activity. A four-field line stays unknown until
+an exact engine match can supply metadata. Loading never guesses the
+model or a nearby recording. Raw speech, IDs and notes' zero-based raw
+citations are independent of display choices. Notes are digest checked.
+A best-effort unlock sync must ingest the line before an idle job can use
+it. Old raw text remains searchable even when no audio survives.
+
+One atomic file per accepted layer and raw ID contains the entire aligned
+line, model, prompt version, creation time, raw ID, source and time range.
+Every sentence in it points to that same one line, with no finer word timing.
+Audio results additionally identify the segment, offset, SHA-256 of the
+submitted decoded WAV and model confidence. A hash cannot reconstruct audio.
+Open 逐字稿 to see the preferred layer. Tap the layer label for the original,
+the text for retained audio, or a citation for raw evidence. Search covers
+both derived layers and the raw line. Device media activity and suspected
+background media are separate, reversible display tags. The player never
+uses the nearest segment as a substitute. Re-transcription through the
+engine produces separate archive versions, outside the journal's default view.
+
+The listening sheet has two **additional**, initially off controls for
+audio and for calls. The latter requires the former and has its own start
+time. Turning off audio clears call consent. Enabling audio wraps the same
+credential a second time under a dedicated Keystore alias usable with
+screen off after first unlock. Disabling, replacing or removing the key
+removes access to that copy. Text-only generation retains the unlock gate.
+On upgrade an existing text opt-in starts cleaning at first eligible sync.
+Audio consent never follows from text consent. A request already sent
+cannot be recalled.
+
+Job 2 runs at best every 15 minutes. It reads synced closed conversations
+from oldest to newest after two minutes of quiet, including short fragments.
+It requires screen off, charging, validated unmetered connectivity and
+thermal status below moderate. The signed journal fetches one exact sealed
+VAD span in memory, rejects unavailable or near-silent samples and sends
+only WAV plus instructions via OpenRouter to Gemini Helium on Google AI
+Studio, with fallback disabled and data collection denied. No draft hint.
+The request uses the checked network. A durable marker prevents a second
+upload even if the response is lost. The job resumes at the next span.
+Each local day defaults to USD 1 for audio only. Reserve USD 0.005 per
+request before sending, then reconcile to reported cost rounded up to
+microdollars. Unknown charges retain the reservation. The estimate assumes
+today's prices, 8 seconds or less and 384 output tokens. It cannot enforce
+a provider-side billing limit after a price change.
+
+Validation requires a live label, confidence at least 0.90, exact speech
+and time mapping, plausible length and ordered overlap. Only punctuation,
+case and bounded filler removals pass automatically. Even plausible
+homophone edits can change facts. The text prompt includes known terms
+but the guard deliberately declines unconstrained lexical changes.
+Neither a high confidence nor an accepted match constitutes proof.
+
+After publication the journal verifies the link again before deleting
+only that file. Immediate is the default. Days counts from correction
+and cap delegates to engine rotation. Job 3 sweeps hourly on a best effort
+basis independently of upload consent, including after upload is disabled.
+Policy changes cover existing corrections. All files remain subject to the
+engine budget. Uncorrected audio can rotate first. See the
+[public measurements and retention estimates](bench/CORRECTION.md).
+
+On an isolated emulator only, use the engine test APK's CorrectionFixture
+with ASCEND 153b, 055b, 032b and 071b WAV files under the engine files
+directory. Enable the audio option with a dedicated credential and keep
+calls off before seeding. Run the instrumentation, sync after one minute,
+then turn the screen off and wait until the final span is two minutes old.
+Force job 2 with `cmd jobscheduler run -f org.agentos.suiji 2`. Verify
+the media and call controls survive, inspect links with lines, and switch
+retention to immediate to exercise job 3. Remove the test key. Development
+signing and public fixtures only. Never seed or enable this on a user phone.
