@@ -7,8 +7,9 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
-/** Only this background worker touches Zipformer. Never wait for inference on the capture thread. */
+/** Only this background worker owns the decoder. Never wait for inference on the capture thread. */
 internal class RecordingAsr(private val service: RecordingService, private val index: RecordingIndex) {
+    private val modelId = RecordingCapture.settings().asrModel
     private class Job(val id: String, val start: Long, val end: Long, val pcm: ShortArray)
     private val queue = ArrayBlockingQueue<Job>(24)
     private val power = service.getSystemService(PowerManager::class.java)
@@ -20,6 +21,8 @@ internal class RecordingAsr(private val service: RecordingService, private val i
     @Volatile private var cpuMs = 0L
     @Volatile private var vadNanos = 0L
     @Volatile private var dropped = 0
+    @Volatile private var empty = 0
+    @Volatile private var recognized = 0
     @Volatile private var failures = 0
     private var started = false
     private var lastReport = 0L
@@ -42,10 +45,11 @@ internal class RecordingAsr(private val service: RecordingService, private val i
         }
     }
 
-    fun status() = JSONObject().put("model","zipformer-zh-14m").put("queue",queue.size)
+    fun status() = JSONObject().put("model",modelId).put("queue",queue.size)
         .put("busy",busy).put("thermalDeferred",deferred).put("thermal",thermal)
         .put("audioMs",decodedMs).put("workMs",workMs).put("cpuMs",cpuMs)
         .put("vadMs",vadNanos/1000000).put("dropped",dropped).put("failures",failures)
+        .put("empty",empty).put("recognized",recognized)
 
     fun report(log: RecordingEvents, force: Boolean=false) {
         val now = SystemClock.elapsedRealtime()
@@ -64,7 +68,7 @@ internal class RecordingAsr(private val service: RecordingService, private val i
 
     private fun run() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-        var decoder: StreamingRecognizer? = null
+        var decoder: RecordingDecoder? = null
         try {
             while (!finished || queue.isNotEmpty()) {
                 val severity = power.currentThermalStatus
@@ -84,13 +88,17 @@ internal class RecordingAsr(private val service: RecordingService, private val i
                 val cpu = SystemClock.currentThreadTimeMillis()
                 val before = SystemClock.elapsedRealtime()
                 try {
-                    val model = decoder ?: StreamingRecognizer(ModelResources.root(service),"zh-CN",1) { _,_ -> }
+                    val model = decoder ?: RecordingDecoder(service,modelId)
                         .also { decoder=it }
                     val text = model.utterance(job.pcm)
                     decodedMs+=job.end-job.start
                     if (text.isNotBlank()) {
                         index.recognized(job.id,job.start,job.end,text.take(512),RecordingCapture.settings().mediaBudget)
-                    } else failures++
+                        recognized++
+                    } else {
+                        // Keep the span unresolved. VAD activity alone cannot establish silence.
+                        empty++
+                    }
                 } catch (_: Exception) {
                     failures++
                     runCatching { decoder?.close() }

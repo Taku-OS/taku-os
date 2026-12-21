@@ -11,7 +11,8 @@ internal object RecordingCapture {
     var config = RecordingConfig()
     fun settings() = config
     fun diagnostics(): JSONObject? = null
-    fun status() = JSONObject().put("enabled", false)
+    var enabled = false
+    fun status() = JSONObject().put("enabled", enabled)
     fun command(action: String) { command = action }
     fun configure(next: RecordingConfig) { config = next }
 }

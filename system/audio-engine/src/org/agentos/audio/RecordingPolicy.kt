@@ -9,13 +9,17 @@ internal data class RecordingConfig(
     val autoTranscribe: Boolean = true,
     val diagnostics: Boolean = false,
     val discardOnStop: Boolean = false,
+    val asrModel: String = DEFAULT_ASR,
 ) {
     val mediaBudget get() = maxBytes - 32L * 65536
     init {
+        require(asrModel == DEFAULT_ASR || asrModel == LEGACY_ASR)
         require(segmentSeconds in 60..900)
         require(maxBytes in MIN_BYTES..MAX_BYTES)
     }
     companion object {
+        const val DEFAULT_ASR = "x-asr-zh-en-punct-int8"
+        const val LEGACY_ASR = "zipformer-zh-14m"
         const val MIN_BYTES = 10L * 1024 * 1024
         const val MAX_BYTES = 2L * 1024 * 1024 * 1024
     }

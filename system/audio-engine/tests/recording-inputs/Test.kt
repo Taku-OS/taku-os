@@ -5,8 +5,13 @@ import android.media.*
 import android.os.SystemClock
 import java.nio.file.Files
 
-class StreamingRecognizer(root:java.io.File,language:String,threads:Int,callback:(String,Boolean)->Unit) {
-    fun utterance(pcm:ShortArray)="本地测试"
+internal class RecordingDecoder(service:RecordingService,model:String) {
+    init { check(model == RecordingConfig.DEFAULT_ASR) }
+    fun utterance(pcm:ShortArray) = when (pcm.first().toInt()) {
+        1 -> ""
+        2 -> error("decode failed")
+        else -> "本地测试，OK？"
+    }
     fun close() {}
 }
 class RecordingService {
@@ -125,14 +130,21 @@ fun main() {
         val pending=index.begin(System.currentTimeMillis()-10000)
         index.progress(pending.id,1000)
         val asr=RecordingAsr(service,index)
-        asr.submit(pending.id,0,1000,ShortArray(16000))
+        asr.submit(pending.id,0,200,ShortArray(3200) { 1 })
+        asr.submit(pending.id,200,400,ShortArray(3200) { 2 })
+        asr.submit(pending.id,400,1000,ShortArray(9600))
         asr.finish()
         val deadline=System.nanoTime()+3000000000
-        while (index.transcript(query).getJSONArray("utterances").length()==0) {
+        while (asr.status().getInt("recognized")==0) {
             check(System.nanoTime()<deadline)
             Thread.sleep(10)
         }
-        check(!asr.status().toString().contains("本地测试"))
+        val report = asr.status()
+        check(report.getString("model") == RecordingConfig.DEFAULT_ASR)
+        check(report.getInt("failures") == 1 && report.getInt("empty") == 1)
+        check(report.getInt("recognized") == 1 && report.getInt("dropped") == 0)
+        check(!report.toString().contains("本地测试"))
+        check(index.transcript(query).getJSONArray("utterances").getJSONObject(0).getString("text") == "本地测试，OK？")
         index.abandon(pending)
         check(index.transcript(query).getJSONArray("utterances").length()==0)
         println("RecordingInputsTest passed: low battery, saver, idle, clients, silence, Live mix, partial and cellular fallback")

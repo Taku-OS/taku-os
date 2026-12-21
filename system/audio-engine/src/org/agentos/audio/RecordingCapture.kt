@@ -49,6 +49,7 @@ internal object RecordingCapture {
             .put("lastStopReason", state.lastStopReason ?: JSONObject.NULL)
             .put("segmentSeconds", settings.segmentSeconds).put("maxBytes", settings.maxBytes)
             .put("vad", settings.vad).put("autoTranscribe", settings.autoTranscribe)
+            .put("asrModel",settings.asrModel)
             .put("asr",asr?.status() ?: JSONObject.NULL)
             .put("diagnostics",settings.diagnostics).put("discardOnStop",settings.discardOnStop)
             .put("finishing",!state.enabled && tearingDown)

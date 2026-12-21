@@ -14,7 +14,7 @@ models=root/'out/model-cache';models.mkdir(parents=True,exist_ok=True)
 # Install payload: exactly manifest.json and the files it lists, rebuilt on every run.
 pack=root/'out/model-pack'
 # The Matcha voice goes into the APK's assets, never into the model cache or the payload.
-speech={role for role in pinned if role!='sdk' and not role.startswith('matcha')}
+speech={role for role in pinned if role not in ('sdk','recording') and not role.startswith('matcha')}
 for role in speech:
     # Older checkouts extracted straight into the payload; keep that work, TTS included, as cache.
     if not (models/role/'tokens.txt').exists() and (pack/role/'tokens.txt').is_file():
@@ -38,6 +38,21 @@ for role,entry in lock.items():
             for name in archive.namelist():
                 if name.startswith('jni/arm64-v8a/') and name.endswith('.so'):
                     target=sdk/'lib/arm64-v8a'/Path(name).name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(archive.read(name))
+    elif role=='recording':
+        # Ship with the APK so an update also works over a read-only v5 ROM pack.
+        directory=root/'out/assets/recording'
+        if directory.exists(): shutil.rmtree(directory)
+        directory.mkdir()
+        names={'encoder-epoch-99-avg-1.int8.onnx':'encoder.onnx',
+               'decoder-epoch-99-avg-1.onnx':'decoder.onnx',
+               'joiner-epoch-99-avg-1.int8.onnx':'joiner.onnx','tokens.txt':'tokens.txt'}
+        with tarfile.open(path,'r:bz2') as archive:
+            for member in archive:
+                parts=Path(member.name).parts
+                if member.isfile() and len(parts)==2 and parts[1] in names:
+                    with (directory/names.pop(parts[1])).open('wb') as dest:
+                        shutil.copyfileobj(archive.extractfile(member),dest)
+        if names: raise SystemExit('Missing X-ASR inputs: '+str(names))
     elif role.startswith('matcha'):
         # The quick bilingual voice ships inside the APK; its espeak-ng-data is identical to Kokoro's.
         voice=root/'out/assets/matcha';voice.mkdir(parents=True,exist_ok=True)

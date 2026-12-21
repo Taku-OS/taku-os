@@ -55,7 +55,17 @@ fun main() {
         check(!call("status").getBoolean("enabled")) // merely opening UI cannot start capture
         denied("INVALID_ARGUMENT") { call("read", JSONObject().put("segmentId", "../secret")) }
         denied("INVALID_ARGUMENT") { call("configure", JSONObject().put("segmentSeconds", "300")) }
+        fun select(model: Any) = call("configure", JSONObject().put("asrModel", model))
+        denied("INVALID_ARGUMENT") { select("unknown") }
+        denied("INVALID_ARGUMENT") { select(true) }
+        check(RecordingCapture.settings().asrModel == RecordingConfig.DEFAULT_ASR)
+        select(RecordingConfig.LEGACY_ASR)
+        RecordingCapture.enabled = true
+        denied("RESOURCE_BUSY") { select(RecordingConfig.DEFAULT_ASR) }
+        RecordingCapture.enabled = false
         call("configure",JSONObject().put("autoTranscribe",false))
+        check(RecordingCapture.settings().asrModel == RecordingConfig.LEGACY_ASR)
+        select(RecordingConfig.DEFAULT_ASR)
         check(!RecordingCapture.settings().autoTranscribe)
         call("configure",JSONObject().put("autoTranscribe",true))
         check(RecordingCapture.settings().autoTranscribe)

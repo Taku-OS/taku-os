@@ -38,7 +38,7 @@ internal object RecordingAccess {
             "recording/list" -> setOf("from", "until", "offset", "limit")
             "recording/read", "recording/delete" -> setOf("segmentId")
             "recording/transcribe" -> setOf("segmentId", "language")
-            "recording/configure" -> setOf("segmentSeconds", "maxBytes", "vad", "autoTranscribe", "diagnostics", "discardOnStop")
+            "recording/configure" -> setOf("segmentSeconds", "maxBytes", "vad", "autoTranscribe", "diagnostics", "discardOnStop", "asrModel")
             else -> emptySet()
         }
         if (args.keys().asSequence().any { it !in allowed }) throw AudioFailure("INVALID_ARGUMENT", "Unknown recording parameter")
@@ -46,7 +46,7 @@ internal object RecordingAccess {
             if (!args.has(key)) continue
             val value = args.opt(key)
             val valid = when (key) {
-                "segmentId", "language" -> value is String
+                "segmentId", "language", "asrModel" -> value is String
                 "vad", "autoTranscribe", "metrics", "diagnostics", "discardOnStop" -> value is Boolean
                 "offset", "limit", "segmentSeconds" -> value is Int
                 else -> value is Int || value is Long
@@ -109,8 +109,9 @@ internal object RecordingAccess {
                 val config = RecordingConfig(args.optInt("segmentSeconds", current.segmentSeconds), args.optLong("maxBytes", current.maxBytes), args.optBoolean("vad", current.vad),
                     args.optBoolean("autoTranscribe",current.autoTranscribe),
                     args.optBoolean("diagnostics",current.diagnostics),
-                    args.optBoolean("discardOnStop",current.discardOnStop))
-                if ((config.autoTranscribe != current.autoTranscribe || config.diagnostics != current.diagnostics ||
+                    args.optBoolean("discardOnStop",current.discardOnStop),
+                    args.optString("asrModel",current.asrModel))
+                if ((config.asrModel != current.asrModel || config.autoTranscribe != current.autoTranscribe || config.diagnostics != current.diagnostics ||
                     config.discardOnStop != current.discardOnStop) && RecordingCapture.status().optBoolean("enabled"))
                     throw AudioFailure("RESOURCE_BUSY","Change recording or diagnostic mode before starting")
                 if ((config.vad || config.autoTranscribe) && !ModelResources.vadReady(ModelResources.root(context))) throw AudioFailure("MODEL_UNAVAILABLE", "Local VAD is unavailable")
