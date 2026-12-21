@@ -60,7 +60,7 @@ class DiningShareConfirmationActivity : AppCompatActivity() {
       val action = row.getJSONObject("card").getJSONObject("actions").optJSONObject(name) ?: return null
       if (action.getString("capability") != "send") return null
       val args = action.getJSONObject("args")
-      return Intent.ShareText(args.getString("package"),args.getString("text"))
+      return runCatching { Intent.ShareText(args.getString("package"),args.getString("text")) }.getOrNull()
     }
     val expected = target() ?: return finish()
     fun decide(yes: Boolean) {

@@ -173,7 +173,10 @@ internal class WebCards(
         return JSONObject().put("eventId",eventId).put("status","alreadyRequested")
       rememberEvent(id,latest,eventId)
     }
-    val result = if (capability == "send") FeedActions.confirmWebShare(context,id,current,name,eventId)
+    val result = if (capability == "send") {
+      Intent.ShareText(args.getString("package"),args.getString("text"))
+      FeedActions.confirmWebShare(context,id,current,name,eventId)
+    }
       else FeedActions.web(context,capability,args)
     return result.put("eventId",eventId)
   }
@@ -369,8 +372,7 @@ internal class WebCards(
           if (action.getString("capability") == "set-state") action.getJSONObject("args").getJSONObject("values")
           if (action.getString("capability") == "send") {
             val args = action.getJSONObject("args")
-            require(args.getString("package").matches(Regex("[a-zA-Z0-9_.]{1,200}")))
-            require(args.getString("text").length in 1..2000)
+            Intent.ShareText(args.getString("package"),args.getString("text"))
           }
         }
       }

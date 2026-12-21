@@ -523,7 +523,7 @@ Ask the assistant to propose repairs without sending private results. Review rev
 
 For web actions supply a unique requestId to feed/action and reuse it only for retries.
 A local action returns queued or completed. External retries can return alreadyRequested.
-A send action uses args {package,text} and always asks for native confirmation before
+A send action uses args {package:"com.whatsapp",text} and always asks for native confirmation before
 a text handoff. Check feed/get shareDecision (confirmed and, on approval, handedOff).
 No automatic delivery. Pay returns CONFIRMATION_REQUIRED with no payment.
 

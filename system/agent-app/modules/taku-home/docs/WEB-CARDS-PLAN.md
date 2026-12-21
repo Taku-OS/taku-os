@@ -335,3 +335,7 @@ A one-shot battery read on the second isolated emulator failed to refresh when t
 ### Fixed local actions
 
 The set-state capability merges the declared args.values without hydration. Verified a script-free Clear control on the second AVD through feed/action, feed/get and a screenshot. Placement undo retains subsequent state and replay IDs. Limit stored rows to 768 KiB including prior versions and omit prior documents from feed/get. canUndo exposes availability.
+
+### Native navigation and share validation
+
+The existing Feed ShareText contract limits handoff to com.whatsapp. An invalid package in an emulator fixture caused an exception when the confirmation appeared. Validate against that same constructor before admission and dispatch and handle invalid older rows inside the activity. The valid test displayed the package and exact text, and Back recorded declined without handing anything off. Pay stayed blocked. A separate open-app test reached Android Settings once and a duplicate request did not launch it again. Web placement uses Home's existing intent route to either the Feed or a page.
