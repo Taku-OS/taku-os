@@ -22,8 +22,6 @@ ARM64_ONLY = {
     'taku-codex-runtime': 'system_ext/bin/codex-aarch64-unknown-linux-musl',
     'taku-code-mode-host': 'system_ext/bin/codex-code-mode-host',
     'taku-acp-runtimes': 'system_ext/bin/taku-node',
-    'taku-codex-runtime-archive': 'system_ext/etc/codex/codex.tar.gz',
-    'taku-code-mode-runtime-archive': 'system_ext/etc/codex/code-mode-host.tar.gz',
 }
 # ELF e_machine values.
 MACHINES = {'arm64-v8a': 0xB7, 'x86_64': 0x3E}

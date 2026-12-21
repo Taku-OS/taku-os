@@ -18,6 +18,8 @@ DOWNLOADS = ADAPTER / 'downloads'
 ROM = DOWNLOADS / 'rom'
 PACKAGE_FILES = ('package.json', 'package-lock.json')
 PREPARE = ADAPTER / 'prepare-rom.py'
+# Thin and universal Mach-O binaries. Check both byte orders.
+MACH_O_MAGIC = (0xFEEDFACE, 0xFEEDFACF, 0xCAFEBABE, 0xCAFEBABF)
 REQUIRED = (
     'node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js',
     'node_modules/@deepseek-ai/dsh/lib/bin.js',
@@ -57,9 +59,18 @@ def extract_member(package, member, output):
         shutil.copyfileobj(source, target)
 
 
-def elf_machine(path):
+def binary_machine(path):
+    """Return the ELF machine, 0 for unsupported binaries, or None for ordinary files."""
     with path.open('rb') as stream:
         header = stream.read(20)
+        if header.startswith(b'MZ'):
+            stream.seek(60)
+            offset = int.from_bytes(stream.read(4), 'little')
+            stream.seek(offset)
+            if stream.read(4) == b'PE\0\0':
+                return 0
+    if any(int.from_bytes(header[:4], order) in MACH_O_MAGIC for order in ('big', 'little')):
+        return 0
     if header[:4] != b'\x7fELF':
         return None
     if header[4:6] == b'\x02\x01':
@@ -100,25 +111,36 @@ def stage_nodes(tree, output):
         if not (tree / entry).is_file():
             raise ValueError(f'Missing ACP entry point: {entry}')
     modules = {}
+    by_digest = {}
     # Android's tar supports GNU long links, including the full system_ext addon paths.
     with (output / 'modules.tar.gz').open('wb') as compressed, \
-         gzip.GzipFile(filename='', fileobj=compressed, mode='wb', mtime=0, compresslevel=3) as zip_stream, \
+         gzip.GzipFile(filename='', fileobj=compressed, mode='wb', mtime=0, compresslevel=6) as zip_stream, \
          tarfile.open(fileobj=zip_stream, mode='w|', format=tarfile.GNU_FORMAT) as archive:
         for path in sorted((tree / 'node_modules').rglob('*')):
-            if path.is_symlink() or not path.is_file() or path.suffix == '.map' or path.name == '.package-lock.json':
+            if path.is_symlink() or not path.is_file() or path.name == '.package-lock.json':
+                continue
+            if path.name.endswith(('.map', '.d.ts', '.d.cts', '.d.mts', '.pdb')):
                 continue
             relative = path.relative_to(tree)
-            machine = elf_machine(path)
+            machine = binary_machine(path)
             if machine not in (None, 183):
                 continue
-            entry = tarfile.TarInfo(relative.as_posix())
             if machine == 183:
+                entry = tarfile.TarInfo(relative.as_posix())
                 name, module, entry.linkname = native_module(path, relative, output)
                 modules[name] = module
                 entry.type = tarfile.SYMTYPE
                 entry.mode = 0o777
                 archive.addfile(entry)
             else:
+                by_digest.setdefault(sha256(path), []).append(relative)
+
+        # Keep duplicate content within gzip's 32 KiB window where possible.
+        # The broker cannot create hard links, and symlinks change Node resolution.
+        for paths in by_digest.values():
+            for relative in paths:
+                path = tree / relative
+                entry = tarfile.TarInfo(relative.as_posix())
                 entry.size = path.stat().st_size
                 entry.mode = 0o644
                 with path.open('rb') as stream:
@@ -188,7 +210,7 @@ def build_stage(root, assets):
         extract_member(native['libgcc'], 'usr/lib/libgcc_s.so.1', output / 'libgcc_s.so.1')
         extract_member(native['libstdc++'], 'usr/lib/libstdc++.so.6.0.34', output / 'libstdc++.so.6')
         for binary in ('claude', 'node', 'ld-musl-aarch64.so.1', 'libgcc_s.so.1', 'libstdc++.so.6'):
-            if elf_machine(output / binary) != 183:
+            if binary_machine(output / binary) != 183:
                 raise ValueError(f'Expected an ARM64 ELF: {binary}')
         set_node_interpreter(output / 'node')
         for binary in ('claude', 'node', 'ld-musl-aarch64.so.1'):

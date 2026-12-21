@@ -83,9 +83,7 @@ _taku_debug_packages += \
     taku-rea-provision \
     taku-rea-mcp \
     taku-rea-pack-config \
-    TakuGodMode \
-    taku-codex-runtime-archive \
-    taku-code-mode-runtime-archive
+    TakuGodMode
 PRODUCT_COPY_FILES += $(call find-copy-subdir-files,*,vendor/taku/system/plugins/rea-provider,$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/taku/rea-provider)
 endif
 
@@ -101,9 +99,7 @@ TAKU_ARM64_ONLY_PACKAGES := \
     taku-magpie-runtime \
     taku-codex-runtime \
     taku-code-mode-host \
-    taku-acp-runtimes \
-    taku-codex-runtime-archive \
-    taku-code-mode-runtime-archive
+    taku-acp-runtimes
 ifeq ($(TAKU_NATIVE_ABI),arm64)
 PRODUCT_PACKAGES += $(_taku_core_packages)
 PRODUCT_PACKAGES_DEBUG += $(_taku_debug_packages)
