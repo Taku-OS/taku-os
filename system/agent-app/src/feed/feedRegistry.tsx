@@ -19,11 +19,23 @@ export const FeedActionError = createContext<(message: string | null) => void>((
 /** What a spec element is drawn on; cards start on the light glass surface (BUG-0064). */
 export const FeedBackdrop = createContext<Backdrop>('light');
 
+// Tracks and segments have no intrinsic width. Grow along a Row, stretch across a Column.
+const InRow = createContext(false);
+function useControlWidth(): ViewStyle {
+  return useContext(InRow) ? {flex: 1, minWidth: 0} : {alignSelf: 'stretch'};
+}
+
+function SpecProgress(props: React.ComponentProps<typeof FeedProgress>) {
+  return <View style={useControlWidth()}><FeedProgress {...props}/></View>;
+}
+
 /** Children of a container with [fill] are drawn on what that fill paints. */
-function OnFill({fill, photo, children}: {fill?: Fill; photo?: boolean; children: ReactNode}) {
+function OnFill({fill, photo, row = false, children}: {fill?: Fill; photo?: boolean; row?: boolean; children: ReactNode}) {
   const parent = useContext(FeedBackdrop);
   const next = photo ? 'photo' : backdropFor(fill, parent);
-  return next === parent ? <>{children}</> : <FeedBackdrop.Provider value={next}>{children}</FeedBackdrop.Provider>;
+  return <InRow.Provider value={row}>
+    {next === parent ? children : <FeedBackdrop.Provider value={next}>{children}</FeedBackdrop.Provider>}
+  </InRow.Provider>;
 }
 
 /** Spec text keeps its tone unless that tone would vanish on its backdrop (white on the light card). */
@@ -145,7 +157,7 @@ function Segmented({options, value, binding, emit}: {options: {id: string; label
   const [bound, setBound] = useBoundProp<string | null | undefined>(value, binding);
   const [local, setLocal] = useState(value ?? options[0]?.id);
   const selected = binding ? bound : local;
-  return <View accessibilityRole="radiogroup" style={styles.segmented}>
+  return <View accessibilityRole="radiogroup" style={[styles.segmented, useControlWidth()]}>
     {options.map(option => {
       const active = option.id === selected;
       return <Pressable key={option.id} accessibilityRole="radio" accessibilityState={{selected: active}} accessibilityLabel={option.label}
@@ -324,7 +336,7 @@ function Dots({count, index, variant = 'dot'}: {count: number; index?: number | 
 
 const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
   Column: ({props, children}) => <View style={boxStyle(props, false)}><OnFill fill={props.fill}>{children}</OnFill></View>,
-  Row: ({props, children}) => <View style={boxStyle(props, true)}><OnFill fill={props.fill}>{children}</OnFill></View>,
+  Row: ({props, children}) => <View style={boxStyle(props, true)}><OnFill row fill={props.fill}>{children}</OnFill></View>,
   Spacer: ({props}) => <View style={props.flex != null ? {flex: props.flex} : {width: props.size ?? 8, height: props.size ?? 8}}/>,
   Text: ({props}) => <SpecText {...props}/>,
   Value: ({props}) => <SpecValue text={props.text} size={props.size} tone={props.tone}/>,
@@ -370,7 +382,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
     return <Asset src={props.src} width={size} height={size} radius={props.shape === 'rounded' ? size * 0.1875 : size / 2}/>;
   },
   Checklist: ({props, bindings, emit}) => <Checklist items={props.items} checked={props.checked} binding={bindings?.checked} fade={props.fade} emit={emit}/>,
-  ProgressBar: ({props}) => <FeedProgress value={props.value} tone={props.tone}/>,
+  ProgressBar: ({props}) => <SpecProgress value={props.value} tone={props.tone}/>,
   ArcGauge: ({props, children}) => <ArcGauge value={props.value} tone={props.tone}>{children}</ArcGauge>,
   MapRoute: ({props, children}) => {
     const {art} = props;
@@ -508,7 +520,7 @@ const styles = StyleSheet.create({
   messageWord: {maxWidth: '100%'},
   mention: {backgroundColor: accent.mentionBg, borderRadius: radii.base, paddingHorizontal: 4, paddingVertical: 2, marginRight: 2, minHeight: 24, justifyContent: 'center'},
   iconButton: {backgroundColor: main.foreground, alignItems: 'center', justifyContent: 'center'},
-  segmented: {flexDirection: 'row', padding: 4, borderRadius: radii.full, backgroundColor: content[200], alignSelf: 'stretch'},
+  segmented: {flexDirection: 'row', padding: 4, borderRadius: radii.full, backgroundColor: content[200]},
   segment: {flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 2, paddingVertical: 4, borderRadius: radii.full},
   product: {aspectRatio: 1, minWidth: 0, borderRadius: radii.xl, backgroundColor: content[100], overflow: 'hidden'},
   productShadow: {position: 'absolute', left: '33.33%', top: '75.86%'},
