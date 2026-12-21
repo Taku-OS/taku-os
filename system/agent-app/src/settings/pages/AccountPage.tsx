@@ -1,7 +1,7 @@
 import React from 'react';
 import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {agyView, type AgyStatus} from '../../model/agyGemini';
-import {OpenRouterKeys} from '../AccountSettings';
+import {AudioKeys, OpenRouterKeys} from '../AccountSettings';
 import {failureText, NotedGroup, Page, useOperation, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {TakuCreditsAccount} from '../TakuCreditsAccount';
@@ -37,5 +37,6 @@ export function AccountPage({params}: {params: Record<string, string>}) {
         onPress={() => void run(async () => { await call('openMagpieManagement'); }, problem => failureText(problem, t))} />
     </ListGroup>
     <OpenRouterKeys onChanged={refreshSystem} />
+    <AudioKeys />
   </Page>;
 }

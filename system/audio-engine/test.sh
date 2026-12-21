@@ -89,10 +89,8 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$JDK/bin/java" -cp $TESTS/live-link.jar org.agentos.audio.LiveLinkTestKt
 # Open-access provider gate and settings decode (configureWake, wakeControl and the wake gate) against Android/broker fakes.
 "$KOTLINC" system/audio-engine/tests/open-access/*.kt system/audio-engine/src/org/agentos/audio/WakePolicy.kt \
-  system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt \
-  system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/AudioHomeRequests.kt \
+  system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/contract/org/agentos/audio/VoiceCatalog.kt system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt \
+  system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/TranslationAccess.kt \
   system/audio-engine/src/org/agentos/audio/DictationPolicy.kt \
   -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d $TESTS/open-access.jar
 "$JDK/bin/java" -cp $TESTS/open-access.jar:"$JSON_JAR" org.agentos.audio.AudioOpenAccessProviderTestKt
-# The Taku Audio page's request order: a focus refresh that arrives during a request is read once after it.
-"$JDK/bin/java" -cp $TESTS/open-access.jar:"$JSON_JAR" org.agentos.audio.AudioHomeRequestsTestKt

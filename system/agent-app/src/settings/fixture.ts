@@ -4,6 +4,7 @@
  */
 import {AgentGatewayError, type AgentAction} from '../native/agent';
 import type {Gateway} from './kit';
+import type {DeviceGateway} from '../native/deviceSettings';
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -85,11 +86,56 @@ export function createSettingsFixture(variant: string): Gateway {
       {key: 'resetsAt', label: 'rateLimits.secondary.resetsAt', value: Math.round((now + 4 * day) / 1000)},
     ], usage: [{key: 'totalTokens', label: 'totals.totalTokens', value: 1284500}, {key: 'inputTokens', label: 'totals.inputTokens', value: 1020000}]},
     'manageSystemAi:readJev': {enabled: true, selected: 'group/taku-memory-jev', models: []},
+    'workspaces/list': {policy: {revision: 3, allowBackground: true, maxActiveScreens: 2, blockedPackages: [], jevCloseEnabled: true},
+      limits: {maxActiveScreens: {min: 1, max: 4}}, screens: variant === 'empty' ? [] : [
+        {threadId: '0b5a7c1e-2f4d-4c8a-9e1f-3a2b4c5d6e7f', screenKey: 'task-0123456789abcdef0123', generation: '1f2e3d4c-5b6a-4987-8a1b-2c3d4e5f6a7b',
+          packageName: 'com.figma.mirror', appLabel: 'Figma', taskTitle: 'Export the onboarding frames', status: 'running', controlOwner: 'agent',
+          controlRevision: 1, admitted: true, activeTurnId: 'turn-1'}]},
   };
   return async <T,>(action: AgentAction, params: Record<string, unknown> = {}) => {
     const key = action === 'manageSystemAi' ? `${action}:${String(params.operation)}` : action;
     if (key === 'events') throw new AgentGatewayError('offline', 'OFFLINE');
     if (!(key in answers)) return {} as T;
     return structuredClone(answers[key]) as T;
+  };
+}
+
+/** Taku Audio and keyboard answers for the catalog's Voice and Keyboard shots. */
+export function createDeviceFixture(): DeviceGateway {
+  const key = (masked: string | null) => ({configured: masked !== null, masked, error: null});
+  const audio = {
+    enabled: true, audioEnabled: true, systemRevision: 1, audioRevision: 1,
+    reading: {'en-US': {voiceId: 'en-US-local-0', speed: 1}, 'zh-CN': {voiceId: 'zh-CN-local-3', speed: 1.25}},
+    dictation: {'assistant-entry': {primaryProfileId: 'zipformer', fallbackProfileId: 'fal-whisper', language: 'system', resolvedLanguage: 'zh-CN',
+      isDefault: false, error: null, backends: [
+        {profileId: 'zipformer', languages: ['zh-CN', 'en-US'], processing: 'LOCAL', available: true, unavailableReasons: []},
+        {profileId: 'fal-whisper', languages: ['zh-CN', 'en-US'], processing: 'CLOUD_AUDIO', available: true, unavailableReasons: []}]}},
+    fal: {...key('fal-…7c2e'), model: 'kotoba', models: [{id: 'kotoba', name: 'Kotoba STS'}, {id: 'grok', name: 'Grok Voice'}, {id: 'whisper', name: 'Whisper'}]},
+    live: {configured: true, profileId: 'fal-grok', allowLockedReads: true, gemini: key(null), moss: key('moss-…11ab')},
+    wake: {enabled: true, allowWhenLocked: false, state: 'listening', blockedReason: null},
+    localVoices: [{id: 'zh-CN-local-3', language: 'zh-CN', label: 'Chinese female voice 1'}, {id: 'zh-CN-local-58', language: 'zh-CN', label: 'Chinese male voice 1'},
+      {id: 'en-US-local-0', language: 'en-US', label: 'American English female voice 1'}, {id: 'en-US-local-1', language: 'en-US', label: 'American English female voice 2'}],
+  };
+  const page = {target: 'com.google.android.youtube', language: 'en-US', targetLanguage: 'zh-CN', profileId: 'fal-grok', voiceId: 'eve',
+    voices: [{id: 'eve', label: 'Eve'}, {id: 'ara', label: 'Ara'}]};
+  const translation = {
+    video: {...page, speech: true, replace: false},
+    call: {...page, target: 'com.whatsapp', profileId: 'fal-kotoba', voiceId: '', voices: [{id: '', label: ''}], outgoingProfileId: 'local-hybrid',
+      outgoingVoiceId: '', outgoingVoices: [{id: '', label: '', followsReading: true}, {id: 'en-US-local-0', label: 'American English female voice 1'}]},
+    languages: ['en-US', 'zh-CN', 'ja-JP', 'ko-KR'], profiles: {video: ['fal-kotoba', 'fal-grok', 'local-hybrid', 'fal-whisper'], call: ['fal-kotoba', 'fal-grok', 'local-hybrid']},
+    apps: [{package: 'com.whatsapp', label: 'WhatsApp'}, {package: 'com.google.android.youtube', label: 'YouTube'}],
+    overlay: {enabled: true, permitted: true}, session: {active: false, status: '', page: null},
+  };
+  const keyboard = {enabled: true, model: '', apps: ['com.whatsapp'], sceneGroup: {id: 'route-vision', name: 'Image model'},
+    models: [{id: 'openai/gpt-6.1-terra', name: 'GPT-6.1 Terra'}],
+    candidates: [{package: 'com.whatsapp', label: 'WhatsApp'}, {package: 'com.slack', label: 'Slack'}, {package: 'org.thoughtcrime.securesms', label: 'Signal'}]};
+  return {
+    audio: async <T,>(request: Record<string, unknown>) => structuredClone(String(request.action).endsWith('Translation') ? translation : audio) as T,
+    keyboard: async <T,>() => structuredClone(keyboard) as T,
+    audioKey: async <T,>() => structuredClone(audio) as T,
+    permissions: () => ({microphone: true, notifications: true}),
+    requestPermissions: async () => undefined,
+    ensureWake: async () => undefined,
+    openPage: async () => undefined,
   };
 }

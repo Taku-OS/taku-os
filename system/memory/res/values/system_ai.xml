@@ -1,4 +1,4 @@
 <resources>
- <string name="system_ai">Taku AI settings</string><string name="system_ai_summary">Shared account, default models and app permissions</string>
- <string name="follow_system_model">Follow system · %1$s</string>
+ <string name="system_ai">Taku settings</string><string name="system_ai_summary">Account, models and app access in Taku Agent</string>
+ <string name="follow_system_model">Same as Models · %1$s</string>
 </resources>

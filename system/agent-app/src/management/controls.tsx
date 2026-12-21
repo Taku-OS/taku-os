@@ -1,7 +1,8 @@
 import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
 import {ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps} from 'react-native';
 import {callAgent} from '../native/agent';
-import {colors, typography} from '../theme';
+import {appColors as colors, appTypography as typography} from '../theme';
+import {themed} from '../chat/chatTheme';
 
 export function manage<T>(operation: string, params: Record<string, unknown> = {}) {
   return callAgent<T>('manageAssistant', {operation, ...params});
@@ -101,7 +102,7 @@ export function Details({label, value}: {label: string; value: string | object |
   </View>;
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   card: {backgroundColor: colors.surface, padding: 16, borderRadius: 16, gap: 12},
   title: typography('context'),
   copy: typography(),
@@ -113,4 +114,4 @@ const styles = StyleSheet.create({
   input: {...typography(), minHeight: 48, padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 8},
   multiline: {minHeight: 110, textAlignVertical: 'top'},
   error: {...typography('meta'), color: colors.error, backgroundColor: colors.errorSurface, borderRadius: 8, padding: 12},
-});
+}));

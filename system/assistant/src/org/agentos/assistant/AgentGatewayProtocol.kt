@@ -373,7 +373,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "unsubscribeMatter" -> java.util.Set.of("subscriptionId")
                 "dispatchMatter" -> java.util.Set.of("matterId", "requestId", "actionRef", "expectedRevision", "values")
                 "analyzeCameraFrame" -> java.util.Set.of("image", "language", "instruction")
-                "audioCapabilities" -> java.util.Set.of()
+                "audioCapabilities" -> java.util.Set.of("purpose", "language")
                 "audioCommand" -> java.util.Set.of("matterId", "requestId", "operation", "sessionId", "purpose", "language", "profileId", "targetLanguage", "targetPackage", "recordAudio")
                 "getWorkspaces" -> if (input.has("scope")) java.util.Set.of("scope") else java.util.Set.of("threadId")
                 // `selectOnly:true` selects without returning the session, which the chat reads on its own.

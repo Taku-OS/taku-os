@@ -230,3 +230,45 @@ export function AgyGeminiAccount({onChanged}: {onChanged?: () => void}) {
     {error ? <Note tone="destructive">{error}</Note> : <Note>{t('agyIntro')}</Note>}
   </View>;
 }
+
+type AudioKeysSnapshot = {fal: {configured: boolean; masked: string | null; error: string | null};
+  live: {gemini: {configured: boolean; masked: string | null; error: string | null}; moss: {configured: boolean; masked: string | null; error: string | null}}};
+
+/**
+ * Taku Audio's provider keys (fal, the Gemini API key for Gemini Live, MOSS), saved straight from
+ * the native field to Taku Audio's settings owner. Only masked summaries are read back.
+ */
+export function AudioKeys() {
+  const {t, device, toast} = useSettings();
+  const overlay = useOverlay();
+  const [snapshot, setSnapshot] = useState<AudioKeysSnapshot | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void device.audio<AudioKeysSnapshot>({action: 'read'}).then(next => { if (alive) setSnapshot(next); }, () => { if (alive) setUnavailable(true); });
+    return () => { alive = false; };
+  }, [device]);
+  const keys = snapshot ? [
+    {id: 'fal', name: t('falKey'), note: t('falKeyNote'), key: snapshot.fal, save: 'saveFalKey', remove: 'removeFalKey'},
+    {id: 'gemini', name: t('geminiKey'), note: t('geminiKeyNote'), key: snapshot.live.gemini, save: 'saveLiveKey', remove: 'removeLiveKey'},
+    {id: 'moss', name: t('mossKey'), note: t('mossKeyNote'), key: snapshot.live.moss, save: 'saveMossKey', remove: 'removeMossKey'},
+  ] as const : [];
+  const remove = (entry: (typeof keys)[number]) => confirm(overlay, t, {
+    title: t('deleteKeyTitle'), message: t('deleteKeyBody', {name: entry.name}), confirmLabel: t('deleteKey'), destructive: true,
+    onConfirm: () => void device.audio<AudioKeysSnapshot>({action: entry.remove}).then(next => { setSnapshot(next); toast(t('keyDeleted')); },
+      () => toast(t('updateFailed'), 'error')),
+  });
+  const edit = (entry: (typeof keys)[number]) => overlay.present(<SecretDialog title={t('keyActions', {name: entry.name})}
+    message={entry.key.masked ?? undefined} placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
+    footer={entry.key.configured || entry.key.error ? <ListRow type="destructive" label={t('deleteKey')} onPress={() => { overlay.dismiss(); remove(entry); }} /> : undefined}
+    onSubmit={async (_field, fieldId) => {
+      setSnapshot(await device.audioKey<AudioKeysSnapshot>(fieldId, entry.save));
+      toast(t('keySaved'));
+    }} />);
+  return <ListGroup title={t('voice')}>
+    {!snapshot ? (unavailable ? <ListRow type="info" label={t('featureUnavailable')} /> : <SkeletonRow />) : null}
+    {keys.map(entry => <ListRow key={entry.id} label={entry.name} note={entry.key.error ? t('keyUnreadable') : entry.note}
+      noteTone={entry.key.error ? 'destructive' : 'secondary'} value={entry.key.masked ?? (entry.key.configured ? '••••' : t('addKey'))}
+      onPress={() => edit(entry)} />)}
+  </ListGroup>;
+}

@@ -258,7 +258,7 @@ class AgentGatewayProvider : ContentProvider() {
             "workspaces/pause", "workspaces/takeControl", "workspaces/input", "workspaces/returnAndResume", "workspaces/addRequirement", "workspaces/executionStatus" ->
                 return WorkspaceCommands.call(context!!, action, input, callerUid)
             "analyzeCameraFrame" -> return CameraGuide.analyze(input)
-            "audioCapabilities" -> return AudioSessionBridge.get(context!!).capabilities()
+            "audioCapabilities" -> return AudioSessionBridge.get(context!!).capabilities(input)
             "audioCommand" -> return audioCommand(input)
             "nativeSpotifyLaunch" -> {
                 val mode = input.getString("mode")

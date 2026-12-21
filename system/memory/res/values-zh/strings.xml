@@ -95,7 +95,7 @@
  <string name="a11y_enable">尚未连接 · 前往 Android 设置启用</string>
  <string name="analysis_section">分析与使用</string>
  <string name="model_analysis">模型分析</string>
- <string name="analysis_summary">默认使用 Taku AI 系统文字模型；关闭不影响本地记录，开启后批量补分析。</string>
+ <string name="analysis_summary">默认使用「设置 › 模型」中的记忆模型；关闭不影响本地记录，开启后批量补分析。</string>
  <string name="analysis_model">分析模型</string>
  <string name="model_not_selected">未选择 · 选择后仍需开启模型分析</string>
  <string name="agent_access">允许查询自动采集的记录</string>
@@ -292,11 +292,11 @@
  <string name="error_vector_model_copy">模型文件无法就位</string>
  <string name="organize_model">整理模型</string>
  <string name="organize_model_recommended">推荐：图谱和用户卡用较强的模型，看板用较快的模型</string>
- <string name="organize_model_system">跟随 Taku AI 的记忆场景路由</string>
+ <string name="organize_model_system">与「设置 › 模型」一致（记忆）</string>
  <string name="organize_model_recommended_detail">推荐（%1$s / %2$s）</string>
- <string name="organize_model_system_detail">跟随 Taku AI（%1$s）</string>
- <string name="organize_model_system_unavailable">跟随 Taku AI（%1$s · 需要 Magpie 连接）</string>
- <string name="organize_model_system_needs_magpie">需要先在 Taku AI 中配置 Magpie 连接和记忆路由组</string>
+ <string name="organize_model_system_detail">与「模型」一致（%1$s）</string>
+ <string name="organize_model_system_unavailable">与「模型」一致（%1$s · 需要 Magpie 连接）</string>
+ <string name="organize_model_system_needs_magpie">需要先在「设置 › 模型」中配置 Magpie 连接和记忆模型组</string>
  <string name="last_organize">最近一次：%1$s · %2$s · %3$s</string>
  <string name="token_count">约 %1$s 万 token</string>
  <integer name="token_unit">10000</integer>

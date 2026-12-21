@@ -3,6 +3,11 @@
   <queries>
     <provider android:authorities="org.agentos.webpreview" />
     <provider android:authorities="org.agentos.localinstaller" />
+    <!-- Settings › Voice and Keyboard use Taku Audio's and the Taku keyboard's settings owners. -->
+    <provider android:authorities="org.agentos.audio.open-access" />
+    <provider android:authorities="org.agentos.inputmethod.ai-replies" />
+    <package android:name="org.agentos.audio" />
+    <package android:name="org.agentos.inputmethod" />
     <intent>
       <action android:name="org.agentos.generated.menu.OPEN" />
       <category android:name="android.intent.category.DEFAULT" />

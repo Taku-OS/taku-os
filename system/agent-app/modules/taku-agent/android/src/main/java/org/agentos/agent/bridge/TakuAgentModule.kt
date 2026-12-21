@@ -827,6 +827,50 @@ class TakuAgentModule : Module() {
       }
     }.runOnQueue(Queues.MAIN)
 
+    // Settings › Voice and Keyboard: the settings owners Agents use too (DeviceSettingsBridge).
+    AsyncFunction("deviceSettings") { target: String, arg: String ->
+      val context = appContext.reactContext ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.call(context, target, arg)
+    }.runOnQueue(appContext.backgroundCoroutineScope)
+
+    AsyncFunction("deviceSettingsKey") { fieldId: String, action: String, promise: Promise ->
+      val context = appContext.reactContext
+      if (context == null) { promise.reject("NATIVE_UNAVAILABLE", "Agent UI is not ready", null); return@AsyncFunction }
+      if (action !in DeviceSettingsBridge.SECRET_ACTIONS) { promise.reject("INVALID_ARGUMENT", "Unsupported key action", null); return@AsyncFunction }
+      val bytes = try { SecretFields.bytes(fieldId) } catch (error: IOException) {
+        promise.reject(error.message ?: "SECRET_FIELD_UNAVAILABLE", "Secret field is unavailable", null); return@AsyncFunction
+      }
+      appContext.backgroundCoroutineScope.launch {
+        try {
+          val envelope = DeviceSettingsBridge.callWithKey(context, action, bytes)
+          if (JSONObject(envelope).optBoolean("ok")) mainHandler.post { SecretFields.clear(fieldId) }
+          promise.resolve(envelope)
+        } catch (error: Exception) {
+          val code = error.message?.takeIf { Regex("[A-Z][A-Z_]{2,80}").matches(it) } ?: "CONFIG_UNAVAILABLE"
+          promise.reject(code, "Could not save the key", null)
+        }
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    Function("voicePermissions") {
+      appContext.reactContext?.let { DeviceSettingsBridge.voicePermissions(it) } ?: mapOf("microphone" to false, "notifications" to false)
+    }
+
+    AsyncFunction("requestVoicePermissions") { wake: Boolean ->
+      val activity = appContext.currentActivity ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.requestVoicePermissions(activity, wake)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("ensureWake") {
+      val activity = appContext.currentActivity ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.ensureWake(activity)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("openDevicePage") { page: String ->
+      val activity = appContext.currentActivity ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.openPage(activity, page)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("clearSecret") { fieldId: String ->
       SecretFields.clear(fieldId)
     }.runOnQueue(Queues.MAIN)

@@ -138,7 +138,7 @@ Design tradeoffs, deferral decisions, and historical experiments come from the o
 
 [native-cards]: ../system/assistant/broker/org/agentos/lab/NativeBridge.java#L231
 [jobs]: ../system/assistant/src/org/agentos/assistant/BackgroundScreenTasks.kt
-[detail]: ../system/agent-app/src/components/WorkspaceManagementScreen.tsx
+[detail]: ../system/agent-app/src/settings/pages/WorkspacesPages.tsx
 [control]: ../system/assistant/broker/org/agentos/lab/WorkspaceControl.java#L34
 [revoke]: ../system/assistant/broker/org/agentos/lab/WorkspaceControl.java#L230
 [screen-close]: ../system/assistant/broker/org/agentos/lab/DedicatedScreens.java#L1210

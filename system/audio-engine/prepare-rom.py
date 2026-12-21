@@ -172,8 +172,9 @@ def main():
     identity = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
     if not identity or identity[1] != 'org.agentos.audio':
         raise ValueError('Wrong audio package')
-    if "launchable-activity: name='org.agentos.audio.AudioHomeActivity'" not in badging:
-        raise ValueError('Taku Audio must include its launcher-visible AudioHomeActivity')
+    # Settings › Voice in Taku Agent holds Taku Audio's settings (TAKU-581); the app has no launcher entry.
+    if "launchable-activity:" in badging:
+        raise ValueError('Taku Audio must not have a launcher entry; its settings are in Taku Agent')
     xml = subprocess.check_output([str(tools / 'aapt2'), 'dump', 'xmltree', str(apk), '--file', 'AndroidManifest.xml'], text=True)
     if not re.search(r':extractNativeLibs\([^\n]+\)=false', xml):
         raise ValueError('Native extraction must be disabled')

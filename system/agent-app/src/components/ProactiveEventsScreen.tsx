@@ -14,7 +14,7 @@
  */
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
-  ActivityIndicator, AppState, BackHandler, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput,
+  ActivityIndicator, AppState, BackHandler, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput,
   useWindowDimensions, View,
 } from 'react-native';
 import {useLocales} from 'expo-localization';
@@ -22,6 +22,7 @@ import {useRouter} from 'expo-router';
 import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {Icon, IconButton, type IconName} from './Icon';
 import {sourceIcon} from '../chat/proactiveSource';
+import {Toggle} from '../design-system';
 import {languageFor} from '../i18n';
 import {proactiveTextFor, type ProactiveText} from '../i18n/proactive';
 import {closeAgent} from '../native/agent';
@@ -31,7 +32,8 @@ import {
   type EventBinding, type EventCadence, type EventErrorCode, type EventPermissionMode, type EventProposal, type EventRecord, type EventResult,
   type EventStatus, type P0Source, type ProactiveEventsRepository, type SourceSummary,
 } from '../model/proactiveEvents';
-import {colors, containsChinese, layout, typography, type TypeRole} from '../theme';
+import {appColors as colors, containsChinese, layout, appTypography as typography, type TypeRole} from '../theme';
+import {themed} from '../chat/chatTheme';
 import {useTakuFonts} from '../theme/useTakuFonts';
 
 type Snapshot = {status: EventStatus; bindings: EventBinding[]; proposals: EventProposal[]; events: EventRecord[]};
@@ -65,14 +67,12 @@ const tints: Record<string, string> = {
 const emptyDraft = (): ScheduleDraft => ({kind: 'daily', days: [1], hour: 8, minute: 0, label: '', instructions: ''});
 
 /** The DS switch drawing (controls/switch-*.svg): brand track with ink thumb on, content-300 track with white thumb off. */
+/** The design-system Toggle drawn inside a row that takes the tap itself. */
 function TakuSwitch({value, disabled}: {value: boolean; disabled?: boolean}) {
   return <View pointerEvents="none" importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-    <Switch value={value} disabled={disabled} trackColor={{false: colors.switchOff, true: colors.brand}}
-      thumbColor={value ? colors.ink : colors.white} ios_backgroundColor={colors.switchOff} {...webSwitch}/>
+    <Toggle value={value} disabled={disabled}/>
   </View>;
 }
-/** react-native-web paints the "on" thumb from its own prop; the gallery then shows the same drawing as the phone. */
-const webSwitch: object = Platform.OS === 'web' ? {activeThumbColor: colors.ink} : {};
 
 function Dot({color}: {color: string}) {
   return <View style={[styles.dot, {backgroundColor: color}]}/>;
@@ -784,7 +784,7 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
   </SafeAreaView>;
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   screen: {flex: 1, backgroundColor: colors.page},
   center: {flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.page, paddingHorizontal: layout.gutter},
   flex: {flex: 1},
@@ -861,4 +861,4 @@ const styles = StyleSheet.create({
   dialogOverlay: {justifyContent: 'center', paddingHorizontal: layout.gutter},
   dialog: {backgroundColor: colors.surface, borderRadius: layout.radius, padding: 20, gap: layout.gap, maxWidth: 440, width: '100%', alignSelf: 'center'},
   dialogActions: {flexDirection: 'row', gap: 8, marginTop: 8},
-});
+}));

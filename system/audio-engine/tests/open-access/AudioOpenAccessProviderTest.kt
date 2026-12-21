@@ -167,5 +167,24 @@ fun main() {
     // Without the grant, even switching it off is refused.
     permissions.allowed = false
     check(call(thirdParty, wakeControl("stop")).getString("code") == "PERMISSION_DENIED") { "ungranted app refused" }
-    println("PASS AudioOpenAccessProviderTest: configureWake/wakeControl validation, snapshot state, and the gate (apps may only switch off, tighten, pause or stop)")
+    // Video and call translation (TranslationSettings): reads and settings with the grant, starting a session
+    // or showing the floating entry only for trusted callers; nothing reaches the broker as an audio setting.
+    fun translation(action: String, vararg fields: Pair<String, Any>) = JSONObject().put("action", action).apply { for ((k, v) in fields) put(k, v) }.toString()
+    val brokerWrites = EngineConfig.requests.size
+    permissions.allowed = false
+    answer = call(thirdParty, translation("readTranslation"))
+    check(answer.getString("code") == "PERMISSION_DENIED" && TranslationSettings.requests.isEmpty()) { "ungranted translation read refused: $answer" }
+    permissions.allowed = true
+    answer = call(thirdParty, translation("configureTranslation", "page" to "video", "targetLanguage" to "zh-CN"))
+    check(answer.getBoolean("ok") && answer.getJSONObject("result").getString("translation") == "configureTranslation") { "granted settings change: $answer" }
+    for (arg in listOf(translation("startTranslation", "page" to "call"), translation("setTranslationOverlay", "enabled" to true))) {
+        val before = TranslationSettings.requests.size
+        answer = call(thirdParty, arg)
+        check(answer.getString("code") == "PERMISSION_DENIED" && TranslationSettings.requests.size == before) { "apps cannot start or show it: $arg $answer" }
+    }
+    for (arg in listOf(translation("stopTranslation"), translation("setTranslationOverlay", "enabled" to false)))
+        check(call(thirdParty, arg).getBoolean("ok")) { "an app may stop or hide it: $arg" }
+    check(call(platform, translation("startTranslation", "page" to "video")).getBoolean("ok")) { "trusted caller starts it" }
+    check(EngineConfig.requests.size == brokerWrites) { "translation never reaches the broker settings" }
+    println("PASS AudioOpenAccessProviderTest: configureWake/wakeControl validation, snapshot state, and the gate (apps may only switch off, tighten, pause or stop); translation gate")
 }

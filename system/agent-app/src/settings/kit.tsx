@@ -16,13 +16,16 @@ import {
 } from '../design-system';
 import type {AgentAction} from '../native/agent';
 import {holdSecureScreen} from '../native/agent';
-import {SecretField, type SecretFieldHandle} from '../native/SecretField';
+import {newSecretFieldId, SecretField, type SecretFieldHandle} from '../native/SecretField';
+import type {DeviceGateway} from '../native/deviceSettings';
+import type {AppPermissionsRepository} from '../model/appPermissions';
 import type {AccountText} from '../i18n/accounts';
 import type {Language} from '../i18n';
 import type {SettingsText, SettingsTextKey} from '../i18n/settings';
 import type {SystemAiState} from './model';
 
-export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'models' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge';
+export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'models' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge'
+  | 'voice' | 'voiceInput' | 'translation' | 'reading' | 'audioStatus' | 'keyboard' | 'appAccess' | 'appDetail' | 'workspaces' | 'workspace';
 export type PageRef = {name: PageName; params?: Record<string, string>};
 export type Gateway = <T = Record<string, unknown>>(action: AgentAction, params?: Record<string, unknown>) => Promise<T>;
 export type ToastAction = {label: string; onPress: () => void};
@@ -32,6 +35,10 @@ export interface SettingsContextValue {
   t: SettingsText;
   accountText: AccountText;
   call: Gateway;
+  /** Taku Audio's and the keyboard's settings owners (Voice, Keyboard, their keys). */
+  device: DeviceGateway;
+  /** The App Permission Center (App access). */
+  permissions: AppPermissionsRepository;
   push(page: PageRef): void;
   back(): void;
   /** Another screen of the app, such as `/workspaces`. */
@@ -225,15 +232,15 @@ export function confirm(overlay: Overlay, t: SettingsText, options: {title: stri
 }
 
 /** The pill input of the design system around the native credential field; in the web catalog a stand-in. */
-export function SecretInput({fieldRef, placeholder, revealed = false, autoFocus = false, onSubmitEditing}: {
-  fieldRef: React.Ref<SecretFieldHandle>; placeholder: string; revealed?: boolean; autoFocus?: boolean; onSubmitEditing?: () => void;
+export function SecretInput({fieldRef, fieldId, placeholder, revealed = false, autoFocus = false, onSubmitEditing}: {
+  fieldRef: React.Ref<SecretFieldHandle>; fieldId?: string; placeholder: string; revealed?: boolean; autoFocus?: boolean; onSubmitEditing?: () => void;
 }) {
   const {colors} = useTakuTheme();
   const {preview} = useSettings();
   return <View style={{height: size.field.height, borderRadius: radius.full, backgroundColor: colors.fills.controlBackground,
     paddingHorizontal: space.standard, justifyContent: 'center'}}>
     {preview ? <TakuText variant="body/16-24" color="placeholder">{placeholder}</TakuText>
-      : <SecretField ref={fieldRef} placeholder={placeholder} textColor={colors.labels.primary} placeholderColor={colors.labels.placeholder}
+      : <SecretField ref={fieldRef} fieldId={fieldId} placeholder={placeholder} textColor={colors.labels.primary} placeholderColor={colors.labels.placeholder}
         revealed={revealed} autoFocus={autoFocus} onSubmitEditing={onSubmitEditing} style={{flex: 1, height: size.field.height}} />}
   </View>;
 }
@@ -247,13 +254,15 @@ export function SecretDialog({title, message, placeholder, confirmLabel, reveale
   title: string; message?: string; placeholder: string; confirmLabel: string; revealed?: boolean; children?: ReactNode;
   /** Under the field, such as Delete for a saved key. */
   footer?: ReactNode;
-  onSubmit: (field: SecretFieldHandle) => Promise<void>;
+  /** [fieldId] identifies the native field for calls that are not gateway calls (Taku Audio keys). */
+  onSubmit: (field: SecretFieldHandle, fieldId: string) => Promise<void>;
   /** The error to show for a failure, or null to show the generic one. */
   errorText?: (problem: unknown) => string | null;
 }) {
   const {t} = useSettings();
   const overlay = useOverlay();
   const field = useRef<SecretFieldHandle>(null);
+  const [fieldId] = useState(newSecretFieldId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => holdSecureScreen(), []);
@@ -262,7 +271,7 @@ export function SecretDialog({title, message, placeholder, confirmLabel, reveale
     if (!entry || busy) return;
     setBusy(true);
     setError('');
-    void onSubmit(entry).then(() => overlay.dismiss(), problem => {
+    void onSubmit(entry, fieldId).then(() => overlay.dismiss(), problem => {
       setBusy(false);
       setError(errorText?.(problem) ?? failureText(problem, t));
     });
@@ -270,7 +279,7 @@ export function SecretDialog({title, message, placeholder, confirmLabel, reveale
   return <InlineDialog title={title} message={message} confirmLabel={confirmLabel} cancelLabel={t('cancel')} busy={busy}
     onCancel={overlay.dismiss} onConfirm={submit}>
     {children}
-    <SecretInput fieldRef={field} placeholder={placeholder} revealed={revealed} autoFocus onSubmitEditing={submit} />
+    <SecretInput fieldRef={field} fieldId={fieldId} placeholder={placeholder} revealed={revealed} autoFocus onSubmitEditing={submit} />
     {error ? <TakuText variant="caption/12-compact" color="destructive" accessibilityLiveRegion="polite">{error}</TakuText> : null}
     {footer}
   </InlineDialog>;

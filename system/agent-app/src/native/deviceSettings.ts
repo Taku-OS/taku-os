@@ -1,0 +1,52 @@
+import {requireOptionalNativeModule} from 'expo';
+import {AgentGatewayError} from './agent';
+
+/**
+ * Settings › Voice and Keyboard (TAKU-581): Taku Audio's and the Taku keyboard's own settings
+ * owners, the same `content` APIs Agents use (DeviceSettingsBridge in modules/taku-agent).
+ */
+type DeviceNativeModule = {
+  deviceSettings(target: 'audio' | 'keyboard', arg: string): Promise<string>;
+  deviceSettingsKey(fieldId: string, action: AudioKeyAction): Promise<string>;
+  voicePermissions(): {microphone: boolean; notifications: boolean};
+  requestVoicePermissions(wake: boolean): Promise<void>;
+  ensureWake(): Promise<void>;
+  openDevicePage(page: DevicePage): Promise<void>;
+};
+
+export type AudioKeyAction = 'saveFalKey' | 'saveLiveKey' | 'saveMossKey';
+export type DevicePage = 'audioApp' | 'audioOverlay' | 'sound' | 'inputMethods' | 'keyboardApp';
+
+export interface DeviceGateway {
+  audio<T>(request: Record<string, unknown>): Promise<T>;
+  keyboard<T>(request: Record<string, unknown>): Promise<T>;
+  /** Saves a Taku Audio key straight from the mounted native field [fieldId]. */
+  audioKey<T>(fieldId: string, action: AudioKeyAction): Promise<T>;
+  permissions(): {microphone: boolean; notifications: boolean};
+  requestPermissions(wake: boolean): Promise<void>;
+  ensureWake(): Promise<void>;
+  openPage(page: DevicePage): Promise<void>;
+}
+
+const nativeModule = requireOptionalNativeModule<DeviceNativeModule>('TakuAgent');
+
+function native(): DeviceNativeModule {
+  if (!nativeModule?.deviceSettings) throw new AgentGatewayError('Device settings require the installed Android app', 'NATIVE_UNAVAILABLE');
+  return nativeModule;
+}
+
+function result<T>(envelope: string): T {
+  const response = JSON.parse(envelope);
+  if (response.ok !== true) throw new AgentGatewayError(response.code || response.message || 'CONFIG_UNAVAILABLE', response.code);
+  return response.result as T;
+}
+
+export const nativeDeviceGateway: DeviceGateway = {
+  audio: async request => result(await native().deviceSettings('audio', JSON.stringify(request))),
+  keyboard: async request => result(await native().deviceSettings('keyboard', JSON.stringify(request))),
+  audioKey: async (fieldId, action) => result(await native().deviceSettingsKey(fieldId, action)),
+  permissions: () => { try { return native().voicePermissions(); } catch { return {microphone: false, notifications: false}; } },
+  requestPermissions: wake => native().requestVoicePermissions(wake),
+  ensureWake: () => native().ensureWake(),
+  openPage: page => native().openDevicePage(page),
+};

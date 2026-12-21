@@ -455,7 +455,11 @@ final class SystemAiUiBridge {
         fields(input, "feature");
         Intent intent;
         switch (string(input, "feature")) {
-          case "audio": intent = AudioEngine.homeIntent(); break;
+          // Voice and keyboard settings are pages of Settings in Taku Agent (TAKU-581).
+          case "audio":
+            if (!AgentFrontendLauncher.openSystemAi(c, "voice")) throw new IOException("FEATURE_UNAVAILABLE");
+            return new JSONObject();
+          // The keyboard's own reply-suggestion entry; from its settings-provider release on it forwards to Settings › Keyboard.
           case "ime": intent = new Intent().setClassName("org.agentos.inputmethod",
               "org.fcitx.fcitx5.android.input.ai.AiRepliesSettingsActivity"); break;
           case "memory": intent = new Intent().setClassName("org.agentos.memory",

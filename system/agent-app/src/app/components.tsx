@@ -4,13 +4,12 @@ import {Redirect, useLocalSearchParams} from 'expo-router';
 import ComponentGallery from '../gallery/ComponentGallery';
 import {FeedShot} from '../gallery/FeedGallery';
 import {PanelShot, PresetShot} from '../gallery/PresetGallery';
-import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
 import {isPermissionMode} from '../model/appPermissions';
-import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
+import {createFixturePermissionsRepository} from '../model/appPermissionsFixture';
 import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
 import {DesignSystemShot} from '../gallery/DesignSystemGallery';
 import {SettingsApp} from '../settings/SettingsApp';
-import {createSettingsFixture} from '../settings/fixture';
+import {createDeviceFixture, createSettingsFixture} from '../settings/fixture';
 import type {PageName, PageRef} from '../settings/kit';
 import {ConnectorsScreen} from '../connectors/ConnectorsScreen';
 import {createFixtureConnectorGateway, type FixtureConnectorVariant} from '../connectors/fixtureGateway';
@@ -96,17 +95,21 @@ function ConnectorsShot({variant, sheet, fail}: {variant: string; sheet: string;
 
 function SettingsShot({page, id, variant, theme}: {page: string; id: string; variant: string; theme: 'dark' | 'light'}) {
   const [call] = useState(() => createSettingsFixture(variant));
-  const name = (['home', 'account', 'runtime', 'gemini', 'models', 'usage', 'calls', 'developer', 'routing', 'group', 'bridge'] as const)
-    .find(item => item === page) as PageName | undefined;
-  const initial: PageRef[] = name && name !== 'home' ? [{name: 'home'}, {name, params: id ? {id} : {}}] : [{name: 'home'}];
-  return <SettingsApp language={languageFor(navigator.language)} call={call} initial={initial} onExit={() => undefined} route={() => undefined}
+  const [device] = useState(createDeviceFixture);
+  const name = (['home', 'account', 'runtime', 'gemini', 'models', 'usage', 'calls', 'developer', 'routing', 'group', 'bridge',
+    'voice', 'voiceInput', 'translation', 'reading', 'audioStatus', 'keyboard', 'appAccess', 'appDetail', 'workspaces', 'workspace'] as const).find(item => item === page) as PageName | undefined;
+  const initial: PageRef[] = name && name !== 'home' ? [{name: 'home'}, {name, params: id ? {id, page: id, package: id} : {}}] : [{name: 'home'}];
+  return <SettingsApp language={languageFor(navigator.language)} call={call} device={device} initial={initial} onExit={() => undefined} route={() => undefined}
     preview appearance={theme}/>;
 }
 
 /** `?permissions=deny|manual|auto|yolo`: the App permissions screen on the deterministic fixture (never on-device). */
 function PermissionsShot({mode}: {mode: string}) {
   const [repository] = useState(() => createFixturePermissionsRepository({mode: isPermissionMode(mode) ? mode : 'deny'}));
-  return <AppPermissionsScreen repository={repository} pollMs={0} now={() => FIXTURE_NOW}/>;
+  const [call] = useState(() => createSettingsFixture(''));
+  const [device] = useState(createDeviceFixture);
+  return <SettingsApp language={languageFor(navigator.language)} call={call} device={device} permissions={repository} initial={[{name: 'appAccess'}]}
+    onExit={() => undefined} route={() => undefined} preview appearance="light"/>;
 }
 
 const styles = StyleSheet.create({dark: {flex: 1, backgroundColor: '#121212'}, loading: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, backgroundColor: colors.page}});

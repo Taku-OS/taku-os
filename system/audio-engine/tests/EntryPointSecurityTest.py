@@ -39,6 +39,19 @@ class EntryPointSecurityTest(unittest.TestCase):
                 requested = {p.get(ANDROID + 'name') for p in manifest(path).findall('uses-permission')}
                 self.assertIn(PERMISSION, requested)
 
+    def test_settings_pages_forward_to_taku_agent_and_there_is_no_launcher(self):
+        # Settings › Voice in Taku Agent holds these settings (TAKU-581); the old pages only forward.
+        categories = {c.get(ANDROID + 'name') for c in self.engine.iter('category')}
+        self.assertNotIn('android.intent.category.LAUNCHER', categories)
+        link = (ROOT / 'system/audio-engine/src/org/agentos/audio/TakuSettingsLink.kt').read_text()
+        for name in ('AudioHomeActivity', 'DictationSettingsActivity', 'AudioSettingsActivity', 'AudioStatusActivity', 'MediaTranslationActivity'):
+            self.assertIn(f'class {name} : SettingsRedirectActivity()', link)
+            self.assertEqual(self.component('activity', '.' + name).get(ANDROID + 'theme'), '@android:style/Theme.NoDisplay')
+        self.assertIn('"org.agentos.action.AI_SETTINGS"', link)
+        self.assertIn('setPackage("org.agentos.agent")', link)
+        # The permission prompt Settings asks for runs only for signature callers.
+        self.assertEqual(self.component('activity', '.AudioPermissionActivity').get(ANDROID + 'permission'), PERMISSION)
+
     def test_shell_keeps_its_separate_protected_bootstrap(self):
         receiver = self.component('receiver', '.AudioBridgeReceiver')
         self.assertEqual(receiver.get(ANDROID + 'exported'), 'true')

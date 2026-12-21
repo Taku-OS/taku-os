@@ -26,6 +26,6 @@ class SystemAiEntryActivity : Activity() {
   }
 
   private companion object {
-    val SECTIONS = setOf("connection", "account", "usage", "jev", "routing")
+    val SECTIONS = setOf("connection", "account", "usage", "jev", "routing", "voice", "voice-input", "video-translation", "call-translation", "reading", "audio-status", "keyboard")
   }
 }

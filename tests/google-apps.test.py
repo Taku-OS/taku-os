@@ -70,7 +70,7 @@ class InternalGoogleApps(unittest.TestCase):
         self.assertEqual(apps['pixel_weather']['packageName'], 'com.google.android.apps.weather')
         self.assertEqual(apps['youtube_music']['packageName'], 'com.google.android.apps.youtube.music')
         audio = json.loads((ROOT / 'system/audio-engine/rom-input-lock.json').read_text())
-        self.assertIn('system/audio-engine/src/org/agentos/audio/AudioHomeActivity.kt', audio['sourceInputs'])
+        self.assertIn('system/audio-engine/AndroidManifest.xml', audio['sourceInputs'])
         for app_id in ('pixel_weather', 'youtube_music'):
             original = copy.deepcopy(self.lock)
             next(a for a in self.lock['apps'] if a['id'] == app_id)['signerSha256'] = ['b' * 64]

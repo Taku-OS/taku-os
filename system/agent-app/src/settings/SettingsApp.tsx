@@ -8,6 +8,7 @@ import {accountTextFor} from '../i18n/accounts';
 import type {Language} from '../i18n';
 import {settingsTextFor} from '../i18n/settings';
 import {useTakuFonts} from '../theme/useTakuFonts';
+import type {DeviceGateway} from '../native/deviceSettings';
 import {OverlayHost, SettingsContext, ToastHost, type Gateway, type PageRef, type SettingsContextValue, type ToastAction} from './kit';
 import type {SystemAiState} from './model';
 import {HomePage} from './pages/HomePage';
@@ -21,10 +22,18 @@ import {DeveloperPage} from './pages/DeveloperPage';
 import {RoutingPage} from './pages/RoutingPage';
 import {GroupPage} from './pages/GroupPage';
 import {BridgePage} from './pages/BridgePage';
+import {AudioStatusPage, ReadingPage, TranslationPage, VoiceInputPage, VoicePage} from './pages/VoicePages';
+import {KeyboardPage} from './pages/KeyboardPage';
+import {AppAccessPage, AppDetailPage} from './pages/AppAccessPages';
+import {WorkspacePage, WorkspacesPage} from './pages/WorkspacesPages';
+import {createNativeAppPermissionsRepository} from '../model/appPermissionsRepository';
+import type {AppPermissionsRepository} from '../model/appPermissions';
 
 const pages = {
   home: HomePage, account: AccountPage, runtime: RuntimePage, gemini: GeminiPage, models: ModelsPage, usage: UsagePage,
   calls: CallsPage, developer: DeveloperPage, routing: RoutingPage, group: GroupPage, bridge: BridgePage,
+  voice: VoicePage, voiceInput: VoiceInputPage, translation: TranslationPage, reading: ReadingPage, audioStatus: AudioStatusPage,
+  keyboard: KeyboardPage, appAccess: AppAccessPage, appDetail: AppDetailPage, workspaces: WorkspacesPage, workspace: WorkspacePage,
 } as const;
 
 /** How often the shared system state is read while Settings is in front. */
@@ -34,6 +43,9 @@ const toastMs = 3000;
 export interface SettingsAppProps {
   language: Language;
   call: Gateway;
+  device: DeviceGateway;
+  /** The App Permission Center; by default through [call]. */
+  permissions?: AppPermissionsRepository;
   /** The pages open at start, home first; a deep link opens one page over Home. */
   initial: PageRef[];
   /** Back from Home, or from a page opened for another screen. */
@@ -55,11 +67,13 @@ export function SettingsApp(props: SettingsAppProps) {
   return <TakuThemeProvider appearance={props.appearance ?? appearance}><SettingsFrame {...props} /></TakuThemeProvider>;
 }
 
-function SettingsFrame({language, call, initial, onExit, route, preview = false}: SettingsAppProps) {
+function SettingsFrame({language, call, device, permissions: givenPermissions, initial, onExit, route, preview = false}: SettingsAppProps) {
   const [fonts, fontError] = useTakuFonts();
   const {colors, scheme} = useTakuTheme();
   const insets = useSafeAreaInsets();
   const t = useMemo(() => settingsTextFor(language), [language]);
+  const permissions = useMemo(() => givenPermissions ?? createNativeAppPermissionsRepository((action, params) => call(action, params)),
+    [call, givenPermissions]);
   const accountText = useMemo(() => accountTextFor(language), [language]);
   const [stack, setStack] = useState<PageRef[]>(initial.length ? initial : [{name: 'home'}]);
   const [system, setSystem] = useState<SystemAiState | null>(null);
@@ -110,10 +124,10 @@ function SettingsFrame({language, call, initial, onExit, route, preview = false}
   }, [back]);
 
   const value = useMemo<SettingsContextValue>(() => ({
-    language, t, accountText, call, route, system, systemFailed, refreshSystem, preview, back,
+    language, t, accountText, call, device, permissions, route, system, systemFailed, refreshSystem, preview, back,
     push: page => setStack(current => [...current, page]),
     toast: (message, tone = 'success', action) => setToastState({message, tone, action, id: Date.now()}),
-  }), [accountText, back, call, language, preview, refreshSystem, route, system, systemFailed, t]);
+  }), [accountText, back, call, device, language, permissions, preview, refreshSystem, route, system, systemFailed, t]);
 
   const Current = pages[top.name] ?? HomePage;
   const ready = (fonts || fontError) && (system || systemFailed);

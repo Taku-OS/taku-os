@@ -175,11 +175,16 @@ Limitations and upstream boundary:
 
 ## Taku Audio settings
 
-Open `org.agentos.audio/.AudioHomeActivity` for the Taku Audio app. It owns the
-voice switch, Live Talk provider and keys, "Hey Taku", default fal translation model,
-local reading preferences, and links to video translation, call translation,
-and audio status. Opening it starts no recording or inference. OpenRouter
-keys and global AI are in Settings (Account and Models).
+Taku Audio's settings are pages of Settings in Taku Agent (TAKU-581); Taku Audio has no launcher
+entry or settings screen of its own. **Settings › Voice** (`/system-ai?section=voice`) holds the
+voice switch, the microphone, the Live Talk provider and locked reads, "Hey Taku" (with Pause,
+Resume and Stop), the default fal translation model and links to **Voice input** (`voice-input`),
+**Video translation** (`video-translation`), **Call translation** (`call-translation`), **Local
+reading** (`reading`) and **Audio status** (`audio-status`). The fal, Gemini API (Gemini Live) and
+MOSS keys are in **Settings › Account › Voice**. Opening a page starts no recording or inference.
+`org.agentos.audio/.AudioHomeActivity` and the old page activities still open: they forward to the
+matching Settings page. `org.agentos.audio/.AudioPermissionActivity` (signature only) asks for Taku
+Audio's microphone and notification permissions over Settings.
 
 Use the same root settings owner as the Audio GUI through standard device-local
 content calls. No assistant permission or private socket access is needed.
@@ -214,6 +219,51 @@ content call --uri content://org.agentos.audio.open-access --method settings --a
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeMossKey"}'
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"removeFalKey"}'
 ```
+
+Video and call translation (Settings › Voice › Video / Call translation) use the same `settings`
+method. `readTranslation` returns `video` and `call` (`target`, `language`, `targetLanguage`,
+`profileId`, `voiceId`, the video page's `speech` and `replace`, the call page's
+`outgoingProfileId` and `outgoingVoiceId`, and the `voices` each can use), `languages`,
+`profiles`, the launchable `apps`, `overlay {enabled, permitted}` and `session {active, status, page}`.
+`configureTranslation` takes `page` (`video` or `call`) and any of that page's fields; a voice that
+no longer fits its model and language returns to the default, Whisper turns speech off, and changes
+are refused while a session runs (`SESSION_ACTIVE`). `startTranslation {page}` starts the session
+with the saved page (errors `APP_NOT_SET`, `SAME_LANGUAGES`, `UNSUPPORTED_LANGUAGE` for on-phone
+translation outside Chinese and English, `OVERLAY_PERMISSION_REQUIRED`, `TRANSLATION_NOT_STARTED`);
+`stopTranslation {}` stops it; `setTranslationOverlay {enabled}` shows or hides the floating entry,
+whose tap opens Settings › Voice › Video translation. With a `taku.control` grant an ordinary app may
+read, configure, stop and hide; starting a session and showing the entry stay with trusted callers.
+
+```sh
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"readTranslation"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"configureTranslation","page":"video","target":"com.google.android.youtube","language":"en-US","targetLanguage":"zh-CN","profileId":"fal-grok"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"startTranslation","page":"video"}'
+content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"stopTranslation"}'
+```
+
+The read also returns `localVoices` (`id`, `language`, `label`), the on-phone reading voices.
+The gateway's `audioCapabilities` takes an optional `purpose` (`DICTATION`, `SPEAK`,
+`MEDIA_TRANSLATE`, `CALL_TRANSLATE`) and `language`, as Settings › Voice › Audio status asks.
+
+## Keyboard reply suggestions
+
+Settings › Keyboard (`/system-ai?section=keyboard`) shows the Taku keyboard's AI reply suggestions
+once the keyboard has its settings provider (the release after 0.4.0 code 10062; on an older
+keyboard Settings says it needs an update and `manageSystemAi openFeature ime` opens the keyboard's
+own page). The provider answers `content://org.agentos.inputmethod.ai-replies` `settings` for root,
+system, shell and platform-signed callers (others get `PERMISSION_DENIED`):
+
+```sh
+content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"read"}'
+content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"configure","enabled":true,"apps":["com.whatsapp"]}'
+content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"configure","model":""}'
+```
+
+`read` returns `enabled`, `model` (`""` follows Models › Keyboard replies, the `ime.vision` scene),
+`apps` (allowed packages; none by default), `candidates` (launchable apps), `models` (image models
+from Taku's reply service) and `sceneGroup`. `configure` takes any of `enabled`, `model` and `apps`
+(installed packages only, `APP_NOT_FOUND` otherwise) and replies with a read. Settings turns on the
+keyboard's AI access (`setApp ime`) when suggestions are turned on there.
 
 Each `arg` is a JSON object with exactly the fields for its action.
 
@@ -283,7 +333,7 @@ microphone permissions. `saveFalKey`, `saveLiveKey` and `saveMossKey` work throu
 can stay in shell history, `adb` logs or terminal scrollback: on a shared or
 recorded machine, run the command from an `adb shell` session with history turned
 off (for example `unset HISTFILE`), clear the history afterwards, or enter the key
-in Taku Audio settings (`org.agentos.audio/.AudioHomeActivity`). The reply only
+in Settings › Account › Voice. The reply only
 ever shows the masked key.
 
 You can select any provider before saving its key. The selection applies to

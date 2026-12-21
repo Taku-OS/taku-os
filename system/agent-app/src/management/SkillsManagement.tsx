@@ -2,7 +2,8 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {StyleSheet, View} from 'react-native';
 import {holdSecureScreen} from '../native/agent';
 import {SecretField, type SecretFieldHandle} from '../native/SecretField';
-import {colors} from '../theme';
+import {appColors as colors} from '../theme';
+import {themed} from '../chat/chatTheme';
 import {Button, Card, confirm, Copy, Details, Field, manage, Status, useManagementData} from './controls';
 
 type Provenance = {repo?: string; commit?: string; bodySha256?: string};
@@ -168,7 +169,7 @@ export function SkillsPanel({threadId}: {threadId?: string}) {
   </>;
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   token: {minHeight: 48, paddingHorizontal: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 8, justifyContent: 'center'},
   tokenInput: {height: 46},
-});
+}));

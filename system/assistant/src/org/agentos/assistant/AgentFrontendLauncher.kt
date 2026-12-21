@@ -14,7 +14,7 @@ internal object AgentFrontendLauncher {
     private const val HOME_ACTIVITY = "$PACKAGE.home.HomeActivity"
     private const val FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
     private val routes = setOf("/", "/task-detail", "/system-ai", "/workspaces", "/plugin-market", "/connectors", "/assistant-suggestion", "/assistant-management")
-    private val sections = setOf("connection", "account", "usage", "jev", "routing")
+    private val sections = setOf("connection", "account", "usage", "jev", "routing", "voice", "voice-input", "video-translation", "call-translation", "reading", "audio-status", "keyboard")
 
     @JvmStatic
     fun openSystemAi(context: Context, section: String? = null): Boolean {

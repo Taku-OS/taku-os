@@ -1,0 +1,235 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index ff3532a..115de31 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -52,7 +52,9 @@
+         android:supportsRtl="true"
+         android:theme="@style/Theme.FcitxAppTheme"
+         tools:targetApi="33">
+-        <activity android:name=".input.ai.AiRepliesSettingsActivity" android:exported="true" />
++        <activity android:name=".input.ai.AiRepliesSettingsActivity" android:exported="true" android:theme="@android:style/Theme.NoDisplay" />
++        <!-- Reply-suggestion settings for Taku Agent's Settings › Keyboard and Agents; the provider checks its callers. -->
++        <provider android:name=".input.ai.AiRepliesSettingsProvider" android:authorities="org.agentos.inputmethod.ai-replies" android:exported="true" />
+         <activity
+             android:name=".ui.setup.SetupActivity"
+             android:exported="false"
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesSettingsActivity.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesSettingsActivity.kt
+index 1ca2f82..3ce375d 100644
+--- a/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesSettingsActivity.kt
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesSettingsActivity.kt
+@@ -1,83 +1,24 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ package org.fcitx.fcitx5.android.input.ai
+ import android.app.Activity
+-import android.os.Bundle
+ import android.content.Intent
+-import android.widget.*
+-import android.view.View
+-import android.graphics.Color
+-import org.json.JSONObject
++import android.os.Bundle
++import android.widget.Toast
+ 
++/**
++ * Reply suggestions are set in Taku Agent: Settings › Keyboard (TAKU-581). This entry keeps its
++ * name for links from the keyboard and other apps and forwards there; [AiRepliesSettingsProvider]
++ * holds the settings.
++ */
+ class AiRepliesSettingsActivity : Activity() {
+-    private var reloadModels: (() -> Unit)? = null
+-    private var refreshGeneration = 0
+-    override fun onPause() { refreshGeneration++; super.onPause() }
+-    override fun onResume() { super.onResume(); reloadModels?.invoke() }
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+-        if (android.os.Build.VERSION.SDK_INT < 31) {
+-            setContentView(TextView(this).apply { text = "AI 回复建议需要 Android 12 及以上的 Taku 系统。"; setPadding(32, 64, 32, 32) })
+-            return
+-        }
+-        val prefs = getSharedPreferences("taku-ai-replies", MODE_PRIVATE)
+-        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 24, 40, 32) }
+-        page.setOnApplyWindowInsetsListener { v, insets ->
+-            val b = insets.getInsets(android.view.WindowInsets.Type.systemBars()); v.setPadding(40, b.top + 24, 40, b.bottom + 32); insets
+-        }
+-        fun label(value: String, size: Float = 16f) = TextView(this).apply { text = value; textSize = size; setPadding(0, 16, 0, 16) }
+-        page.addView(label("AI 回复建议", 24f))
+-        page.addView(label("在你打开键盘时看看当前聊天，给你几句可选回复。长按候选可看完整回复，点右侧可换一组。开始打字后，建议就会收起。"))
+-        page.addView(label("仅在你允许的应用中使用。当前页面截图会发送给你选择的图片模型；密码和隐私模式除外。"))
+-        page.addView(Switch(this).apply {
+-            text = "开启回复建议"; isChecked = prefs.getBoolean("enabled", false)
+-            setOnCheckedChangeListener { _, enabled -> prefs.edit().putBoolean("enabled", enabled).apply() }
+-        })
+-        page.addView(Button(this).apply {
+-            text = "Taku AI 系统设置"; isAllCaps = false
+-            setOnClickListener { runCatching { startActivity(Intent("org.agentos.action.AI_SETTINGS").setPackage("org.agentos.agent")) } }
+-        })
+-        val modelStatus = label("正在查看可用的图片模型…")
+-        page.addView(modelStatus)
+-        val modelBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; page.addView(modelBox)
+-        fun refresh() {
+-            val round = ++refreshGeneration
+-            Thread {
+-                try {
+-                    val system = AiRepliesBar.call(this, JSONObject().put("action", "settings"))
+-                    val all = AiRepliesBar.call(this, JSONObject().put("action", "models")).getJSONArray("models")
+-                    val models = (0 until all.length()).map { all.getJSONObject(it) }.filter { it.getBoolean("imageInput") }
+-                    runOnUiThread {
+-                        if (isFinishing || isDestroyed || round != refreshGeneration) return@runOnUiThread
+-                        modelStatus.text = if (models.isEmpty()) "先在 Taku 模型连接中添加一个支持图片的生成模型。" else "回复建议使用的图片模型"
+-                        modelBox.removeAllViews()
+-                        if (models.isNotEmpty()) {
+-                            val defaultName = models.firstOrNull { it.getString("id") == system.optString("sceneGroup") }?.getString("name") ?: system.optString("sceneGroup")
+-                            val options = arrayOf("跟随系统 · $defaultName") + models.map { it.getString("name") }
+-                            val ids = listOf("") + models.map { it.getString("id") }
+-                            modelBox.addView(Spinner(this).apply {
+-                                adapter = ArrayAdapter(this@AiRepliesSettingsActivity, android.R.layout.simple_spinner_dropdown_item, options)
+-                                setSelection(ids.indexOf(prefs.getString("model", "")).coerceAtLeast(0))
+-                                onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+-                                    override fun onNothingSelected(p: AdapterView<*>?) {}
+-                                    override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { prefs.edit().putString("model", ids[pos]).apply() }
+-                                }
+-                            })
+-                        }
+-                    }
+-                } catch (_: Exception) { runOnUiThread { if (!isDestroyed && round == refreshGeneration) modelStatus.text = "回复服务尚未连接，先更新 Taku 系统助手。" } }
+-            }.start()
+-        }
+-        page.addView(Button(this).apply { text = "刷新图片模型"; setOnClickListener { refresh() } })
+-        page.addView(label("允许使用的应用", 18f))
+-        val chosen = prefs.getStringSet("apps", emptySet()).orEmpty().toMutableSet()
+-        val launches = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+-        launches.distinctBy { it.activityInfo.packageName }.sortedBy { it.loadLabel(packageManager).toString() }.forEach { app ->
+-            val pkg = app.activityInfo.packageName
+-            if (pkg != packageName) page.addView(CheckBox(this).apply {
+-                text = app.loadLabel(packageManager); isChecked = pkg in chosen
+-                setOnCheckedChangeListener { _, checked -> if (checked) chosen.add(pkg) else chosen.remove(pkg); prefs.edit().putStringSet("apps", chosen.toSet()).apply() }
+-            })
++        try {
++            startActivity(Intent("org.agentos.action.AI_SETTINGS").setPackage("org.agentos.agent").putExtra("section", "keyboard")
++                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
++        } catch (_: android.content.ActivityNotFoundException) {
++            Toast.makeText(this, "Taku Agent is unavailable", Toast.LENGTH_SHORT).show()
+         }
+-        setContentView(ScrollView(this).apply { addView(page) }); reloadModels = { refresh() }
++        finish()
+     }
+ }
+diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesSettingsProvider.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesSettingsProvider.kt
+new file mode 100644
+index 0000000..1a85006
+--- /dev/null
++++ b/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesSettingsProvider.kt
+@@ -0,0 +1,113 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++package org.fcitx.fcitx5.android.input.ai
++import android.content.ContentProvider
++import android.content.ContentValues
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.database.Cursor
++import android.net.Uri
++import android.os.Binder
++import android.os.Bundle
++import android.os.Process
++import org.json.JSONArray
++import org.json.JSONObject
++
++/**
++ * Reply-suggestion settings for Taku Agent's Settings › Keyboard and for Agents:
++ * `content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"read"}'`.
++ *
++ * - `read`: `enabled`, `model` ("" follows Models › Keyboard replies), `apps` (allowed packages),
++ *   `candidates` (launchable apps), `models` (image models) and `sceneGroup`.
++ * - `configure`: any of `enabled`, `model`, `apps`; the reply is a read.
++ *
++ * Root, system, shell and platform-signed callers only: an allowed app has its screen sent to a model.
++ */
++class AiRepliesSettingsProvider : ContentProvider() {
++    override fun onCreate() = true
++
++    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
++        val ctx = context ?: return envelope(failure("CONFIG_UNAVAILABLE", "Keyboard settings are unavailable"))
++        val uid = Binder.getCallingUid()
++        if (!trusted(ctx, uid)) return envelope(failure("PERMISSION_DENIED", "Keyboard settings are for Taku settings and Agents"))
++        val identity = Binder.clearCallingIdentity()
++        try {
++            if (method != "settings") return envelope(failure("UNSUPPORTED_OPERATION", "Unsupported keyboard settings method"))
++            val request = runCatching { JSONObject(arg ?: "") }.getOrNull() ?: return envelope(failure("INVALID_ARGUMENT", "Invalid settings parameters"))
++            return envelope(when (request.optString("action")) {
++                "read" -> if (request.length() == 1) ok(read(ctx)) else failure("INVALID_ARGUMENT", "read takes no fields")
++                "configure" -> configure(ctx, request)
++                else -> failure("UNSUPPORTED_OPERATION", "Unsupported keyboard settings action")
++            })
++        } catch (_: Exception) {
++            return envelope(failure("CONFIG_UNAVAILABLE", "Keyboard settings are unavailable"))
++        } finally {
++            Binder.restoreCallingIdentity(identity)
++        }
++    }
++
++    private fun trusted(ctx: Context, uid: Int): Boolean {
++        if (uid == 0 || uid == Process.SYSTEM_UID || uid == Process.SHELL_UID || uid == Process.myUid()) return true
++        val pm = ctx.packageManager
++        return pm.getPackagesForUid(uid).orEmpty().any { pm.checkSignatures("android", it) == PackageManager.SIGNATURE_MATCH }
++    }
++
++    private fun configure(ctx: Context, request: JSONObject): JSONObject {
++        val fields = request.keys().asSequence().toSet() - "action"
++        if (fields.isEmpty() || !setOf("enabled", "model", "apps").containsAll(fields)) return failure("INVALID_ARGUMENT", "configure takes enabled, model or apps")
++        val edit = prefs(ctx).edit()
++        if (request.has("enabled")) edit.putBoolean("enabled", request.opt("enabled") as? Boolean ?: return failure("INVALID_ARGUMENT", "enabled is a boolean"))
++        if (request.has("model")) {
++            val model = request.opt("model") as? String ?: return failure("INVALID_ARGUMENT", "model is a string")
++            if (model.length > 512 || model.any { it.isISOControl() }) return failure("INVALID_ARGUMENT", "Invalid model")
++            edit.putString("model", model)
++        }
++        if (request.has("apps")) {
++            val list = request.opt("apps") as? JSONArray ?: return failure("INVALID_ARGUMENT", "apps is a list of packages")
++            val installed = candidates(ctx).map { it.first }.toSet()
++            val apps = (0 until list.length()).map { list.opt(it) as? String ?: return failure("INVALID_ARGUMENT", "apps is a list of packages") }
++            if (apps.any { it !in installed }) return failure("APP_NOT_FOUND", "Choose installed apps")
++            edit.putStringSet("apps", apps.toSet())
++        }
++        if (!edit.commit()) return failure("SETTINGS_NOT_SAVED", "Could not save the settings")
++        return ok(read(ctx))
++    }
++
++    private fun read(ctx: Context): JSONObject {
++        val prefs = prefs(ctx)
++        val candidates = JSONArray()
++        for ((pkg, label) in candidates(ctx)) candidates.put(JSONObject().put("package", pkg).put("label", label))
++        // The image models and the Models group come from Taku's reply service; without it the lists are empty.
++        val models = JSONArray()
++        var sceneGroup: Any = JSONObject.NULL
++        runCatching {
++            val all = AiRepliesBar.call(ctx, JSONObject().put("action", "models")).getJSONArray("models")
++            for (i in 0 until all.length()) all.getJSONObject(i).takeIf { it.optBoolean("imageInput") }
++                ?.let { models.put(JSONObject().put("id", it.getString("id")).put("name", it.optString("name", it.getString("id")))) }
++            val group = AiRepliesBar.call(ctx, JSONObject().put("action", "settings")).optString("sceneGroup")
++            if (group.isNotEmpty()) sceneGroup = JSONObject().put("id", group)
++                .put("name", (0 until all.length()).map { all.getJSONObject(it) }.firstOrNull { it.optString("id") == group }?.optString("name") ?: group)
++        }
++        return JSONObject().put("enabled", prefs.getBoolean("enabled", false)).put("model", prefs.getString("model", "") ?: "")
++            .put("apps", JSONArray(prefs.getStringSet("apps", emptySet()).orEmpty().sorted()))
++            .put("candidates", candidates).put("models", models).put("sceneGroup", sceneGroup)
++    }
++
++    private fun candidates(ctx: Context): List<Pair<String, String>> {
++        val pm = ctx.packageManager
++        return pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
++            .distinctBy { it.activityInfo.packageName }.filter { it.activityInfo.packageName != ctx.packageName }
++            .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }.sortedBy { it.second.lowercase() }
++    }
++
++    private fun prefs(ctx: Context) = ctx.getSharedPreferences("taku-ai-replies", Context.MODE_PRIVATE)
++    private fun ok(result: JSONObject) = JSONObject().put("ok", true).put("result", result)
++    private fun failure(code: String, message: String) = JSONObject().put("ok", false).put("code", code).put("message", message)
++    private fun envelope(value: JSONObject) = Bundle().apply { putString("result", value.toString()) }
++
++    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
++    override fun getType(uri: Uri): String? = null
++    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
++    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
++    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
++}

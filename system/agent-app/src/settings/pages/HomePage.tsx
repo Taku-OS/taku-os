@@ -91,7 +91,7 @@ export function HomePage() {
       toast(t('undone'));
     })});
   });
-  const openFeature = (feature: 'audio' | 'ime' | 'memory') => void run(async () => {
+  const openFeature = (feature: 'memory') => void run(async () => {
     await call('manageSystemAi', {operation: 'openFeature', feature});
   }, problem => failureText(problem, t));
 
@@ -115,12 +115,12 @@ export function HomePage() {
       <ListRow label={t('models')} value={activeRuntime?.name} disabled={!enabled} onPress={() => push({name: 'models'})} />
       <ListRow type="external" label={t('memory')} value={memoryApp ? (memoryApp.enabled ? t('on') : t('off')) : undefined}
         disabled={!enabled} onPress={() => openFeature('memory')} />
-      <ListRow type="external" label={t('voice')} disabled={!enabled || !system.audioAvailable} onPress={() => openFeature('audio')} />
-      <ListRow type="external" label={t('keyboard')} disabled={!enabled} onPress={() => openFeature('ime')} />
+      <ListRow label={t('voice')} disabled={!enabled || !system.audioAvailable} onPress={() => push({name: 'voice'})} />
+      <ListRow label={t('keyboard')} disabled={!enabled} onPress={() => push({name: 'keyboard'})} />
     </ListGroup>
     <ListGroup title={t('groupAccess')}>
       <ListRow label={t('appAccess')} value={rootForAll ? undefined : permissionSummary}
-        status={rootForAll ? {tone: 'error', label: permissionText('entryRootForAll')} : undefined} onPress={() => route('/app-permissions')} />
+        status={rootForAll ? {tone: 'error', label: permissionText('entryRootForAll')} : undefined} onPress={() => push({name: 'appAccess'})} />
       <ListRow type="toggle" label={t('screenshots')} note={t('screenshotsNote')} selected={system.assistScreenshotsEnabled}
         disabled={busy || !enabled} onValueChange={value => mutate('manageSystemAi', {operation: 'setAssistScreenshots', enabled: value})} />
       <ListRow label={t('connectors')} disabled={!enabled} onPress={() => route('/connectors')} />
@@ -129,7 +129,7 @@ export function HomePage() {
     </ListGroup>
     <ListGroup title={t('groupActivity')}>
       <ListRow label={t('usage')} onPress={() => push({name: 'usage'})} />
-      <ListRow label={t('workspaces')} onPress={() => route('/workspaces')} />
+      <ListRow label={t('workspaces')} onPress={() => push({name: 'workspaces'})} />
       <ListRow label={t('recentCalls')} value={today ? String(today) : undefined} onPress={() => push({name: 'calls'})} />
     </ListGroup>
     <ListGroup title={t('groupAppearance')}>

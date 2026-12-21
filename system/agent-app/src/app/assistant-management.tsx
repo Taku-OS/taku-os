@@ -6,8 +6,10 @@ import {ConversationCleanupPanel, ConversationTitlePanel, FilesPanel, GoalPanel,
 import {CodexPluginsPanel, McpPanel} from '../management/CodexManagement';
 import {RequestsPanel} from '../management/RequestsManagement';
 import {SkillsPanel} from '../management/SkillsManagement';
-import {colors, typography} from '../theme';
+import {appColors as colors, appTypography as typography} from '../theme';
 import {useTakuFonts} from '../theme/useTakuFonts';
+import {StatusBar} from 'expo-status-bar';
+import {themed, useChatAppearance} from '../chat/chatTheme';
 
 const titles = {
   requests: 'Pending requests',
@@ -26,6 +28,8 @@ const sections = Object.keys(titles) as Section[];
 
 export default function AssistantManagementRoute() {
   useTakuFonts();
+  // Opened from Settings › Developer, it follows the app's theme.
+  const appearance = useChatAppearance();
   const router = useRouter();
   const query = useLocalSearchParams<{section?: Section; threadId?: string; taskId?: string; requestKey?: string}>();
   const section = sections.find(name => name === query.section);
@@ -38,7 +42,8 @@ export default function AssistantManagementRoute() {
     else if (section) router.replace({pathname: '/assistant-management', params: threadId ? {threadId} : {}});
     else router.replace('/');
   };
-  return <SafeAreaView style={styles.root}>
+  return <SafeAreaView key={appearance} style={styles.root}>
+    <StatusBar style={appearance === 'dark' ? 'light' : 'dark'}/>
     <View style={styles.header}>
       <Button label="Back" onPress={back}/>
       <Text accessibilityRole="header" style={styles.heading}>{section ? titles[section] : 'Assistant management'}</Text>
@@ -67,9 +72,9 @@ export default function AssistantManagementRoute() {
   </SafeAreaView>;
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   root: {flex: 1, backgroundColor: colors.page},
   header: {paddingHorizontal: 16, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 12},
   heading: {...typography('heading'), flex: 1},
   body: {padding: 16, paddingBottom: 32, gap: 12},
-});
+}));

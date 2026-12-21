@@ -2,7 +2,8 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {Linking, StyleSheet, View} from 'react-native';
 import {callAgent, holdSecureScreen, submitSecretFields} from '../native/agent';
 import {newSecretFieldId, SecretField} from '../native/SecretField';
-import {colors} from '../theme';
+import {appColors as colors} from '../theme';
+import {themed} from '../chat/chatTheme';
 import {Button, Card, confirm, Copy, Field, Status, useManagementData} from './controls';
 
 /** `requests/list`: `inline` requests are the question cards the conversation answers in place. */
@@ -123,8 +124,8 @@ export function RequestsPanel({threadId, requestKey}: {threadId?: string; reques
   </>;
 }
 
-const styles = StyleSheet.create({
+const styles = themed(() => StyleSheet.create({
   field: {gap: 6},
   secret: {minHeight: 48, paddingHorizontal: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 8, justifyContent: 'center'},
   secretInput: {height: 46},
-});
+}));
