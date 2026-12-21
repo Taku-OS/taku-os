@@ -53,6 +53,28 @@ exceptions, configuration failures or observed thermal deferrals.
 The checked 16 new utterances matched the journal exactly, all with
 punctuation. Chinese dictation reported available after starting its host.
 
+### Pixel 9 acceptance, 21 December 2026
+
+Engine 7 and journal 3 were installed and the engine consent flow restored
+recording. All 951 original raw lines matched after migration using private
+on-device comparisons. 931 linked to a retained older segment. Twenty had
+no matching audio, including fourteen beyond the final sealed continuous
+file. An interrupted v6 segment is a possible explanation. We cannot
+prove their audio existed immediately before the replacement. All 151
+already sealed continuous files remained present.
+
+During 1,216 seconds of observation, all 64 status samples showed active,
+unsilenced capture. No configuration or decoder failures, queue drops or
+thermal deferrals. The 0.2 Silero path retained 123 spans (447.808 s,
+2,287,386 bytes). Eighteen sample intervals showed no storage increase.
+There were 78 nonempty X-ASR results, 45 blanks, and 1,029 journal lines
+at the end. All 78 new lines had the segment link, offset, time, source
+and X-ASR revision. The day and script screens opened in both themes.
+Checks used screen state and view counts with no screenshots or visual
+typography review. Playback position advanced at zero gain for both
+a retained speech file and a legacy continuous file. Both cloud audio
+permissions stayed off and the default deletion policy was unchanged.
+
 ### Pixel v7 and journal v3 rollback
 
 The original APK backups are `before7-audio.apk` and `before7-suiji.apk`
