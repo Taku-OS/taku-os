@@ -201,10 +201,6 @@ private fun Header(modifier: Modifier = Modifier, onProfile: () -> Unit) {
  */
 @Composable
 fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?, leaving: Boolean, reported: Float?, modifier: Modifier = Modifier, live: LiveStatus? = null) {
-  if (card.sourceId == "web" && card.json.has("document")) {
-    WebCardItem(card,controller,modifier)
-    return
-  }
   val haptics = LocalHapticFeedback.current
   val layer = rememberGraphicsLayer()
   DisposableEffect(card.id, layer) {
@@ -219,7 +215,9 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
     seen = finalised
   }
   val words = rememberCardWords()
+  val web = card.sourceId == "web" && card.json.has("document")
   val status = when {
+    web -> null
     live?.writing == true -> words.writing
     live?.finalizing == true -> words.finalising
     live?.failure != null -> live.failure
@@ -229,7 +227,7 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
   }
   val context = LocalContext.current
   val sizing = cardSizing(card, reported, squareHalf = true)
-  CardFrame(card, controller.pool, backdrop, if (status == null) sizing else Modifier.fillMaxWidth(), modifier, layer, leaving,
+  CardFrame(card, controller.pool, backdrop, if (status == null && !web) sizing else Modifier.fillMaxWidth(), modifier, layer, leaving,
     status = status, bodyHeight = (reported ?: ESTIMATE).dp,
     onPlaced = { controller.place(card.id, it) },
     onTap = {
@@ -237,7 +235,8 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
       if (live?.draft == true) org.agentos.agent.home.cards.LiveCards.get(context).settle(listOf(card.id), org.agentos.agent.home.feed.FeedOrigin.GUI)
     },
     onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); controller.openMenu(card.id) },
-    live = live, attention = Attention.on(live, focused = controller.shaping.focus == card.id))
+    live = live, attention = Attention.on(live, focused = controller.shaping.focus == card.id),
+    content = if (web) ({ WebCardItem(card,controller,Modifier) }) else null)
 }
 
 /** The card's frame height: control 64, half square (feed) or the reported body plus padding. */
@@ -278,6 +277,7 @@ fun CardFrame(
   attention: Attention = Attention.None,
   status: String? = null,
   bodyHeight: Dp = ESTIMATE.dp,
+  content: (@Composable () -> Unit)? = null,
 ) {
   var origin by remember { mutableStateOf(Offset.Zero) }
   val control = card.surface == CardSurface.CONTROL
@@ -323,7 +323,8 @@ fun CardFrame(
       .padding(inset),
   ) {
     val body = if (live == null) Modifier else Modifier.graphicsLayer { alpha = material.body }
-    if (status == null) CardBody(card, pool, body)
+    if (content != null) content()
+    else if (status == null) CardBody(card, pool, body)
     else Column {
       BasicText(status, style = TakuTheme.type.bodySmMedium, modifier = Modifier.onGloballyPositioned { bodyTop = it.size.height.toFloat() }.padding(bottom = TakuSpacing.xs))
       CardBody(card, pool, body.height(bodyHeight))

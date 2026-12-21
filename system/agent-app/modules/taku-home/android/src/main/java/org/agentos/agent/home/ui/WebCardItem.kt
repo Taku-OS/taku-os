@@ -11,16 +11,23 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.LinearLayout
-import android.widget.TextView
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import org.agentos.agent.home.design.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
-import org.agentos.agent.home.design.TakuTheme
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.*
@@ -36,16 +43,24 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: M
   val height = if (card.json.optBoolean("nativeOnly")) (64+72*doc.getJSONObject("actions").length())
     else doc.optInt("height",360).coerceIn(160,720)
   key(card.id, card.json.getString("revision"), colors.canvas) {
-    AndroidView(
-      factory = { WebCardView(it,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) },
-      onRelease = { it.stop() },
-      modifier = modifier.fillMaxWidth().height(height.dp),
-    )
+    val context = LocalContext.current
+    val view = remember(context) { WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) }
+    Column(modifier.fillMaxWidth()) {
+      if (card.json.optBoolean("nativeOnly")) {
+        Box {
+          AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = Modifier.matchParentSize())
+          Column { view.Chrome() }
+        }
+      } else {
+        AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = Modifier.fillMaxWidth().height(height.dp))
+        view.Chrome()
+      }
+    }
   }
 }
 
 /** Native chrome and permissions remain outside the permissionless surface. */
-private class WebCardView(context: Context, val card: FeedCard, controller: HomeController, canvas: Int, ink: Int) :
+private class WebCardView(context: Context, val card: FeedCard, private val controller: HomeController, canvas: Int, ink: Int) :
     LinearLayout(context), SurfaceHolder.Callback, ServiceConnection {
   private val store = controller.repo.web
   private val nativeOnly = card.json.optBoolean("nativeOnly")
@@ -70,13 +85,8 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   }
   private val frame = android.widget.FrameLayout(context)
   private val regions = WebCardRegions(frame,controller,card,canvas,ink)
-  private val footer = TextView(context).apply {
-    setBackgroundColor(canvas)
-    setTextColor(ink)
-    textSize = 13f
-    setPadding(28,18,28,18)
-    text = "正在连接…"
-  }
+  private var provenance by mutableStateOf("")
+  private var consent by mutableStateOf<String?>(null)
   private var endpoint: Messenger? = null
   private var incoming: Messenger? = null
   private var bound = false
@@ -92,7 +102,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       if (isAttachedToWindow && sources.keys().asSequence().any { sources.getJSONObject(it).optString("source") == source }) {
         // Tear down the JS context, including values from one-shot reads and any buffered samples.
         stop()
-        footer.text = "正在核对授权…"
+        provenance = "正在核对授权…"
       }
     }
   }
@@ -210,45 +220,79 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     orientation = VERTICAL
     frame.addView(surface,android.widget.FrameLayout.LayoutParams(-1,-1))
     if (!card.json.optBoolean("nativeOnly")) addView(frame, LayoutParams(-1,0,1f))
-    // Model code never receives the touch or a reusable token for external actions.
-    actions.keys().forEach { key ->
+    surface.holder.addCallback(this)
+  }
+
+  @Composable
+  fun Chrome() {
+    val scope = rememberCoroutineScope()
+    for (key in actions.keys()) {
+      if (key in localActions) continue
       val action = actions.getJSONObject(key)
-      val capability = action.getString("capability")
-      if (key !in localActions) {
-        val args = action.optJSONObject("args") ?: JSONObject()
-        val target = when (capability) {
-          "open-app" -> args.optString("package")
-          "open-url" -> android.net.Uri.parse(args.optString("url")).host
-          "assistant" -> "交给助理起草"
-          else -> "需要系统确认"
+      val args = action.optJSONObject("args") ?: JSONObject()
+      val target = when (action.getString("capability")) {
+        "open-app" -> args.optString("package")
+        "open-url" -> android.net.Uri.parse(args.optString("url")).host
+        "assistant" -> "交给助理起草"
+        else -> "需要系统确认"
+      }
+      TakuButton(action.getString("label")+" · "+target, {
+        scope.launch {
+          runCatching { withContext(Dispatchers.IO) { store.action(card.id,JSONObject().put("actionId",key),revision) } }
+            .onFailure { fail("操作未执行，请检查目标应用或权限") }
         }
-        addView(android.widget.Button(context).apply {
-          isAllCaps = false
-          text = action.getString("label")+" · "+target
-          filterTouchesWhenObscured = true
-          isSoundEffectsEnabled = false
-          setOnClickListener {
-            CoroutineScope(Dispatchers.IO).launch {
-              runCatching { store.action(card.id,JSONObject().put("actionId",key),revision) }
-                .onFailure { post { fail("操作未执行，请检查目标应用或权限") } }
+      },Modifier.fillMaxWidth().padding(vertical=TakuSpacing.xs),ButtonStyle.Primary)
+    }
+    if (sources.length() > 0 && provenance.isNotEmpty()) {
+      BasicText(provenance,style=TakuTheme.type.bodySm.copy(color=TakuTheme.colors.textTertiary),
+        modifier=Modifier.fillMaxWidth().combinedClickable(onClick={
+          consent = if (sources.length()==1) sources.keys().next() else ""
+        },onLongClick={
+          if (card.placement.wire == "feed") {
+            val selected = store.selectedFeed() != card.id
+            runCatching {
+              store.call("feed/select",JSONObject().put("id",card.id).put("base",revision).put("selected",selected))
+              controller.shaping.say(if (selected) "已选中这张卡片" else "已取消选择")
             }
           }
-        },if (card.json.optBoolean("nativeOnly")) LayoutParams(-1,0,1f) else LayoutParams(-1,-2))
+        }).padding(vertical=TakuSpacing.md))
+    }
+    val key = consent ?: return
+    val close = { consent = null }
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+      LocalView.current.filterTouchesWhenObscured = true
+      TakuDialog(onDismiss=close,appear=1f) {
+        if (key.isEmpty()) {
+          BasicText("卡片数据来源",style=TakuTheme.type.headingLg)
+          for (alias in sources.keys()) {
+            val id = sources.getJSONObject(alias).getString("source")
+            TakuButton(store.source(id).getString("title"),{ consent = alias },Modifier.fillMaxWidth())
+          }
+        } else {
+          val need = sources.getJSONObject(key)
+          val id = need.getString("source")
+          val args = need.optJSONObject("args")
+          val spec = store.source(id)
+          val title = spec.getString("title")
+          val granted = ledger.optJSONObject(key)?.optString("status") !in listOf("denied","needsConsent",null)
+          val notice = when (id) {
+            "weather.current" -> "查询时会把指定坐标发送给 Open-Meteo。"
+            "shortcut.result" -> "仅查看 ${args?.optString("appId")} 已有的快捷指令结果。不会启动自动操作或发给模型。版本 ${args?.optInt("revision")}，字段 ${args?.optString("output")}。"
+            else -> "仅在手机上使用，数据不会发送给模型。"
+          }
+          BasicText(if (granted) "管理授权 · $title" else "允许所有卡片读取$title？",style=TakuTheme.type.headingLg)
+          BasicText("来源：${spec.getString("provider")}\n$notice\n所有卡片共用此项授权，可随时撤销。",style=TakuTheme.type.bodyMd)
+          TakuButton(if (granted) "撤销授权" else "允许",{
+            close()
+            decide(id,args,if (granted) "revoke" else "grant")
+          },Modifier.fillMaxWidth(),ButtonStyle.Primary)
+          TakuButton(if (granted) "取消" else "拒绝",{
+            close()
+            if (!granted) decide(id,args,"deny")
+          },Modifier.fillMaxWidth())
+        }
       }
     }
-    footer.filterTouchesWhenObscured = true
-    footer.isSoundEffectsEnabled = false
-    footer.setOnClickListener { manage() }
-    if (card.placement.wire == "feed") footer.setOnLongClickListener {
-      val selected = store.selectedFeed() != card.id
-      runCatching {
-        store.call("feed/select",JSONObject().put("id",card.id).put("base",revision).put("selected",selected))
-        android.widget.Toast.makeText(context,if (selected) "已选中这张卡片" else "已取消选择",android.widget.Toast.LENGTH_SHORT).show()
-      }
-      true
-    }
-    addView(footer, LayoutParams(-1,-2))
-    surface.holder.addCallback(this)
   }
 
   override fun onAttachedToWindow() {
@@ -293,7 +337,6 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     inFlight = null
     attached = false
     clock.removeCallbacksAndMessages(null)
-    consent?.dismiss()
     consent = null
     awaiting.clear()
     labels.clear()
@@ -363,7 +406,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   }
 
   private fun status(phase: String, label: String) {
-    footer.text = label
+    provenance = if (phase == "needsConsent" || phase == "unavailable") label else labels.values.joinToString("  ")
     if (mountMs == null) mountMs = SystemClock.elapsedRealtime() - started
     val data = JSONObject().put("phase",phase).put("message",label).put("mountMs",mountMs)
     store.record(card.id,revision,"status",data)
@@ -479,17 +522,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
 
   private val sources = document.getJSONObject("needs")
   private val awaiting = linkedMapOf<String,String>()
-  private var consent: android.app.AlertDialog? = null
-
-  private fun access(id: String, provider: String, granted: Boolean, args: JSONObject?) {
-    if (consent?.isShowing == true) return
-    val notice = when (id) {
-      "weather.current" -> "查询时会把指定坐标发送给 Open-Meteo。"
-      "shortcut.result" -> "仅查看 ${args?.optString("appId")} 已有的快捷指令结果。不会启动自动操作或发给模型。版本 ${args?.optInt("revision")}，字段 ${args?.optString("output")}。"
-      else -> "仅在手机上使用，数据不会发送给模型。"
-    }
-    val title = store.source(id).getString("title")
-    fun decide(op: String) {
+  private fun decide(id: String,args: JSONObject?,op: String) {
       CoroutineScope(Dispatchers.IO).launch {
         val ok = runCatching {
           gateway.call("sources/consent",JSONObject().put("source",id).put("operation",op).put("args",args))
@@ -500,28 +533,6 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
         }
       }
     }
-    consent = android.app.AlertDialog.Builder(context)
-      .setTitle(if (granted) "管理授权 · $title" else "允许所有卡片读取$title？")
-      .setMessage("来源：$provider\n$notice\n所有卡片共用此项授权，可随时撤销。")
-      .setPositiveButton(if (granted) "撤销授权" else "允许") { _,_ -> decide(if (granted) "revoke" else "grant") }
-      .setNegativeButton(if (granted) "取消" else "拒绝") { _,_ -> if (!granted) decide("deny") }
-      .show()
-    consent?.window?.decorView?.filterTouchesWhenObscured = true
-  }
-
-  private fun manage() {
-    val keys = sources.keys().asSequence().toList()
-    val names = keys.map { sources.getJSONObject(it).getString("source") }.toTypedArray()
-    if (names.isEmpty()) return
-    fun select(i: Int) {
-      val read = ledger.optJSONObject(keys[i])
-      val granted = read?.optString("status") !in listOf("denied","needsConsent",null)
-      access(names[i],read?.optJSONObject("source")?.optString("provider") ?: names[i],granted,sources.getJSONObject(keys[i]).optJSONObject("args"))
-    }
-    if (keys.size == 1) select(0)
-    else android.app.AlertDialog.Builder(context).setTitle("卡片数据来源")
-      .setItems(names) { _,index -> select(index) }.show()
-  }
 
   private fun deliver(name: String, o: JSONObject) {
     val source = o.getJSONObject("source")

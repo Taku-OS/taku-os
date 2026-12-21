@@ -101,9 +101,24 @@ internal class WebCards(
   @Synchronized fun record(id: String, revision: String, field: String, value: JSONObject) {
     val row = get(id) ?: return
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision) return
+    val previous = row.optJSONObject(field)
+    if (field == "status" && (previous?.optString("phase") != value.optString("phase") ||
+        value.optString("phase") == "failed" && previous?.optString("message") != value.optString("message")))
+      android.os.Handler(android.os.Looper.getMainLooper()).post { changed() }
     row.put(field,JSONObject(value.toString()))
     if (field == "status") rows[id] = row else save(id,row)
     if (field == "status" || field == "ledger") acknowledge(id,row)
+  }
+
+  @Synchronized fun statuses(): Map<String,LiveStatus> = if (!enabled) emptyMap() else buildMap {
+    for ((id,row) in rows) {
+      if (row.optBoolean("removed")) continue
+      val status = row.optJSONObject("status") ?: continue
+      val phase = status.optString("phase")
+      if (phase == "unmounted") continue
+      put(id,LiveStatus(false,true,phase == "skeleton",phase in setOf("attaching","reading","reconnecting"),
+        status.optString("message").takeIf { phase == "failed" },null))
+    }
   }
 
   private val mounted = HashMap<String,Pair<String,(JSONObject)->Unit>>()
@@ -115,7 +130,7 @@ internal class WebCards(
     if (receipt.optString("revision") != row.optString("revision")) return
     val status = row.optJSONObject("status") ?: return
     val phase = status.optString("phase")
-    if (phase == "skeleton") return
+    if (phase == "skeleton" || phase == "unmounted") return
     val elapsed = android.os.SystemClock.elapsedRealtime() - receipt.getLong("startedElapsedMs")
     if (!receipt.has("mountedMs")) receipt.put("mountedMs",elapsed)
     val needs = row.getJSONObject("card").getJSONObject("needs")
@@ -177,6 +192,7 @@ internal class WebCards(
       synchronized(this) {
         if (mounted.remove(id,slot)) {
           if (selected == id) selected = null
+          android.os.Handler(android.os.Looper.getMainLooper()).post { changed() }
           rows[id]?.takeIf { it.optString("revision") == revision }
             ?.put("status",JSONObject().put("phase","unmounted").put("message","未在屏幕上显示"))
         }

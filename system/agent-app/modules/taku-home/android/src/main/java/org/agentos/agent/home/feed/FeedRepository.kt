@@ -914,7 +914,7 @@ class FeedRepository internal constructor(private val context: Context, private 
     val placed = all.filter { it.placement == CardPlacement.PAGE && it.id !in preferences.removed }
     val pages = pageOrder.mapNotNull { id -> placed.firstOrNull { it.id == id } } + placed.filter { it.id !in pageOrder }
     return FeedState(presentation.cards.filter { it.placement == CardPlacement.FEED }, presentation.pins, presentation.leaving, HashMap(heights),
-      loading, sources.all { it.id in exhausted }, error, revision, live.mapValues { it.value.status }, pages)
+      loading, sources.all { it.id in exhausted }, error, revision, live.mapValues { it.value.status } + web.statuses(), pages)
   }
 
   private fun publish() {

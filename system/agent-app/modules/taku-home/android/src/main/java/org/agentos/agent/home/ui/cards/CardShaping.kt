@@ -75,7 +75,7 @@ internal class CardShaping(private val context: Context, private val repo: FeedR
     return scope.launch { delay(afterMs); clear() }
   }
 
-  private fun say(text: String) {
+  internal fun say(text: String) {
     notice = text
     noticeJob = expire(noticeJob, NOTICE_MS) { notice = null }
   }
