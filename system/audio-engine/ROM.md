@@ -43,8 +43,13 @@ includes all sealed files and validates their source and content hashes. A
 rebuild that changes bytes requires a reviewed lock refresh, not a disabled
 check.
 
-`prebuilt/` is about 690 MB, including approximately 523 MB of unpacked model
-resources and the bilingual Matcha voice inside the APK (131 MB). The pinned Kokoro release asset is ID 677613419; its SHA-256 was
+`prebuilt/` is about 871 MB. The APK includes the bilingual Matcha voice
+and the offline X-ASR recording transducer (175 MB of weights and tokens
+under `assets/recording/`). The latter ships inside the APK so an update
+over v5 also works without modifying system_ext. The Apache-2.0 license
+ships in `assets/licenses/X-ASR-LICENSE`. Both archives are pinned and
+the ROM lock includes the individual APK entries. The old Zipformer stays
+in the unchanged external pack for rollback and dictation. The pinned Kokoro release asset is ID 677613419; its SHA-256 was
 checked against the official sherpa-onnx GitHub release asset digest as well as
 the downloaded archive. Models and upstream notices are copied with explicit
 paths. The upstream voice filename containing a space is sealed from the

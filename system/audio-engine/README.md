@@ -169,3 +169,68 @@ include only the provider host and exception type, never credentials, audio addr
 `WhisperNetworkProbe` checks timeout recovery and non-retryable authentication offline; its
 explicit `-e mode live` mode uploads `/data/local/tmp/taku-voice-check.pcm` using the device's saved
 FAL credential. Supply synthetic test audio only. It reports the real transcript and elapsed time.
+
+## Continuous recording transcription (engine 6, 0.6.0)
+
+The default for new automatic transcripts is the bilingual punctuated
+[X-ASR zh-en](https://huggingface.co/GilgameshWind/X-ASR-zh-en)
+offline int8 transducer, Apache-2.0. See the [Pixel measurements](tests/asr/RESULTS.md)
+and [repeatable file benchmark](tests/asr/README.md). The APK contains the
+pinned sherpa conversion and license. Silero and SpeechSlices still make
+the cuts. One background worker reuses one recognizer with a fresh stream
+per slice and modified beam search, without hotwords. Model initialization
+happens on first speech. The 8 s slice bound and 512-character storage cap
+are unchanged. Decoding stays local and does not revisit old lines.
+Dictation, wake, TTS and explicit recording/transcribe keep their existing
+models and sherpa-onnx 1.13.8. 隨記 already renders each stored line verbatim.
+
+While stopped and unlocked, change the legacy Chinese checkbox in 录音设置
+or use the same provider as the UI. Configuration lasts for the engine
+process. A restart restores the default and requires consent again.
+
+```sh
+uri=content://org.agentos.audio.open-access
+content call --uri "$uri" --method recording/status
+content call --uri "$uri" --method recording/configure --arg '{"asrModel":"zipformer-zh-14m"}'
+content call --uri "$uri" --method recording/configure --arg '{"asrModel":"x-asr-zh-en-punct-int8"}'
+```
+
+See the [Agent command reference](../assistant/assets/skills/taku-open-access/SKILL.md)
+for errors, consent and counters. An empty decode stays pending and increments
+asr.empty. In v5 it counted toward asr.failures. Compare v5 with the sum of
+v6 empty and failures.
+
+### Pixel update and binary rollback from v5
+
+Only replace the engine on an unlocked, idle phone. Check that no Live,
+reading, wake or other audio session needs it. Replacing the APK interrupts
+recording. Preserve the v5 APK once before installing v6. Run from the repo
+root with the matching toolchain and build cache. Use the v5 source at
+0f8d508b for the rollback. The script verifies every non-signature payload
+entry except the manifest against the saved APK.
+
+```sh
+pixel() { "$HOME/Library/Android/sdk/platform-tools/adb" -s 48020DLAQ006XF "$@"; }
+out=system/audio-engine/out
+# Only before the initial v6 upgrade
+test -e "$out/Pixel-v5.apk" || pixel pull "$(pixel shell pm path org.agentos.audio | sed 's/^package://')" "$out/Pixel-v5.apk"
+python3 system/audio-engine/build-rollback.py
+pixel install --no-incremental -r "$out/TakuAudioEngine.apk"
+```
+
+For rollback use this install instead. It keeps versionCode 6 and restores
+versionName 0.5.0. No uninstall, data clear, ROM write or 隨記 change is needed.
+
+```sh
+pixel install --no-incremental -r "$out/TakuAudioEngine-v5-code6.apk"
+```
+
+Immediately after either install, open the engine consent page, select
+开始录音 and confirm 开始, then check for recording=true and the intended
+asr.model. The original v5 APK is a backup. The Pixel blocks downgrades.
+
+```sh
+pixel shell content call --uri content://org.agentos.audio.open-access --method recording/start
+# Confirm on the phone
+pixel shell content call --uri content://org.agentos.audio.open-access --method recording/status
+```

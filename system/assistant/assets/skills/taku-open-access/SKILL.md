@@ -139,6 +139,26 @@ The response has the standard `ok`, `result` or `code` fields.
   show audioMs processed, workMs elapsed, cpuMs for the worker thread,
   vadMs, queue depth, thermalDeferred, dropped and failures. No speech
   leaves the device through automatic transcription.
+  Engine v6 exposes the process-local choice as status.asrModel, even
+  while stopped. The active worker reports asr.model. On an unlocked
+  device with recording stopped, the following shell commands select
+  the old Chinese decoder or restore the default punctuated bilingual
+  decoder. These match the legacy checkbox in 录音设置.
+
+  ```sh
+  content call --uri content://org.agentos.audio.open-access --method recording/configure --arg '{"asrModel":"zipformer-zh-14m"}'
+  content call --uri content://org.agentos.audio.open-access --method recording/configure --arg '{"asrModel":"x-asr-zh-en-punct-int8"}'
+  content call --uri content://org.agentos.audio.open-access --method recording/status
+  ```
+
+  Changing model while enabled (including paused) returns RESOURCE_BUSY.
+  Unknown names or non-strings return INVALID_ARGUMENT. An omitted model
+  preserves the current selection. Restarting the engine restores X-ASR.
+  Start still requires visible confirmation. This controls future automatic
+  utterances only. No model ID is available for individual historical lines.
+  asr.recognized counts nonblank results submitted to the index. asr.empty
+  counts blank results that remain unresolved, separate from exceptions in
+  asr.failures. Add both for comparison with v5. Queue drops remain separate.
 - `recording/list`: optional `from`, `until` (epoch milliseconds), `offset`,
   `limit` (1–100), returning metadata without transcript text.
 - `recording/read`: `{"segmentId":"UUID"}`, returns metadata and transcript if present.
