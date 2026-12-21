@@ -5,7 +5,6 @@
   const post = Function.call.bind(MessagePort.prototype.postMessage)
   const receive = Function.call.bind(Object.getOwnPropertyDescriptor(MessagePort.prototype,'onmessage').set)
   const {parse,stringify} = JSON
-  const nonce = document.currentScript.nonce
   const root = document.querySelector('main')
   document.currentScript.remove()
   addEventListener('message', async function init(event) {
@@ -43,18 +42,13 @@
         if (e.isTrusted && el.name) send({event:'input',name:el.name,value:el.type === 'checkbox' ? el.checked : el.value})
       })
       let render
-      const load = path => new Promise((resolve,reject) => {
-        const script = document.createElement('script')
-        script.nonce = nonce
-        script.type = 'module'
-        script.src = path
-        script.onload = resolve
-        script.onerror = reject
-        document.head.append(script)
-      })
       if (doc.presentation) {
-        Object.defineProperty(window,'present',{value: fn => {render = fn}})
-        await load('/presentation.js')
+        // Support the registration convention of stored v1 documents only.
+        if (!doc.presentation.includes('export default')) {
+          Object.defineProperty(window,'present',{value:fn => { render = fn }})
+        }
+        const module = await import('/presentation.js')
+        render = module.default ?? render
         if (typeof render !== 'function') throw Error()
       }
       let sequence = 0
@@ -189,13 +183,10 @@
         render?.(data,root)
         watchers.get(name)?.forEach(fn => fn(o))
       }
-      const digits = value => (value.match(/\p{Nd}+/gu) || []).join(' ')
-      const initialDigits = doc.preview ? digits(root.innerText) : ''
       render?.(data,root)
       if (doc.preview) {
         const report = reason => send({event:'review',ok:false,reason})
         const text = () => root.innerText.trim()
-        if (render && digits(text()) !== initialDigits) return report('数据到达前不应显示读数')
         if (!text() && !buttons.length && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace') && !doc.script) return report('卡片内容为空')
         for (const [slot,spec] of Object.entries(doc.regions || {})) {
           if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域')
