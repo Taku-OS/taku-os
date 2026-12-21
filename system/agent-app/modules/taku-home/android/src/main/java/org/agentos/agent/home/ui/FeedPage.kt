@@ -73,6 +73,7 @@ import org.agentos.agent.home.feed.LiveStatus
 import org.agentos.agent.home.ui.cards.attentionTarget
 import org.agentos.agent.home.ui.cards.drawLift
 import org.agentos.agent.home.ui.cards.rememberCardMaterial
+import org.agentos.agent.home.ui.cards.rememberCardWords
 import org.agentos.agent.home.ui.effects.Attention
 import org.agentos.agent.home.ui.effects.rememberAttentionGlow
 import androidx.compose.ui.geometry.CornerRadius
@@ -213,7 +214,17 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
     if (finalised == card.id && seen != card.id) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     seen = finalised
   }
-  CardFrame(card, controller.pool, backdrop, cardSizing(card, reported, squareHalf = true), modifier, layer, leaving,
+  val words = rememberCardWords()
+  val status = when {
+    live?.writing == true -> words.writing
+    live?.finalizing == true -> words.finalising
+    live?.failure != null -> live.failure
+    live?.draft == true -> words.draft
+    else -> null
+  }
+  val sizing = cardSizing(card, reported, squareHalf = true)
+  CardFrame(card, controller.pool, backdrop, if (status == null) sizing else Modifier.fillMaxWidth(), modifier, layer, leaving,
+    status = status, bodyHeight = (reported ?: ESTIMATE).dp,
     onPlaced = { controller.place(card.id, it) },
     onTap = controller::feedCardTapped,
     onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); controller.openMenu(card.id) },
@@ -256,6 +267,8 @@ fun CardFrame(
   onTap: (() -> Unit)? = null,
   live: LiveStatus? = null,
   attention: Attention = Attention.None,
+  status: String? = null,
+  bodyHeight: Dp = ESTIMATE.dp,
 ) {
   var origin by remember { mutableStateOf(Offset.Zero) }
   val control = card.surface == CardSurface.CONTROL
@@ -299,7 +312,12 @@ fun CardFrame(
       .semantics { contentDescription = "${card.app}: ${card.summary}" }
       .padding(inset),
   ) {
-    CardBody(card, pool, if (live == null) Modifier else Modifier.graphicsLayer { alpha = material.body })
+    val body = if (live == null) Modifier else Modifier.graphicsLayer { alpha = material.body }
+    if (status == null) CardBody(card, pool, body)
+    else Column {
+      BasicText(status, style = TakuTheme.type.bodySmMedium, modifier = Modifier.padding(bottom = TakuSpacing.xs))
+      CardBody(card, pool, body.height(bodyHeight))
+    }
   }
 }
 

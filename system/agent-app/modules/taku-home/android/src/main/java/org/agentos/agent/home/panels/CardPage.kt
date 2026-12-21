@@ -16,6 +16,7 @@ import org.agentos.agent.home.design.TakuSpacing
 import org.agentos.agent.home.design.TakuTheme
 import org.agentos.agent.home.feed.FeedCard
 import org.agentos.agent.home.feed.FeedState
+import org.agentos.agent.home.feed.LiveCard
 import org.agentos.agent.home.ui.FeedCardItem
 import org.agentos.agent.home.ui.HomeController
 
@@ -27,7 +28,8 @@ import org.agentos.agent.home.ui.HomeController
 @Composable
 fun CardPage(card: FeedCard, state: FeedState, controller: HomeController, backdrop: Backdrop?, mounted: Boolean, top: Dp, bottom: Dp, modifier: Modifier = Modifier) {
   Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = top, bottom = bottom)) {
-    BasicText(
+    // The pin label comes from this same header or heading when the card has one.
+    if (LiveCard.title(card.json) == null) BasicText(
       card.pin.label.ifBlank { "Panel" },
       style = TakuTheme.type.headingXl,
       modifier = Modifier.padding(horizontal = TakuSpacing.gutter, vertical = TakuSpacing.md).semantics { heading() },
