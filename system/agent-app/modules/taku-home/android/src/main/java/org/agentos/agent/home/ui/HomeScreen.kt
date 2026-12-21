@@ -94,7 +94,9 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   val feedIds = remember(state.pins, state.cards) { (state.pins + state.cards).map { it.id } }
   val pageCard = controller.panelAt(pager.currentPage)?.takeIf { id -> state.pages.any { it.id == id } }
   val subject = CardStatus.subject(pageCard, pager.currentPage == PAGE_FEED, feedIds, state.live, shaping.memory)
-  val statusLine = CardStatus.line(subject, state.live, shaping.memory) { id -> controller.repo.card(id)?.pin?.label.orEmpty() }
+  val statusLine = CardStatus.line(subject, state.live, shaping.memory) { id ->
+    if (id == pageCard) "" else controller.repo.card(id)?.pin?.label.orEmpty()
+  }
   val draftPages = CardStatus.draftPages(List(pager.pageCount) { controller.panelAt(it) }, state.live)
   SideEffect { shaping.focus = subject }
   // A card made or moved onto a page of its own by hand: turn to it once the pager has that page.
@@ -255,7 +257,8 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
                     controller = controller,
                     backdrop = backdrop,
                     mounted = kotlin.math.abs(page - pager.currentPage) <= 1,
-                    top = topInset,
+                    // Leave space below the capsule even during the finalised animation.
+                    top = max(topInset, statusInset + TakuSize.controlCompact + TakuSpacing.md),
                     bottom = bottomInset,
                   )
                   panelId != null -> PanelPage(
