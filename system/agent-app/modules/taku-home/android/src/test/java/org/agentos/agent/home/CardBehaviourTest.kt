@@ -420,4 +420,25 @@ class CardBehaviourTest {
     assertEquals("0: [關閉] · [?]\npress [關閉] → dismiss\npress [?] → no action", CardCheck.trace(card, t0, utc))
     assertEquals("no spec", CardCheck.trace(JSONObject(), t0))
   }
+  @Test fun designChecksVisibleStatesIncludingTheFirstPressOfAToggle() {
+    val card = JSONObject("""{"ui":{"state":{"ui":{"t":{"seconds":30},"tone":{"@if":[{"@state":"/ui/t/running"},"brand","primary"]}}},
+      "spec":{"root":"root","elements":{
+        "root":{"type":"Column","children":["header","title","a","b","toggle","other"]},
+        "header":{"type":"AppHeader","props":{"title":"Timer"}},
+        "title":{"type":"Text","props":{"text":"Timer"}},
+        "a":{"type":"Text","props":{"tone":{"@state":"/ui/tone"}}},
+        "b":{"type":"Text","props":{"tone":{"@state":"/ui/tone"}}},
+        "toggle":{"type":"Button","props":{"variant":"primary","label":"Start"},"on":{"press":{"params":{"actionId":"toggle"}}}},
+        "other":{"type":"Button","props":{"variant":"primary","label":"Reset"},"visible":{"@state":"/ui/t/running"}}
+      }}}, "actions":{"toggle":{"intent":{"type":"local","do":[{"set":"/ui/t/running","to":{"@eq":[{"@state":"/ui/t/running"},false]}}]}}}}""".replace('@', '$'))
+    fun problems(): Set<String> {
+      val out = linkedSetOf<String>()
+      CardCheck.trace(card, 0, design = out)
+      return out.map { it.substringBefore(':') }.toSet()
+    }
+    assertEquals(setOf("Lead", "Shape", "Title", "Brand", "Label", "Primary"), problems())
+    card.getJSONObject("ui").getJSONObject("state").getJSONObject("ui").put("tone", "primary")
+    assertTrue("Colour" in problems())
+  }
+
 }

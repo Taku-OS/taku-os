@@ -598,7 +598,7 @@ object CardBehaviour {
 
 object CardCheck {
   /** What the card shows at first, after ticking two checklist rows / typing 99 into each NumberInput, and after each button is pressed twice and three seconds pass. */
-  fun trace(card: JSONObject, now: Long, zone: TimeZone = TimeZone.getDefault()): String {
+  fun trace(card: JSONObject, now: Long, zone: TimeZone = TimeZone.getDefault(), design: MutableSet<String>? = null): String {
     val ui = card.optJSONObject("ui")
     val spec = plain(ui?.optJSONObject("spec")) as? Map<*, *>
     val elements = spec?.get("elements") as? Map<*, *> ?: return "no spec"
@@ -618,9 +618,27 @@ object CardCheck {
     }
     visit(spec["root"])
 
+    fun visible(condition: Any?): Boolean {
+      if (condition is List<*>) return condition.all(::visible)
+      if (condition !is Map<*, *>) return condition != false
+      (condition["\$and"] as? List<*>)?.let { return it.all(::visible) }
+      (condition["\$or"] as? List<*>)?.let { return it.any(::visible) }
+      val value = state.read(condition["\$state"] as? String ?: return true, t)
+      val match = when {
+        "eq" in condition -> value == condition["eq"]
+        "neq" in condition -> value != condition["neq"]
+        "gt" in condition -> num(value) > num(condition["gt"])
+        "lt" in condition -> num(value) < num(condition["lt"])
+        "gte" in condition -> num(value) >= num(condition["gte"])
+        "lte" in condition -> num(value) <= num(condition["lte"])
+        else -> truthy(value)
+      }
+      return match != (condition["not"] == true)
+    }
     fun res(v: Any?): Any? = when {
       v is List<*> -> v.map { res(it) }
       v !is Map<*, *> -> v
+      "\$cond" in v -> res(v[if (visible(v["\$cond"])) "\$then" else "\$else"])
       v["\$state"] is String -> state.read(v["\$state"] as String, t)
       v["\$bindState"] is String -> state.read(v["\$bindState"] as String, t)
       v.containsKey("\$template") -> TEMPLATE_REF.replace(text(v["\$template"])) { m ->
@@ -637,7 +655,60 @@ object CardCheck {
       text(e["type"]).endsWith("Preset") -> bound(e, "selection")
       else -> null
     }
+    val labels = mutableMapOf<Any?, MutableSet<Any?>>()
+    var colour = false
+    var interactive = state.hasTimers
+    val progress = ui?.optJSONObject("state")?.optJSONObject("ui")?.keys()?.asSequence()?.any {
+      it.lowercase() in setOf("progress", "fraction", "percent", "percentage", "ratio")
+    } == true
+    fun inspect() {
+      if (design == null) return
+      val seenNow = mutableSetOf<Any?>()
+      val titles = mutableSetOf<String>()
+      val texts = mutableSetOf<String>()
+      var leads = 0
+      var brands = 0
+      var primary = 0
+      var shape = false
+      fun walk(id: Any?) {
+        val e = elements[id] as? Map<*, *> ?: return
+        if (!seenNow.add(id) || !visible(e["visible"])) return
+        val p = props(e)
+        val type = e["type"]
+        when (type) {
+          "Text" -> {
+            if (p["variant"] in listOf("heading-xl", "heading-2xl")) leads++
+            texts += text(p["text"]).trim()
+          }
+          "Value" -> if (p["size"] != "lg") leads++
+          "AppHeader" -> p["title"]?.let { titles += text(it).trim() }
+          "Button" -> if (p["variant"] == "primary") {
+            primary++
+            labels.getOrPut(id) { mutableSetOf() }.add(p["label"])
+          }
+          "ProgressBar", "ArcGauge", "LevelTrack", "Dots" -> shape = true
+        }
+        if (type in listOf("Checklist", "Segmented", "Switch", "NumberInput", "LevelTrack") || ticks(e) != null) interactive = true
+        val tone = p["tone"] ?: p["dot"] ?: when (type) {
+          "ArcGauge" -> "brand"
+          "ProgressBar" -> "green"
+          else -> null
+        }
+        if (tone == "brand") brands++
+        if (tone == "brand" || tone == "green") colour = true
+        val children = e["children"] as? List<*> ?: return
+        if (type == "Pager") walk(children.getOrNull((p["index"] as? Number)?.toInt() ?: 0))
+        else children.forEach(::walk)
+      }
+      walk(spec["root"])
+      if (leads != 1) design += "Lead: show exactly one heading-xl/2xl Text or xl/2xl Value."
+      if (brands > 1) design += "Brand: use orange on only one visible element."
+      if (titles.any { it.isNotEmpty() && it in texts }) design += "Title: remove the Text repeating AppHeader."
+      if ((state.hasTimers || progress) && !shape) design += "Shape: give time or progress a track, gauge or dots."
+      if (primary > 1) design += "Primary: keep at most one primary Button."
+    }
     fun shown(): String {
+      inspect()
       val out = ArrayList<String>()
       for (e in order) {
         val p = props(e)
@@ -675,11 +746,16 @@ object CardCheck {
       local = true
       val steps = intent.optJSONArray("do") ?: JSONArray()
       state.act(steps, t, random)
+      inspect()
       state.act(steps, t, random)
       t += 3000
       lines += "press [${text(props(e)["label"])}] ×2, 3s: " + shown()
     }
     if (state.hasTimers && !local) { t += 3000; lines += "3s: " + shown() }
+    if ((interactive || local || progress) && !colour) design?.add("Colour: show state with brand or green.")
+    if ((state.hasTimers || state.has("/ui/running", t)) && labels.values.any { it.size == 1 }) {
+      design?.add("Label: the primary action stays the same. Change its label and action while running.")
+    }
     return lines.joinToString("\n")
   }
 

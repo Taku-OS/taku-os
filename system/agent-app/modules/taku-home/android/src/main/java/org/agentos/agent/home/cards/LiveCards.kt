@@ -233,8 +233,10 @@ internal class LiveCards(
   private fun check(live: LiveCard): String {
     val card = live.shown.json
     val behaviour = CardBehaviour.check(card)
-    val trace = runCatching { CardCheck.trace(card, System.currentTimeMillis()) }.getOrElse { "(the card could not be run: ${it.message})" }
+    val design = linkedSetOf<String>()
+    val trace = runCatching { CardCheck.trace(card, System.currentTimeMillis(), design = design) }.getOrElse { "(the card could not be run: ${it.message})" }
     return buildString {
+      if (design.isNotEmpty()) append("Design problems:\n").append(design.joinToString("\n") { "- $it" }).append("\n\n")
       if (live.issues.isNotEmpty()) append("Validation issues:\n").append(live.issues.joinToString("\n") { "- $it" }).append("\n\n")
       if (behaviour.isNotEmpty()) append("Behaviour problems:\n").append(behaviour.joinToString("\n") { "- $it" }).append("\n\n")
       append("What the card showed, before and after each button was pressed twice and three seconds passed:\n").append(trace)
