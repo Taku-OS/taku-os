@@ -24,6 +24,7 @@ Notebook 把用户主动保存的截图、来源和笔记放在同一个收藏�
 - 目前由用户从 Notebook 设置进入 Android 无障碍设置，手动开启 **Taku Notebook screenshots**。服务监听窗口变化以识别截图来源 App，负责前摄附近的跨 App 浮窗，也能在独立后台屏读取控件、派发手势以取得原帖分享链接。首启引导或镜像预配由系统负责人确认。
 - 使用 Android SDK 36、Build Tools 36.0.0 和 JDK 17+，运行 `bash system/notebook/build.sh`。默认 AOSP 测试签名仅适用于相应的开发系统。为目标 ROM 提供独立更新时，设置 `TAKU_NOTEBOOK_SIGNING_DIR` 指向受控的平台签名目录，运行 `bash system/notebook/build.sh /path/to/base-TakuNotebook.apk`。脚本在输出 `system/notebook/out/TakuNotebook.apk` 前核对包名、签名和递增的版本号。
 - 开发设备原地复验可用 `python3 scripts/push-l3-apk.py notebook --serial SERIAL --backup-dir out/notebook-backup`，保留已装 `versionCode` 和应用数据，验证签名并备份旧 APK。构建脚本通过 `TAKU_NOTEBOOK_VERSION_CODE` 接收该版本号。
+- 手动运行 `bash system/notebook/test-apk-version.sh`，检查默认版本和指定版本是否写入最终 APK。脚本在临时目录构建两次，不连接设备。
 - 原帖回链和 Agent 工具需同步更新 TakuAssistant 与 Task Broker。`bash system/assistant/build.sh` 生成 `system/assistant/out/AgentOSAssistant.apk` 和 `system/assistant/out/task-broker.jar`。系统镜像中的 Broker 安装在 `/system_ext/framework/agentos-task-broker.jar`。独立后台屏使用系统 `phone-display`。
 - Taku AI 的 [`AiPolicy`](../assistant/broker/org/agentos/lab/AiPolicy.java) 默认允许 `org.agentos.notebook`。Taku AI 总开关及已保存的 Notebook 关闭设置仍然生效。原帖查找使用支持图片的 Codex 订阅模型，或成员均为 Codex 订阅模型的路由组。优先使用 `org.agentos.notebook.image`，未配置时沿用系统读屏路由 `screen`。可单独配置 `org.agentos.notebook.filing` 负责归类。摘要使用 Notebook 图片路由。
 
