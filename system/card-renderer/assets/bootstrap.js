@@ -74,6 +74,39 @@
         data: {read: async name => data[name],watch: listen,stream: (name,hz,fn) => listen(name,fn)},
         time: {now: () => call('time.now'),schedule: (key,at) => call('time.schedule',{key,at}),cancel: key => call('time.cancel',{key})}
       })
+      if (!doc.preview) {
+        const slots = Object.entries(doc.regions || {})
+        const report = () => {
+          const occupied = []
+          for (const [slot,spec] of slots) {
+            const el = document.getElementById(slot)
+            const hidden = () => send({event:'region',slot,visible:false})
+            if (!el || el.localName !== 'taku-'+spec.kind) { hidden(); continue }
+            const r = el.getBoundingClientRect()
+            const overlaps = occupied.some(other => r.left < other.right && r.right > other.left && r.top < other.bottom && r.bottom > other.top)
+            const top = document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)
+            if (overlaps || top !== el || !el.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
+                getComputedStyle(el).transform !== 'none' || r.top < 0 || r.left < 0 ||
+                r.right > innerWidth+1 || r.bottom > innerHeight+1) { hidden(); continue }
+            occupied.push(r)
+            send({event:'region',slot,visible:true,x:r.x,y:r.y,width:r.width,height:r.height,viewport:innerWidth})
+          }
+        }
+        if (slots.length) {
+          let frame = 0
+          const schedule = () => { if (!frame) frame = requestAnimationFrame(()=>{frame=0;report()}) }
+          const observer = new ResizeObserver(schedule)
+          for (const kind of ['widget','workspace']) customElements.define('taku-'+kind, class extends HTMLElement {
+            connectedCallback() { observer.observe(this); schedule() }
+            disconnectedCallback() { observer.unobserve(this); schedule() }
+          })
+          observer.observe(root)
+          addEventListener('resize',schedule)
+          addEventListener('scroll',schedule,true)
+          new MutationObserver(schedule).observe(root,{childList:true,subtree:true,attributes:true})
+          schedule()
+        }
+      }
       const buttons = [...root.querySelectorAll('button')]
       const local = Object.keys(doc.actions).filter(name => doc.actions[name].capability === 'script')
       for (const button of buttons) {
@@ -110,7 +143,10 @@
       if (doc.preview) {
         const report = reason => send({event:'review',ok:false,reason})
         const text = () => root.innerText.trim()
-        if (!text() && !root.querySelector('input,button,textarea,select,canvas,progress')) return report('卡片内容为空')
+        if (!text() && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace')) return report('卡片内容为空')
+        for (const [slot,spec] of Object.entries(doc.regions || {})) {
+          if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域')
+        }
         const before = text()
         const fixture = (source,turn) => {
           if (source === 'usage.apps') return {apps:[{label:'Sample A',foregroundMs:2000},{label:'Sample B',foregroundMs:turn?500000:300000}]}
@@ -168,6 +204,7 @@
             else callback.reject(Error(m.code))
             return
           }
+          if (m.event === 'refreshRegions') { dispatchEvent(new Event('resize')); return }
           if (m.event === 'attach') return attach()
           if (m.event === 'action') {
             try {

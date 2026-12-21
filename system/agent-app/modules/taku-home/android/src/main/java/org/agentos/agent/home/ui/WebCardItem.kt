@@ -25,7 +25,6 @@ import kotlinx.coroutines.*
 import org.agentos.agent.home.feed.WebPreview
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.feed.FeedCard
-import org.agentos.agent.home.feed.WebCards
 import org.json.JSONObject
 
 @Composable
@@ -33,7 +32,7 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: M
   val colors = TakuTheme.colors
   key(card.id, card.json.getString("revision"), colors.canvas) {
     AndroidView(
-      factory = { WebCardView(it,card,controller.repo.web,colors.canvas.toArgb(),colors.textPrimary.toArgb()) },
+      factory = { WebCardView(it,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) },
       onRelease = { it.stop() },
       modifier = modifier.fillMaxWidth().height(card.json.getJSONObject("document").optInt("height",360).coerceIn(160,720).dp),
     )
@@ -41,13 +40,16 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: M
 }
 
 /** Native chrome and permissions remain outside the permissionless surface. */
-private class WebCardView(context: Context, val card: FeedCard, val store: WebCards, canvas: Int, ink: Int) :
+private class WebCardView(context: Context, val card: FeedCard, controller: HomeController, canvas: Int, ink: Int) :
     LinearLayout(context), SurfaceHolder.Callback, ServiceConnection {
+  private val store = controller.repo.web
   private val pkg = "org.taku.cardrenderer"
   private val revision = card.json.getString("revision")
   private val document = card.json.getJSONObject("document")
   private val gateway = AgentGateway(context.contentResolver)
   private val surface = SurfaceView(context)
+  private val frame = android.widget.FrameLayout(context)
+  private val regions = WebCardRegions(frame,controller,card,canvas,ink)
   private val footer = TextView(context).apply {
     setBackgroundColor(canvas)
     setTextColor(ink)
@@ -99,6 +101,7 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
       post {
         if (visible && connection != null) when (event.optString("event")) {
           "drain" -> drain()
+          "refreshRegions" -> { regions.clear(); send(2,event) }
           "failure" -> fail(event.getString("reason"))
           else -> send(2,event)
         }
@@ -162,7 +165,8 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
 
   init {
     orientation = VERTICAL
-    addView(surface, LayoutParams(-1,0,1f))
+    frame.addView(surface,android.widget.FrameLayout.LayoutParams(-1,-1))
+    addView(frame, LayoutParams(-1,0,1f))
     // Model code never receives the touch or a reusable token for external actions.
     actions.keys().forEach { key ->
       val action = actions.getJSONObject(key)
@@ -220,6 +224,7 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
   }
 
   fun stop() {
+    regions.clear()
     connection?.close()
     connection = null
     inFlight = null
@@ -292,6 +297,8 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
   private fun receive(message: JSONObject) {
     if (message.has("method")) return bridge(message)
     when (message.getString("event")) {
+      "region" -> regions.layout(message)
+      "refreshRegions" -> send(2,message)
       "ready" -> ready()
       "press" -> {
         if (message.getString("name") in expected) {

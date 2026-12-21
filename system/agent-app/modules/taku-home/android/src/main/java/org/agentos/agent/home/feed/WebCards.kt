@@ -130,6 +130,15 @@ internal class WebCards(private val context: android.content.Context, private va
 
   fun call(method: String,p: JSONObject, create: Boolean = false): JSONObject {
     if (!enabled && method != "feed/webMode") throw FeedException("WEB_DISABLED","网页卡片已关闭")
+    if (method == "feed/region") {
+      val id = p.getString("id")
+      val row = get(id) ?: missing()
+      val rev = row.getString("revision")
+      if (row.optBoolean("removed") || p.has("base") && rev != p.getString("base")) throw FeedException("CONFLICT","卡片已更改")
+      val result = CardRegions.execute(context,row,p)
+      if (p.getString("operation") in setOf("bind","unbind")) signal(id,rev,JSONObject().put("event","refreshRegions"))
+      return result
+    }
     if (method == "feed/action") return action(p.getString("id"),p,p.optString("base").ifBlank { null })
     val review = when (method) {
       "feed/skeleton","feed/review" -> {
@@ -238,6 +247,18 @@ internal class WebCards(private val context: android.content.Context, private va
       actions.keys().asSequence().any { actions.getJSONObject(it).getString("capability") == "script" }
     }
     fun validate(doc: JSONObject) {
+      doc.optJSONObject("regions")?.let { regions ->
+        require(regions.length() <= 2)
+        regions.keys().forEach { key ->
+          require(key.matches(Regex("[a-zA-Z][a-zA-Z0-9_-]{0,39}")))
+          val spec = regions.getJSONObject(key)
+          when (spec.getString("kind")) {
+            "widget" -> require(spec.getString("provider").contains("/"))
+            "workspace" -> require(spec.getString("workspaceId").isNotBlank())
+            else -> throw FeedException("INVALID_CARD","无法识别原生区域")
+          }
+        }
+      }
       doc.getJSONObject("actions").let { actions ->
         actions.keys().forEach { key ->
           val action = actions.getJSONObject(key)

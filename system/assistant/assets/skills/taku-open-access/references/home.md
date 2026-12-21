@@ -502,3 +502,11 @@ For example, `sources/read {"source":"device.battery","args":{}}` returns percen
 | apps.installed | Visible package names, labels and launchability, subject to Android package visibility |
 
 All other args are empty except usage.apps as above. Streams require an open reader. Watches use adapter invalidations or bounded visible refresh, never background card timers.
+
+Use a native region with `regions:{"clock":{"kind":"widget","provider":"PACKAGE/CLASS"}}` and
+`<taku-widget id="clock"></taku-widget>` styled display:block with explicit height. Discover installed components with widgets/providers on home-layout.
+`feed/region {"id":"ID","base":"REV","slot":"clock","operation":"inspect"}` returns binding state. Operations bind, configure, unbind and open use the same host as the GUI.
+Third-party widgets are view-only. Open starts the provider's launcher. Providers requiring initial configuration currently return CONFIGURATION_REQUIRED.
+Long press the native label to unbind. Up to two slots. Keep slots in bounds and nonoverlapping.
+A `taku-workspace` element declares `{"kind":"workspace","workspaceId":"ALLOCATION_ID"}` from the home workspace list.
+Use inspect or open. Previews depend on an active workspace and gateway permission. No embedded input is forwarded.
