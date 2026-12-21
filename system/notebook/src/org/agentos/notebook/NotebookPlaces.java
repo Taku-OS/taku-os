@@ -1,5 +1,7 @@
 package org.agentos.notebook;
 
+import static org.agentos.notebook.PlaceLocality.normalize;
+
 import android.content.Context;
 import android.location.Address;
 import android.location.Geocoder;
@@ -7,10 +9,8 @@ import android.location.Location;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import java.nio.charset.StandardCharsets;
-import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -46,7 +46,7 @@ final class NotebookPlaces {
     private NotebookPlaces() {}
 
     static String key(NotebookArrivalIntent.Hint hint) {
-        return normalize(hint.placeName()) + "\n" + normalize(hint.locality()) + "\n" + hint.category();
+        return NotebookPlaceCache.key(hint.placeName(), hint.locality(), hint.category());
     }
 
     static boolean eligible(NotebookArrivalIntent.Hint hint) {
@@ -156,8 +156,7 @@ final class NotebookPlaces {
 
     private static boolean inLocality(NotebookArrivalIntent.Hint hint, Address address) {
         return PlaceLocality.matches(hint.locality(), address.getSubLocality(), address.getLocality(),
-                address.getSubAdminArea(), address.getAdminArea(), address.getCountryName(),
-                PlaceLocality.administrativeAlias(address.getCountryCode(), address.getAdminArea()));
+                address.getSubAdminArea(), address.getAdminArea(), address.getCountryName(), address.getCountryCode());
     }
 
     private static String street(Address address) {
@@ -166,11 +165,5 @@ final class NotebookPlaces {
         String country = normalize(address.getCountryCode());
         if (number.isEmpty() || road.isEmpty() || country.isEmpty()) return null;
         return number + "\n" + road + "\n" + country;
-    }
-
-    private static String normalize(String text) {
-        if (text == null) return "";
-        return Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
-                .replaceAll("[\\p{P}\\p{Z}\\s]+", " ").strip();
     }
 }

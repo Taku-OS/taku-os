@@ -18,7 +18,7 @@ mkdir -p "$work/classes" "$work/dex"
 version_args=()
 if [ -n "${TAKU_NOTEBOOK_VERSION_CODE:-}" ]; then
     [[ "$TAKU_NOTEBOOK_VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid Notebook versionCode' >&2; exit 2; }
-    version_args=(--version-code "$TAKU_NOTEBOOK_VERSION_CODE")
+    version_args=(--replace-version --version-code "$TAKU_NOTEBOOK_VERSION_CODE")
 fi
 "$TOOLS/aapt2" compile --dir res -o "$work/resources.zip"
 "$TOOLS/aapt2" link -o "$work/unsigned.apk" -I "$ANDROID_JAR" --manifest AndroidManifest.xml -A assets \

@@ -25,7 +25,6 @@ final class NotebookArrivals {
     private static final long RETRY_LOOKUP_MS = 30 * 60_000L;
     private static final long NO_MATCH_RETRY_MS = 24 * 60 * 60_000L;
     private static final String ENABLED = "enabled";
-    private static final int PLACE_MATCH_VERSION = 2;
     private static volatile String hostStatus = "idle";
     private static volatile int watchCount;
 
@@ -84,16 +83,7 @@ final class NotebookArrivals {
 
     private static JSONObject cachedResolution(Context context, NotebookStore.Entry entry,
             NotebookArrivalIntent.Hint hint) {
-        try {
-            JSONObject saved = new JSONObject(resolutions(context).getString(entry.id, "{}"));
-            if (!NotebookPlaces.key(hint).equals(saved.optString("query"))) return null;
-            // Retry old rejected results after a matcher upgrade, without dropping resolved watches.
-            if (!"resolved".equals(saved.optString("status"))
-                    && saved.optInt("matchVersion") != PLACE_MATCH_VERSION) return null;
-            return saved;
-        } catch (JSONException invalid) {
-            return null;
-        }
+        return NotebookPlaceCache.read(resolutions(context).getString(entry.id, "{}"), NotebookPlaces.key(hint));
     }
 
     static void refresh(Context context) throws IOException, JSONException, InterruptedException {
@@ -129,7 +119,7 @@ final class NotebookArrivals {
                     lookups++;
                     var resolution = NotebookPlaces.resolve(context, hint);
                     cached = new JSONObject().put("query", query).put("status", resolution.status())
-                            .put("matchVersion", PLACE_MATCH_VERSION);
+                            .put("matchVersion", NotebookPlaceCache.MATCH_VERSION);
                     if (resolution.place() != null) {
                         cached.put("place", resolution.place().json());
                     } else {

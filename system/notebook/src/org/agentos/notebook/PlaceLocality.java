@@ -1,7 +1,6 @@
 package org.agentos.notebook;
 
 import java.text.Normalizer;
-import java.util.Arrays;
 import java.util.Locale;
 
 /** Matches only whole, explicitly supplied administrative areas, never substrings. */
@@ -32,19 +31,41 @@ final class PlaceLocality {
         return "";
     }
 
-    static boolean matches(String locality, String... addressAreas) {
-        if (locality == null || locality.isBlank()) return true;
-        var areas = Arrays.stream(addressAreas).map(PlaceLocality::normalize).toList();
-        // A screenshot may name both city and region ("Paris, Île-de-France"). Android
-        // returns those in separate Address fields; every supplied part must agree.
-        for (String part : locality.split("[,，]", -1)) {
-            String area = normalize(part);
-            if (area.isEmpty() || !areas.contains(area)) return false;
-        }
-        return true;
+    static String[] parts(String locality) {
+        if (locality == null || locality.isBlank()) return new String[0];
+        String[] parts = locality.split("[,，]", -1);
+        for (int i = 0; i < parts.length; i++) parts[i] = normalize(parts[i]);
+        return parts;
     }
 
-    private static String normalize(String text) {
+    static boolean matches(String hint, String subLocality, String locality, String subAdminArea,
+            String adminArea, String countryName, String countryCode) {
+        String[] parts = parts(hint);
+        if (parts.length == 0) return true;
+        String[][] fields = {
+            {normalize(adminArea), normalize(administrativeAlias(countryCode, adminArea))},
+            {normalize(subLocality)}, {normalize(locality)}, {normalize(subAdminArea)}, {normalize(countryName)}
+        };
+        return parts.length <= fields.length && matchDistinct(parts, fields, 0, 0);
+    }
+
+    private static boolean matchDistinct(String[] parts, String[][] fields, int index, int usedFields) {
+        if (index == parts.length) return true;
+        String part = parts[index];
+        if (part.isEmpty()) return false;
+        // A field may have alternate spellings. Both spellings use the same field slot.
+        // Try another field if an ambiguous match leaves a later component without evidence.
+        for (int field = 0; field < fields.length; field++) {
+            int bit = 1 << field;
+            if ((usedFields & bit) != 0) continue;
+            for (String spelling : fields[field]) {
+                if (part.equals(spelling) && matchDistinct(parts, fields, index + 1, usedFields | bit)) return true;
+            }
+        }
+        return false;
+    }
+
+    static String normalize(String text) {
         return text == null ? "" : Normalizer.normalize(text, Normalizer.Form.NFKC)
                 .toLowerCase(Locale.ROOT).replaceAll("[\\p{P}\\p{Z}\\s]+", " ").strip();
     }

@@ -172,6 +172,8 @@ jobs:
         run: |
           unzip -l system/plugins/out/taku-godmode-host.jar | grep 'classes.dex'
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify system/plugins/out/TakuGodMode.apk
+      - name: Verify Notebook APK version override
+        run: bash system/notebook/test-apk-version.sh
   # Live Talk, Taku Audio and their gateway on the host (npm run check:live): ownership of tool calls,
   # locked reads, screen-sharing policy, entry-point security. Needs a JDK, the Android SDK and kotlinc.
   live-host:
