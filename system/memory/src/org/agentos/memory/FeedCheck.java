@@ -5,7 +5,7 @@ import java.util.*;
 
 /**
  * Checks a card the home feed's AI designed from a description (`feed/generate`) before memory keeps it: the actions must be
- * exactly the ones memory asked for (so "draft, never send" prompts and app targets are not rewritten), every action must
+ * exactly the ones memory asked for (so user-facing prompts and app targets are not rewritten), every action must
  * have a button, and each text memory supplied must appear as written. Only org.json, so the same check runs off the device.
  */
 final class FeedCheck {

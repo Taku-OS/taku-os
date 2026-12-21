@@ -17,9 +17,6 @@ internal object ComposerState {
 
     @JvmStatic
     fun userError(context: Context, callerUid: Int): String? {
-        val owner = UserHandle.getUserHandleForUid(0)
-        if (UserHandle.getUserHandleForUid(callerUid) != owner || Process.myUserHandle() != owner)
-            return "USER_UNAVAILABLE"
         if (context.getSystemService(UserManager::class.java)?.isUserUnlocked != true) return "USER_LOCKED"
         return null
     }

@@ -76,20 +76,17 @@ public final class AppPermissionPolicyTest {
         check(!store.check(catalog.getJSONObject(0), "memory.read").getBoolean("allowed"),
                 "deny mode blocks third-party memory.read");
 
-        // 2. Manual mode blocks CLI escalation & per-app CLI mutation, allows UI mutation.
+        // 2. Trusted CLI callers mutate the same store with the same validation as the GUI.
         store.setMode("manual", null, "ui", catalog);
-        try {
-            store.setScope("com.user.habit", "memory.read", true, "cli", catalog);
-            throw new AssertionError("CLI must not grant scopes in manual mode");
-        } catch (IOException expected) {
-            check("MANUAL_MODE_LOCKED".equals(expected.getMessage()), "expected MANUAL_MODE_LOCKED");
-        }
-        try {
-            store.setMode("yolo", false, "cli", catalog);
-            throw new AssertionError("CLI must not escalate out of manual mode to yolo");
-        } catch (IOException expected) {
-            check("MANUAL_MODE_LOCKED".equals(expected.getMessage()), "expected MANUAL_MODE_LOCKED on mode");
-        }
+        store.setScope("com.example.shop", "taku.root", true, "cli", catalog);
+        check(store.check(catalog.getJSONObject(1), "taku.root").getBoolean("allowed"),
+                "CLI grants root in manual mode like the GUI");
+        store.reset("com.example.shop", "cli", catalog);
+        check(!store.check(catalog.getJSONObject(1), "taku.root").getBoolean("allowed"),
+                "CLI reset in manual mode removes the grant");
+        check(store.setMode("yolo", true, "cli", catalog).getBoolean("allowRootInYolo"),
+                "CLI enters yolo with the root flag like the GUI");
+        store.setMode("manual", null, "cli", catalog);
 
         store.setScope("com.user.habit", "memory.read", true, "ui", catalog);
         check(store.check(catalog.getJSONObject(0), "memory.read").getBoolean("allowed"),

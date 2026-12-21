@@ -65,7 +65,7 @@
  <string name="task_reserved">已接收</string>
  <string name="task_processing">处理中</string>
  <string name="suggestions_intro">需要时，再向前一步</string>
- <string name="suggestions_help">建议来自已记下的信息。你接受后，Agent 才会创建任务并只读整理。</string>
+ <string name="suggestions_help">建议来自已记下的信息。你接受后，Agent 才会按完整权限创建整理任务。</string>
  <string name="available_actions">可以做的事</string>
  <string name="accepted_suggestions">已接受的建议</string>
  <string name="agent_summarize">让 Agent 总结</string>
@@ -306,7 +306,7 @@
  <string name="nudge_evening_prefix">睡前提醒 · %1$s</string>
  <string name="nudge_message_title">关于「%1$s」</string>
  <string name="nudge_ask">交给 Agent</string>
- <string name="nudge_asked">已交给 Agent，只读处理，结果在 Agent 里查看。</string>
+ <string name="nudge_asked">已交给 Agent，使用完整权限，结果在 Agent 里查看。</string>
  <string name="nudge_already_asked">这条提醒已经交给过 Agent。</string>
  <string name="nudge_ask_failed">没能交给 Agent：%1$s</string>
  <string name="nudge_gone">这条提醒已不存在。</string>
@@ -337,8 +337,8 @@
  <string name="feed_reaction_pinned">钉住了</string>
  <string name="feed_reaction_removed">移除了</string>
  <string name="feed_reaction_sep">、</string>
- <string name="feed_plan_prompt">睡前提醒列了下面这些事。帮我按轻重排一下明天要办的，每件写清时间、要准备什么、要先确认什么；需要回复别人的先起草给我看，不要发送。</string>
- <string name="feed_reply_prompt">%1$s 发来：「%2$s」\nTaku 记忆提醒：%3$s\n帮我结合记忆起草一条回复，先给我看，不要发送。</string>
- <string name="feed_ask_prompt">%1$s：「%2$s」\nTaku 记忆提醒：%3$s\n帮我结合记忆看看接下来该怎么办，需要回复别人的先起草给我看，不要发送。</string>
+ <string name="feed_plan_prompt">睡前提醒列了下面这些事。帮我按轻重排一下明天要办的，每件写清时间、要准备什么、要先确认什么；需要回复别人的请起草回复。</string>
+ <string name="feed_reply_prompt">%1$s 发来：「%2$s」\nTaku 记忆提醒：%3$s\n帮我结合记忆起草一条回复。</string>
+ <string name="feed_ask_prompt">%1$s：「%2$s」\nTaku 记忆提醒：%3$s\n帮我结合记忆看看接下来该怎么办，需要回复别人的请起草回复。</string>
  <string name="nudge_open">打开</string>
 </resources>

@@ -117,7 +117,7 @@ function usageReason(record: UsageRecord): string {
     auth_required: "Account sign-in expired. Reconnect the account.",
     quota: "The model quota or rate limit was reached.",
     timeout: "The model response timed out.",
-    rate_limited: "Too many calls. Retry later.",
+    rate_limited: "Generation is busy. Try again shortly.",
     disabled: "System AI permission for this feature is paused.",
     invalid_request: "The model does not support this input.",
   };

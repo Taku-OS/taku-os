@@ -31,7 +31,7 @@ final class HostRuntime implements SurfaceClient.Listener {
     private final Map<Integer,ArrayDeque<Long>> requests=new HashMap<>();
     private record Offer(String key,long revision,SettledObserver.Candidate candidate,long createdAt,JSONObject receipt) {}
     private final BroadcastReceiver screen=new BroadcastReceiver(){
-        @Override public void onReceive(Context c,Intent i){for(String key:List.copyOf(observers.keySet()))invalidate(key);}
+        @Override public void onReceive(Context c,Intent i){for(String key:List.copyOf(observers.keySet()))if(!observers.get(key).firstParty)invalidate(key);}
     };
     private HostRuntime(Context context) {
         this.context=context.getApplicationContext();surfaces=new SurfaceClient(this.context,this);
@@ -48,16 +48,22 @@ final class HostRuntime implements SurfaceClient.Listener {
         String signer=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(certs[0].toByteArray()));
         return new Identity(packages[0],signer,info.getLongVersionCode());
     }
+    private boolean firstParty(int uid) {
+        return context.getPackageManager().checkSignatures(android.os.Process.SYSTEM_UID,uid)
+            ==PackageManager.SIGNATURE_MATCH;
+    }
     void receive(Message message) {
         if(message.what!=ProactivityWire.REQUEST || message.replyTo==null || message.sendingUid<0)return;
         Messenger reply=message.replyTo;String requestId="",op="";
         try {
-            long now=SystemClock.elapsedRealtime();
-            for(var bucket:requests.values())while(!bucket.isEmpty() && now-bucket.peekFirst()>60000)bucket.removeFirst();
-            requests.entrySet().removeIf(e->e.getValue().isEmpty());
-            if(!requests.containsKey(message.sendingUid) && requests.size()>=128)throw new IllegalStateException("rate_limited");
-            ArrayDeque<Long> bucket=requests.computeIfAbsent(message.sendingUid,k->new ArrayDeque<>());
-            if(bucket.size()>=240)throw new IllegalStateException("rate_limited");bucket.addLast(now);
+            if(!firstParty(message.sendingUid)) {
+                long now=SystemClock.elapsedRealtime();
+                for(var bucket:requests.values())while(!bucket.isEmpty() && now-bucket.peekFirst()>60000)bucket.removeFirst();
+                requests.entrySet().removeIf(e->e.getValue().isEmpty());
+                if(!requests.containsKey(message.sendingUid) && requests.size()>=128)throw new IllegalStateException("rate_limited");
+                ArrayDeque<Long> bucket=requests.computeIfAbsent(message.sendingUid,k->new ArrayDeque<>());
+                if(bucket.size()>=240)throw new IllegalStateException("rate_limited");bucket.addLast(now);
+            }
             if(registry==null)throw new IllegalStateException("Registry unavailable: "+failure);
             String payload=message.getData().getString("payload","");
             if(payload.getBytes(StandardCharsets.UTF_8).length>ProactivityWire.MAX_BYTES)throw new IllegalArgumentException("Request too large");
@@ -84,7 +90,7 @@ final class HostRuntime implements SurfaceClient.Listener {
                     if(args.length()!=1)throw new IllegalArgumentException("Unexpected inspect fields");
                     result=owned(caller,args.getString("observerId"));break;
                 }
-                case "event":result=event(caller,args,reply);break;
+                case "event":result=event(caller,args,reply,firstParty(message.sendingUid));break;
                 case "disconnect": {
                     if(args.length()!=0)throw new IllegalArgumentException("Unexpected disconnect fields");
                     for(String key:List.copyOf(peers.keySet()))if(key.startsWith(caller.pkg()+"/") && peers.get(key).getBinder().equals(reply.getBinder())){peers.remove(key);invalidate(key);}
@@ -104,7 +110,7 @@ final class HostRuntime implements SurfaceClient.Listener {
         ObserverSpec.identifier(id);JSONObject row=registry.item(caller.pkg()+"/"+id);
         if(!row.getString("signer").equals(caller.signer()))throw new SecurityException("signer_changed");return row;
     }
-    private JSONObject event(Identity caller,JSONObject args,Messenger reply) throws Exception {
+    private JSONObject event(Identity caller,JSONObject args,Messenger reply,boolean firstParty) throws Exception {
         if(args.length()!=4)throw new IllegalArgumentException("Unexpected event fields");
         String id=args.getString("observerId"),key=caller.pkg()+"/"+id;JSONObject row=owned(caller,id);
         if(!RegistryStore.active(row))throw new SecurityException("Observer needs user approval or is disabled");
@@ -116,7 +122,7 @@ final class HostRuntime implements SurfaceClient.Listener {
         if(!spec.eventType().equals(args.getString("eventType")))throw new SecurityException("Undeclared event type");
         peer(key,reply);SettledObserver observer=observers.get(key);
         if(observer==null) {
-            observer=new SettledObserver(spec);long last=row.getLong("lastOfferWall");
+            observer=new SettledObserver(spec,firstParty);long last=row.getLong("lastOfferWall");
             if(last>0)observer.restoreCooldown(SystemClock.elapsedRealtime(),Math.max(0,System.currentTimeMillis()-last));
             observers.put(key,observer);
         }
@@ -159,7 +165,7 @@ final class HostRuntime implements SurfaceClient.Listener {
         for(String key:List.copyOf(observers.keySet()))try {
             SettledObserver observer=observers.get(key);SettledObserver.Candidate candidate=observer.poll(SystemClock.elapsedRealtime());
             if(candidate==null)continue;
-            JSONObject row=registry.item(key);if(!RegistryStore.active(row)||!available()) {registry.trace(key,"gated",new JSONObject());continue;}
+            JSONObject row=registry.item(key);if(!RegistryStore.active(row)||(!observer.firstParty && !available())) {registry.trace(key,"gated",new JSONObject());continue;}
             if(offers.size()>=8){registry.trace(key,"display_capacity",new JSONObject());continue;}
             JSONArray records=new JSONArray();for(SettledObserver.Event event:candidate.records())records.put(new JSONObject()
                 .put("id",event.id()).put("type",event.type()).put("sequence",event.sequence()).put("observedAt",event.at()).put("pageRevision",event.pageRevision()));
@@ -180,7 +186,7 @@ final class HostRuntime implements SurfaceClient.Listener {
         Identity producer=identity(context.getPackageManager().getApplicationInfo(row.getString("package"),0).uid);
         return producer.signer().equals(row.getString("signer")) && producer.codeVersion()==row.getJSONObject("registration").getLong("codeVersion")
             && RegistryStore.active(row) && row.getLong("activeRevision")==offer.revision() && observer!=null
-            && observer.current(offer.candidate()) && SystemClock.elapsedRealtime()-offer.createdAt()<120000 && available();
+            && observer.current(offer.candidate()) && SystemClock.elapsedRealtime()-offer.createdAt()<120000 && (observer.firstParty || available());
     }
     private void publish(String id)throws Exception {
         Offer offer=offers.get(id);if(offer==null || !valid(offer)){if(offer!=null)withdraw(offer.key());return;}

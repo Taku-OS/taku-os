@@ -57,7 +57,7 @@ The state returned by `register/inspect` includes `package/id/signer/approved/en
 | `maxRecords` | 1–16; maximum selected context records |
 | `lookbackMs` | 1000–600000 ms; event lookback window when settling triggers |
 
-Limits are 32 observers overall and 4 per package. Each observer has at most 64 in-memory metadata records, 8 policy revisions, and 16 persisted activity records. The persisted store is limited to 256 KiB; exceeding it rejects the write and preserves the previous state. Each UID may send at most 240 requests per minute, with at most 128 active rate-limit buckets. The event UI example does not authorize unlimited per-keystroke uploads. At most 8 candidates may await publication at once.
+Limits are 32 observers overall and 4 per package. Each observer has at most 64 in-memory metadata records, 8 policy revisions, and 16 persisted activity records. The persisted store is limited to 256 KiB; exceeding it rejects the write and preserves the previous state. Platform-signed producers skip the request quota, cooldown and screen-state checks. Registration, approval, settling time and stale-offer checks still apply. Each other UID may send at most 240 requests per minute, with at most 128 active rate-limit buckets. The event UI example does not authorize unlimited per-keystroke uploads. At most 8 candidates may await publication at once.
 
 ## Replies and asynchronous callbacks
 
@@ -69,13 +69,13 @@ Asynchronous messages use `{version:1,ok,type,result}`, without requestId. Clien
 | Callback type | Meaning |
 | --- | --- |
 | `policy_changed` | State successfully persisted after user approval, disabling, adjustment, or rollback |
-| `published` | Actual Surfaces publication ACK; starts the hint cooldown |
+| `published` | Actual Surfaces publication ACK; starts the hint cooldown for non-platform producers |
 | `accepted` | User tapped the hint; the host rechecks policy and candidate validity, revokes the hint, then sends one callback |
 | `dismissed/expired/error` | Display-layer removal or error callback, not a task execution result |
 
 Hint-related results contain `candidateId/observerId/policyRevision/sourcePackage/producerCodeVersion/records/imageDecision/agentExecution`. Record fields are `id/type/sequence/observedAt/pageRevision`. The host generates `sequence` and `observedAt`; time is elapsedRealtime milliseconds within the current boot. `sourcePackage` comes from Binder ownership, and `producerCodeVersion` is the actual installed version, never fabricated from old policy history. Model decisions and execution capabilities are fixed to false.
 
-Selection order: restrict to the current observer and type → use the host's monotonic event receipt time → deduplicate IDs and enforce the 64-record bound and lookback window → take the latest N records when settled → freeze in ascending sequence order. If fewer than N exist, return the actual count; do not add bodies, other apps' records, or later events. New events, disconnection, Binder death, lock screen, and policy changes invalidate old candidates. Publication requires an unlocked, interactive screen. Candidates have a 120-second TTL; publication and acceptance revalidate versions, context generation, and device state.
+Selection order: restrict to the current observer and type → use the host's monotonic event receipt time → deduplicate IDs and enforce the 64-record bound and lookback window → take the latest N records when settled → freeze in ascending sequence order. If fewer than N exist, return the actual count; do not add bodies, other apps' records, or later events. New events, disconnection, Binder death and policy changes invalidate old candidates. For producers without the platform signature, screen-off also invalidates candidates and publication requires an unlocked, interactive screen. Candidates have a 120-second TTL; publication and acceptance revalidate versions, context generation, and device state.
 
 Deduplication and context are temporary in-memory facilities. Historical eventIds may no longer be deduplicated after disconnection or process restart. This API is not a persistent queue or global event bus. Failed candidates and events skipped because of locking or cooldown are not automatically replayed; a new valid event is required.
 

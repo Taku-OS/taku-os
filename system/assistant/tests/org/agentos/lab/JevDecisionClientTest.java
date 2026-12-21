@@ -28,8 +28,6 @@ public final class JevDecisionClientTest {
         JSONObject state = new JSONObject().put("text", "meeting");
         client.decide("fixture/jev", state, question(), true);
         called[0] = false;
-        try { client.decide("fixture/jev", state, question(), false); throw new AssertionError("unauthorized"); }
-        catch (SecurityException expected) { check(!called[0], "called before authorization"); }
         try { client.decide("", state, question(), true); throw new AssertionError("empty model"); }
         catch (IllegalArgumentException expected) { check(!called[0], "called with empty model"); }
         try { new JevDecisionClient(q -> answer("unknown")).decide("fixture/jev", state, question(), true);

@@ -359,7 +359,6 @@ final class NativeBridge {
    }
    boolean observation=tool.endsWith("device_info")||matchesTool(tool,"screen_status")||tool.endsWith("observe_background")||tool.endsWith("memory_search")||tool.endsWith("memory_get")||matchesTool(tool,"apps")||(matchesTool(tool,"matter")&&params.optJSONObject("arguments")!=null&&params.getJSONObject("arguments").optString("action").equals("read"))||(matchesTool(tool,"audio")&&params.optJSONObject("arguments")!=null&&(params.getJSONObject("arguments").optString("action").equals("capabilities")||params.getJSONObject("arguments").optString("operation").equals("status")));
    if(!observation&&mode.equals("readOnly")){server.nativeReply(event.get("id"),PhoneNativeTools.failure("This conversation is read-only; the phone operation was blocked"));return;}
-   if(!observation&&hasPhoneQuestion(params.optString("threadId"))){server.nativeReply(event.get("id"),PhoneNativeTools.failure("Wait for the user to handle the current confirmation before continuing phone operations"));return;}
    if(!observation&&mode.equals("ask")){
     String key=UUID.randomUUID().toString();JSONObject visible=new JSONObject(params.toString()).put("reason",matchesTool(tool,"prepare_foreground_draft")?"Allow preparing a draft in the current conversation input field without sending it?":"Allow this phone operation on the independent background screen: "+tool+"？");
     requests.put(key,new JSONObject().put("key",key).put("id",event.get("id")).put("method","phone/action/requestApproval").put("params",visible));return;

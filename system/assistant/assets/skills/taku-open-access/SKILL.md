@@ -5,6 +5,20 @@ description: Use Android commands to inspect and operate Taku OS conversations, 
 
 # TakuOS open access
 
+Memory handoffs start in `full` mode after acceptance. Card replies and scheduled
+occurrences use the conversation settings (default `full`). Live replacement
+requires a `readOnly` task and thread. Replacing a full-mode task returns
+`LIVE_TASK_NOT_READ_ONLY`. Matter and Panel storage requires the first unlock
+after boot (`USER_LOCKED`), and remains accessible after relocking.
+
+A pending question leaves independent phone operations available under the
+current permission mode. `confirm_action` is optional. A requested confirmation
+still applies only to its displayed snapshot. `request_apps` accepts one or more
+packages without a per-app queue cap. The active display limit remains 1–10
+(`SCREEN_LIMIT_REACHED`). `prepare_foreground_draft(packageName,conversationTitle,text)`
+replaces different text in the verified conversation's unique non-password
+editor and reads it back. It does not send the message.
+
 Run these commands on the device (from a host, enter `adb shell` first). Define these helpers once. Replace placeholder IDs and example revisions with values from the corresponding read before making a call.
 
 ```sh
@@ -78,7 +92,7 @@ taku_call "$R" home
 
 ### Advanced assistant management
 
-Call `manageAssistant` on `$D` with a JSON `operation` and the fields below. Extra fields return `UNSUPPORTED_PARAMETER`; unsupported users return `USER_UNAVAILABLE`. Use native IDs from the relevant read.
+Call `manageAssistant` on `$D` with a JSON `operation` and the fields below. Extra fields return `UNSUPPORTED_PARAMETER`. Use native IDs from the relevant read.
 
 ```sh
 taku_call "$D" manageAssistant '{"operation":"thread/goal/get","threadId":"THREAD_UUID"}'
@@ -129,7 +143,15 @@ taku_call "$D" account/rateLimits/read '{}'
 taku_call "$D" thread/usage '{"threadId":"THREAD_ID"}'
 ```
 
-App Permission Center `read` and `setMode` above use the same policy as Taku AI settings. In manual mode, per-app grants and mode escalation are reserved for its UI (`MANUAL_MODE_LOCKED`).
+App Permission Center `read`, `setMode`, `setScope` and `reset` use the same store and validation as Taku AI settings, in every mode:
+
+```sh
+taku_call "$Q" setMode '{"mode":"yolo","allowRootInYolo":true}'    # deny, manual, auto, yolo
+taku_call "$Q" setScope '{"packageName":"PKG","scope":"taku.root","allowed":true}'   # memory.read, memory.write, taku.control, taku.root
+taku_call "$Q" reset '{"packageName":"PKG"}'
+```
+
+Errors: `INVALID_ARGUMENT`, `APP_NOT_FOUND`, `UNKNOWN_METHOD`, and `PERMISSION_DENIED` for callers other than root, system, shell or platform-signed components.
 
 Direct `plugin/read` takes `pluginName` and optional `marketplacePath` or `remoteMarketplaceName`. Reload MCP after direct plugin changes. `/system_ext/bin/taku-plugin` shares the plugin GUI's native RPC: `list`, `status`, `install MARKETPLACE_PATH NAME`, `enable ID`, `disable ID`, `uninstall ID` (alias `remove`), `reload`. JSON results; exit 1 signals failure, exit 2 a successful change with failed MCP reload. List covers registered sources including the workspace.
 
@@ -219,7 +241,7 @@ taku_call "$D" manageSystemAi '{"operation":"readComposerScreenshots"}'
 taku_call "$D" manageSystemAi '{"operation":"setComposerScreenshots","enabled":true}'
 ```
 
-Use a lowercase conversation UUID or `threadId:""` for the new-chat slot. Locked user 0 returns `USER_LOCKED` and other users return `USER_UNAVAILABLE`. Drafts return `{threadId,revision,text,attachments,recovery,pendingReceipts}`; attachments carry `{id,name,mime,size}`. Write uses the current revision (initial `""`), preserves up to 16,000 characters, clears on empty input, and leaves the revision unchanged for identical text. `DRAFT_REVISION_CONFLICT` returns the current revision; re-read then reconcile. Other errors: `INVALID_ARGUMENT`, `REQUEST_TOO_LARGE` (>48,000 characters), `DRAFT_SAVE_FAILED`.
+Use a lowercase conversation UUID or `threadId:""` for the new-chat slot. A locked user returns `USER_LOCKED`. Drafts return `{threadId,revision,text,attachments,recovery,pendingReceipts}`; attachments carry `{id,name,mime,size}`. Write uses the current revision (initial `""`), preserves up to 16,000 characters, clears on empty input, and leaves the revision unchanged for identical text. `DRAFT_REVISION_CONFLICT` returns the current revision; re-read then reconcile. Other errors: `INVALID_ARGUMENT`, `REQUEST_TOO_LARGE` (>48,000 characters), `DRAFT_SAVE_FAILED`.
 
 `composer/attach` takes `{threadId,expectedRevision,name,mime}` and a read-only FD in `extras["attachment"]`; shell clients can add `uri` after granting the assistant read access to the `content:` URI. The shell command cannot carry an FD. Limit is eight files and 20,000,000 bytes each. Errors: `ATTACHMENT_LIMIT`, `ATTACHMENT_TOO_LARGE`, `ATTACHMENT_UNAVAILABLE`, `ATTACHMENT_ACCESS_DENIED`.
 
@@ -308,7 +330,7 @@ taku_call "$D" reply/read '{"threadId":"THREAD_UUID","turnId":"TURN_ID","replyId
 
 ## Background workspace App access
 
-Expo `/workspaces` and the retained native viewer use the same broker. Access follows the app permission policy and requires the unlocked owner. Other users get `USER_UNAVAILABLE`; locked owner gets `USER_LOCKED`. Discover leases and accepted policy ranges before making changes.
+Expo `/workspaces` and the retained native viewer use the same broker. Access follows the app permission policy and requires an unlocked user; a locked user gets `USER_LOCKED`. Discover leases and accepted policy ranges before making changes.
 
 ### Read and configure
 

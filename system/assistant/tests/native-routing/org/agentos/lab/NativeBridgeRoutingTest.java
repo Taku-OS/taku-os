@@ -269,7 +269,9 @@ public final class NativeBridgeRoutingTest {
             check(pending.getJSONObject("params").getJSONObject("arguments").getString("title").equals("Confirm actual action"),"Pending owns content snapshot");
             check(!server.replies.containsKey(1),"Publishing does not approve");
             NativeBridge.request(server,call(2,THREAD,TURN,"tap",new JSONObject()));
-            check(!server.replies.get(2).getBoolean("success") && PhoneNativeTools.executions.get()==0,"Pending confirmation blocks mutation");
+            awaitReply(server,2);awaitCleanup();
+            check(server.replies.get(2).getBoolean("success") && PhoneNativeTools.executions.get()==1
+                    && NativeBridge.requests.containsKey(first),"Independent operation leaves confirmation pending");
             NativeBridge.request(server,call(3,THREAD,TURN,"confirm_action",args()));
             check(!server.replies.get(3).getBoolean("success") && NativeBridge.requests.size()==1,"One active question per thread");
             rejectReply(first,"accept");check(NativeBridge.requests.containsKey(first),"Invalid decision leaves call answerable");
@@ -287,7 +289,7 @@ public final class NativeBridgeRoutingTest {
                 NativeBridge.respond(key(THREAD),new JSONObject().put("decision",decision));
                 check(new JSONObject(server.replies.get(id).getString("text")).getString("decision").equals(decision),"Preserves "+decision);
             }
-            check(PhoneNativeTools.executions.get()==0,"Confirmation itself never performs the action");
+            check(PhoneNativeTools.executions.get()==1,"Confirmation itself never performs the action");
             JSONObject bad=args().put("title",42);NativeBridge.request(server,call(6,THREAD,TURN,"confirm_action",bad));
             check(!server.replies.get(6).getBoolean("success") && NativeBridge.requests.isEmpty(),"Malformed confirmation rejected");
 

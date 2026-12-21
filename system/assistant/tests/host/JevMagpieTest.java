@@ -121,9 +121,6 @@ public final class JevMagpieTest {
             check(!unverified.getBoolean("imageInput") && !unverified.getBoolean("inputKnown"), "unknown image support was invented");
             reject(() -> MagpieDecisions.find(models, "group/unknown"), "unknown group member accepted");
             mode.set("management-down");check(gateway.models().length() == 4, "direct models unavailable without management");mode.set("ok");
-            int before = gets.get();
-            reject(() -> gateway.control(call("fixture/jev", "meeting").put("authorized", false)), "unauthorized accepted");
-            check(before == gets.get() && posts.get() == 0, "unauthorized call accessed gateway");
             reject(() -> gateway.control(call("missing/jev", "meeting")), "missing model accepted");
             check(posts.get() == 0, "unknown model sent upstream");
             JSONObject text = new JSONObject().put("text", "周六下午六点在西湖见");

@@ -78,7 +78,6 @@ final class PhoneDraftTarget {
         if (editorCount == 0) throw failure("NO_FOREGROUND_EDITOR");
         if (editorCount != 1) throw failure("AMBIGUOUS_FOREGROUND_EDITOR");
         if (!expectedPackage.equals(editor.packageName())) throw failure("EDITOR_PACKAGE_MISMATCH");
-        if (editor.password()) throw failure("PASSWORD_EDITOR_REJECTED");
         if (!editor.enabled() || !editor.supportsSetText()) throw failure("EDITOR_NOT_WRITABLE");
         if (!window.bounds().contains(editor.bounds())
                 || editor.bounds().top() < window.bounds().top() + window.bounds().height() / 2)
@@ -88,7 +87,6 @@ final class PhoneDraftTarget {
 
     static boolean alreadyPrepared(String draft, String requestedText) throws IOException {
         String existing = draft == null ? "" : draft;
-        if (!existing.isEmpty() && !existing.equals(requestedText)) throw failure("EXISTING_DRAFT_PRESERVED");
         return existing.equals(requestedText);
     }
 

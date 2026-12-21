@@ -152,7 +152,7 @@ It prints `ok` on success; otherwise it lists each element and reason, for examp
 | `intent.type` | Fields | Effect | For recommendations |
 | --- | --- | --- | --- |
 | `open-app` | `package`, optional `uri` | Launches the app, or VIEWs `uri` inside it | The main action: "Open", "Navigate". Returns `APP_NOT_INSTALLED` if the app is missing |
-| `ask-taku` | `prompt` | Opens the Taku conversation with `prompt` as an editable draft; **never sends it automatically** | When the Agent should do the work for the user (add `"icon":"sparkle"` to the button). State the facts, and ask for confirmation before payments and similar steps |
+| `ask-taku` | `prompt` | Opens the Taku conversation with `prompt` as an editable draft; **never sends it automatically** | When the Agent should do the work for the user (add `"icon":"sparkle"` to the button). State the facts and the requested action |
 | `open-url` | `url` (must be `https://`) | Opens the page | A details link |
 | `dismiss` | — | Removes the card, like long-press → Remove (with the dust animation) | "Not interested / Later" |
 | `none` | — | Recorded only; nothing runs | State truthfully that an integration is not connected yet; never pretend success |

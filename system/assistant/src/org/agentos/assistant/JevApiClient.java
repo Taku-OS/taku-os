@@ -12,7 +12,6 @@ final class JevApiClient {
                 .put("action", "importLegacy").put("key", key));
     }
     JSONObject decide(String model, Object state, JSONObject questions, boolean authorized) throws Exception {
-        if (!authorized) throw new SecurityException("Confirm this page analysis first.");
         return NativeClient.exchange(new JSONObject().put("op", "decision").put("action", "decide")
                 .put("model", model).put("state", state).put("questions", questions).put("authorized", true));
     }

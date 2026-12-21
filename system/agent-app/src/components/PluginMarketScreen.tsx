@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useState} from 'react';
-import {ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {useLocales} from 'expo-localization';
 import {useRouter} from 'expo-router';
 import {SafeAreaView} from 'react-native-safe-area-context';
@@ -77,7 +77,6 @@ export function PluginMarketScreen({repository}: {repository: PluginRepository})
     catch (cause) { setError({code: 'OPERATION_FAILED', message: String(cause)}); }
     finally { setBusy(false); }
   };
-  const confirm = (message: string, action: () => void) => Alert.alert(t('confirm'), message, [{text: t('cancel'), style: 'cancel'}, {text: t('confirm'), style: 'destructive', onPress: action}]);
   const actionButton = (label: string, onPress: () => void, options: ActionOptions = {}) => {
     const unavailable = Boolean(options.disabled || busy);
     return <Pressable key={`${label}-${options.primary ? 'primary' : options.selected ? 'selected' : 'secondary'}`}
@@ -134,7 +133,7 @@ export function PluginMarketScreen({repository}: {repository: PluginRepository})
     {item.enabled !== undefined && actionButton(t(item.enabled ? 'disable' : 'enable'), () => void run(() => item.enabled ? repository.disable(item.id) : repository.enable(item.id), true), {primary: true})}
     {actionButton(t('reload'), () => void run(() => repository.reload(item.id), true))}
     {actionButton(t('rollback'), () => undefined, {disabled: true})}
-    {actionButton(t('remove'), () => confirm(t('confirmRemove'), () => void run(() => repository.remove(item.id), true)))}
+    {actionButton(t('remove'), () => void run(() => repository.remove(item.id), true))}
   </View>;
 
   const categories = ['all', ...new Set(data.catalog.items.flatMap(item => [item.category, ...item.tags]).filter(Boolean))];
@@ -206,7 +205,7 @@ export function PluginMarketScreen({repository}: {repository: PluginRepository})
       <View style={styles.sourceCopy}><View style={styles.pluginTitleRow}><Text style={[type.label, styles.pluginName]}>{source.name}</Text>{pill(t(source.trust), source.trust === 'local' ? 'success' : 'neutral')}</View>
         <Text style={[type.meta, styles.pluginMeta]}>{source.id === 'local' ? t('localSourceBody') : source.url}</Text>
         {!!source.error && <Text style={[type.caption, styles.error]}>{source.error}</Text>}</View>
-      {source.id !== 'local' && actionButton(t('remove'), () => confirm(t('confirmSource'), () => void run(() => repository.removeSource(source.id))), {compact: true})}
+      {source.id !== 'local' && actionButton(t('remove'), () => void run(() => repository.removeSource(source.id)), {compact: true})}
     </View>)}</View>
     <Text style={[type.caption, styles.sourceHint]}>{t('sourceHint')}</Text>
   </>;

@@ -734,9 +734,6 @@ public final class DedicatedScreensTest {
         rejects("INVALID_SCREEN_THREAD", () -> rig.screens.request("x", apps("a.b"), "t"));
         rejects("INVALID_SCREEN_PACKAGE", () -> rig.request(1, "t"));
         rejects("INVALID_SCREEN_PACKAGE", () -> rig.request(1, "t", "not a package"));
-        rejects(
-                "INVALID_SCREEN_PACKAGE",
-                () -> rig.request(1, "t", "a.a", "a.b", "a.c", "a.d", "a.e", "a.f"));
         rejects("INVALID_TASK_TITLE", () -> rig.request(1, " ", "a.b"));
         rejects("INVALID_TASK_TITLE", () -> rig.request(1, "x".repeat(81), "a.b"));
         WorkspacePolicy.configure(
@@ -880,7 +877,7 @@ public final class DedicatedScreensTest {
         check(tasksOn(rig, d).equals(List.of(page)), "A10: X's page is still there");
     }
 
-    /** A6: an append counts toward the 3 in line; A8: an append stopped in line. */
+    /** A6: an append can join after three waiters; A8: an append stopped in line. */
     static void appendInLine() throws Exception {
         Rig rig = new Rig();
         rig.request(1, "t", "com.x");
@@ -891,12 +888,12 @@ public final class DedicatedScreensTest {
         awaitWaiting(rig, "com.x", 2);
         Call five = new Call(rig, 5, "t", "com.x");
         awaitWaiting(rig, "com.x", 3);
-        check(
-                queueFull(rig, 6, "com.x").getString("packageName").equals("com.x"),
-                "A6: the append took the third place");
         rig.request(7, "t", "com.q");
-        check(queueFull(rig, 7, "com.x").getInt("attempt") == 1, "A6: an append is refused too");
+        Call seven = new Call(rig, 7, "t", "com.x");
+        awaitWaiting(rig, "com.x", 4);
         check(app(rig, "com.q").getString("heldBy").equals(session(7)), "A6: keeping its App");
+        seven.worker.interrupt();
+        check(seven.refused().equals("InterruptedException"), "fourth waiter cancelled");
 
         five.worker.interrupt();
         check(five.refused().equals("InterruptedException"), "A8: the append's call cancelled");
@@ -1041,60 +1038,20 @@ public final class DedicatedScreensTest {
         }
     }
 
-    /** The QUEUE_FULL refusal's fields. */
-    static JSONObject queueFull(Rig rig, int session, String... packages) throws Exception {
-        try {
-            rig.request(session, "t", packages);
-        } catch (IOException e) {
-            check(e.getMessage().startsWith("QUEUE_FULL: "), "expected QUEUE_FULL: " + e);
-            return new JSONObject(e.getMessage().substring("QUEUE_FULL: ".length()));
-        }
-        throw new AssertionError("expected QUEUE_FULL");
-    }
-
-    /** A6: 3 in line per App at most; the 5th refusal in a row changes the advice. */
-    static void queueFull() throws Exception {
+    static void extendedQueue() throws Exception {
         Rig rig = new Rig();
-        rig.request(1, "t", "com.x");
+        rig.request(1, "t", "com.x", "a.b", "a.c", "a.d", "a.e", "a.f");
         List<Call> line = new ArrayList<>();
-        for (int t = 2; t <= 4; t++) {
+        for (int t = 2; t <= 6; t++) {
             line.add(new Call(rig, t, "t", "com.x"));
             awaitWaiting(rig, "com.x", t - 1);
         }
-        int screens = rig.host.slots.size();
-        List<String> advice = new ArrayList<>();
-        for (int attempt = 1; attempt <= 5; attempt++) {
-            JSONObject r =
-                    attempt == 3
-                            ? queueFull(rig, 5, "com.free", "com.x")
-                            : queueFull(rig, 5, "com.x");
-            check(
-                    r.getString("packageName").equals("com.x") && r.getInt("attempt") == attempt,
-                    "A6: " + r);
-            advice.add(r.getString("advice"));
+        check(waitingFor(rig, "com.x") == 5, "all five waiters queued");
+        for (Call call : line) {
+            call.worker.interrupt();
+            call.refused();
         }
-        check(
-                new HashSet<>(advice.subList(0, 4)).size() == 1
-                        && !advice.get(4).equals(advice.get(0)),
-                "A6: the 5th refusal in a row changes the advice: " + advice);
-        check(
-                rig.host.slots.size() == screens && waitingFor(rig, "com.x") == 3,
-                "A6: a refusal starts no screen and leaves the line alone");
-        check(app(rig, "com.free") == null, "A6: nor holds the free App");
-
-        // getting in line once starts the count over
-        rig.screens.turnEnded(session(2)).join(5_000);
-        check(line.get(0).refused().equals("TURN_ENDED"), "one leaves the line");
-        Call five = new Call(rig, 5, "t", "com.x");
-        awaitWaiting(rig, "com.x", 3);
-        five.worker.interrupt();
-        five.refused();
-        new Call(rig, 6, "t", "com.x");
-        awaitWaiting(rig, "com.x", 3);
-        check(queueFull(rig, 5, "com.x").getInt("attempt") == 1, "A6: count starts over");
-        check(queueFull(rig, 5, "com.x").getInt("attempt") == 2, "A6: and goes on");
-        rig.screens.turnEnded(session(5)).join(5_000);
-        check(queueFull(rig, 5, "com.x").getInt("attempt") == 1, "A6: a turn's end resets it too");
+        check(waitingFor(rig, "com.x") == 0, "interrupted waiters leave the queue");
     }
 
     /** A7: every dedicated screen counts toward the limit: idle, waiting and still starting. */
@@ -2832,7 +2789,7 @@ public final class DedicatedScreensTest {
         sentBack();
         refusedAtOnce();
         crossed();
-        queueFull();
+        extendedQueue();
         screenLimit();
         stopped();
         releaseTiming();

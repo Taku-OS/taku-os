@@ -290,10 +290,10 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
         val receipt = services.submissions.submit(requestId, target.getString("originThreadId"), target.getString("text"), {
             services.checkSubmit(target.getString("originThreadId"))
             services.checkScreenshot(publication)
-            runtime.state(background = true) { checkTarget(target) }
+            runtime.state { checkTarget(target) }
         }, { before -> services.publish(publication) { task ->
             before.persist(task)
-            runtime.state(true, true) {
+            runtime.state(true) {
                 checkTarget(target)
                 val update = store.get("panel_updates", requestId)!!
                 update.put("taskId", task)
@@ -302,7 +302,7 @@ internal class PanelRegistry(private val context: Context, private val runtime: 
             }
             runtime.observePanelTasks()
         } })
-        runtime.state(true, true) {
+        runtime.state(true) {
             val update = store.get("panel_updates", requestId)!!
             update.put("submission", receipt)
             if (receipt.optString("state") == "notSent") settle(update, "not-sent", receipt.optString("code"))

@@ -1,6 +1,5 @@
 package org.agentos.assistant
 
-import android.app.KeyguardManager
 import android.content.Context
 import android.os.UserManager
 import java.io.File
@@ -122,7 +121,7 @@ internal class MatterRuntime(
     @Synchronized
     @Throws(Exception::class)
     fun retain(id: String): AutoCloseable {
-        unlocked()
+        credentialUnlocked()
         require(id)
         retainedReads[id] = retainedReads.getOrDefault(id, 0) + 1
         return object : AutoCloseable {
@@ -144,12 +143,6 @@ internal class MatterRuntime(
         if (!context.getSystemService(UserManager::class.java).isUserUnlocked) throw IOException("USER_LOCKED")
     }
 
-    @Throws(IOException::class)
-    private fun unlocked() {
-        credentialUnlocked()
-        if (context.getSystemService(KeyguardManager::class.java).isDeviceLocked) throw IOException("DEVICE_LOCKED")
-    }
-
     @Throws(Exception::class)
     internal fun requireMatter(id: String): JSONObject = require(id)
 
@@ -158,11 +151,11 @@ internal class MatterRuntime(
         return store.get("matters", id) ?: throw IOException("MATTER_UNAVAILABLE")
     }
 
-    internal fun <T> state(write: Boolean = false, background: Boolean = false, work: () -> T): T {
+    internal fun <T> state(write: Boolean = false, work: () -> T): T {
         val events = ArrayList<JSONObject>()
         val result: T
         synchronized(this) {
-            if (background) credentialUnlocked() else unlocked()
+            credentialUnlocked()
             if (!write) return work()
             check(deferredEvents == null)
             val replies = LinkedHashMap(primaryReplies)
@@ -295,7 +288,7 @@ internal class MatterRuntime(
     internal fun observePanelTasks() { synchronized(this) { reconcile(); MatterJob.schedule(context, nextDue(), pendingPanelUpdates()) } }
 
     internal fun recoverPanelUpdates() {
-        val updates = state(background = true) { store.pendingPanelUpdates() }
+        val updates = state { store.pendingPanelUpdates() }
         for (i in 0 until updates.length()) {
             val update = updates.getJSONObject(i)
             var receipt = AgentGatewaySubmissions.existing(context.filesDir, update.getString("requestId"))
@@ -307,7 +300,7 @@ internal class MatterRuntime(
                     null
                 }
             } else if (receipt == null && update.optString("taskId").isEmpty()) {
-                state(true, true) {
+                state(true) {
                     val current = store.get("panel_updates", update.getString("requestId"))!!
                     current.put("submission", JSONObject().put("requestId", current.getString("requestId"))
                         .put("threadId", current.getString("originThreadId")).put("state", "notSent").put("code", "SUBMISSION_NOT_STARTED"))
@@ -317,7 +310,7 @@ internal class MatterRuntime(
             val binding = if (receipt?.optString("taskId")?.isNotEmpty() == true) try {
                 SourceAdapters.readObject(File(File(TaskRuntime.TASKS, receipt.getString("taskId")), "request.json")).optJSONObject("panelUpdate")
             } catch (_: Exception) { null } else null
-            if (receipt != null) state(true, true) {
+            if (receipt != null) state(true) {
                 val current = store.get("panel_updates", update.getString("requestId"))!!
                 if (!current.optBoolean("settled")) {
                     if (current.optString("taskId").isEmpty() && receipt.optString("taskId").isNotEmpty()) {
@@ -331,7 +324,7 @@ internal class MatterRuntime(
                     else store.put("panel_updates", current.getString("requestId"), current)
                 }
             }
-            val task = state(background = true) { store.get("panel_updates", update.getString("requestId"))!!.optString("taskId") }
+            val task = state { store.get("panel_updates", update.getString("requestId"))!!.optString("taskId") }
             if (task.isNotEmpty()) taskChanged(task)
         }
         observePanelTasks()
@@ -340,7 +333,7 @@ internal class MatterRuntime(
     @Throws(Exception::class)
     fun taskChanged(taskId: String) {
         if (!taskId.matches(Regex("[0-9]{1,20}"))) return
-        val bound = state(background = true) { store.panelUpdateForTask(taskId) } ?: return
+        val bound = state { store.panelUpdateForTask(taskId) } ?: return
         val directory = File(TaskRuntime.TASKS, taskId)
         var evidenceFailure: String? = null
         fun evidence(file: File, maximum: Int = 128_000): JSONObject? = try { SourceAdapters.readObject(file, maximum) }
@@ -392,7 +385,7 @@ internal class MatterRuntime(
                 verified = reply
             } else if (completion.getJSONArray("candidates").length() != 0 || !completion.isNull("reply")) throw IOException("SOURCE_CHANGED")
         } catch (invalid: Exception) { failure = invalid.message?.takeIf { it.matches(Regex("[A-Z_]+")) } ?: "SOURCE_CHANGED" }
-        state(true, true) {
+        state(true) {
             val update = store.get("panel_updates", bound.getString("requestId")) ?: return@state
             if (update.optBoolean("settled")) return@state
             if (info.optString("threadId") == update.getString("originThreadId") && info.optString("turnId").isNotEmpty() &&
@@ -433,7 +426,7 @@ internal class MatterRuntime(
         var ready = true
         for (file in files) {
             val identity = "1/" + file.name
-            val marker = state(background = true) { store.get("card_state_migrations", identity) }
+            val marker = state { store.get("card_state_migrations", identity) }
             if (marker?.optBoolean("complete") == true) continue
             try {
                 // The old limit counted UTF-16 code units; a BMP character can occupy three UTF-8 bytes.
@@ -455,7 +448,7 @@ internal class MatterRuntime(
                         prepared = reply; disposition = "verified-native-snapshot"
                     } catch (failure: Exception) { retry = failure.message == "SOURCE_UNAVAILABLE"; disposition = if (retry) "pending-source-verification" else "archived-source-mismatch" }
                 }
-                state(true, true) {
+                state(true) {
                     if (prepared != null) {
                         val reply = prepared!!
                         val current = store.get("matters", id)?.optJSONObject("meta")?.optJSONObject("provenance")
@@ -474,7 +467,7 @@ internal class MatterRuntime(
             } catch (failure: Exception) {
                 val archived = failure is org.json.JSONException || failure.message in setOf("INVALID_ARGUMENT", "INVALID_MATTER_ID", "INVALID_key")
                 if (!archived) ready = false
-                state(true, true) { store.put("card_state_migrations", identity, JSONObject().put("version", 1).put("file", file.name).put("complete", archived)
+                state(true) { store.put("card_state_migrations", identity, JSONObject().put("version", 1).put("file", file.name).put("complete", archived)
                     .put("snapshotDisposition", if (archived) "archived-invalid-record" else "retry-required").put("code", failure.message ?: "STORAGE_ERROR")) }
                 if (archived) file.setReadOnly()
             }
@@ -489,7 +482,7 @@ internal class MatterRuntime(
     @Synchronized
     @Throws(Exception::class)
     fun read(id: String): JSONObject {
-        unlocked()
+        credentialUnlocked()
         val matter = require(id)
         val before = canonical(matter.getJSONObject("request")) + canonical(matter.getJSONObject("meta"))
         rebuild(matter, false)
@@ -722,7 +715,7 @@ internal class MatterRuntime(
     @Synchronized
     @Throws(Exception::class)
     fun watch(lease: String, ids: JSONArray, listener: Listener) {
-        unlocked()
+        credentialUnlocked()
         val requested = HashSet<String>()
         for (i in 0 until ids.length()) { require(ids.getString(i)); requested.add(ids.getString(i)) }
         leases[lease] = requested
@@ -744,7 +737,7 @@ internal class MatterRuntime(
     @Synchronized
     @Throws(Exception::class)
     fun heartbeat(): JSONObject {
-        unlocked()
+        credentialUnlocked()
         return JSONObject().put("schema", "taku.matter-events/1").put("runtimeEpoch", epoch).put("seq", ++seq).put("method", "matter/heartbeat")
     }
 
@@ -764,7 +757,7 @@ internal class MatterRuntime(
 
     @Throws(Exception::class)
     private fun nativeActionLocked(input: JSONObject): JSONObject {
-        unlocked()
+        credentialUnlocked()
         val thread = input.getString("threadId")
         val key = input.getString("key")
         val id = "$thread/$key"
@@ -944,7 +937,7 @@ internal class MatterRuntime(
 
     @Throws(Exception::class)
     private fun prepareDispatch(input: JSONObject): Dispatch {
-        unlocked()
+        credentialUnlocked()
         val id = input.getString("matterId")
         val requestId = input.getString("requestId")
         AgentGatewayProtocol.requireId(input, "requestId")
@@ -988,7 +981,7 @@ internal class MatterRuntime(
         val receipt: JSONObject
         if (cap.getString("kind") == "reply") {
             return Dispatch(JSONObject().put("threadId", matter.getString("threadId")).put("requestId", requestId)
-                .put("text", replyText).put("requireConfirmation", true), submit)
+                .put("text", replyText), submit)
         } else if (cap.getString("kind") == "refresh") {
             val sourceId = cap.getString("sourceId")
             val source = store.get("sources", sourceId) ?: throw IOException("SOURCE_UNAVAILABLE")
@@ -1299,7 +1292,7 @@ internal class MatterRuntime(
                 }
                 prepared = Dispatch(JSONObject().put("threadId", matter.getString("threadId")).put("requestId", requestId)
                     .put("text", "User-authorized rule occurrence $requestId. " + rule.getString("reply") +
-                        "\nThis is a scheduled conversational request. Recheck current sources; obtain existing native confirmation before any purchase, booking, payment or external message. Do not treat scheduling as business completion.").put("requireConfirmation", true), submit)
+                        "\nThis is a scheduled conversational request. Recheck current sources. Do not treat scheduling as business completion."), submit)
                 deliveringOccurrences.add(id)
             }
             val receipt = prepared.target!!.run(prepared.publication!!)

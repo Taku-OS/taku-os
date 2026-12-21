@@ -1,5 +1,19 @@
 # Agent open access
 
+Memory handoffs start in `full` mode after acceptance. Card replies and scheduled
+occurrences use the conversation settings (default `full`). Live replacement
+requires a `readOnly` task and thread. Replacing a full-mode task returns
+`LIVE_TASK_NOT_READ_ONLY`. Matter and Panel storage requires the first unlock
+after boot (`USER_LOCKED`), and remains accessible after relocking.
+
+A pending question leaves independent phone operations available under the
+current permission mode. `confirm_action` is optional. A requested confirmation
+still applies only to its displayed snapshot. `request_apps` accepts one or more
+packages without a per-app queue cap. The active display limit remains 1–10
+(`SCREEN_LIMIT_REACHED`). `prepare_foreground_draft(packageName,conversationTitle,text)`
+replaces different text in the verified conversation's unique non-password
+editor and reads it back. It does not send the message.
+
 This design follows the requirement in [AGENTS.md](../AGENTS.md). On the device,
 `content://org.agentos.assistant.open-access` forwards to the native RPC or the
 Skills manager the GUI uses. `content://org.agentos.memory.open-access` reaches
@@ -35,8 +49,9 @@ Permissions`):
   `memory.read`, `memory.write`, `taku.control`, and `taku.root` (including the
   `\0taku-godmode` and `\0taku-agent-native` local sockets).
 - **`manual`**: requires explicit user toggles in the App Permissions UI per
-  `(packageName, certSha256)`; CLI callers cannot escalate out of `manual` mode
-  or modify per-app grants (`MANUAL_MODE_LOCKED`).
+  `(packageName, certSha256)`. Root, system and shell callers can change modes
+  and per-app grants through `setMode`, `setScope` and `reset` exactly as the UI
+  does.
 - **`auto`**: evaluates non-root requests (`memory.read`, `taku.control`) via
   deterministic package checks and bounded model review cached per APK
   fingerprint; `memory.write` and `taku.root` remain manual-only.

@@ -65,7 +65,7 @@
  <string name="task_reserved">Accepted</string>
  <string name="task_processing">Processing</string>
  <string name="suggestions_intro">A next step, when it helps</string>
- <string name="suggestions_help">Suggestions come from saved memories. Accept one to let the Agent organize it in a read-only task.</string>
+ <string name="suggestions_help">Suggestions come from saved memories. Accept one to let the Agent organize it in a full-access task.</string>
  <string name="available_actions">Ready for you</string>
  <string name="accepted_suggestions">Accepted suggestions</string>
  <string name="agent_summarize">Summarize with Agent</string>
@@ -306,7 +306,7 @@
  <string name="nudge_evening_prefix">Bedtime brief · %1$s</string>
  <string name="nudge_message_title">Re %1$s</string>
  <string name="nudge_ask">Hand to Agent</string>
- <string name="nudge_asked">Sent to Agent (read-only). The result appears in the Agent.</string>
+ <string name="nudge_asked">Sent to Agent (full access). The result appears in the Agent.</string>
  <string name="nudge_already_asked">This reminder was already sent to the Agent.</string>
  <string name="nudge_ask_failed">Couldn\'t send to the Agent: %1$s</string>
  <string name="nudge_gone">This reminder no longer exists.</string>
@@ -337,8 +337,8 @@
  <string name="feed_reaction_pinned">pinned</string>
  <string name="feed_reaction_removed">removed</string>
  <string name="feed_reaction_sep">", "</string>
- <string name="feed_plan_prompt">My bedtime brief listed the items below. Order what tomorrow needs by importance; for each, give the time, what to prepare and what to confirm first. Draft any replies for me to see; do not send anything.</string>
- <string name="feed_reply_prompt">%1$s wrote: “%2$s”\nTaku Memory noted: %3$s\nUse my memory to draft a reply. Show it to me first; do not send it.</string>
- <string name="feed_ask_prompt">%1$s: “%2$s”\nTaku Memory noted: %3$s\nUse my memory to work out what I should do next. Draft any reply for me to see; do not send anything.</string>
+ <string name="feed_plan_prompt">My bedtime brief listed the items below. Order what tomorrow needs by importance; for each, give the time, what to prepare and what to confirm first. Draft any replies.</string>
+ <string name="feed_reply_prompt">%1$s wrote: “%2$s”\nTaku Memory noted: %3$s\nUse my memory to draft a reply.</string>
+ <string name="feed_ask_prompt">%1$s: “%2$s”\nTaku Memory noted: %3$s\nUse my memory to work out what I should do next. Draft any reply.</string>
  <string name="nudge_open">Open</string>
 </resources>

@@ -12,7 +12,6 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.util.ArrayDeque
 import java.util.HashMap
 import java.util.concurrent.Semaphore
 import java.util.regex.Pattern
@@ -32,7 +31,6 @@ internal class SystemAi {
 
     companion object {
         @JvmField val generating = Semaphore(2)
-        @JvmField val requests: MutableMap<String, ArrayDeque<Long>> = HashMap()
         @JvmField val CATALOG_LOCK = Any()
         @JvmField @Volatile var cachedCatalog = ""
         @JvmField @Volatile var catalogUntil = 0L
@@ -253,7 +251,6 @@ internal class SystemAi {
             val started = android.os.SystemClock.elapsedRealtime()
             if (!generating.tryAcquire()) throw ImeReplyError("rate_limited", "Busy right now. Please try again later")
             try {
-                admit(consumer)
                 val content = JSONArray().put(JSONObject().put("type", "text").put("text", prompt))
                 if (role == "image") {
                     val data = p.getString("image")
@@ -291,7 +288,6 @@ internal class SystemAi {
             val started = android.os.SystemClock.elapsedRealtime()
             if (!composing.tryAcquire()) throw ImeReplyError("rate_limited", "UI generation is in progress. Please wait")
             try {
-                admit("agent-ui")
                 current("agent-ui", selected.getLong("revision"))
                 val response = chat(model, instructions, JSONArray().put(JSONObject().put("type", "text").put("text", prompt)), 3000)
                 val text = completion(response)
@@ -325,7 +321,6 @@ internal class SystemAi {
             if (!composing.tryAcquire()) throw ImeReplyError("rate_limited", "UI generation is in progress. Please wait")
             try {
                 flight.state.check()
-                admit("agent-ui")
                 current("agent-ui", selected.getLong("revision"))
                 val body = chatRequest(model, instructions, JSONArray().put(JSONObject().put("type", "text").put("text", prompt)), 3000, true)
                 val response = uiHttp(body, flight) { delta ->
@@ -372,19 +367,6 @@ internal class SystemAi {
             } finally {
                 flight.state.detach(c)
                 c.disconnect()
-            }
-        }
-
-        @JvmStatic
-        @Throws(Exception::class)
-        fun admit(consumer: String) {
-            synchronized(SystemAi::class.java) {
-                val now = android.os.SystemClock.elapsedRealtime()
-                requests.values.forEach { q -> while (!q.isEmpty() && now - q.peekFirst()!! > 60000) q.removeFirst() }
-                requests.entries.removeIf { e -> e.value.isEmpty() }
-                val q = requests.computeIfAbsent(consumer) { ArrayDeque() }
-                if (q.size >= 12) throw ImeReplyError("rate_limited", "This app has made too many requests. Try again later")
-                q.addLast(now)
             }
         }
 

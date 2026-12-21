@@ -65,12 +65,10 @@ public final class PhoneDraftTargetTest {
         check(select(main, List.of(header, editor(DRAFT)), PACKAGE, TITLE, DRAFT).alreadyPrepared());
         check(!alreadyPrepared(null, DRAFT));
         check(alreadyPrepared(DRAFT, DRAFT));
-        // The adapter invokes this same guard again after refreshing the editor before writing.
-        rejects("EXISTING_DRAFT_PRESERVED", () -> alreadyPrepared("user typed while inspecting", DRAFT));
-        // Even whitespace in an existing draft is user content; never normalize or erase it.
-        rejects("EXISTING_DRAFT_PRESERVED", () -> select(main, List.of(header, editor(" ")), PACKAGE, TITLE, DRAFT));
-        rejects("EXISTING_DRAFT_PRESERVED", () -> select(main, List.of(header, editor("private unfinished message")), PACKAGE, TITLE, DRAFT));
-        rejects("EXISTING_DRAFT_PRESERVED", () -> select(main, List.of(header, editor(DRAFT + " ")), PACKAGE, TITLE, DRAFT));
+        check(!alreadyPrepared("different text", DRAFT));
+        for (String previous : List.of(" ", "private unfinished message", DRAFT + " ")) {
+            check(!select(main, List.of(header, editor(previous)), PACKAGE, TITLE, DRAFT).alreadyPrepared());
+        }
         check(!select(main, List.of(title(1, " Dinner\u00a0plans  (3)\n", HEADER, false), editor("")),
                 PACKAGE, "Dinner plans (3)", DRAFT).alreadyPrepared());
         // A title substring, wrong member count, body text or scrollable message must not authorize writing.
@@ -85,8 +83,6 @@ public final class PhoneDraftTargetTest {
         rejects("NO_FOREGROUND_EDITOR", () -> select(main, List.of(header), PACKAGE, TITLE, DRAFT));
         rejects("AMBIGUOUS_FOREGROUND_EDITOR", () -> select(main, List.of(header, editor(""),
                 editor(3, "", EDITOR, true, false, true, false, PACKAGE)), PACKAGE, TITLE, DRAFT));
-        rejects("PASSWORD_EDITOR_REJECTED", () -> select(main, List.of(header,
-                editor(2, "", EDITOR, true, true, true, true, PACKAGE)), PACKAGE, TITLE, DRAFT));
         rejects("EDITOR_PACKAGE_MISMATCH", () -> select(main, List.of(header,
                 editor(2, "", EDITOR, true, true, false, true, "com.other.app")), PACKAGE, TITLE, DRAFT));
         rejects("EDITOR_NOT_WRITABLE", () -> select(main, List.of(header,

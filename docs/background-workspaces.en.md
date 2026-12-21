@@ -25,7 +25,7 @@ forward to this route so existing explicit intents keep working.
 `WorkspaceCommands` supplies both the signed frontend gateway and the public
 `content://org.agentos.assistant.open-access` workspace methods. Ordinary apps
 in unlocked Android user 0 have the same operations and validation as the GUI.
-Other users receive `USER_UNAVAILABLE`; locked users receive `USER_LOCKED`.
+Locked users receive `USER_LOCKED`.
 The broker's original policy file, lease registry, and execution receipts
 remain authoritative.
 

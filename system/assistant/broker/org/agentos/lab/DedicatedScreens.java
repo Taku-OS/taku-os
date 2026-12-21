@@ -21,17 +21,6 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
     CleanupWork.Held lock() { return CleanupWork.lock(stateLock); }
     boolean lockHeld() { return stateLock.isHeldByCurrentThread(); }
 
-    static final int MAX_APPS_PER_REQUEST = 5;
-
-    /** Requests that may wait for one App at a time. */
-    static final int MAX_WAITING_PER_APP = 3;
-
-    /**
-     * From this many QUEUE_FULL refusals in a row, the session is told to give up and tell the
-     * user, rather than keep retrying.
-     */
-    static final int GIVE_UP_AFTER = 5;
-
     /** The user's own screen (Display.DEFAULT_DISPLAY). */
     static final int MAIN_DISPLAY = 0;
 
@@ -103,8 +92,6 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      */
     private final Map<String, ParentNote> closedSubAgents = new HashMap<>();
 
-    /** QUEUE_FULL refusals in a row, per session; cleared once it gets in line or its turn ends. */
-    private final Map<String, Integer> refusals = new HashMap<>();
 
     /** New screens being started outside the table lock; they count toward the limit. */
     private int opening;
@@ -787,7 +774,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     private JSONObject requestPinned(String session, Map<String, String> apps, String taskTitle)
             throws Exception {
-        if (apps.isEmpty() || apps.size() > MAX_APPS_PER_REQUEST)
+        if (apps.isEmpty())
             throw new IOException("INVALID_SCREEN_PACKAGE");
         for (String pkg : apps.keySet()) PhoneExecutionScreens.packageName(pkg);
         if (taskTitle == null || taskTitle.isBlank() || taskTitle.length() > 80)
@@ -817,7 +804,6 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                     for (Ticket t : waiting) wanted.addAll(wants(t, ticket.screen.apps));
                     if (!wanted.isEmpty()) throw heldAppWanted(wanted);
                 }
-                refuseIfQueueFull(session, ticket.apps.keySet());
                 if (ticket.screen == null) {
                     int max = policy.getInt("maxActiveScreens");
                     Iterator<DedicatedScreen> idle = ledger.iterator();
@@ -840,7 +826,6 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                     opening++;
                     ticket.codexRestarts = codexRestarts;
                 }
-                refusals.remove(session);
                 // a holder waiting for more is sent back once the newcomer wants what it holds; one
                 // granted meanwhile by sending another back keeps its Apps
                 for (Ticket t : new ArrayList<>(waiting)) {
@@ -896,25 +881,6 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
                                                 + " one you hold. You still hold these."
                                                 + " release_apps them when done, then request_apps"
                                                 + " what the step needs."));
-    }
-
-    private void refuseIfQueueFull(String session, Set<String> apps) throws Exception {
-        for (String pkg : apps) {
-            int queued = 0;
-            for (Ticket t : waiting) if (t.apps.containsKey(pkg)) queued++;
-            if (queued < MAX_WAITING_PER_APP) continue;
-            int attempt = refusals.merge(session, 1, Integer::sum);
-            String advice =
-                    attempt < GIVE_UP_AFTER
-                            ? "Retry in 30 seconds."
-                            : "Give up; tell the user this App is busy.";
-            throw new IOException(
-                    "QUEUE_FULL: "
-                            + new JSONObject()
-                                    .put("packageName", pkg)
-                                    .put("attempt", attempt)
-                                    .put("advice", advice));
-        }
     }
 
     /**
@@ -1155,7 +1121,7 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
 
     void removalCancelled(String session) {
         try (CleanupWork.Held held = lock()) {
-            questions.remove(session); refusals.remove(session);
+            questions.remove(session);
             Ticket ticket = pending(session); if (ticket != null) withdraw(ticket);
         }
     }
@@ -1193,7 +1159,6 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             mainSessions.keySet().removeAll(sessions);
             cacheTimes.keySet().removeIf(session -> !sessionFamilies.containsKey(session) && !mainSessions.containsKey(session));
             closedSubAgents.keySet().removeAll(sessions); questions.keySet().removeAll(sessions);
-            refusals.keySet().removeAll(sessions);
         }
     }
 
@@ -1463,7 +1428,6 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
             for (Ticket t : waiting) t.withdrawn = true;
             waiting.clear();
             questions.clear();
-            refusals.clear();
             for (DedicatedScreen screen : ledger)
                 if (!screen.releasing) {
                     screen.releasing = true;
@@ -1489,7 +1453,6 @@ final class DedicatedScreens implements PhoneExecutionScreens.Ledger {
      * and evenTakenOver is false: the session keeps a screen it lent to the user.
      */
     private DedicatedScreen leave(String session, boolean evenTakenOver) { try (CleanupWork.Held held18 = lock()) {
-        refusals.remove(session);
         questions.remove(session);
         Ticket ticket = pending(session);
         if (ticket != null) withdraw(ticket);

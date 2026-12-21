@@ -31,7 +31,7 @@ The host uses the platform development test signature to call the existing Surfa
 | --- | --- |
 | `contract/`, `client/` | Exportable data contract and optional Messenger client, without the host implementation |
 | `RegistryStore` | Atomic persistence of authorization, policy revisions, activity records, and last successful publication time |
-| `SettledObserver` | Bounded metadata records, settling timers, deduplication, cooldown, and deterministic latest-N selection |
+| `SettledObserver` | Bounded metadata records, settling timers, deduplication, cooldown for non-platform producers, and deterministic latest-N selection |
 | `HostRuntime` | Binder identity, protocol validation, authorization gates, candidate invalidation, and Surfaces bridge |
 | `ProactivityActivity`, `ProactivityUi` | User operations inside the host and native UI |
 | `OverviewStats`, `OverviewCharts` | Read-only aggregation and charts from the existing registry/trace, without additional collection or analytics libraries |

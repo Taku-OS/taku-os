@@ -1,2 +1,2 @@
 package android.os;
-public final class UserManager { public boolean isUserUnlocked() {return true;} }
+public final class UserManager { public static boolean unlocked=true; public boolean isUserUnlocked() {return unlocked;} }

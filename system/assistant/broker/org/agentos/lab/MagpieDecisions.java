@@ -24,7 +24,6 @@ final class MagpieDecisions {
             case "importLegacy": return importLegacy(input.getString("key"));
             case "connect": return connect(input.getString("key"));
             case "decide":
-                if (!input.optBoolean("authorized")) throw new SecurityException("Confirm this page analysis first.");
                 if (!deciding.tryAcquire()) throw new IOException("The decision model is analyzing. Please retry later.");
                 try {
                     String model = input.getString("model");

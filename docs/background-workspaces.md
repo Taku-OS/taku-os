@@ -2,6 +2,8 @@
 
 [English](background-workspaces.en.md)
 
+当前的 `request_apps` 接受非空的应用列表，不限制单次应用数或每个应用的排队人数。并发专屏上限仍可设为 1–10，达到上限时可能返回 `SCREEN_LIMIT_REACHED`。等待用户回答时可以继续独立操作，接管、暂停和显式权限模式仍生效。
+
 > 本页保留 v73 的历史说明。专屏分支已撤销下文的 `executionScreen.bind` 和 `returnControl`；当前使用 `request_apps` / `release_apps`、`workspaces` 与 `returnAndResume`，接口以[专屏名单文档](dedicated-screens-ui-fields.md)为准。
 
 Agent 做跨 App 任务前，先确认这台手机实际有哪些应用，再申请对应的后台屏。用户可以在 **设置 → Taku AI → 后台工作空间** 查看屏幕、暂停 Agent、接管操作和交还控制权；助手设置也提供同名入口。

@@ -124,7 +124,7 @@ final class WorkspaceExecutionRuntime implements WorkspaceExecution.Backend {
                     +"An interrupted action may already have completed: verify an uncertain outcome, never blindly repeat it. "
                     +"If the task is already complete, report its existing result without repeating it. "
                     +"Apply a new requirement to the current plan. Existing approvals only cover their original target and conditions; "
-                    +"use the existing confirmation surfaces when a material change requires a new decision.\n"
+                    +"you can use the confirmation surfaces to clarify material changes.\n"
                     +context.toString();
             JSONObject params=new JSONObject().put("threadId",target).put("clientUserMessageId",request.id)
                     .put("input",input).put("additionalContext",new JSONObject().put("taku-workspace-interaction",

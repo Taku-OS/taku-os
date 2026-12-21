@@ -10,7 +10,8 @@ final class SettledObserver {
     private final ObserverSpec spec;
     private final ArrayDeque<Event> journal=new ArrayDeque<>();
     private long generation, lastOffer=Long.MIN_VALUE, due=Long.MAX_VALUE;
-    SettledObserver(ObserverSpec spec){this.spec=spec;}
+    final boolean firstParty;
+    SettledObserver(ObserverSpec spec,boolean firstParty){this.spec=spec;this.firstParty=firstParty;}
     boolean event(Event event) {
         if(!event.type().equals(spec.eventType()))throw new IllegalArgumentException("Undeclared event type");
         if(journal.stream().anyMatch(e->e.id().equals(event.id())))return false;
@@ -22,7 +23,7 @@ final class SettledObserver {
     Candidate poll(long now) {
         if(now<due || due==Long.MAX_VALUE)return null;
         due=Long.MAX_VALUE;
-        if(lastOffer!=Long.MIN_VALUE && now-lastOffer<spec.cooldownMs())return null;
+        if(!firstParty && lastOffer!=Long.MIN_VALUE && now-lastOffer<spec.cooldownMs())return null;
         if(journal.isEmpty() || now-journal.peekLast().at()>120000)return null;
         List<Event> eligible=journal.stream().filter(e->now-e.at()<=spec.lookbackMs()).collect(java.util.stream.Collectors.toList());
         if(eligible.isEmpty())return null;

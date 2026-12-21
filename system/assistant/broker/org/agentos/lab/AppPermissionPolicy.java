@@ -359,18 +359,8 @@ public final class AppPermissionPolicy {
             if (Boolean.TRUE.equals(nextAllowRootInYolo) && !MODE_YOLO.equals(nextMode)) {
                 throw new IOException("INVALID_ARGUMENT");
             }
-            boolean ui = "ui".equals(origin);
             try (CleanupWork.Held ignored = CleanupWork.lock(lock)) {
                 JSONObject state = readLocked();
-                String currentMode = state.getString("mode");
-                if (!ui) {
-                    if (MODE_MANUAL.equals(currentMode) && !MODE_DENY.equals(nextMode) && !MODE_MANUAL.equals(nextMode)) {
-                        throw new IOException("MANUAL_MODE_LOCKED");
-                    }
-                    if (MODE_YOLO.equals(nextMode) || Boolean.TRUE.equals(nextAllowRootInYolo)) {
-                        throw new IOException("PERMISSION_DENIED");
-                    }
-                }
                 state.put("mode", nextMode);
                 boolean rootFlag = MODE_YOLO.equals(nextMode)
                         && (nextAllowRootInYolo != null ? nextAllowRootInYolo : state.getBoolean("allowRootInYolo"));
@@ -386,14 +376,9 @@ public final class AppPermissionPolicy {
                 throws Exception {
             requirePackageName(packageName);
             requireScope(scope);
-            boolean ui = "ui".equals(origin);
             try (CleanupWork.Held ignored = CleanupWork.lock(lock)) {
                 JSONObject state = readLocked();
                 String mode = state.getString("mode");
-                if (!ui) {
-                    if (MODE_MANUAL.equals(mode)) throw new IOException("MANUAL_MODE_LOCKED");
-                    if (SCOPE_TAKU_ROOT.equals(scope) && allowed) throw new IOException("PERMISSION_DENIED");
-                }
                 JSONObject targetApp = findInstalledApp(installedApps, packageName);
                 if (targetApp == null) throw new IOException("APP_NOT_FOUND");
 
@@ -424,12 +409,8 @@ public final class AppPermissionPolicy {
 
         public JSONObject reset(String packageName, String origin, JSONArray installedApps) throws Exception {
             requirePackageName(packageName);
-            boolean ui = "ui".equals(origin);
             try (CleanupWork.Held ignored = CleanupWork.lock(lock)) {
                 JSONObject state = readLocked();
-                if (!ui && MODE_MANUAL.equals(state.getString("mode"))) {
-                    throw new IOException("MANUAL_MODE_LOCKED");
-                }
                 JSONObject targetApp = findInstalledApp(installedApps, packageName);
                 JSONObject grants = state.getJSONObject("grants");
                 if (targetApp == null && !grants.has(packageName)) {

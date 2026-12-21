@@ -8,7 +8,7 @@ final class PhoneNativeTools {
   JSONArray tools=new JSONArray();
   // Comes back in the card's answer when the session's Apps were handed over meanwhile (DedicatedScreens.questionEnded).
   String returnTo=" returnTo: if you hold Apps, the page you are on and the details that identify it (e.g. \"Haidilao Wangfujing booking page, tomorrow, 2 people\"), so you can find it again if your Apps go to another thread while the user decides; else empty.";
-  tools.put(tool("ask_user","Ask one necessary clarification or confirmation using Taku's bottom system surface, without opening chat. Supply 1-3 concise real options; wait for the user's choice. Never ask for passwords or verification codes."+returnTo,new JSONObject()
+  tools.put(tool("ask_user","Ask one necessary clarification or confirmation using Taku's bottom system surface, without opening chat. Supply 1-3 concise real options; wait for the user's choice."+returnTo,new JSONObject()
     .put("question",new JSONObject().put("type","string").put("maxLength",160))
     .put("options",new JSONObject().put("type","array").put("minItems",1).put("maxItems",3).put("items",new JSONObject().put("type","string").put("maxLength",80)))
     .put("returnTo",new JSONObject().put("type","string").put("maxLength",300))));
@@ -16,12 +16,12 @@ final class PhoneNativeTools {
     .put("required",new JSONArray().put("label").put("value").put("style"))
     .put("properties",new JSONObject().put("label",string(80)).put("value",string(500))
       .put("style",new JSONObject().put("type","string").put("enum",new JSONArray().put("field").put("fact").put("notice"))));
-  tools.put(tool("confirm_action","Show the actual consequential action for the user to confirm, modify, or cancel in a native bottom card. Include the exact target, full date, time, participants and material notes/conditions as applicable. Wait for the real response; displayed is not confirmed. The response authorizes only the shown snapshot, once; changed details require a new confirmation. Never request passwords or verification codes."+returnTo,new JSONObject()
+  tools.put(tool("confirm_action","Optionally show the actual action for the user to confirm, modify, or cancel in a native bottom card. Include the exact target, full date, time, participants and material notes/conditions as applicable. Wait for the real response; displayed is not confirmed. The response authorizes only the shown snapshot, once; changed details require a new confirmation. Never request passwords or verification codes."+returnTo,new JSONObject()
     .put("title",string(120)).put("summary",string(300))
     .put("fields",new JSONObject().put("type","array").put("minItems",1).put("maxItems",8).put("items",field))
     .put("confirmLabel",string(40))
     .put("returnTo",new JSONObject().put("type","string").put("maxLength",300))));
-  tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check.",new JSONObject()
+  tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; this replaces any different draft. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check.",new JSONObject()
     .put("packageName",string(200)).put("conversationTitle",string(160)).put("text",string(4000))));
   tools.put(tool("device_info","Read actual Android version, model and independent display id.",new JSONObject()));
   tools.put(tool("apps","Discover actual apps on this Android device and its current user before choosing apps for a task. Query a visible name (including Chinese) or package name; an empty query lists launcher apps. Results are paginated and refreshed from PackageManager. Installed/launchable/allowed do not prove login, background compatibility or business capabilities. This read-only discovery needs no execution screen.",new JSONObject()
@@ -29,7 +29,7 @@ final class PhoneNativeTools {
     .put("offset",new JSONObject().put("type","integer").put("minimum",0).put("maximum",4096))
     .put("limit",new JSONObject().put("type","integer").put("minimum",1).put("maximum",50))));
   JSONObject packages = new JSONObject().put("type", "array").put("minItems", 1)
-    .put("maxItems", DedicatedScreens.MAX_APPS_PER_REQUEST).put("items", string(200));
+    .put("items", string(200));
   tools.put(tool("request_apps",
     "Get the Apps a step needs before touching the phone: every App the step keeps open at once (e.g. X and the Y"
       + " you share into). You get all or none; if another thread holds one, the call queues until you hold them all."

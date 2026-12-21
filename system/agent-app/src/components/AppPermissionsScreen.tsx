@@ -25,7 +25,6 @@ type Operation =
   | {kind: 'scope'; packageName: string; scope: PermissionScope; allowed: boolean}
   | {kind: 'reset'; packageName: string};
 type Failure = {code: PermissionErrorCode; message: string};
-type Confirmation = {kind: 'yolo'} | {kind: 'rootAll'} | {kind: 'root'; packageName: string; label: string};
 type TypeFor = (role: TypeRole, content?: string) => ReturnType<typeof typography>;
 
 const DEFAULT_POLL_MS = 5000;
@@ -122,7 +121,6 @@ export function AppPermissionsScreen({repository, pollMs = DEFAULT_POLL_MS, now 
   // The selected app outlives `sheetOpen` so the sheet keeps its content while it slides out.
   const [selected, setSelected] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [gate] = useState(createSnapshotGate);
   const mounted = useRef(true), reading = useRef(false), mutating = useRef(false);
   // An inline `now` must not change `load`'s identity, which would restart polling on every render.
@@ -217,13 +215,12 @@ export function AppPermissionsScreen({repository, pollMs = DEFAULT_POLL_MS, now 
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (confirmation) setConfirmation(null);
-      else if (sheetVisible) setSheetOpen(false);
+      if (sheetVisible) setSheetOpen(false);
       else exit();
       return true;
     });
     return () => subscription.remove();
-  }, [confirmation, exit, sheetVisible]);
+  }, [exit, sheetVisible]);
   const busy = pending !== null;
   const openApp = (packageName: string) => {
     setSelected(packageName);
@@ -234,27 +231,16 @@ export function AppPermissionsScreen({repository, pollMs = DEFAULT_POLL_MS, now 
 
   const chooseMode = (mode: PermissionMode) => {
     if (!snapshot || busy || snapshot.mode === mode) return;
-    if (mode === 'yolo') setConfirmation({kind: 'yolo'});
-    else void run({kind: 'mode', ...modeChange(mode)});
+    void run({kind: 'mode', ...modeChange(mode)});
   };
   const toggleRootForAll = () => {
     if (!snapshot || busy) return;
-    if (snapshot.allowRootInYolo) void run({kind: 'mode', mode: 'yolo', allowRootInYolo: false});
-    else setConfirmation({kind: 'rootAll'});
+    void run({kind: 'mode', mode: 'yolo', allowRootInYolo: !snapshot.allowRootInYolo});
   };
   const toggleScope = (app: ManagedAppEntry, scope: PermissionScope) => {
     if (!snapshot || busy || !scopeEditable(snapshot, scope)) return;
     const allowed = !app.effectiveScopes[scope];
-    if (scope === 'taku.root' && allowed) setConfirmation({kind: 'root', packageName: app.packageName, label: app.label});
-    else void run({kind: 'scope', packageName: app.packageName, scope, allowed});
-  };
-  const confirm = () => {
-    const request = confirmation;
-    setConfirmation(null);
-    if (!request) return;
-    if (request.kind === 'yolo') void run({kind: 'mode', ...modeChange('yolo')});
-    else if (request.kind === 'rootAll') void run({kind: 'mode', mode: 'yolo', allowRootInYolo: true});
-    else void run({kind: 'scope', packageName: request.packageName, scope: 'taku.root', allowed: true});
+    void run({kind: 'scope', packageName: app.packageName, scope, allowed});
   };
 
   const header = <View style={styles.header}>
@@ -438,11 +424,6 @@ export function AppPermissionsScreen({repository, pollMs = DEFAULT_POLL_MS, now 
     </ScrollView>
   </View>;
 
-  const confirmCopy = confirmation?.kind === 'root'
-    ? {title: t('confirmRootTitle', {app: confirmation.label}), body: t('confirmRootBody', {app: confirmation.label}), action: t('confirmRootAction')}
-    : confirmation?.kind === 'rootAll' ? {title: t('confirmRootAllTitle'), body: t('confirmRootAllBody'), action: t('confirmRootAllAction')}
-      : {title: t('confirmYoloTitle'), body: t('confirmYoloBody'), action: t('confirmYoloAction')};
-
   return <SafeAreaView style={styles.screen} edges={['top', 'bottom']}>
     {header}
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
@@ -461,18 +442,6 @@ export function AppPermissionsScreen({repository, pollMs = DEFAULT_POLL_MS, now 
       <View style={styles.overlay}>
         <Pressable style={styles.flex} accessibilityRole="button" accessibilityLabel={t('close')} onPress={closeSheet}/>
         {sheet}
-      </View>
-    </Modal>
-    <Modal visible={confirmation !== null} transparent animationType="fade" onRequestClose={() => setConfirmation(null)} statusBarTranslucent>
-      <View style={[styles.overlay, styles.dialogOverlay]}>
-        <View style={styles.dialog} accessibilityViewIsModal>
-          <Text accessibilityRole="header" style={type('context')}>{confirmCopy.title}</Text>
-          <Text style={[type('body'), styles.secondary]}>{confirmCopy.body}</Text>
-          <View style={styles.dialogActions}>
-            <View style={styles.flex}><Button label={t('cancel')} onPress={() => setConfirmation(null)} type={type}/></View>
-            <View style={styles.flex}><Button label={confirmCopy.action} tone="danger" onPress={confirm} type={type}/></View>
-          </View>
-        </View>
       </View>
     </Modal>
   </SafeAreaView>;

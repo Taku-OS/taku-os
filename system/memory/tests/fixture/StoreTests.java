@@ -299,7 +299,7 @@ public final class StoreTests extends Instrumentation {
   check(brief.expires==FeedCards.expiresTomorrow(now)&&brief.expires>now,"a described brief is cleared after tomorrow");
   FeedCards.Ask chat=FeedCards.describeMessage(c,"小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？",true,"com.tencent.mm",now);
   check(chat.prompt.contains("明晚一起吃个饭吧？")&&chat.prompt.contains("已答应婷婷")&&chat.prompt.contains(c.getString(R.string.feed_conflict))&&chat.prompt.contains(c.getString(R.string.feed_from,"小雨")),"the message description quotes the message, what memory said and the clash tag");
-  check(chat.actions.keys().next().equals("open")&&chat.actions.getJSONObject("go").getJSONObject("intent").getString("prompt").equals(c.getString(R.string.feed_reply_prompt,"小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？")),"secondary button first; the hand-off still says never send");
+  check(chat.actions.keys().next().equals("open")&&chat.actions.getJSONObject("go").getJSONObject("intent").getString("prompt").equals(c.getString(R.string.feed_reply_prompt,"小雨","明晚一起吃个饭吧？","明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？")),"secondary button first; the hand-off preserves the localized prompt");
   check(chat.expires==now+24L*3600000L,"a described message card is cleared after a day");
   check(chat.prompt.contains(c.getString(R.string.feed_describe_tree_message))&&(chat.prompt.contains("：明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？")||chat.prompt.contains(": 明晚 19:00 已答应婷婷在西村日料吃饭，还要带伞还她；可以问小雨改天吗？")),"the message description gives the element tree and uses what Taku says as the summary");
   FeedCards.Ask quiet=FeedCards.describeMessage(c,"驿站","您的包裹已到小区驿站","明晚 21:00 前取表哥寄的请柬。",false,"",now);

@@ -71,21 +71,21 @@ final class AppPermissionCatalog {
     }
 
     /**
-     * Fast-path check for first-party / system / shell callers (0 socket I/O).
-     * Ordinary platform-signed UI apps receive `memory.read`, `memory.write`, and `taku.control`,
-     * while `taku.root` among ordinary-UID platform apps is granted only to `org.taku.plugins.ui`.
+     * The one trusted-caller definition: root, system, shell, and platform-signed components.
+     * Packages sharing a UID share a signing certificate, so any one of them decides.
      */
-    static boolean isTrustedSubject(Context context, int targetUid, String scope) {
-        if (isSystemOrShellUid(targetUid)) return true;
+    static boolean isTrustedCaller(Context context, int uid) {
+        if (isSystemOrShellUid(uid)) return true;
         PackageManager pm = context.getPackageManager();
-        String[] pkgs = pm.getPackagesForUid(targetUid);
-        if (pkgs == null || pkgs.length != 1) return false;
-        String pkg = pkgs[0];
-        if (!isPlatformSigned(pm, pkg)) return false;
-        if (SCOPE_TAKU_ROOT.equals(scope)) {
-            return "org.taku.plugins.ui".equals(pkg);
-        }
-        return true;
+        String[] pkgs = pm.getPackagesForUid(uid);
+        if (pkgs == null) return false;
+        for (String pkg : pkgs) if (isPlatformSigned(pm, pkg)) return true;
+        return false;
+    }
+
+    /** Fast-path check (0 socket I/O): trusted callers hold every scope, `taku.root` included. */
+    static boolean isTrustedSubject(Context context, int targetUid, String scope) {
+        return isTrustedCaller(context, targetUid);
     }
 
     static JSONObject inspectSingleUid(Context context, int uid) throws Exception {

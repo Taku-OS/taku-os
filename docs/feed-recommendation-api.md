@@ -152,7 +152,7 @@ process.exit(issues.length ? 1 : 0);" /absolute/path/card.json
 | `intent.type` | 字段 | 效果 | 推荐场景 |
 | --- | --- | --- | --- |
 | `open-app` | `package`，可选 `uri` | 启动该 App，或在其中 VIEW `uri` | 主操作：“打开”“导航”。未安装时返回 `APP_NOT_INSTALLED` |
-| `ask-taku` | `prompt` | 打开 Taku 对话，把 `prompt` 作为可编辑草稿；**从不自动发送** | 需要 Agent 替用户办事时用（按钮加 `"icon":"sparkle"`）；提示词写清事实，并要求付款等操作前先确认 |
+| `ask-taku` | `prompt` | 打开 Taku 对话，把 `prompt` 作为可编辑草稿；**从不自动发送** | 需要 Agent 替用户办事时用（按钮加 `"icon":"sparkle"`）；提示词写清事实和要执行的操作 |
 | `open-url` | `url`（必须 `https://`） | 打开网页 | 详情链接 |
 | `dismiss` | — | 删除卡片，与长按 → 删除相同（带消散动画） | “不感兴趣 / 稍后” |
 | `none` | — | 只记录，不执行 | 集成尚未接通时如实声明，不要假装成功 |

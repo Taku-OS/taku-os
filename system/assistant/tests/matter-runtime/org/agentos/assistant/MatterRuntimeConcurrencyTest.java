@@ -282,7 +282,7 @@ public final class MatterRuntimeConcurrencyTest {
         f.store.put("occurrences",occurrenceId,new JSONObject().put("id",occurrenceId).put("ruleId",ruleId).put("matterId",matter).put("requestId",request)
                 .put("payload",rule).put("createdAt",System.currentTimeMillis()).put("expectedAt",System.currentTimeMillis()).put("state","claimed").put("terminal",false));
         CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);AtomicInteger publishes=new AtomicInteger();
-        f.runtime.setSubmit(input->{check(!Thread.holdsLock(f.runtime),"Scheduled Submit held the runtime monitor");publishes.incrementAndGet();entered.countDown();await(release);return new JSONObject().put("requestId",request).put("state","notSent");});
+        f.runtime.setSubmit(input->{check(!input.has("requireConfirmation"),"Schedule forced confirmation mode");check(!Thread.holdsLock(f.runtime),"Scheduled Submit held the runtime monitor");publishes.incrementAndGet();entered.countDown();await(release);return new JSONObject().put("requestId",request).put("state","notSent");});
         f.io.take().run(); // Recovery queues a claimed occurrence after committing its scan.
         FutureTask<Void> delivery=fork(()->{f.io.take().run();return null;});await(entered);
         check(f.store.get("commands",request).getJSONObject("receipt").getString("state").equals("deliveryUnknown"),"Schedule has no durable command reservation");
@@ -669,7 +669,14 @@ public final class MatterRuntimeConcurrencyTest {
         rejects("PANEL_UPDATE_PENDING",()->f.panels.call("pin",new JSONObject().put("source",primarySource(reply)).put("requestId",id("candidate-pin"))));
         terminal(task,"turn-main","completed",new JSONArray().put(candidate(reply)),reply,null);f.runtime.unwatch("card-state",listener);
         android.app.KeyguardManager.locked=true;
-        try {f.runtime.taskChanged(task);rejects("DEVICE_LOCKED",()->f.panels.call("get",new JSONObject().put("panelId",panelId)));}
+        try {
+            f.runtime.taskChanged(task);
+            JSONObject input=new JSONObject().put("panelId",panelId);
+            check(f.panels.call("get",input).getJSONObject("panel").getLong("sourceVersion")==1,"Panel available after relock");
+            android.os.UserManager.unlocked=false;
+            try {rejects("USER_LOCKED",()->f.panels.call("get",input));}
+            finally {android.os.UserManager.unlocked=true;}
+        }
         finally {android.app.KeyguardManager.locked=false;}
         JSONObject detail=f.panels.call("get",new JSONObject().put("panelId",panelId)),published=detail.getJSONObject("panel");
         check(published.getString("matterId").equals(THREAD+"/replacement")&&published.getLong("sourceVersion")==1&&published.getString("title").equals(panel.getString("title"))&&published.getLong("position")==panel.getLong("position"),"Publication changed identity or metadata instead of replacing the source");

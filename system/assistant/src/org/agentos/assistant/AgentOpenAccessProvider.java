@@ -62,7 +62,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             return out;
         }
         if (method.equals("workspaces/list") || method.equals("workspaces/configure") || method.equals("workspaces/release")) {
-            if (caller != 0 && caller != android.os.Process.SYSTEM_UID && caller != android.os.Process.SHELL_UID) {
+            if (!AppPermissionCatalog.isTrustedCaller(ctx, caller)) {
                 out.putString("result", error("WORKSPACE_PERMISSION_DENIED").toString());
                 return out;
             }
@@ -75,8 +75,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             }
         }
         int callerPid = Binder.getCallingPid();
-        // The on-device Agent, as opposed to a third-party app holding a granted scope.
-        boolean agent = caller == 0 || caller == android.os.Process.SYSTEM_UID || caller == android.os.Process.SHELL_UID;
+        // A trusted caller (the on-device Agent, shell, platform-signed components), as opposed
+        // to a third-party app holding a granted scope.
+        boolean agent = AppPermissionCatalog.isTrustedCaller(ctx, caller);
         boolean composer = method.startsWith("composer/") && !AgentGatewayProtocol.COMPOSER_IMPORT.equals(method);
         Context context = getContext();
         if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||

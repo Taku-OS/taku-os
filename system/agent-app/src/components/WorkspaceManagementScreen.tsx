@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Alert, AppState, BackHandler, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, useColorScheme, View} from 'react-native';
+import {ActivityIndicator, AppState, BackHandler, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, useColorScheme, View} from 'react-native';
 import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {StatusBar} from 'expo-status-bar';
@@ -155,17 +155,12 @@ function WorkspaceManagementScreen({initialLease, invalidLease}: {initialLease: 
   const closeWorkspace = () => {
     if (!screen) return;
     const lease = workspaceLease(screen)!;
-    Alert.alert(t('closeTitle'), t('closeCopy'), [
-      {text: t('cancel'), style: 'cancel'},
-      {text: t('close'), style: 'destructive', onPress: () => {
-        void run<{opened?: boolean; returnError?: string}>('workspaces/release', {...lease, returnToThread: true}).then(result => {
-          if (result && mounted.current) {
-            setSelected(null);
-            setNotice(result.returnError ? 'returnFailed' : 'closed');
-          }
-        });
-      }},
-    ]);
+    void run<{opened?: boolean; returnError?: string}>('workspaces/release', {...lease, returnToThread: true}).then(result => {
+      if (result && mounted.current) {
+        setSelected(null);
+        setNotice(result.returnError ? 'returnFailed' : 'closed');
+      }
+    });
   };
   const chooseApps = async () => {
     const result = await run<WorkspaceApps>('workspaces/apps');

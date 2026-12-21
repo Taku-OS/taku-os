@@ -107,9 +107,9 @@ public final class AppPermissionProvider extends ContentProvider {
             }
         }
 
-        // CLI management endpoints: strictly restricted to root / system / adb shell.
-        if (!AppPermissionCatalog.isSystemOrShellUid(callerUid)) {
-            out.putString("result", errorJson("PERMISSION_DENIED", "App permission CLI requires shell or system"));
+        // Management endpoints: trusted callers only (root / system / adb shell / platform-signed).
+        if (!AppPermissionCatalog.isTrustedCaller(context, callerUid)) {
+            out.putString("result", errorJson("PERMISSION_DENIED", "App permission management requires a trusted caller"));
             return out;
         }
         long token = Binder.clearCallingIdentity();

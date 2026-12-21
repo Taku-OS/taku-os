@@ -132,7 +132,7 @@ With the 22-day graph rebuilt by the 0.12.0 organizer: things with an act-by day
 - **The user card uses them** (`Recall.dueSoon`): an item with `due` enters "the next two days" by that day, marked "before … (itself on …)"; the stake is shown and wins when the list is full; up to a few "↳ think of together" lines follow.
 - **Clashes are marked locally** (`Proactive.slot`): when a notification asks about a time slot that overlaps a plan already on that day, the line goes to the model as "possible clash" for it to confirm.
 - **Changes reach the bedtime brief** (`Recall.changes`): things that moved, were cancelled or done during the last day are listed as "changed today".
-- **Hand to Agent** (`NudgeAction`, Broker `nudgeTask`): reminders in the notification and on the Suggestions page offer "Hand to Agent". The Broker reads the reminder and the background it was written from back from the memory service and queues one read-only task on the existing Agent (verify, suggest what to do, draft a reply without sending); a reminder is handed over once, after which the card shows the result. The nudges table gains `context` and `task` columns on first open.
+- **Hand to Agent** (`NudgeAction`, Broker `nudgeTask`): reminders in the notification and on the Suggestions page offer "Hand to Agent". The Broker reads the reminder and the background it was written from back from the memory service and queues one full-mode task on the existing Agent (verify, suggest what to do, draft a reply); a reminder is handed over once, after which the card shows the result. The nudges table gains `context` and `task` columns on first open.
 - **Debug builds**: `maintain` accepts `graphOnly`; `configure` accepts `agendaFields` to compare cards with and without the three fields.
 
 With the graph rebuilt by the current organizer on the 22-day synthetic timeline, the card has the item for 74 of 80 marked moments (71 without the fields); the bedtime brief mentions 62 and 62 of 70 evening moments (59 in 0.10.0, 54 without the fields); replaying 195 notifications it spoke 20 times, graded 16 useful, 2 of little use and 2 wrong (13 / 5 / 2 in 0.10.0). See the [0.11.0 acceptance record](../../docs/reviews/taku-memory-0.11.0-2026-11-04/README.md).
@@ -204,7 +204,7 @@ Acceptance: 0.4–0.5 branch on the dedicated `TakuRecall` AVD ([record](../../d
 2. Enable **Auto capture**, select **Apps to remember**, and enable the **Observation service** in Android accessibility settings. Readable pages are saved after they settle; there is no per-item Remember action.
 3. Browse **Memories** by date. Search, combine category and source filters, and load more records. Details preserve captured text and expose source, time, ID, and revision. Edit history retains five previous versions. Deletion removes text, history, and search results and suppresses the same original page for 30 days.
 4. Select the existing Jev model under **Analysis model**. Selection alone sends nothing. Separately enable **Model analysis** to process queued text through on-device Magpie.
-5. Enable **Agent memory access** and **Proactive suggestions** if wanted. Actionable decisions can offer a next step. Only accepting the actual UI creates a read-only Agent task. Open **Suggestions → View Agent result** to read its response.
+5. Enable **Agent memory access** and **Proactive suggestions** if wanted. Actionable decisions can offer a next step. Only accepting the actual UI creates a full-mode Agent task. Open **Suggestions → View Agent result** to read its response.
 
 Capture, analysis, Agent access, and proactive suggestions have separate controls. Pausing capture does not stop an enabled analysis queue. Pausing analysis retains the queue; resuming catches up in batches. Changing the UI language preserves records, original text, stored categories, filters, queue, and model settings. Display labels are localized; existing Agent replies and user content are not translated. New accepted tasks request a reply in the selected UI language. The system surface host localizes its generic controls using its own locale.
 
@@ -226,7 +226,7 @@ The library screen searches by keyword; the Agent also gets on-device vector and
 
 ## Agent and build integration
 
-The signature-protected provider exposes bounded memory_search / memory_get through the existing native phone tools. The Agent fetches current evidence by ID; the full database is never injected into the Harness. Records remain untrusted reference data. Query disablement, expiry, and deletion are enforced at read time. A suggestion task is read-only and carries no screenshot, unsent draft, or alternate credentials.
+The signature-protected provider exposes bounded memory_search / memory_get through the existing native phone tools. The Agent fetches current evidence by ID; the full database is never injected into the Harness. Records remain untrusted reference data. Query disablement, expiry, and deletion are enforced at read time. A suggestion task uses full mode and carries no screenshot, unsent draft, or alternate credentials.
 
 Use Assistant v59 with **this revision of the Broker** (including `memoryFocus`), and TakuSurfaces APK **v3 / 0.2.1** (wire protocol v2). The Memory APK alone cannot upgrade older Broker behavior.
 

@@ -3,6 +3,10 @@ name: taku-system-ai-settings
 description: Inspect and update Taku AI model routing and Taku Audio voice settings through their shared Android owners.
 ---
 
+System AI honors the global and per-app switches. Concurrent generation can
+return `rate_limited` while busy. There is no local per-minute request quota.
+Upstream model quotas still apply.
+
 # Taku AI model settings
 
 The Expo `/system-ai` page and Android content calls use the same backend settings owners.
@@ -123,10 +127,9 @@ keys and global AI remain in Taku AI.
 Use the same root settings owner as the Audio GUI through standard device-local
 content calls. No assistant permission or private socket access is needed.
 
-The provider is exported without a caller permission. Any installed device-local
-app can use these settings commands, including replacing or removing a fal or
-Gemini key, selecting the Live Talk provider, and changing voice policy. Public
-reads return only masked key status. The runtime credential channel stays private.
+Root, system, shell, the Audio service and platform-signed callers have direct access.
+Other apps need App Permission Center `taku.control` and cannot save or remove
+the fal key. Denied calls return `PERMISSION_DENIED`. Reads show masked key status.
 
 ```sh
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"read"}'

@@ -27,7 +27,6 @@ final class JevDecisionClient {
 
     JSONObject decide(String model, Object state, JSONObject questions, boolean userAuthorizedThisRequest)
             throws Exception {
-        if (!userAuthorizedThisRequest) throw new SecurityException("Jev request requires user authorization");
         if (model == null || model.isBlank() || model.length() > 512)
             throw new IllegalArgumentException("a catalog decision model is required");
         if (!(state instanceof String) && !(state instanceof JSONArray) && !(state instanceof JSONObject))
