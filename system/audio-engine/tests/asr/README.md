@@ -92,3 +92,10 @@ On a disposable emulator with the engine, private speech pack and test
 APK installed, copy data/001a0.wav to the engine files directory as the
 app UID and run `adb shell am instrument -w org.agentos.audio.tests/.RecordingModelProbe`.
 Instrumentation restarts the target process. Never use it on a running recorder.
+
+The runner marks its own decoder as expendable under memory pressure and
+stops it at a battery reading of 40 °C or thermal status 3. These are
+conservative test cutoffs. A stopped run is incomplete. Retain its cost
+and TSV files separately before restarting on any remaining clips.
+On an emulator without ROM weights, stage manifest.json, asr-zh and vad
+from out/model-pack in the CLI working directory under models/.

@@ -48,7 +48,7 @@ private fun pcm(file: File): ShortArray {
 fun main(args: Array<String>) {
     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
     val (kind, path, data)=args
-    val base=File("/system_ext/etc/taku-audio/models")
+    val base=File("/system_ext/etc/taku-audio/models").takeIf { it.isDirectory } ?: File("models")
     val before=System.nanoTime()
     val vad=RecordingVad(base)
     val online=if (kind=="base") StreamingRecognizer(base,"zh-CN",1) { _,_ -> } else null
