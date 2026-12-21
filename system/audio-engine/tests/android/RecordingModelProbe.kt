@@ -80,7 +80,9 @@ class CorrectionFixture : Instrumentation() {
 
 /** Public AISHELL fixture files only. No microphone, playback or profile creation. */
 class VoiceFixture : Instrumentation() {
+    private var fresh=false
     override fun onCreate(arguments: Bundle?) {
+        fresh=arguments?.getString("fresh")=="true"
         super.onCreate(arguments)
         start()
     }
@@ -89,12 +91,12 @@ class VoiceFixture : Instrumentation() {
         try {
             require(android.os.Build.MODEL.contains("Android SDK"))
             val index=org.agentos.audio.RecordingAccess.index(targetContext)
-            val now=System.currentTimeMillis()-20*60000L
-            for (n in 0..21) {
+            val now=System.currentTimeMillis() - if (fresh) 0L else 20*60000L
+            for (n in if (fresh) 6..17 else 0..21) {
                 val bytes=targetContext.filesDir.resolve("phone-${if (n<12) 2 else 3}.enroll").readBytes()
                 require(bytes.size==1920000)
                 val offset=(n%12)*160000
-                val at=now+n*6000L
+                val at=now+(if (fresh) n-6 else n)*6000L
                 val route=listOf("uplink","downlink","mic+voiceCall","mic+downlink").getOrNull(n-18)
                 val pending=index.begin(at,if (route==null) "ambient" else "call",route ?: "mic",speech=true,
                     side=if (n==21) "remote" else null)

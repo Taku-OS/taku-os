@@ -10,10 +10,10 @@ for model in "$@"; do
   case $model in cam|base|we|v2) ;; *) exit 2;; esac
   for mode in ${MODES:-0.7 verify}; do
     case $mode in 0.5|0.7|0.8|verify|cuts) ;; *) exit 2;; esac
-    name=$model-$mode
+    name=${PREFIX:-}$model-$mode
     adb shell dumpsys trust | grep -q 'deviceLocked=0' || { echo LOCKED; exit 1; }
     sample >"$name.cost"
-    adb shell "cd $D || exit 1; LD_LIBRARY_PATH=$D CLASSPATH=$D/voice.zip app_process /system/bin org.agentos.audio.VoiceBenchKt $model.onnx $mode fixtures &
+    adb shell "cd $D || exit 1; LD_LIBRARY_PATH=$D CLASSPATH=$D/${DEX:-voice.zip} app_process /system/bin org.agentos.audio.VoiceBenchKt $model.onnx $mode ${FIXTURES:-fixtures} &
     job=\$!
     echo 900 > /proc/\$job/oom_score_adj
     while kill -0 \$job 2>/dev/null; do
