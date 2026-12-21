@@ -46,9 +46,19 @@ internal class WebAuthor(
       try {
         val previous = old?.getJSONObject("card")
         val input = if (previous == null) prompt else "$prompt\nEdit this author file. Keep unrelated controls and keys.\n$previous"
-        val instructions = AUTHOR+"\nSupported sources. Examples are synthetic schema data only. Never use them in a card or guess coordinates or IDs.\n"+web.sources()
+        val instructions = instructions(web)
+        suspend fun generate(model: CardModel,system: String,request: String,stage: String): String {
+          val stats = JSONObject().put("stage",stage)
+          val start = android.os.SystemClock.elapsedRealtime()
+          try { return model.writeJson(system,request,stats) }
+          finally {
+            stats.put("elapsedMs",android.os.SystemClock.elapsedRealtime()-start)
+            val calls = result.optJSONArray("modelCalls") ?: JSONArray()
+            result.put("modelCalls",calls.put(stats))
+          }
+        }
         suspend fun layout(request: String): JSONObject {
-          val text = fast().write(instructions,request)
+          val text = generate(fast(),instructions,request,"layout")
           ensureActive()
           try {
             return parse(text).also {
@@ -61,7 +71,7 @@ internal class WebAuthor(
         suspend fun attach() {
           for (model in heavy()) {
             try {
-              val code = parse(model.write(LOGIC,"$prompt\n$doc"))
+              val code = parse(generate(model,LOGIC,"$prompt\n$doc","behavior"))
               ensureActive()
               val script = code.getString("script")
               require(script.isNotBlank() && script.length <= 48000)
@@ -115,16 +125,18 @@ internal class WebAuthor(
     return result
   }
 
-  private fun parse(text: String) = JSONObject(text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```"))
+  private fun parse(text: String) = JSONObject(text)
   companion object {
+    fun instructions(web: WebCards) = AUTHOR+"\nSupported sources. Examples are synthetic schema data only. Never use them in a card or guess coordinates or IDs.\n"+web.sources()
+
     private const val DESIGN = """One clear focal point, confident size hierarchy, one chromatic accent, contrast, spacious 44px targets, no duplicate title. Adapt to narrow 340px screens. 100vh already excludes host chrome; do not subtract a footer. Use Chinese unless asked otherwise. Never invent facts. Only local DOM, no network, forms submission, images, imports, inline handlers or external assets."""
     private const val AUTHOR = """Write a concise mobile card as one JSON object only:
 {"format":"taku-web-1","title":"...","height":370,"behavior":true,"presentation":"","html":"...","css":"...","initial":{},"actions":{},"needs":{},"regions":{},"unmet":[]}
-Keep responses concise, ideally under 650 tokens. HTML fragment inside main. Standard elements already have Taku typography, color, touch feedback and spacing. Use semantic headings, article, lists and controls. Leave css empty unless bespoke layout or styling is essential. Write minimal overrides. No script tags. Body margin 0. Give dynamic elements an id. Every input has a name bound to its initial key. Set behavior true for local calculations and changing state, false for display and native effects. Each button type=button name=ID declares actions[ID]={label,capability,args}. Use script args {} for local behavior (attached later), set-state {values} for fixed assignments, open-app {package} or open-url {url} for explicit navigation to known installed packages or fixed HTTPS destinations, assistant {prompt} for explicit delegation, send {package,text} only for supported WhatsApp sharing with OS confirmation. Never substitute state for an effect.
+Keep responses concise, ideally under 650 tokens. HTML fragment inside main. Standard elements already have Taku typography, color, touch feedback and spacing. Use semantic headings, article, lists and controls. Leave css empty unless bespoke layout or styling is essential. Write minimal overrides. No script tags. Body margin 0. Give dynamic elements an id. Every input has a name bound to its initial key. Set behavior true for local calculations and changing state, false for display and native effects. Each button type=button name=ID declares actions[ID]={label,capability,args}. For ALL local behavior every button MUST use {"label":"...","capability":"script","args":{}}. No expressions or inline JS. For real external actions use open-app {package} or open-url {url} for explicit navigation to known installed packages or fixed HTTPS destinations, assistant {prompt} for explicit delegation, send {package,text} only for supported WhatsApp sharing with OS confirmation. Never substitute state for an effect.
 For explicit native component IDs only, regions[slot]={kind:"widget",provider:"package/class"} or {kind:"workspace",workspaceId:"allocation ID"} with matching <taku-widget id="slot"></taku-widget> or <taku-workspace id="slot"></taku-workspace>, display:block, min-height 160px. Never guess an ID.
 Data display is independent of behavior. Never set behavior true just to show external data. For changing data use stream when supported, otherwise watch. Use read only for an explicit snapshot. Omit optional arguments unless explicitly requested. For EACH need choose one binding:
 1. Scalar. Put field INSIDE that need, never on the HTML. Syntax: "needs":{"x":{"source":"SOURCE_ID","mode":"MODE","args":{},"field":"/PROPERTY"}} with <output name="x">等待读取</output>. Replace PROPERTY with a real scalar key from its schema. Without field nothing is shown.
-2. Arrays, formatting or graphics. For these the top-level presentation string MUST be executable JS of the form "present((data,root)=>{const v=data.x?.value;const el=root.querySelector('#result');el.textContent=v==null?'等待读取':String(v.PROPERTY)})". Adapt alias, DOM and fields. No export, no imports. For arrays iterate with DOM methods, replaceChildren and textContent. Always show visible text that changes with the value and clear on null. Never use innerHTML, listeners, effects, sample data or fake zeros. Do not include a script field. For unsupported requirements add {request,reason} to unmet. """ + DESIGN
-    private const val LOGIC = """Return only JSON {script,unmet:[]}. script is JS module 'export default async function attach(taku){...}' to add behavior to the provided existing DOM. Never replace, move or relabel elements on attach. Register every script action with taku.actions.on('ID',async ({values,at})=>{...}). For automatic recalculation on named input changes use taku.state.watch(({values})=>{...}) and calculate once from state.get() on attach. Use textContent on existing outputs. Do not write state on attach. No DOM listeners. const {values,version}=await taku.state.get(); await taku.state.set({key:value},version) merges and returns {values,version}. Re-read before updates. Named inputs are saved automatically. Persist timer deadline as epoch ms and derive remaining via Date.now(), setInterval and textContent. Update running button label and disabled state. at is original press time. No unsupported side effects. """ + DESIGN
+2. Arrays, formatting or graphics. For these the top-level presentation string MUST be executable JS of the form "present((data,root)=>{const v=data.x.value;const el=root.querySelector('#result');el.textContent=v==null?'等待读取':String(v.PROPERTY)})". Each data[alias] is an observation envelope {status,value,observedAt,source}. Always access data[alias].value first, including arrays! Use const v=data[alias].value; if(v==null){el.textContent="等待读取";return}; then read the fields of v. Adapt alias, DOM and fields. No export, no imports. For arrays iterate with DOM methods, replaceChildren and textContent. Always show visible text that changes with the value and clear on null. Never use innerHTML, listeners, effects, sample data or fake zeros. Do not include a script field. For unsupported requirements add {request,reason} to unmet. """ + DESIGN
+    const val LOGIC = """Return only JSON {script,unmet:[]}. script is JS module 'export default async function attach(taku){...}' to add behavior to the provided existing DOM. Never replace, move or relabel elements on attach. Register every script action with taku.actions.on('ID',async ({values,at})=>{...}). For automatic recalculation on named input changes use taku.state.watch(({values})=>{...}) and calculate once from state.get() on attach. Use textContent on existing outputs. Do not write state on attach. No imports, framework, DOM listeners, state writes during startup, or handlers for undeclared buttons. If actions is empty, register no actions. Keep the initial nodes and output text until needed. const {values,version}=await taku.state.get(); await taku.state.set({key:value},version) merges and returns {values,version}. Re-read before updates. Named inputs are saved automatically. Persist timer deadline as epoch ms and derive remaining via Date.now(), setInterval and textContent. Update running button label and disabled state. at is original press time. No unsupported side effects. """ + DESIGN
   }
 }

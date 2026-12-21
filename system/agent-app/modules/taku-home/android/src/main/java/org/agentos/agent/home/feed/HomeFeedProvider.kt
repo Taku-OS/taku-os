@@ -57,6 +57,12 @@ class HomeFeedProvider : ContentProvider() {
             .also { o -> repo.live(card.id)?.let { o.put("live", it.describe()) } }
         }
         "feed/describe" -> JSONObject().put("catalog", "taku-feed-1").put("webEnabled",repo.web.enabled).put("webFormat","taku-web-1")
+          .apply {
+            if (repo.web.enabled) {
+              put("webInstructions",org.agentos.agent.home.cards.WebAuthor.instructions(repo.web))
+              put("webBehavior",org.agentos.agent.home.cards.WebAuthor.LOGIC)
+            }
+          }
           .put("instructions", asset(ctx, "card")).put("finalizeInstructions", asset(ctx, "finalize"))
         "feed/skeleton" -> LiveCards.get(ctx).publish(p.getJSONObject("skeleton"), placement(p, required = false) ?: CardPlacement.PAGE, ORIGIN, p.optBoolean("manual"))
         "feed/hydrate" -> if (p.has("logic")) LiveCards.get(ctx).attach(id(p), p.getJSONObject("logic"), ORIGIN)

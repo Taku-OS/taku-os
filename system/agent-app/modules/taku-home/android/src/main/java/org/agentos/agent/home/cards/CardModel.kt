@@ -31,6 +31,8 @@ internal fun interface CardModel {
   /** Throws [IOException] with a reason a person can be told. Cancellation ends the request. */
   suspend fun write(instructions: String, prompt: String): String
 
+  suspend fun writeJson(instructions: String, prompt: String, stats: JSONObject): String = write(instructions,prompt)
+
   suspend fun logic(instructions: String, prompt: String, line: suspend (String) -> Unit) {
     write(instructions, prompt).lineSequence().filter(String::isNotBlank).forEach { line(it) }
   }
@@ -52,8 +54,12 @@ internal class OpenRouterCardModel(
     request(instructions, prompt, line)
   }
 
-  private suspend fun request(instructions: String, prompt: String, line: (suspend (String) -> Unit)?): String {
+  override suspend fun writeJson(instructions: String, prompt: String, stats: JSONObject) =
+    request(instructions,prompt,null,stats)
+
+  private suspend fun request(instructions: String, prompt: String, line: (suspend (String) -> Unit)?, stats: JSONObject? = null): String {
     val body = JSONObject().put("stream", line != null).put("model", model).put("temperature", 0.2).put("max_tokens", 6_000)
+      .apply { if (stats != null) put("response_format",JSONObject().put("type","json_object")) }
       .put("reasoning", JSONObject().put("effort", "low"))
       .apply { if (model == MODEL) put("provider", JSONObject().put("order", JSONArray(HOSTS))) }
       .put("messages", JSONArray()
@@ -96,6 +102,12 @@ internal class OpenRouterCardModel(
           if (!response.isSuccessful) throw IOException(refusal(response.code, text))
           val answer = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("the draft model answered something unreadable")
           answer.optJSONObject("error")?.let { error -> throw IOException("the draft model failed: " + error.optString("message").take(120)) }
+          stats?.put("model",model)?.put("provider",answer.opt("provider"))
+          answer.optJSONObject("usage")?.let { usage ->
+            stats?.put("completionTokens",usage.opt("completion_tokens"))
+              ?.put("reasoningTokens",usage.optJSONObject("completion_tokens_details")?.opt("reasoning_tokens"))
+              ?.put("costUsd",usage.opt("cost"))
+          }
           val content = answer.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
           if (content.isBlank()) throw IOException("the model did not answer")
           android.util.Log.i("TakuLiveCards", "$model answered in ${(System.nanoTime() - started) / 1_000_000} ms")

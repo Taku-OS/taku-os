@@ -572,3 +572,8 @@ layoutMs measures inference through the final layout attempt, publishedMs includ
 mountedMs is the first status. firstContentMs is visual readiness for the first declared observation, or the initial local surface for local-only cards.
 readyMs requires all declared observations and any required attachment. Missing fields mean no corresponding receipt.
 These are WebView drawing readiness estimates, not measurements of display scanout or factual accuracy. Native-only actions report mount.
+
+With web mode enabled, feed/describe also returns webInstructions and webBehavior.
+feed/get request.modelCalls lists each author attempt with stage and elapsedMs.
+OpenRouter replies can include model, provider, completionTokens, reasoningTokens and costUsd.
+Missing fields indicate unknown values. These intervals include transport and provider queueing.
