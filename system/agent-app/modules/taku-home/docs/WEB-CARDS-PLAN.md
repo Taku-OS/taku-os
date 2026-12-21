@@ -291,3 +291,7 @@ Use the existing trigger manager and broker. The source reads receipts without r
 ### Fixture feedback · automatic calculations
 
 The first full prompt run exposed calculations and clocks with no buttons. `behavior:true` explicitly requests an attachment for those. `taku.state.watch(fn)` observes host changes, including edits through feed/input, and `taku.time.onDue(fn)` observes visible deadlines. Both return unsubscribe functions. A named scalar output must have a field path or presentation module. A hidden external action button has its own native equivalent. The fixture implementation now supplies state.watch too. Replayed the early-press test successfully after the change.
+
+### Confirmation and replay
+
+The supported send request carries a fixed text and package. Home opens its non-exported confirmation activity, shows both outside the page and rechecks revision and event on approval. A handoff to the named app never proves delivery. A payment has no approved commit endpoint here and remains blocked. Agent and touch use the same dispatcher. Retain the last 64 completed event IDs per row to suppress duplicates across remounts. The preview permits form grouping while CSP and preventDefault block submission.

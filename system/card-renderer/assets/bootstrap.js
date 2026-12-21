@@ -16,11 +16,12 @@
       content.innerHTML = doc.html
       const inspect = fragment => { for (const el of fragment.querySelectorAll('*')) {
         if (el.tagName === 'TEMPLATE') inspect(el.content)
-        if (!/^(MAIN|DIV|SPAN|P|SMALL|B|I|STRONG|EM|SECTION|HEADER|FOOTER|ARTICLE|ASIDE|H[1-6]|LABEL|INPUT|BUTTON|TEXTAREA|SELECT|OPTION|OUTPUT|PROGRESS|METER|UL|OL|LI|DL|DD|DT|BR|HR|TIME|TABLE|THEAD|TBODY|TR|TD|TH|CANVAS|TEMPLATE|TAKU-WIDGET|TAKU-WORKSPACE)$/.test(el.tagName)) throw Error()
+        if (!/^(MAIN|FORM|FIELDSET|LEGEND|DIV|SPAN|P|SMALL|B|I|STRONG|EM|SECTION|HEADER|FOOTER|ARTICLE|ASIDE|H[1-6]|LABEL|INPUT|BUTTON|TEXTAREA|SELECT|OPTION|OUTPUT|PROGRESS|METER|UL|OL|LI|DL|DD|DT|BR|HR|TIME|TABLE|THEAD|TBODY|TR|TD|TH|CANVAS|TEMPLATE|TAKU-WIDGET|TAKU-WORKSPACE)$/.test(el.tagName)) throw Error()
         for (const attr of el.attributes) if (/^(on|src|href|form|action|is$)/i.test(attr.name)) throw Error()
       }
       }
       inspect(content.content)
+      root.addEventListener('submit',event=>event.preventDefault(),true)
       root.append(content.content)
       for (const el of root.querySelectorAll('input,select,textarea')) {
         if (Object.hasOwn(doc.initial,el.name)) {
@@ -154,7 +155,7 @@
       if (doc.preview) {
         const report = reason => send({event:'review',ok:false,reason})
         const text = () => root.innerText.trim()
-        if (!text() && !buttons.length && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace')) return report('卡片内容为空')
+        if (!text() && !buttons.length && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace') && !doc.script) return report('卡片内容为空')
         for (const [slot,spec] of Object.entries(doc.regions || {})) {
           if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域')
         }
@@ -185,6 +186,7 @@
           if (/\d+\s*(小时|分钟|秒)/.test(before)) return report('读取前不可写入虚构时间')
         }
         if (doc.script) {
+          const original = new Map(controls.map(el=>[el,el.textContent]))
           const refs = elements()
           const snapshot = refs.map(el => [el.id,el.name,el.tagName])
           const fixtureState = structuredClone(doc.initial)
@@ -194,6 +196,7 @@
             set:async()=>{throw Error('state write on attach')}
           }})
           if (local.some(name => !handlers.has(name))) return report('操作未连接')
+          if (controls.some(el=>el.tagName==='BUTTON' && el.textContent !== original.get(el))) return report('连接前后按钮文字不一致')
           const next = elements()
           if (refs.length !== next.length || refs.some((el,i) => el !== next[i] ||
             el.id !== snapshot[i][0] || el.name !== snapshot[i][1])) return report('连接操作时改变了原有结构')

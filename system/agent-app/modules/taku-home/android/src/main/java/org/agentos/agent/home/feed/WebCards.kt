@@ -99,11 +99,14 @@ internal class WebCards(private val context: android.content.Context, private va
     val capability = action.getString("capability")
     val args = action.optJSONObject("args") ?: JSONObject()
     val eventId = p.optString("requestId").ifBlank { UUID.randomUUID().toString() }
+    require(eventId.length in 1..100)
     if (capability == "script") {
       synchronized(this) {
         val latest = get(id) ?: missing()
         if (latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
         val pending = latest.optJSONArray("pending") ?: JSONArray()
+        if (latest.optJSONArray("completed")?.strings()?.contains(eventId) == true)
+          return JSONObject().put("eventId",eventId).put("status","completed")
         if (pending.length() >= 32) throw FeedException("BUSY","操作队列已满")
         if ((0 until pending.length()).none { pending.getJSONObject(it).getString("eventId") == eventId }) {
           pending.put(JSONObject().put("event","action").put("name",name).put("eventId",eventId)
@@ -114,7 +117,22 @@ internal class WebCards(private val context: android.content.Context, private va
       }
       return JSONObject().put("eventId",eventId).put("status","queued")
     }
-    return FeedActions.web(context,capability,args)
+    synchronized(this) {
+      val latest = get(id) ?: missing()
+      if (!enabled || latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
+      if (latest.optJSONArray("completed")?.strings()?.contains(eventId) == true)
+        return JSONObject().put("eventId",eventId).put("status","alreadyRequested")
+      rememberEvent(id,latest,eventId)
+    }
+    val result = if (capability == "send") FeedActions.confirmWebShare(context,id,current,name,eventId)
+      else FeedActions.web(context,capability,args)
+    return result.put("eventId",eventId)
+  }
+
+  private fun rememberEvent(id: String,row: JSONObject,token: String) {
+    val completed = row.optJSONArray("completed") ?: JSONArray()
+    if (completed.length() >= 64) completed.remove(0)
+    save(id,row.put("completed",completed.put(token)).put("lastEvent",token))
   }
 
   @Synchronized fun next(id: String, rev: String, completed: String? = null): JSONObject? {
@@ -123,7 +141,7 @@ internal class WebCards(private val context: android.content.Context, private va
     val queue = row.optJSONArray("pending") ?: return null
     if (completed != null && queue.optJSONObject(0)?.optString("eventId") == completed) {
       queue.remove(0)
-      save(id,row.put("lastEvent",completed))
+      rememberEvent(id,row,completed)
     }
     return queue.optJSONObject(0)
   }
@@ -205,7 +223,9 @@ internal class WebCards(private val context: android.content.Context, private va
               throw FeedException("NO_CHANGE","预览没有可见变化，保留了原版")
             }
             row.put("review",review)
-            row.put("card",doc).put("state",old?.optJSONObject("state") ?: doc.getJSONObject("initial"))
+            val values = JSONObject(doc.getJSONObject("initial").toString())
+            old?.optJSONObject("state")?.let { state -> state.keys().forEach { values.put(it,state.get(it)) } }
+            row.put("card",doc).put("state",values)
             row.put("removed",false)
           }
           "feed/place" -> if (old == null) missing()
@@ -263,7 +283,12 @@ internal class WebCards(private val context: android.content.Context, private va
         actions.keys().forEach { key ->
           val action = actions.getJSONObject(key)
           require(action.getString("capability") in setOf("script","open-app","open-url","assistant","pay","send"))
-          require(action.getString("label").isNotBlank())
+          require(action.getString("label").length in 1..80)
+          if (action.getString("capability") == "send") {
+            val args = action.getJSONObject("args")
+            require(args.getString("package").matches(Regex("[a-zA-Z0-9_.]{1,200}")))
+            require(args.getString("text").length in 1..2000)
+          }
         }
       }
       require(doc.getString("format") == "taku-web-1" && doc.toString().toByteArray().size <= 128*1024)

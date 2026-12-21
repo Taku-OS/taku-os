@@ -520,3 +520,9 @@ See automation.md for scheduling. A Meituan proposal may use shortcuts/triggers/
 with `{"shortcutId":"SHORTCUT_UUID","kind":"interval","everyMinutes":60,"enabled":false,"allowAutonomousAppInput":false}`.
 Leave this disabled until the owner approves the specific tested procedure and cadence.
 Ask the assistant to propose repairs without sending private results. Review revisions before granting again.
+
+For web actions supply a unique requestId to feed/action and reuse it only for retries.
+A local action returns queued or completed. External retries can return alreadyRequested.
+A send action uses args {package,text} and always asks for native confirmation before
+a text handoff. Check feed/get shareDecision (confirmed and, on approval, handedOff).
+No automatic delivery. Pay returns CONFIRMATION_REQUIRED with no payment.

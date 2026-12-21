@@ -97,7 +97,14 @@ object FeedActions {
     return start(context, intent, "open-app").put("package", target.packageName)
   }
 
-  private fun shareText(context: Context, target: Intent.ShareText): JSONObject {
+  internal fun confirmWebShare(context: Context,id: String,revision: String,name: String,event: String): JSONObject {
+    val prompt = AndroidIntent(context,DiningShareConfirmationActivity::class.java)
+      .putExtra(DiningShareConfirmationActivity.CARD_ID,id).putExtra("revision",revision)
+      .putExtra("webAction",name).putExtra("eventId",event)
+    return start(context,prompt,"request-confirmation").put("requiresUserConfirmation",true)
+  }
+
+  internal fun shareText(context: Context, target: Intent.ShareText): JSONObject {
     val manager = context.packageManager
     try {
       manager.getApplicationInfo(target.packageName, 0)
