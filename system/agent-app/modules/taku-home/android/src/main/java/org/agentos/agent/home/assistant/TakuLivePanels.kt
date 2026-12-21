@@ -41,7 +41,7 @@ internal class TakuLivePanels(
     val current = if (fresh) null else current()
     val destination = LiveCards.placementFor(request)
     if (current != null && destination != null && Regex("^(移到|移回|放到|放回|改成|换成|move to) *(feed|信息流|页面|单独一页|panel|面板)(卡片)?$", RegexOption.IGNORE_CASE).matches(request.trim())) {
-      repo.livePlace(current, destination, FeedOrigin.GUI)
+      cards.panel(JSONObject().put("verb","place").put("id",current).put("placement",destination.wire), FeedOrigin.GUI)
       open(current)
       return@guarded "Moved the card to ${destination.wire}."
     }
@@ -72,7 +72,7 @@ internal class TakuLivePanels(
       shaped += next
       if (repo.card(next)?.placement == CardPlacement.PAGE) open(next)
     }
-    if (verb == "place" && value == "page" && id != null) open(id)
+    if ((verb == "place" || verb == "undo") && id != null) open(id)
     if (verb == "remove") open(HOME)
     response.toString()
   }
