@@ -62,7 +62,9 @@ internal class PublicSourceAdapter(private val context: Context, private val kin
             .put("capabilities", JSONObject().put("read", true).put("watch", true).put("command", false).put("typedPrice", false))
             .put("pollIntervalMs", if (kind == "weather") 10 * 60_000L else 15 * 60_000L)
 
-    private fun weather(resource: JSONObject): JSONObject {
+    fun weatherData(resource: JSONObject) = weather(resource, true)
+
+    private fun weather(resource: JSONObject, dataOnly: Boolean = false): JSONObject {
         val coordinate = resource.getString("resourceId")
         val latitude: Double
         val longitude: Double
@@ -99,6 +101,9 @@ internal class PublicSourceAdapter(private val context: Context, private val kin
         val observed = current.getLong("time") * 1000L
         val now = System.currentTimeMillis()
         val description = condition(current.getInt("weather_code"))
+        if (dataOnly) return JSONObject().put("observedAt",observed).put("zone",zone)
+            .put("temperature",current.getDouble("temperature_2m")).put("unit",unit)
+            .put("condition",description).put("forecast",daily)
         val metric = block("temperature", "metric", "", description, JSONObject().put("type", "number")
             .put("value", current.getDouble("temperature_2m")).put("unit", unit))
         metric.put("config", JSONObject().put("emphasis", "hero").put("size", "full_size")

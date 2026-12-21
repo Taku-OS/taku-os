@@ -44,7 +44,8 @@ internal class WebAuthor(
       try {
         val previous = old?.getJSONObject("card")
         val input = if (previous == null) prompt else "$prompt\nEdit this author file. Keep unrelated controls and keys.\n$previous"
-        var doc = parse(fast().write(AUTHOR,input))
+        val instructions = AUTHOR+"\nSupported sources (value fields only). Sensors stream, others read or watch. Weather requires resourceId coordinate explicitly provided, memory requires record ID. Never guess coordinates or IDs.\n"+web.sources()
+        var doc = parse(fast().write(instructions,input))
         ensureActive()
         WebCards.validate(doc)
         if (previous != null && listOf("html","css","presentation","actions","needs").all { previous.optString(it) == doc.optString(it) }) {
@@ -78,7 +79,7 @@ internal class WebAuthor(
         } catch (invalid: FeedException) {
           if (invalid.code !in setOf("INVALID_CARD","NO_CHANGE") || old != null && needsLogic) throw invalid
           ensureActive()
-          doc = parse(fast().write(AUTHOR,"$input\nReview: ${invalid.message}. Correct this file: $doc"))
+          doc = parse(fast().write(instructions,"$input\nReview: ${invalid.message}. Correct this file: $doc"))
           WebCards.validate(doc)
           ensureActive()
           web.call("feed/skeleton",mutation.put("skeleton",doc),create = old == null)

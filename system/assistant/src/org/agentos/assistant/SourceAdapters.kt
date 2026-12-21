@@ -17,26 +17,13 @@ import java.util.Locale
 
 /** Fixed supported contracts only. Installed apps and provider permissions remain authoritative. */
 internal class SourceAdapters(private val context: Context) {
-    private val audio: SourceAdapter = AudioSourceAdapter(context)
+    private val audio: SourceAdapter by lazy { AudioSourceAdapter(context) }
     private val weather: SourceAdapter = PublicSourceAdapter(context, "weather")
     private val feed: SourceAdapter = PublicSourceAdapter(context, "feed")
 
     @Throws(IOException::class)
     fun resolve(kind: String): SourceAdapter {
-        if (kind == "usage.apps") return object : SourceAdapter {
-            override fun read(resource: JSONObject) = org.agentos.lab.AppUsageProbe.today(context)
-            override fun watch(resource: JSONObject, invalidated: Runnable): AutoCloseable {
-                val handler = android.os.Handler(context.mainLooper)
-                val refresh = object : Runnable {
-                    override fun run() {
-                        invalidated.run()
-                        handler.postDelayed(this, 60_000)
-                    }
-                }
-                handler.postDelayed(refresh, 60_000)
-                return AutoCloseable { handler.removeCallbacks(refresh) }
-            }
-        }
+        if (kind in DeviceSources.providers) return DeviceSources(context,kind)
         if (kind == "memory") return memory
         if (kind == "task-receipt") return receipt
         if (kind == "audio-session") return audio

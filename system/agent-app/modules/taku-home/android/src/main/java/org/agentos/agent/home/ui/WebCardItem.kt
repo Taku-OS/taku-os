@@ -59,6 +59,7 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
   private var incoming: Messenger? = null
   private var bound = false
   private var session: Job? = null
+  private val liveLeases = java.util.concurrent.CopyOnWriteArraySet<Job>()
   private var started = 0L
   private val ledger = JSONObject()
   private val labels = linkedMapOf<String,String>()
@@ -68,7 +69,7 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
   private val watchVisibility = object : Runnable {
     override fun run() {
       if (!isAttachedToWindow) return
-      val now = made && hasWindowFocus() && surface.getGlobalVisibleRect(bounds) &&
+      val now = made && (hasWindowFocus() || consent?.isShowing == true) && surface.getGlobalVisibleRect(bounds) &&
         bounds.width() > surface.width / 2 && bounds.height() > 20
       if (now != visible) {
         visible = now
@@ -187,6 +188,9 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
         },LayoutParams(-1,-2))
       }
     }
+    footer.filterTouchesWhenObscured = true
+    footer.isSoundEffectsEnabled = false
+    footer.setOnClickListener { manage() }
     addView(footer, LayoutParams(-1,-2))
     surface.holder.addCallback(this)
   }
@@ -221,8 +225,14 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
     inFlight = null
     attached = false
     clock.removeCallbacksAndMessages(null)
+    consent?.dismiss()
+    consent = null
+    awaiting.clear()
+    labels.clear()
+    ledger.keys().asSequence().toList().forEach { ledger.remove(it) }
     session?.cancel()
     session = null
+    liveLeases.forEach { it.cancel() }
     send(3)
     incoming = null
     endpoint = null
@@ -337,15 +347,21 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
               lease = result.getString("lease")
               val uri = android.net.Uri.parse(result.getString("streamUri"))
               require(uri.scheme == "content" && uri.authority == "org.agentos.assistant.agent-gateway" && uri.path == "/source-events/$lease")
-              runInterruptible {
-                context.contentResolver.openInputStream(uri)!!.bufferedReader().use { reader ->
+              val pipe = context.contentResolver.openInputStream(uri)!!
+              val closing = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() }
+                finally { runCatching { gateway.call("sources/close",JSONObject().put("lease",lease)) } }
+              }
+              liveLeases.add(closing)
+              try { runInterruptible {
+                pipe.bufferedReader().use { reader ->
                   while (isActive) {
                     val line = reader.readLine() ?: break
                     val o = JSONObject(line).getJSONObject("observation")
                     post { if (isActive) deliver(name,o) }
                   }
                 }
-              }
+              } } finally { closing.cancel(); liveLeases.remove(closing) }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
               withContext(Dispatchers.Main) { fail("数据源暂不可用") }
@@ -360,35 +376,91 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
     }
   }
 
+  private val sources = document.getJSONObject("needs")
+  private val awaiting = linkedMapOf<String,String>()
+  private var consent: android.app.AlertDialog? = null
+
+  private fun access(id: String, provider: String, granted: Boolean) {
+    if (consent?.isShowing == true) return
+    val notice = when (id) {
+      "weather.current" -> "查询时会把指定坐标发送给 Open-Meteo。"
+      "shortcut.result" -> "读取已经授权的快捷指令结果，不启动自动操作。"
+      else -> "仅在手机上使用，数据不会发送给模型。"
+    }
+    val title = when (id) {
+      "sensor.heading" -> "磁北方向"
+      "usage.apps" -> "今天各应用的使用时长"
+      "location.current" -> "位置和精度"
+      "journal.segments" -> "随记录音的时间和摘要信息"
+      "photos.recent" -> "最近照片的文件名和时间"
+      "notebook.entries" -> "笔记内容"
+      else -> id
+    }
+    fun decide(op: String) {
+      CoroutineScope(Dispatchers.IO).launch {
+        val ok = runCatching {
+          gateway.call("sources/consent",JSONObject().put("source",id).put("operation",op))
+        }.isSuccess
+        post {
+          if (!isAttachedToWindow) return@post
+          if (ok) stop() else fail("无法更新授权")
+        }
+      }
+    }
+    consent = android.app.AlertDialog.Builder(context)
+      .setTitle(if (granted) "管理授权 · $title" else "允许所有卡片读取$title？")
+      .setMessage("来源：$provider\n$notice\n所有卡片共用此项授权，可随时撤销。")
+      .setPositiveButton(if (granted) "撤销授权" else "允许") { _,_ -> decide(if (granted) "revoke" else "grant") }
+      .setNegativeButton(if (granted) "取消" else "拒绝") { _,_ -> if (!granted) decide("deny") }
+      .show()
+    consent?.window?.decorView?.filterTouchesWhenObscured = true
+  }
+
+  private fun manage() {
+    val keys = sources.keys().asSequence().toList()
+    val names = keys.map { sources.getJSONObject(it).getString("source") }.toTypedArray()
+    if (names.isEmpty()) return
+    fun select(i: Int) {
+      val read = ledger.optJSONObject(keys[i])
+      val granted = read?.optString("status") !in listOf("denied","needsConsent",null)
+      access(names[i],read?.optJSONObject("source")?.optString("provider") ?: names[i],granted)
+    }
+    if (keys.size == 1) select(0)
+    else android.app.AlertDialog.Builder(context).setTitle("卡片数据来源")
+      .setItems(names) { _,index -> select(index) }.show()
+  }
+
   private fun deliver(name: String, o: JSONObject) {
     val source = o.getJSONObject("source")
     val id = source.getString("id")
     val provider = source.getString("provider")
-    if (o.optString("status") == "needsConsent") {
-      status("needsConsent","允许所有卡片读取 $id？\n$provider · 仅限本机，点此授权")
-      footer.setOnClickListener {
-        footer.setOnClickListener(null)
-        CoroutineScope(Dispatchers.IO).launch {
-          runCatching { gateway.call("sources/consent",JSONObject().put("source",id).put("operation","grant")) }
-          post { if (visible) subscribe() }
-        }
-      }
+    if (o.optString("status") in setOf("needsConsent","denied")) {
+      awaiting[name] = provider
+      ledger.put(name,JSONObject(o.toString()).apply { remove("value") })
+      store.record(card.id,revision,"ledger",ledger)
+      status("needsConsent","点击管理授权 · "+awaiting.values.joinToString("、"))
+      send(2,JSONObject().put("event","observation").put("name",name).put("value",o))
       return
     }
-    val good = o.optString("status") == "ok"
+    awaiting.remove(name)
+    val good = o.optString("status") in setOf("ok","stale")
     val at = o.optLong("observedAt")
     if (!ledger.has(name) || at - ledger.getJSONObject(name).optLong("observedAt") >= 5000 || !good) {
       val entry = JSONObject(o.toString()).apply { remove("value") }
       ledger.optJSONObject(name)?.opt("firstFrameMs")?.let { entry.put("firstFrameMs",it) }
       ledger.put(name,entry)
       store.record(card.id,revision,"ledger",ledger)
-      val time = if (good) android.text.format.DateFormat.format("HH:mm",at) else "未获数据"
+      val time = if (good) (if (o.optString("status") == "stale") "上次记录 " else "") + android.text.format.DateFormat.format("HH:mm",at) else "未获数据"
       labels[name] = when (id) {
         "usage.apps" -> "系统使用记录 · 仅含观测时段 · $time"
         "sensor.heading" -> "系统磁北传感器 · $time"
         else -> "$provider · $time"
       }
-      status(if (good) "ready" else "unavailable",labels.values.joinToString("  "))
+      if (awaiting.isEmpty()) status(when {
+        !good -> "unavailable"
+        expected.isNotEmpty() && !attached -> "attaching"
+        else -> "ready"
+      },labels.values.joinToString("  "))
     }
     send(2,JSONObject().put("event","observation").put("name",name).put("value",o))
   }

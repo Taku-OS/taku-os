@@ -478,3 +478,27 @@ Navigation targets and assistant drafts are fixed by the declared capability. Pa
 
 `feed/review {"skeleton":DOCUMENT}` returns text and computed layout in an isolated fixture view without publishing.
 Do not provide personal data in the file. An invalid preview returns INVALID_CARD and a visually unchanged edit returns NO_CHANGE.
+
+#### Source arguments and limits
+
+Use `sources/list` for supported modes and top-level value fields. Names are exact. Android grants and the owner's per-user source grant are independent. A missing permission, provider or reading may yield unavailable.
+The native footer manages the same permission as `sources/consent`. Data stays on device, except that an explicitly provided coordinate for weather goes to Open-Meteo.
+For example, `sources/read {"source":"device.battery","args":{}}` returns percent and charging, with temperature when available.
+
+| Source | Meaning |
+|---|---|
+| sensor.heading, sensor.acceleration, sensor.gyro | Magnetic degrees, or x/y/z in m/s² including gravity or rad/s. Monotonic timestampNs |
+| sensor.light, sensor.pressure, sensor.steps | reading in lux, hPa or cumulative steps since reboot while active. Step recognition permission required |
+| device.display, device.theme | Configured brightness and auto mode, fontScale, dark mode. Physical brightness may differ |
+| device.audio | Stream min/max/current, ringerMode and interruptionFilter. Read-only |
+| device.battery, device.power, device.network | Battery, power saver and thermal state, active transport flags and network validation |
+| device.storage, device.system | Internal data volume available/total bytes, memory, uptime, display metrics, locale, model and OS |
+| location.current | Newest available last-known fix with accuracy and real observation time. Stale after five minutes |
+| calendar.events | Next 24 hours, up to 12 instances |
+| weather.current | args.resourceId is an explicit latitude,longitude pair. No implicit device coordinates |
+| media.nowPlaying, music.library | Active media sessions, or 20 newest visible local audio metadata records |
+| memory.query, notebook.entries | args.resourceId is a specific memory ID for memory.query. Notebook returns up to ten recent entries |
+| journal.segments, photos.recent | Up to ten recording metadata records without transcripts, or 20 newest visible photo metadata records |
+| apps.installed | Visible package names, labels and launchability, subject to Android package visibility |
+
+All other args are empty except usage.apps as above. Streams require an open reader. Watches use adapter invalidations or bounded visible refresh, never background card timers.

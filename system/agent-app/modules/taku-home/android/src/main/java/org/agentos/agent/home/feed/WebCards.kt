@@ -64,6 +64,16 @@ internal class WebCards(private val context: android.content.Context, private va
     if (!enabled || rows[id]?.optString("revision") != revision) return
     mounted[id]?.takeIf { it.first == revision }?.second?.invoke(event)
   }
+  private val directory by lazy {
+    org.agentos.agent.home.assistant.AgentGateway(context.contentResolver).call("sources/list").getJSONArray("sources")
+      .let { items -> (0 until items.length()).map { items.getJSONObject(it) }.associateBy { it.getString("id") } }
+  }
+
+  fun sources() = directory.entries.joinToString("\n") { (id,source) ->
+    val fields = source.getJSONObject("valueSchema").getJSONObject("properties").keys().asSequence().joinToString(",")
+    "$id($fields)"
+  }
+
   fun reveal(id: String) = org.agentos.agent.home.assistant.TakuLivePanels.opener(context)(id)
 
   @Synchronized fun state(id: String, rev: String, values: JSONObject? = null, version: Long? = null): JSONObject {
@@ -125,6 +135,12 @@ internal class WebCards(private val context: android.content.Context, private va
       "feed/skeleton","feed/review" -> {
         val doc = p.getJSONObject("skeleton")
         validate(doc)
+        val needs = doc.getJSONObject("needs")
+        needs.keys().forEach { alias ->
+          val need = needs.getJSONObject(alias)
+          val source = directory[need.getString("source")] ?: throw FeedException("INVALID_CARD","此数据源尚不可用")
+          if (need.getString("mode") !in source.getJSONArray("modes").strings()) throw FeedException("INVALID_CARD","数据源不支持这种读取方式")
+        }
         WebPreview.review(context,doc)
       }
       "feed/hydrate" -> {
@@ -239,7 +255,7 @@ internal class WebCards(private val context: android.content.Context, private va
       needs.keys().forEach { name ->
         require(name.matches(Regex("[a-zA-Z][a-zA-Z0-9_]{0,39}")))
         val need = needs.getJSONObject(name)
-        require(need.getString("source") in setOf("sensor.heading","usage.apps"))
+        require(need.getString("source").matches(Regex("[a-zA-Z]+[.][a-zA-Z]+")))
         require(need.getString("mode") in setOf("read","watch","stream"))
       }
     }

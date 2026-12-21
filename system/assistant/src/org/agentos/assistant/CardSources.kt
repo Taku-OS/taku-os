@@ -20,8 +20,11 @@ import java.util.concurrent.TimeUnit
 internal object CardSources {
     private const val HEADING = "sensor.heading"
     private const val USAGE = "usage.apps"
-    private val sensors = mapOf(HEADING to Sensor.TYPE_ROTATION_VECTOR)
-    private val names = sensors.keys + USAGE
+    private val sensors = mapOf(HEADING to Sensor.TYPE_ROTATION_VECTOR,
+        "sensor.acceleration" to Sensor.TYPE_ACCELEROMETER, "sensor.gyro" to Sensor.TYPE_GYROSCOPE,
+        "sensor.pressure" to Sensor.TYPE_PRESSURE, "sensor.light" to Sensor.TYPE_LIGHT,
+        "sensor.steps" to Sensor.TYPE_STEP_COUNTER)
+    private val names = sensors.keys + DeviceSources.providers.keys
     private fun prefs(c: Context) = c.getSharedPreferences("source-consent", 0)
     private fun permission(c: Context, name: String) = prefs(c).getString(name, "needsConsent")!!
     private fun allowed(c: Context, name: String) = permission(c, name) == "ok" &&
@@ -65,12 +68,49 @@ internal object CardSources {
         return Bundle().apply { putString("result", result.toString()) }
     }
 
+    private fun fields(id: String): String = when (id) {
+        HEADING -> "degrees,accuracy,reference,timestampNs"
+        "sensor.acceleration","sensor.gyro" -> "x,y,z,accuracy,timestampNs"
+        "sensor.light","sensor.pressure","sensor.steps" -> "reading,accuracy,timestampNs"
+        "device.display" -> "brightness,auto,fontScale"
+        "device.theme" -> "dark"
+        "device.audio" -> "media,ring,alarm,notification,ringerMode,interruptionFilter"
+        "device.battery" -> "percent,charging,celsius"
+        "device.power" -> "thermalStatus,interactive,powerSave"
+        "device.network" -> "connected,validated,wifi,cellular,vpn,metered"
+        "device.storage" -> "totalBytes,availableBytes"
+        "device.system" -> "android,model,locale,zone,widthPx,heightPx,densityDpi,memoryBytes,availableMemoryBytes,uptimeMs"
+        "location.current" -> "latitude,longitude,accuracyMeters,observedAt,provider"
+        "calendar.events" -> "instances,total,nextOffset"
+        "weather.current" -> "temperature,unit,condition,observedAt,zone,forecast"
+        "music.library","photos.recent" -> "items"
+        "media.nowPlaying" -> "sessions"
+        "apps.installed" -> "apps"
+        "memory.query" -> "title,text,updatedAt"
+        USAGE -> "apps,from,to,coverage"
+        else -> ""
+    }
+
+    private fun schema(id: String): JSONObject {
+        val args = JSONObject()
+        if (id in setOf("weather.current","memory.query")) {
+            args.put("resourceId",JSONObject().put("type","string"))
+        }
+        if (id == USAGE) args.put("window",JSONObject().put("const","today"))
+        val values = JSONObject()
+        fields(id).split(',').filter { it.isNotEmpty() }.forEach { values.put(it,JSONObject()) }
+        return JSONObject().put("id",id)
+            .put("argsSchema",JSONObject().put("type","object").put("properties",args).put("additionalProperties",false))
+            .put("valueSchema",JSONObject().put("type","object").put("properties",values))
+            .put("ttlMs",when (id) { in sensors -> 1000; "weather.current" -> 600000; else -> 60000 })
+    }
+
     private fun execute(c: Context, uid: Int, method: String, p: JSONObject, gateway: Boolean): JSONObject {
         val name = p.optString("source")
         val args = p.optJSONObject("args") ?: JSONObject()
         when (method) {
             "sources/list" -> return JSONObject().put("sources", JSONArray(names.map { key ->
-                JSONObject().put("id", key).put("modes", JSONArray(if (key in sensors) listOf("read","stream") else listOf("read","watch")))
+                schema(key).put("modes", JSONArray(if (key in sensors) listOf("read","stream") else listOf("read","watch")))
                     .put("maxHz", if (key in sensors) 60 else 0).put("permission", permission(c, key))
                     .put("provider", provider(key)).put("available", key !in sensors || sensor(c, key) != null)
             }))
@@ -96,13 +136,24 @@ internal object CardSources {
             if (status != "ok") leases.values.filter { it.name == name }.forEach { it.close() }
             return JSONObject().put("status", status)
         }
-        require(args.length() == 0 || name == USAGE && args.length() == 1 && args.getString("window") == "today")
+        when (name) {
+            "memory.query","weather.current" -> require(args.length() == 1 && args.getString("resourceId").length in 1..256)
+            USAGE -> require(args.length() == 0 || args.length() == 1 && args.getString("window") == "today")
+            else -> require(args.length() == 0)
+        }
         if (!allowed(c,name)) return observation(name, null, permission(c,name).takeUnless { it == "ok" } ?: "denied")
-        if (method == "sources/last") return prefs(c).getString("last.$name",null)?.let { JSONObject(it).put("status","stale") } ?: observation(name,null,"empty")
+        if (name in sensors && (sensor(c,name) == null || name == "sensor.steps" &&
+            c.checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION) != android.content.pm.PackageManager.PERMISSION_GRANTED))
+            return observation(name,null)
+        if (method == "sources/last") {
+            val cached = prefs(c).getString("last.$name",null)?.let(::JSONObject)
+            return cached?.takeIf { it.getJSONObject("source").optString("scope") == args.toString() }
+                ?.put("status","stale") ?: observation(name,null,"empty")
+        }
         if (method == "sources/read") {
             if (name !in sensors) return read(c, name, args)
             val lease = Lease(c,uid,name,10,args)
-            val listener = listen(lease)
+            val listener = runCatching { listen(lease) }.getOrElse { return observation(name,null) }
             try {
                 val value = lease.latest.poll(1500, TimeUnit.MILLISECONDS)
                 return if (value != null && allowed(c,name)) remember(c, name, value) else observation(name,null)
@@ -130,18 +181,19 @@ internal object CardSources {
                 var last: JSONObject? = null
                 try {
                     synchronized(l) {
-                        if (leases[id] == l && l.name in sensors) l.listener = listen(l)
+                        if (leases[id] == l) {
+                            if (l.name in sensors) l.listener = listen(l)
+                            else {
+                                l.listener = SourceAdapters(l.context).resolve(l.name).watch(l.args,Runnable { l.emit(JSONObject()) })
+                                l.emit(JSONObject())
+                            }
+                        }
                     }
                     ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).bufferedWriter().use { writer ->
                         var seq = 0L
-                        var next = 0L
                         while (leases[id] == l && allowed(l.context,l.name)) {
-                            val value = if (l.name in sensors) l.latest.poll(1, TimeUnit.SECONDS) ?: continue
-                            else {
-                                if (SystemClock.elapsedRealtime() < next) { Thread.sleep(500); continue }
-                                next = SystemClock.elapsedRealtime() + 60_000
-                                read(l.context,l.name,l.args)
-                            }
+                            val sample = l.latest.poll(1,TimeUnit.SECONDS) ?: continue
+                            val value = if (l.name in sensors) sample else read(l.context,l.name,l.args)
                             if (!allowed(l.context,l.name)) break
                             writer.write(JSONObject().put("seq", ++seq).put("observation",value).toString())
                             writer.newLine()
@@ -166,7 +218,18 @@ internal object CardSources {
         val device = sensor(l.context,l.name) ?: error("UNAVAILABLE")
         val listener = object: SensorEventListener {
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+            var lastNs = 0L
             override fun onSensorChanged(event: SensorEvent) {
+                if (event.timestamp-lastNs < 900_000_000L/l.hz) return
+                lastNs = event.timestamp
+                if (l.name != HEADING) {
+                    val data = JSONObject().put("timestampNs",event.timestamp).put("accuracy",event.accuracy)
+                    if (event.values.size >= 3) {
+                        data.put("x",event.values[0].toDouble()).put("y",event.values[1].toDouble()).put("z",event.values[2].toDouble())
+                    } else data.put("reading",event.values[0].toDouble())
+                    l.emit(observation(l.name,data))
+                    return
+                }
                 val matrix = FloatArray(9)
                 SensorManager.getRotationMatrixFromVector(matrix,event.values)
                 val rotation = l.context.getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(0)?.rotation ?: 0
@@ -183,9 +246,9 @@ internal object CardSources {
         return AutoCloseable { sm.unregisterListener(listener) }
     }
 
-    private fun provider(name: String) = if (name in sensors) "Android SensorManager" else "Android UsageStatsManager"
+    private fun provider(name: String) = if (name in sensors) "Android SensorManager" else DeviceSources.providers.getValue(name)
     private fun observation(name: String, data: Any?, status: String = if (data == null) "unavailable" else "ok") =
-        JSONObject().put("source",JSONObject().put("id",name).put("provider",provider(name)))
+        JSONObject().put("source",JSONObject().put("id",name).put("provider",provider(name)).put("scope","{}"))
             .put("status",status).put("value",data ?: JSONObject.NULL)
             .put("observedAt",if (data == null) JSONObject.NULL else System.currentTimeMillis())
 
@@ -197,6 +260,11 @@ internal object CardSources {
 
     private fun read(c: Context,name: String,args: JSONObject): JSONObject {
         val data = runCatching { SourceAdapters(c).resolve(name).read(args) }.getOrNull()
-        return remember(c,name,observation(name,data))
+        if (data == null || data.toString().toByteArray().size > 120000) return observation(name,null)
+        val o = observation(name,data)
+        o.getJSONObject("source").put("scope",args.toString())
+        if (data.has("observedAt")) o.put("observedAt",data.getLong("observedAt"))
+        if (name == "location.current" && System.currentTimeMillis()-data.getLong("observedAt") > 300_000) o.put("status","stale")
+        return remember(c,name,o)
     }
 }
