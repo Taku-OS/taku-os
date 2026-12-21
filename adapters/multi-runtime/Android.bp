@@ -177,6 +177,8 @@ android_app {
     sdk_version: "current",
     static_kotlin_stdlib: true,
     privileged: true,
+    // Avoid duplicate system_other and system_ext dexpreopt entries on tokay.
+    dex_preopt: { enabled: false },
     system_ext_specific: true,
 }
 
