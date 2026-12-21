@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import org.agentos.lab.RuntimeRegistry.Companion.isLocalOpenCode
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -73,7 +74,9 @@ internal object RuntimeManager {
         } finally {
             synchronized(this) {
                 reservedRuntime = null
-                if (refreshAfterTurn) {
+                // Early exits (bad attachment, pre-cancel, failed restore) may have
+                // started OpenCode without ever receiving a tool binding to release.
+                if (refreshAfterTurn || id == "acp:opencode") {
                     refreshAfterTurn = false
                     closeInstance(id)
                 }
@@ -727,7 +730,8 @@ internal object RuntimeManager {
     }
 
     private fun buildAccountEnv(profile: RuntimeProfile): Map<String, String> {
-        val status = runCatching { registry.accountStatus(profile.id) }.getOrNull() ?: return emptyMap()
+        val status = if (profile.isLocalOpenCode) registry.accountStatus(profile.id)
+            else runCatching { registry.accountStatus(profile.id) }.getOrNull() ?: return emptyMap()
         // A legacy Direct account requires an explicit route choice before launch.
         if (status.optBoolean("magpieOnly") && !status.optBoolean("configured")) {
             throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")

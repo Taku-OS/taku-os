@@ -105,6 +105,12 @@ internal class RuntimeRegistry(
 
         // Do not let the bridge editor replace the installed local adapter in place.
         // Existing custom TCP bridges with the same id retain their own settings.
+        // The phone tool allowlist is keyed by runtime ID. Never register the same
+        // launcher under another name, including a path with redundant separators.
+        if (transport == RuntimeProfile.TRANSPORT_ACP_STDIO && isOpenCodeLauncher(command) &&
+            (id != OPENCODE_ID || command != OPENCODE_COMMAND)) {
+            throw IOException("INVALID_RUNTIME_CONFIG")
+        }
         if (id == OPENCODE_ID && (profile(id)?.isLocalOpenCode == true || command == OPENCODE_COMMAND) &&
             (transport != RuntimeProfile.TRANSPORT_ACP_STDIO || command != OPENCODE_COMMAND ||
                 args != listOf("acp") || !useMagpie || !token.isNullOrBlank())) {
@@ -523,7 +529,8 @@ internal class RuntimeRegistry(
         private const val OPENCODE_COMMAND = "/data/local/agentos/bin/opencode"
         // Match the launcher's model alphabet. An empty model uses Magpie's default.
         private val OPENCODE_MODEL = Regex("[A-Za-z0-9._/-]{0,160}")
-        private val RuntimeProfile.isLocalOpenCode: Boolean
+        internal fun isOpenCodeLauncher(command: String) = File(command).normalize().path == OPENCODE_COMMAND
+        internal val RuntimeProfile.isLocalOpenCode: Boolean
             get() = id == OPENCODE_ID && transport == RuntimeProfile.TRANSPORT_ACP_STDIO && command == OPENCODE_COMMAND
 
         private val CUSTOM_ID_PATTERN = Regex("acp:[a-z0-9][a-z0-9_-]{0,31}")

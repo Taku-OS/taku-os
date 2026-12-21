@@ -199,6 +199,12 @@ object MultiRuntimeHostTest {
             val local = JSONObject().put("id", oc).put("transport", "acp_stdio")
                 .put("command", "/data/local/agentos/bin/opencode").put("args", JSONArray().put("acp"))
                 .put("useMagpie", true)
+            for (path in listOf("bin/opencode", "bin//opencode", "bin/./opencode")) {
+                val alias = JSONObject(local.toString()).put("id", "acp:different")
+                    .put("command", "/data/local/agentos/$path")
+                check(runCatching { registry.configure(alias, null) }.exceptionOrNull()?.message == "INVALID_RUNTIME_CONFIG")
+                check(registry.profile("acp:different") == null)
+            }
             registry.configure(local, null)
             val route = "group/route-assistant"
             val saved = registry.saveAccount(oc, "magpie", "none", route, "", null)
@@ -361,6 +367,74 @@ object MultiRuntimeHostTest {
             check(afterRevoke.first == 401) { "expected 401 after revoke, got ${afterRevoke.first}" }
         } finally {
             bridge.close()
+        }
+        testOpenCodeMcpTurnBoundary()
+    }
+
+    private fun testOpenCodeMcpTurnBoundary() {
+        val allowed = listOf("apps", "request_apps", "device_info", "release_apps")
+        val blocked = listOf("open_app", "tap", "run_shortcut", "shell")
+        val calls = CopyOnWriteArrayList<JSONObject>()
+        val started = CompletableFuture<Unit>()
+        val finish = CompletableFuture<Unit>()
+        val bridge = TakuMcpBridge(
+            toolDefinitionsProvider = {
+                val tools = JSONArray()
+                for (name in allowed + blocked) {
+                    val properties = JSONObject()
+                    if (name == "apps") properties.put("query", JSONObject().put("type", "string"))
+                    tools.put(JSONObject().put("name", name).put("inputSchema", JSONObject()
+                        .put("type", "object").put("properties", properties).put("additionalProperties", false)))
+                }
+                tools
+            },
+            toolExecutor = { call ->
+                calls.add(call)
+                if (call.getString("turnId") == "old") {
+                    started.complete(Unit)
+                    finish.get(5, TimeUnit.SECONDS)
+                }
+                JSONObject().put("success", true).put("value", "private-result")
+            },
+        )
+        bridge.use {
+            bridge.ensureStarted()
+            val old = bridge.mintToken("chat", "old", "acp:opencode")
+            val url = URL(bridge.serverDescriptor(old).getString("url"))
+            fun call(token: String, tool: String, args: Any = JSONObject()) = postJson(
+                url, "Bearer $token", JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call")
+                    .put("params", JSONObject().put("name", tool).put("arguments", args)
+                        .put("threadId", "other").put("turnId", "spoofed").put("approved", true)),
+            )
+            val listed = postJson(url, "Bearer $old", JSONObject().put("jsonrpc", "2.0").put("id", 0).put("method", "tools/list"))
+            val tools = JSONObject(listed.second).getJSONObject("result").getJSONArray("tools")
+            check((0 until tools.length()).map { tools.getJSONObject(it).getString("name") } == allowed)
+            for (tool in blocked) check(JSONObject(call(old, tool).second).getJSONObject("error")
+                .getString("message") == "INVALID_TOOL_NAME")
+            check(calls.isEmpty())
+
+            // An already dispatched call can finish after Stop or a new prompt in the same chat.
+            val late = CompletableFuture.supplyAsync { call(old, "apps", JSONObject().put("query", "calculator")) }
+            started.get(3, TimeUnit.SECONDS)
+            bridge.revokeToken(old)
+            val current = bridge.mintToken("chat", "new", "acp:opencode")
+            finish.complete(Unit)
+            val response = late.get(3, TimeUnit.SECONDS)
+            check(!response.second.contains("private-result") &&
+                JSONObject(response.second).getJSONObject("error").getString("message") == "TURN_CHANGED") {
+                "An old OpenCode request returned phone data after revocation"
+            }
+            check(call(old, "request_apps").first == 401)
+            for (bad in listOf(JSONObject.NULL, "calculator", JSONArray(), JSONObject().put("q", "calculator"))) {
+                check(JSONObject(call(current, "apps", bad).second).getJSONObject("error")
+                    .getString("message") == "INVALID_TOOL_ARGUMENTS") {
+                    "Malformed arguments must not become an unfiltered app query"
+                }
+            }
+            check(call(current, "device_info").second.contains("private-result"))
+            check(calls.map { it.getString("turnId") } == listOf("old", "new"))
+            check(calls.first().getJSONObject("arguments").getString("query") == "calculator")
+            check(calls.all { it.getString("threadId") == "chat" && !it.has("approved") })
         }
     }
 
@@ -564,11 +638,18 @@ object MultiRuntimeHostTest {
             check("item/agentMessage/delta" in methods)
             check("item/completed" in methods)
             check("turn/completed" in methods)
-            val tools = events.filter { it.optString("method") == "item/completed" }
-                .mapNotNull { it.getJSONObject("params").optJSONObject("item") }
-                .filter { it.optString("type") == "dynamicToolCall" }
-            check(tools.size == 2 && tools.map { it.getString("id") }.distinct().size == 2)
-            check(tools.all { it.getString("tool") == "device_info" && it.getString("status") == "completed" })
+            val toolIds = mutableSetOf<String>()
+            for (turn in listOf("first", "turn-acp")) {
+                val tools = events.filter {
+                    val params = it.getJSONObject("params")
+                    params.optString("turnId") == turn && params.optJSONObject("item")?.optString("type") == "dynamicToolCall"
+                }
+                check(tools.map { it.getString("method") } == listOf("item/started", "item/completed"))
+                val items = tools.map { it.getJSONObject("params").getJSONObject("item") }
+                check(items.map { it.getString("status") } == listOf("inProgress", "completed"))
+                check(items.all { it.getString("tool") == "device_info" })
+                check(toolIds.add(items.map { it.getString("id") }.distinct().single()))
+            }
 
             for (reason in listOf("cancelled","failed","error","max_tokens")) {
                 val result = run(reason)
@@ -623,18 +704,38 @@ object MultiRuntimeHostTest {
         val reject = !pid.exists()
         pid.writeText(ProcessHandle.current().pid().toString())
         var promptId = 0
-        System.`in`.bufferedReader().forEachLine { line ->
+        var action = ""
+        for (line in System.`in`.bufferedReader().lineSequence()) {
             val msg = JSONObject(line)
-            when (msg.getString("method")) {
+            when (msg.optString("method")) {
                 "initialize" -> {
+                    check(!msg.getJSONObject("params").has("_meta"))
                     val reply = JSONObject().put("id", msg.getInt("id"))
                     if (reject) reply.put("error", JSONObject().put("message", "INIT_REJECTED"))
                     else reply.put("result", JSONObject())
                     println(reply)
                 }
-                "session/prompt" -> promptId = msg.getInt("id")
-                "session/cancel" -> println(JSONObject().put("id", promptId)
-                    .put("result", JSONObject().put("stopReason", "cancelled")))
+                "session/prompt" -> {
+                    promptId = msg.getInt("id")
+                    action = msg.getJSONObject("params").getJSONArray("prompt").getJSONObject(0).getString("text")
+                    if (action == "permission") {
+                        val params = JSONObject().put("sessionId", "sid")
+                            .put("toolCall", JSONObject().put("toolCallId", "tc-$promptId").put("title", "Local action"))
+                            .put("options", JSONArray().put(JSONObject().put("kind", "allow_once").put("optionId", "once")))
+                        println(JSONObject().put("id", 900).put("method", "session/request_permission").put("params", params))
+                    }
+                    if (action == "disconnect") return
+                }
+                "" -> {
+                    val outcome = msg.getJSONObject("result").getJSONObject("outcome").getString("outcome")
+                    println(JSONObject().put("id", promptId).put("result", JSONObject()
+                        .put("stopReason", "end_turn").put("text", outcome)))
+                }
+                "session/cancel" -> when (action) {
+                    "drop-stop" -> return
+                    "ignore-stop" -> Unit
+                    else -> println(JSONObject().put("id", promptId).put("result", JSONObject().put("stopReason", "cancelled")))
+                }
             }
         }
     }
@@ -645,8 +746,11 @@ object MultiRuntimeHostTest {
             command = File(System.getProperty("java.home"), "bin/java").path,
             args = listOf("-cp", System.getProperty("java.class.path"), MultiRuntimeHostTest::class.java.name, "--stdio-peer"))
         val controls = ConcurrentLinkedQueue<() -> Unit>()
-        val runtime = AcpAgentRuntime(profile, "", RuntimeEvents { }, runtimeHome = home,
-            serviceControls = { controls.poll()?.invoke() })
+        val events = CopyOnWriteArrayList<JSONObject>()
+        var cards = 0
+        val runtime = AcpAgentRuntime(profile, "legacy-bridge-fixture", RuntimeEvents { events.add(it) }, runtimeHome = home,
+            serviceControls = { controls.poll()?.invoke() },
+            permissionHandler = { _, _, _, _ -> cards++; CompletableFuture.completedFuture(true) })
         fun childAlive() = ProcessHandle.of(File(home, "peer.pid").readText().toLong()).orElse(null)?.isAlive == true
         try {
             val failure = runCatching { runtime.initialize() }.exceptionOrNull()
@@ -654,12 +758,30 @@ object MultiRuntimeHostTest {
             check(!childAlive()) { "ACP child survived failed handshake" }
             runtime.initialize()
             check(runtime.isReady && childAlive())
-            controls.add { runtime.cancel("thread", "sid", "retry") }
-            val input = ComposerInput.text("wait")
-            val retry = CompletableFuture.supplyAsync {
-                runtime.runPrompt("thread", "sid", "retry", AcpPrompt(input, input, emptyList()), "ask")
+            fun prompt(action: String, mode: String = "ask"): CompletableFuture<RuntimeReply> {
+                val input = ComposerInput.text(action)
+                return CompletableFuture.supplyAsync {
+                    runtime.runPrompt("thread", "sid", action, AcpPrompt(input, input, emptyList()), mode)
+                }
             }
-            check(retry.get(3, TimeUnit.SECONDS).outcome == TurnOutcome.STOPPED)
+            // The local launcher has no native actions. Only the phone bridge can authorize tools.
+            for (mode in listOf("readOnly", "ask", "full")) {
+                check(prompt("permission", mode).get(3, TimeUnit.SECONDS).text == "cancelled") { "unexpected grant in $mode" }
+            }
+            check(cards == 0)
+            for (action in listOf("wait", "drop-stop", "ignore-stop")) {
+                if (!runtime.isReady) runtime.initialize()
+                events.clear()
+                controls.add { runtime.cancel("thread", "sid", action) }
+                val result = prompt(action).get(9, TimeUnit.SECONDS)
+                check(result.outcome == TurnOutcome.STOPPED)
+                val end = events.single { it.getString("method") == "turn/completed" }
+                check(end.getJSONObject("params").getJSONObject("turn").getString("status") == "interrupted")
+                if (action != "wait") check(!runtime.isReady && !childAlive())
+            }
+            runtime.initialize()
+            check(runCatching { prompt("disconnect").get(3, TimeUnit.SECONDS) }.exceptionOrNull()?.cause is java.io.IOException)
+            check(events.last().getJSONObject("params").getJSONObject("turn").getString("status") == "failed")
             runtime.close()
             check(!childAlive()) { "ACP child survived close after retry" }
         } finally {
@@ -778,6 +900,11 @@ object MultiRuntimeHostTest {
                                 .put("params", params.put("options", JSONArray().put(JSONObject()
                                     .put("kind", "allow_once").put("optionId", "once")))))
                             "cancel" -> {
+                                val pending = JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "waiting")
+                                    .put("title", "request_apps")
+                                send(JSONObject().put("method", "session/update").put("params", params.put("update", pending)))
+                                send(JSONObject().put("id", 78).put("method", "test/barrier"))
+                                check(read().getInt("id") == 78)
                                 runtime.cancel("thread", "sid", case)
                                 check(read().getString("method") == "session/cancel")
                             }
@@ -790,6 +917,19 @@ object MultiRuntimeHostTest {
                                 }
                                 send(JSONObject().put("method", "session/update").put("params", params.put("update", update)))
                             }
+                        }
+                        if (case == "tool") {
+                            val tool = JSONObject().put("sessionUpdate", "tool_call_update")
+                                .put("toolCallId", "tool1").put("status", "completed")
+                            repeat(2) {
+                                send(JSONObject().put("method", "session/update").put("params", params.put("update", tool)))
+                            }
+                            val late = JSONObject().put("sessionId", "sid").put("toolCall", tool)
+                                .put("options", JSONArray().put(JSONObject().put("kind", "allow_once").put("optionId", "once")))
+                            send(JSONObject().put("id", 79).put("method", "session/request_permission").put("params", late))
+                            check(read().getJSONObject("result").getJSONObject("outcome").getString("outcome") == "cancelled")
+                            check(events.count { it.getString("method") == "item/completed" &&
+                                it.getJSONObject("params").getJSONObject("item").getString("id") == "tool1" } == 1)
                         }
                         // A reply to this unsupported request proves the reader processed all preceding frames.
                         send(JSONObject().put("id", 81).put("method", "test/barrier"))
@@ -812,6 +952,12 @@ object MultiRuntimeHostTest {
                         reply(request)
                         val outcome = result.get(3, TimeUnit.SECONDS).outcome
                         check(outcome == if (case == "cancel") TurnOutcome.STOPPED else TurnOutcome.DONE)
+                        if (case == "cancel") {
+                            val stopped = events.filter { it.getString("method") == "item/completed" }
+                                .map { it.getJSONObject("params").getJSONObject("item") }.single { it.getString("id") == "waiting" }
+                            check(stopped.getString("tool") == "request_apps" && stopped.getString("status") == "interrupted")
+                            check(events.last().getString("method") == "turn/completed")
+                        }
                     }
                 }
             } finally {

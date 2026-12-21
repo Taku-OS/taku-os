@@ -35,7 +35,9 @@ internal class TakuMcpBridge(
         val turnId: String,
         val runtimeId: String,
         val createdAt: Long = System.currentTimeMillis(),
-    )
+    ) {
+        val isOpenCode get() = runtimeId == "acp:opencode"
+    }
 
     private val random = SecureRandom()
     private val leases = ConcurrentHashMap<String, TurnLease>()
@@ -80,6 +82,8 @@ internal class TakuMcpBridge(
     fun revokeToken(token: String?) {
         if (!token.isNullOrEmpty()) leases.remove(token)
     }
+
+    private fun isActive(lease: TurnLease) = leases.values.any { it === lease }
 
     /** ACP `mcpServers` entry for `session/new` / `session/load`. */
     fun serverDescriptor(token: String): JSONObject = JSONObject()
@@ -180,7 +184,11 @@ internal class TakuMcpBridge(
             } catch (failure: Exception) {
                 jsonRpcError(id, -32000, failure.message ?: "Tool execution failed")
             }
-            writeHttp(output, 200, "OK", response.toString())
+            // A native operation can outlive its OpenCode turn, e.g. while awaiting approval.
+            // Do not return a late result (or its error details) on the retired connection.
+            val reply = if (lease.isOpenCode && !isActive(lease))
+                jsonRpcError(id, -32000, "TURN_CHANGED") else response
+            writeHttp(output, 200, "OK", reply.toString())
         }
     }
 
@@ -196,7 +204,7 @@ internal class TakuMcpBridge(
                     continue
                 }
                 val name = tool.optString("name")
-                if (name.isBlank() || (lease.runtimeId == "acp:opencode" && name !in OPENCODE_TOOLS)) continue
+                if (name.isBlank() || (lease.isOpenCode && name !in OPENCODE_TOOLS)) continue
                 val schema = tool.optJSONObject("inputSchema")
                     ?: tool.optJSONObject("parameters")
                     ?: JSONObject().put("type", "object").put("properties", JSONObject())
@@ -216,15 +224,25 @@ internal class TakuMcpBridge(
         val name = params.optString("name")
         // Enforce discovery on dispatch too. A client can send calls directly.
         val allowed = mcpTools(lease)
-        if ((0 until allowed.length()).none { allowed.getJSONObject(it).getString("name") == name })
-            throw IOException("INVALID_TOOL_NAME")
+        val index = (0 until allowed.length()).firstOrNull { allowed.getJSONObject(it).getString("name") == name }
+            ?: throw IOException("INVALID_TOOL_NAME")
         val arguments = params.optJSONObject("arguments") ?: JSONObject()
+        if (lease.isOpenCode) {
+            // A malformed or misspelled filter must not turn into an unfiltered apps query.
+            if (params.has("arguments") && params.opt("arguments") !is JSONObject)
+                throw IOException("INVALID_TOOL_ARGUMENTS")
+            val schema = allowed.getJSONObject(index).getJSONObject("inputSchema")
+            val properties = schema.optJSONObject("properties")
+            if (!schema.optBoolean("additionalProperties", true) &&
+                arguments.keys().asSequence().any { properties?.has(it) != true })
+                throw IOException("INVALID_TOOL_ARGUMENTS")
+        }
         val call = JSONObject()
             .put("threadId", lease.threadId)
             .put("turnId", lease.turnId)
             .put("tool", name)
             .put("arguments", arguments)
-        if (leases.values.none { it === lease }) throw IOException("TURN_CHANGED")
+        if (!isActive(lease)) throw IOException("TURN_CHANGED")
         val raw = toolExecutor(call)
         val content = JSONArray()
         val items = raw.optJSONArray("contentItems")

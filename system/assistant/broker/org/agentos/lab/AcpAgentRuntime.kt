@@ -21,6 +21,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import org.agentos.lab.RuntimeRegistry.Companion.isLocalOpenCode
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,6 +44,7 @@ internal class AcpAgentRuntime(
 ) : AgentRuntime {
 
     override val runtimeId: String = profile.id
+    private val openCodeStdio = runtimeId == "acp:opencode" && profile.transport == RuntimeProfile.TRANSPORT_ACP_STDIO
     @Volatile override var runtimeVersion: String = "acp"
         private set
     @Volatile override var capabilities: RuntimeCapabilities = RuntimeCapabilities()
@@ -79,7 +81,8 @@ internal class AcpAgentRuntime(
         val promptReply: CompletableFuture<JSONObject> = CompletableFuture(),
         @Volatile var stopping: Boolean = false,
         @Volatile var progressed: Boolean = false,
-        val toolTitles: MutableMap<String, String> = mutableMapOf(),
+        val toolTitles: MutableMap<String, String> = ConcurrentHashMap(),
+        val finishedTools: MutableSet<String> = ConcurrentHashMap.newKeySet(),
         var pendingParagraph: Boolean = false,
         val messageItemId: String = "msg-${UUID.randomUUID()}",
         val reasoningItemId: String = "rsn-${UUID.randomUUID()}",
@@ -116,7 +119,7 @@ internal class AcpAgentRuntime(
             .put("protocolVersion", 1)
             .put("clientCapabilities", clientCapabilities)
             .put("clientInfo", JSONObject().put("name", "taku-broker").put("version", "1.0"))
-        if (token.isNotEmpty()) {
+        if (!openCodeStdio && token.isNotEmpty()) {
             params.put("_meta", JSONObject().put("takuToken", token))
         }
         val result = rpcCall("initialize", params, HANDSHAKE_TIMEOUT_MS)
@@ -170,15 +173,24 @@ internal class AcpAgentRuntime(
         if (activeTurns.putIfAbsent(remoteSessionId, ctx) != null) throw IOException("THREAD_BUSY")
         try {
             val params = JSONObject().put("sessionId", remoteSessionId).put("prompt", prompt.blocks)
-            val result = rpcCall("session/prompt", params, PROMPT_TIMEOUT_MS, ctx) {
-                emitTurnStarted(threadId, turnId)
-                val item = JSONObject().put("id", UUID.randomUUID().toString()).put("type", "userMessage")
-                    .put("content", prompt.input)
-                emitEvent("item/completed", JSONObject().put("threadId", threadId).put("turnId", turnId).put("item", item))
+            val result = try {
+                rpcCall("session/prompt", params, PROMPT_TIMEOUT_MS, ctx) {
+                    emitTurnStarted(threadId, turnId)
+                    val item = JSONObject().put("id", UUID.randomUUID().toString()).put("type", "userMessage")
+                        .put("content", prompt.input)
+                    emitEvent("item/completed", JSONObject().put("threadId", threadId).put("turnId", turnId).put("item", item))
+                }
+            } catch (failure: IOException) {
+                // A stopped process may exit without a reply or ignore cancellation.
+                // Retire it, then finish any partial message through the normal stop path.
+                if (!openCodeStdio || !ctx.stopping) throw failure
+                close()
+                JSONObject()
             }
 
             // A runtime can complete normally while a cancel is already in flight.
             val outcome = if (ctx.stopping) TurnOutcome.STOPPED else TurnOutcome.fromStopReason(result.optString("stopReason"))
+            finishOpenCodeTools(ctx, outcome)
             val finalText = ctx.textBuffer.toString().ifEmpty { if (ctx.stopping) "" else result.optString("text") }
             if (finalText.isNotEmpty() || ctx.messageStarted) {
                 if (!ctx.messageStarted) {
@@ -221,14 +233,14 @@ internal class AcpAgentRuntime(
             )
             return RuntimeReply(finalText, outcome)
         } catch (failure: Exception) {
+            if (failure.cause is java.util.concurrent.TimeoutException) close()
+            finishOpenCodeTools(ctx, TurnOutcome.FAILED)
             emitEvent(
                 "turn/completed",
                 JSONObject()
                     .put("threadId", threadId)
                     .put("turn", JSONObject().put("id", turnId).put("status", "failed")),
             )
-            // Do not reuse a transport which could still send updates for a timed-out turn.
-            if (failure.cause is java.util.concurrent.TimeoutException) close()
             throw failure
         } finally {
             activeTurns.remove(remoteSessionId, ctx)
@@ -324,6 +336,10 @@ internal class AcpAgentRuntime(
     private fun connectTransport() {
         when (profile.transport) {
             RuntimeProfile.TRANSPORT_ACP_STDIO -> {
+                // Also validate previously persisted profiles before starting a child.
+                if (RuntimeRegistry.isOpenCodeLauncher(profile.command) &&
+                    (!profile.isLocalOpenCode || profile.args != listOf("acp") || !profile.useMagpie))
+                    throw IOException("INVALID_RUNTIME_CONFIG")
                 val cmd = ArrayList<String>()
                 cmd.add(profile.command)
                 cmd.addAll(profile.args)
@@ -331,13 +347,19 @@ internal class AcpAgentRuntime(
                 val pb = ProcessBuilder(cmd)
                 pb.redirectErrorStream(false)
                 val env = pb.environment()
+                if (profile.isLocalOpenCode) {
+                    // Inherited provider keys, plugins and proxy credentials do not belong to the child.
+                    env.keys.retainAll(setOf("ANDROID_ROOT", "ANDROID_DATA", "ANDROID_TZDATA_ROOT", "LANG", "TZ"))
+                    env["PATH"] = "/system/bin:/system_ext/bin"
+                }
                 env["HOME"] = runtimeHome.absolutePath
                 env["XDG_CONFIG_HOME"] = File(runtimeHome, "config").apply { mkdirs() }.absolutePath
                 env["XDG_DATA_HOME"] = File(runtimeHome, "data").apply { mkdirs() }.absolutePath
                 env["XDG_CACHE_HOME"] = File(runtimeHome, "cache").apply { mkdirs() }.absolutePath
                 env["SSL_CERT_FILE"] = "/system_ext/etc/codex/cacert.pem"
                 env["NO_PROXY"] = "127.0.0.1,localhost,::1"
-                if (profile.useMagpie) {
+                // The local adapter gets its route only from RuntimeManager.buildAccountEnv.
+                if (profile.useMagpie && !profile.isLocalOpenCode) {
                     val gwKeyFile = File(ModelConnection.ROOT, "gateway.key")
                     if (gwKeyFile.isFile) {
                         val gwKey = gwKeyFile.readText(StandardCharsets.UTF_8).trim()
@@ -352,6 +374,7 @@ internal class AcpAgentRuntime(
                     }
                 }
                 for ((k, v) in accountEnv) {
+                    if (profile.isLocalOpenCode && k !in OPENCODE_ROUTE_ENV) continue
                     if (v.isNotEmpty()) env[k] = v
                 }
                 val started = pb.start()
@@ -535,25 +558,41 @@ internal class AcpAgentRuntime(
                 val toolCallId = update.optString("toolCallId", "tool-${UUID.randomUUID()}")
                 val title = update.optString("title", update.optString("kind", "tool"))
                 val status = update.optString("status", "in_progress")
+                if (runtimeId == "acp:opencode") {
+                    // A terminal tool update is final for this prompt. Ignore retransmits
+                    // and regressions, but allow a new prompt to reuse the ID.
+                    if (toolCallId in ctx.finishedTools) return
+                    if (status == "completed" || status == "failed") ctx.finishedTools += toolCallId
+                }
                 // Only an accepted tool event counts as progress. Updates may omit the original title.
                 ctx.progressed = true
                 val displayTitle = if (update.has("title") && title.isNotBlank()) title
                     else ctx.toolTitles[toolCallId] ?: update.optString("kind", "tool")
                 ctx.toolTitles[toolCallId] = displayTitle
                 ctx.pendingParagraph = true
-                val item = JSONObject()
-                    .put("id", toolCallId)
-                    .put("type", "dynamicToolCall")
-                    .put("tool", displayTitle)
-                    .put("status", if (status == "completed") "completed" else if (status == "failed") "failed" else "inProgress")
-                val eventMethod = if (status == "completed" || status == "failed") "item/completed" else "item/started"
-                emitEvent(
-                    eventMethod,
-                    JSONObject()
-                        .put("threadId", ctx.threadId)
-                        .put("turnId", ctx.turnId)
-                        .put("item", item),
-                )
+                emitTool(ctx, toolCallId, displayTitle, when (status) {
+                    "completed", "failed" -> status
+                    else -> "inProgress"
+                })
+            }
+        }
+    }
+
+    private fun emitTool(ctx: ActiveTurnContext, id: String, title: String, status: String) {
+        val item = JSONObject().put("id", id).put("type", "dynamicToolCall").put("tool", title).put("status", status)
+        emitEvent(
+            if (status == "inProgress") "item/started" else "item/completed",
+            JSONObject().put("threadId", ctx.threadId).put("turnId", ctx.turnId).put("item", item),
+        )
+    }
+
+    private fun finishOpenCodeTools(ctx: ActiveTurnContext, outcome: TurnOutcome) {
+        if (runtimeId != "acp:opencode") return
+        // Cancellation at a native approval may have no final tool frame. Never
+        // leave a spinner or infer success for an operation without a result.
+        for ((id, title) in ctx.toolTitles) {
+            if (ctx.finishedTools.add(id)) {
+                emitTool(ctx, id, title, if (outcome == TurnOutcome.FAILED) "failed" else "interrupted")
             }
         }
     }
@@ -565,9 +604,14 @@ internal class AcpAgentRuntime(
             val options = params.optJSONArray("options") ?: JSONArray()
             val once = (0 until options.length()).mapNotNull { options.optJSONObject(it) }
                 .firstOrNull { it.optString("kind") == "allow_once" }?.optString("optionId").orEmpty()
+            val requestedTool = params.optJSONObject("toolCall")?.optString("toolCallId").orEmpty()
             // Keep the protocol reader free for cancellation and completion while the card is visible.
             val answer = when {
+                // Local OpenCode actions are exclusively native MCP calls. A generic
+                // ACP option has no verified phone arguments, even in Full mode.
+                openCodeStdio -> null
                 ctx == null || ctx.stopping || ctx.promptReply.isDone || once.isEmpty() -> null
+                requestedTool in ctx.finishedTools -> null
                 ctx.permissionMode == "full" -> CompletableFuture.completedFuture(true)
                 ctx.permissionMode == "ask" -> runCatching {
                     ctx.progressed = true
@@ -576,7 +620,8 @@ internal class AcpAgentRuntime(
                 else -> null
             }
             (answer ?: CompletableFuture.completedFuture(false)).whenCompleteAsync { allowed, _ ->
-                val outcome = if (allowed == true && ctx != null && activeTurns[sessionId] === ctx && !ctx.stopping && !ctx.promptReply.isDone)
+                val outcome = if (allowed == true && ctx != null && activeTurns[sessionId] === ctx &&
+                    !ctx.stopping && !ctx.promptReply.isDone && requestedTool !in ctx.finishedTools)
                     JSONObject().put("outcome", "selected").put("optionId", once)
                 else JSONObject().put("outcome", "cancelled")
                 sendRaw(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("outcome", outcome)))
@@ -735,6 +780,7 @@ internal class AcpAgentRuntime(
     }
 
     companion object {
+        private val OPENCODE_ROUTE_ENV = setOf("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL")
         private const val HANDSHAKE_TIMEOUT_MS = 10_000L
         private const val SESSION_TIMEOUT_MS = 20_000L
         private const val PROMPT_TIMEOUT_MS = 15 * 60 * 1000L
