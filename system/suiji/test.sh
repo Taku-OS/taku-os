@@ -9,5 +9,5 @@ source scripts/kotlin-env.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 json=$(python3 scripts/pinned_json_jar.py)
-"$KOTLINC" system/suiji/src/{Journal,Store}.kt system/suiji/tests/*.kt -cp "$json" -include-runtime -d "$tmp/test.jar"
+"$KOTLINC" system/suiji/src/{Journal,Store,Summaries}.kt system/suiji/tests/*.kt -cp "$json" -include-runtime -d "$tmp/test.jar"
 "$JDK/bin/java" -cp "$tmp/test.jar:$json" org.agentos.suiji.TestsKt

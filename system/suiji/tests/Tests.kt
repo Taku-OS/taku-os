@@ -40,5 +40,59 @@ fun main() {
         check(reopened.search("甘 特圓").single().date == old)
         check(reopened.read(date).cards.single().note == journal.cards.single().note)
     } finally { folder.deleteRecursively() }
+    summaryTests()
     println("PASS cutting, gaps, fuzzy search, journal replay and persistence")
+}
+
+private fun summaryTests() {
+    val root = Files.createTempDirectory("suiji-notes").toFile()
+    try {
+        var since = 100L
+        val writer = Summaries(root.resolve("notes")) { since }
+        val lines = listOf(Line(200,600,"下週是否先測試？".repeat(9)),Line(700,900,"流程尚未決定。".repeat(8)))
+        val date = LocalDate.of(2026,12,21)
+        val db = Store(root.resolve("journal"),writer)
+        db.save(Journal(date,lines))
+        val talk = db.read(date).cards.single()
+        val closed = talk.end + 2*MIN
+        var calls=0
+        val send: (org.json.JSONObject) -> org.json.JSONObject = { body ->
+            calls++
+            val input = org.json.JSONArray(body.getJSONArray("messages").getJSONObject(1).getString("content"))
+            check(input.length()==2 && input.getString(0)==lines.first().text)
+            check(!body.getJSONObject("provider").getBoolean("allow_fallbacks"))
+            org.json.JSONObject("""{"title":"流程討論","gist":"測試流程尚未決定。","lines":[0,1]}""")
+        }
+        check(!writer.generate(talk,closed-1,send))
+        since=201
+        check(!writer.generate(talk,closed,send)) // already underway when enabled
+        since=0
+        check(!writer.generate(talk,closed,send))
+        since=100
+        check(!writer.generate(talk.copy(fragment=true),closed,send))
+        check(writer.generate(talk,closed,send))
+        val reopened = Summaries(root.resolve("notes")) { since }
+        check(!reopened.generate(talk,closed+DAY,send) && calls==1)
+        val note = reopened.write(lines)
+        check(note.gist=="測試流程尚未決定。" && note.citations.single()==listOf(0,1))
+        check(db.search("測試流程").isNotEmpty())
+        since=0
+        check(db.read(date).cards.single().note==Extracts.write(lines))
+        since=500
+        check(reopened.write(lines)==note)
+        check(reopened.write(lines.reversed()).gist.isEmpty())
+        check(reopened.write(lines.map { it.copy(text="改口") }).gist.isEmpty())
+        val failed = talk.copy(lines=lines.map { it.copy(start=it.start+1000,end=it.end+1000) })
+        check(runCatching { writer.generate(failed,closed+DAY) { error("offline") } }.isFailure)
+        check(!writer.generate(failed,closed+DAY,send) && calls==1)
+        check(writer.write(failed.lines).gist.isEmpty())
+        for (refs in listOf("[]","[-1]","[2]","[1,1]","[0.2]","[\"1\"]")) {
+            val bad = org.json.JSONObject("""{"title":"摘要","gist":"摘要。","lines":$refs}""")
+            check(runCatching { SummaryFormat.parse(bad,2) }.isFailure)
+        }
+        val valid = send(SummaryFormat.payload(lines))
+        check(runCatching { SummaryFormat.parse(valid.put("title","太".repeat(15)),2) }.isFailure)
+        check(runCatching { SummaryFormat.parse(valid.put("title","短").put("gist","一句。兩句。"),2) }.isFailure)
+        println("PASS opt-in boundary, closure, citations, store cache, offline fallback, no repeated disclosure")
+    } finally { root.deleteRecursively() }
 }

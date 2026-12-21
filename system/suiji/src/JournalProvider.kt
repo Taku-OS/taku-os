@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
@@ -14,21 +15,53 @@ import java.time.LocalDate
 class JournalProvider : ContentProvider() {
     override fun onCreate() = true
 
+    private fun authorize(ctx: Context, uid: Int) {
+        val trusted = uid in listOf(0,1000,2000,android.os.Process.myUid()) ||
+            ctx.packageManager.checkSignatures(uid,1000) == PackageManager.SIGNATURE_MATCH
+        if (!trusted) {
+            runCatching {
+                ctx.contentResolver.call(Uri.parse("content://org.agentos.assistant.permissions"),"check",
+                    JSONObject().put("uid",uid).put("scope","taku.control").toString(),null)
+            }
+            throw Failure("PERMISSION_DENIED")
+        }
+        if (!ctx.unlocked()) throw Failure("UNLOCK_REQUIRED")
+    }
+
+    // The shell's content write command streams stdin. The secret never enters argv.
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (uri.encodedPath!="/key/save" || mode!="w" || uri.query!=null || uri.fragment!=null)
+            throw java.io.FileNotFoundException("UNSUPPORTED_OPERATION")
+        val ctx = requireNotNull(context)
+        val uid = Binder.getCallingUid()
+        val identity = Binder.clearCallingIdentity()
+        try {
+            authorize(ctx,uid)
+            val (reader,writer) = ParcelFileDescriptor.createReliablePipe()
+            Thread {
+                try {
+                    ParcelFileDescriptor.AutoCloseInputStream(reader).use {
+                        val bytes = it.readNBytes(513)
+                        require(bytes.size in 1..512)
+                        Cloud(ctx).save(String(bytes,Charsets.UTF_8).trim())
+                    }
+                } catch (_: Exception) {
+                    // No exception text. The caller checks key/status after EOF.
+                }
+            }.start()
+            return writer
+        } catch (failure: Failure) {
+            throw SecurityException(failure.code)
+        } finally { Binder.restoreCallingIdentity(identity) }
+    }
+
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
         val ctx = requireNotNull(context)
         val uid = Binder.getCallingUid()
         val identity = Binder.clearCallingIdentity()
         val reply = try {
-            val trusted = uid in listOf(0,1000,2000,android.os.Process.myUid()) ||
-                ctx.packageManager.checkSignatures(uid,1000) == PackageManager.SIGNATURE_MATCH
-            if (!trusted) {
-                runCatching {
-                    ctx.contentResolver.call(Uri.parse("content://org.agentos.assistant.permissions"),"check",
-                        JSONObject().put("uid",uid).put("scope","taku.control").toString(),null)
-                }
-                throw Failure("PERMISSION_DENIED")
-            }
-            if (!ctx.unlocked()) throw Failure("UNLOCK_REQUIRED")
+            authorize(ctx,uid)
+            if (method=="key/save") Cloud(ctx).save(requireNotNull(extras?.getString("key")))
             val result = execute(ctx,method,JSONObject(arg ?: "{}"))
             if (!ctx.unlocked()) throw Failure("UNLOCK_REQUIRED")
             JSONObject().put("ok",true).put("result",result)
@@ -49,7 +82,26 @@ class JournalProvider : ContentProvider() {
         require(offset >= 0)
         val date = args.optString("date").takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) } ?: LocalDate.now()
         return when (method) {
-            "help" -> "status, sync, days, day(date,offset), lines(date,start,offset), search(q), start, pause, resume, stop, open, play, pausePlayback, closePlayback"
+            "help" -> "status, sync, days, day(date,offset), lines(date,start,offset), search(q), start, pause, resume, stop, open, play, pausePlayback, closePlayback, key/save, key/remove, key/status, cloud(enabled)"
+            "key/status", "key/save", "key/remove", "cloud" -> {
+                val cloud = Cloud(ctx)
+                if (method=="key/remove") cloud.remove()
+                if (method=="cloud" && args.has("enabled")) {
+                    require(args.get("enabled") is Boolean)
+                    cloud.setEnabled(args.getBoolean("enabled"))
+                }
+                if (method=="key/remove" || method=="cloud" && args.has("enabled")) {
+                    host.get()?.let { activity ->
+                        activity.runOnUiThread {
+                            if (activity.active && ctx.unlocked()) {
+                                activity.sheet?.dismiss()
+                                activity.loadDay(activity.date)
+                            }
+                        }
+                    }
+                }
+                cloud.status()
+            }
             "open", "play", "pausePlayback", "closePlayback" -> {
                 val activity = host.get() ?: throw Failure("FOREGROUND_REQUIRED")
                 val name = args.optString("screen","day")

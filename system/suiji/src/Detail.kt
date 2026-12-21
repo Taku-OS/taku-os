@@ -32,7 +32,7 @@ fun MainActivity.detail(script: Boolean) {
     var target: View? = null
     if (!script) {
         for (refs in talk.note.citations) {
-            val words = refs.joinToString(" ") { talk.lines[it].text }
+            val words = talk.note.gist.ifBlank { refs.joinToString(" ") { talk.lines[it].text } }
             card.put(col().apply {
                 pad(18,8)
                 put(label(words,TakuText.BODY_16_24,sub))
@@ -41,7 +41,7 @@ fun MainActivity.detail(script: Boolean) {
             })
         }
         card.put(TakuDivider(this),top=8)
-        card.put(label("手機上整理的原文摘錄",TakuText.BODY_14,sub).apply { pad(18,14) })
+        card.put(label(if (talk.note.gist.isEmpty()) "手機上整理的原文摘錄" else "雲端模型整理的摘要，請核對原文",TakuText.BODY_14,sub).apply { pad(18,14) })
         body.put(hint("點一句要點，看它出自哪幾句話。"))
     } else {
         for ((i,l) in talk.lines.withIndex()) {

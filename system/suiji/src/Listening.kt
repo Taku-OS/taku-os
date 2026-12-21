@@ -95,6 +95,30 @@ fun MainActivity.listening() {
         }
     }
     group("設定").apply {
+        val cloud = Cloud(applicationContext)
+        addRow(TakuListRow(this@listening).apply {
+            type=TakuListRowType.TOGGLE
+            checked=cloud.enabled
+            setLabel("雲端標題與摘要")
+            setNote("新對話結束後，透過 OpenRouter 將逐字稿文字送至 Google 雲端模型撰寫標題與摘要，不傳錄音。關閉後只用手機上的原文摘錄。")
+            tap {
+                val desired = checked
+                isEnabled=false
+                worker.execute {
+                    val result = runCatching { cloud.setEnabled(desired) }
+                    main.post {
+                        if (!active) return@post
+                        checked=cloud.enabled
+                        isEnabled=true
+                        if (result.isFailure) message("請先設定 OpenRouter 金鑰")
+                        else if (sheet===dialog) {
+                            dialog.dismiss()
+                            loadDay(date,"sheet")
+                        }
+                    }
+                }
+            }
+        })
         info("鎖屏時繼續聽",value="系統自動")
         info("通話時改收通話",value="系統自動")
         if (state.enabled) addRow(TakuListRow(this@listening).apply {

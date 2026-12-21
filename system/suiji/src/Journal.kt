@@ -35,8 +35,9 @@ data class Talk(val lines: List<Line>, val fragment: Boolean, val note: Note) {
 }
 
 data class Journal(val date: LocalDate, val lines: List<Line> = emptyList(),
-                   val segments: List<Segment> = emptyList(), val events: List<Event> = emptyList()) {
-    val talks by lazy { Cutting.talks(lines) }
+                   val segments: List<Segment> = emptyList(), val events: List<Event> = emptyList(),
+                   val writer: Writer = Extracts) {
+    val talks by lazy { Cutting.talks(lines,writer) }
     val cards by lazy { talks.filterNot { it.fragment } }
     val spoken get() = cards.sumOf { it.end - it.start }
     val first get() = listOfNotNull(segments.firstOrNull()?.start, lines.firstOrNull()?.start,
@@ -47,7 +48,7 @@ data class Journal(val date: LocalDate, val lines: List<Line> = emptyList(),
         return Journal(date,
             (other.lines + lines).distinctBy { it.start to it.call }.sortedBy { it.start },
             (segments + other.segments).distinctBy { it.id }.sortedBy { it.start },
-            (events + other.events).distinct().sortedBy { it.at })
+            (events + other.events).distinct().sortedBy { it.at }, writer)
     }
 }
 

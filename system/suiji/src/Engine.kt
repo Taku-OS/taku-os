@@ -13,7 +13,7 @@ import java.util.concurrent.Executors
 const val AUDIO = "content://org.agentos.audio.open-access"
 fun Context.unlocked() = !getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
     getSystemService(PowerManager::class.java).isInteractive
-fun Context.store() = Store(filesDir.resolve(if (Demo.enabled) "preview" else "journal"))
+fun Context.store() = Store(filesDir.resolve(if (Demo.enabled) "preview" else "journal"), Cloud(applicationContext).summaries)
 val worker = Executors.newSingleThreadExecutor()
 class Failure(val code: String) : Exception()
 
@@ -114,6 +114,7 @@ class Engine(private val context: Context) {
                 events.filter { it.at in range }))
         }
         prefs.edit().putLong("seq",seq).putLong("last",now).apply()
+        Cloud(context.applicationContext).enqueue(db)
     }
 
     fun schedule() {

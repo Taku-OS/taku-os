@@ -10,7 +10,7 @@ import org.json.JSONObject
 
 /** One atomic file per local calendar day. Notes and cuts are deterministic views over
  * the permanent utterances. Media stays in the engine. Never replace history with a partial read. */
-class Store(private val root: File) {
+class Store(private val root: File, private val writer: Writer = Extracts) {
     init { check(root.isDirectory || root.mkdirs()) }
     fun days() = root.listFiles().orEmpty().mapNotNull {
         if (it.extension == "json") LocalDate.parse(it.nameWithoutExtension) else null
@@ -28,7 +28,7 @@ class Store(private val root: File) {
         return Journal(date,
             rows("lines") { Line(it.getLong(0), it.getLong(1), it.getString(2), it.getBoolean(3)) },
             rows("segments") { Segment(it.getString(0), it.getLong(1), it.getLong(2), it.getBoolean(3)) },
-            rows("events") { Event(it.getLong(0), it.getString(1)) })
+            rows("events") { Event(it.getLong(0), it.getString(1)) }, writer)
     }
 
     @Synchronized fun save(update: Journal) {
@@ -49,7 +49,7 @@ class Store(private val root: File) {
     fun search(query: String, limit: Int = 30) = sequence {
         val keyword = Keyword(query)
         for (date in days()) for (talk in read(date).talks.asReversed()) {
-            val title = keyword.matches(talk.note.title)
+            val title = keyword.matches(talk.note.title) || keyword.matches(talk.note.gist)
             for (i in talk.lines.indices.reversed())
                 if (keyword.matches(talk.lines[i].text) || (i == 0 && title)) yield(Hit(date, talk, i))
         }
