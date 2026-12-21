@@ -47,7 +47,8 @@ internal sealed interface FeedCardWrite {
   /** A live card as it now stands, or gone when [json] is null. Its state goes with it. */
   data class Live(val id: String, val json: String?) : FeedCardWrite
   /** The state a card resumes from. */
-  data class State(val id: String, val json: String, val revision: Long) : FeedCardWrite
+  data class WebMode(val enabled: Boolean) : FeedCardWrite
+  data class State(val id: String, val json: String, val revision: Long, val runtime: String? = null) : FeedCardWrite
 }
 
 internal data class StoredFeedEvent(val sequence: Long, val byteCount: Long)
@@ -88,7 +89,10 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
     if (db.isReadOnly) return
     db.execSQL("CREATE TABLE IF NOT EXISTS web_cards (id TEXT PRIMARY KEY, json TEXT NOT NULL)")
     db.execSQL("CREATE TABLE IF NOT EXISTS live_cards (ordinal INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, json TEXT NOT NULL)")
-    db.execSQL("CREATE TABLE IF NOT EXISTS card_states (id TEXT PRIMARY KEY, json TEXT NOT NULL, revision INTEGER NOT NULL)")
+    db.execSQL("CREATE TABLE IF NOT EXISTS card_states (id TEXT PRIMARY KEY, json TEXT NOT NULL, revision INTEGER NOT NULL, runtime TEXT)")
+    db.rawQuery("SELECT * FROM card_states LIMIT 0",null).use {
+      if (it.getColumnIndex("runtime") < 0) db.execSQL("ALTER TABLE card_states ADD COLUMN runtime TEXT")
+    }
   }
 
   /** Stored live cards in the order they were first written: id to JSON. */
@@ -111,6 +115,11 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
   }
 
   /** What card [id] resumes from and its revision, or null when it has never changed. */
+  fun runtime(id: String): JSONObject? =
+    readableDatabase.rawQuery("SELECT runtime FROM card_states WHERE id=?",arrayOf(id)).use {
+      if (it.moveToFirst() && !it.isNull(0)) JSONObject(it.getString(0)) else null
+    }
+
   fun state(id: String): Pair<String, Long>? = try {
     writableDatabase.rawQuery("SELECT json, revision FROM card_states WHERE id = ?", arrayOf(id)).use { cursor ->
       if (cursor.moveToFirst()) cursor.getString(0) to cursor.getLong(1) else null
@@ -156,8 +165,9 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
     it.getLong(0)
   }
 
-  internal fun writeLive(card: FeedCardWrite.Live) {
+  private fun writeLive(card: FeedCardWrite.Live) {
     val db = writableDatabase
+    db.delete("web_cards","id=?",arrayOf(card.id))
     if (card.json == null) {
       db.delete("live_cards", "id = ?", arrayOf(card.id))
       db.delete("card_states", "id = ?", arrayOf(card.id))
@@ -170,9 +180,9 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
     }
   }
 
-  internal fun writeState(card: FeedCardWrite.State) {
+  private fun writeState(card: FeedCardWrite.State) {
     writableDatabase.insertWithOnConflict("card_states", null, ContentValues().apply {
-      put("id", card.id); put("json", card.json); put("revision", card.revision)
+      put("id", card.id); put("json", card.json); put("revision", card.revision); put("runtime",card.runtime)
     }, SQLiteDatabase.CONFLICT_REPLACE)
   }
 
@@ -191,6 +201,9 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
             db.delete("web_cards", "id != ?",arrayOf("_enabled"))
             db.delete("card_states", null, null)
           }
+          is FeedCardWrite.WebMode -> db.insertWithOnConflict("web_cards",null,ContentValues().apply {
+            put("id","_enabled"); put("json",JSONObject().put("enabled",cards.enabled).toString())
+          },SQLiteDatabase.CONFLICT_REPLACE)
           is FeedCardWrite.Live -> writeLive(cards)
           is FeedCardWrite.State -> writeState(cards)
         }

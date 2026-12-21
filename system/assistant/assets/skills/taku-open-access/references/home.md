@@ -463,7 +463,7 @@ These are lower bounds on resumed activity across displays. Missing apps may hav
 `content call --uri content://org.agentos.agent.home-feed --method feed/webMode --arg '{}'` returns enabled and the stored IDs.
 Use `{"enabled":true}` to show them. False hides web cards and restores the legacy paths without deleting rows.
 In web mode send `feed/skeleton {"placement":"page","open":true,"skeleton":{"format":"taku-web-1","title":"方向","html":"<output name=heading>等待读取</output>","css":"output{font-size:48px}","initial":{},"actions":{},"regions":{},"unmet":[],"needs":{"heading":{"source":"sensor.heading","mode":"stream","field":"/degrees"}}}}`.
-Use `feed/get {"id":"ID"}` for revision, state, native source ledger and mount timings. `feed/state` returns current values.
+Use `feed/get {"id":"ID"}` for revision, state, in-memory native source ledger (sources/last for the persisted observation) and mount timings. `feed/state` returns current values.
 For a mounted Feed card, long-press the native footer or call `feed/select {"id":"ID","base":"REV","selected":true}`.
 Use false to clear. `feed/get` exposes visibleFeed and selected. Selection expires on unmount.
 NOT_VISIBLE means the card must be visible in the stream. With multiple visible web cards select one before voice edits.

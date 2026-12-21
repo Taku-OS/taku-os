@@ -32,10 +32,10 @@ class WebCardsTest {
   @Before fun start() {
     val context = RuntimeEnvironment.getApplication()
     store = FeedStore(context)
-    web = WebCards(context,store,reviewDocument = {
+    web = FeedRepository(context,emptyList(),reviewDocument = {
       if (it.optString("html") == "bad") throw FeedException("INVALID_CARD","内容超出卡片宽度")
       JSONObject().put("layout",it.getString("css"))
-    },loadSources = { JSONArray() }) {}
+    },loadSources = { JSONArray() }).web
     mode(true)
   }
 
@@ -154,14 +154,23 @@ class WebCardsTest {
     val rev = created.getString("revision")
     val raw = store.liveCards().single { it.first == id }.second
     assertFalse(JSONObject(raw).has("state"))
+    val head = store.head()
+    web.record(id,rev,"ledger",JSONObject().put("alias","read"))
+    assertEquals(head,store.head())
+    web.timer(id,rev,"test",500)
+    web.action(id,JSONObject().put("actionId","add").put("requestId","queued"))
     web.state(id,rev,JSONObject().put("input","text"),0)
+    assertEquals(head+3,store.head())
     assertEquals(raw,store.liveCards().single { it.first == id }.second)
     assertEquals(1L,store.state(id)!!.second)
     val mount = web.mount(id,rev) {}
     web.record(id,rev,"status",JSONObject().put("phase","ready"))
     mount.close()
     assertEquals("unmounted",web.get(id)!!.getJSONObject("status").getString("phase"))
-    val restored = WebCards(RuntimeEnvironment.getApplication(),store) {}
+    val restored = FeedRepository(RuntimeEnvironment.getApplication(),emptyList()).web
+    assertFalse(restored.get(id)!!.has("ledger"))
+    assertEquals(500,restored.get(id)!!.getJSONObject("deadlines").getInt("test"))
+    assertEquals("queued",restored.next(id,rev)!!.getString("eventId"))
     assertEquals("text",restored.state(id,rev).getJSONObject("values").getString("input"))
   }
 

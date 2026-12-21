@@ -78,7 +78,7 @@ internal class TakuLivePanels(
   }
 
   fun undo(): String = guarded {
-    if (removed != null || current()?.let { repo.web.knows(it) } == true) return@guarded operation("undo","")
+    if (removed != null) return@guarded operation("undo","")
     val id = current() ?: throw SkydiveRejected(NONE)
     cards.undo(id, FeedOrigin.GUI)
     "The panel is back to how it was before."
@@ -130,7 +130,7 @@ internal class TakuLivePanels(
     if (pointed.isNotEmpty()) return pointed.singleOrNull()
     val visible = repo.web.visibleFeed()
     if (visible.isNotEmpty()) return visible.singleOrNull()
-    return shaped.singleOrNull { !repo.web.knows(it) && repo.card(it)?.placement == CardPlacement.FEED && !repo.isRemoved(it) }
+    return shaped.singleOrNull { repo.live(it) != null && repo.card(it)?.placement == CardPlacement.FEED && !repo.isRemoved(it) }
   }
 
 

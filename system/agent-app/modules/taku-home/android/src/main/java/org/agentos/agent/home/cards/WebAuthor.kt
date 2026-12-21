@@ -23,7 +23,7 @@ internal class WebAuthor(
   init { web.onReceipt = notify }
   private val jobs = ConcurrentHashMap<String, Job>()
 
-  @Synchronized fun request(prompt: String, target: String?, destination: CardPlacement?): JSONObject {
+  @Synchronized fun request(prompt: String, target: String?, destination: CardPlacement?, origin: FeedOrigin = FeedOrigin.AGENT): JSONObject {
     val id = target ?: "live."+UUID.randomUUID().toString().take(12)
     val old = web.get(id)
     if (target != null && old == null) throw FeedException("NOT_FOUND","没有这个卡片")
@@ -91,7 +91,7 @@ internal class WebAuthor(
           if (old != null && WebCards.needsLogic(doc)) attach()
           ensureActive()
           val mutation = JSONObject().put("id",id).put("placement",place).put("base",base).put("skeleton",doc)
-          return web.call("feed/skeleton",mutation,create = old == null,author = receipt)
+          return web.call("feed/skeleton",mutation,create = old == null,author = receipt,origin = origin)
         }
         val applied = try { publish(input) } catch (invalid: FeedException) {
           if (invalid.code !in setOf("INVALID_CARD","NO_CHANGE")) throw invalid
@@ -107,7 +107,7 @@ internal class WebAuthor(
           attach()
           ensureActive()
           web.call("feed/hydrate",JSONObject().put("id",id).put("base",published)
-            .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")),author = receipt)
+            .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")),author = receipt,origin = origin)
         }
         result.put("submittedMs",android.os.SystemClock.elapsedRealtime()-started)
         val unmet = doc.getJSONArray("unmet")

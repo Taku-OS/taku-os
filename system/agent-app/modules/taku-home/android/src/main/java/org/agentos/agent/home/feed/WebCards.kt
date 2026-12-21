@@ -1,7 +1,5 @@
 package org.agentos.agent.home.feed
 
-import android.content.ContentValues
-import android.database.sqlite.SQLiteDatabase
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -10,10 +8,9 @@ import java.util.UUID
 internal class WebCards(
   private val context: android.content.Context,
   private val store: FeedStore,
-  private val reviewDocument: (JSONObject) -> JSONObject = { WebPreview.review(context,it) },
-  loadSources: () -> JSONArray = {
-    org.agentos.agent.home.assistant.AgentGateway(context.contentResolver).call("sources/list").getJSONArray("sources")
-  },
+  private val repository: FeedRepository,
+  private val reviewDocument: (JSONObject) -> JSONObject,
+  loadSources: () -> JSONArray,
   private val changed: () -> Unit,
 ) {
   @Volatile var onReceipt: ((String,String)->Unit)? = null
@@ -38,29 +35,23 @@ internal class WebCards(
       val row = runCatching { JSONObject(text) }.getOrNull() ?: continue
       if (row.optJSONObject("card")?.optString("format") != "taku-web-1") continue
       store.state(id)?.let { (json,version) -> row.put("state",JSONObject(json)).put("stateRevision",version) }
+      store.runtime(id)?.let { runtime ->
+        for (key in RUNTIME) row.put(key,runtime.opt(key))
+      }
       rows[id] = row
     }
-    for (row in rows.values) row.remove("status")
+    for (row in rows.values) {
+      row.remove("status")
+      row.remove("ledger")
+      if (RUNTIME.any(row::has) && store.runtime(row.getString("id")) == null) legacyRows += row.getString("id")
+    }
   }
 
-  private fun save(id: String, obj: JSONObject) {
-    if (id == MODE) {
-      db.insertWithOnConflict("web_cards",null,ContentValues().apply {
-        put("id",id); put("json",obj.toString())
-      },SQLiteDatabase.CONFLICT_REPLACE)
-      enabled = obj.getBoolean("enabled")
-      return
-    }
-    val (live,state) = writes(id,obj)
-    db.beginTransaction()
-    try {
-      store.writeLive(live)
-      store.writeState(state)
-      db.delete("web_cards","id=?",arrayOf(id))
-      db.setTransactionSuccessful()
-    } finally { db.endTransaction() }
-    committed(id,obj)
+  private fun update(row: JSONObject, origin: FeedOrigin = FeedOrigin.GUI, operation: FeedOperation = FeedOperation.STATE) {
+    repository.commitWeb(row,operation,origin)
   }
+
+  fun needsMigration(id: String) = id in legacyRows
 
   @Synchronized fun committed(id: String,obj: JSONObject) {
     legacyRows.remove(id)
@@ -74,16 +65,6 @@ internal class WebCards(
     selected = null
   }
 
-  fun writes(id: String,obj: JSONObject): Pair<FeedCardWrite.Live,FeedCardWrite.State> {
-    val persisted = JSONObject(obj.toString())
-    persisted.remove("state")
-    persisted.remove("stateRevision")
-    persisted.remove("status")
-    val text = persisted.toString()
-    if (text.toByteArray().size > 768*1024) throw FeedException("TOO_LARGE","卡片及历史记录过大")
-    return FeedCardWrite.Live(id,text) to FeedCardWrite.State(id,obj.getJSONObject("state").toString(),obj.optLong("stateRevision"))
-  }
-
   @Synchronized fun projection(): List<FeedCard> = if (!enabled) emptyList() else rows.values.filterNot { it.optBoolean("removed") }.map { row ->
     val doc = row.getJSONObject("card")
     val title = doc.getString("title")
@@ -95,19 +76,18 @@ internal class WebCards(
         .put("nativeOnly",row.optJSONObject("review")?.optBoolean("nativeOnly") == true))
   }
 
-  @Synchronized fun knows(id: String) = id in rows || id in progress
+  @Synchronized operator fun contains(id: String) = id in rows || id in progress
   @Synchronized fun get(id: String): JSONObject? = rows[id]?.let { JSONObject(it.toString()) }
 
   @Synchronized fun record(id: String, revision: String, field: String, value: JSONObject) {
-    val row = get(id) ?: return
+    val row = if (field == "ledger" || field == "status") rows[id] ?: return else get(id) ?: return
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision) return
     val previous = row.optJSONObject(field)
     if (field == "status" && (previous?.optString("phase") != value.optString("phase") ||
         value.optString("phase") == "failed" && previous?.optString("message") != value.optString("message")))
       android.os.Handler(android.os.Looper.getMainLooper()).post { changed() }
     row.put(field,JSONObject(value.toString()))
-    if (field == "status") rows[id] = row else save(id,row)
-    if (field == "status" || field == "ledger") acknowledge(id,row)
+    if (field == "status" || field == "ledger") acknowledge(id,row) else update(row)
   }
 
   @Synchronized fun statuses(): Map<String,LiveStatus> = if (!enabled) emptyMap() else buildMap {
@@ -229,7 +209,7 @@ internal class WebCards(
 
   fun reveal(id: String) = org.agentos.agent.home.assistant.TakuLivePanels.opener(context)(id)
 
-  @Synchronized fun state(id: String, rev: String, values: JSONObject? = null, version: Long? = null): JSONObject {
+  @Synchronized fun state(id: String, rev: String, values: JSONObject? = null, version: Long? = null, origin: FeedOrigin = FeedOrigin.GUI): JSONObject {
     val row = rows[id] ?: missing()
     if (!enabled || row.optBoolean("removed") || row.getString("revision") != rev) throw FeedException("CONFLICT","卡片已更改")
     val data = JSONObject(row.getJSONObject("state").toString())
@@ -238,17 +218,13 @@ internal class WebCards(
       values.keys().forEach { data.put(it,values.get(it)) }
       require(data.toString().toByteArray().size <= 65536)
       val next = row.optLong("stateRevision")+1
-      if (id in legacyRows) {
-        save(id,JSONObject(row.toString()).put("state",data).put("stateRevision",next))
-      } else {
-        store.writeState(FeedCardWrite.State(id,data.toString(),next))
-      }
-      row.put("state",data).put("stateRevision",next)
+      val nextRow = JSONObject().also { copy -> row.keys().forEach { copy.put(it,row.get(it)) } }
+      update(nextRow.put("state",data).put("stateRevision",next),origin)
     }
-    return JSONObject().put("values",data).put("version",row.optLong("stateRevision"))
+    return JSONObject().put("values",data).put("version",rows.getValue(id).optLong("stateRevision"))
   }
 
-  @Synchronized fun timer(id: String, revision: String, key: String, at: Long?): JSONObject {
+  @Synchronized fun timer(id: String, revision: String, key: String, at: Long?, origin: FeedOrigin = FeedOrigin.GUI): JSONObject {
     val row = get(id) ?: missing()
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision)
       throw FeedException("CONFLICT","卡片已更改")
@@ -259,7 +235,7 @@ internal class WebCards(
       if (timers.length() >= 32 && !timers.has(key)) throw FeedException("BUSY","计时器数量已达上限")
       timers.put(key,at)
     }
-    save(id,row.put("deadlines",timers))
+    update(row.put("deadlines",timers),origin)
     signal(id,revision,JSONObject().put("event","reschedule"))
     return JSONObject().put("key",key).put("at",at ?: JSONObject.NULL)
   }
@@ -270,7 +246,7 @@ internal class WebCards(
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision ||
         timers.optLong(key) != at || at > System.currentTimeMillis()) return false
     timers.remove(key)
-    save(id,row)
+    update(row)
     return true
   }
 
@@ -314,7 +290,7 @@ internal class WebCards(
 
   private val launching = mutableSetOf<Pair<String,String>>()
 
-  fun action(id: String, p: JSONObject, rev: String? = null): JSONObject {
+  fun action(id: String, p: JSONObject, rev: String? = null, origin: FeedOrigin = FeedOrigin.GUI): JSONObject {
     val row = get(id) ?: missing()
     val current = row.getString("revision")
     if (!enabled || row.optBoolean("removed") || rev != null && rev != current) throw FeedException("CONFLICT","卡片已更改")
@@ -336,7 +312,7 @@ internal class WebCards(
         changes.keys().forEach { values.put(it,changes.get(it)) }
         require(values.toString().toByteArray().size <= 65536)
         val version = latest.optLong("stateRevision")+1
-        rememberEvent(id,latest.put("stateRevision",version),eventId)
+        rememberEvent(id,latest.put("stateRevision",version),eventId,origin)
         signal(id,current,JSONObject().put("event","state").put("values",values).put("version",version))
         return JSONObject().put("eventId",eventId).put("status","completed").put("version",version)
       }
@@ -352,7 +328,7 @@ internal class WebCards(
         if ((0 until pending.length()).none { pending.getJSONObject(it).getString("eventId") == eventId }) {
           pending.put(JSONObject().put("event","action").put("name",name).put("eventId",eventId)
             .put("values",p.optJSONObject("values") ?: latest.getJSONObject("state")).put("at",System.currentTimeMillis()))
-          save(id,latest.put("pending",pending))
+          update(latest.put("pending",pending),origin,FeedOperation.ACTION)
         }
         resumeLocal(id)
         signal(id,current,JSONObject().put("event","drain"))
@@ -371,17 +347,17 @@ internal class WebCards(
         Intent.ShareText(args.getString("package"),args.getString("text"))
         FeedActions.confirmWebShare(context,id,current,name,eventId)
       } else FeedActions.web(context,capability,args)
-      synchronized(this) { get(id)?.let { rememberEvent(id,it,eventId) } }
+      synchronized(this) { get(id)?.let { rememberEvent(id,it,eventId,origin) } }
       return result.put("eventId",eventId)
     } finally {
       synchronized(this) { launching.remove(id to eventId) }
     }
   }
 
-  private fun rememberEvent(id: String,row: JSONObject,token: String) {
+  private fun rememberEvent(id: String,row: JSONObject,token: String, origin: FeedOrigin = FeedOrigin.GUI) {
     val completed = row.optJSONArray("completed") ?: JSONArray()
     if (completed.length() >= 64) completed.remove(0)
-    save(id,row.put("completed",completed.put(token)).put("lastEvent",token))
+    update(row.put("completed",completed.put(token)).put("lastEvent",token),origin,FeedOperation.ACTION)
   }
 
   @Synchronized fun next(id: String, rev: String, completed: String? = null): JSONObject? {
@@ -396,7 +372,7 @@ internal class WebCards(
     return queue.optJSONObject(0)
   }
 
-  fun call(method: String,p: JSONObject, create: Boolean = false, author: String? = null): JSONObject {
+  fun call(method: String,p: JSONObject, create: Boolean = false, author: String? = null, origin: FeedOrigin = FeedOrigin.AGENT): JSONObject {
     if (!enabled && method != "feed/webMode") throw FeedException("WEB_DISABLED","网页卡片已关闭")
     if (method == "feed/region") {
       val id = p.getString("id")
@@ -407,7 +383,7 @@ internal class WebCards(
       if (p.getString("operation") in setOf("bind","unbind")) signal(id,rev,JSONObject().put("event","refreshRegions"))
       return result
     }
-    if (method == "feed/action") return action(p.getString("id"),p,p.optString("base").ifBlank { null })
+    if (method == "feed/action") return action(p.getString("id"),p,p.optString("base").ifBlank { null },origin)
     val review = when (method) {
       "feed/skeleton","feed/review" -> {
         val doc = p.getJSONObject("skeleton")
@@ -427,7 +403,9 @@ internal class WebCards(
     val result = synchronized(this) {
       if (method == "feed/webMode") {
         if (p.has("enabled")) {
-          save(MODE,JSONObject().put("enabled",p.getBoolean("enabled")))
+          val mode = p.getBoolean("enabled")
+          repository.commitWebMode(mode,origin)
+          enabled = mode
           if (!enabled) { progress.clear(); selected = null }
         }
         JSONObject().put("enabled",enabled).put("ids",JSONArray(rows.keys))
@@ -453,7 +431,7 @@ internal class WebCards(
               "cancel" -> null
               else -> throw FeedException("INVALID_ARGUMENT","未知计时器操作")
             }
-            return timer(id,(old ?: missing()).getString("revision"),p.getString("key"),at)
+            return timer(id,(old ?: missing()).getString("revision"),p.getString("key"),at,origin)
           }
           "feed/select" -> {
             if (id !in visibleFeed()) throw FeedException("NOT_VISIBLE","请先打开信息流中的卡片")
@@ -462,7 +440,7 @@ internal class WebCards(
           }
           "feed/input" -> {
             val rev = (old ?: missing()).getString("revision")
-            val state = state(id,rev,p.getJSONObject("values"))
+            val state = state(id,rev,p.getJSONObject("values"),origin=origin)
             signal(id,rev,state.put("event","state"))
             return state
           }
@@ -476,7 +454,7 @@ internal class WebCards(
               throw FeedException("CONFLICT","卡片已连接或无需连接")
             file.put("script",script)
             p.optJSONArray("unmet")?.let { file.put("unmet",it) }
-            save(id,row)
+            repository.commitWeb(row,FeedOperation.FINALIZE,origin)
             resumeLocal(id)
             signal(id,rev,JSONObject().put("event","attach").put("script",script))
             return JSONObject().put("id",id).put("revision",rev).put("status","attaching")
@@ -496,7 +474,7 @@ internal class WebCards(
             val values = JSONObject(doc.getJSONObject("initial").toString())
             old?.optJSONObject("state")?.let { state -> state.keys().forEach { values.put(it,state.get(it)) } }
             row.put("card",doc).put("state",values)
-            row.put("removed",false)
+
           }
           else -> throw FeedException("UNKNOWN_METHOD","不支持此操作")
         }
@@ -505,30 +483,18 @@ internal class WebCards(
           require(place == "page" || place == "feed")
           row.put("placement",place)
         }
-        if (old != null) {
-          val previous = get(id)!!
-          previous.remove("ledger")
-          previous.remove("pending")
-          previous.remove("status")
-          previous.optJSONObject("previous")?.remove("previous")
-          row.put("previous",previous)
-        }
-        if (method == "feed/skeleton") {
-          row.remove("pending")
-          row.remove("deadlines")
-        }
-        row.put("revision",UUID.randomUUID().toString()).remove("ledger")
-        row.put("status",JSONObject().put("phase","skeleton"))
+        row.remove("pending")
+        row.remove("deadlines")
         val original = rows[id]
         fun difference(before: JSONObject?,after: JSONObject?,vararg fields: String) =
           fields.filter { before?.optString(it) != after?.optString(it) }
         val changedFields = difference(original,row,"placement","removed") +
           difference(original?.optJSONObject("review"),row.optJSONObject("review"),"layout","text") +
           difference(original?.optJSONObject("card"),row.optJSONObject("card"),"actions","needs","regions","script","presentation")
-        save(id,row)
+        repository.commitWeb(row,FeedOperation.DRAFT,origin)
         if (author != null) progress[id]?.put("revision",row.getString("revision"))
         JSONObject().put("id",id).put("revision",row.getString("revision")).put("placement",row.getString("placement"))
-          .put("status",if (method == "feed/skeleton") "submitted" else "applied").put("changed",JSONArray(changedFields)).put("unmet",row.getJSONObject("card").getJSONArray("unmet"))
+          .put("status","submitted").put("changed",JSONArray(changedFields)).put("unmet",row.getJSONObject("card").getJSONArray("unmet"))
       }
     }
     changed()
@@ -536,6 +502,7 @@ internal class WebCards(
   }
 
   companion object {
+    val RUNTIME = listOf("pending","deadlines","completed","lastEvent","shareDecision")
     private const val MODE = "_enabled"
     private fun missing(): Nothing = throw FeedException("NOT_FOUND","找不到卡片")
     fun needsLogic(doc: JSONObject) = doc.optBoolean("behavior") || doc.getJSONObject("actions").let { actions ->
