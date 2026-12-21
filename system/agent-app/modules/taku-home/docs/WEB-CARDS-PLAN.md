@@ -542,3 +542,39 @@ F5 and minor items. Waiting for permission and unavailable data now have persist
 Follow-up to 1, 2 and 7. Runtime copies share the immutable document and history. The scheduler reads deadlines directly. A migration test reopens an old combined row and checks the first write moves its deadlines into runtime. Denial checks require clearing both sample readings and allow the module to choose its unavailable text. Preview errors identify the failing stage without returning script errors or observation values to the model.
 
 Prompt and source directory follow-up. The first published mode is the live one. The author sees that mode directly as mode and can choose read for a requested snapshot. This avoids asking the author to infer a live default from an array. The full list stays available to Agents. Native inputs need no button action. Fixed assignments, scripted interactions and passive display have distinct instructions. No request-specific template or generated-code repair was added.
+
+### Candidate c7e101a9 and comparison
+
+| Review item | Local changes |
+| --- | --- |
+| 1 and raw submission status | caaea664, a01c2262 |
+| 2 | ac7553e1, a01c2262 |
+| 4 | eb4fb791 |
+| 3 | 21180042 |
+| 5 | ee1637ae |
+| 6, 7, 8 and S1 | 5b1715e4, a01c2262, c7e101a9 |
+| F5, tokens, offscreen dispatch and Live command parsing | 1a46d454 |
+
+[Per-request results](WEB-CARDS-REVIEW-2.csv) cover the original 18 prompts twice, 12 unfamiliar source requests and four extra checks. Same fast and heavy model routes, low reasoning, JSON mode and public fixtures. Times below are benchmark-host model round trips in milliseconds, median / nearest-rank p90. Sum includes the second request only when called. Both timings include failed generations and exclude Android, review, retries and consent. Each document went through feed/review on emulator-5586. Complete requires layout admission and admission with any required behavior attached. The test does not run external actions or prove that an app exists. Local field token counts use o200k_base, completion counts come from the provider.
+
+| Set | Round | Layout | Complete | Layout ms | Model sum ms | Mean US dollars |
+| --- | --- | --- | --- | --- | --- | --- |
+| 36 | 30 | 33 | 32 | 828 / 1070 | 4400 / 12240 | .00731 |
+| 36 | 45 | 35 | 35 | 645.5 / 712 | 3772 / 7698 | .00736 |
+| 12 | 30 | 11 | 11 | 672.5 / 1388 | 822.5 / 3184 | .00251 |
+| 12 | 45 | 12 | 12 | 618 / 858 | 649 / 1013 | .00232 |
+| Extra 4 | 30 | 4 | 4 | 1127.5 / 1244 | 1151 / 3764 | .00288 |
+| Extra 4 | 45 | 4 | 4 | 916 / 998 | 916 / 998 | .00211 |
+
+These are tuning results on the same prompts. There is no independent holdout. The final layout had more HTML than round 30, with median 205 versus 122.5 tokens on the 36. The timing improvement cannot be attributed to shorter markup. Round 45 missed gift-1 because its buttons had IDs without names. The compass generated a numeric stream in 998 ms, usage a watched list in seconds in 915 ms and the clock a watched display in 557 ms. No behavior request was needed for these. The 917 ms navigation layout targeted com.meituan.android, an unverified package. The target remains a semantic miss. No external action was executed. The usage module clears the list on null but leaves an empty list blank.
+
+| Trial | 36 layout / complete | 12 layout / complete | 4 extra layout / complete | US dollars |
+| --- | --- | --- | --- | --- |
+| 40 | 24 / 13 | 6 / 6 | 3 / 3 | .332918 |
+| 41 | 25 / 11 | 4 / 4 | 2 / 1 | .291732 |
+| 42 | 25 / 24 | 10 / 9 | 3 / 2 | .358105 |
+| 43 | 31 / 31 | 11 / 10 | 4 / 2 | .368687 |
+| 44 | 32 / 31 | 9 / 9 | 4 / 4 | .330509 |
+| 45 | 35 / 35 | 12 / 12 | 4 / 4 | .301360 |
+
+The first two attempts elicited calculations inside fixed assignments. The next two clarified script and presentation responsibilities. Round 44 clarified which controls declare actions but still picked read for five live sensors. Round 45 exposed the live mode directly. All new calls together cost $1.98331. No screenshots, real observations or user state entered the author prompts.
