@@ -9,14 +9,20 @@ internal class SourceDescription(
     val id: String, val title: String, val provider: String, private val samples: String,
     val period: Long = 60000, val sensor: Int? = null, val defaultHz: Int = 0,
     val label: String = provider, val args: JSONObject = JSONObject(),
+    val optional: Set<String> = emptySet(),
 ) {
-    private fun schema(value: Any): JSONObject = when (value) {
+    private fun schema(value: Any, path: String = ""): JSONObject = when (value) {
         is JSONObject -> {
             val fields = JSONObject()
-            value.keys().forEach { fields.put(it,schema(value.get(it))) }
-            JSONObject().put("type","object").put("properties",fields)
+            val required = JSONArray()
+            value.keys().forEach {
+                val child = "$path/$it"
+                fields.put(it,schema(value.get(it),child))
+                if (child !in optional) required.put(it)
+            }
+            JSONObject().put("type","object").put("properties",fields).put("required",required)
         }
-        is JSONArray -> JSONObject().put("type","array").put("items",schema(value.get(0)))
+        is JSONArray -> JSONObject().put("type","array").put("items",schema(value.get(0),"$path/*"))
         else -> JSONObject().put("type",when (value) {
             is Boolean -> "boolean"
             is Number -> "number"
@@ -61,13 +67,13 @@ internal class SourceDescription(
                 """[{"brightness":45,"auto":false,"fontScale":1},{"brightness":191,"auto":true,"fontScale":1.3}]"""),
             SourceDescription("device.theme","深色模式","Android Configuration","""[{"dark":true},{"dark":false}]""",10000),
             SourceDescription("device.audio","音量和勿扰模式","Android AudioManager",
-                """[{"media":{"current":4,"min":0,"max":25},"ring":{"current":2,"min":0,"max":7},"alarm":{"current":3,"min":1,"max":7},"notification":{"current":2,"min":0,"max":7},"ringerMode":2,"interruptionFilter":1},{"media":{"current":17,"min":0,"max":25},"ring":{"current":0,"min":0,"max":7},"alarm":{"current":6,"min":1,"max":7},"notification":{"current":0,"min":0,"max":7},"ringerMode":0,"interruptionFilter":2}]""",3000),
+                """[{"media":{"current":4,"min":0,"max":25},"ring":{"current":2,"min":0,"max":7},"alarm":{"current":3,"min":1,"max":7},"notification":{"current":2,"min":0,"max":7},"ringerMode":2,"interruptionFilter":1},{"media":{"current":17,"min":1,"max":30},"ring":{"current":1,"min":1,"max":10},"alarm":{"current":6,"min":0,"max":10},"notification":{"current":1,"min":1,"max":10},"ringerMode":0,"interruptionFilter":2}]""",3000),
             SourceDescription("device.battery","电池","Android BatteryManager",
-                """[{"percent":19,"charging":false,"celsius":29},{"percent":78,"charging":true,"celsius":33}]"""),
+                """[{"percent":19,"charging":false,"celsius":29},{"percent":78,"charging":true,"celsius":33}]""",optional=setOf("/celsius")),
             SourceDescription("device.power","电源和温度状态","Android PowerManager",
                 """[{"powerSave":true,"interactive":false,"thermalStatus":1},{"powerSave":false,"interactive":true,"thermalStatus":0}]""",10000),
             SourceDescription("device.network","网络连接","Android ConnectivityManager",
-                """[{"connected":true,"validated":true,"wifi":true,"vpn":true,"cellular":false,"metered":false},{"connected":false,"validated":false,"wifi":false,"vpn":false,"cellular":false,"metered":true}]""",10000),
+                """[{"connected":true,"validated":true,"wifi":true,"vpn":true,"cellular":true,"metered":false},{"connected":false,"validated":false,"wifi":false,"vpn":false,"cellular":false,"metered":true}]""",10000),
             SourceDescription("device.storage","存储空间","Android StatFs",
                 """[{"totalBytes":128000000000,"availableBytes":21000000000},{"totalBytes":256000000000,"availableBytes":97000000000}]"""),
             SourceDescription("device.system","设备信息","Android System",
@@ -75,11 +81,11 @@ internal class SourceDescription(
             SourceDescription("location.current","位置和精度","Android LocationManager",
                 """[{"latitude":21,"longitude":16,"accuracyMeters":15,"observedAt":1700000000000,"provider":"gps"},{"latitude":34,"longitude":19,"accuracyMeters":50,"observedAt":1710000000000,"provider":"network"}]"""),
             SourceDescription("calendar.events","未来24小时的日程","Taku Calendar",
-                """[{"instances":[{"title":"A","start":1700000000000,"end":1700003600000}],"total":1,"nextOffset":1},{"instances":[{"title":"B","start":1710000000000,"end":1710003600000},{"title":"C","start":1710007200000,"end":1710010800000}],"total":2,"nextOffset":2}]"""),
+                """[{"instances":[{"title":"A","start":1700000000000,"end":1700003600000}],"total":1,"nextOffset":1},{"instances":[{"title":"B","start":1710000000000,"end":1710003600000},{"title":"C","start":1710007200000,"end":1710010800000}],"total":2,"nextOffset":2}]""",optional=setOf("/nextOffset","/instances/*/title")),
             SourceDescription("weather.current","指定坐标的天气","Open-Meteo",
-                """[{"temperature":21,"unit":"°C","condition":"Clear","zone":"UTC","observedAt":1700000000000,"forecast":{"time":["2023-11-14"],"temperature_2m_max":[25],"temperature_2m_min":[15]}},{"temperature":9,"unit":"°C","condition":"Rain","zone":"Asia/Shanghai","observedAt":1710000000000,"forecast":{"time":["2024-03-10"],"temperature_2m_max":[12],"temperature_2m_min":[7]}}]""",600000,args=strings("resourceId")),
+                """[{"temperature":21,"unit":"°C","condition":"Clear","zone":"UTC","observedAt":1700000000000,"forecast":{"time":[1700000000],"temperature_2m_max":[25],"temperature_2m_min":[15]}},{"temperature":48,"unit":"°F","condition":"Rain","zone":"Asia/Shanghai","observedAt":1710000000000,"forecast":{"time":[1710000000],"temperature_2m_max":[54],"temperature_2m_min":[45]}}]""",600000,args=strings("resourceId")),
             SourceDescription("media.nowPlaying","正在播放的媒体","Android MediaSession",
-                """[{"sessions":[{"package":"example.a","state":3,"title":"A","artist":"X"}]},{"sessions":[{"package":"example.b","state":2,"title":"B","artist":"Y"}]}]""",3000),
+                """[{"sessions":[{"package":"example.a","state":3,"title":"A","artist":"X"}]},{"sessions":[{"package":"example.b","state":2,"title":"B","artist":"Y"}]}]""",3000,optional=setOf("/sessions/*/title","/sessions/*/artist","/sessions/*/state")),
             SourceDescription("music.library","最近音乐","Android MediaStore.Audio",MEDIA),
             SourceDescription("photos.recent","最近照片的文件名和时间","Android MediaStore.Images",MEDIA),
             SourceDescription("apps.installed","已安装应用","Android PackageManager",

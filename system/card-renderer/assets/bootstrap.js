@@ -222,7 +222,7 @@
             [a,b].every(value => pointed(el,value) == null || typeof pointed(el,value) === 'object')))
             return report(name+' 没有可见的标量读数')
           sample(name,'ok',b)
-          if (outputs.length ? outputs.some((el,i) => readings[i] === el.innerText) : text() === first) return report(name+' 的测试数据改变后没有可见变化')
+          if (outputs.length ? outputs.some((el,i) => pointed(el,a) !== pointed(el,b) && readings[i] === el.innerText) : text() === first) return report(name+' 的测试数据改变后没有可见变化')
           sample(name,'denied')
           if (outputs.some(el => el.innerText !== '暂无数据')) return report(name+' 没有清除读数')
           const cleared = text()
