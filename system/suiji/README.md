@@ -30,7 +30,8 @@ pixel root
 pixel wait-for-device
 pixel shell content call --uri content://org.agentos.audio.open-access --method recording/status
 # Only before the first update, with versionCode 4 installed
-pixel pull "$(pixel shell pm path org.agentos.audio | tr -d '\r' | sed -n '1s/^package://p')" system/suiji/out/TakuAudioEngine-v4.apk
+pixel pull /system_ext/priv-app/TakuAudioEngine/TakuAudioEngine.apk system/suiji/out/Pixel-v4.apk
+python3 system/suiji/build-rollback.py
 pixel install --no-incremental -r system/audio-engine/out/TakuAudioEngine.apk
 pixel install --no-incremental -r system/suiji/out/Suiji.apk
 pixel shell am start -n org.agentos.suiji/.MainActivity
@@ -38,17 +39,22 @@ pixel shell am start -n org.agentos.suiji/.MainActivity
 
 The original build c7529b94 pins v4 SHA-256
 `1888866bbe5d148d524e641b1673a66f82045a1dd9591e1d4ba1b42afdf80206`.
-For rollback on userdebug, wait for idle, then run
+The ROM packages the same payload with a different whole-file hash.
+The Pixel reports ro.debuggable=0. Before installing v5, build the rollback
+APK from the original revision using the engine toolchain above. The script
+checks each non-signature payload file except AndroidManifest.xml against
+the installed v4. It only changes versionCode to 5 so the package manager
+can replace the update without a downgrade, uninstall or data loss.
+For rollback wait for idle, then run
 
 ```sh
-pixel install --no-incremental -r -d system/suiji/out/TakuAudioEngine-v4.apk
+pixel install --no-incremental -r system/suiji/out/TakuAudioEngine-v4-code5.apk
 pixel shell pm disable-user --user 0 org.agentos.suiji
 ```
 
 This preserves the journal. Re-enable with
 `pixel shell pm enable --user 0 org.agentos.suiji`. V4 supports text but
-cannot serve playback. A downgrade can leave a data-partition APK overlay
-even if version 4 came from the system image.
+cannot serve playback. The rollback retains a data-partition APK overlay with versionName 0.4.0 and versionCode 5.
 
 ## Journal and privacy
 
