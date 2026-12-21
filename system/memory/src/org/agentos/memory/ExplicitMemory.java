@@ -110,7 +110,7 @@ final class ExplicitMemory {
                 rawId = c.getString(0);
             }
         }
-        if (rawId != null) store.remove(rawId, true);
+        if (rawId != null) store.remove(rawId, MemoryStore.Removal.PROMOTED);
         else if (android.database.DatabaseUtils.longForQuery(db,
                 "SELECT count(*) FROM forgotten WHERE digest=?", new String[]{operation}) > 0)
             throw new IllegalStateException("MEMORY_FORGOTTEN");
@@ -210,10 +210,18 @@ final class ExplicitMemory {
     }
 
     JSONArray list(boolean local, String query, Recall.Scope scope, int limit, int offset) throws Exception {
+        return list(local, query, scope, limit, offset, false);
+    }
+
+    JSONArray list(boolean local, String query, Recall.Scope scope, int limit, int offset, boolean current) throws Exception {
         if (query.length() > 500) throw new IllegalArgumentException(store.context.getString(R.string.error_query_too_long));
         List<String> args = new ArrayList<>(List.of(Long.toString(scope.from), Long.toString(scope.to)));
         StringBuilder where = new StringBuilder("body IS NOT NULL AND created BETWEEN ? AND ?");
         if (!local) where.append(" AND allowed=1");
+        if (current) {
+            where.append(ScheduleMemory.CURRENT);
+            args.add(Long.toString(store.now()));
+        }
         for (String term : SearchTerms.forQuery(query)) {
             where.append(" AND instr(lower(body),?)>0");
             args.add(term.toLowerCase(Locale.ROOT));
@@ -252,8 +260,16 @@ final class ExplicitMemory {
         }
         fields.put("revision", revision + 1);
         fields.put("modified", store.now());
-        store.getWritableDatabase().update(TABLE, fields, "id=?", new String[]{id});
-        store.markRevoked();
+        SQLiteDatabase db = store.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            if (action.equals("forget")) store.forgotten.forget(get(id, local, true).getString("body"), id, null);
+            db.update(TABLE, fields, "id=?", new String[]{id});
+            store.markRevoked();
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
         store.changed();
         store.decisions.signal();
         if (action.equals("forget")) return new JSONObject().put("id", id)

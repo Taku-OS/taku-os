@@ -187,7 +187,7 @@ final class MemoryGen {
   +"4. summary: one complete sentence with who, what, the exact date (resolve \"tomorrow\" and \"Saturday\" to month/day/weekday using the evidence time), time, location, amount, and required action.\n"
   +"5. when: start time or deadline as \"MM-DD HH:MM\" or \"MM-DD\", or an empty string if absent. amount: monetary amount as text, or an empty string if absent.\n"
   +"6. people: people involved, using the names used in the conversation (such as Mom, Jay, or Ms. Chen); use the name from the first input line for the user.\n"
-  +"7. related: IDs of related nodes (existing or new: IDs in this batch). Besides obvious relations, link things to prepare together when reminding about this matter: clothes to wear, items to bring, parcels to collect first, or the reason behind the same gathering (such as a farewell). evidence: supporting evidence IDs.\n"
+  +"7. related: IDs of related nodes (existing or new: IDs in this batch). Besides obvious relations, link things to prepare together when reminding about this matter: clothes to wear, items to bring, parcels to collect first, or the reason behind the same gathering (such as a farewell). evidence: all passage IDs in this batch used to derive the node, including earlier or contradicted statements. currentEvidence: the subset that independently supports the final, current value. Exclude replaced, cancelled and merely historical statements. For a move from 19:00 (e1) to 21:00 (e2), evidence is [e1,e2] and currentEvidence is [e2]. Keep both when both still apply. Existing nodes include their currentEvidence IDs. For a supplement (e.g. adding a room to a confirmed time) retain the existing IDs in currentEvidence as well as the new source. For a correction omit the replaced IDs. Only reuse IDs from the same existing node. Use [] for inactive nodes or unresolved contradictions. Never infer authority just from capture order.\n"
   +"8. status: active (ongoing) / done (completed) / cancelled / superseded (replaced by another node).\n"
   +"9. due: latest time to start, as \"MM-DD HH:MM\" or \"MM-DD\". Include it whenever the user needs to do something beforehand: reschedule when unavailable (by the previous day), place an order for delivery (allow shipping time), confirm, reserve, reply, pay, collect, purchase, or prepare. Calculate a date when possible. Leave empty when it equals when or no advance action is required.\n"
   +"10. stake: a brief consequence of missing this or why it matters (such as \"benefit worth 800 expires\", \"gas suspended if inspection is missed\", \"a competitor is pursuing this too\", or \"promised Mom\"). Leave empty if absent from evidence; do not invent it.\n"
@@ -230,7 +230,7 @@ final class MemoryGen {
    .put("type",new JSONObject().put("type","string").put("enum",new JSONArray().put("person").put("event").put("task").put("preference").put("item").put("place").put("fact")))
    .put("title",str()).put("summary",str()).put("when",str()).put("due",str()).put("stake",str()).put("attend",new JSONObject().put("type","boolean")).put("amount",str())
    .put("status",new JSONObject().put("type","string").put("enum",new JSONArray().put("active").put("done").put("cancelled").put("superseded")))
-   .put("people",strs()).put("related",strs()).put("evidence",strs()));
+   .put("people",strs()).put("related",strs()).put("evidence",strs()).put("currentEvidence",strs()));
   return obj(new JSONObject().put("upserts",new JSONObject().put("type","array").put("items",item)));
  }
  static JSONObject boardSchema()throws Exception{
