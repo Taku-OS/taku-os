@@ -287,3 +287,7 @@ On API 36, the production web page hosted DeskClock's AnalogAppWidgetProvider vi
 ### 7 · Evidence for external reads
 
 Use the existing trigger manager and broker. The source reads receipts without running a shortcut. A successful read requires the same app, read effect, revision, output and capture inside a successful run. KV, if present, must agree. Permission for a changed shortcut scope requires a fresh decision. The 26 shortcut host tests passed. On API 36 the approved fixture correctly returned unavailable without a broker and a different revision requested consent. No real third-party read, scheduled run or automatic assistant call was authorized. Missing evidence must stay visible. An assistant may draft repair instructions for owner review. Do not silently promote its text to an observation.
+
+### Fixture feedback · automatic calculations
+
+The first full prompt run exposed calculations and clocks with no buttons. `behavior:true` explicitly requests an attachment for those. `taku.state.watch(fn)` observes host changes, including edits through feed/input, and `taku.time.onDue(fn)` observes visible deadlines. Both return unsubscribe functions. A named scalar output must have a field path or presentation module. A hidden external action button has its own native equivalent. The fixture implementation now supplies state.watch too. Replayed the early-press test successfully after the change.

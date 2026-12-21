@@ -14,10 +14,13 @@
     try {
       const content = document.createElement('template')
       content.innerHTML = doc.html
-      for (const el of content.content.querySelectorAll('*')) {
+      const inspect = fragment => { for (const el of fragment.querySelectorAll('*')) {
+        if (el.tagName === 'TEMPLATE') inspect(el.content)
         if (!/^(MAIN|DIV|SPAN|P|SMALL|B|I|STRONG|EM|SECTION|HEADER|FOOTER|ARTICLE|ASIDE|H[1-6]|LABEL|INPUT|BUTTON|TEXTAREA|SELECT|OPTION|OUTPUT|PROGRESS|METER|UL|OL|LI|DL|DD|DT|BR|HR|TIME|TABLE|THEAD|TBODY|TR|TD|TH|CANVAS|TEMPLATE|TAKU-WIDGET|TAKU-WORKSPACE)$/.test(el.tagName)) throw Error()
         for (const attr of el.attributes) if (/^(on|src|href|form|action|is$)/i.test(attr.name)) throw Error()
       }
+      }
+      inspect(content.content)
       root.append(content.content)
       for (const el of root.querySelectorAll('input,select,textarea')) {
         if (Object.hasOwn(doc.initial,el.name)) {
@@ -53,6 +56,11 @@
           send({id,method,params})
         })
       }
+      const changes = new Set(), deadlines = new Set()
+      const subscribe = (listeners,fn) => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      }
       const handlers = new Map()
       const watchers = new Map()
       const listen = async (name,fn) => {
@@ -70,9 +78,12 @@
           },
           invoke: (name,values) => call('actions.invoke',{name,values})
         },
-        state: {get: () => call('state.get'),set: (values,version) => call('state.set',{values,version})},
-        data: {read: async name => data[name],watch: listen,stream: (name,hz,fn) => listen(name,fn)},
-        time: {now: () => call('time.now'),schedule: (key,at) => call('time.schedule',{key,at}),cancel: key => call('time.cancel',{key})}
+        state: {watch: fn => subscribe(changes,fn),get: () => call('state.get'),set: (values,version) => call('state.set',{values,version})},
+        data: {read: async name => {
+          if (!Object.hasOwn(doc.needs,name)) throw Error('undeclared')
+          return data[name] ?? {status:'unavailable',value:null,observedAt:null,source:{id:doc.needs[name].source}}
+        },watch: listen,stream: (name,hz,fn) => listen(name,fn)},
+        time: {onDue: fn => subscribe(deadlines,fn),now: () => call('time.now'),schedule: (key,at) => call('time.schedule',{key,at}),cancel: key => call('time.cancel',{key})}
       })
       if (!doc.preview) {
         const slots = Object.entries(doc.regions || {})
@@ -143,7 +154,7 @@
       if (doc.preview) {
         const report = reason => send({event:'review',ok:false,reason})
         const text = () => root.innerText.trim()
-        if (!text() && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace')) return report('卡片内容为空')
+        if (!text() && !buttons.length && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace')) return report('卡片内容为空')
         for (const [slot,spec] of Object.entries(doc.regions || {})) {
           if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域')
         }
@@ -162,6 +173,7 @@
           const value = fixture(need.source,false)
           if (!value) continue
           data[name] = {status:'ok',value}
+          if (!render && (!need.field?.startsWith('/') || ![...root.querySelectorAll('output')].some(el=>el.name===name))) return report('需要 output name 对应数据别名并在 need 中指定 field 字段路径，或提供 presentation 展示数据')
           if (need.source === 'usage.apps' && !render) return report('使用记录缺少列表')
         }
         if (render && Object.keys(data).length) render(data,root)
@@ -177,7 +189,7 @@
           const snapshot = refs.map(el => [el.id,el.name,el.tagName])
           const fixtureState = structuredClone(doc.initial)
           const logic = await import('/behavior.js')
-          await logic.default({...api,state:{
+          await logic.default({...api,state:{...api.state,
             get:async()=>({values:fixtureState,version:0}),
             set:async()=>{throw Error('state write on attach')}
           }})
@@ -213,12 +225,15 @@
             } catch { send({event:'complete',eventId:m.eventId,ok:false}) }
             return
           }
+          if (m.event === 'due') { deadlines.forEach(fn=>fn(m)); return }
           if (m.event === 'state') {
             for (const el of root.querySelectorAll('input,textarea,select,output')) {
               if (!Object.hasOwn(m.values,el.name)) continue
+              if (el === document.activeElement && m.input) continue
               if (el.type === 'checkbox') el.checked = m.values[el.name]
               else el.value = m.values[el.name]
             }
+            changes.forEach(fn=>fn(m))
             return
           }
 

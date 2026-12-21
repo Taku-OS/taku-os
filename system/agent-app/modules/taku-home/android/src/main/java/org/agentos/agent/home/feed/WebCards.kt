@@ -243,7 +243,7 @@ internal class WebCards(private val context: android.content.Context, private va
   companion object {
     private const val MODE = "_enabled"
     private fun missing(): Nothing = throw FeedException("NOT_FOUND","找不到卡片")
-    fun needsLogic(doc: JSONObject) = doc.getJSONObject("actions").let { actions ->
+    fun needsLogic(doc: JSONObject) = doc.optBoolean("behavior") || doc.getJSONObject("actions").let { actions ->
       actions.keys().asSequence().any { actions.getJSONObject(it).getString("capability") == "script" }
     }
     fun validate(doc: JSONObject) {

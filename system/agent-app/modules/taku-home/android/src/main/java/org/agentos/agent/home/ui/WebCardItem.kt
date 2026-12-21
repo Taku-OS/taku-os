@@ -85,6 +85,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private var inFlight: String? = null
   private var attached = false
   private val actions = document.getJSONObject("actions")
+  private val needsLogic = org.agentos.agent.home.feed.WebCards.needsLogic(document)
   private val expected = actions.keys().asSequence().filter { actions.getJSONObject(it).getString("capability") == "script" }.toSet()
   private val clock = Handler(Looper.getMainLooper())
 
@@ -108,7 +109,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       }
     }
     subscribe()
-    if (expected.isNotEmpty()) {
+    if (needsLogic) {
       status("attaching","正在连接操作 · 可以先按")
       if (document.isNull("script")) {
         val file = store.get(card.id)?.getJSONObject("card")
@@ -123,7 +124,9 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     try {
       val result = when (message.getString("method")) {
         "state.get" -> store.state(card.id,revision)
-        "state.set" -> store.state(card.id,revision,args.getJSONObject("values"),args.getLong("version"))
+        "state.set" -> store.state(card.id,revision,args.getJSONObject("values"),args.getLong("version")).also {
+          send(2,JSONObject(it.toString()).put("event","state").put("input",true))
+        }
         "time.now" -> JSONObject().put("unixMs",System.currentTimeMillis()).put("elapsedMs",SystemClock.elapsedRealtime())
           .put("zone",java.util.TimeZone.getDefault().id)
         "time.schedule","time.cancel" -> {
@@ -311,7 +314,9 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
         require((0 until names.length()).map { names.getString(it) }.toSet() == expected)
         attached = true
         schedule()
-        status("ready","可用 · "+labels.values.joinToString("  ").ifBlank { "本地卡片" })
+        if (awaiting.isEmpty() && labels.size == sources.length()) {
+          status("ready","可用 · "+labels.values.joinToString("  ").ifBlank { "本地卡片" })
+        }
         drain()
       }
       "complete" -> {
@@ -322,7 +327,8 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       }
       "error" -> fail("网页内容或脚本无效")
       "input" -> {
-        store.state(card.id,revision,JSONObject().put(message.getString("name"),message.get("value")))
+        val state = store.state(card.id,revision,JSONObject().put(message.getString("name"),message.get("value")))
+        send(2,state.put("event","state").put("input",true))
       }
       "frame" -> {
         val name = message.getString("name")
@@ -337,7 +343,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private fun subscribe() {
     session?.cancel()
     val needs = document.getJSONObject("needs")
-    if (needs.length() == 0 && expected.isEmpty()) status("ready","可用 · 本地卡片")
+    if (needs.length() == 0 && !needsLogic) status("ready","可用 · 本地卡片")
     session = CoroutineScope(Dispatchers.Main).launch {
       needs.keys().forEach { name ->
         launch(Dispatchers.IO) {
@@ -442,6 +448,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     val id = source.getString("id")
     val provider = source.getString("provider")
     if (o.optString("status") in setOf("needsConsent","denied")) {
+      labels.remove(name)
       awaiting[name] = provider
       ledger.put(name,JSONObject(o.toString()).apply { remove("value") })
       store.record(card.id,revision,"ledger",ledger)
@@ -452,7 +459,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     awaiting.remove(name)
     val good = o.optString("status") in setOf("ok","stale")
     val at = o.optLong("observedAt")
-    if (!ledger.has(name) || at - ledger.getJSONObject(name).optLong("observedAt") >= 5000 || !good) {
+    if (ledger.optJSONObject(name)?.optString("status") != o.optString("status") || at - ledger.getJSONObject(name).optLong("observedAt") >= 5000 || !good) {
       val entry = JSONObject(o.toString()).apply { remove("value") }
       ledger.optJSONObject(name)?.opt("firstFrameMs")?.let { entry.put("firstFrameMs",it) }
       ledger.put(name,entry)
@@ -465,8 +472,9 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
         else -> "$provider · $time"
       }
       if (awaiting.isEmpty()) status(when {
-        !good -> "unavailable"
-        expected.isNotEmpty() && !attached -> "attaching"
+        labels.size < sources.length() -> "reading"
+        labels.keys.any { ledger.getJSONObject(it).optString("status") !in setOf("ok","stale") } -> "unavailable"
+        needsLogic && !attached -> "attaching"
         else -> "ready"
       },labels.values.joinToString("  "))
     }
