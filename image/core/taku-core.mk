@@ -23,6 +23,10 @@ $(call soong_config_set,taku_tryon,preinstall,true)
 PRODUCT_PACKAGES_DEBUG += TakuTryOn
 endif
 
+_taku_acp_package := taku-acp-runtimes
+ifeq ($(TAKU_PREINSTALL_ACP),false)
+_taku_acp_package := taku-acp-on-demand
+endif
 _taku_core_packages := \
     TakuSurfaces \
     TakuArrival \
@@ -61,7 +65,7 @@ _taku_core_packages := \
     taku-codex-launcher \
     taku-codex-runtime \
     taku-code-mode-host \
-    taku-acp-runtimes \
+    $(_taku_acp_package) \
     taku-plugin \
     taku-magpie-launcher \
     taku-magpie-gate \
@@ -83,9 +87,7 @@ _taku_debug_packages += \
     taku-rea-provision \
     taku-rea-mcp \
     taku-rea-pack-config \
-    TakuGodMode \
-    taku-codex-runtime-archive \
-    taku-code-mode-runtime-archive
+    TakuGodMode
 PRODUCT_COPY_FILES += $(call find-copy-subdir-files,*,vendor/taku/system/plugins/rea-provider,$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/taku/rea-provider)
 endif
 
@@ -101,9 +103,7 @@ TAKU_ARM64_ONLY_PACKAGES := \
     taku-magpie-runtime \
     taku-codex-runtime \
     taku-code-mode-host \
-    taku-acp-runtimes \
-    taku-codex-runtime-archive \
-    taku-code-mode-runtime-archive
+    $(_taku_acp_package)
 ifeq ($(TAKU_NATIVE_ABI),arm64)
 PRODUCT_PACKAGES += $(_taku_core_packages)
 PRODUCT_PACKAGES_DEBUG += $(_taku_debug_packages)

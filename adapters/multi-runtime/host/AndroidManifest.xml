@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.taku.acphost" android:versionCode="1">
+    <uses-sdk android:minSdkVersion="37" android:targetSdkVersion="37" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <application android:allowBackup="false" android:label="Taku runtime host">
+        <provider android:name=".RuntimeHost" android:authorities="org.taku.acphost"
+            android:exported="true" android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

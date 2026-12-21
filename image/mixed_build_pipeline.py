@@ -40,6 +40,12 @@ def audit_merged(merged, framework, vendor, pack):
         if key.startswith("avb_"):
             source = framework_misc if key in keys and key in framework_misc else vendor_misc
             mixed.require(misc.get(key) == source.get(key), "merged AVB metadata changed: " + key)
+        elif key in keys and key.endswith(("_reserved_size", "_extfs_inode_count")):
+            mixed.require(
+                misc.get(key) == framework_misc.get(key),
+                f"merged framework partition sizing metadata changed or backfilled from vendor: {key} "
+                f"(framework={framework_misc.get(key)!r}, merged={misc.get(key)!r})",
+            )
     rebuilt = {"IMAGES/vendor.img", "IMAGES/odm.img", "IMAGES/vbmeta_vendor.img"} | POLICY_REBUILDS
     verified = 0
     for source, side in ((framework, "framework"), (vendor, "vendor")):
