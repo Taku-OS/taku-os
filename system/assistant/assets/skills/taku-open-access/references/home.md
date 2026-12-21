@@ -526,3 +526,6 @@ A local action returns queued or completed. External retries can return alreadyR
 A send action uses args {package,text} and always asks for native confirmation before
 a text handoff. Check feed/get shareDecision (confirmed and, on approval, handedOff).
 No automatic delivery. Pay returns CONFIRMATION_REQUIRED with no payment.
+
+For one application pass args {"window":"today","package":"PACKAGE"} to usage.apps.
+The value contains just that row, foregroundMs and fractional foregroundMinutes. A missing session gives unavailable, never an inferred zero.

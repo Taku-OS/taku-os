@@ -136,7 +136,17 @@ internal class DeviceSources(private val c: Context, private val name: String) :
                 require(resource.getString("resourceId") != "device")
                 PublicSourceAdapter(c,"weather").weatherData(resource)
             }
-            "usage.apps" -> org.agentos.lab.AppUsageProbe.today(c)
+            "usage.apps" -> {
+                val daily = org.agentos.lab.AppUsageProbe.today(c)
+                if (!resource.has("package")) return daily
+                val apps = daily.getJSONArray("apps")
+                val selected = (0 until apps.length()).map { apps.getJSONObject(it) }
+                    .singleOrNull { it.getString("package") == resource.getString("package") }
+                    ?: error("NO_OBSERVED_SESSION")
+                val ms = selected.getLong("foregroundMs")
+                daily.put("apps",JSONArray().put(selected)).put("foregroundMs",ms)
+                    .put("foregroundMinutes",ms / 60_000.0)
+            }
             "shortcut.result" -> ShortcutObservation.read(resource) { method, input ->
                 ShortcutCommands.call(c,method,input.toString(),android.os.Process.myUid())
             }
@@ -162,10 +172,11 @@ internal class DeviceSources(private val c: Context, private val name: String) :
             "device.system","device.network","device.power","device.theme" -> 10_000L
             else -> 60_000L
         }
+        val closed = java.util.concurrent.atomic.AtomicBoolean()
         val refresh = object : Runnable {
             override fun run() {
                 invalidated.run()
-                handler.postDelayed(this,period)
+                if (!closed.get()) handler.postDelayed(this,period)
             }
         }
         val observer = object : ContentObserver(handler) {
@@ -177,6 +188,7 @@ internal class DeviceSources(private val c: Context, private val name: String) :
         }
         handler.postDelayed(refresh,period)
         return AutoCloseable {
+            closed.set(true)
             handler.removeCallbacks(refresh)
             if (name == "device.display") c.contentResolver.unregisterContentObserver(observer)
         }

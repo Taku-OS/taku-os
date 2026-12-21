@@ -89,7 +89,7 @@ internal object CardSources {
         "media.nowPlaying" -> "sessions"
         "apps.installed" -> "apps"
         "memory.query" -> "title,text,updatedAt"
-        USAGE -> "apps,from,to,coverage"
+        USAGE -> "apps,from,to,coverage,foregroundMs,foregroundMinutes"
         else -> ""
     }
 
@@ -99,6 +99,7 @@ internal object CardSources {
             args.put("resourceId",JSONObject().put("type","string"))
         }
         if (id == USAGE) args.put("window",JSONObject().put("const","today"))
+            .put("package",JSONObject().put("type","string"))
         if (id == SHORTCUT) for (key in listOf("shortcutId","appId","revision","output")) {
             args.put(key,JSONObject().put("type",if (key == "revision") "integer" else "string"))
         }
@@ -153,7 +154,9 @@ internal object CardSources {
             "memory.query","weather.current" -> require(args.length() == 1 && args.getString("resourceId").length in 1..256)
             SHORTCUT -> if (permission(c,name) == "ok" && args.toString() != prefs(c).getString("shortcut.scope",null))
                 return observation(name,null,"needsConsent")
-            USAGE -> require(args.length() == 0 || args.length() == 1 && args.getString("window") == "today")
+            USAGE -> require(args.keys().asSequence().all { it == "package" || it == "window" } &&
+                args.optString("window","today") == "today" &&
+                (!args.has("package") || args.getString("package").matches(Regex("[a-zA-Z0-9_.]{1,255}"))))
             else -> require(args.length() == 0)
         }
         if (!allowed(c,name)) return observation(name, null, permission(c,name).takeUnless { it == "ok" } ?: "denied")

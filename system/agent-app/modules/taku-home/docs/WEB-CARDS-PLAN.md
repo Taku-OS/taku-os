@@ -299,3 +299,7 @@ The supported send request carries a fixed text and package. Home opens its non-
 ### Publication receipts and layout probes
 
 A superseded author cannot commit after preview. Disabling web mode invalidates all pending author receipts. Agent `feed/get.request` reports layout, publish and submit elapsed ms, fields changed, unmet and status. Live receives terminal display or permission results from the same host. A submission that has not mounted has no applied display receipt. A failed layout or no-op gets one correction. Table captions are accepted. A list experiment with the explicit presentation field produced three modules, two valid in review. The other used an undeclared alias, correctly rejected. Model durations were 1884, 679 (rejected), and 609 ms for $0.002101 total. Do not count the rejected one as a successful list.
+
+### Package-scoped usage
+
+The single-package example uses the same filtered today query as the list. API 36 returned exactly one matching row and a consistent elapsed time. An unknown package returned no value. The directory supports a fractional minutes field as well as milliseconds.
