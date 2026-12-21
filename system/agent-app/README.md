@@ -30,7 +30,11 @@ appearance's tint, Dark σ 12 dp under 88 % black (on trial; the design says 92 
 (Backdrop Blur/3xl) under Surface/400. Where Android reports cross-window blur off
 (`WindowManager.isCrossWindowBlurEnabled()`: no SurfaceFlinger blur support, Settings →
 Developer options → "Allow window-level blurs" off, Battery Saver, or tunnelled video) the window
-is an opaque #121212 / #E3E3E3 instead, and switches back by itself when blur returns. Android 17
+is an opaque #121212 / #E3E3E3 instead, and switches back by itself when blur returns. The window
+uses Android's blur-behind layer outside the chat task. Capturing the task alone then preserves
+the tint's alpha, so Quickstep can composite the saved thumbnail over the appearance's opaque
+task background (#121212 / #E3E3E3). The blur on the live card comes from the matching
+Quickstep patch in `image/recents/`. Install both components together when testing #308. Android 17
 renders this radius smoothly; Android 16's Kawase blur shows a grid at it. The conversation blurs and fades progressively where it
 scrolls under the title row and the composer (`EdgeBlurView`, Android 13+).
 Dark chat uses only the native window tint for backdrop shading. The extra top and
@@ -85,7 +89,8 @@ its first entry). Back still leaves the chat as before. The title is the Task's 
 it), the capsule row is hidden and the composer reads "Reply in this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
 one read at a time and only while TAKU is on screen; nothing is inferred from message text. An
 empty TAKU conversation greets the user with quick starts that put an opening line in the composer
-and send nothing. When a request fails in TAKU's own conversation (or that conversation can no
+and send nothing. The card's close (×) removes it for good (`composer/dismissTask`), and a later
+turn that ends, completed, stopped or failed, replaces it. When a request fails in TAKU's own conversation (or that conversation can no
 longer be read), the failure card offers "Continue in a new TAKU conversation": the conversation it
 leaves stays in Tasks, the unsent request comes along as a draft, and TAKU's next first message
 creates and claims its new thread. Nothing is removed, so TAKU is never stuck on a thread the

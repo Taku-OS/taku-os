@@ -30,6 +30,7 @@ PER_RUN_OUTPUTS = (
     'carrier-defaults-apk-signature.txt', 'carrier-defaults-apk-badging.txt',
     'ime-signer.json',
     'release-variant.json',
+    'tokay-board-config.json',
 )
 RUN_EVIDENCE = (
     'build.log', 'status.json', 'run-input.json', 'resolved-manifest.xml',
@@ -307,8 +308,14 @@ def _derive_snapshot(base,overlays,additions=(),profile=None,content_overrides=N
 
 # image/verify-artifacts.py runs these Core/tokay verifier layers; a repaired
 # verifier carries them, even onto a base snapshot that predates the layering.
-LAYERED_VERIFIER=('image/core/verify-core-artifacts.py','image/core/core-artifacts.json',
-                  'image/devices/tokay/verify-device-artifacts.py')
+LAYERED_VERIFIER=(
+    'image/core/verify-core-artifacts.py',
+    'image/core/core-artifacts.json',
+    'image/devices/tokay/verify-device-artifacts.py',
+    'image/devices/tokay/board_config.py',
+    'image/mixed_build.py',
+    'image/devices/tokay/mixed-build/device.json',
+)
 
 
 def repair_snapshot(base,overlays):

@@ -21,7 +21,7 @@ import {
   SafeAreaView,
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useLocales } from "expo-localization";
 import { callAgent, closeAgent } from "../native/agent";
 import { languageFor } from "../i18n";
@@ -240,12 +240,12 @@ function Label({
     </Text>
   );
 }
-/** One line for the Taku Credits row: who is signed in, the balance, and whether it can be used. */
+/** One line for the Taku account row under its email: the balance and whether it can be used. */
 function takuCreditsSummary(account: TakuAccountState | undefined, t: SystemAiText): string {
   switch (account?.authState) {
     case "signed_in":
     case "refreshing": {
-      const parts = [account.email || t("takuCreditsSignedIn")];
+      const parts = [t("takuCreditsTitle")];
       if (typeof account.creditsBalance === "number")
         parts.push(t("takuCreditsBalance").replace("{balance}", account.creditsBalance.toFixed(2)));
       parts.push(account.transientOffline ? t("takuCreditsOffline")
@@ -427,8 +427,6 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
       <View style={[styles.divider, { backgroundColor: palette.line }]} />
       <OpenRouterKeys palette={palette} t={accountText} onChanged={onUpdated} />
       <View style={[styles.divider, { backgroundColor: palette.line }]} />
-      <TakuCreditsAccount palette={palette} t={accountText} onChanged={onUpdated} />
-      <View style={[styles.divider, { backgroundColor: palette.line }]} />
       <Row palette={palette} title="Manage Magpie services" sub="Manage provider credentials and model routing in the Magpie console" onPress={onManagement} />
     </> : null}
     {details?.section === "usage" ? (["limits", "usage"] as const).map((kind) => <View key={kind} style={{ gap: 8 }}>
@@ -464,9 +462,9 @@ function ManagementDetails({ section, palette, accountText, onUpdated, onManagem
 }
 export default function SystemAiScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{ section?: string }>();
+  const params = useLocalSearchParams<{ section?: string; from?: string }>();
   const section = typeof params.section === "string" && Object.hasOwn(sectionTitles, params.section) ? params.section as Section : null;
-  const setSection = useCallback((next: Section | "routing" | null) => router.setParams({ section: next ?? "" }), [router]);
+  const setSection = useCallback((next: Section | "routing" | "taku" | null) => router.setParams({ section: next ?? "" }), [router]);
   const [fonts, fontError] = useTakuFonts();
   const insets = useSafeAreaInsets();
   const palette = useColorScheme() === "dark" ? dark : light;
@@ -486,7 +484,17 @@ export default function SystemAiScreen() {
   // Hand-edited model groups and scene bindings are a page of this screen too.
   const routingPage = params.section === "routing";
   const routingText = routingTextFor(language);
-  const subPage = accountPage || routingPage;
+  // The Taku account is a page of its own, opened from the top of this screen, from Connectors'
+  // Sign in and by the Google sign-in's return, straight on the sign-in.
+  const takuPage = params.section === "taku";
+  // Opened from Connectors: back, and a completed sign-in, return there.
+  const fromConnectors = params.from === "connectors";
+  const focused = useRef(true);
+  useFocusEffect(useCallback(() => {
+    focused.current = true;
+    return () => { focused.current = false; };
+  }, []));
+  const subPage = accountPage || routingPage || takuPage;
   const [permissions, setPermissions] = useState<AppPermissionsSnapshot | null>(null);
   const [permissionRepository] = useState(() =>
     createNativeAppPermissionsRepository((action, params) => callAgent(action, params)),
@@ -641,13 +649,17 @@ export default function SystemAiScreen() {
     }
   };
   const back = useCallback(() => {
+    if (takuPage && fromConnectors) {
+      router.dismissTo("/connectors");
+      return;
+    }
     if (router.canGoBack()) {
       router.back();
       return;
     }
     router.replace("/");
     void closeAgent();
-  }, [router]);
+  }, [fromConnectors, router, takuPage]);
   const openManagement = async () => {
     try { await callAgent("openMagpieManagement"); }
     catch { ToastAndroid.show(t("openMagpieFailed"), ToastAndroid.LONG); }
@@ -662,7 +674,11 @@ export default function SystemAiScreen() {
         setScene(null);
         return true;
       }
-      if (section || routingPage) {
+      if (takuPage && fromConnectors) {
+        back();
+        return true;
+      }
+      if (section || routingPage || takuPage) {
         setSection(null);
         return true;
       }
@@ -670,7 +686,7 @@ export default function SystemAiScreen() {
       return true;
     });
     return () => sub.remove();
-  }, [back, routingPage, scene, section, setSection]);
+  }, [back, fromConnectors, routingPage, scene, section, setSection, takuPage]);
   if ((!fonts && !fontError) || (!data && !error))
     return (
       <SafeAreaView style={[styles.center, { backgroundColor: palette.bg }]}>
@@ -694,6 +710,7 @@ export default function SystemAiScreen() {
         </Pressable>
       </SafeAreaView>
     );
+  const takuSignedIn = data.takuAccount?.authState === "signed_in" || data.takuAccount?.authState === "refreshing";
   return (
     <SafeAreaView
       style={{ flex: 1, backgroundColor: palette.bg }}
@@ -704,7 +721,7 @@ export default function SystemAiScreen() {
       />
       <View style={styles.header}>
         <Pressable
-          onPress={subPage ? () => setSection(null) : back}
+          onPress={takuPage && fromConnectors ? back : subPage ? () => setSection(null) : back}
           accessibilityRole="button"
           accessibilityLabel={t("back")}
           style={styles.back}
@@ -712,7 +729,7 @@ export default function SystemAiScreen() {
           <Text style={{ fontSize: 28, color: palette.ink }}>‹</Text>
         </Pressable>
         <Label color={palette.ink} size={22} medium style={{ flex: 1 }}>
-          {accountPage ? sectionTitles.account : routingPage ? routingText("title") : t("title")}
+          {accountPage ? sectionTitles.account : routingPage ? routingText("title") : takuPage ? accountText("takuAccountTitle") : t("title")}
         </Label>
       </View>
       {accountPage ? (
@@ -721,6 +738,15 @@ export default function SystemAiScreen() {
             <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
               <ManagementDetails key="account" section="account" palette={palette} accountText={accountText}
                 onUpdated={() => void refresh()} onManagement={() => void openManagement()} onSelectJev={() => undefined} />
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      ) : takuPage ? (
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+            <View style={[styles.card, styles.page, { backgroundColor: palette.card }]}>
+              <TakuCreditsAccount heading="account" fromConnectors={fromConnectors} palette={palette} t={accountText} onChanged={() => void refresh()}
+                onSignedIn={() => { if (fromConnectors && focused.current) back(); }} />
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
@@ -746,6 +772,19 @@ export default function SystemAiScreen() {
             </Label>
           </Pressable>
         )}
+            {/* The Taku account first, as a phone's own account is: one tap to sign in or to manage it. */}
+            <View style={[styles.card, { backgroundColor: palette.card, marginBottom: 12 }]}>
+              <Row
+                palette={palette}
+                title={takuSignedIn ? data.takuAccount?.email || t("takuCreditsSignedIn") : accountText("takuAccountSignIn")}
+                sub={takuSignedIn ? takuCreditsSummary(data.takuAccount, t)
+                  : data.takuAccount?.authState === "signed_out" || !data.takuAccount ? accountText("takuAccountSignInSub")
+                  : takuCreditsSummary(data.takuAccount, t)}
+                issue={data.takuAccount?.authState === "expired" ? t("takuCreditsExpired") : undefined}
+                icon="account"
+                onPress={() => setSection("taku")}
+              />
+            </View>
             <View style={[styles.card, { backgroundColor: palette.card }]}>
               <View style={styles.switchRow}>
                 <View style={{ flex: 1, gap: 4 }}>
@@ -872,16 +911,6 @@ export default function SystemAiScreen() {
                 <Label color={palette.ink} size={14} style={{ flex: 1 }}>{provider.name}</Label>
                 <Label color={palette.sub} size={13}>{provider.configured ? "Credential configured" : "No credential"}</Label>
               </View>)}
-            </View>
-            <View style={[styles.card, { backgroundColor: palette.card, marginTop: 12 }]}>
-              <Row
-                palette={palette}
-                title={t("takuCreditsTitle")}
-                sub={takuCreditsSummary(data.takuAccount, t)}
-                issue={data.takuAccount?.authState === "expired" ? t("takuCreditsExpired") : undefined}
-                icon="account"
-                onPress={() => setSection("account")}
-              />
             </View>
             <View style={styles.section}>
               <Label color={palette.ink} size={18} medium>Apps and features</Label>

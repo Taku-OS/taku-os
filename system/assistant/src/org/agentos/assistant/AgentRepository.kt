@@ -98,7 +98,7 @@ internal class AgentRepository(context: Context) : AutoCloseable {
             }
             result.put("thread", value)
         } else cachedProjection = null
-        result.put("native", try { NativeClient.state(thread) } catch (_: Exception) { JSONObject() })
+        result.put("native", try { AppBudgetApproval.forDisplay(context, thread, NativeClient.state(thread)) } catch (_: Exception) { JSONObject() })
     }
 
     private fun findModel(config: JSONObject, model: String): JSONObject? {

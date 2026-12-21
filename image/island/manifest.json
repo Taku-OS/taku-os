@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "230441723323f13481c8d0cb1cc043592e65baf8c2e9aafa88adbd08c9e1f205",
+  "patchSha256": "cb11ed6329569aa8bb43ea97c25e250db981757c9347f01b633a0691754ac843",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -255,7 +255,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandSystemSources.kt",
       "beforeSha256": null,
-      "afterSha256": "1fc2436f3046761178f0feaabdce52eb73423b455e284919c50fef2db0cd154e",
+      "afterSha256": "a5cc2288dae81bba94155cc5601196e505a04261ce1e665e816cf6addda19211",
       "source": "system/island/src/com/android/systemui/taku/island/IslandSystemSources.kt"
     },
     {

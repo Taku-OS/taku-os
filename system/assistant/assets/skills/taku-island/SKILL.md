@@ -173,7 +173,7 @@ Updates (which have no alert field), hidden activities and invalid extras keep A
 Calls, alarms and stopwatches that SystemUI recognises stay up to the 12 h cap.
 
 An activity without capsule data
-(no `compact`, such as Taku Agent outside app building) never takes the capsule; the next
+(no `compact`, such as a completed Taku Agent reply) never takes the capsule; the next
 activity with one is shown. It remains available to `expand KEY`; expanding it keeps that card
 selected until collapse. Read `state.presentation` to inspect the actual selected key and
 compact visibility.

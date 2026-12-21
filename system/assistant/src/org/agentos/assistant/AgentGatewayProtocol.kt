@@ -47,6 +47,7 @@ internal class AgentGatewayProtocol private constructor() {
         const val COMPOSER_HANDOFF = "composer/handoff"
         const val COMPOSER_RESTORE = "composer/restore"
         const val COMPOSER_RESTORE_TASK = "composer/restoreTask"
+        const val COMPOSER_DISMISS_TASK = "composer/dismissTask"
         const val COMPOSER_CREATE_THREAD = "composer/createThread"
         const val COMPOSER_PRESERVE_DRAFT = "composer/preserveDraft"
         const val LIVE_TASK_READ = "live/task-read"
@@ -71,15 +72,16 @@ internal class AgentGatewayProtocol private constructor() {
             "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel",
             "decide", "generateUi", "mainReply", "memoryCitation", "diningPoll", "panels", "cardView", "readMatter", "subscribeMatter", "unsubscribeMatter", "dispatchMatter", "analyzeCameraFrame", "audioCapabilities", "audioCommand",
             "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi", "restoreSystemAi", "deleteSystemAiGroup", "openMagpieManagement", "pluginManager", "connectors", "readAccount", "openAssistantConnection",
-            "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "relayControl", "takuAccountRead", "takuAccountLogin", "takuAccountSendCode", "takuAccountCodeLogin", "takuAccountGoogle", "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission", "events",
             "figurine/read", "figurine/view", "figurine/island",
             COMPOSER_READ, COMPOSER_WRITE, COMPOSER_IMPORT, COMPOSER_MOVE, COMPOSER_RECEIPT, COMPOSER_ATTACH,
             COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR, COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_SUBMIT, COMPOSER_SETTLE, COMPOSER_RELEASE,
-            COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
+            COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_DISMISS_TASK, COMPOSER_CREATE_THREAD, COMPOSER_PRESERVE_DRAFT,
             LIVE_TASK_READ, LIVE_TASK_REPLACE, LIVE_TASK_CANCEL, LIVE_SEND_MESSAGE, LIVE_SAVE_CALL, LIVE_CALLS,
             "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
             "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
+            "runtime/install", "runtime/install/cancel", "runtime/uninstall",
             "runtime/account/read", "runtime/account/save", "runtime/account/clear",
             "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
         /**
@@ -120,11 +122,12 @@ internal class AgentGatewayProtocol private constructor() {
             "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
             "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel",
             "accounts/agyCode", "accounts/agyUse",
-            "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel",
-            "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
+            "takuAccountRead", "takuAccountLogin", "takuAccountSendCode", "takuAccountCodeLogin", "takuAccountGoogle",
+            "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
             "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission",
             "readAccount", "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
             "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
+            "runtime/install", "runtime/install/cancel", "runtime/uninstall",
             "runtime/account/read", "runtime/account/save", "runtime/account/clear",
             "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
         /**
@@ -275,7 +278,7 @@ internal class AgentGatewayProtocol private constructor() {
             }
             when (action) {
                 COMPOSER_ATTACH, COMPOSER_REMOVE, COMPOSER_PLUGIN_ADD, COMPOSER_PLUGIN_REMOVE, COMPOSER_QUOTE_SET, COMPOSER_QUOTE_CLEAR,
-                COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_PRESERVE_DRAFT, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK -> {
+                COMPOSER_OPTIONS_READ, COMPOSER_OPTIONS_WRITE, COMPOSER_PRESERVE_DRAFT, COMPOSER_HANDOFF, COMPOSER_RESTORE, COMPOSER_RESTORE_TASK, COMPOSER_DISMISS_TASK -> {
                     val fields = when (action) {
                         COMPOSER_ATTACH -> setOf("threadId", "expectedRevision", "name", "mime", "uri", "menuContext")
                         COMPOSER_REMOVE -> setOf("threadId", "expectedRevision", "attachmentId")
@@ -287,6 +290,7 @@ internal class AgentGatewayProtocol private constructor() {
                         COMPOSER_PRESERVE_DRAFT -> setOf("threadId", "recoveryId", "text")
                         COMPOSER_RESTORE -> setOf("threadId", "expectedRevision", "recoveryId")
                         COMPOSER_RESTORE_TASK -> setOf("threadId", "expectedRevision", "taskId", "afresh")
+                        COMPOSER_DISMISS_TASK -> setOf("threadId", "taskId")
                         else -> setOf("threadId")
                     }
                     PanelProtocol.exact(input, fields)
@@ -318,6 +322,9 @@ internal class AgentGatewayProtocol private constructor() {
                         if ((input.opt("text") as? String ?: throw IOException("INVALID_ARGUMENT")).length > 16_000) throw IOException("INVALID_ARGUMENT")
                     }
                     if (action == COMPOSER_RESTORE) requireId(input, "recoveryId")
+                    if (action == COMPOSER_DISMISS_TASK) {
+                        if (thread.isEmpty() || !text(input, "taskId", 20).matches(Regex("[0-9]{1,20}"))) throw IOException("INVALID_TASK_ID")
+                    }
                     if (action == COMPOSER_RESTORE_TASK) {
                         if (!text(input, "taskId", 20).matches(Regex("[0-9]{1,20}"))) throw IOException("INVALID_TASK_ID")
                         if (input.has("afresh") && input.opt("afresh") !is Boolean) throw IOException("INVALID_ARGUMENT")
@@ -405,6 +412,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel", "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
                 "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel", "accounts/agyCode", "accounts/agyUse",
                 "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
+                "runtime/install", "runtime/install/cancel", "runtime/uninstall",
                 "runtime/account/read", "runtime/account/save", "runtime/account/clear",
                 "runtime/account/login", "runtime/account/cancel", "runtime/account/auth" -> return input
                 "manageAssistant", "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel" -> return input
@@ -428,7 +436,9 @@ internal class AgentGatewayProtocol private constructor() {
                 "connectJev" -> java.util.Set.of("key")
                 // The password is the secret field's descriptor, never a JSON field.
                 "relayControl" -> setOf("operation", "args")
-                "takuAccountLogin" -> java.util.Set.of("email")
+                "takuAccountGoogle" -> java.util.Set.of("fromConnectors")
+                "takuAccountLogin", "takuAccountSendCode" -> java.util.Set.of("email")
+                "takuAccountCodeLogin" -> java.util.Set.of("email", "code")
                 else -> java.util.Set.of()
             }
             val keys = input.keys()
@@ -458,7 +468,10 @@ internal class AgentGatewayProtocol private constructor() {
             }
             if (action == "figurine/read" || action == "figurine/view") FigurinePackage.of(input)
             if (action == "figurine/island") FigurinePackage.island(input)
-            if (action == "takuAccountLogin") text(input, "email", 320)
+            if (action == "takuAccountLogin" || action == "takuAccountSendCode" || action == "takuAccountCodeLogin") text(input, "email", 320)
+            if (action == "takuAccountGoogle" && input.has("fromConnectors") && input.get("fromConnectors") !is Boolean)
+                throw IOException("INVALID_ARGUMENT")
+            if (action == "takuAccountCodeLogin") text(input, "code", 32)
             if (action == "decide") decision(input)
             if (action == "generateUi") {
                 text(input, "instructions", 60_000)

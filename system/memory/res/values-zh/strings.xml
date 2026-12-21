@@ -50,7 +50,7 @@
  <string name="no_edits">这条记忆还没有被纠正。模型分类不会修改原文。最多保留最近五个修改前版本。</string>
  <string name="done">完成</string>
  <string name="delete_title">删除这条记忆？</string>
- <string name="delete_help">正文、修改历史与检索结果一起删除；看板和用户卡里由它整理出的内容也会去掉，稍后自动重新整理。相同页面在 30 天内不会自动重新保存。</string>
+ <string name="delete_help">删除正文、修改历史和相关的整理结果。其他来源自动采集的相同内容将退出召回，仍可在本机管理。30 天内不会再次自动采集相同内容。</string>
  <string name="delete">删除</string>
  <string name="deleted">记忆已删除</string>
  <string name="edit_help">纠正只更新这条记忆，并保留修改前版本。</string>
@@ -360,7 +360,7 @@
  <string name="explicit_private">只保存，不用于回答</string>
  <string name="explicit_edit">修改</string>
  <string name="explicit_forget">忘记</string>
- <string name="explicit_forget_help">删除这条记忆并停止后续引用。原始聊天会单独保留。</string>
+ <string name="explicit_forget_help">删除这条记忆并停止引用。原始聊天单独保留。其他来源自动采集的相同内容将退出召回，30 天内不再自动采集。</string>
  <string name="explicit_allow">允许使用</string>
  <string name="explicit_stop">停止使用</string>
  <string name="explicit_stop_help">仅在本机保留此条。已发送的回答仍保留在对话里。</string>

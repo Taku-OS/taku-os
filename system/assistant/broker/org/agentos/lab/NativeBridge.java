@@ -974,6 +974,13 @@ final class NativeBridge {
   String tool=params.optString("tool");
   boolean phoneTool=method.equals("item/tool/call")&&(tool.startsWith("taku_phone")||params.optString("namespace").equals("taku_phone"));
   boolean inspectTool=phoneTool&&matchesTool(tool,"inspect_ui");
+  // Pin a budget approval to the current Android user before showing it. Run am outside the bridge lock.
+  boolean budget=phoneTool&&matchesTool(tool,"content_wellbeing");
+  boolean budgetRead=budget&&params.optJSONObject("arguments")!=null&&"evaluate".equals(params.getJSONObject("arguments").optString("action"));
+  if(budget&&!budgetRead){
+   try{params=new JSONObject(params.toString()).put("_budgetUser",PhoneAppCatalog.currentUser());}
+   catch(Exception unavailable){server.nativeReply(event.get("id"),PhoneNativeTools.failure("CURRENT_ANDROID_USER_UNAVAILABLE"));return;}
+  }
   long inspectionDeadline=inspectTool?WorkspaceInspection.deadlineNanos():0;
   try (CleanupWork.Held held13 = lock()) {
   if(method.equals("currentTime/read")){server.nativeReply(event.get("id"),new JSONObject().put("currentTimeAt",System.currentTimeMillis()/1000));return;}
@@ -1066,7 +1073,7 @@ final class NativeBridge {
    if(preparedShortcut!=null)observation=!preparedShortcut.getDefinition().getNeedsConversationConfirmation();
    if(outbound)observation=false;
    if(matchesTool(tool,"app_usage")||matchesTool(tool,"content_assess"))observation=true;
-   if(matchesTool(tool,"content_wellbeing"))observation=params.optJSONObject("arguments")!=null && "evaluate".equals(params.getJSONObject("arguments").optString("action"));
+   if(budget)observation=budgetRead;
    if(matchesTool(tool,"mail")){
     if(!mailReadOnly(params.optJSONObject("arguments"))){
      server.nativeReply(event.get("id"),PhoneNativeTools.failure("MAIL_ACTION_INVALID"));return;
@@ -1194,7 +1201,14 @@ final class NativeBridge {
       &&"webapp_inspect".equals(args.optString("action"));
  }
  private static String phoneApprovalReason(String tool,JSONObject args){
-  if(matchesTool(tool,"content_wellbeing"))return "Confirm Taku system app budget action "+(args==null?"":args.optString("action"))+" for "+(args==null?"":args.optString("packageName"))+" with the displayed settings? This does not change Instagram recommendations.";
+  if(matchesTool(tool,"content_wellbeing") && args!=null){
+   String pkg=args.optString("packageName");
+   if("clear_budget".equals(args.optString("action")))return "Remove the daily usage reminder for "+pkg+"?";
+   if("set_budget".equals(args.optString("action"))){
+    int minutes=args.optInt("dailyLimitMinutes");
+    return "Remind you once a day after "+minutes+(minutes==1?" minute":" minutes")+" of using "+pkg+"? The app stays available.";
+   }
+  }
   if(matchesTool(tool,"crop_subject_image"))return "Allow saving this image crop in the local 3D workspace?";
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
@@ -1624,12 +1638,15 @@ final class NativeBridge {
   boolean outbound=outboundWebResource(params);
   PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
   boolean turnBound = matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
+      || matchesTool(tool,"content_wellbeing") || matchesTool(tool,"app_usage")
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note")
       || matchesTool(tool,"memory_remember") || matchesTool(tool,"memory_manage") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff);
   Thread worker=new Thread(()->{
    try{
     if(Thread.currentThread().isInterrupted()){if(preparedShortcut!=null)preparedShortcut.clearInputs();return;}
+    if(approved && matchesTool(tool,"content_wellbeing") && params.optInt("_budgetUser",-1)!=PhoneAppCatalog.currentUser())
+     throw new IOException("ANDROID_USER_CHANGED");
     if(inspectTool){publishInspection(server,id,params,owner,inspectionDeadline);return;}
     JSONObject result;
     boolean outboundAllowed=true;

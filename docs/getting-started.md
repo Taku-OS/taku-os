@@ -9,7 +9,7 @@ Taku OS is a research preview. See [current status](current-status.md) for what 
 | Goal | You need | You get |
 | --- | --- | --- |
 | Read the SDK method list and make a first change | Git, Node.js 22+. No `npm install` | A local method list and a small script to edit. No device access |
-| Run the full offline checks | Node.js 22+, Python 3.11+ (3.12 recommended), JDK 17+ | Results from `npm run verify` |
+| Run the full host verification suite | Node.js 22+, Python 3.11+ (3.12 recommended), JDK 17+, Android SDK Platform 36 and Build-Tools 36.0.0 | Results from `npm run verify` |
 | Build the React Native UI (`system/agent-app`) | Node.js 22.18+ or 24.x (CI pins `24.22.2` with `npm >= 11.19`), npm dependencies. Android builds also need a JDK and the Android SDK | A local component gallery or the Agent APK |
 | Build the native Android components | Bash, Python 3.11+ (3.12 recommended), JDK 17+, Kotlin JVM compiler (`kotlinc`, configurable via `TAKU_KOTLINC`), Node.js 22.18+ with `npm --prefix system/agent-app ci`, Android SDK 36, zip and unzip | APK, JAR and DEX files for each module |
 | Build the full Pixel 9 image | The Docker builder and the pinned platform, device, kernel and runtime inputs set by the image project | A checked candidate image |
@@ -37,7 +37,7 @@ npm run check
 npm run verify
 ```
 
-`npm test` and `npm run check` need only Node.js. `npm run verify` runs the full host verification suite, also needs Python 3.11+ (3.12 recommended) and JDK 17+, and stops at the first failure. On a completely air-gapped fresh checkout, pass `TAKU_TEST_JSON_JAR=/path/to/json-20240303.jar` so `check:island` does not download `org.json` on first run. [Development](development.md) explains which checks to run for each kind of change.
+`npm test` and `npm run check` need only Node.js. `npm run verify` also needs Python 3.11+ (3.12 recommended), JDK 17+, and Android SDK Platform 36 with Build-Tools 36.0.0 for the app usage reminder tests. It stops at the first failure. On an air-gapped fresh checkout, pass `TAKU_TEST_JSON_JAR=/path/to/json-20240303.jar` to supply the pinned `org.json` dependency to `check:island` and `check:app-budget`. [Development](development.md) explains which checks to run for each kind of change.
 
 ## Build the native Android components
 

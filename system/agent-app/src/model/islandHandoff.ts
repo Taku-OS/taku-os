@@ -30,13 +30,12 @@ export function sendInFlight(selected: string, optimistic: readonly OptimisticSu
  * island card when that turn has a result, so it needs the turn to wait for: the active turn, or,
  * before it is known (a message still being sent, a queued task), the turns that came before it.
  * The chat's own message row exists from the tap, so leaving right after Send still hands off. A
- * conversation waiting on the user's answer is not handed off; the user just left that question.
+ * running turn stays reachable while waiting for an answer. A stale question alone is not work.
  */
 export function handoffCandidate(selected: string, session: SessionView | null, pendingThreadId: string | null,
   optimistic: readonly OptimisticSubmission[] = []): HandoffCandidate | null {
   if (!selected) return null;
   const current = session?.id === selected ? session : null;
-  if (current?.questions.length) return null;
   if (current?.activeTurnId) return {threadId: selected, turnId: current.activeTurnId, taskId: '', knownTurnIds: null};
   const sending = [...optimistic].reverse().find(request => request.threadId === selected
     && (request.state === 'sending' || request.state === 'accepted'));

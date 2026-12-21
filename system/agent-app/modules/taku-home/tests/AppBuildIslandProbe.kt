@@ -45,7 +45,8 @@ class AppBuildIslandProbe : Instrumentation() {
           TurnView("fixture-turn", null, true, false, "Isolated UI acceptance", null, emptyList(), emptyList()))
       runOnMainSync { state.value = fixture }
       SystemClock.sleep(700)
-      awaitCompact(false)
+      // A folded running task keeps its capsule, building an app or not (TAKU-587).
+      awaitCompact(true)
       val args = JSONObject().put("threadId", fixture.threadId).put("turnId", "fixture-turn").put("active", true)
       val stale = call("assistant/app-build", JSONObject(args.toString()).put("turnId", "stale"))
       check(stale.optString("code") == "STALE_TURN")
@@ -63,19 +64,21 @@ class AppBuildIslandProbe : Instrumentation() {
       }
       report.put("buildingReadWriteAndGui", true).put("animationFrames", 10)
       check(call("assistant/app-build", args.put("active", false)).getJSONObject("result").getBoolean("buildingApp").not())
-      awaitCompact(false)
+      awaitCompact(true)
+      // Not building: the capsule stays exactly while the task runs or waits for the user.
       val states = mapOf(
-        "listening" to fixture.copy(entry = EntryMode.Voice),
-        "error" to fixture.copy(appBuildTurnId = "fixture-turn", error = "VOICE_UNAVAILABLE"),
-        "approval" to fixture.copy(appBuildTurnId = "fixture-turn", task = "needs_user"),
-        "reply" to fixture.copy(appBuildTurnId = "fixture-turn", task = "completed", turn = fixture.turn!!.copy(active = false)),
-        "ordinaryWork" to fixture)
-      for ((name, next) in states) {
+        "listening" to (fixture.copy(entry = EntryMode.Voice) to true),
+        "error" to (fixture.copy(appBuildTurnId = "fixture-turn", error = "VOICE_UNAVAILABLE") to true),
+        "approval" to (fixture.copy(appBuildTurnId = "fixture-turn", task = "needs_user", turn = fixture.turn!!.copy(active = false)) to true),
+        "reply" to (fixture.copy(appBuildTurnId = "fixture-turn", task = "completed", turn = fixture.turn!!.copy(active = false)) to false),
+        "ordinaryWork" to (fixture to true))
+      for ((name, entry) in states) {
+        val (next, capsule) = entry
         runOnMainSync { state.value = next }
         SystemClock.sleep(500)
         check(!call("assistant/get").getJSONObject("result").getBoolean("buildingApp"))
-        awaitCompact(false)
-        report.put(name + "Hidden", true)
+        awaitCompact(capsule)
+        report.put(name + if (capsule) "Capsule" else "Hidden", true)
       }
       report.put("passed", true)
     } catch (failure: Throwable) {

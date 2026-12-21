@@ -46,6 +46,11 @@ const errorKeys: Record<string, AccountTextKey> = {
   ERR_NOT_SIGNED_IN: 'takuSignedOut',
   TAKU_PASSWORD_EMPTY: 'takuEnterPassword',
   TAKU_EMAIL_EMPTY: 'takuEnterEmail',
+  TAKU_EMAIL_INVALID: 'errorTakuEmail',
+  TAKU_CODE_EMPTY: 'takuEnterCode',
+  ERR_EMAIL_CODE_INVALID: 'errorTakuCode',
+  ERR_ACCOUNT_NOT_FOUND: 'errorTakuNoAccount',
+  ERR_RATE_LIMITED: 'errorTakuRateLimited',
   BROWSER_UNAVAILABLE: 'browserRequired',
 };
 

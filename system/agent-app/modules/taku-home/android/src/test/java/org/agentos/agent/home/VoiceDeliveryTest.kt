@@ -1,5 +1,6 @@
 package org.agentos.agent.home
 
+import org.agentos.agent.home.assistant.DictationOpen
 import org.agentos.agent.home.assistant.VoiceDeliveryMachine
 import org.agentos.agent.home.assistant.VoiceDestination
 import org.agentos.agent.home.assistant.VoiceEffect
@@ -182,5 +183,23 @@ class VoiceDeliveryTest {
     assertEquals(4_800L, settleFinishDeadline(null, 4_800L, 1_000L, 5_000L))
     assertEquals("a later, longer deadline is ignored", 4_800L, settleFinishDeadline(4_800L, 9_000L, 2_000L, 5_000L))
     assertEquals("an earlier Engine deadline shortens the wait", 4_500L, settleFinishDeadline(4_800L, 4_500L, 2_000L, 5_000L))
+  }
+
+  @Test fun liveTakeoverDuringTheBusyRetryDelayReleasesAtOnce() {
+    // RESOURCE_BUSY answers the open; Live Talk takes over before the retry, with no further Engine event.
+    val open = DictationOpen()
+    open.sent("open-1")
+    assertTrue("an open in flight waits for the Engine's answer", open.awaitsEngine)
+    open.refused()
+    assertFalse("nothing is outstanding while waiting to retry", open.awaitsEngine)
+    assertTrue(open.retrying)
+    open.clear() // the takeover's release
+    assertFalse("the released input does not retry", open.retrying)
+    assertFalse(open.awaitsEngine)
+    // A retry that does run sends a new open, which is awaited again.
+    open.refused()
+    open.sent("open-2")
+    assertTrue(open.awaitsEngine)
+    assertFalse(open.retrying)
   }
 }

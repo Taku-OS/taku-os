@@ -29,6 +29,7 @@ public final class ContentWellbeingTest {
                 fails("CONTENT_BUDGET_READ_ONLY",()->store.change(config().put("action",action),"readOnly",true,NOW));
                 fails("CONTENT_BUDGET_CONFIRMATION_REQUIRED",()->store.change(config().put("action",action),"full",false,NOW));
             }
+            fails("CONTENT_BUDGET_READ_ONLY",()->store.change(config(),"unknown",true,NOW));
             fails("BUDGET_NOT_FOUND",()->store.get(PKG));
             JSONObject row=store.change(config(),"full",true,NOW);
             check(row.getInt("warnAtPercent")==80,"default warning");
@@ -47,15 +48,24 @@ public final class ContentWellbeingTest {
             }
             fails("CONTENT_FIELD_INVALID:dailyLimitMinutes",()->store.change(config().put("dailyLimitMinutes",0),"ask",true,NOW));
             fails("CONTENT_FIELD_INVALID:warnAtPercent",()->store.change(config().put("warnAtPercent",100),"ask",true,NOW));
-            fails("INVALID_APP_PACKAGE",()->store.change(config().put("packageName","com.example.other"),"ask",true,NOW));
+            fails("INVALID_APP_PACKAGE",()->store.change(config().put("packageName","com..other"),"ask",true,NOW));
             fails("BUDGET_REVISION_CHANGED",()->store.change(request("clear_budget").put("expectedRevision","old"),"ask",true,NOW));
             check(store.get(PKG).getString("revision").equals(row.getString("revision")),"invalid requests preserve original setting");
+            String other="com.google.android.youtube";
+            JSONObject second=store.change(config().put("packageName",other).put("dailyLimitMinutes",10),"ask",true,NOW);
+            check(ContentWellbeingPolicy.evaluate(second,usage(600_000).put("packageName",other),NOW)
+                .getString("state").equals("limit_reached"),"another app has its own limit");
+            fails("CONTENT_USAGE_PACKAGE_MISMATCH",()->ContentWellbeingPolicy.evaluate(second,usage(600_000),NOW));
+            fails("BUDGET_REVISION_CHANGED",()->store.change(request("clear_budget")
+                .put("packageName",other).put("expectedRevision",row.getString("revision")),"ask",true,NOW));
             JSONObject low=store.change(config().put("dailyLimitMinutes",5),"ask",true,NOW);
             JSONObject reached=ContentWellbeingPolicy.evaluate(low,usage(309660),NOW);
             check(reached.getString("state").equals("limit_reached"),"over limit");
             check(reached.getDouble("percentUsed")==103.22,"exact percent");
             check(store.change(request("clear_budget"),"ask",true,NOW).getBoolean("cleared"),"clear");
             fails("BUDGET_NOT_FOUND",()->new AppBudgetStore(dir).get(PKG));
+            check(new AppBudgetStore(dir).get(other).getString("revision").equals(second.getString("revision")),
+                "editing and clearing one app leaves the other intact");
             Files.write(new java.io.File(dir,"app-budgets.json").toPath(),"broken".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             boolean corrupt=false;try {store.get(PKG);}catch(org.json.JSONException expected){corrupt=true;}
             check(corrupt,"corrupt storage does not silently reset budgets");

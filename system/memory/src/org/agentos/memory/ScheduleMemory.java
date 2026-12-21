@@ -55,6 +55,12 @@ final class ScheduleMemory {
     // Left join for management, including private entries. No additional query per search result.
     static final String WITH_TIME = "explicit_memory LEFT JOIN memory_schedule ON id=memory_id";
     static final String TIME_COLUMNS = ",start_at,end_at,zone";
+    static final String CURRENT = " AND (end_at IS NULL OR end_at>?)";
+
+    static boolean ended(JSONObject entry) {
+        JSONObject schedule=entry.optJSONObject("schedule");
+        return schedule!=null && "ended".equals(schedule.optString("state"));
+    }
 
     static Slot slot(Cursor c,int column) {
         return c.isNull(column)?null:new Slot(c.getLong(column),c.getLong(column+1),ZoneId.of(c.getString(column+2)));

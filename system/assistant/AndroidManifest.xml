@@ -30,6 +30,14 @@
  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
  <queries><package android:name="org.agentos.webpreview"/><package android:name="ai.taku.lab.claw"/><package android:name="ai.taku.lab.stickermedia"/><package android:name="org.agentos.agent"/><package android:name="org.agentos.surfaces"/><package android:name="org.agentos.memory"/><package android:name="org.agentos.audio"/><package android:name="org.taku.vault"/><provider android:authorities="org.taku.vault.open-access"/><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
  <application android:label="Taku System Assistant" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/panel_network_security">
+  <service android:name=".AppBudgetService" android:exported="false"/>
+  <receiver android:name=".AppBudgetService$Restore" android:exported="false">
+   <intent-filter>
+    <action android:name="android.intent.action.BOOT_COMPLETED"/>
+    <action android:name="android.intent.action.USER_UNLOCKED"/>
+    <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+   </intent-filter>
+  </receiver>
   <service android:name=".MagpieSettingsObserverService" android:exported="true" android:permission="android.permission.DUMP"/>
   <service android:name=".ConversationQuestionCardsService" android:exported="true" android:permission="org.agentos.permission.AGENT_CLIENT"/>
   <service android:name=".WorkspaceFloatService" android:exported="false"/>
@@ -79,7 +87,7 @@
     <action android:name="android.intent.action.VIEW"/>
     <category android:name="android.intent.category.DEFAULT"/>
     <category android:name="android.intent.category.BROWSABLE"/>
-    <data android:scheme="taku-account" android:host="auth" android:path="/callback"/>
+    <data android:scheme="taku" android:host="auth" android:path="/callback"/>
    </intent-filter>
   </activity>
   <!-- Where the connector gateway returns the browser after an outside app's sign-in (Connectors.CALLBACK_URL). -->

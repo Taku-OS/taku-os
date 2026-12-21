@@ -549,6 +549,102 @@ index bb14b3d..b209751 100644
          mOrientationState.getOrientationHandler().setPrimary(mMatrix, MATRIX_POST_TRANSLATE,
                  taskPrimaryTranslation.value);
          mOrientationState.getOrientationHandler().setSecondary(mMatrix, MATRIX_POST_TRANSLATE,
+diff --git a/quickstep/src/com/android/quickstep/util/TransformParams.java b/quickstep/src/com/android/quickstep/util/TransformParams.java
+index 4fed479..f4aa6c8 100644
+--- a/quickstep/src/com/android/quickstep/util/TransformParams.java
++++ b/quickstep/src/com/android/quickstep/util/TransformParams.java
+@@ -16,8 +16,12 @@
+ package com.android.quickstep.util;
+ 
+ import static android.app.WindowConfiguration.ACTIVITY_TYPE_HOME;
++import static android.app.WindowConfiguration.ACTIVITY_TYPE_RECENTS;
+ 
++import android.graphics.Color;
++import android.util.DisplayMetrics;
+ import android.util.FloatProperty;
++import android.view.CrossWindowBlurListeners;
+ import android.view.RemoteAnimationTarget;
+ import android.view.SurfaceControl;
+ import android.window.TransitionInfo;
+@@ -165,18 +169,26 @@ public class TransformParams {
+         if (targets == null) {
+             return transaction;
+         }
++        final boolean takuHomeUnderApp = takuHomeUnderApp(targets);
+         for (int i = 0; i < targets.unfilteredApps.length; i++) {
+             RemoteAnimationTarget app = targets.unfilteredApps[i];
+             SurfaceProperties builder = transaction.forSurface(app.leash);
+-            BuilderProxy targetProxy =
+-                    app.windowConfiguration.getActivityType() == ACTIVITY_TYPE_HOME
+-                            ? mHomeBuilderProxy
+-                            : (app.mode == targets.targetMode ? proxy : mBaseBuilderProxy);
++            final boolean home = app.windowConfiguration.getActivityType() == ACTIVITY_TYPE_HOME;
++            BuilderProxy targetProxy = home
++                    ? mHomeBuilderProxy
++                    : (app.mode == targets.targetMode ? proxy : mBaseBuilderProxy);
+ 
+             if (app.mode == targets.targetMode) {
+                 builder.setAlpha(getTargetAlpha());
+             }
+             targetProxy.onBuildTargetParams(builder, app, this);
++            if (home && takuHomeUnderApp) {
++                builder.setLayer(TAKU_HOME_UNDER_APP_LAYER);
++            } else if (takuHomeUnderApp && app.mode == targets.targetMode && isTakuChat(app)) {
++                // WindowManager hides the blur-behind layer during the Recents animation.
++                // Blur on the cropped animation leash, outside the task captured for history.
++                builder.setBackgroundBlurRadius(takuChatBlurRadius(app));
++            }
+             // Override the corner radius for {@code app} with the leash used by Shell, so that it
+             // doesn't interfere with the window clip and corner radius applied here.
+             // Only override the corner radius once - so that we don't accidentally override at the
+@@ -196,6 +208,47 @@ public class TransformParams {
+         return transaction;
+     }
+ 
++    /**
++     * Taku: a separate HOME (Taku Home) is animated with an app only while it shows through that
++     * app, i.e. the app is translucent. Shell leaves HOME in its "below" layer space, and a live
++     * tile drawn below Recents goes to {@code Integer.MIN_VALUE + 2000}, under HOME: the card's
++     * live-tile hole then showed HOME at full size instead of the app. Keep HOME under the app
++     * (and above the wallpaper at {@code Integer.MIN_VALUE}) so the app's own window, including
++     * its cross-window blur of HOME, is what the card shows.
++     */
++    private static final int TAKU_HOME_UNDER_APP_LAYER = Integer.MIN_VALUE + 1000;
++
++    private static boolean isTakuChat(RemoteAnimationTarget target) {
++        if (target.taskInfo == null || target.taskInfo.topActivity == null) return false;
++        return "org.agentos.agent".equals(target.taskInfo.topActivity.getPackageName())
++                && "org.agentos.agent.MainActivity".equals(target.taskInfo.topActivity.getClassName());
++    }
++
++    private static int takuChatBlurRadius(RemoteAnimationTarget target) {
++        if (!CrossWindowBlurListeners.getInstance().isCrossWindowBlurEnabled()) return 0;
++        // Match chatTheme's light/dark sigma using the per-task appearance, not system night mode.
++        final var info = target.taskInfo;
++        boolean light = info.taskDescription != null
++                && Color.luminance(info.taskDescription.getBackgroundColor()) > 0.5f;
++        float density = info.configuration.densityDpi / (float) DisplayMetrics.DENSITY_DEFAULT;
++        return (int) ((light ? 64 : 12) * density / 0.57735f);
++    }
++
++    private static boolean takuHomeUnderApp(RemoteAnimationTargets targets) {
++        boolean home = false;
++        boolean app = false;
++        for (RemoteAnimationTarget target : targets.unfilteredApps) {
++            if (target.taskInfo == null) continue;
++            int type = target.windowConfiguration.getActivityType();
++            if (type == ACTIVITY_TYPE_HOME) {
++                home = true;
++            } else if (type != ACTIVITY_TYPE_RECENTS && target.mode == targets.targetMode) {
++                app = true;
++            }
++        }
++        return home && app;
++    }
++
+     private void overrideFreeformChangeLeashCornerRadiusToZero(
+             RemoteAnimationTarget app, SurfaceControl.Transaction transaction) {
+         if (app.taskInfo == null || !app.taskInfo.isFreeform()) {
 diff --git a/quickstep/src/com/android/quickstep/views/IconAppChipView.kt b/quickstep/src/com/android/quickstep/views/IconAppChipView.kt
 index af7efb4..da5dc00 100644
 --- a/quickstep/src/com/android/quickstep/views/IconAppChipView.kt
