@@ -116,6 +116,8 @@ class TakuCoreTest(unittest.TestCase):
             self.assertCountEqual([entry for entry in entries if '/etc/taku/app-kit/' in entry], copies)
             self.assertFalse(any('/etc/taku/rea-provider' in entry for entry in entries), profile)
             packages = set(config['PRODUCT_PACKAGES'].split())
+            self.assertIn('taku-acp-runtimes', packages)
+            self.assertNotIn('taku-acp-on-demand', packages)
             self.assertTrue(required_packages.issubset(packages), (profile, required_packages - packages))
             sepolicy_dirs = set(config['SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS'].split())
             self.assertIn('vendor/taku/image/home/sepolicy', sepolicy_dirs)
@@ -131,6 +133,14 @@ class TakuCoreTest(unittest.TestCase):
         self.assertTrue(dev_debug.union(dev['PRODUCT_PACKAGES'].split()).isdisjoint(CODEX_ARCHIVES))
         self.assertTrue(forbidden_hardened_debug.issubset(dev_debug), forbidden_hardened_debug - dev_debug)
         self.assertTrue(any('/etc/taku/rea-provider' in entry for entry in dev['PRODUCT_COPY_FILES'].split()))
+
+    def test_nightly_acp_downloads(self):
+        profiles = [('userdebug', '', 'false', '', 'false'), ('user', '', 'true', '', 'true')]
+        for row in expand((ROOT / 'image/taku.mk').read_text(), profiles, overrides=('TAKU_PREINSTALL_ACP=false',)):
+            packages = row['PRODUCT_PACKAGES'].split()
+            self.assertIn('taku-acp-on-demand', packages)
+            self.assertNotIn('taku-acp-runtimes', packages)
+            self.assertIn('taku-codex-runtime', packages)
 
     def test_emulator_core_has_no_extra_entries(self):
         profiles = [('userdebug', google, 'false', '') for google in ('', 'false', 'true')]

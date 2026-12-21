@@ -12,6 +12,18 @@
     "ODM_DLKM"
   ],
   "requiredSuffixes": [],
+  "preinstalledAcp": [
+    "SYSTEM_EXT/bin/taku-claude",
+    "SYSTEM_EXT/bin/taku-node",
+    "SYSTEM_EXT/etc/taku-acp/modules.tar.gz"
+  ],
+  "onDemandAcp": [
+    "SYSTEM_EXT/priv-app/TakuAcpHost/TakuAcpHost.apk",
+    "SYSTEM_EXT/lib64/libtaku_acp_compat.so",
+    "SYSTEM_EXT/bin/taku-acp-run",
+    "SYSTEM_EXT/etc/taku-acp/downloads.txt",
+    "SYSTEM_EXT/etc/taku-acp/exec-path.cjs"
+  ],
   "requiredEntries": [
     "SYSTEM_EXT/priv-app/TakuAssistant/TakuAssistant.apk",
     "SYSTEM_EXT/framework/agentos-task-broker.jar",
@@ -34,11 +46,8 @@
     "SYSTEM_EXT/bin/claude-acp",
     "SYSTEM_EXT/bin/dsh",
     "SYSTEM_EXT/bin/dsh-acp",
-    "SYSTEM_EXT/bin/taku-claude",
-    "SYSTEM_EXT/bin/taku-node",
     "SYSTEM_EXT/bin/ld-musl",
     "SYSTEM_EXT/bin/taku-prepare-acp",
-    "SYSTEM_EXT/etc/taku-acp/modules.tar.gz",
     "SYSTEM_EXT/etc/taku-acp/modules.sha256",
     "SYSTEM_EXT/etc/taku-acp/lib/libgcc_s.so.1",
     "SYSTEM_EXT/etc/taku-acp/lib/libstdc++.so.6",
@@ -82,6 +91,7 @@
     "fonts/taku/*",
     "media/taku/*",
     "lib64/taku-*",
+    "lib64/libtaku_acp_compat.so",
     "lib/taku-*",
     "bin/codex*",
     "etc/OpenAI-*",
@@ -94,6 +104,8 @@
     "etc/taku-acp/native/*",
     "etc/taku-acp/lib/*",
     "etc/taku-acp/modules.*",
+    "etc/taku-acp/downloads.txt",
+    "etc/taku-acp/exec-path.cjs",
     "etc/taku-acp/NODE-LICENSE"
   ],
   "coreEntryExcludes": [

@@ -21,7 +21,8 @@ internal class RuntimeRegistry(
     fun activeRuntimeId(): String {
         val state = readState()
         val active = state.optString("active", CODEX_ID)
-        return if (profile(active) != null) active else CODEX_ID
+        val profile = profile(active) ?: return CODEX_ID
+        return if (RuntimeHostClient.manages(profile) && !isInstalled(profile)) CODEX_ID else active
     }
 
     @Synchronized
@@ -64,7 +65,9 @@ internal class RuntimeRegistry(
     @Synchronized
     fun isInstalled(profile: RuntimeProfile): Boolean = when (profile.transport) {
         RuntimeProfile.TRANSPORT_CODEX -> File(profile.command).let { it.isFile && it.canExecute() }
-        RuntimeProfile.TRANSPORT_ACP_STDIO -> profile.command.isNotEmpty() && File(profile.command).let { it.isFile && it.canExecute() }
+        RuntimeProfile.TRANSPORT_ACP_STDIO ->
+            (!RuntimeHostClient.manages(profile) || RuntimeHostClient.installed(profile.id)) &&
+                profile.command.isNotEmpty() && File(profile.command).let { it.isFile && it.canExecute() }
         RuntimeProfile.TRANSPORT_ACP_TCP -> profile.endpoint.isNotEmpty()
         else -> false
     }
@@ -551,6 +554,7 @@ internal class RuntimeRegistry(
         }
 
         private fun resolveBuiltInBinary(name: String): String {
+            if (RuntimeHostClient.enabled) return "/system_ext/bin/$name"
             val local = File("/data/local/agentos/bin/$name")
             if (local.isFile && local.canExecute()) return local.path
             return "/system_ext/bin/$name"

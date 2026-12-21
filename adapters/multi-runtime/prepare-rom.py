@@ -37,7 +37,7 @@ def native_inputs(root):
 
 
 def input_digest(root, assets):
-    inputs = {item['path']: item['sha256'] for item in assets}
+    inputs = {item['path']: (item['sha256'], item['url']) for item in assets}
     inputs.update({str(path): sha256(root / path) for path in (PREPARE, *(ADAPTER / name for name in PACKAGE_FILES))})
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
@@ -180,6 +180,24 @@ def stage(root):
             return build_stage(root, assets)
 
 
+def write_downloads(output, assets):
+    # Only derived resources go to R2. The CLI stays at the vendor's locked URL.
+    upstream = next(item for item in assets if Path(item['path']).name == 'claude-bin')
+    rows = []
+    for name in ('node', 'modules.tar.gz', 'claude'):
+        path = output / name
+        digest = sha256(path)
+        size = path.stat().st_size
+        if name == 'claude':
+            url = upstream['url']
+            if (digest, size) != (upstream['sha256'], upstream['bytes']) or not url.startswith('https://downloads.claude.ai/'):
+                raise ValueError('Claude CLI does not match the upstream pin')
+        else:
+            url = f'https://nightly.taku.ai/runtimes/sha256/{digest}/{name}'
+        rows.append(f'{name} {digest} {size} {url}\n')
+    (output / 'downloads.txt').write_text(''.join(rows))
+
+
 def build_stage(root, assets):
     source_digest = input_digest(root, assets)
     native = {}
@@ -217,6 +235,7 @@ def build_stage(root, assets):
             (output / binary).chmod(0o755)
         module_digest = sha256(output / 'modules.tar.gz')
         (output / 'modules.sha256').write_text(module_digest + '\n')
+        write_downloads(output, assets)
         files = {path.relative_to(output).as_posix(): sha256(path)
                  for path in sorted(output.rglob('*')) if path.is_file() and path.name != 'modules.tar.gz'}
         files['modules.tar.gz'] = module_digest

@@ -1308,6 +1308,24 @@ def _prepare_x86_64_agent_build(repo: Path, work_dir: Path, base_dir: Path,
     return agent_dir
 
 
+def publish_acp_downloads(r2: R2Client, stage: Path) -> None:
+    """Publish the exact sealed inputs before exposing any image that pins them."""
+    pins = (stage / "downloads.txt").read_text().splitlines()
+    require(len(pins) == 3, "Missing ACP download pins")
+    for name, row in zip(("node", "modules.tar.gz"), pins):
+        path = stage / name
+        digest = sha256_file(path)
+        size = path.stat().st_size
+        key = f"runtimes/sha256/{digest}/{name}"
+        require(row == f"{name} {digest} {size} {DEFAULT_PUBLIC_URL}/{key}", f"Bad ACP pin for {name}")
+        headers = r2.head_object(key)
+        if headers is None:
+            r2.put_file(key, path, cache_control="public, max-age=31536000, immutable")
+            headers = r2.head_object(key)
+        require(headers is not None and int(headers.get("content-length", -1)) == size,
+                f"Missing or incomplete ACP object: {name}")
+
+
 def build_tokay_target(
     *,
     repo: Path,
@@ -1391,6 +1409,7 @@ def build_tokay_target(
         "buildNumber": build_number,
         "buildVariant": "userdebug",
         "releaseHardened": False,
+        "acpPreinstall": False,
         "imeSignerSha256": ime_sha,
         "googleServices": gms_binding,
     }
@@ -2201,6 +2220,9 @@ def run_build_job(*, job_file: Path) -> int:
                         )
 
             status_cb("uploading")
+            if "tokay" in built:
+                require(public_url == DEFAULT_PUBLIC_URL, "ACP pins require the production Nightly bucket")
+                publish_acp_downloads(r2, work_dir / "tokay/input/adapters/multi-runtime/downloads/rom")
             published_targets: dict[str, dict[str, object]] = {}
             checksum_lines: list[str] = []
             uploaded_checks: list[tuple[str, int]] = []

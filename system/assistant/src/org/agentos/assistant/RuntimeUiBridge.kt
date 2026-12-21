@@ -14,6 +14,9 @@ internal object RuntimeUiBridge {
         "runtime/list",
         "runtime/read",
         "runtime/select",
+        "runtime/install",
+        "runtime/install/cancel",
+        "runtime/uninstall",
         "runtime/configure",
         "runtime/test",
         "runtime/remove",
@@ -36,6 +39,10 @@ internal object RuntimeUiBridge {
             "runtime/read" -> {
                 PanelProtocol.exact(input, setOf("id"))
                 "read"
+            }
+            "runtime/install", "runtime/install/cancel", "runtime/uninstall" -> {
+                PanelProtocol.exact(input, setOf("id"))
+                if (method == "runtime/install/cancel") "cancelInstall" else method.substringAfter('/')
             }
             "runtime/select" -> {
                 PanelProtocol.exact(input, setOf("id"))

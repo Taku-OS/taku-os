@@ -102,7 +102,9 @@ class ArtifactBoundary(unittest.TestCase):
                          'bin/taku-node', 'bin/ld-musl', 'bin/taku-prepare-acp', 'etc/taku-acp/modules.tar.gz',
                          'etc/taku-acp/modules.sha256', 'etc/taku-acp/lib/libgcc_s.so.1',
                          'etc/taku-acp/lib/libstdc++.so.6'):
-                z.writestr('SYSTEM_EXT/'+name,b'contract fixture only')
+                if omit == 'preinstalled-acp' and name in ('bin/taku-node', 'bin/taku-claude', 'etc/taku-acp/modules.tar.gz'):
+                    continue
+                z.writestr('SYSTEM_EXT/'+name, b'2'*64 if name == 'etc/taku-acp/modules.sha256' else b'contract fixture only')
             for entry_path,entry_data in (extra_entries or {}).items():
                 z.writestr(entry_path,entry_data)
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
@@ -136,6 +138,25 @@ class ArtifactBoundary(unittest.TestCase):
         product,results=self.fixture(**kw)
         p=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
         return p,results
+    def test_on_demand_acp(self):
+        paths = json.loads((ROOT/'image/core/core-artifacts.json').read_text())['onDemandAcp']
+        entries = {path: b'fixture' for path in paths}
+        pins = 'SYSTEM_EXT/etc/taku-acp/downloads.txt'
+        entries[pins] = (f"node {'1'*64} 10 https://nightly.taku.ai/runtimes/sha256/{'1'*64}/node\n"
+                         f"modules.tar.gz {'2'*64} 20 https://nightly.taku.ai/runtimes/sha256/{'2'*64}/modules.tar.gz\n"
+                         f"claude {'3'*64} 30 https://downloads.claude.ai/fixture\n").encode()
+        options = dict(omit='preinstalled-acp', extra_entries=entries,
+                       signers={'TakuAcpHost': apk_signing_fixture.OTHER_CERTIFICATE})
+        p, _ = self.invoke(**options)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p, _ = self.invoke(extra_entries=entries)
+        self.assertIn('Duplicate preinstalled ACP', p.stderr)
+        p, _ = self.invoke(**{**options, 'signers': {'TakuAcpHost': AOSP_TEST_CERTIFICATE}})
+        self.assertIn('signed separately', p.stderr)
+        entries[pins] = entries[pins].replace(b'nightly.taku.ai', b'example.invalid')
+        p, _ = self.invoke(**options)
+        self.assertIn('Untrusted ACP', p.stderr)
+
     def test_declared_web_preview_requires_offline_host_cli_and_agent(self):
         apk = 'SYSTEM_EXT/app/TakuWebPreview/TakuWebPreview.apk'
         cli = 'SYSTEM_EXT/bin/taku-web'

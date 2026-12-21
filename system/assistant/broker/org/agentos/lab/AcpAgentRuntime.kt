@@ -52,6 +52,7 @@ internal class AcpAgentRuntime(
     override val isReady: Boolean
         get() = ready && !closed && isTransportAlive()
 
+    val usesHost = RuntimeHostClient.manages(profile)
     private var process: Process? = null
     private var socket: Socket? = null
     private lateinit var writer: BufferedWriter
@@ -312,6 +313,7 @@ internal class AcpAgentRuntime(
                 val pb = ProcessBuilder(cmd)
                 pb.redirectErrorStream(false)
                 val env = pb.environment()
+                if (usesHost) env.clear()
                 env["HOME"] = runtimeHome.absolutePath
                 env["XDG_CONFIG_HOME"] = File(runtimeHome, "config").apply { mkdirs() }.absolutePath
                 env["XDG_DATA_HOME"] = File(runtimeHome, "data").apply { mkdirs() }.absolutePath
@@ -335,7 +337,10 @@ internal class AcpAgentRuntime(
                 for ((k, v) in accountEnv) {
                     if (v.isNotEmpty()) env[k] = v
                 }
-                val started = pb.start()
+                val started = if (usesHost) {
+                    if (profile.args.isNotEmpty()) throw IOException("INVALID_RUNTIME_CONFIG")
+                    RuntimeHostClient.start(profile.id, "start", env)
+                } else pb.start()
                 process = started
                 writer = BufferedWriter(OutputStreamWriter(started.outputStream, StandardCharsets.UTF_8))
                 reader = BufferedReader(InputStreamReader(started.inputStream, StandardCharsets.UTF_8))

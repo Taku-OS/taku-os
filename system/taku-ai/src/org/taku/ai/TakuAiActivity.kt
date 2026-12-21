@@ -57,7 +57,7 @@ class TakuAiActivity : Activity() {
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed) return
-            val runtimeSignInActive = hasPendingRuntimeSignIn()
+            val runtimeSignInActive = hasPendingRuntimeSignIn() || downloading()
             val providerSignInActive = takuAccount?.authState in setOf("oauth_pending", "refreshing") ||
                 agy?.signInPhase == "pending"
             if ((runtimeSignInActive && activeTab == Tab.RUNTIMES) ||
@@ -344,9 +344,11 @@ class TakuAiActivity : Activity() {
         }
     }
 
+    private fun downloading() = runtimes?.runtimes?.any { it.download?.busy == true } == true
+
     private fun schedulePollingIfNeeded() {
         main.removeCallbacks(pollRunnable)
-        val active = hasPendingRuntimeSignIn() ||
+        val active = hasPendingRuntimeSignIn() || downloading() ||
             takuAccount?.authState in setOf("oauth_pending", "refreshing") ||
             agy?.signInPhase == "pending"
         if (active) main.postDelayed(pollRunnable, 2000L)
@@ -715,7 +717,59 @@ class TakuAiActivity : Activity() {
             }
         }
         card.addView(acts)
+        if (rt.download != null && !subPending && !isActive) addDownload(card, rt)
         return card
+    }
+
+    private fun addDownload(card: LinearLayout, rt: AgentRuntimeInfo) {
+        val d = rt.download ?: return
+        fun size(bytes: Long) = android.text.format.Formatter.formatFileSize(this, bytes)
+        fun change(action: String) = runMutation {
+            client.changeDownload(action, rt.id)
+            runtimes = client.listRuntimes()
+        }
+        val summary = when (d.state) {
+            "downloading" -> if (d.remaining == 0L) "Verifying and installing…"
+                else "Downloading · ${size(d.received)} / ${size(d.total)}"
+            "removing" -> "Removing…"
+            "pausing" -> "Pausing…"
+            "failed", "unavailable" -> TakuAiLabels.friendlyError(d.error)
+            "paused" -> "Paused · ${size(d.remaining)} left"
+            "installed" -> ""
+            else -> if (d.remaining == 0L) "Shared files ready" else "${size(d.remaining)} to download · Wi-Fi recommended"
+        }
+        if (summary.isNotEmpty()) card.addView(bodyNote(summary))
+        if (d.state == "unavailable" || d.state == "pausing") return
+        if (d.state == "downloading") {
+            if (d.remaining == 0L) return
+            card.addView(style.button("Pause", compact = true) { change("install/cancel") })
+            return
+        }
+        if (d.busy) return
+        if (!rt.installed) {
+            val label = when (d.state) {
+                "paused" -> "Resume"
+                "failed" -> "Retry"
+                else -> if (d.remaining == 0L) "Install" else "Download"
+            }
+            card.addView(style.button(label, primary = true, compact = true) {
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Install ${rt.name}?")
+                    .setMessage(if (d.remaining == 0L) "Use the shared files already on this device."
+                        else "Download ${size(d.remaining)}. Wi-Fi is recommended. You can pause and resume later.")
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(label) { _, _ -> change("install") }.show()
+            })
+        }
+        if (rt.installed || d.state in setOf("paused", "failed")) {
+            card.addView(style.button("Remove download", destructive = true, compact = true) {
+                android.app.AlertDialog.Builder(this)
+                    .setTitle("Remove ${rt.name}?")
+                    .setMessage("Accounts, chats and files used by other runtimes will be kept.")
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton("Remove") { _, _ -> change("uninstall") }.show()
+            })
+        }
     }
 
     // =========================================================================

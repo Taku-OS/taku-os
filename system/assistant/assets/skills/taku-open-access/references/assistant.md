@@ -217,6 +217,11 @@ taku_call "$D" requests/submit '{"threadId":"THREAD_UUID","key":"REQUEST_UUID","
 taku_call "$D" requests/cancel '{"threadId":"THREAD_UUID","key":"REQUEST_UUID"}'
 taku_call "$D" runtime/list
 taku_call "$D" runtime/read '{"id":"codex"}'
+taku_call "$D" runtime/install '{"id":"dsh"}'
+taku_call "$D" runtime/read '{"id":"dsh"}'
+taku_call "$D" runtime/install/cancel '{"id":"dsh"}'
+taku_call "$D" runtime/select '{"id":"codex"}'
+taku_call "$D" runtime/uninstall '{"id":"dsh"}'
 taku_call "$D" runtime/test '{"id":"claude"}'
 taku_call "$D" runtime/test '{"id":"dsh"}'
 taku_call "$D" runtime/configure '{"id":"acp:host-claude","name":"Claude Bridge","transport":"acp_tcp","endpoint":"127.0.0.1:3435"}'
@@ -239,7 +244,11 @@ ACP conversations use the same `permissionMode` as the composer. In `ask` mode, 
 
 A stopped ACP turn reports `cancelled` on the task and `interrupted` in the conversation. Stale stop and steer requests return `TURN_CHANGED`. When session recovery fails, the saved chat stays readable and the task fails without sending the prompt to a new session. Image input requires the runtime's image capability. PNG, JPEG, GIF and WebP images and screenshots may total up to 5,900,000 bytes per request. Unsupported attachments fail before dispatch. Quote and plugin notes accompany the user message.
 
-ARM64 images ship Claude Code and DeepSeek Harness as built-in runtimes. Use `runtime/list` to read their `installed` and `active` state, then use `runtime/test` with `id:"claude"` or `id:"dsh"` to check the ACP connection. Use `runtime/select` with the same ID to select the runtime for new conversations. Preinstallation does not configure provider credentials. The default runtime on a fresh install is Codex.
+Codex is preinstalled and selected by default. Check `runtime/list` or `runtime/read` first. On images with a `download` object, offer the user the `remainingBytes` cost and recommend Wi-Fi before requesting `runtime/install` for `dsh` or `claude`. The trusted owner can install, pause with `runtime/install/cancel`, resume or retry with `runtime/install`, and remove with `runtime/uninstall`. These methods take only `id`. Never pass a URL, hash or command. Installation does not switch profiles or configure credentials.
+
+Poll `runtime/read` for `download.state` (available, downloading, pausing, paused, installed, removing, failed or unavailable), `totalBytes`, `downloadedBytes`, `remainingBytes`, `busy` and `error`. Shared files count once. Verification and extraction may continue after the last byte. Wait for `installed:true` before `runtime/test` or `runtime/select`. To remove, select another runtime and finish any active task or login first. Accounts and conversations remain. `runtime/remove` only removes a custom profile. Offline QA and emulator builds normally have no download object.
+
+Errors include `RUNTIME_ACTIVE`, `TASKS_RUNNING`, `RUNTIME_DOWNLOAD_BUSY`, `RUNTIME_DOWNLOAD_UNAVAILABLE`, `RUNTIME_INVALID_MANIFEST`, `RUNTIME_DOWNLOAD_FAILED`, `RUNTIME_STORAGE_ERROR` and `RUNTIME_INTEGRITY_FAILED`. Check free space or connectivity and retry a failed download. An invalid manifest requires a corrected system image.
 
 Taku AI account UI is `/system-ai?section=account`. `accounts/login` also accepts `type:"chatgpt"` for browser sign-in. Read/refresh/login/cancel return `{connected,phase,kind,plan,code,url}`; phase is disconnected, starting, pending, verifying, connected or failed. While pending, root/system/shell can read the official `url` (only auth.openai.com or chatgpt.com) and one-time device `code`; third-party callers never receive either. Open the URL, enter the code where requested, then poll `accounts/read` until authorization settles. Avoid logging the challenge. Failure codes: `ACCOUNT_LOGIN_FAILED`, `ACCOUNT_CANCEL_FAILED`.
 

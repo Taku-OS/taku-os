@@ -220,6 +220,29 @@ class NightlyPipelineTests(unittest.TestCase):
         finally:
             mock.close()
 
+    def test_acp_publish_only_pinned_shared_files(self):
+        server = MockR2Server()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                rows = []
+                for name in ("node", "modules.tar.gz"):
+                    data = name.encode()
+                    (root / name).write_bytes(data)
+                    digest = NP.sha256_bytes(data)
+                    rows.append(f"{name} {digest} {len(data)} {NP.DEFAULT_PUBLIC_URL}/runtimes/sha256/{digest}/{name}")
+                (root / "downloads.txt").write_text("\n".join(rows + ["claude vendor-only"]))
+                r2 = server.client()
+                NP.publish_acp_downloads(r2, root)
+                NP.publish_acp_downloads(r2, root)
+                self.assertEqual(len(server.objects), 2)
+                self.assertEqual(sum(method == "PUT" for method, _, _ in server.requests), 2)
+                (root / "node").write_bytes(b"tampered")
+                with self.assertRaises(NP.NightlyError):
+                    NP.publish_acp_downloads(r2, root)
+        finally:
+            server.close()
+
     def test_r2_multipart_upload_and_abort_on_failure(self):
         orig_thresh = NP.MULTIPART_THRESHOLD_BYTES
         orig_part = NP.MULTIPART_PART_BYTES

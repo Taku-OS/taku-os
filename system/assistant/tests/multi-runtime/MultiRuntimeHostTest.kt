@@ -24,10 +24,115 @@ object MultiRuntimeHostTest {
     @JvmStatic
     fun main(args: Array<String>) {
         if ("--mock-only" !in args) testRuntimeRegistry()
+        testRuntimeDownloads()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
         testAcpRuntimeWithMcpCallback()
         println("MultiRuntimeHostTest passed: prompt, history, permissions, control, outcomes, MCP / ACP loopback")
+    }
+
+    private fun testRuntimeDownloads() {
+        val root = Files.createTempDirectory("runtime-downloads").toFile()
+        try {
+            val pins = File(root, "pins")
+            val cache = File(root, "cache")
+            val names = listOf("node", "modules.tar.gz", "claude")
+            fun hash(s: String) = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            pins.writeText(names.joinToString("\n") {
+                val url = if (it == "claude") "https://downloads.claude.ai/fixture/claude"
+                    else "https://nightly.taku.ai/runtimes/sha256/${hash(it)}/$it"
+                "$it ${hash(it)} ${it.length} $url"
+            })
+            val requests = CopyOnWriteArrayList<String>()
+            val started = java.util.concurrent.CountDownLatch(1)
+            val resume = java.util.concurrent.CountDownLatch(1)
+            var mode = "pause"
+            fun downloads() = org.taku.acphost.RuntimeDownloads(pins, cache) { url ->
+                val name = url.path.substringAfterLast('/')
+                object : HttpURLConnection(url) {
+                    override fun connect() {}
+                    override fun disconnect() {}
+                    override fun usingProxy() = false
+                    private fun start() = getRequestProperty("Range")?.removePrefix("bytes=")?.removeSuffix("-")?.toInt() ?: 0
+                    override fun getResponseCode(): Int {
+                        check(!instanceFollowRedirects)
+                        requests += "$name:${start()}"
+                        return when (mode) {
+                            "redirect" -> 302
+                            "full" -> 200
+                            else -> if (start() == 0) 200 else 206
+                        }
+                    }
+                    override fun getHeaderField(key: String) = if (mode == "badRange") "bytes 0-1/3"
+                        else "bytes ${start()}-${name.length - 1}/${name.length}"
+                    override fun getInputStream(): java.io.InputStream {
+                        if (mode == "pause") {
+                            started.countDown()
+                            check(resume.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                        }
+                        return when (mode) {
+                            "corrupt" -> "X".repeat(name.length)
+                            "short" -> name.take(2)
+                            "full" -> name
+                            else -> name.drop(start())
+                        }.byteInputStream()
+                    }
+                }
+            }
+            var manager = downloads()
+            fun expect(state: String, id: String = "dsh") {
+                val deadline = System.nanoTime() + 5_000_000_000
+                while (manager.status(id).getBoolean("busy") && System.nanoTime() < deadline) Thread.sleep(10)
+                val status = manager.status(id)
+                check(status.getString("state") == state) { status }
+            }
+            fun install(test: String, state: String, id: String = "dsh") {
+                mode = test
+                manager.change(id, "install")
+                expect(state, id)
+            }
+            expect("available")
+            check(runCatching { manager.change("codex", "install") }.isFailure)
+            manager.change("dsh", "install")
+            check(started.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            check(runCatching { manager.change("claude", "install") }.exceptionOrNull()?.message == "RUNTIME_DOWNLOAD_BUSY")
+            manager.change("dsh", "cancelInstall")
+            resume.countDown()
+            expect("paused")
+            install("redirect", "failed")
+            install("corrupt", "failed")
+            check(manager.status("dsh").getString("error") == "RUNTIME_INTEGRITY_FAILED")
+            install("short", "failed")
+            manager = downloads()
+            expect("paused")
+            install("badRange", "failed")
+            install("short", "failed")
+            install("normal", "installed")
+            check(requests.takeLast(2) == listOf("node:2", "modules.tar.gz:0"))
+            check(manager.status("claude").getLong("remainingBytes") == 6L)
+            val count = requests.size
+            install("normal", "installed", "claude")
+            check(requests.size == count + 1 && requests.last() == "claude:0")
+            manager.change("dsh", "uninstall")
+            check(manager.installed("claude") && !manager.installed("dsh"))
+            val outside = File(root, "outside").apply { mkdir() }
+            val marker = File(outside, "keep").apply { writeText("untouched") }
+            Files.createSymbolicLink(File(cache, "modules").toPath(), outside.toPath())
+            manager.change("claude", "uninstall")
+            expect("available", "claude")
+            check(marker.isFile && cache.listFiles()!!.isEmpty())
+            install("short", "failed")
+            install("full", "installed")
+            check(requests.takeLast(2).first() == "node:2")
+            pins.writeText(pins.readText().replace("nightly.taku.ai", "bad.invalid"))
+            manager = downloads()
+            expect("unavailable")
+            check(!manager.installed("dsh"))
+            println("RuntimeDownloads passed: pause, resume, retry, pins, shared assets, uninstall")
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     private fun testPromptAndRegistry() {

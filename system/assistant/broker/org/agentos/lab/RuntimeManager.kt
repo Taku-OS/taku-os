@@ -92,6 +92,21 @@ internal object RuntimeManager {
             "list" -> listRuntimes()
             "read" -> readRuntime(input.getString("id"))
             "select" -> selectRuntime(input.getString("id"))
+            "install", "uninstall", "cancelInstall" -> {
+                val id = input.getString("id")
+                val profile = registry.profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
+                val downloads = RuntimeHostClient
+                if (!downloads.manages(profile)) throw IOException("RUNTIME_DOWNLOAD_UNAVAILABLE")
+                if (action == "uninstall") {
+                    if (activeRuntimeId() == id) throw IOException("RUNTIME_ACTIVE")
+                    if (reservedRuntime == id || activeAcpTurn?.runtimeId == id ||
+                        (id == RuntimeRegistry.CLAUDE_ID && claudeLoginProcess != null)
+                    ) throw IOException("TASKS_RUNNING")
+                    closeInstance(id)
+                }
+                downloads.change(id, action)
+                describeProfile(profile)
+            }
             "configure" -> {
                 val token = if (input.has("token")) input.optString("token") else null
                 val configured = registry.configure(input, token)
@@ -156,7 +171,7 @@ internal object RuntimeManager {
                         stopClaudeLoginProcess()
                         runCatching {
                             val bin = resolveClaudeCli()
-                            if (bin != null) TaskBroker.command(bin.path, "auth", "logout")
+                            if (bin != null) claudeAuth(bin, "logout")
                         }
                     }
                     val cleared = registry.clearAccount(id)
@@ -439,7 +454,8 @@ internal object RuntimeManager {
         val binding = bridge.mintToken(thread, turn, runtime.runtimeId)
         try {
             val descriptor = bridge.serverDescriptor(binding)
-            val cwd = "/data/local/agentos/work"
+            val cwd = if (runtime.usesHost) "/data/user/0/org.taku.acphost/no_backup/${runtime.runtimeId}/work"
+                else "/data/local/agentos/work"
             val session = if (saved.isEmpty()) {
                 runtime.createSession(thread, cwd, descriptor).also(persist)
             } else {
@@ -472,7 +488,12 @@ internal object RuntimeManager {
             },
             accountEnv = buildAccountEnv(profile),
         )
-        created.initialize()
+        try {
+            created.initialize()
+        } catch (error: Exception) {
+            created.close()
+            throw error
+        }
         acpInstances.put(runtimeId, created)?.close()
         return created
     }
@@ -526,6 +547,11 @@ internal object RuntimeManager {
     }
 
     private fun resolveClaudeCli(): File? {
+        if (RuntimeHostClient.enabled) {
+            return File("/system_ext/bin/claude").takeIf {
+                RuntimeHostClient.installed(RuntimeRegistry.CLAUDE_ID) && it.canExecute()
+            }
+        }
         val candidates = listOf(
             File("/data/local/agentos/bin/claude"),
             File("/system_ext/bin/claude"),
@@ -543,10 +569,21 @@ internal object RuntimeManager {
         }
     }
 
+    private fun claudeAuth(cli: File, action: String): String {
+        if (!RuntimeHostClient.enabled) return TaskBroker.command(cli.path, "auth", action)
+        val process = RuntimeHostClient.start("claude", action)
+        try {
+            if (!process.waitFor(15, TimeUnit.SECONDS)) throw IOException("RUNTIME_UNAVAILABLE")
+            return process.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            process.destroy()
+        }
+    }
+
     private fun probeClaudeAuthStatus(): JSONObject? {
         val cli = resolveClaudeCli() ?: return null
         return runCatching {
-            val raw = TaskBroker.command(cli.path, "auth", "status").trim()
+            val raw = claudeAuth(cli, "status").trim()
             if (raw.startsWith("{")) JSONObject(raw) else null
         }.getOrNull()
     }
@@ -564,7 +601,7 @@ internal object RuntimeManager {
         pb.redirectErrorStream(true)
         pb.environment()["BROWSER"] = "true"
         pb.environment()["CI"] = ""
-        val proc = pb.start()
+        val proc = if (RuntimeHostClient.enabled) RuntimeHostClient.start("claude", "login") else pb.start()
         synchronized(claudeLoginLock) {
             claudeLoginCancelled = false
             claudeLoginProcess = proc
@@ -773,7 +810,9 @@ internal object RuntimeManager {
     }
 
     private fun describeProfile(profile: RuntimeProfile): JSONObject {
-        val installed = registry.isInstalled(profile)
+        val download = if (RuntimeHostClient.manages(profile)) RuntimeHostClient.status(profile.id) else null
+        val installed = if (download == null) registry.isInstalled(profile)
+            else download.optString("state") == "installed" && File(profile.command).canExecute()
         val running: Boolean
         val ready: Boolean
         val version: String
@@ -795,6 +834,7 @@ internal object RuntimeManager {
         }
         return profile.toJson()
             .put("installed", installed)
+            .put("download", download)
             .put("running", running)
             .put("ready", ready)
             .put("version", version)

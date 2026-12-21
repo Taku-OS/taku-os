@@ -55,6 +55,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             "taku_account/login_oauth_start", "taku_account_login_oauth_start",
             "taku_account/logout", "taku_account_logout",
             "runtime/configure", "runtime/select", "runtime/remove",
+            "runtime/install", "runtime/install/cancel", "runtime/uninstall",
             "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth"));
     private static final int MAX_PASSWORD_BYTES = 4096;
     @Override public boolean onCreate() {
