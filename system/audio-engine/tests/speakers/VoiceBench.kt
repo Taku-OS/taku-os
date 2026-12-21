@@ -101,12 +101,29 @@ fun main(args:Array<String>) {
     } else {
         val diar=OfflineSpeakerDiarization(null,OfflineSpeakerDiarizationConfig(
             OfflineSpeakerSegmentationModelConfig(OfflineSpeakerSegmentationPyannoteModelConfig("seg.onnx",0.5f),1,false,"cpu"),
-            cfg,FastClusteringConfig(-1,mode.toFloat(),false),0.2f,0.3f))
+            cfg,FastClusteringConfig(-1,mode.removePrefix("s").toFloat(),false),0.2f,0.3f))
         println("init\t${System.nanoTime()-start}")
         try {
             for (f in meetings) {
                 val x=samples(f)
                 val before=System.nanoTime()
+                if (mode.startsWith("s")) {
+                    // Reconstruct only whole retained VAD spans, replacing every gap with zeros.
+                    val vad=RecordingVad(File("models").takeIf { it.isDirectory } ?: File("/system_ext/etc/taku-audio/models"))
+                    val retained=FloatArray(x.size)
+                    val slices=SpeechSlices({_,_->}) { from,_,data ->
+                        val offset=from.toInt()*16
+                        for (j in 0 until minOf(data.size,x.size-offset)) retained[offset+j]=data[j]/32768f
+                    }
+                    try {
+                        for (i in x.indices step 512) {
+                            val frame=ShortArray(512) { ((x.getOrNull(i+it) ?: 0f)*32768f).toInt().toShort() }
+                            slices.accept(frame,vad.active(frame))
+                        }
+                        slices.flush()
+                    } finally { vad.release() }
+                    retained.copyInto(x)
+                }
                 val rows=diar.process(x)
                 println("clip\t${f.nameWithoutExtension}\t${x.size}\t${System.nanoTime()-before}")
                 for (r in rows) println("seg\t${f.nameWithoutExtension}\t${r.start}\t${r.end}\t${r.speaker}")

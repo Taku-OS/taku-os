@@ -21,11 +21,13 @@ export ANDROID_SERIAL=YOUR_TEST_DEVICE
 adb shell df -h /data
 bash "$T/stage.sh"
 bash "$T/run.sh" cam base we v2
-MODES="cuts 0.5" bash "$T/run.sh" cam
+MODES="cuts 0.5 s0.5" bash "$T/run.sh" cam
 PREFIX=near- FIXTURES=extra MODES="cuts 0.7 verify" bash "$T/run.sh" cam
 python "$T/score.py" *-0.7.tsv cam-0.5.tsv *-verify.tsv
 python "$T/cuts.py" cam-cuts.tsv
 python "$T/cuts.py" near-cam-cuts.tsv
+python "$T/score.py" cam-s0.5.tsv
+python "$T/project.py" cam-cuts.tsv cam-s0.5.tsv
 adb shell rm -r /data/local/tmp/taku-speaker-7
 ```
 

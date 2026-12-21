@@ -29,6 +29,13 @@ rows=voice('analyse',confirm=True)['lines']
 print('public AAC labels training / held out / other',*[sum(r['label']=='owner' for r in rows[i:i+6]) for i in [0,6,12]])
 assert not any(r['label']=='owner' for r in rows[12:])
 assert any(r['label']=='owner' for r in rows[6:12])
+voice('cluster',fail=True)
+grouped=voice('cluster',confirm=True)['lines']
+assert all(r['label']=='owner' for r in grouped[6:12])
+key=grouped[12]['label']
+assert key.startswith('group-') and all(r['label']==key for r in grouped[12:])
+voice('rename',label=key,name='Public')
+assert voice('list')['lines'][17]['display']=='Public'
 sides=voice('analyse',at=start+108000,confirm=True)['lines']
 assert [x['label'] for x in sides]==['local','remote','unknown','remote']
 voice('assign',rawId=ids[12],label='A')

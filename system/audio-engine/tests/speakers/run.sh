@@ -9,7 +9,7 @@ sample() {
 for model in "$@"; do
   case $model in cam|base|we|v2) ;; *) exit 2;; esac
   for mode in ${MODES:-0.7 verify}; do
-    case $mode in 0.5|0.7|0.8|verify|cuts) ;; *) exit 2;; esac
+    case $mode in 0.5|0.7|0.8|s0.5|s0.7|verify|cuts) ;; *) exit 2;; esac
     name=${PREFIX:-}$model-$mode
     adb shell dumpsys trust | grep -q 'deviceLocked=0' || { echo LOCKED; exit 1; }
     sample >"$name.cost"
