@@ -74,7 +74,7 @@ def native_inputs(root):
 
 
 def input_digest(root, assets):
-    inputs = {item['path']: item['sha256'] for item in assets}
+    inputs = {item['path']: (item['sha256'], item['url']) for item in assets}
     inputs.update({str(path): sha256(root / path) for path in (PREPARE, *(ADAPTER / name for name in PACKAGE_FILES))})
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
@@ -301,6 +301,7 @@ def verify_staged_archive(output, native_links, *, required_natives=REQUIRED_NAT
     regular_files = set()
     native_symlinks = {}
     dedup_symlinks = {}
+    entries = {}
 
     with tarfile.open(tar_path, mode='r:gz') as archive:
         for member in archive:
@@ -325,8 +326,10 @@ def verify_staged_archive(output, native_links, *, required_natives=REQUIRED_NAT
                 if kind is not None:
                     raise ValueError(f'Raw {kind.upper()} binary leaked into modules.tar.gz: {name}')
                 regular_files.add(name)
+                entries[rel] = (b"F", hashlib.sha256(data).digest())
             elif member.issym():
                 target = member.linkname
+                entries[rel] = (b"L", hashlib.sha256(target.encode()).digest())
                 if target.startswith(('/system_ext/etc/taku-acp/native/', '/system_ext/bin/taku-acp-native/')):
                     expected = native_links.get(name)
                     if expected != target:
@@ -372,6 +375,18 @@ def verify_staged_archive(output, native_links, *, required_natives=REQUIRED_NAT
         staged_native = output / 'native' / req_native
         if not staged_native.is_file() or binary_kind(staged_native) != ('elf', 183):
             raise ValueError(f'Missing or invalid required ARM64 native addon binary: {req_native}')
+
+
+    # Physical, byte-sorted, depth-first traversal, as in verify-tree.c.
+    for path in list(entries):
+        for parent in path.parents:
+            if parent.parts:
+                entries[parent] = (b"D", b"")
+    tree_hash = hashlib.sha256()
+    for path in sorted(entries, key=lambda p: p.parts):
+        kind, digest = entries[path]
+        tree_hash.update(kind + path.as_posix().encode() + b"\0" + digest)
+    (output / "modules.tree").write_text(tree_hash.hexdigest() + "\n")
 
 
 def stage_nodes(tree, output, *, required_natives=REQUIRED_NATIVE_RELATIVE_PATHS):
@@ -428,7 +443,8 @@ def stage_nodes(tree, output, *, required_natives=REQUIRED_NATIVE_RELATIVE_PATHS
             entry.mode = 0o777
             archive.addfile(entry)
 
-        # 3) Emit remaining files and stage ARM64 ELF binaries into native/.
+        # Keep equal regular files adjacent for gzip without changing Node resolution.
+        by_digest = defaultdict(list)
         for path in sorted((tree / 'node_modules').rglob('*')):
             if path.is_symlink() or not path.is_file() or _inside_dedup_copy(path):
                 continue
@@ -453,7 +469,10 @@ def stage_nodes(tree, output, *, required_natives=REQUIRED_NATIVE_RELATIVE_PATHS
                 entry.mode = 0o777
                 archive.addfile(entry)
             else:
-                _add_regular_file(archive, path, relative.as_posix())
+                by_digest[sha256(path)].append(relative)
+        for paths in by_digest.values():
+            for relative in paths:
+                _add_regular_file(archive, tree / relative, relative.as_posix())
 
     required = ''.join(f'        "{name}",\n' for name in modules)
     group = f'phony {{\n    name: "taku-acp-native-addons",\n    required: [\n{required}    ],\n}}'
@@ -510,6 +529,24 @@ def stage(root):
             return build_stage(root, assets)
 
 
+def write_downloads(output, assets):
+    # Only derived resources go to R2. The CLI stays at the vendor's locked URL.
+    upstream = next(item for item in assets if Path(item['path']).name == 'claude-bin')
+    rows = []
+    for name in ('node', 'modules.tar.gz', 'claude'):
+        path = output / name
+        digest = sha256(path)
+        size = path.stat().st_size
+        if name == 'claude':
+            url = upstream['url']
+            if (digest, size) != (upstream['sha256'], upstream['bytes']) or not url.startswith('https://downloads.claude.ai/'):
+                raise ValueError('Claude CLI does not match the upstream pin')
+        else:
+            url = f'https://nightly.taku.ai/runtimes/sha256/{digest}/{name}'
+        rows.append(f'{name} {digest} {size} {url}\n')
+    (output / 'downloads.txt').write_text(''.join(rows))
+
+
 def build_stage(root, assets):
     source_digest = input_digest(root, assets)
     native = {}
@@ -547,6 +584,7 @@ def build_stage(root, assets):
             (output / binary).chmod(0o755)
         module_digest = sha256(output / 'modules.tar.gz')
         (output / 'modules.sha256').write_text(module_digest + '\n')
+        write_downloads(output, assets)
         files = {path.relative_to(output).as_posix(): sha256(path)
                  for path in sorted(output.rglob('*')) if path.is_file() and path.name != 'modules.tar.gz'}
         files['modules.tar.gz'] = module_digest

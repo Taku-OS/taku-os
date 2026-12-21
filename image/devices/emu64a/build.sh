@@ -23,8 +23,7 @@ case "$arch" in
         target_product=lineage_taku_emu_x86_64 target_device=taku_emu64x abi=x86_64
         board=/taku/image/emulator/BoardConfig.x86_64.mk default_google_apps=false
         omitted_modules=(taku-appkit-native-tools TakuInputMethod TakuAudioEngine taku-magpie-runtime
-            taku-codex-runtime taku-code-mode-host taku-acp-runtimes
-            taku-codex-runtime-archive taku-code-mode-runtime-archive) ;;
+            taku-codex-runtime taku-code-mode-host taku-acp-runtimes) ;;
     *) echo "Invalid TAKU_EMULATOR_ARCH=$arch (expected arm64 or x86_64)" >&2; exit 1 ;;
 esac
 include_google_apps="${TAKU_INCLUDE_GOOGLE_APPS:-$default_google_apps}"

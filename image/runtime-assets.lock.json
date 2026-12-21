@@ -134,17 +134,17 @@
     {
       "path": "system/agent-app/out/TakuAgent.apk",
       "bytes": 66754085,
-      "sha256": "562189f1f9e1307e54bb6436d6c4381ab5753a846febec3e687f522c7c23aef3",
+      "sha256": "0ff693e3d1be71dd43fd3000607444699a9253cf94c57524d1a6dcefc70ce06f",
       "package": "org.agentos.agent",
-      "versionCode": 83,
-      "versionName": "0.5.70",
+      "versionCode": 84,
+      "versionName": "0.5.71",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "144ebe0738cd68b764c121a9a46b0241a667f61f",
+      "sourceCommit": "c117cda5d7ed62999de620a360ab7abf2e5cd584",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
-        "system/agent-app/app.json": "ff589c0d97301e8192f403a303f94f115ace318993c6292829dab12c96b3f587",
+        "system/agent-app/app.json": "6a766d70d29db9c623f380ede257d67e446059582e56daadcb6e122336a4a87e",
         "system/agent-app/contract/localapp/org/agentos/localapp/LocalAppReply.kt": "dd3e702a24fb03218b3232b5ee436c9e7a45a89e28d22fd9f40fb4d600fccf3c",
         "system/agent-app/eslint.config.js": "391bb1853efe6c398a1fe974c415f15a08bf1dd1c2e035b752f222dcfddb5e63",
         "system/agent-app/index.ts": "ad670449bb75ac5682ced50be97963aaa4bfcef99e0036ca7c3e8af098ba3d3f",
@@ -793,7 +793,7 @@
         "system/agent-app/src/hooks/sessionRead.ts": "6b88b94092d306e4fc482343800168d31e92f320676d723d95c4aa5da898d3a9",
         "system/agent-app/src/hooks/submission.ts": "6d808a131fcb1069769813ed2bc57207cd4109f03d4b434e9908a8dc67a74f29",
         "system/agent-app/src/hooks/taskFollower.ts": "b65ea4442d6034163a19e84e880330e0e8eae1db84f265328faccf064c7736dc",
-        "system/agent-app/src/hooks/useAgentController.ts": "2d68c8f523be7113685ef8d323d76e07588efe4f416fefa1a5758aa6f84a2414",
+        "system/agent-app/src/hooks/useAgentController.ts": "5b4c0cf9f2d9cb38a63cfe0bdd17f5710e0c20c4f3958bf4e1d9757630efc89d",
         "system/agent-app/src/hooks/useGenUi.ts": "18bac5eda0e898cc3b2d6a4a60b07f40ec32a78f934be1ed657971e5fe75d800",
         "system/agent-app/src/hooks/useProactiveProposals.ts": "b51f53a65f27726fda4f2343b2ae40fcfd04cffa0edd1f2af65b86336d17a1e2",
         "system/agent-app/src/hooks/useTaskStatuses.ts": "5d2b3f43348ff9f36743f694fac8935d7b747272f92ff90444b82135fda43621",
@@ -966,11 +966,11 @@
         "system/tryon/contract/org/taku/cosplay/api/CosplayContract.java": "6f8912c0e55bfb80ed6a72b267603af0efc1b0d57fc743b3415aabace139fb62",
         "system/tryon/contract/org/taku/tryon/contract/LiveTryOnContract.java": "ce6299508700e912710583da1a32aa67e1b6e748adbe15a1237a3458996550d4"
       },
-      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.70-code83-144ebe07/TakuAgent-0.5.70-code83-arm64.apk",
+      "url": "https://github.com/Taku-OS/taku-os/releases/download/agent-ui-0.5.71-code84-c117cda5/TakuAgent-0.5.71-code84-arm64.apk",
       "githubRelease": {
         "repo": "Taku-OS/taku-os",
-        "tag": "agent-ui-0.5.70-code83-144ebe07",
-        "asset": "TakuAgent-0.5.70-code83-arm64.apk"
+        "tag": "agent-ui-0.5.71-code84-c117cda5",
+        "asset": "TakuAgent-0.5.71-code84-arm64.apk"
       }
     }
   ],

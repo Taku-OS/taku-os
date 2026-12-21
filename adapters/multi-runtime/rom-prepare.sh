@@ -6,18 +6,23 @@ payload=/system_ext/etc/taku-acp
 cache=/data/local/agentos/acp-modules
 
 prune=0
+repair=0
 case "${1:-}" in
     '') ;;
+    --repair)
+        [ -f "$payload/downloads.txt" ] || exit 64
+        repair=1
+        ;;
     --prune)
         prune=1
         ;;
     *)
-        echo "Usage: ${0##*/} [--prune]" >&2
+        echo "Usage: ${0##*/} [--prune|--repair]" >&2
         exit 64
         ;;
 esac
 if [ "$#" -gt 1 ]; then
-    echo "Usage: ${0##*/} [--prune]" >&2
+    echo "Usage: ${0##*/} [--prune|--repair]" >&2
     exit 64
 fi
 
@@ -36,6 +41,33 @@ esac
 if [ "${#digest}" -ne 64 ]; then
     echo "Invalid ACP modules digest length" >&2
     exit 1
+fi
+
+# An on-demand host has a private cache. Only the host may repair a bad
+# extraction. The preinstalled profile below retains its boot-time pruning.
+if [ -f "$payload/downloads.txt" ]; then
+    [ "$prune" -eq 0 ] || exit 64
+    cache=/data/user/0/org.taku.acphost/no_backup/acp/modules
+    archive=/data/user/0/org.taku.acphost/no_backup/acp/$digest
+    dest="$cache/$digest"
+    [ ! -L "$cache" ] && [ ! -L "$dest" ] || exit 126
+    if [ -e "$dest" ]; then
+        /system_ext/bin/taku-acp-verify-tree "$dest" && exit 0
+        [ "$repair" -eq 1 ] || exit 126
+        rm -rf "$dest"
+    fi
+    [ -f "$archive" ] && [ ! -L "$archive" ] || exit 126
+    actual=$(sha256sum "$archive")
+    [ "${actual%% *}" = "$digest" ] || { echo RUNTIME_INTEGRITY_FAILED >&2; exit 126; }
+    mkdir -p "$cache"
+    stage=$(mktemp -d "$cache/.install.XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    umask 022
+    tar -xozf "$archive" -C "$stage"
+    /system_ext/bin/taku-acp-verify-tree "$stage" || exit 126
+    chmod 0755 "$stage"
+    mv -Tn "$stage" "$dest"
+    exit 0
 fi
 
 my_uid=$(id -u)

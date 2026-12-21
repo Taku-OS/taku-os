@@ -24,6 +24,22 @@ public final class AgentOpenAccessPolicy {
             "skills/community/check-update", "skills/credentials/status",
             "runtime/list", "runtime/read", "runtime/account/read");
 
+    /**
+     * Methods that hand out or replace a credential, or spend the owner's data or account: trusted
+     * callers only (root, system, shell, platform-signed), whatever the Permission Center grants,
+     * including taku.root. A ChatGPT sign-in hands out its device code, a Jev key replaces the
+     * user's own, a Taku sign-in or sign-out changes whose Credits the device spends, and a runtime
+     * download spends the owner's mobile data and storage.
+     */
+    public static final Set<String> CREDENTIAL_METHODS = Set.of("account/login/start", "jev/connect",
+            "taku_account/login_password", "taku_account_login_password",
+            "taku_account/login_email_code", "taku_account_login_email_code",
+            "taku_account/login_oauth_start", "taku_account_login_oauth_start",
+            "taku_account/logout", "taku_account_logout",
+            "runtime/configure", "runtime/select", "runtime/remove",
+            "runtime/install", "runtime/install/cancel", "runtime/uninstall",
+            "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth");
+
     private static final Set<String> TRUSTED_TASKS = Set.of("interrupt", "cancelQueued", "readTaskDetail",
             "nativeFigurineDelivery", "nativeFigurineReady", "figurine/read", "figurine/view", "figurine/island");
     // A frame shows everything inspectUi reads and more, including fields the Vault masks.
@@ -57,6 +73,7 @@ public final class AgentOpenAccessPolicy {
     public static String denial(String method, boolean trusted, Predicate<String> allowed) {
         // Workspace leases and shared conversation stores have no third-party UID ownership.
         if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
+        if (CREDENTIAL_METHODS.contains(method) && !trusted) return "PERMISSION_DENIED";
         if (method.startsWith("panels/") || method.startsWith("card-view/") ||
                 method.startsWith("matter/") || method.equals("reply/read") || method.equals("reply/memory") || method.startsWith("events/") ||
                 TRUSTED_TASKS.contains(method)) {
