@@ -48,7 +48,7 @@ internal class LiveCards(
    * Make a card from [prompt], or change card [id]. Returns at once; the draft arrives through the repository. A
    * request that comes while one is being written replaces it, and both are then written together.
    */
-  @Synchronized fun request(prompt: String, id: String?, placement: CardPlacement?, selected: String?, origin: FeedOrigin): JSONObject {
+  fun request(prompt: String, id: String?, placement: CardPlacement?, selected: String?, origin: FeedOrigin): JSONObject {
     val request = prompt.trim().also { if (it.isEmpty() || it.length > MAX_PROMPT) throw FeedException("INVALID_ARGUMENT", "prompt must contain 1 to $MAX_PROMPT characters") }
     val created = id == null
     val card = id ?: repo.liveBegin(request.take(TITLE), placement ?: placementFor(request) ?: CardPlacement.PAGE)
@@ -124,7 +124,7 @@ internal class LiveCards(
 
   /** Drops what is being written, else goes back one draft revision. */
   @Synchronized fun undo(id: String, origin: FeedOrigin): JSONObject {
-    val dropped = synchronized(this) {
+    val dropped = run {
       settling.remove(id)?.cancel()
       attaching.remove(id)?.let { it.cancel(); repo.liveAttaching(id, false) }
       settleOnArrival.remove(id)

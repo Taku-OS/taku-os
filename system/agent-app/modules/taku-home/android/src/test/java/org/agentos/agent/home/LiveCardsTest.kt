@@ -153,6 +153,18 @@ class LiveCardsTest {
     assertNull(repo.card(id))
   }
 
+  @Test fun aTitleAloneIsNotAPublishableSkeleton() = runTest {
+    val cards = cards()
+    layout = { """{"root":"h","summary":"Only","elements":{"h":{"type":"AppHeader","props":{"title":"Only"}}}}""" }
+    val id = cards.create()
+    testScheduler.runCurrent()
+    assertEquals("failed", status(id))
+    assertFalse(repo.live(id)!!.stored)
+    assertEquals(2, asked.size)
+    cards.discard(id, gui)
+    assertNull(repo.card(id))
+  }
+
   @Test fun transportFailureUsesSystemFallback() = runTest {
     val fallback = logic
     logic = CardModel { _, _ -> throw IOException("offline") }

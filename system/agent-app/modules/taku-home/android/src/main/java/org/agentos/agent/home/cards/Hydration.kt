@@ -64,6 +64,15 @@ internal object Hydration {
       node.put("on", JSONObject().put(event, JSONObject().put("action", "dispatch").put("params", params)))
       actions.put(id, JSONObject().put("label", purpose ?: id).put("pending", true).put("intent", JSONObject().put("type", "none")))
     }
+    // Reachability is checked by the catalog. Header and layout nodes alone have no body to show.
+    require(elements.ids().any { id ->
+      val node = elements.getJSONObject(id)
+      when (node.getString("type")) {
+        "Column", "Row", "Inset", "AppHeader", "Spacer", "Pager" -> false
+        "Text" -> node.getJSONObject("props").optString("text").trim().let { it.isNotEmpty() && it != raw.optString("summary").trim() }
+        else -> true
+      }
+    }) { "缺少卡片正文或控件" }
     val spec = JSONObject().put("root", root).put("elements", elements)
     return JSONObject().put("summary", raw.getString("summary")).put("actions", actions)
       .put("ui", JSONObject().put("catalog", "taku-feed-1").put("spec", spec).put("state", JSONObject().put("ui", values)))

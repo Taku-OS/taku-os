@@ -1,7 +1,10 @@
 package org.agentos.agent.home.cards
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -58,40 +61,49 @@ internal class OpenRouterCardModel(
         .put(JSONObject().put("role", "user").put("content", prompt)))
     val call = client.newCall(Request.Builder().url(url).header("Authorization", "Bearer $key").post(body.toString().toRequestBody(JSON)).build())
     val started = System.nanoTime()
-    val response = call.await()
     return withContext(Dispatchers.IO) {
-      response.use {
-        if (line != null && it.isSuccessful) {
-          val source = it.body!!.source()
-          val pending = StringBuilder()
-          while (true) {
-            val event = source.readUtf8Line() ?: throw IOException("incomplete stream")
-            if (!event.startsWith("data:")) continue
-            val payload = event.substringAfter(':').trim()
-            if (payload == "[DONE]") break
-            val frame = JSONObject(payload)
-            if (frame.has("error")) throw IOException("stream error")
-            val delta = frame.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
-            pending.append(delta?.opt("content") as? String ?: "")
-            while ('\n' in pending) {
-              val end = pending.indexOf("\n")
-              val chunk = pending.substring(0, end).trim()
-              pending.delete(0, end + 1)
-              if (chunk.isNotEmpty()) line(chunk)
-            }
-          }
-          if (pending.isNotBlank()) line(pending.toString())
-          android.util.Log.i("TakuLiveCards", "$model streamed in ${(System.nanoTime() - started) / 1_000_000} ms")
-          return@withContext ""
+      call.await().use { response ->
+        // await() returns on headers. Keep cancellation wired while Okio waits for the next event.
+        val finished = java.util.concurrent.atomic.AtomicBoolean()
+        val reader = launch(start = CoroutineStart.UNDISPATCHED) {
+          try { awaitCancellation() } finally { if (!finished.get()) call.cancel() }
         }
-        val text = it.body?.string().orEmpty()
-        if (!it.isSuccessful) throw IOException(refusal(it.code, text))
-        val answer = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("the draft model answered something unreadable")
-        answer.optJSONObject("error")?.let { error -> throw IOException("the draft model failed: " + error.optString("message").take(120)) }
-        val content = answer.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
-        if (content.isBlank()) throw IOException("the model did not answer")
-        android.util.Log.i("TakuLiveCards", "$model answered in ${(System.nanoTime() - started) / 1_000_000} ms")
-        content
+        try {
+          if (line != null && response.isSuccessful) {
+            val source = response.body!!.source()
+            val pending = StringBuilder()
+            while (true) {
+              val event = source.readUtf8Line() ?: throw IOException("incomplete stream")
+              if (!event.startsWith("data:")) continue
+              val payload = event.substringAfter(':').trim()
+              if (payload == "[DONE]") break
+              val frame = JSONObject(payload)
+              if (frame.has("error")) throw IOException("stream error")
+              val delta = frame.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+              pending.append(delta?.opt("content") as? String ?: "")
+              while ('\n' in pending) {
+                val end = pending.indexOf("\n")
+                val chunk = pending.substring(0, end).trim()
+                pending.delete(0, end + 1)
+                if (chunk.isNotEmpty()) line(chunk)
+              }
+            }
+            if (pending.isNotBlank()) line(pending.toString())
+            android.util.Log.i("TakuLiveCards", "$model streamed in ${(System.nanoTime() - started) / 1_000_000} ms")
+            return@withContext ""
+          }
+          val text = response.body?.string().orEmpty()
+          if (!response.isSuccessful) throw IOException(refusal(response.code, text))
+          val answer = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("the draft model answered something unreadable")
+          answer.optJSONObject("error")?.let { error -> throw IOException("the draft model failed: " + error.optString("message").take(120)) }
+          val content = answer.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
+          if (content.isBlank()) throw IOException("the model did not answer")
+          android.util.Log.i("TakuLiveCards", "$model answered in ${(System.nanoTime() - started) / 1_000_000} ms")
+          content
+        } finally {
+          finished.set(true)
+          reader.cancel()
+        }
       }
     }
   }
