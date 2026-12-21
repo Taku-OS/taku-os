@@ -20,20 +20,8 @@ import java.util.TimeZone
 
 /** Read-only projections. All provider, operation and column names are fixed by Assistant. */
 internal class DeviceSources(private val c: Context, private val name: String) : SourceAdapter {
-    companion object {
-        val providers = mapOf(
-            "shortcut.result" to "Taku Shortcuts",
-            "device.time" to "Android Clock", "device.display" to "Android Settings", "device.theme" to "Android Configuration",
-            "device.audio" to "Android AudioManager", "device.battery" to "Android BatteryManager",
-            "device.power" to "Android PowerManager", "device.network" to "Android ConnectivityManager",
-            "device.storage" to "Android StatFs", "device.system" to "Android System",
-            "location.current" to "Android LocationManager", "calendar.events" to "Taku Calendar",
-            "weather.current" to "Open-Meteo", "media.nowPlaying" to "Android MediaSession",
-            "music.library" to "Android MediaStore.Audio", "photos.recent" to "Android MediaStore.Images",
-            "apps.installed" to "Android PackageManager", "notebook.entries" to "Taku Notebook",
-            "memory.query" to "Taku Memory", "journal.segments" to "随记", "usage.apps" to "Android UsageStatsManager",
-        )
-    }
+    private val spec = SourceDescription.all.getValue(name)
+    override fun describe() = spec.json()
 
     override fun read(resource: JSONObject): JSONObject {
         val o = JSONObject()
@@ -172,13 +160,7 @@ internal class DeviceSources(private val c: Context, private val name: String) :
     override fun watch(resource: JSONObject, invalidated: Runnable): AutoCloseable {
         if (name == "memory.query") return SourceAdapters(c).resolve("memory").watch(resource,invalidated)
         val handler = Handler(Looper.getMainLooper())
-        val period = when (name) {
-            "device.time" -> 1_000L
-            "weather.current" -> 600_000L
-            "device.audio","media.nowPlaying" -> 3_000L
-            "device.system","device.network","device.power","device.theme" -> 10_000L
-            else -> 60_000L
-        }
+        val period = spec.period
         val closed = java.util.concurrent.atomic.AtomicBoolean()
         val refresh = object : Runnable {
             override fun run() {

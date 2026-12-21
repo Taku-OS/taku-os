@@ -162,7 +162,7 @@
         for (const el of root.querySelectorAll('output[name]')) {
           if (el.name !== name) continue
           let v = o.value
-          for (const field of (doc.needs[name].field || '').split('/').slice(1)) v = v?.[field]
+          for (const field of (doc.needs[name].field || '').split('/').slice(1)) v = v?.[field.replaceAll('~1','/').replaceAll('~0','~')]
           const value = v == null || typeof v === 'object' ? '暂无数据' : typeof v === 'number' ? numbers.format(v) : String(v)
           if (el.textContent !== value) el.textContent = value
         }
@@ -181,59 +181,30 @@
           if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域')
         }
         const before = text()
-        const fixture = (need,turn) => {
-          if (need.source === 'usage.apps') {
-            const apps = [{label:'Sample A',foregroundMs:2000},{label:'Sample B',foregroundMs:turn?500000:300000}]
-            return need.args?.package ? {apps:apps.slice(1),foregroundMinutes:apps[1].foregroundMs/60000,foregroundMs:apps[1].foregroundMs} : {apps}
-          }
-          if (need.source === 'sensor.heading') return {degrees:turn?100:270,accuracy:3,reference:'magnetic'}
-          if (need.source === 'device.battery') return {percent:turn?70:20,charging:false,celsius:22}
-          return null
-        }
         const elements = () => [...root.querySelectorAll('*')]
         const controls = elements().filter(el => el.matches('button,input,textarea,select'))
         if (controls.some(el => !el.name)) return report('控件缺少名稱')
         const names = Object.keys(doc.actions)
         if (names.some(name => !buttons.some(b => b.name === name))) return report('操作与按钮不匹配')
         const needs = Object.entries(doc.needs)
-        const usageList = needs.some(([,n])=>n.source==='usage.apps' && !n.args?.package)
-        if (usageList && !render) return report('使用记录缺少列表')
-        function simulate(turn) {
-          for (const [name,need] of needs) {
-            const value = fixture(need,turn)
-            if (value) observe(name,{value,status:'ok',observedAt:1700000000000,source:{id:need.source}})
-          }
-        }
-        for (const [name,need] of needs) {
-          if (!render && (!need.field?.startsWith('/') || ![...root.querySelectorAll('output')].some(el=>el.name===name))) return report('需要 output name 对应数据别名并在 need 中指定 field 字段路径，或提供 presentation 展示数据')
-        }
-        // Run the real binder with no authorized data, both before and after a read.
-        const denied = () => {
-          for (const [name,need] of needs) {
-            observe(name,{value:null,status:'denied',observedAt:null,source:{id:need.source}})
-          }
-          return digits(text()) === digits(before) && (!usageList || !text().includes('Sample B'))
-        }
-        if (needs.length && !denied()) return report('未授权时出现了读数，请在缺少数据时显示等待读取')
-        simulate(false)
-        if (usageList) {
-          const output = text()
-          if (output.includes('Sample A') && output.indexOf('Sample B') > output.indexOf('Sample A')) return report('请将使用时长从大到小排列')
-          if (!output.includes('Sample A') || !output.includes('Sample B')) return report('使用记录没有显示应用')
-          if (/Sample A\s*0\s*(分钟|分|m)/u.test(output)) return report('短时间需要显示秒数')
-          if (/\d+\s*(小时|分钟|秒)/.test(before)) return report('读取前不可写入虚构时间')
-        }
-        if (needs.length) {
+        // Vary one input at a time. A working binding must not mask a stale sibling.
+        const sample = (name,status,value=null) => observe(name,{
+          status,value,observedAt:value ? 1700000000000 : null,source:{id:doc.needs[name].source}
+        })
+        for (const [name] of needs) sample(name,'pending')
+        for (const [name] of needs) sample(name,'ok',doc.samples[name][0])
+        for (const [name] of needs) {
+          const [a,b] = doc.samples[name]
           const first = text()
-          simulate(true)
-          if (needs.some(([,n])=> {
-            const field = n.field?.slice(1)
-            const a = fixture(n,false), b = fixture(n,true)
-            return a && a[field] !== b[field]
-          }) && text()===first && !render) return report('切换测试数据后没有可见变化，请核对字段')
-          if (usageList && text()===first) return report('使用记录没有随数据变化')
-          if (!denied()) return report('数据不可用后仍有读数，请清除失效的内容')
-          simulate(false)
+          sample(name,'ok',b)
+          if (text() === first) return report(name+' 的测试数据改变后没有可见变化')
+          sample(name,'denied')
+          const cleared = text()
+          sample(name,'ok',a)
+          if (cleared === text()) return report(name+' 在拒绝授权后仍显示读数')
+          sample(name,'denied')
+          if (text() !== cleared) return report(name+' 在拒绝授权后没有清除旧值')
+          sample(name,'ok',a)
         }
         if (doc.script) {
           const original = new Map(controls.map(el=>[el,el.textContent]))

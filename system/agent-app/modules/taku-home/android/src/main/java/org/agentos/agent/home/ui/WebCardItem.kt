@@ -417,11 +417,13 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       needs.keys().forEach { name ->
         launch(Dispatchers.IO) {
           val request = JSONObject(needs.getJSONObject(name).toString())
-          if (request.optString("source") == "sensor.heading" && !request.has("hz")) request.put("hz",10)
+
           val method = "sources/"+request.getString("mode")
           while (isActive) {
             var lease: String? = null
             try {
+              val spec = store.source(request.getString("source"))
+              if (method == "sources/stream" && !request.has("hz")) request.put("hz",spec.getInt("defaultHz"))
               val result = gateway.call(method,request)
               if (!result.has("streamUri")) {
                 withContext(Dispatchers.Main) { deliver(name,result) }
@@ -470,15 +472,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       "shortcut.result" -> "仅查看 ${args?.optString("appId")} 已有的快捷指令结果。不会启动自动操作或发给模型。版本 ${args?.optInt("revision")}，字段 ${args?.optString("output")}。"
       else -> "仅在手机上使用，数据不会发送给模型。"
     }
-    val title = when (id) {
-      "sensor.heading" -> "磁北方向"
-      "usage.apps" -> "今天各应用的使用时长"
-      "location.current" -> "位置和精度"
-      "journal.segments" -> "随记录音的时间和摘要信息"
-      "photos.recent" -> "最近照片的文件名和时间"
-      "notebook.entries" -> "笔记内容"
-      else -> id
-    }
+    val title = store.source(id).getString("title")
     fun decide(op: String) {
       CoroutineScope(Dispatchers.IO).launch {
         val ok = runCatching {
@@ -535,12 +529,8 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       ledger.put(name,entry)
       store.record(card.id,revision,"ledger",ledger)
       val time = if (good) (if (o.optString("status") == "stale") "上次记录 " else "") + android.text.format.DateFormat.format("HH:mm",at) else "未获数据"
-      labels[name] = when (id) {
-        "shortcut.result" -> "快捷指令 · $provider · $time"
-        "usage.apps" -> "系统使用记录 · 仅含观测时段 · $time"
-        "sensor.heading" -> "系统磁北传感器 · $time"
-        else -> "$provider · $time"
-      }
+      val label = store.source(id).getString("label")
+      labels[name] = if (id == "shortcut.result") "$label · $provider · $time" else "$label · $time"
       sourceStatus()
     }
     send(2,JSONObject().put("event","observation").put("name",name).put("value",o))

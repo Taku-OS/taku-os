@@ -23,7 +23,7 @@ internal class SourceAdapters(private val context: Context) {
 
     @Throws(IOException::class)
     fun resolve(kind: String): SourceAdapter {
-        if (kind in DeviceSources.providers) return DeviceSources(context,kind)
+        SourceDescription.all[kind]?.let { return if (it.sensor == null) DeviceSources(context,kind) else SensorSource(context,kind) }
         if (kind == "memory") return memory
         if (kind == "task-receipt") return receipt
         if (kind == "audio-session") return audio

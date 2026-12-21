@@ -140,9 +140,24 @@ internal class WebCards(
     loadSources().let { items -> (0 until items.length()).map { items.getJSONObject(it) }.associateBy { it.getString("id") } }
   }
 
-  fun sources() = directory.entries.joinToString("\n") { (id,source) ->
-    val fields = source.getJSONObject("valueSchema").getJSONObject("properties").keys().asSequence().joinToString(",")
-    "$id($fields)"
+  fun source(id: String) = directory[id] ?: throw FeedException("INVALID_CARD","此数据源尚不可用")
+
+  fun sources() = directory.values.joinToString("\n") { spec ->
+    val fields = listOf("id","title","modes","argsSchema","valueSchema","examples")
+    JSONObject().apply { fields.forEach { put(it,spec.get(it)) } }.toString()
+  }
+
+  private fun preview(doc: JSONObject): JSONObject {
+    val needs = doc.getJSONObject("needs")
+    val samples = JSONObject()
+    needs.keys().forEach { alias ->
+      val need = needs.getJSONObject(alias)
+      val source = source(need.getString("source"))
+      if (need.getString("mode") !in source.getJSONArray("modes").strings())
+        throw FeedException("INVALID_CARD","数据源不支持这种读取方式")
+      samples.put(alias,source.optJSONArray("examples") ?: throw FeedException("UNAVAILABLE","请更新数据源服务"))
+    }
+    return reviewDocument(JSONObject(doc.toString()).put("samples",samples))
   }
 
   fun reveal(id: String) = org.agentos.agent.home.assistant.TakuLivePanels.opener(context)(id)
@@ -279,20 +294,14 @@ internal class WebCards(
       "feed/skeleton","feed/review" -> {
         val doc = p.getJSONObject("skeleton")
         validate(doc)
-        val needs = doc.getJSONObject("needs")
-        needs.keys().forEach { alias ->
-          val need = needs.getJSONObject(alias)
-          val source = directory[need.getString("source")] ?: throw FeedException("INVALID_CARD","此数据源尚不可用")
-          if (need.getString("mode") !in source.getJSONArray("modes").strings()) throw FeedException("INVALID_CARD","数据源不支持这种读取方式")
-        }
-        reviewDocument(doc)
+        preview(doc)
       }
       "feed/hydrate" -> {
         val row = get(p.getString("id")) ?: missing()
         if (row.getString("revision") != p.getString("base")) throw FeedException("CONFLICT","卡片已更改")
         val doc = row.getJSONObject("card").put("script",p.getString("script"))
         validate(doc)
-        reviewDocument(doc)
+        preview(doc)
       }
       else -> null
     }
@@ -468,7 +477,9 @@ internal class WebCards(
       require(needs.length() <= 4)
       needs.keys().forEach { name ->
         require(name.matches(Regex("[a-zA-Z][a-zA-Z0-9_]{0,39}")))
+        require(!doc.getJSONObject("initial").has(name))
         val need = needs.getJSONObject(name)
+        if (need.has("field")) require(Regex("(/([^~/]|~[01])*)*").matches(need.getString("field")))
         require(need.getString("source").matches(Regex("[a-zA-Z]+[.][a-zA-Z]+")))
         require(need.getString("mode") in setOf("read","watch","stream"))
       }
