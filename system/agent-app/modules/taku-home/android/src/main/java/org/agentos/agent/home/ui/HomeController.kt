@@ -306,7 +306,7 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   /** Bumped when a read completes, so an open request can retry or conclude. */
   var directoryReads by mutableIntStateOf(0)
     private set
-  var panelsUpdateRequired by mutableStateOf(false)
+  var directoryError by mutableStateOf<String?>(null)
     private set
   /** Bumped whenever the panel page sequence changes; the pager re-anchors on it. */
   var directoryRevision by mutableIntStateOf(0)
@@ -314,7 +314,7 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   val panelIds: List<String> get() = panelEntries.map { it.panelId }
   /** The panel ids the desktop may show; local pages remain available independently of the directory. */
   val availablePanelIds: List<String> get() = panelIds
-  private val panelSlots: Int get() = panelEntries.size + if (panelsUpdateRequired) 1 else 0
+  private val panelSlots: Int get() = panelEntries.size + if (directoryError != null) 1 else 0
   /** The Panel the pager last settled on; null on the feed, a home page or the update notice. */
   var selectedPanelId by mutableStateOf<String?>(null)
     private set
@@ -333,7 +333,7 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
     pagerOrder.panelAt(page)?.let(availablePanelIds::getOrNull)
   /** The page of [panelId], or null when the directory does not hold it now. */
   fun panelPage(panelId: String): Int? = availablePanelIds.indexOf(panelId).takeIf { it >= 0 }?.let(pagerOrder::panelPage)
-  val updateRequiredPage: Int? get() = if (panelsUpdateRequired) pagerOrder.panelPage(panelEntries.size) else null
+  val updateRequiredPage: Int? get() = if (directoryError != null) pagerOrder.panelPage(panelEntries.size) else null
   /** Home's built-in My projects page, right after the home pages; never a directory Panel. */
   val myProjectsPage: Int get() = pagerOrder.builtinPage(0)
   /** The page's stable key: a Panel page is its `panelId`, so a moved page keeps its identity. */
@@ -428,9 +428,8 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
     scope.launch {
       directory.state.collect { next ->
         pinnedEntries = if (next.updateRequired) emptyList() else next.entries
-        val required = next.updateRequired
-        val moved = required != panelsUpdateRequired
-        panelsUpdateRequired = required
+        val moved = next.code != directoryError
+        directoryError = next.code
         showPanels(moved)
         panelsLoaded = true
         directoryReads = next.read.toInt()

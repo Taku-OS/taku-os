@@ -37,7 +37,7 @@ internal object PanelDirectoryPages {
       throw PanelReadException(UPDATE_REQUIRED, "the installed Assistant does not serve the Panel contract: ${e.message}")
     }
     val version = described.optString("version")
-    if (version.isBlank()) throw PanelReadException(ASSISTANT_UNAVAILABLE, "missing Panel version")
+    if (described.isNull("version") || version.isBlank()) throw PanelReadException(ASSISTANT_UNAVAILABLE, "missing Panel version")
     if (version != CONTRACT) {
       throw PanelReadException(UPDATE_REQUIRED, "the installed Assistant serves '$version' and this build needs '$CONTRACT'")
     }

@@ -269,7 +269,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
                     top = topInset,
                     bottom = bottomInset,
                   )
-                  page == controller.updateRequiredPage -> PanelsUpdateRequiredPage(topInset, bottomInset)
+                  page == controller.updateRequiredPage -> PanelsUpdateRequiredPage(topInset, bottomInset, controller.directoryError)
                   else -> HomePage(controller, controller.homePageAt(page) ?: 0, state, backdrop, rememberScrollState(), topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                 }
               }

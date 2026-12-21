@@ -117,6 +117,7 @@ class PanelDirectory private constructor(context: Context) {
   private fun exchange(method: String, arg: JSONObject): JSONObject = try {
     publicCall(method, arg)
   } catch (e: PanelReadException) {
+    if (e.code == PanelDirectoryPages.LIST_CHANGED) throw e
     android.util.Log.w("PanelDirectory", "$method: ${e.code} ${e.message}")
     // Same registry, through the signed app gateway when public access is unavailable.
     try {

@@ -29,6 +29,10 @@ class PanelNavigationProvider : ContentProvider() {
     val identity = Binder.clearCallingIdentity()
     try {
       val result = when (method) {
+        "directory" -> PanelDirectory.get(appCtx).state.value.let { state ->
+          JSONObject().put("ok", true).put("result", JSONObject().put("read", state.read)
+            .put("listRevision", state.listRevision).put("error", state.code ?: JSONObject.NULL))
+        }
         "navigation" -> JSONObject().put("ok", true).put("result", PanelNavigation.state.value.toJson())
         else -> JSONObject().put("ok", false).put("code", "UNKNOWN_METHOD").put("message", "unknown method $method")
       }
