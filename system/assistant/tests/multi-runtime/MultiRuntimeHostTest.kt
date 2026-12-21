@@ -27,10 +27,12 @@ import org.json.JSONObject
 object MultiRuntimeHostTest {
     @JvmStatic
     fun main(args: Array<String>) {
+        if ("--stdio-peer" in args) return stdioPeer()
         if ("--mock-only" !in args) testRuntimeRegistry()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
         testAcpRuntimeWithMcpCallback()
+        testHandshakeCleanup()
         testOpenCodeThreadSwitch()
         testFirstProgress("acp:opencode", true)
         testFirstProgress("acp:opencode", false)
@@ -192,6 +194,53 @@ object MultiRuntimeHostTest {
             check(savedDsh.getString("connectionMode") == "magpie")
             check(savedDsh.getString("magpieModel") == "deepseek/deepseek-reasoner")
             check(!savedDsh.getBoolean("supportsSubscription"))
+
+            val oc = "acp:opencode"
+            val local = JSONObject().put("id", oc).put("transport", "acp_stdio")
+                .put("command", "/data/local/agentos/bin/opencode").put("args", JSONArray().put("acp"))
+                .put("useMagpie", true)
+            registry.configure(local, null)
+            val route = "group/route-assistant"
+            val saved = registry.saveAccount(oc, "magpie", "none", route, "", null)
+            val metadata = File(secrets, "acp_opencode.account.json")
+            val before = metadata.readText()
+            fun reject(code: String, attempt: () -> Unit) {
+                check(runCatching(attempt).exceptionOrNull()?.message == code)
+                check(metadata.readText() == before && registry.readApiKey(oc).isEmpty())
+            }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
+                registry.saveAccount(oc, "direct", "api_key", "", "", "fixture")
+            }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") { registry.saveAccount(oc, "api_key", "", "fixture") }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") { registry.saveAccount(oc, "magpie", "none", "", "", "fixture") }
+            reject("UNSUPPORTED_RUNTIME_CAPABILITY") {
+                registry.saveAccount(oc, "magpie", "none", "", "https://example.org", null)
+            }
+            for (invalid in listOf("bad:model", "bad model", "bad\"model", "x".repeat(161))) {
+                reject("INVALID_ARGUMENT") { registry.saveAccount(oc, "magpie", "none", invalid, "", null) }
+            }
+            check(saved.getBoolean("magpieOnly") && saved.getString("magpieModel") == route)
+            check(!savedDsh.optBoolean("magpieOnly") && !claudeMagpie.optBoolean("magpieOnly"))
+            val tcp = JSONObject().put("id", oc).put("transport", "acp_tcp").put("endpoint", "127.0.0.1:31992")
+            reject("INVALID_RUNTIME_CONFIG") { registry.configure(tcp, null) }
+            check(registry.profile(oc)?.transport == RuntimeProfile.TRANSPORT_ACP_STDIO)
+            // Do not silently reroute legacy Direct requests or launch a broken model.
+            File(secrets, "acp_opencode.apikey").writeText("fixture")
+            for (legacy in listOf(
+                JSONObject(before).put("connectionMode", "direct").put("authKind", "api_key"),
+                JSONObject(before).put("magpieModel", "bad:model"),
+            )) {
+                metadata.writeText(legacy.toString())
+                check(!registry.accountStatus(oc).getBoolean("configured"))
+                check(registry.readApiKey(oc) == "fixture" && metadata.readText() == legacy.toString())
+                check(registry.saveAccount(oc, "magpie", "none", "", "", null).getBoolean("configured"))
+            }
+            check(registry.clearAccount(oc).getString("connectionMode") == "magpie")
+            check(registry.readApiKey(oc).isEmpty())
+            registry.remove(oc)
+            registry.configure(tcp, null)
+            val custom = registry.saveAccount(oc, "api_key", "", "fixture")
+            check(!custom.getBoolean("magpieOnly") && custom.getBoolean("configured"))
 
             val clearedClaude = registry.clearAccount("claude")
             check(!clearedClaude.getBoolean("configured"))
@@ -408,13 +457,14 @@ object MultiRuntimeHostTest {
                                 ),
                             )
                             textUpdate(sid, "Checking.")
-                            // Emit tool call & invoke TakuMcpBridge over HTTP
+                            // Correlate each completion with its own prompt, even when reusing the session.
+                            val toolId = "tc-$id"
                             send(
                                 JSONObject().put("jsonrpc", "2.0").put("method", "session/update").put(
                                     "params",
                                     JSONObject().put("sessionId", sid).put(
                                         "update",
-                                        JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "tc-1").put("title", "device_info").put("status", "in_progress"),
+                                        JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", toolId).put("title", "device_info").put("status", "in_progress"),
                                     ),
                                 ),
                             )
@@ -430,7 +480,7 @@ object MultiRuntimeHostTest {
                                     "params",
                                     JSONObject().put("sessionId", sid).put(
                                         "update",
-                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "tc-1").put("status", "completed"),
+                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", toolId).put("status", "completed"),
                                     ),
                                 ),
                             )
@@ -514,11 +564,11 @@ object MultiRuntimeHostTest {
             check("item/agentMessage/delta" in methods)
             check("item/completed" in methods)
             check("turn/completed" in methods)
-            check(events.any { event ->
-                val item = event.getJSONObject("params").optJSONObject("item")
-                event.optString("method") == "item/completed" && item?.optString("id") == "tc-1" &&
-                    item.optString("tool") == "device_info"
-            })
+            val tools = events.filter { it.optString("method") == "item/completed" }
+                .mapNotNull { it.getJSONObject("params").optJSONObject("item") }
+                .filter { it.optString("type") == "dynamicToolCall" }
+            check(tools.size == 2 && tools.map { it.getString("id") }.distinct().size == 2)
+            check(tools.all { it.getString("tool") == "device_info" && it.getString("status") == "completed" })
 
             for (reason in listOf("cancelled","failed","error","max_tokens")) {
                 val result = run(reason)
@@ -564,6 +614,57 @@ object MultiRuntimeHostTest {
             mockServer.close()
             bridge.close()
             serverThread.join(1000)
+        }
+    }
+
+    // Reject the first handshake but stay alive until the broker closes the transport.
+    private fun stdioPeer() {
+        val pid = File(System.getenv("HOME"), "peer.pid")
+        val reject = !pid.exists()
+        pid.writeText(ProcessHandle.current().pid().toString())
+        var promptId = 0
+        System.`in`.bufferedReader().forEachLine { line ->
+            val msg = JSONObject(line)
+            when (msg.getString("method")) {
+                "initialize" -> {
+                    val reply = JSONObject().put("id", msg.getInt("id"))
+                    if (reject) reply.put("error", JSONObject().put("message", "INIT_REJECTED"))
+                    else reply.put("result", JSONObject())
+                    println(reply)
+                }
+                "session/prompt" -> promptId = msg.getInt("id")
+                "session/cancel" -> println(JSONObject().put("id", promptId)
+                    .put("result", JSONObject().put("stopReason", "cancelled")))
+            }
+        }
+    }
+
+    private fun testHandshakeCleanup() {
+        val home = Files.createTempDirectory("acp-handshake").toFile()
+        val profile = RuntimeProfile("acp:opencode", "OpenCode", RuntimeProfile.TRANSPORT_ACP_STDIO,
+            command = File(System.getProperty("java.home"), "bin/java").path,
+            args = listOf("-cp", System.getProperty("java.class.path"), MultiRuntimeHostTest::class.java.name, "--stdio-peer"))
+        val controls = ConcurrentLinkedQueue<() -> Unit>()
+        val runtime = AcpAgentRuntime(profile, "", RuntimeEvents { }, runtimeHome = home,
+            serviceControls = { controls.poll()?.invoke() })
+        fun childAlive() = ProcessHandle.of(File(home, "peer.pid").readText().toLong()).orElse(null)?.isAlive == true
+        try {
+            val failure = runCatching { runtime.initialize() }.exceptionOrNull()
+            check(failure?.message == "INIT_REJECTED" && !runtime.isReady)
+            check(!childAlive()) { "ACP child survived failed handshake" }
+            runtime.initialize()
+            check(runtime.isReady && childAlive())
+            controls.add { runtime.cancel("thread", "sid", "retry") }
+            val input = ComposerInput.text("wait")
+            val retry = CompletableFuture.supplyAsync {
+                runtime.runPrompt("thread", "sid", "retry", AcpPrompt(input, input, emptyList()), "ask")
+            }
+            check(retry.get(3, TimeUnit.SECONDS).outcome == TurnOutcome.STOPPED)
+            runtime.close()
+            check(!childAlive()) { "ACP child survived close after retry" }
+        } finally {
+            runtime.close()
+            home.deleteRecursively()
         }
     }
 

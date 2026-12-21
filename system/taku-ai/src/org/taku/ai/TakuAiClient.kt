@@ -148,6 +148,7 @@ internal data class RuntimeAccountStatus(
     val authKind: String,
     val configured: Boolean,
     val magpieModel: String,
+    val magpieOnly: Boolean,
     val keyMasked: String,
     val baseUrl: String,
     val supportsSubscription: Boolean,
@@ -157,7 +158,9 @@ internal data class RuntimeAccountStatus(
     val subscriptionPlan: String,
     val subscriptionCode: String,
     val subscriptionUrl: String,
-)
+) {
+    val needsMagpieSetup: Boolean get() = magpieOnly && !configured
+}
 
 internal data class AgentRuntimeInfo(
     val id: String,
@@ -736,6 +739,7 @@ internal class TakuAiClient(private val context: Context) {
             authKind = authKind,
             configured = j.optBoolean("configured"),
             magpieModel = j.optString("magpieModel"),
+            magpieOnly = j.optBoolean("magpieOnly"),
             keyMasked = j.optString("keyMasked"),
             baseUrl = j.optString("baseUrl"),
             supportsSubscription = j.optBoolean("supportsSubscription", sub.optBoolean("supported", false)),

@@ -456,6 +456,7 @@ class TakuAiActivity : Activity() {
         val activeAcc = activeRt?.account
         val isConnected = when {
             activeAcc == null -> s?.connected == true
+            activeAcc.needsMagpieSetup -> false
             activeAcc.connectionMode == "magpie" -> connection?.running != false
             activeAcc.authKind == "subscription" -> activeAcc.subscriptionConnected
             else -> activeAcc.configured
@@ -570,7 +571,7 @@ class TakuAiActivity : Activity() {
         val acc = rt.account
         val isCodex = rt.id == "codex"
         val subPending = acc.subscriptionPhase in setOf("starting", "pending", "verifying")
-        val connected = acc.configured || acc.connectionMode == "magpie" || acc.subscriptionConnected
+        val connected = !acc.needsMagpieSetup && (acc.configured || acc.connectionMode == "magpie" || acc.subscriptionConnected)
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -603,6 +604,7 @@ class TakuAiActivity : Activity() {
         }
         topRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
         val badgeText = when {
+            acc.needsMagpieSetup -> getString(R.string.taku_ai_disconnected)
             subPending -> "Signing in…"
             acc.connectionMode == "magpie" -> "Via Magpie"
             acc.authKind == "subscription" && acc.subscriptionConnected ->
@@ -690,7 +692,7 @@ class TakuAiActivity : Activity() {
                 }
             })
         } else {
-            if (!isActive && rt.installed) {
+            if (!isActive && rt.installed && !acc.needsMagpieSetup) {
                 acts.addView(style.button("Use", primary = connected, compact = true) {
                     runMutation("Switched runtime to ${rt.name}") {
                         runtimes = client.selectRuntime(rt.id)
@@ -1356,7 +1358,8 @@ class TakuAiActivity : Activity() {
                 }
             },
             onClear = {
-                runMutation("Signed out of ${rt.name}") {
+                val message = if (rt.account.magpieOnly) getString(R.string.taku_ai_connection_reset) else "Signed out of ${rt.name}"
+                runMutation(message) {
                     client.clearRuntimeAccount(rt.id)
                     runtimes = client.listRuntimes()
                 }
@@ -1401,6 +1404,7 @@ class TakuAiActivity : Activity() {
         connection?.models.orEmpty().ifEmpty { s?.models.orEmpty().filter { !it.id.startsWith("group/") } }
 
     private fun runtimeModeChip(acc: RuntimeAccountStatus, models: List<AiModel>): String = when {
+        acc.needsMagpieSetup -> getString(R.string.taku_ai_magpie_required)
         acc.connectionMode == "magpie" ->
             if (acc.magpieModel.isNotEmpty()) "Via Magpie · ${TakuAiLabels.modelDisplayName(acc.magpieModel, models)}"
             else "Via Magpie"
@@ -1418,6 +1422,7 @@ class TakuAiActivity : Activity() {
             else -> "Not installed"
         }
         val conn = when {
+            acc.needsMagpieSetup -> getString(R.string.taku_ai_magpie_required)
             acc.subscriptionPhase in setOf("starting", "pending", "verifying") ->
                 "Finish sign-in in your browser; status updates automatically"
             acc.connectionMode == "magpie" -> {

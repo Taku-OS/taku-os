@@ -79,13 +79,13 @@ internal class AcpAgentRuntime(
         val promptReply: CompletableFuture<JSONObject> = CompletableFuture(),
         @Volatile var stopping: Boolean = false,
         @Volatile var progressed: Boolean = false,
+        val toolTitles: MutableMap<String, String> = mutableMapOf(),
+        var pendingParagraph: Boolean = false,
         val messageItemId: String = "msg-${UUID.randomUUID()}",
         val reasoningItemId: String = "rsn-${UUID.randomUUID()}",
         var messageStarted: Boolean = false,
         var reasoningStarted: Boolean = false,
         val textBuffer: StringBuilder = StringBuilder(),
-        val toolTitles: MutableMap<String, String> = mutableMapOf(),
-        var pendingParagraph: Boolean = false,
     )
 
     private val activeTurns = ConcurrentHashMap<String, ActiveTurnContext>()
@@ -94,10 +94,21 @@ internal class AcpAgentRuntime(
     @Throws(Exception::class)
     override fun initialize() {
         if (ready && isTransportAlive()) return
+        if (process != null || socket != null) close()
         attached.clear()
         closed = false
-        connectTransport()
+        try {
+            connectTransport()
+            handshake()
+            ready = true
+        } catch (failure: Exception) {
+            // RuntimeManager only owns this instance after a successful handshake.
+            close()
+            throw failure
+        }
+    }
 
+    private fun handshake() {
         val clientCapabilities = JSONObject()
             .put("fs", JSONObject().put("readTextFile", false).put("writeTextFile", false))
             .put("terminal", false)
@@ -117,7 +128,6 @@ internal class AcpAgentRuntime(
         capabilities = parseCapabilities(result)
         parseModelsFrom(result.optJSONArray("models"))
         parseAuthMethodsFrom(result.optJSONArray("authMethods"))
-        ready = true
     }
 
     @Throws(Exception::class)
@@ -283,7 +293,7 @@ internal class AcpAgentRuntime(
             future.completeExceptionally(IOException("RUNTIME_CLOSED"))
         }
         pending.clear()
-        runCatching { writer.close() }
+        if (::writer.isInitialized) runCatching { writer.close() }
         runCatching { socket?.close() }
         socket = null
         val proc = process
@@ -295,6 +305,10 @@ internal class AcpAgentRuntime(
             }
         }
         if (::reader.isInitialized) runCatching { reader.close() }
+        // Finish the old reader's pending-RPC cleanup before a retry can start.
+        val thread = readerThread
+        readerThread = null
+        if (thread != null && thread !== Thread.currentThread()) runCatching { thread.join(1_000) }
     }
 
     private fun ensureReady() {
@@ -347,7 +361,6 @@ internal class AcpAgentRuntime(
             }
             RuntimeProfile.TRANSPORT_ACP_TCP -> {
                 val s = openTcpSocket(profile.endpoint, profile.tlsPin)
-                socket = s
                 writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8))
                 reader = BufferedReader(InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))
             }
@@ -381,14 +394,18 @@ internal class AcpAgentRuntime(
             val ctx = SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf<TrustManager>(tm), null)
             val ssl = ctx.socketFactory.createSocket() as SSLSocket
+            socket = ssl
             ssl.connect(InetSocketAddress(host, port), 8_000)
+            ssl.soTimeout = HANDSHAKE_TIMEOUT_MS.toInt()
             ssl.startHandshake()
+            ssl.soTimeout = 0
             return ssl
         }
         val sep = endpoint.lastIndexOf(':')
         val host = endpoint.substring(0, sep)
         val port = endpoint.substring(sep + 1).toInt()
         val plain = Socket()
+        socket = plain
         plain.connect(InetSocketAddress(host, port), 8_000)
         return plain
     }
@@ -515,17 +532,19 @@ internal class AcpAgentRuntime(
                 )
             }
             "tool_call", "tool_call_update" -> {
-                ctx.progressed = true
                 val toolCallId = update.optString("toolCallId", "tool-${UUID.randomUUID()}")
-                val title = update.optString("title").takeIf { it.isNotBlank() }
-                    ?: ctx.toolTitles[toolCallId] ?: update.optString("kind", "tool")
-                ctx.toolTitles[toolCallId] = title
-                ctx.pendingParagraph = true
+                val title = update.optString("title", update.optString("kind", "tool"))
                 val status = update.optString("status", "in_progress")
+                // Only an accepted tool event counts as progress. Updates may omit the original title.
+                ctx.progressed = true
+                val displayTitle = if (update.has("title") && title.isNotBlank()) title
+                    else ctx.toolTitles[toolCallId] ?: update.optString("kind", "tool")
+                ctx.toolTitles[toolCallId] = displayTitle
+                ctx.pendingParagraph = true
                 val item = JSONObject()
                     .put("id", toolCallId)
                     .put("type", "dynamicToolCall")
-                    .put("tool", title)
+                    .put("tool", displayTitle)
                     .put("status", if (status == "completed") "completed" else if (status == "failed") "failed" else "inProgress")
                 val eventMethod = if (status == "completed" || status == "failed") "item/completed" else "item/started"
                 emitEvent(

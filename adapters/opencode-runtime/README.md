@@ -25,6 +25,14 @@ Installation stages new files under `/data/local/agentos`, verifies device hashe
 
 With `--register`, the installer uses the assistant's runtime API to register `acp:opencode`, use the Magpie route and check ACP initialization. It leaves the selected runtime unchanged. Existing matching settings are reused. Direct provider keys and remote bridges are outside this adapter. The launcher only accepts the local Magpie endpoint and obtains its credential from the broker at startup. Never pass credentials on the command line or include the private state in a report.
 
+## Connection and recovery
+
+Open **Taku AI → Runtimes → OpenCode → Connection**. Choose **Auto (Magpie default)** or a model from the Magpie catalog, then save. The local adapter uses Magpie only. Existing remote bridge profiles keep their own connection options.
+
+If a previous build saved a Direct connection or an invalid model, the card shows **Set up Magpie**. Select **Connect** and choose a route explicitly. **Save** preserves any old key in local storage without sending it to OpenCode. **Reset connection** removes that key and restores automatic routing. The broker rejects unsupported saves before writing any changes. A successful connection test checks local ACP startup only. Send a short prompt to verify model access.
+
+The [setup prompt](screenshots/setup-required.png) and [active profile](screenshots/active.png) show the same development adapter before and after choosing Magpie on an isolated Android 16 emulator. Other runtimes were absent on that emulator.
+
 ## Verify on the phone
 
 1. Open **Taku AI → Runtimes → OpenCode → Use**. Start a **new** conversation. Ask for a short code and ask for it again without including it in the second message.

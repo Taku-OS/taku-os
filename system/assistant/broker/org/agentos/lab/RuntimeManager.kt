@@ -728,6 +728,10 @@ internal object RuntimeManager {
 
     private fun buildAccountEnv(profile: RuntimeProfile): Map<String, String> {
         val status = runCatching { registry.accountStatus(profile.id) }.getOrNull() ?: return emptyMap()
+        // A legacy Direct account requires an explicit route choice before launch.
+        if (status.optBoolean("magpieOnly") && !status.optBoolean("configured")) {
+            throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+        }
         val connMode = status.optString("connectionMode", "direct")
         val authKind = status.optString("authKind", "none")
         val magpieModel = status.optString("magpieModel")

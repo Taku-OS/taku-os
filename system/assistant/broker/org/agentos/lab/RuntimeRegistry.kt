@@ -73,6 +73,9 @@ internal class RuntimeRegistry(
     fun setActive(id: String): RuntimeProfile {
         val target = profile(id) ?: throw IOException("RUNTIME_NOT_FOUND")
         if (!isInstalled(target)) throw IOException("RUNTIME_NOT_INSTALLED")
+        if (target.isLocalOpenCode && !accountStatus(id).optBoolean("configured")) {
+            throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+        }
         val state = readState()
         state.put("active", target.id).put("updatedAt", System.currentTimeMillis())
         writeState(state)
@@ -99,6 +102,14 @@ internal class RuntimeRegistry(
         val tlsPin = input.optString("tlsPin").trim()
         val useMagpie = input.optBoolean("useMagpie", false)
         val args = RuntimeProfile.arguments(input)
+
+        // Do not let the bridge editor replace the installed local adapter in place.
+        // Existing custom TCP bridges with the same id retain their own settings.
+        if (id == OPENCODE_ID && (profile(id)?.isLocalOpenCode == true || command == OPENCODE_COMMAND) &&
+            (transport != RuntimeProfile.TRANSPORT_ACP_STDIO || command != OPENCODE_COMMAND ||
+                args != listOf("acp") || !useMagpie || !token.isNullOrBlank())) {
+            throw IOException("INVALID_RUNTIME_CONFIG")
+        }
 
         if (transport == RuntimeProfile.TRANSPORT_ACP_STDIO) {
             if (!ALLOWED_BINARY_PREFIXES.any { command.startsWith(it) } || command.contains("..") || command.any(Char::isWhitespace)) {
@@ -289,9 +300,11 @@ internal class RuntimeRegistry(
         }
         val subPhase = meta.optString("subscriptionPhase", if (authKind == "subscription") "connected" else "idle")
         val subConnected = authKind == "subscription" && subPhase == "connected"
-        val configured = when (connectionMode) {
-            "magpie" -> true
-            "direct" -> (authKind == "api_key" && hasKey) || subConnected
+        val model = meta.optString("magpieModel")
+        val configured = when {
+            target.isLocalOpenCode -> connectionMode == "magpie" && OPENCODE_MODEL.matches(model)
+            connectionMode == "magpie" -> true
+            connectionMode == "direct" -> (authKind == "api_key" && hasKey) || subConnected
             else -> false
         }
         val compatAuthMode = when {
@@ -307,7 +320,8 @@ internal class RuntimeRegistry(
             .put("authMode", compatAuthMode)
             .put("authKind", if (configured || subPhase == "pending") authKind else "none")
             .put("configured", configured)
-            .put("magpieModel", meta.optString("magpieModel"))
+            .put("magpieOnly", target.isLocalOpenCode)
+            .put("magpieModel", model)
             .put("keyMasked", if (authKind == "api_key" && hasKey) meta.optString("keyMasked", "Configured") else "")
             .put("baseUrl", meta.optString("baseUrl"))
             .put("supportsSubscription", subSupported)
@@ -351,6 +365,13 @@ internal class RuntimeRegistry(
         if (cleanBase.isNotEmpty() && !VALID_BASE_URL.matches(cleanBase)) throw IOException("INVALID_ARGUMENT")
         val cleanModel = magpieModel.trim()
         if (cleanModel.length > 160 || cleanModel.any(Char::isISOControl)) throw IOException("INVALID_ARGUMENT")
+        if (target.isLocalOpenCode) {
+            if (connMode != "magpie" || authKind.trim() !in setOf("", "none") ||
+                !apiKey.isNullOrBlank() || cleanBase.isNotEmpty()) {
+                throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
+            }
+            if (!OPENCODE_MODEL.matches(cleanModel)) throw IOException("INVALID_ARGUMENT")
+        }
 
         val existingMeta = if (accountMetaFile(id).isFile) {
             runCatching { JSONObject(accountMetaFile(id).readText(StandardCharsets.UTF_8)) }.getOrDefault(JSONObject())
@@ -498,6 +519,12 @@ internal class RuntimeRegistry(
         const val CODEX_ID = "codex"
         const val CLAUDE_ID = "claude"
         const val DSH_ID = "dsh"
+        private const val OPENCODE_ID = "acp:opencode"
+        private const val OPENCODE_COMMAND = "/data/local/agentos/bin/opencode"
+        // Match the launcher's model alphabet. An empty model uses Magpie's default.
+        private val OPENCODE_MODEL = Regex("[A-Za-z0-9._/-]{0,160}")
+        private val RuntimeProfile.isLocalOpenCode: Boolean
+            get() = id == OPENCODE_ID && transport == RuntimeProfile.TRANSPORT_ACP_STDIO && command == OPENCODE_COMMAND
 
         private val CUSTOM_ID_PATTERN = Regex("acp:[a-z0-9][a-z0-9_-]{0,31}")
         private val THREAD_UUID = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")

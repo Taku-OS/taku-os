@@ -17,6 +17,10 @@
     <string name="taku_ai_jev_sub">Fast routing and screen-assist decisions on explicit requests</string>
     <string name="taku_ai_test_jev">Test Jev</string>
     <string name="taku_ai_magpie_console">Open Magpie console</string>
+    <string name="taku_ai_magpie_only">This runtime uses Magpie only. Choose a model or keep automatic routing.</string>
+    <string name="taku_ai_magpie_required">Set up Magpie</string>
+    <string name="taku_ai_reset_connection">Reset connection</string>
+    <string name="taku_ai_connection_reset">Restored the default Magpie route</string>
     <string name="taku_ai_magpie_console_sub">Manage upstream providers and routing models</string>
     <string name="taku_ai_scenes_section">Scene routing</string>
     <string name="taku_ai_groups_section">Fallback groups</string>

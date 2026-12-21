@@ -463,6 +463,7 @@ internal object TakuAiSheets {
         onRemove: ((String) -> Unit)? = null,
     ) {
         val isNew = existing == null
+        val editableBridge = existing?.id != "codex" && existing?.account?.magpieOnly != true
         val sheet = TakuSheet(
             context,
             style,
@@ -552,7 +553,7 @@ internal object TakuAiSheets {
             sheet.body.addView(capRow)
         }
 
-        if (existing?.id != "codex") {
+        if (editableBridge) {
             sheet.body.addView(idInput)
             sheet.body.addView(nameInput)
             sheet.body.addView(endpointInput)
@@ -588,12 +589,12 @@ internal object TakuAiSheets {
             })
             actions.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(style.dp(8), 1) })
         }
-        if (existing != null && !isActive && existing.installed && onSelect != null) {
+        if (existing != null && !isActive && existing.installed && !existing.account.needsMagpieSetup && onSelect != null) {
             actions.addView(style.button("Use runtime", primary = true, compact = true) {
                 sheet.dismiss()
                 onSelect(existing.id)
             })
-        } else if (existing?.id != "codex") {
+        } else if (editableBridge) {
             actions.addView(style.button("Save bridge", primary = true, compact = true) {
                 val id = idInput.text.toString().trim()
                 val name = nameInput.text.toString().trim().ifEmpty { id }
@@ -671,11 +672,20 @@ internal object TakuAiSheets {
             context,
             style,
             title = "${runtime.name} connection",
-            subtitle = "Connect directly with a ${if (acc.supportsSubscription) "subscription or API key" else "direct API key"}, or route through local Magpie.",
+            subtitle = if (acc.magpieOnly) context.getString(R.string.taku_ai_magpie_only)
+                else "Connect directly with a ${if (acc.supportsSubscription) "subscription or API key" else "direct API key"}, or route through local Magpie.",
             secure = true,
         )
-        var selectedMode = if (initialMode == "magpie") "magpie" else "direct"
-        var selectedMagpieModel = acc.magpieModel.ifEmpty { magpieModels.firstOrNull()?.id.orEmpty() }
+        var selectedMode = if (acc.magpieOnly || initialMode == "magpie") "magpie" else "direct"
+        val choices = if (acc.magpieOnly) {
+            val valid = Regex("[A-Za-z0-9._/-]{1,160}")
+            magpieModels.filter { valid.matches(it.id) }
+        } else magpieModels
+        var selectedMagpieModel = when {
+            acc.needsMagpieSetup -> ""
+            acc.magpieOnly -> acc.magpieModel
+            else -> acc.magpieModel.ifEmpty { choices.firstOrNull()?.id.orEmpty() }
+        }
 
         val modeRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -827,7 +837,13 @@ internal object TakuAiSheets {
                     renderMagpieModels()
                 })
             }
-            if (magpieModels.isEmpty()) {
+            if (acc.magpieOnly && acc.configured && acc.magpieModel.isNotEmpty() && choices.none { it.id == acc.magpieModel }) {
+                magpieModelsList.addView(optionRow(context, style, acc.magpieModel, runtime.name, selectedMagpieModel == acc.magpieModel) {
+                    selectedMagpieModel = acc.magpieModel
+                    renderMagpieModels()
+                })
+            }
+            if (choices.isEmpty() && !acc.magpieOnly) {
                 magpieModelsList.addView(TextView(context).apply {
                     text = "No Magpie models available yet. Add a provider in Shared Magpie Providers or Magpie Console first."
                     setTextColor(style.muted)
@@ -836,7 +852,7 @@ internal object TakuAiSheets {
                     setPadding(style.dp(4), style.dp(4), style.dp(4), style.dp(10))
                 })
             } else {
-                magpieModels.forEach { m ->
+                choices.forEach { m ->
                     magpieModelsList.addView(optionRow(
                         context = context,
                         style = style,
@@ -876,10 +892,11 @@ internal object TakuAiSheets {
             directContainer.visibility = if (selectedMode == "direct") View.VISIBLE else View.GONE
             magpieContainer.visibility = if (selectedMode == "magpie") View.VISIBLE else View.GONE
         }
-        renderMode()
-
-        sheet.body.addView(modeRow)
-        sheet.body.addView(directContainer)
+        if (!acc.magpieOnly) {
+            renderMode()
+            sheet.body.addView(modeRow)
+            sheet.body.addView(directContainer)
+        }
         sheet.body.addView(magpieContainer)
 
         val err = TextView(context).apply {
@@ -897,8 +914,9 @@ internal object TakuAiSheets {
                 topMargin = style.dp(8)
             }
         }
-        if (acc.configured && !isCodex) {
-            actions.addView(style.button("Sign out", destructive = true, compact = true) {
+        if ((acc.configured || acc.magpieOnly) && !isCodex) {
+            val clearLabel = if (acc.magpieOnly) context.getString(R.string.taku_ai_reset_connection) else "Sign out"
+            actions.addView(style.button(clearLabel, destructive = true, compact = true) {
                 sheet.dismiss()
                 onClear()
             })
