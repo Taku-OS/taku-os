@@ -17,10 +17,20 @@ test keys. Never use those keys in production. Tests run with
 for the separate engine build and lock process. For this lock use Kotlin
 2.3.20, JDK 21, platform 36, build-tools 36.0.0 and Python 3.12.
 
-## Version 4 with engine 8, staged trial
+## Version 4 with engine 8, opt-in trial
 
-Open 逐字稿 → 辨識我的聲音, select only your own retained solo speech in order
-until the selection reaches 30 seconds, and confirm the biometric disclosure.
+On the journal day page, tap 正在聽 → 說話人 · 本機試用 → 建立我的聲紋.
+The shortcut opens the latest talk on the displayed day that contains at
+least 30 s of eligible audio. It starts with nothing selected. To pick a
+specific conversation open its 逐字稿 → 辨識我的聲音 · 未啟用.
+
+This uses retained clips. There is no live 30-second microphone prompt.
+For fresh examples, speak alone in one conversation for several 4–6 s
+phrases separated by quiet pauses. Allow time for sync. Only linked,
+non-media ambient speech clips of 3 s to under 8 s qualify. Select your
+own solo clips in order just until the total reaches 30 s. Tap 下一步,
+check 確認這些原音只有我說話 and choose 建立並啟用 to enrol. The first 30 s
+form one encrypted local profile.
 No speaker features run before enrolment. Remove from the listening sheet
 with 移除我的聲紋. Both the enrolment sample selection and the match action
 use the same journal and engine validation as the [Agent commands](../assistant/assets/skills/taku-open-access/SKILL.md#隨記-v4-and-engine-v8-speaker-trial).
@@ -297,10 +307,22 @@ homophone edits can change facts. The text prompt includes known terms
 but the guard deliberately declines unconstrained lexical changes.
 Neither a high confidence nor an accepted match constitutes proof.
 
-After publication the journal verifies the link again before deleting
-only that file. Immediate is the default. Days counts from correction
-and cap delegates to engine rotation. Job 3 sweeps hourly on a best effort
-basis independently of upload consent, including after upload is disabled.
+By default, corrected and uncorrected audio both stay until the engine
+rotates the oldest files under the storage cap (500 MiB by default).
+The listening sheet shows 校正費用與原音保留 → 保留至空間上限. The value
+is `cap`. No correction-triggered deletion runs with this policy.
+An explicit preference survives upgrades. To select cap without changing
+either upload permission use the unlocked trusted device shell command
+
+```sh
+content call --uri content://org.agentos.suiji --method correction --arg '{"retention":"cap"}'
+content call --uri content://org.agentos.suiji --method correction
+```
+
+Immediate and days remain available. Days counts from the correction.
+For these two policies the journal verifies the link again before deleting
+the validated file. Job 3 sweeps hourly on a best effort basis independently
+of upload consent, including after upload is disabled.
 Policy changes cover existing corrections. All files remain subject to the
 engine budget. Uncorrected audio can rotate first. See the
 [public measurements and retention estimates](bench/CORRECTION.md).

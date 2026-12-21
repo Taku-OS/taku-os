@@ -74,11 +74,25 @@ fun MainActivity.listening() {
         })
     }
     if (!Demo.enabled) group("說話人 · 本機試用").addRow(TakuListRow(this).apply {
-        type=TakuListRowType.INFO
-        setLabel(if (voiceEnabled) "移除我的聲紋" else "尚未建立聲紋")
+        type=TakuListRowType.ACTION
+        setLabel(if (voiceEnabled) "移除我的聲紋" else "建立我的聲紋")
         setNote(if (voiceEnabled) "新對話結束後辨識。多人同時說話可能認錯，不會跨對話認出他人。"
-            else "前往逐字稿，選擇自己單獨說話的原音。聲紋不會上傳。")
-        if (voiceEnabled) tap { removeVoice() }
+            else "選擇 30 秒自己單獨說話的原音。聲紋只留在本機。")
+        tap {
+            if (voiceEnabled) removeVoice() else {
+                val talk=journal.talks.lastOrNull { t ->
+                    t.lines.filter(VoiceBook::eligible).sumOf { it.end-it.start }>=30000L
+                }
+                if (talk==null) message("這天沒有足夠的原音。請在同一段對話中分句說話，每句 4 至 6 秒，句間稍停，合計至少 30 秒。")
+                else {
+                    dialog.dismiss()
+                    selected=talk
+                    cited=emptyList()
+                    detail(true)
+                    voiceOptions(talk)
+                }
+            }
+        }
     })
     val breaks = group("今天斷過的地方")
     val retention = group("保留")
@@ -151,7 +165,7 @@ fun MainActivity.listening() {
                 }
             })
         }
-        toggle("enabled","雲端聽錄音校正（另計費）","將新對話的語音錄音（包括他人的聲音）透過 OpenRouter 傳給 Google。充電、熄屏、低溫及不限流量時使用金鑰。可能聽錯。預設校正通過後立即刪除該段原音。")
+        toggle("enabled","雲端聽錄音校正（另計費）","將新對話的語音錄音（包括他人的聲音）透過 OpenRouter 傳給 Google。充電、熄屏、低溫及不限流量時使用金鑰。可能聽錯。預設原音保留至空間上限，空間不足時先刪最早的原音。")
         toggle("calls","也上傳通話錄音","包括通話對方的聲音，同樣傳給 OpenRouter 與 Google。請先取得同意。")
         addRow(TakuListRow(this@listening).apply {
             type=TakuListRowType.ACTION

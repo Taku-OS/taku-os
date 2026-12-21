@@ -119,7 +119,7 @@ fun MainActivity.detail(script: Boolean, showOriginal: Boolean=false) {
                 tap { layer=1; render() }
             })
         }
-        body.put(hint("逐字稿和雲端校正可能有錯，也分不出是誰說的。請以原音為準。"))
+        body.put(hint("逐字稿、校正和說話人標記都可能有錯。請以原音為準。"))
         body.put(View(this),h=76)
     }
     page(if (script) "script" else "note",body)

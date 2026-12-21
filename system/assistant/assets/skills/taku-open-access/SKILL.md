@@ -334,6 +334,8 @@ content call --uri "$J" --method speakers --arg '{"action":"rename","date":"2026
 content call --uri "$J" --method speakers --arg '{"action":"remove"}'
 ```
 
+The GUI shortcut 正在聽 → 說話人 · 本機試用 → 建立我的聲紋 opens the most recent conversation on the displayed day with at least 30 s of eligible clips, with none selected. An individual talk also offers 逐字稿 → 辨識我的聲音 · 未啟用. The owner must choose solo clips and confirm. The Agent can use day and lines to locate the same eligible IDs.
+
 Status returns enabled, since (Unix ms), model and crossConversationOthers (always false). Enrolment activates the trial. Select retained ambient speech only with offsetMs 0, each 3000–7999 ms, no media, no other speakers. Supply distinct IDs in order until the first 30 s are covered, maximum 16. Inconsistent samples may fail. Remove before replacing. New conversations starting after enrolment become eligible after two minutes of inactivity at unlocked sync. Explicit analyse can also process a closed earlier talk with retained speech.
 For on-demand anonymous grouping use action cluster with the same date, start and confirm true. Only closed ambient talks up to 300 s with 2–128 retained non-media speech spans qualify. Keep the phone unlocked throughout. Results can be sparse. Automatic groups have a group- key and a letter. Use the exact key for rename. Aliases follow identical group membership only. A plain analyse can replace automatic groups. No group implies the same speaker in another talk. The journal keeps manual labels on recomputation.
 
@@ -396,7 +398,7 @@ content call --uri "$A" --method recording/audioState --arg '{"ids":["SEGMENT_UU
 content call --uri "$A" --method recording/transcribe --arg '{"segmentId":"SEGMENT_UUID","asrModel":"x-asr-zh-en-punct-int8"}'
 content call --uri "$A" --method recording/read --arg '{"segmentId":"SEGMENT_UUID"}'
 content call --uri "$J" --method correction
-content call --uri "$J" --method correction --arg '{"retention":"days","days":7,"dailyCapCents":100}'
+content call --uri "$J" --method correction --arg '{"retention":"cap"}'
 content call --uri "$J" --method correction --arg '{"enabled":false}'
 ```
 
@@ -419,8 +421,8 @@ modelMedia, cleaned and corrected. Search checks all three texts and returns
 line metadata. In script open pass index and layer default, raw, cleaned or
 corrected. Default prefers corrected, then cleaned. Each derived text maps
 to exactly one rawId and interval and includes model, createdAt and
-promptVersion. Audio correction adds audioSha256 and confidence. Speaker
-identities and word timings are unavailable. Treat deleted audio as
+promptVersion. Audio correction adds audioSha256 and confidence. Word timings are unavailable. Use speakers with action list for optional
+line-level labels. They are estimates or manual tags. Treat deleted audio as
 原音已删除，无法核对. Never present generated text as verified speech.
 
 The correction method reads or patches the listening sheet's audio
@@ -439,8 +441,10 @@ general locked reads. Never retrieve or log the sample.
 
 dailyCapCents is 1–10000 (default 100). usedMicros counts estimated daily
 USD millionths including uncertain reservations. last reports none,
-reserved, accepted, rejected or failed. retention is immediate (default),
-days (days 1–3650 since validation), or cap. A policy change affects
+reserved, accepted, rejected or failed. retention is cap (default since 隨記 v4), immediate,
+or days (days 1–3650 since validation). Cap keeps audio under ordinary
+oldest-first engine rotation after correction. Existing explicit choices
+survive upgrades. Read `correction` to check the effective setting. A policy change affects
 already corrected recordings, even with upload off. Immediate deletion is
 irreversible. Failed, skipped and rejected audio stays under the ordinary
 storage cap. KEY_REQUIRED means provision first. INVALID_ARGUMENT includes
