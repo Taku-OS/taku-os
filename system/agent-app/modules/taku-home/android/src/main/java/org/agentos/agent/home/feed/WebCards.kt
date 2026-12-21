@@ -78,7 +78,14 @@ internal class WebCards(
       else -> return
     }
     val missing = receipt.optJSONArray("unmet")
-    val reason = status.getString("message") + if (missing != null && missing.length() > 0) " · 未能满足：$missing" else ""
+    val changed = receipt.optJSONArray("changed")?.strings().orEmpty()
+    val detail = when {
+      result != "applied" || receipt.optBoolean("created") -> ""
+      "layout" in changed -> "预览布局已更改 · "
+      "text" in changed -> "预览文字已更改 · "
+      else -> "预览外观没有变化 · "
+    }
+    val reason = detail + status.getString("message") + if (missing != null && missing.length() > 0) " · 未能满足：$missing" else ""
     receipt.put("status",result).put("reason",reason)
     android.os.Handler(android.os.Looper.getMainLooper()).post { onReceipt?.invoke(id,reason) }
   }
@@ -332,9 +339,12 @@ internal class WebCards(
         }
         row.put("revision",UUID.randomUUID().toString()).remove("ledger")
         row.put("status",JSONObject().put("phase","skeleton"))
-        val changedFields = listOf("placement","removed","card").filter { field ->
-          rows[id]?.optString(field) != row.optString(field)
-        }
+        val original = rows[id]
+        fun difference(before: JSONObject?,after: JSONObject?,vararg fields: String) =
+          fields.filter { before?.optString(it) != after?.optString(it) }
+        val changedFields = difference(original,row,"placement","removed") +
+          difference(original?.optJSONObject("review"),row.optJSONObject("review"),"layout","text") +
+          difference(original?.optJSONObject("card"),row.optJSONObject("card"),"actions","needs","regions","script","presentation")
         save(id,row)
         JSONObject().put("id",id).put("revision",row.getString("revision")).put("placement",row.getString("placement"))
           .put("status","applied").put("changed",JSONArray(changedFields)).put("unmet",row.getJSONObject("card").getJSONArray("unmet"))

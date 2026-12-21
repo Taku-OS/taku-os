@@ -23,7 +23,7 @@ internal class DeviceSources(private val c: Context, private val name: String) :
     companion object {
         val providers = mapOf(
             "shortcut.result" to "Taku Shortcuts",
-            "device.display" to "Android Settings", "device.theme" to "Android Configuration",
+            "device.time" to "Android Clock", "device.display" to "Android Settings", "device.theme" to "Android Configuration",
             "device.audio" to "Android AudioManager", "device.battery" to "Android BatteryManager",
             "device.power" to "Android PowerManager", "device.network" to "Android ConnectivityManager",
             "device.storage" to "Android StatFs", "device.system" to "Android System",
@@ -39,6 +39,12 @@ internal class DeviceSources(private val c: Context, private val name: String) :
         val o = JSONObject()
         val now = System.currentTimeMillis()
         return when (name) {
+            "device.time" -> {
+                val local = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault())
+                o.put("unixMs",now).put("zone",local.zone.id).put("date",local.toLocalDate().toString())
+                    .put("time",local.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")))
+                    .put("hourMinute",local.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")))
+            }
             "device.display" -> o.put("brightness", Settings.System.getInt(c.contentResolver,Settings.System.SCREEN_BRIGHTNESS))
                 .put("auto",Settings.System.getInt(c.contentResolver,Settings.System.SCREEN_BRIGHTNESS_MODE) == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
                 .put("fontScale",c.resources.configuration.fontScale.toDouble())
@@ -167,6 +173,7 @@ internal class DeviceSources(private val c: Context, private val name: String) :
         if (name == "memory.query") return SourceAdapters(c).resolve("memory").watch(resource,invalidated)
         val handler = Handler(Looper.getMainLooper())
         val period = when (name) {
+            "device.time" -> 1_000L
             "weather.current" -> 600_000L
             "device.audio","media.nowPlaying" -> 3_000L
             "device.system","device.network","device.power","device.theme" -> 10_000L

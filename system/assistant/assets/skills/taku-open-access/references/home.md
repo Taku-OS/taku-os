@@ -549,3 +549,9 @@ For immediate local assignment use a named button with action
 The fixed values merge into the card state. An undeclared action gives UNKNOWN_ACTION.
 Use canUndo to see whether a prior revision exists. Undoing a placement keeps newer input
 and completed event IDs. Oversized stored history returns TOO_LARGE.
+
+Use source device.time with args {} and mode watch for one-second local-clock changes.
+Fields are unixMs, zone, date, time (HH:mm:ss), hourMinute (HH:mm). No behavior module
+is needed for a scalar clock. The changed list distinguishes preview layout and text
+from actions, script, needs, presentation and placement. A script change alone does
+not establish a visible change.

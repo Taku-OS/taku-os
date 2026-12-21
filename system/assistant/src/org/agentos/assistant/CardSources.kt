@@ -77,6 +77,7 @@ internal object CardSources {
         HEADING -> "degrees,accuracy,reference,timestampNs"
         "sensor.acceleration","sensor.gyro" -> "x,y,z,accuracy,timestampNs"
         "sensor.light","sensor.pressure","sensor.steps" -> "reading,accuracy,timestampNs"
+        "device.time" -> "unixMs,zone,date,time,hourMinute"
         "device.display" -> "brightness,auto,fontScale"
         "device.theme" -> "dark"
         "device.audio" -> "media,ring,alarm,notification,ringerMode,interruptionFilter"
@@ -111,7 +112,7 @@ internal object CardSources {
         return JSONObject().put("id",id)
             .put("argsSchema",JSONObject().put("type","object").put("properties",args).put("additionalProperties",false))
             .put("valueSchema",JSONObject().put("type","object").put("properties",values))
-            .put("ttlMs",when (id) { in sensors -> 1000; "weather.current" -> 600000; else -> 60000 })
+            .put("ttlMs",when (id) { in sensors,"device.time" -> 1000; "weather.current" -> 600000; else -> 60000 })
     }
 
     private fun execute(c: Context, uid: Int, method: String, p: JSONObject, gateway: Boolean): JSONObject {
