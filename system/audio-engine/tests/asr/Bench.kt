@@ -50,8 +50,7 @@ fun main(args: Array<String>) {
     val (kind, path, data)=args
     val base=File("/system_ext/etc/taku-audio/models")
     val before=System.nanoTime()
-    val vad=Vad(null,VadModelConfig(SileroVadModelConfig(ModelResources.vadModel(base).path,0.5f,0.25f,0.25f,512,10f),
-        TenVadModelConfig(),16000,1,"cpu",false))
+    val vad=RecordingVad(base)
     val online=if (kind=="base") StreamingRecognizer(base,"zh-CN",1) { _,_ -> } else null
     val decoder=if (online==null) offline(kind,File(path)) else null
     println("init\t${System.nanoTime()-before}")
@@ -73,7 +72,7 @@ fun main(args: Array<String>) {
             }
             for (i in samples.indices step 512) {
                 val frame=samples.copyOfRange(i,minOf(samples.size,i+512)).copyOf(512)
-                slices.accept(frame,vad.compute(FloatArray(512) { frame[it]/32768f })>=0.5f)
+                slices.accept(frame,vad.active(frame))
             }
             slices.flush()
             val elapsed=System.nanoTime()-start

@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.audio
 
-import com.k2fsa.sherpa.onnx.SileroVadModelConfig
-import com.k2fsa.sherpa.onnx.TenVadModelConfig
-import com.k2fsa.sherpa.onnx.Vad
-import com.k2fsa.sherpa.onnx.VadModelConfig
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -24,7 +20,7 @@ internal class RecordingTimeline(private val service: RecordingService, private 
     private val disposable = settings.discardOnStop
     val asr = RecordingAsr(service,index)
     private var slices: SpeechSlices? = null
-    private var vad: Vad? = null
+    private var vad: RecordingVad? = null
     private var speech: Boolean? = null
     private var vadFailed = false
     private var lastFrame = 0L
@@ -65,12 +61,8 @@ internal class RecordingTimeline(private val service: RecordingService, private 
         if (vadFailed) return
         val before=System.nanoTime()
         try {
-            val detector = vad ?: run {
-                val model = ModelResources.vadModel(ModelResources.root(service))
-                Vad(null,VadModelConfig(SileroVadModelConfig(model.path,0.5f,0.25f,0.25f,512,10f),
-                    TenVadModelConfig(),16000,1,"cpu",false)).also { vad=it }
-            }
-            val active = detector.compute(FloatArray(512) { pcm[it]/32768f }) >= 0.5f
+            val detector = vad ?: RecordingVad(ModelResources.root(service)).also { vad=it }
+            val active = detector.active(pcm)
             slices?.accept(pcm,active)
             if (settings.vad && speech != active) {
                 speech=active
