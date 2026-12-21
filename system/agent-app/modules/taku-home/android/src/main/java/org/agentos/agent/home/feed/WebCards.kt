@@ -274,6 +274,44 @@ internal class WebCards(
     return true
   }
 
+  private val running = mutableSetOf<String>()
+
+  /** Never open offscreen data leases. A concurrent mount defers to the same FIFO. */
+  private fun resumeLocal(id: String) {
+    val row = rows[id] ?: return
+    val doc = row.getJSONObject("card")
+    if (!enabled || id in mounted || id in running || row.optBoolean("removed") ||
+        doc.isNull("script") || doc.getJSONObject("needs").length() != 0) return
+    val event = row.optJSONArray("pending")?.optJSONObject(0) ?: return
+    val revision = row.getString("revision")
+    val version = row.optLong("stateRevision")
+    val snapshot = JSONObject(doc.toString()).put("initial",JSONObject(row.getJSONObject("state").toString()))
+    val action = JSONObject().put("event",event).put("version",version)
+    running.add(id)
+    java.util.concurrent.ForkJoinPool.commonPool().execute {
+      val values = runCatching {
+        WebPreview.review(context,snapshot,action).getJSONObject("values").also {
+          require(it.toString().toByteArray().size <= 65536)
+        }
+      }.getOrNull()
+      synchronized(this) {
+        running.remove(id)
+        val current = get(id) ?: return@synchronized
+        if (!enabled || current.optBoolean("removed") || current.optString("revision") != revision) return@synchronized
+        val pending = current.optJSONArray("pending") ?: return@synchronized
+        val token = event.getString("eventId")
+        if (pending.optJSONObject(0)?.optString("eventId") != token) return@synchronized
+        if (values != null && current.optLong("stateRevision") == version) {
+          pending.remove(0)
+          rememberEvent(id,current.put("state",values).put("stateRevision",version+1),token)
+          signal(id,revision,JSONObject().put("event","state").put("values",values).put("version",version+1))
+          resumeLocal(id)
+        }
+        signal(id,revision,JSONObject().put("event","drain"))
+      }
+    }
+  }
+
   private val launching = mutableSetOf<Pair<String,String>>()
 
   fun action(id: String, p: JSONObject, rev: String? = null): JSONObject {
@@ -316,6 +354,7 @@ internal class WebCards(
             .put("values",p.optJSONObject("values") ?: latest.getJSONObject("state")).put("at",System.currentTimeMillis()))
           save(id,latest.put("pending",pending))
         }
+        resumeLocal(id)
         signal(id,current,JSONObject().put("event","drain"))
       }
       return JSONObject().put("eventId",eventId).put("status","queued")
@@ -346,6 +385,7 @@ internal class WebCards(
   }
 
   @Synchronized fun next(id: String, rev: String, completed: String? = null): JSONObject? {
+    if (id in running) return null
     val row = get(id) ?: return null
     if (!enabled || row.getString("revision") != rev || row.optBoolean("removed")) return null
     val queue = row.optJSONArray("pending") ?: return null
@@ -437,6 +477,7 @@ internal class WebCards(
             file.put("script",script)
             p.optJSONArray("unmet")?.let { file.put("unmet",it) }
             save(id,row)
+            resumeLocal(id)
             signal(id,rev,JSONObject().put("event","attach").put("script",script))
             return JSONObject().put("id",id).put("revision",rev).put("status","attaching")
           }

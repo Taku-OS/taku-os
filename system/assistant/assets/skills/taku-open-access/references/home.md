@@ -476,7 +476,7 @@ Use `feed/panel {"verb":"create","request":"做一个指南针 panel","placement
 Read `feed/get` for status after acceptance. Use verb place with placement, remove for a reversible hide, undo for restoration, or action with actionId.
 Never treat "accepted" as a successful change. Use `feed/input {"id":"ID","values":{"note":"文字"}}` for a named web input.
 Use `feed/hydrate {"id":"ID","base":"REV","script":"export default async function attach(taku){...}"}` for a skeleton with declared script actions.
-`feed/action {"id":"ID","actionId":"up","requestId":"EVENT_ID"}` queues local script actions until attached. Offscreen actions wait for the next mount.
+`feed/action {"id":"ID","actionId":"up","requestId":"EVENT_ID"}` queues local script actions until attached. Offscreen state-only handlers run in a disposable renderer with no system access. Source-dependent or unsupported handlers stay pending until visible. Inspect pending and completed by requestId.
 Navigation targets and assistant drafts are fixed by the declared capability. Pay and send without a trusted confirmation flow return CONFIRMATION_REQUIRED.
 
 `feed/review {"skeleton":DOCUMENT}` returns text and computed layout in an isolated fixture view without publishing.
@@ -538,10 +538,10 @@ The value contains just that row, foregroundMs and fractional foregroundMinutes.
 
 Use behavior=true for passive logic (clocks, totals) without buttons.
 The default script export receives taku. Use state.get(), state.set(values,version)
-and state.watch(fn), data.read(alias), data.watch(alias,fn) and data.stream(alias,hz,fn),
-time.now(), time.schedule(key,at), time.cancel(key), time.onDue(fn) and
+and state.watch(fn), data.read(alias), data.watch(alias,fn),
+time.schedule(key,at), time.cancel(key), time.onDue(fn) and
 actions.on(name,fn) or actions.invoke(name,values) for local script actions.
-The host opens declared needs while visible. Callbacks consume that stream.
+Use Date.now() for wall time. Set hz on the declared stream need. The host opens declared needs while visible. Callbacks consume that stream.
 Named input changes reach state.watch as {values,version}. Schedule uses epoch ms.
 Inspect deadlines, ledger, pending, lastEvent and stateRevision in feed/get.
 Read request.status after authoring. A submitted revision is waiting for display.

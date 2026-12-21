@@ -92,8 +92,8 @@
         data: {read: async name => {
           if (!Object.hasOwn(doc.needs,name)) throw Error('undeclared')
           return data[name] ?? {status:'unavailable',value:null,observedAt:null,source:{id:doc.needs[name].source}}
-        },watch: listen,stream: (name,hz,fn) => listen(name,fn)},
-        time: {onDue: fn => subscribe(deadlines,fn),now: () => call('time.now'),schedule: (key,at) => call('time.schedule',{key,at}),cancel: key => call('time.cancel',{key})}
+        },watch: listen},
+        time: {onDue: fn => subscribe(deadlines,fn),schedule: (key,at) => call('time.schedule',{key,at}),cancel: key => call('time.cancel',{key})}
       })
       if (!doc.preview) {
         const slots = Object.entries(doc.regions || {})
@@ -221,12 +221,29 @@
           const snapshot = refs.map(el => [el.id,el.name,el.tagName])
           const fixtureState = structuredClone(doc.initial)
           const logic = await import('/behavior.js')
-          await logic.default({...api,time:{...api.time,now:async()=>({unixMs:Date.now(),elapsedMs:performance.now(),zone:Intl.DateTimeFormat().resolvedOptions().timeZone})},state:{...api.state,
-            get:async()=>({values:fixtureState,version:0}),
-            set:async()=>{throw Error('state write on attach')}
+          // A suspended local action gets only an isolated state snapshot. Native
+          // checks the revision and event ID before committing the result.
+          let executing = false
+          let version = doc.localAction?.version ?? 0
+          const snapshotState = () => ({values:structuredClone(fixtureState),version})
+          await logic.default({...api,state:{...api.state,
+            get:async()=>snapshotState(),
+            set:async(values,base)=>{
+              if (!executing || base !== version) throw Error('state conflict')
+              Object.assign(fixtureState,structuredClone(values))
+              version++
+              return snapshotState()
+            }
           }})
           if (local.some(name => !handlers.has(name))) return report('操作未连接')
           if (controls.some(el=>el.tagName==='BUTTON' && el.textContent !== original.get(el))) return report('连接前后按钮文字不一致')
+          if (doc.localAction) {
+            executing = true
+            const action = doc.localAction.event
+            await handlers.get(action.name)(action)
+            send({event:'review',ok:true,values:fixtureState})
+            return
+          }
           const next = elements()
           if (refs.length !== next.length || refs.some((el,i) => el !== next[i] ||
             el.id !== snapshot[i][0] || el.name !== snapshot[i][1])) return report('连接操作时改变了原有结构')

@@ -186,8 +186,6 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
         "state.set" -> store.state(card.id,revision,args.getJSONObject("values"),args.getLong("version")).also {
           post { if (endpoint === remote) send(2,JSONObject(it.toString()).put("event","state").put("input",true)) }
         }
-        "time.now" -> JSONObject().put("unixMs",System.currentTimeMillis()).put("elapsedMs",SystemClock.elapsedRealtime())
-          .put("zone",java.util.TimeZone.getDefault().id)
         "time.schedule" -> store.timer(card.id,revision,args.getString("key"),args.getLong("at"))
         "time.cancel" -> store.timer(card.id,revision,args.getString("key"),null)
         "actions.invoke" -> {

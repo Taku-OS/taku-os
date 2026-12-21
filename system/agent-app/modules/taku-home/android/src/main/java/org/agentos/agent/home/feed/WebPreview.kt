@@ -20,7 +20,7 @@ internal object WebPreview {
       cert.chunked(2).map { it.toInt(16).toByte() }.toByteArray(),PackageManager.CERT_INPUT_SHA256)
   }
 
-  fun review(context: Context, document: JSONObject): JSONObject {
+  fun review(context: Context, document: JSONObject, action: JSONObject? = null): JSONObject {
     if (Looper.myLooper() == Looper.getMainLooper()) throw FeedException("BUSY","请稍后重试")
     if (!trusted(context)) throw FeedException("UNAVAILABLE","无法验证渲染服务")
     val uid = context.packageManager.getApplicationInfo(PACKAGE,0).uid
@@ -40,6 +40,7 @@ internal object WebPreview {
         channel = messenger
         val message = Message.obtain().apply {
           what = 6
+          if (action != null) data.putString("localAction",action.toString())
           replyTo = sink
           data.putString("json",document.toString())
         }

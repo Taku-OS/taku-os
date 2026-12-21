@@ -126,6 +126,9 @@ public final class CardService extends Service {
             Display display = getSystemService(DisplayManager.class).getDisplay(m.getData().getInt("display"));
             Context context = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION,null);
             doc.put("preview",m.what == 6);
+            doc.remove("localAction");
+            if (m.what == 6 && m.getData().containsKey("localAction"))
+                doc.put("localAction",new JSONObject(m.getData().getString("localAction")));
             if (m.what != 6) host = new SurfaceControlViewHost(context,display,m.getData().getBinder("token"));
             view = new WebView(context);
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) throw new IOException("Mute unavailable");
