@@ -71,6 +71,27 @@ class WebCardsTest {
     assertTrue(timing.has("mountedMs"))
   }
 
+  @Test fun appearanceEditKeepsAttachedCodeStateAndDeadline() = runTest {
+    val attached = JSONObject(doc).put("script",JSONObject(logic).getString("script"))
+    val first = web.call("feed/skeleton",JSONObject().put("skeleton",attached))
+    val id = first.getString("id")
+    val rev = first.getString("revision")
+    web.timer(id,rev,"finish",12345)
+    web.state(id,rev,JSONObject().put("n",7))
+    val update = JSONObject(doc).put("css","button{height:80px}")
+    var heavyCalls = 0
+    val author = WebAuthor(web,{ CardModel { _,_ -> update.toString() } },{ heavyCalls++; emptyList() },backgroundScope) { _,_ -> }
+    author.request("larger",id,null)
+    testScheduler.runCurrent()
+    val row = web.get(id)!!
+    assertNotEquals(rev,row.getString("revision"))
+    assertEquals(0,heavyCalls)
+    assertEquals(7,row.getJSONObject("state").getInt("n"))
+    assertEquals(12345,row.getJSONObject("deadlines").getInt("finish"))
+    assertEquals(attached.getString("script"),row.getJSONObject("card").getString("script"))
+    assertFalse(web.canReuseBehavior(row,update.put("needs",JSONObject().put("n",true))))
+  }
+
   @Test fun fallbackInvalidatesInFlightWorkEvenAfterReenable() = runTest {
     val gate = CompletableDeferred<Unit>()
     val author = WebAuthor(web,{ CardModel { _,_ -> gate.await(); doc } },{ emptyList() },backgroundScope) { _,_ -> }

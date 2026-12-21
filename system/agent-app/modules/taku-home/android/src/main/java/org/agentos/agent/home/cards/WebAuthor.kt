@@ -45,7 +45,7 @@ internal class WebAuthor(
       }
       try {
         val previous = old?.getJSONObject("card")
-        val input = if (previous == null) prompt else "$prompt\nEdit this author file. Keep unrelated controls and keys.\n$previous"
+        val input = if (previous == null) prompt else "$prompt\nEdit this author file. Keep unrelated controls and keys. Omit script. Preserve behavior, actions and needs on visual edits. Set changeBehavior true only for requested logic changes.\n$previous"
         val instructions = instructions(web)
         suspend fun generate(model: CardModel,system: String,request: String,stage: String): String {
           val stats = JSONObject().put("stage",stage)
@@ -88,7 +88,11 @@ internal class WebAuthor(
         suspend fun publish(request: String): JSONObject {
           doc = layout(request)
           result.put("layoutMs",android.os.SystemClock.elapsedRealtime()-started)
-          if (old != null && WebCards.needsLogic(doc)) attach()
+          val changeBehavior = doc.remove("changeBehavior") == true
+          if (old != null && WebCards.needsLogic(doc)) {
+            if (!changeBehavior && web.canReuseBehavior(old,doc)) doc.put("script",old.getJSONObject("card").getString("script"))
+            else attach()
+          }
           ensureActive()
           val mutation = JSONObject().put("id",id).put("placement",place).put("base",base).put("skeleton",doc)
           return web.call("feed/skeleton",mutation,create = old == null,author = receipt,origin = origin)

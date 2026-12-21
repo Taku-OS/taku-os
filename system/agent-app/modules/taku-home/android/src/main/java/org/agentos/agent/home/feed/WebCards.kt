@@ -194,6 +194,24 @@ internal class WebCards(
     JSONObject().apply { fields.forEach { put(it,spec.get(it)) } }.toString()
   }
 
+  fun canReuseBehavior(old: JSONObject, next: JSONObject): Boolean {
+    val previous = old.getJSONObject("card")
+    if (previous.isNull("script") || previous.optString("script").isBlank()) return false
+    if (!same(previous.getJSONObject("needs"),next.getJSONObject("needs")) ||
+        !same(previous.getJSONObject("actions"),next.getJSONObject("actions"))) return false
+    if (previous.getString("html") == next.getString("html")) return true
+    val keys = old.optJSONObject("review")?.optJSONArray("controlKeys") ?: preview(previous).optJSONArray("controlKeys") ?: return false
+    return same(keys,preview(next).optJSONArray("controlKeys"))
+  }
+
+  private fun same(a: Any?, b: Any?): Boolean = when {
+    a is JSONObject && b is JSONObject -> a.length() == b.length() &&
+      a.keys().asSequence().all { b.has(it) && same(a.get(it),b.get(it)) }
+    a is JSONArray && b is JSONArray -> a.length() == b.length() &&
+      (0 until a.length()).all { same(a.get(it),b.get(it)) }
+    else -> a == b
+  }
+
   private fun preview(doc: JSONObject): JSONObject {
     val needs = doc.getJSONObject("needs")
     val samples = JSONObject()
@@ -483,9 +501,13 @@ internal class WebCards(
           require(place == "page" || place == "feed")
           row.put("placement",place)
         }
-        row.remove("pending")
-        row.remove("deadlines")
         val original = rows[id]
+        if (original == null || original.getJSONObject("card").optString("script") != row.getJSONObject("card").optString("script") ||
+            !same(original.getJSONObject("card").getJSONObject("actions"),row.getJSONObject("card").getJSONObject("actions")) ||
+            !same(original.getJSONObject("card").getJSONObject("needs"),row.getJSONObject("card").getJSONObject("needs"))) {
+          row.remove("pending")
+          row.remove("deadlines")
+        }
         fun difference(before: JSONObject?,after: JSONObject?,vararg fields: String) =
           fields.filter { before?.optString(it) != after?.optString(it) }
         val changedFields = difference(original,row,"placement","removed") +

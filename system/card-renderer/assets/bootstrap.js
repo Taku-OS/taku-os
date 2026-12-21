@@ -273,7 +273,9 @@
         const nativeOnly = !before && buttons.length>0 && buttons.every(b=>b.hidden) &&
           !root.querySelector('input:not([type=button]),select,textarea,canvas,progress,taku-widget,taku-workspace') &&
           !Object.keys(doc.needs).length && !doc.behavior && !doc.script && !doc.presentation
-        send({event:'review',ok:true,text:before.slice(0,800),layout,nativeOnly})
+        const controlKeys = controls.map(el => [el.tagName,el.type,el.id,el.name,
+          el.options ? [...el.options].map(option => option.value) : null])
+        send({event:'review',ok:true,text:before.slice(0,800),layout,nativeOnly,controlKeys})
         return
       }
       const displayed = new Set()
