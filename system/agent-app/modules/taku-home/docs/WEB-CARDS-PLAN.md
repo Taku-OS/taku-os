@@ -295,3 +295,7 @@ The first full prompt run exposed calculations and clocks with no buttons. `beha
 ### Confirmation and replay
 
 The supported send request carries a fixed text and package. Home opens its non-exported confirmation activity, shows both outside the page and rechecks revision and event on approval. A handoff to the named app never proves delivery. A payment has no approved commit endpoint here and remains blocked. Agent and touch use the same dispatcher. Retain the last 64 completed event IDs per row to suppress duplicates across remounts. The preview permits form grouping while CSP and preventDefault block submission.
+
+### Publication receipts and layout probes
+
+A superseded author cannot commit after preview. Disabling web mode invalidates all pending author receipts. Agent `feed/get.request` reports layout, publish and submit elapsed ms, fields changed, unmet and status. Live receives terminal display or permission results from the same host. A submission that has not mounted has no applied display receipt. A failed layout or no-op gets one correction. Table captions are accepted. A list experiment with the explicit presentation field produced three modules, two valid in review. The other used an undeclared alias, correctly rejected. Model durations were 1884, 679 (rejected), and 609 ms for $0.002101 total. Do not count the rejected one as a successful list.

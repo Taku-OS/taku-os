@@ -8,6 +8,7 @@ import java.util.UUID
 
 /** The same DB and Feed projection as native cards. Old APKs ignore both the switch and rows. */
 internal class WebCards(private val context: android.content.Context, private val store: FeedStore, private val changed: () -> Unit) {
+  @Volatile var onReceipt: ((String,String)->Unit)? = null
   private val rows = LinkedHashMap<String,JSONObject>()
   private val db get() = store.writableDatabase
   @Volatile var enabled = false
@@ -48,13 +49,34 @@ internal class WebCards(private val context: android.content.Context, private va
     val row = get(id) ?: return
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision) return
     save(id,row.put(field,value))
+    if (field == "status") acknowledge(id,row)
   }
 
   private val mounted = HashMap<String,Pair<String,(JSONObject)->Unit>>()
   private val progress = object : LinkedHashMap<String,JSONObject>() {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,JSONObject>) = size > 100
   }
-  @Synchronized fun progress(id: String, update: JSONObject) { progress[id] = update }
+  private fun acknowledge(id: String,row: JSONObject) {
+    val receipt = progress[id] ?: return
+    if (receipt.optString("status") != "submitted" || receipt.optString("revision") != row.optString("revision")) return
+    val status = row.optJSONObject("status") ?: return
+    val result = when (status.optString("phase")) {
+      "ready" -> "applied"
+      "needsConsent","unavailable" -> "blocked"
+      "failed" -> "failed"
+      else -> return
+    }
+    val missing = receipt.optJSONArray("unmet")
+    val reason = status.getString("message") + if (missing != null && missing.length() > 0) " · 未能满足：$missing" else ""
+    receipt.put("status",result).put("reason",reason)
+    android.os.Handler(android.os.Looper.getMainLooper()).post { onReceipt?.invoke(id,reason) }
+  }
+
+  @Synchronized fun progress(id: String, update: JSONObject) {
+    if (update.optString("status") != "accepted" && progress[id]?.optString("requestId") != update.optString("requestId")) return
+    progress[id] = update
+    rows[id]?.let { acknowledge(id,it) }
+  }
   @Synchronized fun mount(id: String, revision: String, callback: (JSONObject)->Unit): AutoCloseable {
     val slot = Pair(revision,callback)
     mounted[id] = slot
@@ -146,7 +168,7 @@ internal class WebCards(private val context: android.content.Context, private va
     return queue.optJSONObject(0)
   }
 
-  fun call(method: String,p: JSONObject, create: Boolean = false): JSONObject {
+  fun call(method: String,p: JSONObject, create: Boolean = false, author: String? = null): JSONObject {
     if (!enabled && method != "feed/webMode") throw FeedException("WEB_DISABLED","网页卡片已关闭")
     if (method == "feed/region") {
       val id = p.getString("id")
@@ -182,11 +204,15 @@ internal class WebCards(private val context: android.content.Context, private va
     if (method == "feed/review") return checkNotNull(review)
     val result = synchronized(this) {
       if (method == "feed/webMode") {
-        if (p.has("enabled")) save(MODE,JSONObject().put("enabled",p.getBoolean("enabled")))
+        if (p.has("enabled")) {
+          save(MODE,JSONObject().put("enabled",p.getBoolean("enabled")))
+          if (!enabled) progress.clear()
+        }
         JSONObject().put("enabled",enabled).put("ids",JSONArray(rows.keys))
       } else {
         if (!enabled) throw FeedException("WEB_DISABLED","网页卡片已关闭")
         val id = p.optString("id").ifEmpty { "live."+UUID.randomUUID().toString().take(12) }
+        if (author != null && progress[id]?.optString("requestId") != author) throw FeedException("CONFLICT","请求已取消")
         val old = get(id)
         if (method == "feed/get") return (old ?: progress[id] ?: missing()).also { if (old != null) it.put("request",progress[id]) }
         if (create && old != null) throw FeedException("CONFLICT","卡片已存在")
@@ -228,7 +254,10 @@ internal class WebCards(private val context: android.content.Context, private va
             row.put("card",doc).put("state",values)
             row.put("removed",false)
           }
-          "feed/place" -> if (old == null) missing()
+          "feed/place" -> {
+            if (old == null) missing()
+            if (old.getString("placement") == p.getString("placement")) throw FeedException("NO_CHANGE","已在指定位置")
+          }
           "feed/remove","feed/restore" -> (old ?: missing()).put("removed",method == "feed/remove")
           "feed/undo" -> {
             val previous = old?.optJSONObject("previous") ?: throw FeedException("NO_HISTORY","没有可撤销的更改")
@@ -249,11 +278,18 @@ internal class WebCards(private val context: android.content.Context, private va
           previous.optJSONObject("previous")?.remove("previous")
           row.put("previous",previous)
         }
-        row.remove("pending")
+        if (method == "feed/skeleton") {
+          row.remove("pending")
+          row.remove("deadlines")
+        }
         row.put("revision",UUID.randomUUID().toString()).remove("ledger")
         row.put("status",JSONObject().put("phase","skeleton"))
+        val changedFields = listOf("placement","removed","card").filter { field ->
+          rows[id]?.optString(field) != row.optString(field)
+        }
         save(id,row)
         JSONObject().put("id",id).put("revision",row.getString("revision")).put("placement",row.getString("placement"))
+          .put("status","applied").put("changed",JSONArray(changedFields)).put("unmet",row.getJSONObject("card").getJSONArray("unmet"))
       }
     }
     changed()
