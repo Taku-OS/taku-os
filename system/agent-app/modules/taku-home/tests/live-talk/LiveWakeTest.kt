@@ -161,10 +161,30 @@ fun main() {
     respond(AudioClient.latest, lockedOpen.id, "gemini-live")
     live(AudioClient.latest, JSONObject().put("kind", "Mic").put("muted", false))
     check(talk.snapshot!!.lifecycle == "active" && talk.snapshot!!.lockScreenMode)
+    fun openError(id: String) = runBlocking {
+      try { talk.conversationForOpen(id); error("Should have rejected this card") }
+      catch (e: AssistantException) { e.code }
+    }
+    check(openError(locked) == "DEVICE_LOCKED")
     talk.close()
     check(delivery.threadsCreated == 1 && delivery.savedCalls.size == 1) { "a silent wake leaves no chat or record" }
     ScreenState.isUsable = true
     println("PASS locked wake: locked Live call with the capture, no video")
+
+    // An explicit tap can create the chat without speech. A failed attempt can be retried in place.
+    val tapped = talk.beginWake(UUID.randomUUID().toString())!!
+    check(openError(locked) == "SESSION_CHANGED")
+    delivery.threadGate = CompletableDeferred<Unit>().apply { completeExceptionally(IllegalStateException("Broker unavailable")) }
+    check(openError(tapped) == "THREAD_UNAVAILABLE" && talk.snapshot!!.threadId == null)
+    delivery.threadGate = null
+    runBlocking {
+      check(talk.conversationForOpen(tapped) == "thread-2")
+      check(talk.conversationForOpen(tapped) == "thread-2")
+    }
+    check(talk.snapshot!!.sessionId == tapped && delivery.threadsCreated == 2)
+    talk.close()
+    check(openError(tapped) == "SESSION_CHANGED")
+    println("PASS wake card: no speech required, retry keeps session, duplicate and stale taps are safe")
 
     // A request spoken before the conversation exists waits for it instead of creating a second one.
     val gate = CompletableDeferred<Unit>()
@@ -177,6 +197,8 @@ fun main() {
     AudioClient.latest.listener.connected()
     respond(AudioClient.latest, opens(AudioClient.latest).single().id, "moss-live")
     live(AudioClient.latest, JSONObject().put("kind", "Mic").put("muted", false))
+    val opening = scope.async { talk.conversationForOpen(slow) }
+    check(!opening.isCompleted)
     live(AudioClient.latest, JSONObject().put("kind", "Input").put("itemId", "u1").put("text", "Find coffee shops").put("final", true))
     live(AudioClient.latest, JSONObject().put("kind", "Tool").put("callId", "submit-u1").put("itemId", "u1").put("action", "submit")
       .put("text", "Find three nearby quiet coffee shops").put("args", "{}").put(LiveTalk.USER_INPUT_ID, "u1"))
@@ -185,8 +207,21 @@ fun main() {
     gate.complete(Unit)
     runBlocking { withTimeout(5_000) { while (delivery.submitted.isEmpty()) delay(10) } }
     val thread = "thread-${before + 1}"
+    check(runBlocking { opening.await() } == thread)
     check(delivery.threadsCreated == before + 1) { "one conversation for the wake call: ${delivery.threadsCreated - before}" }
     check(delivery.submitted.single().threadId == thread && talk.snapshot!!.threadId == thread) { "${delivery.submitted} ${talk.snapshot}" }
-    println("PASS wake conversation: a request before it exists waits for it; one conversation per wake call")
+    println("PASS wake conversation: a tap, first speech and a request share one creation")
+
+    talk.close()
+    val replaced = talk.beginWake(UUID.randomUUID().toString())!!
+    val late = CompletableDeferred<Unit>()
+    delivery.threadGate = late
+    val pending = scope.async { runCatching { talk.conversationForOpen(replaced) }.exceptionOrNull() }
+    talk.close()
+    val fresh = talk.beginWake(UUID.randomUUID().toString())!!
+    late.complete(Unit)
+    check((runBlocking { pending.await() } as AssistantException).code == "SESSION_CHANGED")
+    check(talk.snapshot!!.sessionId == fresh && talk.snapshot!!.threadId == null)
+    println("PASS wake card: late creation cannot open a replacement session")
   } finally { talk.close(); scope.cancel(); AudioClient.promotionAllowed = true; ScreenState.isUsable = true }
 }

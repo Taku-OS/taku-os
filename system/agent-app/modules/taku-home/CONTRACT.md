@@ -238,9 +238,11 @@ that already failed or disconnected is replaced. `TIMEOUT` means the call never 
 
 On success (`{"sessionId", "lockScreenMode"}`) the Agent opened a normal Live Talk session
 (`audio.session.open`, purpose `LIVE_TALK`, no `profileId`, so Taku Audio uses the user's Live
-provider) with `wake: <wakeId>` on its first open only. Its conversation is new and is created at the user's
-first final words in the call, so a false wake or a call that never opens leaves none behind;
-`assistant/live-get` shows it as `threadId` once it exists. The chat does not open. Unlocked, the Live card opens expanded at
+provider) with `wake: <wakeId>` on its first open only. The first final user transcript or an explicit
+tap on the unlocked card creates the conversation. A greeting alone leaves no chat behind.
+`assistant/live-get` shows the resulting `threadId`. An explicit `assistant/live-open` with
+the active `sessionId` uses the same operation as the tap. Both wait for any creation in flight.
+If creation fails, the call continues and Retry reuses its session. Unlocked, the Live card opens expanded at
 the top of the screen over the current app, with the edge glow and the bottom voice light field;
 tapping the card's blank area or Open chat opens the chat in Live Talk, and the glow fades when
 the card folds or the call ends. Locked, it is a locked Live call with the locked card and nothing
