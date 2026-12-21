@@ -220,6 +220,11 @@ def check_secondary_user(device, pkg, case):
         response = device.provider('nativeContentWellbeing', {'packageName': pkg, 'action': 'evaluate'}, user=secondary)
         require(not response.get('ok') and response.get('code') == 'APP_NOT_ALLOWED',
                 'secondary provider ignored the owner revocation')
+        configure(blocked)
+        policy_changed = False
+        restored = device.budget(pkg, 'evaluate')
+        require(restored is not None and restored['revision'] == revision,
+                'secondary user could not read the same rule after the owner restored access')
         case['revocation'] = 'PASS'
     except Exception as error:
         case.update(status='FAIL', reason=str(error))
