@@ -422,15 +422,10 @@ class IslandPublisherService : Service() {
         .put("assistant", JSONObject().put("token", token).put("phase", if (listening) "listening" else if (poll?.working ?: state.working) "working" else "message")
           .put("suggestions", suggestions)
           .put("heightDp", if (listening) kotlin.math.ceil(68 + 27.9 * resources.configuration.fontScale).toInt().coerceIn(96, 340) else 300)))
-    // Taku Agent supplies its own capsule (AI animation plus "Building...") only while building an
-    // app; otherwise it has none.
-    if (state.buildingApp) payload.put("compact", JSONObject()
-      .put("a", when {
-        state.working -> JSONObject().put("type", "animation").put("name", "ai-working")
-        voice.listening && !holdStarting -> JSONObject().put("type", "animation").put("name", "ai-listening")
-        else -> JSONObject().put("type", "icon").put("pic", "taku")
-      })
-      .put("b", JSONObject().put("type", "text").put("text", short)))
+    // While an app builds or a task runs or waits for the user, the card folds into a capsule rather
+    // than vanishing, so the task keeps an entry at the top of the screen (tap to expand it again).
+    AssistantCapsule.payload(state.buildingApp, state.working, state.needsUser, voice.listening && !holdStarting,
+      zh = resources.configuration.locales[0].language == "zh")?.let { payload.put("compact", it) }
     // UTF-8, not String.length: leave ample headroom for CJK/emoji and structural overhead.
     while (payload.toString().toByteArray(Charsets.UTF_8).size > 8192 && payload.getJSONObject("expanded").getString("body").isNotEmpty()) {
       val text = payload.getJSONObject("expanded").getString("body")

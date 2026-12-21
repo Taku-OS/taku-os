@@ -42,6 +42,8 @@ test('call duration formats m:ss, mm:ss and h:mm:ss', () => {
 
 test('toast mapping maps actionable permission/key errors and transient failures', () => {
   assert.deepEqual(liveToastForError('MIC_PERMISSION_DENIED'), {key: 'liveErrPermission', action: 'audioSettings'});
+  assert.deepEqual(liveToastForError('FOREGROUND_REQUIRED'), {key: 'liveErrForeground', action: null});
+  assert.deepEqual(liveToastForError('RESOURCE_BUSY'), {key: 'liveErrBusy', action: null});
   assert.deepEqual(liveToastForError('PROVIDER_NOT_CONFIGURED', 'fal'), {key: 'liveFalKeyMissing', action: 'fal'});
   assert.deepEqual(liveToastForError('PROVIDER_AUTH_FAILED'), {key: 'liveErrAuth', action: 'audioSettings'});
   assert.deepEqual(liveToastForError('NETWORK_FAILED'), {key: 'liveErrNetwork', action: null});

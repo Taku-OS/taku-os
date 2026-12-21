@@ -16,6 +16,18 @@ test('invalid task links land on the readable task error without an ID', () => {
   }
 });
 
+test('Google sign-in keeps its account destination on cold and warm starts', () => {
+  for (const initial of [true, false]) {
+    const route = '/system-ai?section=taku';
+    const link = 'taku-agent://' + route;
+    assert.equal(open(link, initial), route);
+    assert.equal(open(link + '&from=connectors', initial), route + '&from=connectors');
+    assert.equal(open(link + '&from=other', initial), route);
+    assert.equal(open(link + '&from=connectors&from=other', initial), route);
+    assert.equal(open(link + '&section=account', initial), '/system-ai');
+  }
+});
+
 test('other assistant links keep their own destinations and validated parameters', () => {
   const threadId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const lease = `threadId=${threadId}&screenKey=task-1234567890abcdef1234&generation=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb`;

@@ -191,6 +191,17 @@ export function continuedSessionRoot(root: Json, continuationTaskId: string): Js
     request: {prompt: ''}, runtime: {}};
 }
 
+/**
+ * The root once the user closed [taskId]'s failed card: the gateway no longer shows that task. A
+ * root that already shows another task (published while the close was on its way) is kept.
+ */
+export function dismissedSessionRoot(root: Json, taskId: string): Json {
+  const shown = label(record(root.task).id);
+  if (shown && shown !== taskId) return root;
+  const {task: _task, request: _request, runtime: _runtime, ...rest} = root;
+  return rest;
+}
+
 /** Restore is a local draft operation. A newer draft must never be overwritten. */
 export function failedTaskDraft(failure: TaskFailure, currentDraft: string): string | null {
   if (!failure.prompt.trim()) return null;
@@ -490,12 +501,14 @@ export function projectSession(value: unknown): SessionView {
   // Keep a failed TaskBroker submission separate from native turn/message history.
   const running = Boolean(activeTurnId) || blocks.some(b => b.active) || queued;
   // The failure card is for a conversation that is idle on that failure. A running turn (e.g. after
-  // Continue) or a newer native turn that completed after the failed one supersedes it.
+  // Continue) or a newer native turn that has ended after the failed one supersedes it: completed,
+  // stopped or failed, that turn is now what the conversation stands on (TAKU-587: a stopped reply
+  // used to leave the old failure stuck above the composer for good).
   const nativeTurns = turns.filter(turn => !string(record(turn).id).startsWith('live-call:'));
   const failedTurnId = label(record(root.runtime).turnId), lastTurn = record(nativeTurns[nativeTurns.length - 1]);
   const failedTurnIndex = nativeTurns.findIndex(turn => label(record(turn).id) === failedTurnId);
   const superseded = failedTurnIndex >= 0 && failedTurnIndex < nativeTurns.length - 1
-    && itemStatus(lastTurn) === 'completed';
+    && ['completed', 'stopped', 'failed'].includes(itemStatus(lastTurn));
   const taskFailure: TaskFailure | null = !running && !superseded && id && label(task.id) && ['failed', 'needs_user'].includes(string(task.state)) ? {
     taskId: string(task.id), message: string(task.message), messageCode: string(task.messageCode),
     messageNotes: list(task.messageNotes).filter((note): note is string => typeof note === 'string'), prompt: taskPrompt, hasAttachments: request.hasAttachments === true,

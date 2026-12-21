@@ -15,7 +15,7 @@ import org.json.JSONObject
  */
 internal object TakuAccountUi {
     val ACTIONS = setOf(
-        "takuAccountRead", "takuAccountLogin", "takuAccountGoogle", "takuAccountCancel",
+        "takuAccountRead", "takuAccountLogin", "takuAccountSendCode", "takuAccountCodeLogin", "takuAccountGoogle", "takuAccountCancel",
         "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
     )
 
@@ -30,8 +30,10 @@ internal object TakuAccountUi {
                 if (password.isEmpty()) throw IOException("SECRET_EMPTY")
                 manager.loginWithPassword(input.getString("email"), password)
             }
+            "takuAccountSendCode" -> manager.sendEmailCode(input.getString("email"))
+            "takuAccountCodeLogin" -> manager.loginWithEmailCode(input.getString("email"), input.getString("code"))
             "takuAccountGoogle" -> {
-                val started = manager.startGoogleOAuth(null)
+                val started = manager.startGoogleOAuth(null, input.optBoolean("fromConnectors"))
                 try {
                     context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.parse(started.getString("authorizeUrl")))

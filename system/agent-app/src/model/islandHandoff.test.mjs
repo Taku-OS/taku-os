@@ -61,8 +61,11 @@ test('a send the session has not reported yet still hands off its conversation',
   assert.equal(handoffCandidate('thread-a', session(), 'thread-b'), null);
 });
 
-test('a conversation waiting on the user is not handed off', () => {
-  assert.equal(handoffCandidate('thread-a', session({activeTurnId: 'turn-2', running: true, questions: [{key: 'q'}]}), null), null);
+test('a pending question keeps its active turn reachable but cannot revive an idle thread', () => {
+  const questions = [{key: 'q'}];
+  assert.deepEqual(handoffCandidate('thread-a', session({activeTurnId: 'turn-2', running: true, questions}), null),
+    {threadId: 'thread-a', turnId: 'turn-2', taskId: '', knownTurnIds: null});
+  assert.equal(handoffCandidate('thread-a', session({questions}), null), null);
 });
 
 test('only the newest earlier turns are reported', () => {
