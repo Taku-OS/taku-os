@@ -43,6 +43,7 @@ fun main() {
         check(reopened.read(date).cards.single().note == journal.cards.single().note)
     } finally { folder.deleteRecursively() }
     summaryTests()
+    layerTests()
     println("PASS cutting, gaps, fuzzy search, journal replay and persistence")
 }
 
@@ -96,5 +97,50 @@ private fun summaryTests() {
         check(runCatching { SummaryFormat.parse(valid.put("title","太".repeat(15)),2) }.isFailure)
         check(runCatching { SummaryFormat.parse(valid.put("title","短").put("gist","一句。兩句。"),2) }.isFailure)
         println("PASS opt-in boundary, closure, citations, store cache, offline fallback, no repeated disclosure")
+    } finally { root.deleteRecursively() }
+}
+
+private fun layerTests() {
+    val root=Files.createTempDirectory("layers").toFile()
+    try {
+        val date=LocalDate.of(2026,12,21)
+        val layers=Layers(root.resolve("derived"))
+        val store=Store(root,Extracts,layers)
+        val start=date.start()
+        root.resolve("$date.json").writeText("""{"lines":[[$start,${start+2200},"今天不去開會",false]],"segments":[],"events":[]}""")
+        val old=store.read(date).lines.single()
+        check(old.model==null && old.audioState=="unknown" && old.segmentId==null)
+        val line=old.copy(segmentId="one",offsetMs=0,speech=true,model="model",modelVersion="1",audioState="available")
+        store.save(Journal(date,listOf(line)))
+        check(store.read(date).lines.single()==line)
+        val answer=org.json.JSONObject().put("text","今天不去開會。").put("confidence",0.94).put("kind","live")
+        fun result(l: Line)=AudioCorrection.validate(l,answer,"0".repeat(64),start+3000)
+        check(result(line.copy(speech=false))==null && result(line.copy(media=true))==null)
+        check(result(line.copy(offsetMs=1))==null && result(line.copy(audioState="deleted"))==null)
+        check(!Guard.accept(line.text,"今天去開會",2200,1.0))
+        check(!Guard.accept(line.text,"今天不去開會！明天決定",2200,1.0))
+        check(!Guard.accept("never go","nevergo",2200))
+        check(!Guard.accept(line.text,line.text,2200,0.89))
+        check(!Guard.accept("今天三點開會","今天五點開會",2200))
+        check(Guard.accept("今天嗯下午開會","今天下午開會。",2200))
+        check(!Guard.accept("計畫","計畫".repeat(50),150))
+        val value=checkNotNull(result(line))
+        layers.publish(line,value)
+        check(runCatching { layers.publish(line,value) }.isFailure)
+        layers.publish(line,Derived("今天不去開會？","text",start+3000,"v1",line.id,"text"))
+        check(store.search("？").single().index==0 && store.search("。").single().index==0)
+        store.save(Journal(date,listOf(line.copy(audioState="deleted"))))
+        val saved=store.read(date).lines.single()
+        check(saved.audioState=="deleted" && saved.text==old.text && saved.display==value)
+        check(saved.cleaned?.rawId==old.id && layers.read(line.copy(segmentId="other"),true)==null)
+        check(Cutting.gaps(listOf(Segment("one",1,2000,speech=true),Segment("two",6000,7000,speech=true)),
+            emptyList(),8000).isEmpty())
+        check(!AudioCorrection.payload("fixture").toString().contains(line.text))
+        val talk=Talk(listOf(line),false,Extracts.write(listOf(line)))
+        layers.clean(talk,start+1,start+3*MIN) { error("old") }
+        layers.clean(talk,start,start+MIN) { error("still open") }
+        layers.clean(talk,start,start+3*MIN) { org.json.JSONObject().put("17","invalid mapping") }
+        layers.clean(talk,start,start+4*MIN) { error("duplicate") }
+        println("PASS legacy raw, VAD, consent, rejection, immutable layers, search and eviction")
     } finally { root.deleteRecursively() }
 }

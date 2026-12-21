@@ -12,8 +12,25 @@ fun LocalDate.start() = atStartOfDay(ZoneId.systemDefault()).toInstant().toEpoch
 private val clock = DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.ROOT)
 fun Long.hm() = local().format(clock)
 
-data class Line(val start: Long, val end: Long, val text: String, val call: Boolean = false)
-data class Segment(val id: String, val start: Long, val end: Long, val call: Boolean = false)
+data class Line(val start: Long, val end: Long, val text: String, val call: Boolean = false,
+                val segmentId: String? = null, val offsetMs: Long? = null,
+                val model: String? = null, val modelVersion: String? = null,
+                val audioState: String = "unknown", val speech: Boolean = false,
+                val media: Boolean = false, val cleaned: Derived? = null, val corrected: Derived? = null, val modelMedia: Boolean=false) {
+    val id by lazy {
+        val data = "$start:$end:$call:$text".toByteArray()
+        java.math.BigInteger(1,java.security.MessageDigest.getInstance("SHA-256").digest(data))
+            .toString(16).padStart(64,'0')
+    }
+    val display get() = corrected ?: cleaned
+    val background get() = media || modelMedia
+    fun raw() = copy(cleaned=null,corrected=null)
+}
+data class Derived(val text: String, val model: String, val createdAt: Long, val prompt: String,
+                   val rawId: String, val kind: String, val audioHash: String? = null,
+                   val confidence: Double? = null)
+
+data class Segment(val id: String, val start: Long, val end: Long, val call: Boolean = false, val speech: Boolean=false)
 data class Event(val at: Long, val type: String)
 data class Gap(val start: Long, val end: Long, val reason: String)
 data class Note(val title: String, val gist: String, val citations: List<List<Int>>)
@@ -46,7 +63,17 @@ data class Journal(val date: LocalDate, val lines: List<Line> = emptyList(),
     fun merge(other: Journal): Journal {
         require(date == other.date)
         return Journal(date,
-            (other.lines + lines).distinctBy { it.start to it.call }.sortedBy { it.start },
+            (lines + other.lines).groupBy { it.id }.values.map { versions ->
+                // Legacy data can only be enriched by an exact source/time/text match.
+                val first = versions.first()
+                val latest = versions.last()
+                when {
+                    first.segmentId == null && latest.segmentId != null -> latest
+                    first.segmentId != null && latest.segmentId == first.segmentId ->
+                        first.copy(audioState=latest.audioState,media=first.media || latest.media,speech=first.speech || latest.speech)
+                    else -> first
+                }
+            }.sortedBy { it.start },
             (segments + other.segments).distinctBy { it.id }.sortedBy { it.start },
             (events + other.events).distinct().sortedBy { it.at }, writer)
     }
@@ -58,7 +85,7 @@ object Cutting {
         fun close() {
             if (group.isEmpty()) return
             val lines = group.toList()
-            val short = lines.size < 2 || lines.sumOf { it.text.count { c -> !c.isWhitespace() } } < 100
+            val short = lines.all { it.background } || lines.size < 2 || lines.sumOf { it.text.count { c -> !c.isWhitespace() } } < 100
             add(Talk(lines, short, writer.write(lines)))
             group.clear()
         }
@@ -94,9 +121,9 @@ object Cutting {
         // Segment boundaries can drift by a few samples. Never label the unsealed tail missing.
         var through = 0L
         for (s in segments.sortedBy { it.start }) {
-            if (through > 0 && s.start - through >= 1000 && result.none { it.start < s.start && it.end > through })
+            if (!s.speech && through > 0 && s.start - through >= 1000 && result.none { it.start < s.start && it.end > through })
                 result += Gap(through, s.start, "缺少錄音")
-            through = maxOf(through, s.end)
+            through = if (s.speech) 0 else maxOf(through, s.end)
         }
         return result.sortedBy { it.start }
     }
