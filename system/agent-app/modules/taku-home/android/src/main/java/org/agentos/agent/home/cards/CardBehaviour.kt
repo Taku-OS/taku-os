@@ -400,7 +400,7 @@ object CardBehaviour {
     }
   }
 
-  private val LABEL_CHOICE = Regex("""[$]\{\s*(/ui/[\w/-]+)\s*\?\s*'([^']+)'\s*:\s*'([^']+)'\s*}""")
+  private val LABEL_CHOICE = Regex("""[$]\{\s*(/ui/[\w/-]+)\s*\?\s*'([^']+)'\s*:\s*'([^']+)'\s*\}""")
 
   /** Tolerant fixes in place on a card or card content ({ui:{state},actions}); returns one note per fix. */
   fun repair(card: JSONObject): List<String> {
