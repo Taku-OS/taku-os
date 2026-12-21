@@ -53,6 +53,81 @@ the same original inputs as before. No names, speaker decisions or embeddings
 are added to those requests. Audio correction, if separately enabled, can
 still transmit voices. See [measured limits](../audio-engine/tests/speakers/RESULTS.md).
 
+### Pixel 9 acceptance, engine 8 and journal 4
+
+On 21 December 2026 the previous engine sealed the active span before
+replacement. Recording was restored through 开始录音 → 开始. On-device
+comparisons of complete raw rows, including metadata, and stored layer and
+summary files found no missing or changed entries. There were 1,391 raw
+lines, 1,371 with segment IDs, 440 with model provenance, 29 layer files
+and 20 summaries both before and after installation. No journal contents
+left the phone. Taku Live remained bound at the post-install checks.
+
+Over 1,216 s all 64 samples showed active, unsilenced speech-only capture.
+X-ASR reported 39 nonempty and four empty decodes. No configuration failures,
+decoder failures, drops or thermal deferrals were observed. The phone read
+`retention=cap`, with cloud audio, calls and speaker enrolment disabled.
+No voice samples were selected. The enrolment shortcut, unchecked selection
+list and confirmation prompt were verified on an isolated emulator with
+public audio. Fresh preferences returned cap and an explicit days → cap
+round trip restored the same value displayed on the listening sheet.
+
+### Pixel v8 and journal v4 rollback
+
+The exact displaced engine v7 and journal v3 binaries are
+`system/audio-engine/out/before8-audio.apk` and
+`system/audio-engine/out/before8-suiji.apk`. Use the same-code copies
+below on a phone that blocks downgrades. The version codes are 8 and 4
+and the version names are 0.7.0 and 0.3. Signer, alignment and payload
+checks passed. An isolated Android 36 emulator accepted both copies over
+v8/v4 and retained all 22 public fixture lines and the explicit cap policy.
+
+Use only for an approved rollback while unlocked and idle. Coordinate
+with other installers. Do not clear data. Journal v3 understands the raw
+provenance and text layers. Speaker settings require v4. If the owner
+enrolled after installation, ask whether to remove the profile before
+reverting. A package update does not erase private data.
+
+From the repository root, run in a shell that stops on errors. The
+install check reads Android's active session list before each replacement.
+
+```sh
+set -e
+pixel() { "$HOME/Library/Android/sdk/platform-tools/adb" -s 48020DLAQ006XF "$@"; }
+ready_for_install() {
+  pixel shell dumpsys trust | grep -q 'deviceLocked=0'
+  pixel shell 'dumpsys package | sed -n "/^Active install sessions:/,/^Finalized install sessions:/p"' |
+    awk '/^Active install sessions:/{a=1;next} /^Finalized install sessions:/{b=1;exit} NF{busy=1} END{exit !(a&&b&&!busy)}'
+}
+out=system/audio-engine/out
+uri=content://org.agentos.audio.open-access
+ready_for_install
+pixel install --no-incremental -r "$out/suiji-v3-code4.apk"
+ready_for_install
+pixel shell content call --uri "$uri" --method recording/stop
+pixel shell content call --uri "$uri" --method recording/status
+```
+
+Repeat the status read until enabled and finishing are both false to seal
+the current span. Keep the phone unlocked. If an install is blocked or
+fails after stopping, restart the existing engine through consent.
+
+```sh
+ready_for_install
+pixel install --no-incremental -r "$out/audio-v7-code8.apk"
+pixel shell content call --uri "$uri" --method recording/start
+```
+
+On the phone tap 开始录音 and then 开始. Confirm recording and speechOnly
+are true, silenced is false, and the explicit retention setting remains cap
+with enabled and calls false.
+
+```sh
+pixel shell content call --uri "$uri" --method recording/status
+pixel shell content call --uri content://org.agentos.suiji --method correction
+pixel shell 'dumpsys accessibility | sed -n "/Bound services:/,/Enabled services:/p" | grep -o "label=Taku Live"'
+```
+
 ## Version 3 with engine 7
 
 The Pixel v6 deployment and exact v5 rollback
