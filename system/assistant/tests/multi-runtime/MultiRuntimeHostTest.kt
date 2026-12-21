@@ -328,6 +328,32 @@ object MultiRuntimeHostTest {
                                 send(JSONObject().put("id",id).put("result",JSONObject().put("stopReason",text)))
                                 continue
                             }
+                            fun update(body: JSONObject) = send(JSONObject().put("jsonrpc", "2.0").put("method", "session/update")
+                                .put("params", JSONObject().put("sessionId", sid).put("update", body)))
+                            fun tool(kind: String, toolCallId: String, status: String) =
+                                update(JSONObject().put("sessionUpdate", kind).put("toolCallId", toolCallId).put("title", "device_info").put("status", status))
+                            if (text == "late-a") {
+                                // Task A starts a tool and settles (cancelled) before the tool reports back.
+                                tool("tool_call", "tc-late", "in_progress")
+                                send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "cancelled")))
+                                continue
+                            }
+                            if (text == "late-b") {
+                                // Task B, same session: A's tool update and permission request arrive first, with no turn id.
+                                tool("tool_call_update", "tc-late", "completed")
+                                val opts = JSONArray().put(JSONObject().put("kind", "allow_once").put("optionId", "once"))
+                                send(JSONObject().put("method", "session/request_permission").put("id", 901).put("params", JSONObject()
+                                    .put("sessionId", sid).put("toolCall", JSONObject().put("toolCallId", "tc-late")).put("options", opts)))
+                                val late = JSONObject(reader.readLine()).getJSONObject("result").getJSONObject("outcome")
+                                tool("tool_call", "tc-b", "in_progress")
+                                send(JSONObject().put("method", "session/request_permission").put("id", 902).put("params", JSONObject()
+                                    .put("sessionId", sid).put("toolCall", JSONObject().put("toolCallId", "tc-b")).put("options", opts)))
+                                val own = JSONObject(reader.readLine()).getJSONObject("result").getJSONObject("outcome")
+                                tool("tool_call_update", "tc-b", "completed")
+                                send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "end_turn")
+                                    .put("text", late.getString("outcome") + "/" + own.optString("optionId", own.getString("outcome")))))
+                                continue
+                            }
                             if (text.startsWith("mode-")) {
                                 val opts = JSONArray().put(JSONObject().put("kind","allow_always").put("optionId","persist"))
                                     .put(JSONObject().put("kind","allow_once").put("optionId","once"))
@@ -457,6 +483,16 @@ object MultiRuntimeHostTest {
                 check(result.outcome.task == if (reason == "cancelled") "cancelled" else "failed")
                 check(events.last().getJSONObject("params").getJSONObject("turn").getString("status") == result.outcome.event)
             }
+            // Cancel task A, start task B in the same session: A's late tool update and permission request stay out of B.
+            val lateA = ComposerInput.text("late-a")
+            check(runtime.runPrompt("thread-acp", sessionId, "turn-a", AcpPrompt(lateA, lateA, emptyList()), "full").outcome == TurnOutcome.STOPPED)
+            val lateB = ComposerInput.text("late-b")
+            val replyB = runtime.runPrompt("thread-acp", sessionId, "turn-b", AcpPrompt(lateB, lateB, emptyList()), "full")
+            check(replyB.text == "cancelled/once") { "A's permission request is refused, B's own is answered: ${replyB.text}" }
+            fun toolEvents(toolCallId: String) = events.map { it.getJSONObject("params") }
+                .filter { it.optJSONObject("item")?.optString("id") == toolCallId }
+            check(toolEvents("tc-late").map { it.getString("turnId") } == listOf("turn-a")) { "late update attributed: ${toolEvents("tc-late")}" }
+            check(toolEvents("tc-b").map { it.getString("turnId") } == listOf("turn-b", "turn-b"))
             check(run("mode-full").text == "once")
             check(run("mode-read","readOnly").text == "denied")
             check(run("mode-ask","ask").text == "once")

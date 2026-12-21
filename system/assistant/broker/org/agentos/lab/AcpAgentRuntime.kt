@@ -82,9 +82,33 @@ internal class AcpAgentRuntime(
         var messageStarted: Boolean = false,
         var reasoningStarted: Boolean = false,
         val textBuffer: StringBuilder = StringBuilder(),
+        /** Tool calls this turn announced or updated first. */
+        val toolCalls: MutableSet<String> = ConcurrentHashMap.newKeySet(),
     )
 
     private val activeTurns = ConcurrentHashMap<String, ActiveTurnContext>()
+
+    /**
+     * Tool calls of each session's settled turns, most recent [RETIRED_TOOL_CALLS] kept.
+     * ACP updates name their session but not their turn: one prompt per session and the settle
+     * barrier (the next prompt waits for the reply, or the transport is closed) keep text in
+     * order, and a tool update or permission request that still names an earlier turn's tool call
+     * is dropped or refused instead of landing in the current one.
+     */
+    private val retiredToolCalls = ConcurrentHashMap<String, MutableSet<String>>()
+
+    private fun retired(session: String, toolCallId: String): Boolean =
+        toolCallId.isNotEmpty() && retiredToolCalls[session]?.let { synchronized(it) { toolCallId in it } } == true
+
+    private fun retire(ctx: ActiveTurnContext) {
+        if (ctx.toolCalls.isEmpty()) return
+        val ids = retiredToolCalls.computeIfAbsent(ctx.remoteSessionId) {
+            java.util.Collections.newSetFromMap(object : LinkedHashMap<String, Boolean>() {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>) = size > RETIRED_TOOL_CALLS
+            })
+        }
+        synchronized(ids) { ids.addAll(ctx.toolCalls) }
+    }
 
     @Synchronized
     @Throws(Exception::class)
@@ -216,6 +240,8 @@ internal class AcpAgentRuntime(
             if (failure.cause is java.util.concurrent.TimeoutException) close()
             throw failure
         } finally {
+            // Retire first: an update for one of its tool calls is never taken for the next turn's.
+            retire(ctx)
             activeTurns.remove(remoteSessionId, ctx)
         }
     }
@@ -503,6 +529,9 @@ internal class AcpAgentRuntime(
             }
             "tool_call", "tool_call_update" -> {
                 val toolCallId = update.optString("toolCallId", "tool-${UUID.randomUUID()}")
+                // A late update from an earlier turn (a cancelled task's tool finishing) is not this turn's.
+                if (toolCallId !in ctx.toolCalls && retired(sessionId, toolCallId)) return
+                ctx.toolCalls += toolCallId
                 val title = update.optString("title", update.optString("kind", "tool"))
                 val status = update.optString("status", "in_progress")
                 val item = JSONObject()
@@ -525,7 +554,10 @@ internal class AcpAgentRuntime(
     private fun handleServerRequest(id: Any, method: String, params: JSONObject) {
         if (method == "session/request_permission") {
             val sessionId = params.optString("sessionId")
-            val ctx = activeTurns[sessionId]
+            val toolCallId = params.optJSONObject("toolCall")?.optString("toolCallId").orEmpty()
+            // A request for an earlier turn's tool call is refused, never shown or approved under the current turn.
+            val ctx = activeTurns[sessionId]?.takeIf { toolCallId in it.toolCalls || !retired(sessionId, toolCallId) }
+            if (toolCallId.isNotEmpty()) ctx?.toolCalls?.add(toolCallId)
             val options = params.optJSONArray("options") ?: JSONArray()
             val once = (0 until options.length()).mapNotNull { options.optJSONObject(it) }
                 .firstOrNull { it.optString("kind") == "allow_once" }?.optString("optionId").orEmpty()
@@ -689,5 +721,6 @@ internal class AcpAgentRuntime(
         private const val SESSION_TIMEOUT_MS = 20_000L
         private const val PROMPT_TIMEOUT_MS = 15 * 60 * 1000L
         private const val MAX_LINE_CHARS = 8 * 1024 * 1024
+        private const val RETIRED_TOOL_CALLS = 1024
     }
 }
