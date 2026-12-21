@@ -126,6 +126,32 @@ private const val SURF_METADATA_HANDLER = """
         }
         return installed;
       };
+      let selTimer = null;
+      let lastSelSent = '';
+      const reportSelection = () => {
+        const active = document.activeElement;
+        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) return;
+        const s = (window.getSelection ? window.getSelection().toString() : '').replace(/\s+/g, ' ').trim();
+        if (s.length < 3) {
+          if (!s) lastSelSent = '';
+          return;
+        }
+        if (s === lastSelSent) return;
+        lastSelSent = s;
+        try {
+          send(stringify({
+            type: 'selection',
+            selection: s.slice(0, 1200),
+            title: text(document.title),
+            url: location.href.slice(0, 1024),
+            token,
+          }));
+        } catch (_) {}
+      };
+      document.addEventListener('selectionchange', () => {
+        if (selTimer) clearTimeout(selTimer);
+        selTimer = setTimeout(reportSelection, 450);
+      });
       channel.addEventListener('message', async event => {
         let request;
         try { request = parse(event.data); } catch (_) { return; }

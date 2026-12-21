@@ -7,7 +7,10 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
+import android.graphics.Outline
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -22,10 +25,12 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
@@ -41,19 +46,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Action Recorder: preinstalled launcher app for recording, editing, testing, running, and
- * repairing Taku Shortcuts, styled strictly with Taku OS design foundations (`taku_colors.xml`,
- * Space Grotesk / Hanken Grotesk, `#F1F1F3` wall, `#FFFFFF` hairline-bordered cards, `#1B1B1B`
- * primary ink, and `#FF5A1F` Taku Orange recording accent).
+ * Taku Shortcuts: preinstalled launcher app for AI Sidekick, multi-app shortcuts, Flow Studio,
+ * and autonomous triggers, styled with Taku OS design foundations (`taku_colors.xml`,
+ * Space Grotesk / Hanken Grotesk, `#F1F1F3` wall, `#FFFFFF` hairline-bordered cards, `#161618`
+ * obsidian stage cards, and `#FF5A1F` Taku Orange Sidekick accent).
  */
 class ActionRecorderActivity : Activity() {
     companion object {
         const val ACTION_REVIEW_DRAFT = "org.taku.actionrecorder.ACTION_REVIEW_DRAFT"
         /** Permission-guarded alias; the launcher activity itself is open to every app. */
         const val REVIEW_ENTRY = "org.taku.actionrecorder.ReviewEntry"
+        private const val REQ_IMPORT_JSON_FILE = 4109
     }
 
     private enum class Screen { LIBRARY, COUNTDOWN, DELEGATE, RECORD, REVIEW }
+    private enum class LibraryTab { ALL, SIDEKICK, AUTO, ACTIVITY }
     private enum class RecordMode { RECORD, EXPLORE }
 
     private data class InspectedToken(
@@ -104,10 +111,12 @@ class ActionRecorderActivity : Activity() {
     }
 
     private var screen = Screen.LIBRARY
+    private var libraryTab = LibraryTab.ALL
     private var recordMode = RecordMode.RECORD
 
     // Library state (authoritative data comes from Broker; display selection stays in memory)
     private var initialLibraryLoaded: Boolean = false
+    private var sidekickState: JSONObject? = null
     private var shortcuts: List<JSONObject> = emptyList()
     private var triggers: List<JSONObject> = emptyList()
     private var drafts: List<JSONObject> = emptyList()
@@ -331,12 +340,13 @@ class ActionRecorderActivity : Activity() {
         activeRunStepView = null
         activeRunPreviewImage = null
         activeRunPreviewPlaceholder = null
+
         val header = row().apply { gravity = Gravity.CENTER_VERTICAL }
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titleCol.addView(style.displayTitle(getString(R.string.app_name), 28f))
+        titleCol.addView(style.displayTitle(getString(R.string.app_name), 30f))
         titleCol.addView(
-            style.metaText("Multi-app flows, AI steps & autonomous triggers")
-                .apply { setPadding(0, style.dp(4), 0, 0) },
+            style.metaText("AI Sidekick · Automations · Multi-app flows")
+                .apply { setPadding(0, style.dp(3), 0, 0) },
         )
         header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(12) })
         header.addView(
@@ -348,42 +358,212 @@ class ActionRecorderActivity : Activity() {
                 openNewShortcutChooser()
             },
         )
-        rootContainer.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(20) })
+        rootContainer.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(14) })
 
-        // Active / latest run receipt card with explicit section context
-        activeRunReceipt?.let { receipt ->
-            val st = receipt.optString("status")
-            val isRunning = st !in setOf("succeeded", "failed", "cancelled")
-            rootContainer.addView(
-                style.sectionLabel(if (isRunning) "Running now" else "Latest result"),
-                sectionParams(),
-            )
-            rootContainer.addView(buildRunStatusCard(receipt), cardParams())
-        }
+        // Hero Dark Obsidian AI Sidekick Stage Card
+        rootContainer.addView(buildSidekickModeCard(), cardParams())
 
-        // Saved Shortcuts
-        if (initialLibraryLoaded) {
-            rootContainer.addView(style.sectionLabel("Shortcuts · ${shortcuts.size}"), sectionParams())
-            if (shortcuts.isEmpty()) {
-                val emptyCard = style.card()
-                emptyCard.addView(style.titleText("No shortcuts yet", 16f))
-                emptyCard.addView(
-                    style.metaText("Tap + to open an installed app on a background screen and record its steps.")
-                        .apply { setPadding(0, style.dp(4), 0, 0) },
+        // Clean 4-tab segmented pill navigation
+        rootContainer.addView(buildLibraryTabStrip(), LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = style.dp(2)
+            bottomMargin = style.dp(12)
+        })
+
+        // Active / latest run receipt card always surfaces cleanly on All & Activity tabs
+        if (libraryTab == LibraryTab.ALL || libraryTab == LibraryTab.ACTIVITY) {
+            activeRunReceipt?.let { receipt ->
+                val st = receipt.optString("status")
+                val isRunning = st !in setOf("succeeded", "failed", "cancelled")
+                rootContainer.addView(
+                    style.sectionLabel(if (isRunning) "Running now" else "Latest result"),
+                    sectionParams(),
                 )
-                rootContainer.addView(emptyCard, cardParams())
-            } else {
-                for (item in shortcuts) {
-                    rootContainer.addView(buildShortcutCard(item), cardParams())
-                }
+                rootContainer.addView(buildRunStatusCard(receipt), cardParams())
             }
         }
 
-        // Autonomous Triggers section (hairline-divided card)
+        when (libraryTab) {
+            LibraryTab.ALL -> renderLibraryAllTab()
+            LibraryTab.SIDEKICK -> renderLibrarySidekickTab()
+            LibraryTab.AUTO -> renderLibraryAutoTab()
+            LibraryTab.ACTIVITY -> renderLibraryActivityTab()
+        }
+    }
+
+    private fun buildLibraryTabStrip(): LinearLayout {
+        val strip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = style.shape(android.graphics.Color.parseColor("#E8E6E0"), 14)
+            val p = style.dp(4)
+            setPadding(p, p, p, p)
+        }
+        val sidekickCount = shortcuts.count { it.optJSONObject("sidekick")?.optBoolean("enabled", false) == true }
+        val autoCount = triggers.size + drafts.size
+        val tabs = listOf(
+            LibraryTab.ALL to "All",
+            LibraryTab.SIDEKICK to if (sidekickCount > 0) "Sidekick · $sidekickCount" else "Sidekick",
+            LibraryTab.AUTO to if (autoCount > 0) "Auto · $autoCount" else "Auto",
+            LibraryTab.ACTIVITY to "Activity",
+        )
+        for ((tab, label) in tabs) {
+            val active = libraryTab == tab
+            strip.addView(
+                TextView(this).apply {
+                    text = label
+                    textSize = 12.5f
+                    typeface = if (active) style.medium else style.body
+                    setTextColor(if (active) style.ink else style.muted)
+                    gravity = Gravity.CENTER
+                    setSingleLine(true)
+                    ellipsize = TextUtils.TruncateAt.END
+                    background = if (active) style.shape(style.surface, 10) else null
+                    setPadding(style.dp(6), style.dp(8), style.dp(6), style.dp(8))
+                    setOnClickListener {
+                        if (libraryTab != tab) {
+                            libraryTab = tab
+                            render()
+                        }
+                    }
+                },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
+        }
+        return strip
+    }
+
+    private fun renderLibraryAllTab() {
+        if (!initialLibraryLoaded) return
+        val sidekickList = shortcuts.filter { it.optJSONObject("sidekick")?.optBoolean("enabled", false) == true }
+        val regularList = shortcuts.filter { it.optJSONObject("sidekick")?.optBoolean("enabled", false) != true }
+
+        if (shortcuts.isEmpty()) {
+            val emptyCard = style.card()
+            emptyCard.addView(style.titleText("No shortcuts yet", 17f))
+            emptyCard.addView(
+                style.metaText("Import a Sidekick JSON file, browse starter templates, or tap + to record a new shortcut.")
+                    .apply { setPadding(0, style.dp(4), 0, style.dp(12)) },
+            )
+            val btnRow = row()
+            btnRow.addView(buildSecondaryChipButton("Import JSON file") { openImportJsonFilePicker() })
+            btnRow.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(style.dp(8), 1) })
+            btnRow.addView(buildSecondaryChipButton("Browse templates") { openTemplateGallery() })
+            emptyCard.addView(btnRow)
+            rootContainer.addView(emptyCard, cardParams())
+            return
+        }
+
+        if (sidekickList.isNotEmpty()) {
+            rootContainer.addView(style.sectionLabel("AI Sidekick · ${sidekickList.size}"), sectionParams())
+            for (item in sidekickList) {
+                rootContainer.addView(buildShortcutCard(item), cardParams())
+            }
+        }
+        if (regularList.isNotEmpty()) {
+            rootContainer.addView(style.sectionLabel("Shortcuts · ${regularList.size}"), sectionParams())
+            for (item in regularList) {
+                rootContainer.addView(buildShortcutCard(item), cardParams())
+            }
+        }
+        if (drafts.isNotEmpty()) {
+            val draftHint = style.card(paddingDp = 14)
+            val dRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(style.titleText("${drafts.size} draft${if (drafts.size == 1) "" else "s"} in progress", 15f))
+            col.addView(style.metaText("Open Auto tab to review or continue editing"))
+            dRow.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            dRow.addView(buildSecondaryChipButton("Review") {
+                libraryTab = LibraryTab.AUTO
+                render()
+            })
+            draftHint.addView(dRow)
+            rootContainer.addView(draftHint, cardParams())
+        }
+    }
+
+    private fun renderLibrarySidekickTab() {
+        val sk = sidekickState
+        val enabled = sk?.optBoolean("enabled", false) == true
+        val watching = sk?.optBoolean("watching", false) == true
+        val activeApp = sk?.optString("activeAppLabel").orEmpty().ifBlank { sk?.optString("activePackage").orEmpty() }
+        val activeScreen = sk?.optString("activeScreen").orEmpty()
+        val lastSelection = sk?.optString("lastSelection").orEmpty()
+
+        // Live Context Status Card
+        val liveCard = style.card()
+        val liveHead = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        liveHead.addView(
+            style.dot(if (enabled && watching) style.brand else style.subtle, 8),
+            LinearLayout.LayoutParams(style.dp(8), style.dp(8)).apply { marginEnd = style.dp(8) },
+        )
+        liveHead.addView(style.titleText("Live Context", 16f), LinearLayout.LayoutParams(0, -2, 1f))
+        liveHead.addView(
+            style.pillBadge(
+                if (enabled && watching) "Watching" else if (enabled) "Standby" else "Off",
+                if (enabled) android.graphics.Color.parseColor("#FFF0EA") else style.control,
+                if (enabled) style.brand else style.muted,
+            ),
+        )
+        liveCard.addView(liveHead)
+        val liveDetail = when {
+            !enabled -> "Turn on AI Sidekick above to show the right-edge Quick Action Bar as you use apps."
+            activeApp.isNotEmpty() -> buildString {
+                append("Last observed: ").append(activeApp)
+                if (activeScreen.isNotEmpty() && activeScreen != activeApp) append(" · ").append(activeScreen)
+            }
+            else -> "Open any supported app (such as Moon+ Reader) to see its quick actions on the right edge."
+        }
+        liveCard.addView(style.metaText(liveDetail).apply { setPadding(0, style.dp(6), 0, 0) })
+        if (lastSelection.isNotEmpty()) {
+            val quoteBox = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = style.shape(style.wall, 12, style.border)
+                setPadding(style.dp(10), style.dp(8), style.dp(10), style.dp(8))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = style.dp(10) }
+            }
+            quoteBox.addView(View(this).apply {
+                background = style.shape(style.brand, 4)
+                layoutParams = LinearLayout.LayoutParams(style.dp(3), -1).apply { marginEnd = style.dp(8) }
+            })
+            quoteBox.addView(
+                style.bodyText("“$lastSelection”", 13.5f, style.ink).apply {
+                    maxLines = 2
+                    ellipsize = TextUtils.TruncateAt.END
+                },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
+            liveCard.addView(quoteBox)
+        }
+        rootContainer.addView(liveCard, cardParams())
+
+        val sidekickShortcuts = shortcuts.filter { it.optJSONObject("sidekick")?.optBoolean("enabled", false) == true }
+        rootContainer.addView(style.sectionLabel("Sidekick Capabilities · ${sidekickShortcuts.size}"), sectionParams())
+        if (sidekickShortcuts.isEmpty()) {
+            val starterCard = style.card()
+            starterCard.addView(style.titleText("Add your first Sidekick capability", 16.5f))
+            starterCard.addView(
+                style.metaText("Import a Shortcut JSON file or load the Moon+ Reader → Taku Notebook template to get started.")
+                    .apply { setPadding(0, style.dp(4), 0, style.dp(12)) },
+            )
+            val actions = row()
+            actions.addView(buildSecondaryChipButton("Import .json file") { openImportJsonFilePicker() })
+            actions.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(style.dp(8), 1) })
+            actions.addView(buildSecondaryChipButton("Templates") { openTemplateGallery() })
+            starterCard.addView(actions)
+            rootContainer.addView(starterCard, cardParams())
+        } else {
+            for (item in sidekickShortcuts) {
+                rootContainer.addView(buildShortcutCard(item), cardParams())
+            }
+        }
+    }
+
+    private fun renderLibraryAutoTab() {
+        var anyContent = false
         if (triggers.isNotEmpty()) {
+            anyContent = true
             val trigHeader = row().apply { gravity = Gravity.CENTER_VERTICAL }
             trigHeader.addView(
-                style.sectionLabel("Automations · ${triggers.size}"),
+                style.sectionLabel("Autonomous Triggers · ${triggers.size}"),
                 LinearLayout.LayoutParams(0, -2, 1f),
             )
             trigHeader.addView(
@@ -396,7 +576,7 @@ class ActionRecorderActivity : Activity() {
             rootContainer.addView(
                 trigHeader,
                 LinearLayout.LayoutParams(-1, -2).apply {
-                    topMargin = style.dp(4)
+                    topMargin = style.dp(2)
                     bottomMargin = style.dp(2)
                 },
             )
@@ -416,8 +596,8 @@ class ActionRecorderActivity : Activity() {
             rootContainer.addView(trigCard, cardParams())
         }
 
-        // Drafts grouped in a single hairline-divided white card (matches Recent runs)
         if (drafts.isNotEmpty()) {
+            anyContent = true
             val draftsHeader = row().apply { gravity = Gravity.CENTER_VERTICAL }
             draftsHeader.addView(
                 style.sectionLabel("Drafts · ${drafts.size}"),
@@ -428,9 +608,7 @@ class ActionRecorderActivity : Activity() {
                     RecorderGlyph.TRASH,
                     "Clear all drafts",
                     RecorderStyle.IconTone.DANGER_GHOST,
-                ) {
-                    confirmClearAllDrafts()
-                },
+                ) { confirmClearAllDrafts() },
             )
             rootContainer.addView(
                 draftsHeader,
@@ -455,11 +633,24 @@ class ActionRecorderActivity : Activity() {
             rootContainer.addView(draftsCard, cardParams())
         }
 
-        // Recent runs grouped in a single white card with hairline dividers (Taku settings style)
+        if (!anyContent) {
+            val emptyCard = style.card()
+            emptyCard.addView(style.titleText("No schedules or drafts", 16.5f))
+            emptyCard.addView(
+                style.metaText("Add an interval, daily, or battery/Wi-Fi automation from any shortcut card, or start a new draft.")
+                    .apply { setPadding(0, style.dp(4), 0, 0) },
+            )
+            rootContainer.addView(emptyCard, cardParams())
+        }
+    }
+
+    private fun renderLibraryActivityTab() {
+        var anyContent = false
         if (recentRuns.isNotEmpty()) {
+            anyContent = true
             rootContainer.addView(style.sectionLabel("Recent runs"), sectionParams())
             val groupCard = style.card(paddingDp = 0)
-            val shown = recentRuns.take(8)
+            val shown = recentRuns.take(10)
             for ((idx, run) in shown.withIndex()) {
                 groupCard.addView(buildRecentRunRow(run))
                 if (idx < shown.lastIndex) {
@@ -474,6 +665,68 @@ class ActionRecorderActivity : Activity() {
             }
             rootContainer.addView(groupCard, cardParams())
         }
+
+        val recentEvents = jsonArrayToList(sidekickState?.optJSONArray("recentInteractions")).reversed().take(6)
+        if (recentEvents.isNotEmpty()) {
+            anyContent = true
+            rootContainer.addView(style.sectionLabel("Live Sidekick Feed"), sectionParams())
+            val feedCard = style.card(paddingDp = 0)
+            for ((idx, ev) in recentEvents.withIndex()) {
+                val r = row().apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(style.dp(16), style.dp(10), style.dp(16), style.dp(10))
+                }
+                val evType = ev.optString("type", "event")
+                val pkg = ev.optString("packageName").substringAfterLast('.')
+                val detail = ev.optString("selection").ifBlank { ev.optString("elementText") }.ifBlank { ev.optString("screenName") }
+                r.addView(
+                    style.pillBadge(evType, style.wall, style.ink),
+                    LinearLayout.LayoutParams(-2, -2).apply { marginEnd = style.dp(10) },
+                )
+                val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(style.bodyText(pkg.ifBlank { "App" }, 14f, style.ink))
+                if (detail.isNotEmpty()) {
+                    col.addView(style.metaText(detail).apply {
+                        setSingleLine(true)
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
+                r.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+                feedCard.addView(r)
+                if (idx < recentEvents.lastIndex) {
+                    feedCard.addView(
+                        style.hairline(),
+                        LinearLayout.LayoutParams(-1, style.dp(1)).apply {
+                            marginStart = style.dp(16)
+                            marginEnd = style.dp(16)
+                        },
+                    )
+                }
+            }
+            rootContainer.addView(feedCard, cardParams())
+        }
+
+        if (!anyContent) {
+            val emptyCard = style.card()
+            emptyCard.addView(style.titleText("No recent activity", 16.5f))
+            emptyCard.addView(
+                style.metaText("Shortcut runs and live AI Sidekick observations will appear here.")
+                    .apply { setPadding(0, style.dp(4), 0, 0) },
+            )
+            rootContainer.addView(emptyCard, cardParams())
+        }
+    }
+
+    private fun buildSecondaryChipButton(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        textSize = 13f
+        typeface = style.medium
+        setTextColor(style.ink)
+        background = style.ripple(style.wall, 12, style.border)
+        setPadding(style.dp(12), style.dp(8), style.dp(12), style.dp(8))
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
     }
 
     private fun buildRunStatusCard(receipt: JSONObject): View {
@@ -754,128 +1007,450 @@ class ActionRecorderActivity : Activity() {
     }
 
     private fun buildShortcutCard(item: JSONObject): View {
-        val card = style.card()
+        val card = style.card(paddingDp = 16)
         val id = item.getString("shortcutId")
         val rev = item.getInt("revision")
         val title = item.getString("title")
         val appId = item.optString("appId")
         val effect = item.getString("effect")
         val modelAllowed = item.optBoolean("modelAllowed", false)
+        val sidekick = item.optJSONObject("sidekick")
+        val isSidekick = sidekick?.optBoolean("enabled", false) == true
 
+        // Top row: Real target app icon (with Sidekick corner badge) + Title/subtitle + Primary Play button
         val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(style.titleText(title, 18f), LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) })
+        val targetApp = resolveTargetAppInfo(item)
+
+        val headClickable = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            background = style.ripple(android.graphics.Color.TRANSPARENT, 12)
+            setOnClickListener { openShortcutJsonViewer(id, title) }
+        }
+        headClickable.addView(
+            buildShortcutIconBadge(targetApp.icon, isSidekick),
+            LinearLayout.LayoutParams(style.dp(44), style.dp(44)).apply { marginEnd = style.dp(12) },
+        )
+
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(style.titleText(title, 16.5f))
+        val subtitle = if (isSidekick) {
+            val trigCount = sidekick.optJSONArray("triggers")?.length() ?: 0
+            val trigSuffix = if (trigCount > 0) " · $trigCount trigger${if (trigCount == 1) "" else "s"}" else ""
+            "${targetApp.label}$trigSuffix"
+        } else {
+            "${targetApp.label.ifBlank { appId.ifBlank { "System & AI flow" } }} · rev $rev"
+        }
+        titleCol.addView(
+            style.metaText(subtitle).apply {
+                setPadding(0, style.dp(2), 0, 0)
+                setSingleLine(true)
+                ellipsize = TextUtils.TruncateAt.END
+            },
+        )
+        headClickable.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(headClickable, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) })
+
+        val hasDeclaredInputs = (item.optJSONArray("inputs")?.length() ?: 0) > 0
+        if (isSidekick) {
+            val launchIntent = targetApp.packageName.takeIf { it.isNotEmpty() }
+                ?.let { runCatching { packageManager.getLaunchIntentForPackage(it) }.getOrNull() }
+            if (launchIntent != null) {
+                head.addView(
+                    style.iconButton(
+                        RecorderGlyph.EXTERNAL,
+                        "Open ${targetApp.label}",
+                        RecorderStyle.IconTone.SUBTLE,
+                    ) {
+                        runCatching { startActivity(launchIntent) }
+                            .onFailure { showBanner("Could not open ${targetApp.label}", true) }
+                    },
+                )
+            }
+        } else {
+            val playBtn = style.iconButton(
+                RecorderGlyph.PLAY,
+                "${getString(R.string.run_shortcut)} $title",
+                RecorderStyle.IconTone.PRIMARY_INK,
+            ) {
+                promptAndRunShortcut(id, forcePromptInputs = false)
+            }
+            if (hasDeclaredInputs) {
+                playBtn.setOnLongClickListener {
+                    promptAndRunShortcut(id, forcePromptInputs = true)
+                    true
+                }
+            }
+            head.addView(playBtn)
+        }
+        card.addView(head)
+
+        // Readable inline trigger preview for Sidekick shortcuts
+        if (isSidekick) {
+            val previewText = summarizeSidekickTriggers(sidekick)
+            if (previewText.isNotEmpty()) {
+                val previewBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = style.ripple(style.wall, 10, style.border)
+                    setPadding(style.dp(10), style.dp(7), style.dp(10), style.dp(7))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { openShortcutJsonViewer(id, title) }
+                    layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = style.dp(10) }
+                }
+                previewBox.addView(
+                    style.metaText(previewText, style.ink).apply {
+                        textSize = 12.5f
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) },
+                )
+                previewBox.addView(
+                    TextView(this).apply {
+                        text = "JSON →"
+                        textSize = 11.5f
+                        typeface = style.medium
+                        setTextColor(style.brand)
+                    },
+                )
+                card.addView(previewBox)
+            }
+        }
+
+        // Compact scannable pill strip (Sidekick / Effect / Chat toggle)
+        val badgeRow = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, style.dp(10), 0, style.dp(12))
+        }
+        if (isSidekick) {
+            badgeRow.addView(
+                style.pillBadge("● Sidekick", android.graphics.Color.parseColor("#FFF0EA"), style.brand),
+                LinearLayout.LayoutParams(-2, -2).apply { marginEnd = style.dp(6) },
+            )
+        }
         val (effectBg, effectFg, effectLabel) = if (effect == "read") {
             Triple(style.sage, style.ink, "Read only")
         } else {
             Triple(style.peach, style.ink, "App input")
         }
-        head.addView(style.pillBadge(effectLabel, effectBg, effectFg))
-        card.addView(head)
-
-        val appDisplay = appId.ifBlank { "System & AI flow" }
-        card.addView(
-            style.metaText("$appDisplay · rev $rev").apply {
-                setPadding(0, style.dp(4), 0, style.dp(12))
-                setSingleLine(true)
-                ellipsize = TextUtils.TruncateAt.MIDDLE
-            },
+        badgeRow.addView(
+            style.pillBadge(effectLabel, effectBg, effectFg),
+            LinearLayout.LayoutParams(-2, -2).apply { marginEnd = style.dp(6) },
         )
-        card.addView(style.hairline(), LinearLayout.LayoutParams(-1, style.dp(1)))
-
-        val toggleRow = row().apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, style.dp(8), 0, style.dp(8))
-        }
-        val toggleLabel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        toggleLabel.addView(style.bodyText(getString(R.string.use_in_conversations), 15f))
-        toggleLabel.addView(style.metaText("Allow assistant turns to discover and run this shortcut"))
-        toggleRow.addView(toggleLabel, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(12) })
-        val modelSwitch = Switch(this).apply {
-            isChecked = modelAllowed
+        val chatPill = style.pillBadge(
+            if (modelAllowed) "In Chat · On" else "In Chat · Off",
+            if (modelAllowed) style.ink else style.wall,
+            if (modelAllowed) style.surface else style.muted,
+        ).apply {
             contentDescription = "${getString(R.string.use_in_conversations)} for $title"
-            minHeight = style.dp(48)
-            minWidth = style.dp(48)
-            thumbTintList = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(style.surface, style.surface),
-            )
-            trackTintList = ColorStateList(
-                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-                intArrayOf(style.ink, getColor(R.color.taku_content_300)),
-            )
-            setOnCheckedChangeListener { buttonView, isChecked ->
-                if (isChecked == modelAllowed) return@setOnCheckedChangeListener
-                if (isChecked) {
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (!modelAllowed) {
                     AlertDialog.Builder(this@ActionRecorderActivity)
                         .setTitle(getString(R.string.use_in_conversations))
                         .setMessage(getString(R.string.use_in_conversations_disclosure))
                         .setPositiveButton("Enable") { _, _ -> toggleModelAllowed(id, rev, true) }
-                        .setNegativeButton("Cancel") { _, _ -> buttonView.isChecked = false }
-                        .setOnCancelListener { buttonView.isChecked = false }
+                        .setNegativeButton("Cancel", null)
                         .show()
                 } else {
                     toggleModelAllowed(id, rev, false)
                 }
             }
         }
-        toggleRow.addView(modelSwitch)
-        card.addView(toggleRow)
+        badgeRow.addView(chatPill)
+        card.addView(badgeRow)
         card.addView(style.hairline(), LinearLayout.LayoutParams(-1, style.dp(1)))
 
         val actionBar = row().apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, style.dp(4), 0, 0)
+            setPadding(0, style.dp(2), 0, 0)
         }
+        actionBar.addView(
+            style.iconButton(RecorderGlyph.EYE, "View $title JSON", RecorderStyle.IconTone.GHOST) {
+                openShortcutJsonViewer(id, title)
+            },
+        )
         actionBar.addView(
             style.iconButton(RecorderGlyph.EDIT, "Edit $title", RecorderStyle.IconTone.GHOST) {
                 startRepairFromRun(id, rev, null)
             },
         )
-        actionBar.addView(
-            style.iconButton(RecorderGlyph.PAGE_CHECK, "Automate $title", RecorderStyle.IconTone.GHOST) {
-                promptAddTrigger(id, title, effect == "appInput")
-            },
-        )
+        if (!isSidekick) {
+            actionBar.addView(
+                style.iconButton(RecorderGlyph.PAGE_CHECK, "Automate $title", RecorderStyle.IconTone.GHOST) {
+                    promptAddTrigger(id, title, effect == "appInput")
+                },
+            )
+        }
         actionBar.addView(
             style.iconButton(RecorderGlyph.COPY, "Export $title JSON", RecorderStyle.IconTone.GHOST) {
                 exportShortcutToClipboard(id, title)
             },
         )
+        if (!isSidekick && hasDeclaredInputs) {
+            actionBar.addView(
+                style.iconButton(RecorderGlyph.TUNE, "Run $title with inputs", RecorderStyle.IconTone.GHOST) {
+                    promptAndRunShortcut(id, forcePromptInputs = true)
+                },
+            )
+        }
+        actionBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         actionBar.addView(
             style.iconButton(RecorderGlyph.TRASH, "Delete $title", RecorderStyle.IconTone.DANGER_GHOST) {
                 confirmDeleteShortcut(id, rev, title)
             },
         )
-        actionBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        val hasDeclaredInputs = (item.optJSONArray("inputs")?.length() ?: 0) > 0
-        if (hasDeclaredInputs) {
-            actionBar.addView(
-                style.iconButton(
-                    RecorderGlyph.TUNE,
-                    "Run $title with inputs",
-                    RecorderStyle.IconTone.SUBTLE,
-                ) {
-                    promptAndRunShortcut(id, forcePromptInputs = true)
-                },
-                LinearLayout.LayoutParams(style.dp(48), style.dp(48)).apply { marginEnd = style.dp(6) },
-            )
-        }
-        val playBtn = style.iconButton(
-            RecorderGlyph.PLAY,
-            "${getString(R.string.run_shortcut)} $title",
-            RecorderStyle.IconTone.PRIMARY_INK,
-        ) {
-            promptAndRunShortcut(id, forcePromptInputs = false)
-        }
-        if (hasDeclaredInputs) {
-            playBtn.setOnLongClickListener {
-                promptAndRunShortcut(id, forcePromptInputs = true)
-                true
-            }
-        }
-        actionBar.addView(playBtn)
         card.addView(actionBar)
         return card
+    }
+
+    private data class TargetAppInfo(val packageName: String, val label: String, val icon: Drawable?)
+
+    private fun resolveTargetAppInfo(item: JSONObject): TargetAppInfo {
+        val candidates = ArrayList<String>()
+        val sk = item.optJSONObject("sidekick")
+        val pkgs = sk?.optJSONArray("packages")
+        if (pkgs != null) {
+            for (i in 0 until pkgs.length()) {
+                val p = pkgs.optString(i).trim()
+                if (p.isNotEmpty() && p !in candidates) candidates.add(p)
+            }
+        }
+        val appPkg = item.optString("appId").substringBefore('/').trim()
+        if (appPkg.isNotEmpty() && appPkg !in candidates) candidates.add(appPkg)
+
+        for (pkg in candidates) {
+            try {
+                val info = packageManager.getApplicationInfo(pkg, 0)
+                val label = packageManager.getApplicationLabel(info)?.toString()?.trim().orEmpty()
+                    .ifEmpty { fallbackAppLabel(pkg) }
+                val icon = runCatching { packageManager.getApplicationIcon(info) }.getOrNull()
+                return TargetAppInfo(pkg, label, icon)
+            } catch (_: Exception) {
+            }
+        }
+        val firstPkg = candidates.firstOrNull().orEmpty()
+        return TargetAppInfo(
+            packageName = firstPkg,
+            label = if (firstPkg.isNotEmpty()) fallbackAppLabel(firstPkg) else "Any app",
+            icon = null,
+        )
+    }
+
+    private fun fallbackAppLabel(pkg: String): String = when {
+        pkg.contains("moonreader", ignoreCase = true) -> "Moon+ Reader"
+        pkg == "org.taku.surf" -> "Taku Surf"
+        else -> pkg.substringAfterLast('.').replaceFirstChar { it.uppercaseChar() }
+    }
+
+    private fun buildShortcutIconBadge(appIcon: Drawable?, isSidekick: Boolean): FrameLayout {
+        val wrap = FrameLayout(this)
+        if (appIcon != null) {
+            val iconSize = style.dp(42)
+            val radius = style.dp(12).toFloat()
+            val iv = ImageView(this).apply {
+                setImageDrawable(appIcon)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, radius)
+                    }
+                }
+                clipToOutline = true
+            }
+            wrap.addView(iv, FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER))
+            if (isSidekick) {
+                val dot = View(this).apply {
+                    background = style.shape(style.brand, 999, style.surface, 2)
+                }
+                wrap.addView(dot, FrameLayout.LayoutParams(style.dp(14), style.dp(14), Gravity.BOTTOM or Gravity.END))
+            }
+        } else {
+            val emblemGlyph = if (isSidekick) RecorderGlyph.AI else RecorderGlyph.STEPS
+            val emblemBg = if (isSidekick) android.graphics.Color.parseColor("#FFF0EA") else style.wall
+            val emblemTint = if (isSidekick) style.brand else style.ink
+            val emblem = ImageView(this).apply {
+                setImageResource(emblemGlyph.resource)
+                imageTintList = ColorStateList.valueOf(emblemTint)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                background = style.shape(emblemBg, 14)
+                val p = style.dp(10)
+                setPadding(p, p, p, p)
+            }
+            wrap.addView(emblem, FrameLayout.LayoutParams(style.dp(42), style.dp(42), Gravity.CENTER))
+        }
+        return wrap
+    }
+
+    private fun summarizeSidekickTriggers(sidekick: JSONObject?): String {
+        val trigs = sidekick?.optJSONArray("triggers") ?: return ""
+        if (trigs.length() == 0) return ""
+        val firstPrompt = trigs.optJSONObject(0)?.optString("prompt").orEmpty().trim()
+        val parts = ArrayList<String>()
+        for (i in 0 until trigs.length()) {
+            val t = trigs.optJSONObject(i) ?: continue
+            val ev = t.optString("event")
+            val sel = t.optJSONObject("selector")
+            val desc = when (ev) {
+                "text_selected" -> "On text select"
+                "click" -> {
+                    val rid = sel?.optString("resourceId").orEmpty().substringAfterLast('/')
+                    val txt = sel?.optString("text").orEmpty()
+                    when {
+                        rid == "colorTemplate" -> "Highlight color"
+                        rid == "okB" -> "Highlight OK"
+                        rid == "hb0" -> "Copy"
+                        txt.isNotEmpty() -> "Tap \"$txt\""
+                        rid.isNotEmpty() -> "Tap $rid"
+                        else -> "Tap"
+                    }
+                }
+                "screen_enter" -> "On screen open"
+                else -> ev
+            }
+            if (desc.isNotEmpty() && desc !in parts) parts.add(desc)
+        }
+        val trigStr = parts.joinToString(" · ")
+        return if (firstPrompt.isNotEmpty()) "$trigStr — $firstPrompt" else trigStr
+    }
+
+    private fun openShortcutJsonViewer(shortcutId: String, fallbackTitle: String) {
+        io.execute {
+            val res = client.getShortcut(shortcutId)
+            main.post {
+                if (res !is ShortcutClient.Result.Ok) {
+                    showBanner("Could not load shortcut JSON: ${(res as ShortcutClient.Result.Error).code}", true)
+                    return@post
+                }
+                val record = res.data
+                val def = record.optJSONObject("definition") ?: record
+                val title = def.optString("title", fallbackTitle)
+                val rev = record.optInt("revision", 1)
+                val sidekick = def.optJSONObject("sidekick")
+                val isSidekick = sidekick?.optBoolean("enabled", false) == true
+                val prettyJson = def.toString(2)
+                val targetApp = resolveTargetAppInfo(record)
+
+                val root = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(style.dp(18), style.dp(14), style.dp(18), style.dp(12))
+                }
+
+                // Header with real app icon + title + schema
+                val hdr = row().apply { gravity = Gravity.CENTER_VERTICAL }
+                hdr.addView(
+                    buildShortcutIconBadge(targetApp.icon, isSidekick),
+                    LinearLayout.LayoutParams(style.dp(44), style.dp(44)).apply { marginEnd = style.dp(12) },
+                )
+                val hdrCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                hdrCol.addView(style.titleText(title, 17f))
+                hdrCol.addView(
+                    style.metaText("${targetApp.label} · rev $rev · ${def.optString("schema", "taku.shortcut/1")}")
+                        .apply { setPadding(0, style.dp(2), 0, 0) },
+                )
+                hdr.addView(hdrCol, LinearLayout.LayoutParams(0, -2, 1f))
+                root.addView(hdr, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(12) })
+
+                // Human-readable Sidekick & Steps summary
+                val summaryCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = style.shape(style.wall, 12, style.border)
+                    setPadding(style.dp(12), style.dp(10), style.dp(12), style.dp(10))
+                }
+                if (isSidekick && sidekick != null) {
+                    val pkgs = sidekick.optJSONArray("packages")
+                    val pkgList = if (pkgs != null && pkgs.length() > 0) {
+                        (0 until pkgs.length()).joinToString(", ") { pkgs.optString(it) }
+                    } else targetApp.packageName.ifEmpty { "Any app" }
+                    summaryCard.addView(style.metaText("Target apps: $pkgList", style.ink))
+
+                    val trigDesc = summarizeSidekickTriggers(sidekick)
+                    if (trigDesc.isNotEmpty()) {
+                        summaryCard.addView(
+                            style.metaText("Triggers: $trigDesc", style.ink)
+                                .apply { setPadding(0, style.dp(4), 0, 0) },
+                        )
+                    }
+
+                    val ctx = sidekick.optJSONObject("contextInputs")
+                    if (ctx != null && ctx.length() > 0) {
+                        val bindings = ctx.keys().asSequence().map { k -> "$k ← ${ctx.optString(k)}" }.joinToString(", ")
+                        summaryCard.addView(
+                            style.metaText("Context: $bindings", style.muted)
+                                .apply { setPadding(0, style.dp(4), 0, 0) },
+                        )
+                    }
+                }
+                val stepsArr = def.optJSONArray("steps")
+                if (stepsArr != null && stepsArr.length() > 0) {
+                    val stepSummary = (0 until stepsArr.length()).mapNotNull { i ->
+                        val st = stepsArr.optJSONObject(i) ?: return@mapNotNull null
+                        val lbl = st.optString("label").ifBlank { st.optString("op") }
+                        "${i + 1}. ${st.optString("op")} ($lbl)"
+                    }.joinToString("  →  ")
+                    summaryCard.addView(
+                        style.metaText("Steps: $stepSummary", style.muted)
+                            .apply { setPadding(0, style.dp(4), 0, 0) },
+                    )
+                }
+                root.addView(summaryCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(12) })
+
+                // Section label for full JSON
+                val jsonHeader = row().apply { gravity = Gravity.CENTER_VERTICAL }
+                jsonHeader.addView(
+                    TextView(this).apply {
+                        text = "FULL SHORTCUT JSON"
+                        textSize = 11f
+                        letterSpacing = 0.08f
+                        typeface = style.medium
+                        setTextColor(style.subtle)
+                    },
+                    LinearLayout.LayoutParams(0, -2, 1f),
+                )
+                jsonHeader.addView(
+                    style.metaText("${prettyJson.toByteArray(Charsets.UTF_8).size} B"),
+                )
+                root.addView(jsonHeader, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(6) })
+
+                // Scrollable, selectable dark obsidian monospace code block
+                val codeView = TextView(this).apply {
+                    text = prettyJson
+                    typeface = Typeface.MONOSPACE
+                    textSize = 11.5f
+                    setTextColor(android.graphics.Color.parseColor("#F4F2EC"))
+                    setTextIsSelectable(true)
+                    setLineSpacing(style.dp(2).toFloat(), 1f)
+                    val p = style.dp(14)
+                    setPadding(p, p, p, p)
+                }
+                val hScroll = HorizontalScrollView(this).apply {
+                    background = style.shape(
+                        android.graphics.Color.parseColor("#161618"),
+                        14,
+                        android.graphics.Color.parseColor("#2E2E36"),
+                    )
+                    addView(codeView)
+                }
+                val vScroll = ScrollView(this).apply {
+                    addView(hScroll)
+                }
+                root.addView(vScroll, LinearLayout.LayoutParams(-1, style.dp(340)))
+
+                AlertDialog.Builder(this)
+                    .setView(root)
+                    .setPositiveButton("Copy JSON") { _, _ ->
+                        val cm = getSystemService(ClipboardManager::class.java)
+                        cm.setPrimaryClip(ClipData.newPlainText("Taku Shortcut JSON", prettyJson))
+                        showBanner("Copied full JSON for \"$title\"")
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }
+        }
     }
 
     private fun buildDraftRow(draft: JSONObject): View {
@@ -1087,8 +1662,8 @@ class ActionRecorderActivity : Activity() {
             optionRow(
                 RecorderGlyph.STEPS,
                 RecorderStyle.IconTone.SUBTLE,
-                "Start from template",
-                "Battery Guard, Memory AI Briefing, Focus Mode, Wallet Alert, Surf Digest.",
+                "Starter templates",
+                "Moon+ Reader Sidekick, Battery Guard, Memory AI Briefing, Focus Mode.",
             ) {
                 openTemplateGallery()
             },
@@ -1098,8 +1673,19 @@ class ActionRecorderActivity : Activity() {
             optionRow(
                 RecorderGlyph.COPY,
                 RecorderStyle.IconTone.SUBTLE,
-                "Import JSON",
-                "Paste a portable taku.shortcut/1 workflow or bundle.",
+                "Import JSON file",
+                "Pick a .json file to add AI Sidekick capabilities or workflows.",
+            ) {
+                openImportJsonFilePicker()
+            },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(10) },
+        )
+        container.addView(
+            optionRow(
+                RecorderGlyph.COPY,
+                RecorderStyle.IconTone.GHOST,
+                "Paste JSON",
+                "Paste a portable taku.shortcut/1 workflow or Sidekick bundle.",
             ) {
                 promptImportJson()
             },
@@ -1330,7 +1916,7 @@ class ActionRecorderActivity : Activity() {
         if (!Settings.canDrawOverlays(this)) {
             AlertDialog.Builder(this)
                 .setTitle("Allow recording overlay")
-                .setMessage("Allow Action Recorder to display over other apps so the blue edge glow and floating menu stay visible while you record.")
+                .setMessage("Allow Shortcuts to display over other apps so the edge glow and floating menu stay visible while you record.")
                 .setPositiveButton("Open settings") { _, _ ->
                     startActivity(
                         Intent(
@@ -2152,19 +2738,360 @@ class ActionRecorderActivity : Activity() {
         val triggersFuture = io.submit<ShortcutClient.Result> { client.listTriggers() }
         val draftsFuture = io.submit<ShortcutClient.Result> { client.listDrafts() }
         val runsFuture = io.submit<ShortcutClient.Result> { client.listRuns() }
+        val sidekickFuture = io.submit<ShortcutClient.Result> { client.sidekickStatus() }
         io.execute {
             val sRes = shortcutsFuture.get()
             val tRes = triggersFuture.get()
             val dRes = draftsFuture.get()
             val rRes = runsFuture.get()
+            val skRes = sidekickFuture.get()
             main.post {
                 if (sRes is ShortcutClient.Result.Ok) shortcuts = jsonArrayToList(sRes.data.optJSONArray("shortcuts"))
                 if (tRes is ShortcutClient.Result.Ok) triggers = jsonArrayToList(tRes.data.optJSONArray("triggers"))
                 if (dRes is ShortcutClient.Result.Ok) drafts = jsonArrayToList(dRes.data.optJSONArray("drafts"))
                 if (rRes is ShortcutClient.Result.Ok) recentRuns = jsonArrayToList(rRes.data.optJSONArray("runs"))
+                if (skRes is ShortcutClient.Result.Ok) sidekickState = skRes.data
                 if (sRes is ShortcutClient.Result.Error) showBanner("Could not load library: ${sRes.code}", true)
                 initialLibraryLoaded = true
                 render()
+            }
+        }
+    }
+
+    private fun buildSidekickModeCard(): LinearLayout {
+        val sk = sidekickState
+        val enabled = sk?.optBoolean("enabled", false) == true
+        val watching = sk?.optBoolean("watching", false) == true
+        val skCount = sk?.optInt("sidekickShortcutCount", 0) ?: 0
+        val activeApp = sk?.optString("activeAppLabel").orEmpty()
+
+        val darkBg = android.graphics.Color.parseColor("#161618")
+        val darkBorder = if (enabled) android.graphics.Color.parseColor("#4A2B1F") else android.graphics.Color.parseColor("#2B2B33")
+        val tileBg = android.graphics.Color.parseColor("#212127")
+        val tileBorder = android.graphics.Color.parseColor("#2F2F38")
+        val mutedLight = android.graphics.Color.parseColor("#A4A29C")
+        val warmOrange = android.graphics.Color.parseColor("#FF5A1F")
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = style.shape(darkBg, 22, darkBorder)
+            val p = style.dp(18)
+            setPadding(p, p, p, p)
+        }
+
+        // Top row: Active status pill + Switch
+        val topRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        val statusPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = style.shape(
+                if (enabled) android.graphics.Color.parseColor("#2C1D17") else tileBg,
+                999,
+                if (enabled) android.graphics.Color.parseColor("#592B1B") else tileBorder,
+            )
+            setPadding(style.dp(10), style.dp(5), style.dp(10), style.dp(5))
+        }
+        statusPill.addView(
+            style.dot(if (enabled) warmOrange else mutedLight, 7),
+            LinearLayout.LayoutParams(style.dp(7), style.dp(7)).apply { marginEnd = style.dp(6) },
+        )
+        statusPill.addView(
+            TextView(this).apply {
+                text = if (enabled && watching) "AI SIDEKICK · LIVE" else if (enabled) "AI SIDEKICK · ACTIVE" else "AI SIDEKICK · OFF"
+                textSize = 10.5f
+                letterSpacing = 0.08f
+                typeface = style.medium
+                setTextColor(if (enabled) android.graphics.Color.parseColor("#FF8A5C") else mutedLight)
+            },
+        )
+        topRow.addView(statusPill)
+        topRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+
+        val sw = Switch(this).apply {
+            isChecked = enabled
+            contentDescription = "Toggle AI Sidekick"
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(android.graphics.Color.WHITE, android.graphics.Color.parseColor("#D4D2CC")),
+            )
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(warmOrange, android.graphics.Color.parseColor("#35353F")),
+            )
+            setOnCheckedChangeListener { _, checked -> toggleSidekickMode(checked) }
+        }
+        topRow.addView(sw)
+        card.addView(topRow)
+
+        // Title & dynamic context subtitle
+        card.addView(
+            TextView(this).apply {
+                text = if (enabled) "Following along as you use apps" else "Context-aware quick actions"
+                textSize = 20f
+                typeface = style.heading
+                letterSpacing = -0.01f
+                setTextColor(android.graphics.Color.WHITE)
+                setPadding(0, style.dp(12), 0, style.dp(4))
+            },
+        )
+        val desc = when {
+            enabled && watching && activeApp.isNotEmpty() ->
+                "Right-edge Quick Action Bar active · Last seen: $activeApp"
+            enabled && watching ->
+                "Right-edge Quick Action Bar active · Watching foreground apps in real time"
+            enabled ->
+                "Sidekick enabled · Open a supported app to see quick actions"
+            else ->
+                "Reads foreground screen & highlights in real time to suggest shortcut actions"
+        }
+        card.addView(
+            TextView(this).apply {
+                text = desc
+                textSize = 13f
+                typeface = style.body
+                setTextColor(mutedLight)
+                setPadding(0, 0, 0, style.dp(14))
+            },
+        )
+
+        // 3 dark telemetry tiles (Taku AI visual language)
+        fun metricTile(label: String, value: String, accent: Boolean = false): LinearLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = style.shape(tileBg, 14, tileBorder)
+            setPadding(style.dp(12), style.dp(10), style.dp(12), style.dp(10))
+            addView(
+                TextView(this@ActionRecorderActivity).apply {
+                    text = label
+                    textSize = 9.5f
+                    letterSpacing = 0.08f
+                    typeface = style.medium
+                    setTextColor(mutedLight)
+                },
+            )
+            addView(
+                TextView(this@ActionRecorderActivity).apply {
+                    text = value
+                    textSize = 15f
+                    typeface = style.medium
+                    setTextColor(if (accent) android.graphics.Color.parseColor("#FF8A5C") else android.graphics.Color.WHITE)
+                    setPadding(0, style.dp(3), 0, 0)
+                },
+            )
+        }
+
+        val metricsRow = row()
+        metricsRow.addView(
+            metricTile("SIDEKICK", "$skCount ready", accent = enabled && skCount > 0),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) },
+        )
+        metricsRow.addView(
+            metricTile("SHORTCUTS", "${shortcuts.size}"),
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) },
+        )
+        metricsRow.addView(
+            metricTile("AUTO", "${triggers.size}"),
+            LinearLayout.LayoutParams(0, -2, 1f),
+        )
+        card.addView(metricsRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = style.dp(12) })
+
+        // Dark action pill row: Import file / Paste JSON / Templates
+        fun darkActionPill(label: String, primary: Boolean = false, onClick: () -> Unit): TextView = TextView(this).apply {
+            text = label
+            textSize = 12.5f
+            typeface = style.medium
+            gravity = Gravity.CENTER
+            setSingleLine(true)
+            setTextColor(if (primary) android.graphics.Color.WHITE else android.graphics.Color.parseColor("#E6E4DE"))
+            background = style.ripple(
+                if (primary) warmOrange else android.graphics.Color.parseColor("#282830"),
+                12,
+                if (primary) null else android.graphics.Color.parseColor("#3B3B47"),
+            )
+            setPadding(style.dp(10), style.dp(9), style.dp(10), style.dp(9))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+
+        val actionsRow = row()
+        actionsRow.addView(
+            darkActionPill("Import .json", primary = true) { openImportJsonFilePicker() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) },
+        )
+        actionsRow.addView(
+            darkActionPill("Paste JSON") { promptImportJson() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = style.dp(8) },
+        )
+        actionsRow.addView(
+            darkActionPill("Templates") { openTemplateGallery() },
+            LinearLayout.LayoutParams(0, -2, 1f),
+        )
+        card.addView(actionsRow)
+        return card
+    }
+
+    private fun toggleSidekickMode(enable: Boolean) {
+        if (enable && !Settings.canDrawOverlays(this)) {
+            showBanner("Allow overlay permission for Shortcuts to show the Sidekick Quick Action Bar.", true)
+            runCatching {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            }
+            refreshLibrary()
+            return
+        }
+        io.execute {
+            val res = client.setSidekickEnabled(enable)
+            main.post {
+                when (res) {
+                    is ShortcutClient.Result.Ok -> {
+                        sidekickState = res.data
+                        val intent = Intent(this, SidekickOverlayService::class.java).apply {
+                            action = if (enable) SidekickOverlayService.ACTION_START else SidekickOverlayService.ACTION_STOP
+                        }
+                        if (enable) startForegroundService(intent) else stopService(intent)
+                        showBanner(if (enable) "AI Sidekick active on right edge" else "AI Sidekick turned off")
+                        render()
+                    }
+                    is ShortcutClient.Result.Error -> {
+                        showBanner("Sidekick update failed: ${res.code}", true)
+                        refreshLibrary()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openImportJsonFilePicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
+        }
+        runCatching { startActivityForResult(intent, REQ_IMPORT_JSON_FILE) }
+            .onFailure { promptImportJson() }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_IMPORT_JSON_FILE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            io.execute {
+                val raw = try {
+                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }?.trim().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                if (raw.isEmpty()) {
+                    main.post { showBanner("Selected JSON file was empty", true) }
+                    return@execute
+                }
+                main.post { importRawShortcutJson(raw) }
+            }
+        }
+    }
+
+    private fun jsonContainsAppInputOrAutoRun(defObj: JSONObject): Pair<Boolean, Boolean> {
+        val sidekick = defObj.optJSONObject("sidekick")
+        var hasAutoRun = false
+        val trigs = sidekick?.optJSONArray("triggers")
+        if (trigs != null) {
+            for (i in 0 until trigs.length()) {
+                if (trigs.optJSONObject(i)?.optBoolean("autoRun", false) == true) {
+                    hasAutoRun = true
+                    break
+                }
+            }
+        }
+        fun stepsHaveAppInput(arr: JSONArray?): Boolean {
+            if (arr == null) return false
+            for (i in 0 until arr.length()) {
+                val st = arr.optJSONObject(i) ?: continue
+                val op = st.optString("op")
+                if (op in setOf("click", "scroll", "setText", "settingSet", "clipboardSet", "mediaControl")) return true
+                if (op == "httpFetch" && st.optString("method", "GET").uppercase() != "GET") return true
+                if (stepsHaveAppInput(st.optJSONArray("then")) ||
+                    stepsHaveAppInput(st.optJSONArray("else")) ||
+                    stepsHaveAppInput(st.optJSONArray("steps")) ||
+                    stepsHaveAppInput(st.optJSONArray("try")) ||
+                    stepsHaveAppInput(st.optJSONArray("catch"))
+                ) return true
+                val branches = st.optJSONArray("branches")
+                if (branches != null) {
+                    for (b in 0 until branches.length()) {
+                        if (stepsHaveAppInput(branches.optJSONArray(b))) return true
+                    }
+                }
+            }
+            return false
+        }
+        return stepsHaveAppInput(defObj.optJSONArray("steps")) to hasAutoRun
+    }
+
+    private fun importRawShortcutJson(raw: String) {
+        val parsed = try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            showBanner("Import failed: INVALID_ARGUMENT", true)
+            return
+        }
+        val defObj = parsed.optJSONObject("definition") ?: parsed
+        val hasSidekick = defObj.optJSONObject("sidekick")?.optBoolean("enabled", false) == true
+        val (hasAppInput, hasAutoRun) = jsonContainsAppInputOrAutoRun(defObj)
+
+        // Never silently save an imported JSON that performs app input or autoRun triggers:
+        // always open it as a draft in Flow Studio so the user reviews every step first.
+        if (!hasSidekick || hasAppInput || hasAutoRun) {
+            performShortcutImport(parsed, saveDirectly = false, reviewReason = if (hasAppInput || hasAutoRun) "Review imported steps and permissions before saving" else null)
+            return
+        }
+
+        val title = defObj.optString("title", "Imported Sidekick Shortcut")
+        val pkgs = defObj.optJSONObject("sidekick")?.optJSONArray("packages")
+        val appSummary = if (pkgs != null && pkgs.length() > 0) {
+            (0 until pkgs.length()).joinToString(", ") { pkgs.optString(it) }
+        } else {
+            defObj.optString("appId", "Matched apps")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Import Sidekick Shortcut?")
+            .setMessage("\"$title\"\nTarget apps: $appSummary\nRead-only interactive suggestion shortcut. Save directly or review its steps first?")
+            .setPositiveButton("Import & Save") { _, _ ->
+                performShortcutImport(parsed, saveDirectly = true, reviewReason = null)
+            }
+            .setNeutralButton("Review steps") { _, _ ->
+                performShortcutImport(parsed, saveDirectly = false, reviewReason = null)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun performShortcutImport(parsed: JSONObject, saveDirectly: Boolean, reviewReason: String?) {
+        io.execute {
+            val res = try {
+                if (parsed.has("definition")) {
+                    client.importShortcut(bundle = parsed, save = saveDirectly)
+                } else {
+                    client.importShortcut(definition = parsed, save = saveDirectly)
+                }
+            } catch (e: Exception) {
+                ShortcutClient.Result.Error("INVALID_ARGUMENT", e.message ?: "Invalid JSON")
+            }
+            main.post {
+                when (res) {
+                    is ShortcutClient.Result.Error -> showBanner("Import failed: ${res.code}", true)
+                    is ShortcutClient.Result.Ok -> {
+                        if (res.data.optString("importedAs") == "shortcut") {
+                            val title = res.data.optJSONObject("shortcut")?.optString("title").orEmpty()
+                            showBanner("Imported Sidekick shortcut: $title")
+                            refreshLibrary()
+                        } else {
+                            val draft = res.data.getJSONObject("draft")
+                            showBanner(reviewReason ?: "Imported shortcut into Flow Studio")
+                            loadDraftAndOpenReview(draft.getString("draftId"))
+                        }
+                    }
+                }
             }
         }
     }
@@ -4155,15 +5082,21 @@ class ActionRecorderActivity : Activity() {
                     .setItems(labels) { _, which ->
                         val tpl = list[which]
                         val def = tpl.getJSONObject("definition")
+                        val isSidekickTpl = def.optJSONObject("sidekick")?.optBoolean("enabled", false) == true
                         io.execute {
-                            val imp = client.importShortcut(definition = def, save = false)
+                            val imp = client.importShortcut(definition = def, save = isSidekickTpl)
                             main.post {
                                 when (imp) {
                                     is ShortcutClient.Result.Error -> showBanner("Import failed: ${imp.code}", true)
                                     is ShortcutClient.Result.Ok -> {
-                                        val draft = imp.data.getJSONObject("draft")
-                                        showBanner("Loaded template: ${tpl.optString("title")}")
-                                        loadDraftAndOpenReview(draft.getString("draftId"))
+                                        if (imp.data.optString("importedAs") == "shortcut") {
+                                            showBanner("Added Sidekick shortcut: ${tpl.optString("title")}")
+                                            refreshLibrary()
+                                        } else {
+                                            val draft = imp.data.getJSONObject("draft")
+                                            showBanner("Loaded template: ${tpl.optString("title")}")
+                                            loadDraftAndOpenReview(draft.getString("draftId"))
+                                        }
                                     }
                                 }
                             }
@@ -4191,28 +5124,7 @@ class ActionRecorderActivity : Activity() {
             .setPositiveButton("Import") { _, _ ->
                 val raw = input.text.toString().trim()
                 if (raw.isEmpty()) return@setPositiveButton
-                io.execute {
-                    val res = try {
-                        val parsed = JSONObject(raw)
-                        if (parsed.has("definition")) {
-                            client.importShortcut(bundle = parsed, save = false)
-                        } else {
-                            client.importShortcut(definition = parsed, save = false)
-                        }
-                    } catch (e: Exception) {
-                        ShortcutClient.Result.Error("INVALID_ARGUMENT", e.message ?: "Invalid JSON")
-                    }
-                    main.post {
-                        when (res) {
-                            is ShortcutClient.Result.Error -> showBanner("Import failed: ${res.code}", true)
-                            is ShortcutClient.Result.Ok -> {
-                                val draft = res.data.getJSONObject("draft")
-                                showBanner("Imported shortcut into Flow Studio")
-                                loadDraftAndOpenReview(draft.getString("draftId"))
-                            }
-                        }
-                    }
-                }
+                importRawShortcutJson(raw)
             }
             .setNegativeButton("Cancel", null)
             .show()

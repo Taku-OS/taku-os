@@ -5,6 +5,11 @@ import android.content.ContentValues;
 import android.database.sqlite.SQLiteException;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.system.ErrnoException;
@@ -254,6 +259,134 @@ public final class NotebookStore {
             String sourceLabel, String sourceUrl, long capturedAt, String sourceEvidence) throws IOException {
         return save(original, title, INBOX_ID, sourcePackage, sourceLabel, sourceUrl, capturedAt, true,
                 sourceEvidence);
+    }
+
+    /**
+     * Save a text note / highlighted passage (e.g. from AI Sidekick or a Taku Shortcut) into
+     * Notebook with a crisp rendered quote-card image so it participates natively in library,
+     * detail, search, and recall flows.
+     */
+    public Entry saveNote(String title, String body, String category, String sourcePackage,
+            String sourceLabel, String sourceUrl) throws IOException {
+        String cleanBody = body == null ? "" : body.trim();
+        if (cleanBody.isEmpty()) throw new IOException("INVALID_ARGUMENT");
+        if (cleanBody.length() > MAX_DESCRIPTION_LENGTH) {
+            cleanBody = cleanBody.substring(0, MAX_DESCRIPTION_LENGTH);
+        }
+        String resolvedTitle = label(title, MAX_TITLE_LENGTH,
+                cleanBody.length() > 64 ? cleanBody.substring(0, 64) + "…" : cleanBody);
+        String pkg = label(sourcePackage, 200, "");
+        String srcLabel = label(sourceLabel, 200, pkg.isEmpty() ? "Sidekick" : pkg);
+        String url = verifiedWebUrl(sourceUrl);
+        long now = System.currentTimeMillis();
+        String idSeed = "note:" + now + ":" + UUID.randomUUID() + ":" + resolvedTitle + ":" + cleanBody;
+        String id = hex(sha256().digest(idSeed.getBytes(StandardCharsets.UTF_8)));
+
+        final String finalBody = cleanBody;
+        return withCatalog(catalog -> {
+            File folder = new File(directory, id);
+            if (folder.exists()) clearFolder(folder);
+            File pending = Files.createTempDirectory(directory.toPath(), PENDING_PREFIX).toFile();
+            try {
+                SavedList list = resolveCategory(catalog,
+                        (category == null || category.trim().isEmpty()) ? INBOX_ID : category.trim());
+                File image = new File(pending, IMAGE);
+                MessageDigest digest = sha256();
+                long size = renderNoteCard(image, resolvedTitle, finalBody, srcLabel, digest);
+                Entry entry = new Entry(id, resolvedTitle, list.name,
+                        pkg, srcLabel, url, now, hex(digest.digest()), "image/png", size,
+                        finalBody, list.id, finalBody, now,
+                        true, false, url == null ? "" : SOURCE_LINKED, 0,
+                        ZoneId.systemDefault().getId(), false, "");
+                syncDirectory(pending);
+                Os.rename(pending.getPath(), folder.getPath());
+                syncDirectory(directory);
+                catalog.insertEntry(entry);
+                notifyEntryChanges(List.of(entry.id), true);
+                return entry;
+            } catch (ErrnoException e) {
+                throw new IOException("NOTEBOOK_COMMIT_FAILED", e);
+            } finally {
+                cleanFolder(pending);
+            }
+        });
+    }
+
+    private static long renderNoteCard(File dest, String title, String body, String sourceLabel,
+            MessageDigest digest) throws IOException {
+        int width = 720;
+        int height = 480;
+        Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bmp);
+        canvas.drawColor(Color.parseColor("#F6F4EE"));
+
+        Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
+        border.setColor(Color.parseColor("#FFFFFF"));
+        canvas.drawRoundRect(new RectF(28, 28, width - 28, height - 28), 28, 28, border);
+
+        Paint accent = new Paint(Paint.ANTI_ALIAS_FLAG);
+        accent.setColor(Color.parseColor("#FF5A1F"));
+        canvas.drawRoundRect(new RectF(56, 60, 64, 140), 4, 4, accent);
+
+        Paint meta = new Paint(Paint.ANTI_ALIAS_FLAG);
+        meta.setColor(Color.parseColor("#67645E"));
+        meta.setTextSize(22f);
+        meta.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        canvas.drawText(sourceLabel.toUpperCase(Locale.ROOT), 82, 86, meta);
+
+        Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        titlePaint.setColor(Color.parseColor("#18181B"));
+        titlePaint.setTextSize(30f);
+        titlePaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+        String shortTitle = title.length() > 36 ? title.substring(0, 35) + "…" : title;
+        canvas.drawText(shortTitle, 82, 130, titlePaint);
+
+        Paint bodyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bodyPaint.setColor(Color.parseColor("#2A2927"));
+        bodyPaint.setTextSize(26f);
+        float maxW = width - 120f;
+        float y = 192f;
+        int maxLines = 7;
+        int lines = 0;
+        String[] words = body.replace('\n', ' ').split("\\s+");
+        StringBuilder line = new StringBuilder();
+        for (String w : words) {
+            if (w.isEmpty()) continue;
+            String candidate = line.length() == 0 ? w : line + " " + w;
+            if (bodyPaint.measureText(candidate) > maxW && line.length() > 0) {
+                canvas.drawText(line.toString(), 60, y, bodyPaint);
+                y += 36f;
+                lines++;
+                line.setLength(0);
+                if (lines >= maxLines - 1) {
+                    line.append(w);
+                    break;
+                }
+                line.append(w);
+            } else {
+                line.setLength(0);
+                line.append(candidate);
+            }
+        }
+        if (line.length() > 0 && lines < maxLines) {
+            String last = line.toString();
+            while (bodyPaint.measureText(last) > maxW && last.length() > 4) {
+                last = last.substring(0, last.length() - 2) + "…";
+            }
+            canvas.drawText(last, 60, y, bodyPaint);
+        }
+
+        try (FileOutputStream out = new FileOutputStream(dest)) {
+            if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                throw new IOException("NOTEBOOK_IMAGE_ENCODE_FAILED");
+            }
+            out.getFD().sync();
+        } finally {
+            bmp.recycle();
+        }
+        byte[] bytes = Files.readAllBytes(dest.toPath());
+        digest.update(bytes);
+        return bytes.length;
     }
 
     private Entry save(Uri original, String title, String category, String sourcePackage,

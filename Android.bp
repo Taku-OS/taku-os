@@ -136,6 +136,8 @@ java_library {
         "system/assistant/assets/licenses/Kotlin-LICENSE.txt",
         "system/assistant/assets/licenses/Kotlin-NOTICE.txt",
         "system/assistant/assets/licenses/commonmark.txt",
+        "system/assistant/assets/shortcuts/templates/moon-reader-sidekick.json",
+        "system/assistant/assets/shortcuts/templates/taku-surf-sidekick.json",
     ],
     platform_apis: true,
     installable: true,

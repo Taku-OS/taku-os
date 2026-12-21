@@ -367,6 +367,107 @@ internal object ShortcutEngineOnDevice {
             false
         }
 
+        override fun saveNotebookNote(
+            title: String,
+            body: String,
+            category: String,
+            sourcePackage: String,
+            sourceLabel: String,
+            sourceUrl: String,
+            deadlineNanos: Long,
+        ): JSONObject {
+            val payload = JSONObject()
+                .put("title", title.take(280))
+                .put("text", body.take(4000))
+            if (category.isNotEmpty()) payload.put("category", category.take(80))
+            if (sourcePackage.isNotEmpty()) payload.put("sourcePackage", sourcePackage.take(200))
+            if (sourceLabel.isNotEmpty()) payload.put("sourceLabel", sourceLabel.take(200))
+            if (sourceUrl.isNotEmpty()) payload.put("sourceUrl", sourceUrl.take(512))
+            val out = command(
+                deadlineNanos,
+                "NOTEBOOK_UNAVAILABLE",
+                16384,
+                "/system/bin/content",
+                "call",
+                "--user",
+                OWNER_USER.toString(),
+                "--uri",
+                "content://org.agentos.notebook",
+                "--method",
+                "saveNote",
+                "--arg",
+                payload.toString(),
+            )
+            val parsed = MemoryBridge.contentResult(out)
+                ?: throw IOException("NOTEBOOK_UNAVAILABLE")
+            if (!parsed.optBoolean("ok", false)) {
+                throw IOException(parsed.optString("code", "NOTEBOOK_UNAVAILABLE"))
+            }
+            return parsed.optJSONObject("result") ?: JSONObject()
+        }
+
+        override fun resolveForegroundApp(): JSONObject? = try {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            val out = command(deadline, "UI_INSPECT_UNAVAILABLE", 16384, "/system/bin/sh", "-c", "dumpsys window | grep mCurrentFocus")
+            val match = Regex("([a-zA-Z0-9._]+)/([a-zA-Z0-9._\$]+)").find(out)
+            if (match != null) {
+                val pkg = match.groupValues[1]
+                val act = match.groupValues[2].substringAfterLast('.')
+                JSONObject().put("packageName", pkg).put("screenName", act)
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+
+        override fun resolveSidekickContext(
+            packageName: String,
+            eventType: String,
+            eventTsMs: Long,
+            minNoteTsMs: Long,
+        ): JSONObject? {
+            if (packageName != "com.flyersoft.moonreader" && packageName != "com.flyersoft.moonreaderp") {
+                return null
+            }
+            // On enforcing production ROMs, taku_broker runs without untrusted app_data_file read
+            // permission; canRead() fails closed cleanly and Moon+ Reader Copy falls back to clipboard.
+            val dbPath = "/data/data/$packageName/databases/mrbooks.db"
+            val dbFile = File(dbPath)
+            if (!dbFile.isFile || !dbFile.canRead()) return null
+            return try {
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                val out = command(
+                    deadline,
+                    "UI_INSPECT_UNAVAILABLE",
+                    16384,
+                    "/system/bin/sqlite3",
+                    "-readonly",
+                    "-json",
+                    dbPath,
+                    "SELECT book, original, time FROM notes WHERE length(trim(original)) > 0 ORDER BY _id DESC LIMIT 1;",
+                ).trim()
+                if (out.isEmpty() || !out.startsWith("[")) return null
+                val rows = org.json.JSONArray(out)
+                if (rows.length() == 0) return null
+                val row = rows.getJSONObject(0)
+                val book = row.optString("book", "").trim()
+                val passage = row.optString("original", "").trim()
+                val noteTimeMs: Long = row.optLong("time", 0L)
+                if (passage.isEmpty()) return null
+                if (eventType != "manual") {
+                    // Require a note strictly newer than any previously consumed highlight AND
+                    // committed right around this click (never reuse an older highlight from another page).
+                    if (noteTimeMs <= 0L || noteTimeMs <= minNoteTsMs) return null
+                    if (noteTimeMs < eventTsMs - 2_000L || noteTimeMs > System.currentTimeMillis() + 5_000L) return null
+                }
+                JSONObject()
+                    .put("selection", passage)
+                    .put("screenName", book.ifEmpty { "Moon+ Reader" })
+                    .put("ts", noteTimeMs)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         override fun readClipboard(deadlineNanos: Long): String {
             val out = try {
                 command(

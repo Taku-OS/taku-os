@@ -54,6 +54,11 @@ internal object ShortcutCommands {
         "shortcuts/clipboardSet",
         "shortcuts/delegate",
         "shortcuts/openThread",
+        "shortcuts/sidekick/status",
+        "shortcuts/sidekick/setEnabled",
+        "shortcuts/sidekick/respond",
+        "shortcuts/sidekick/run",
+        "shortcuts/sidekick/context",
     )
 
     private val RECORDING_METHODS = setOf(
@@ -133,8 +138,24 @@ internal object ShortcutCommands {
         val result = NativeClient.exchange(request)
         if (method == "recordings/preview") {
             launchRecorderPreview(context, result)
+        } else if (method == "shortcuts/sidekick/setEnabled") {
+            syncSidekickOverlay(context, result.optBoolean("enabled", false))
         }
         return result
+    }
+
+    private fun syncSidekickOverlay(context: Context, enabled: Boolean) {
+        val intent = Intent(
+            if (enabled) "org.taku.actionrecorder.SIDEKICK_START"
+            else "org.taku.actionrecorder.SIDEKICK_STOP",
+        ).setClassName(RECORDER_PACKAGE, "org.taku.actionrecorder.SidekickOverlayService")
+        runCatching {
+            if (enabled) {
+                context.startForegroundService(intent)
+            } else {
+                context.stopService(intent)
+            }
+        }
     }
 
     private fun delegateToAgent(context: Context, input: JSONObject): JSONObject {

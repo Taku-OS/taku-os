@@ -78,6 +78,9 @@ internal class ShortcutStore(
             .put("outputs", JSONArray(definition.outputNames))
             .put("effect", definition.effect.wire)
             .put("modelAllowed", modelAllowed)
+            .apply {
+                definition.sidekick?.let { put("sidekick", it.toJson()) }
+            }
             .put("createdAtMs", createdAtMs)
             .put("updatedAtMs", updatedAtMs)
 
@@ -443,6 +446,7 @@ internal class ShortcutStore(
     private val kvFile = File(rootDir, "kv.json")
     private val recordingsFile = File(rootDir, "active-recordings.json")
     private val keyFile = File(rootDir, "digest.key")
+    val sidekickStateFile: File = File(rootDir, "sidekick.json")
 
     init {
         ensureDirectory()
@@ -516,6 +520,10 @@ internal class ShortcutStore(
     }
 
     // ---- Library CRUD ----
+
+    fun listAllShortcuts(): List<ShortcutRecord> = synchronized(lock) {
+        shortcuts.values.sortedWith(compareByDescending<ShortcutRecord> { it.updatedAtMs }.thenBy { it.shortcutId })
+    }
 
     fun listShortcuts(cursor: String?, modelAllowedOnly: Boolean = false): Pair<List<ShortcutRecord>, String?> =
         synchronized(lock) {

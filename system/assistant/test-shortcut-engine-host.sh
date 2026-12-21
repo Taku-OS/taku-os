@@ -29,6 +29,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
   system/assistant/broker/org/agentos/lab/ShortcutMatcher.kt \
   system/assistant/broker/org/agentos/lab/AndroidUiAccess.kt \
   system/assistant/broker/org/agentos/lab/ShortcutStore.kt \
+  system/assistant/broker/org/agentos/lab/ShortcutSidekick.kt \
   system/assistant/broker/org/agentos/lab/ShortcutEngine.kt \
   system/assistant/broker/org/agentos/lab/ShortcutNetGuard.kt \
   system/assistant/broker/org/agentos/lab/PhoneVault.kt \
@@ -38,5 +39,5 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
   system/assistant/tests/shortcut-engine/org/agentos/lab/TaskBroker.java \
   system/assistant/tests/shortcut-engine/org/agentos/lab/ShortcutEngineTest.kt
 
-"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR" \
+"$JDK/bin/java" -Djava.io.tmpdir="$task_out" -cp "$task_out/classes:$PWD/system/assistant/assets:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR" \
   org.agentos.lab.ShortcutEngineTest | tee "$task_out/result.txt"

@@ -25,7 +25,53 @@ internal data class ShortcutDefinition(
     val normalizedComponent: String = "",
     val inputs: Map<String, InputSpec> = emptyMap(),
     val steps: List<Step>,
+    val sidekick: SidekickConfig? = null,
 ) {
+    data class SidekickTrigger(
+        val event: String, // "text_selected" | "click" | "text_changed" | "screen_enter" | "content_match"
+        val selector: Selector? = null,
+        val textContains: String? = null,
+        val minLength: Int = 1,
+        val prompt: String,
+        val confirmLabel: String = "Run",
+        val autoRun: Boolean = false,
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("event", event)
+            if (selector != null) put("selector", selector.toJson())
+            if (textContains != null) put("textContains", textContains)
+            if (minLength != 1) put("minLength", minLength)
+            put("prompt", prompt)
+            if (confirmLabel != "Run") put("confirmLabel", confirmLabel)
+            if (autoRun) put("autoRun", true)
+        }
+    }
+
+    data class SidekickConfig(
+        val enabled: Boolean = true,
+        val icon: String = "sparkles",
+        val shortLabel: String = "",
+        val packages: List<String> = emptyList(),
+        val screens: List<String> = emptyList(),
+        val triggers: List<SidekickTrigger> = emptyList(),
+        val contextInputs: Map<String, String> = emptyMap(),
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("enabled", enabled)
+            put("icon", icon)
+            if (shortLabel.isNotEmpty()) put("shortLabel", shortLabel)
+            if (packages.isNotEmpty()) put("packages", JSONArray(packages))
+            if (screens.isNotEmpty()) put("screens", JSONArray(screens))
+            if (triggers.isNotEmpty()) {
+                put("triggers", JSONArray().apply { triggers.forEach { put(it.toJson()) } })
+            }
+            if (contextInputs.isNotEmpty()) {
+                val mapObj = JSONObject()
+                for ((k, v) in contextInputs) mapObj.put(k, v)
+                put("contextInputs", mapObj)
+            }
+        }
+    }
     enum class Effect(val wire: String) {
         READ("read"),
         APP_INPUT("appInput"),
@@ -562,6 +608,22 @@ internal data class ShortcutDefinition(
             override val op: String = OP_NOTIFY
         }
 
+        data class NotebookSave(
+            override val id: String,
+            override val label: String? = null,
+            val title: String,
+            val body: String,
+            val category: String = "",
+            val sourcePackage: String = "",
+            val sourceLabel: String = "",
+            val sourceUrl: String = "",
+            val output: String? = null,
+            override val retry: RetryPolicy? = null,
+            override val onError: ErrorPolicy = ErrorPolicy.FAIL,
+        ) : Step() {
+            override val op: String = OP_NOTEBOOK_SAVE
+        }
+
         fun isAppInput(): Boolean = when (this) {
             is Click, is Scroll, is SetText, is SettingSet, is ClipboardSet, is MediaControl -> true
             is HttpFetch -> method != "GET"
@@ -578,7 +640,7 @@ internal data class ShortcutDefinition(
          * Shortcuts, whose steps are only known at run time.
          */
         fun needsConversationConfirmation(): Boolean = when (this) {
-            is HttpFetch, is Notify, is KvSet, is ClipboardGet, is CallShortcut -> true
+            is HttpFetch, is Notify, is NotebookSave, is KvSet, is ClipboardGet, is CallShortcut -> true
             is IfBranch -> thenSteps.any { it.needsConversationConfirmation() } || elseSteps.any { it.needsConversationConfirmation() }
             is RepeatLoop -> steps.any { it.needsConversationConfirmation() }
             is TryCatch -> trySteps.any { it.needsConversationConfirmation() } || catchSteps.any { it.needsConversationConfirmation() }
@@ -830,6 +892,15 @@ internal data class ShortcutDefinition(
                     obj.put("body", body)
                     obj.put("channel", channel)
                 }
+                is NotebookSave -> {
+                    obj.put("title", title)
+                    obj.put("body", body)
+                    if (category.isNotEmpty()) obj.put("category", category)
+                    if (sourcePackage.isNotEmpty()) obj.put("sourcePackage", sourcePackage)
+                    if (sourceLabel.isNotEmpty()) obj.put("sourceLabel", sourceLabel)
+                    if (sourceUrl.isNotEmpty()) obj.put("sourceUrl", sourceUrl)
+                    if (output != null) obj.put("output", output)
+                }
             }
             return obj
         }
@@ -870,6 +941,7 @@ internal data class ShortcutDefinition(
                         is Step.HttpFetch -> out.add(step.output)
                         is Step.MemorySearch -> out.add(step.output)
                         is Step.AiTransform -> out.add(step.output)
+                        is Step.NotebookSave -> if (step.output != null) out.add(step.output)
                         is Step.Return -> out.addAll(step.outputs.keys)
                         is Step.IfBranch -> {
                             collect(step.thenSteps)
@@ -970,6 +1042,7 @@ internal data class ShortcutDefinition(
             .put("title", title)
         if (appId.isNotEmpty()) obj.put("appId", appId)
         obj.put("inputs", inputsJson)
+        if (sidekick != null) obj.put("sidekick", sidekick.toJson())
         obj.put("steps", stepsJson)
         return obj
     }
@@ -1066,6 +1139,7 @@ internal data class ShortcutDefinition(
         const val OP_MEMORY_SEARCH = "memorySearch"
         const val OP_AI_TRANSFORM = "aiTransform"
         const val OP_NOTIFY = "notify"
+        const val OP_NOTEBOOK_SAVE = "notebookSave"
 
         const val MAX_STEPS = 64
         const val MAX_NESTING_DEPTH = 4
@@ -1100,7 +1174,20 @@ internal data class ShortcutDefinition(
 
         val MEDIA_ACTIONS = setOf("playPause", "next", "previous", "volumeUp", "volumeDown", "mute")
 
-        private val ROOT_KEYS = setOf("schema", "title", "appId", "inputs", "steps")
+        val SIDEKICK_ICONS = setOf(
+            "sparkles", "bookmark", "note", "translate", "search",
+            "share", "copy", "play", "bolt", "chat",
+        )
+        val SIDEKICK_EVENTS = setOf(
+            "text_selected", "click", "text_changed", "screen_enter", "content_match",
+        )
+        val SIDEKICK_CONTEXT_SOURCES = setOf(
+            "selection", "elementText", "screenName", "packageName", "sourceUrl", "clipboard", "treeSummary",
+        )
+
+        private val ROOT_KEYS = setOf("schema", "title", "appId", "inputs", "steps", "sidekick")
+        private val SIDEKICK_KEYS = setOf("enabled", "icon", "shortLabel", "packages", "screens", "triggers", "contextInputs")
+        private val SIDEKICK_TRIGGER_KEYS = setOf("event", "selector", "textContains", "minLength", "prompt", "confirmLabel", "autoRun")
         private val INPUT_SPEC_KEYS = setOf("type", "label", "default", "choices", "required")
         private val RETRY_KEYS = setOf("maxAttempts", "backoffMs")
         private val BASE_STEP_KEYS = setOf("id", "op", "label", "retry", "onError")
@@ -1136,6 +1223,7 @@ internal data class ShortcutDefinition(
         private val MEMORY_SEARCH_KEYS = BASE_STEP_KEYS + setOf("query", "limit", "output")
         private val AI_TRANSFORM_KEYS = BASE_STEP_KEYS + setOf("mode", "prompt", "choices", "fallbackTemplate", "output", "timeoutMs")
         private val NOTIFY_KEYS = BASE_STEP_KEYS + setOf("title", "body", "channel")
+        private val NOTEBOOK_SAVE_KEYS = BASE_STEP_KEYS + setOf("title", "body", "category", "sourcePackage", "sourceLabel", "sourceUrl", "output")
 
         @JvmStatic
         @Throws(IOException::class)
@@ -1239,6 +1327,10 @@ internal data class ShortcutDefinition(
                 insideParallel = false,
             )
 
+            val sidekick = if (obj.has("sidekick") && !obj.isNull("sidekick")) {
+                parseSidekickConfig(ShortcutJson.requireObject(obj, "sidekick"), inputs.keys)
+            } else null
+
             return ShortcutDefinition(
                 schema = SCHEMA,
                 title = title,
@@ -1247,6 +1339,93 @@ internal data class ShortcutDefinition(
                 normalizedComponent = normalizedComp,
                 inputs = inputs,
                 steps = steps,
+                sidekick = sidekick,
+            )
+        }
+
+        private fun parseSidekickConfig(obj: JSONObject, declaredInputs: Set<String>): SidekickConfig {
+            ShortcutJson.requireOnlyKeys(obj, SIDEKICK_KEYS)
+            val enabled = if (obj.has("enabled")) ShortcutJson.requireBoolean(obj, "enabled") else true
+            val icon = ShortcutJson.optionalString(obj, "icon") ?: "sparkles"
+            if (icon !in SIDEKICK_ICONS) throw IOException("INVALID_ARGUMENT")
+            val shortLabel = ShortcutJson.optionalString(obj, "shortLabel")?.let {
+                validateDisplayString(it, 24)
+            } ?: ""
+            val packages = if (obj.has("packages")) {
+                val arr = ShortcutJson.requireArray(obj, "packages")
+                if (arr.length() > 16) throw IOException("INVALID_ARGUMENT")
+                (0 until arr.length()).map { idx ->
+                    val p = (arr.get(idx) as? String)?.trim() ?: throw IOException("INVALID_ARGUMENT")
+                    if (!Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$").matches(p) || p.length > 128) {
+                        throw IOException("INVALID_ARGUMENT")
+                    }
+                    p
+                }
+            } else emptyList()
+            val screens = if (obj.has("screens")) {
+                val arr = ShortcutJson.requireArray(obj, "screens")
+                if (arr.length() > 16) throw IOException("INVALID_ARGUMENT")
+                (0 until arr.length()).map { idx ->
+                    val s = arr.get(idx) as? String ?: throw IOException("INVALID_ARGUMENT")
+                    validateDisplayString(s, 128)
+                }
+            } else emptyList()
+            val triggers = if (obj.has("triggers")) {
+                val arr = ShortcutJson.requireArray(obj, "triggers")
+                if (arr.length() > 8) throw IOException("INVALID_ARGUMENT")
+                (0 until arr.length()).map { idx ->
+                    val tObj = arr.get(idx) as? JSONObject ?: throw IOException("INVALID_ARGUMENT")
+                    ShortcutJson.requireOnlyKeys(tObj, SIDEKICK_TRIGGER_KEYS)
+                    val ev = ShortcutJson.requireString(tObj, "event")
+                    if (ev !in SIDEKICK_EVENTS) throw IOException("INVALID_ARGUMENT")
+                    val sel = if (tObj.has("selector") && !tObj.isNull("selector")) {
+                        parseSelector(ShortcutJson.requireObject(tObj, "selector"))
+                    } else null
+                    val textContains = ShortcutJson.optionalString(tObj, "textContains")?.let {
+                        validateDisplayString(it, 128)
+                    }
+                    val minLen = if (tObj.has("minLength")) {
+                        ShortcutJson.requireInt(tObj, "minLength").also {
+                            if (it < 1 || it > 500) throw IOException("INVALID_ARGUMENT")
+                        }
+                    } else 1
+                    val prompt = validateDisplayString(ShortcutJson.requireString(tObj, "prompt"), 160)
+                    val confirmLabel = ShortcutJson.optionalString(tObj, "confirmLabel")?.let {
+                        validateDisplayString(it, 32)
+                    } ?: "Run"
+                    val autoRun = if (tObj.has("autoRun")) ShortcutJson.requireBoolean(tObj, "autoRun") else false
+                    SidekickTrigger(
+                        event = ev,
+                        selector = sel,
+                        textContains = textContains,
+                        minLength = minLen,
+                        prompt = prompt,
+                        confirmLabel = confirmLabel,
+                        autoRun = autoRun,
+                    )
+                }
+            } else emptyList()
+            val contextInputs = LinkedHashMap<String, String>()
+            if (obj.has("contextInputs")) {
+                val mapObj = ShortcutJson.requireObject(obj, "contextInputs")
+                if (mapObj.length() > MAX_INPUTS) throw IOException("INVALID_ARGUMENT")
+                val ks = mapObj.keys()
+                while (ks.hasNext()) {
+                    val k = ks.next()
+                    if (k !in declaredInputs) throw IOException("INVALID_ARGUMENT")
+                    val v = ShortcutJson.requireString(mapObj, k)
+                    if (v !in SIDEKICK_CONTEXT_SOURCES) throw IOException("INVALID_ARGUMENT")
+                    contextInputs[k] = v
+                }
+            }
+            return SidekickConfig(
+                enabled = enabled,
+                icon = icon,
+                shortLabel = shortLabel,
+                packages = packages,
+                screens = screens,
+                triggers = triggers,
+                contextInputs = contextInputs,
             )
         }
 
@@ -1773,6 +1952,21 @@ internal data class ShortcutDefinition(
                     val channel = ShortcutJson.optionalString(obj, "channel") ?: "island"
                     if (channel !in setOf("island", "notification")) throw IOException("INVALID_ARGUMENT")
                     Step.Notify(id = id, label = label, title = nTitle, body = nBody, channel = channel, retry = retry, onError = onError)
+                }
+                OP_NOTEBOOK_SAVE -> {
+                    ShortcutJson.requireOnlyKeys(obj, NOTEBOOK_SAVE_KEYS)
+                    val nTitle = validateTemplateString(ShortcutJson.requireString(obj, "title"))
+                    val nBody = validateTemplateString(ShortcutJson.requireString(obj, "body"))
+                    val category = ShortcutJson.optionalString(obj, "category")?.let { validateTemplateString(it) } ?: ""
+                    val srcPkg = ShortcutJson.optionalString(obj, "sourcePackage")?.let { validateTemplateString(it) } ?: ""
+                    val srcLabel = ShortcutJson.optionalString(obj, "sourceLabel")?.let { validateTemplateString(it) } ?: ""
+                    val srcUrl = ShortcutJson.optionalString(obj, "sourceUrl")?.let { validateTemplateString(it) } ?: ""
+                    val output = ShortcutJson.optionalString(obj, "output")?.let { registerOutput(it) }
+                    Step.NotebookSave(
+                        id = id, label = label, title = nTitle, body = nBody,
+                        category = category, sourcePackage = srcPkg, sourceLabel = srcLabel,
+                        sourceUrl = srcUrl, output = output, retry = retry, onError = onError,
+                    )
                 }
                 else -> throw IOException("INVALID_ARGUMENT")
             }

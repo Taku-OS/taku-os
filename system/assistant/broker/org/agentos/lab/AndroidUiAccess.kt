@@ -1569,8 +1569,10 @@ object AndroidUiAccess {
     ) {
         val type = event.eventType
         if (type != AccessibilityEvent.TYPE_VIEW_CLICKED &&
+            type != AccessibilityEvent.TYPE_VIEW_LONG_CLICKED &&
             type != AccessibilityEvent.TYPE_VIEW_SCROLLED &&
             type != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED &&
+            type != AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED &&
             type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) return
@@ -1618,12 +1620,15 @@ object AndroidUiAccess {
                 val top = synchronized(state.uiLock) { topAppWindowOnDefaultDisplay(automation) } ?: return
                 val topPkg = top.root?.packageName?.toString() ?: return
                 if (topPkg != pkg) return
+                val cls = event.className?.toString().orEmpty()
+                val titleText = event.text.firstOrNull()?.toString()?.trim().orEmpty()
                 emit(
                     JSONObject()
                         .put("kind", "event")
                         .put("type", "window")
                         .put("packageName", pkg)
-                        .put("className", event.className?.toString() ?: "")
+                        .put("className", cls)
+                        .put("screenName", titleText.ifEmpty { cls.substringAfterLast('.') })
                         .put("ts", now),
                 )
             }
@@ -1748,6 +1753,49 @@ object AndroidUiAccess {
                         .put("packageName", pkg)
                         .put("label", label)
                         .put("autoSubmit", looksLikeSubmitField)
+                        .put("selector", selector)
+                        .put("ts", now),
+                )
+            }
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
+                val src = event.source
+                if (src != null && (src.isPassword || src.isAccessibilityDataSensitive)) return
+                val fullText = src?.text?.toString()?.takeIf { it.isNotEmpty() }
+                    ?: event.text.firstOrNull()?.toString()
+                    ?: return
+                val from = event.fromIndex
+                val to = event.toIndex
+                if (from < 0 || to <= from || to > fullText.length) return
+                val selected = fullText.substring(from, to).trim()
+                if (selected.isEmpty()) return
+                val screenName = event.contentDescription?.toString()?.trim().orEmpty().take(180)
+                val maybeUrl = if (event.text.size >= 2) event.text[1]?.toString()?.trim().orEmpty() else ""
+                val sourceUrl = if (maybeUrl.startsWith("http://") || maybeUrl.startsWith("https://")) {
+                    maybeUrl.take(1024)
+                } else ""
+                val payload = JSONObject()
+                    .put("kind", "event")
+                    .put("type", "text_selected")
+                    .put("packageName", pkg)
+                    .put("className", event.className?.toString().orEmpty())
+                    .put("resourceId", src?.viewIdResourceName.orEmpty())
+                    .put("text", selected.take(1024))
+                    .put("ts", now)
+                if (screenName.isNotEmpty()) payload.put("screenName", screenName)
+                if (sourceUrl.isNotEmpty()) payload.put("sourceUrl", sourceUrl)
+                emit(payload)
+            }
+            AccessibilityEvent.TYPE_VIEW_LONG_CLICKED -> {
+                val src = event.source ?: return
+                if (src.isPassword || src.isAccessibilityDataSensitive) return
+                val label = extractNodeLabel(src, event)
+                val selector = buildLiveSelector(src)
+                emit(
+                    JSONObject()
+                        .put("kind", "event")
+                        .put("type", "long_click")
+                        .put("packageName", pkg)
+                        .put("label", label)
                         .put("selector", selector)
                         .put("ts", now),
                 )

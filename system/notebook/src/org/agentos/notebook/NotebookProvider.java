@@ -198,7 +198,20 @@ public final class NotebookProvider extends ContentProvider {
                     break;
                 }
                 case "saveNote": {
-                    data = store.saveNote(input).toJson();
+                    // Plain notes keep their existing schema. Sidekick sends text for a quote card.
+                    if (!input.has("text")) {
+                        data = store.saveNote(input).toJson();
+                        break;
+                    }
+                    requireKeys(input, "title", "text", "category", "sourcePackage", "sourceLabel", "sourceUrl");
+                    String text = requireString(input, "text");
+                    String title = optionalString(input, "title");
+                    String category = optionalString(input, "category");
+                    String sourcePackage = optionalString(input, "sourcePackage");
+                    String sourceLabel = optionalString(input, "sourceLabel");
+                    String sourceUrl = optionalString(input, "sourceUrl");
+                    NotebookStore.Entry entry = store.saveNote(title, text, category, sourcePackage, sourceLabel, sourceUrl);
+                    data = entry.toJson();
                     break;
                 }
                 case "save": {

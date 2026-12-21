@@ -48,6 +48,7 @@ object ShortcutEngineTest {
         testVaultPlaceholdersOnlyFromTemplate()
         testVaultScrubberAndDisplayParsing()
         testHttpDestinationAddresses()
+        testAiSidekickMoonReaderToNotebook()
         println("ALL $passed SHORTCUT ENGINE TESTS PASSED")
     }
 
@@ -451,6 +452,37 @@ object ShortcutEngineTest {
         override fun postNotification(title: String, body: String, channel: String, deadlineNanos: Long): Boolean {
             notifications.add(title to body)
             return true
+        }
+
+        val savedNotes = mutableListOf<JSONObject>()
+        var sidekickContextProvider: ((String, String, Long, Long) -> JSONObject?)? = null
+
+        override fun resolveSidekickContext(
+            packageName: String,
+            eventType: String,
+            eventTsMs: Long,
+            minNoteTsMs: Long,
+        ): JSONObject? = sidekickContextProvider?.invoke(packageName, eventType, eventTsMs, minNoteTsMs)
+
+        override fun saveNotebookNote(
+            title: String,
+            body: String,
+            category: String,
+            sourcePackage: String,
+            sourceLabel: String,
+            sourceUrl: String,
+            deadlineNanos: Long,
+        ): JSONObject {
+            val entry = JSONObject()
+                .put("id", "nb_${savedNotes.size + 1}")
+                .put("title", title)
+                .put("body", body)
+                .put("category", category.ifBlank { "Reading" })
+                .put("sourcePackage", sourcePackage)
+                .put("sourceLabel", sourceLabel)
+                .put("sourceUrl", sourceUrl)
+            savedNotes.add(entry)
+            return entry
         }
 
         var clipboardError: String? = null
@@ -2845,4 +2877,253 @@ object ShortcutEngineTest {
                 dir.deleteRecursively()
             }
         }
+
+    // ---- Suite: AI Sidekick Mode (Moon+ Reader -> Taku Notebook) ----
+
+    private fun testAiSidekickMoonReaderToNotebook() = runTest("AI Sidekick: JSON import, Moon+ Reader highlight dedup, security gates, expiry, revision pinning, and context wipe") {
+        val dir = Files.createTempDirectory("taku-sidekick-test").toFile()
+        val env = FakeEnv()
+        val engine = ShortcutEngine(ShortcutStore(dir) { env.nowMs.get() }, env)
+        try {
+            // 1. Built-in Moon+ Reader Sidekick template is loaded from standalone JSON resource
+            val templates = engine.dispatch("shortcuts/templates", JSONObject()).getJSONArray("templates")
+            var moonTpl: JSONObject? = null
+            for (i in 0 until templates.length()) {
+                val t = templates.getJSONObject(i)
+                if (t.optString("templateId") == "tpl_moon_reader_sidekick") moonTpl = t
+            }
+            check(moonTpl != null, "Built-in tpl_moon_reader_sidekick template must exist")
+
+            // 2. Import read-only Moon+ Reader Sidekick JSON bundle with save=true
+            val bundle = JSONObject()
+                .put("schema", "taku.shortcut.bundle/1")
+                .put("definition", moonTpl!!.getJSONObject("definition"))
+            val imported = engine.dispatch("shortcuts/import", JSONObject().put("bundle", bundle).put("save", true))
+            val scId = imported.getJSONObject("shortcut").getString("shortcutId")
+            check(imported.getJSONObject("shortcut").optJSONObject("sidekick")?.optBoolean("enabled") == true, "Imported shortcut must expose sidekick summary")
+
+            // P1 #1: Importing autoRun + appInput with save=true must be rejected cleanly
+            val autoRunAppInputDef = JSONObject()
+                .put("schema", ShortcutDefinition.SCHEMA)
+                .put("title", "Auto App Click")
+                .put("appId", "org.taku.walletfixture/.MainActivity")
+                .put("inputs", JSONObject())
+                .put(
+                    "sidekick",
+                    JSONObject()
+                        .put("enabled", true)
+                        .put("icon", "bolt")
+                        .put("packages", JSONArray().put("org.taku.walletfixture"))
+                        .put(
+                            "triggers",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("event", "screen_enter")
+                                    .put("prompt", "Auto click?")
+                                    .put("autoRun", true),
+                            ),
+                        ),
+                )
+                .put(
+                    "steps",
+                    JSONArray()
+                        .put(JSONObject().put("id", "open").put("op", "launch"))
+                        .put(JSONObject().put("id", "tap").put("op", "click").put("selector", JSONObject().put("resourceId", "org.taku.walletfixture:id/refresh_balance")).put("timeoutMs", 2000)),
+                )
+            expectCode("APP_INPUT_CONFIRMATION_REQUIRED") {
+                engine.dispatch("shortcuts/import", JSONObject().put("definition", autoRunAppInputDef).put("save", true))
+            }
+            // Even if saved directly via shortcuts/save, autoRun on appInput MUST downgrade to confirmation card (0 silent actions!)
+            val savedAutoApp = engine.dispatch("shortcuts/save", JSONObject().put("definition", autoRunAppInputDef))
+            val autoAppId = savedAutoApp.getString("shortcutId")
+
+            // Invalid Sidekick JSON rejected cleanly
+            val badDef = JSONObject(moonTpl.getJSONObject("definition").toString())
+            badDef.getJSONObject("sidekick").put("icon", "invalid_icon_name")
+            expectCode("INVALID_ARGUMENT") {
+                engine.dispatch("shortcuts/save", JSONObject().put("definition", badDef))
+            }
+
+            // 3. Enable AI Sidekick mode
+            val enabledStatus = engine.dispatch("shortcuts/sidekick/setEnabled", JSONObject().put("enabled", true))
+            check(enabledStatus.getBoolean("enabled"), "Sidekick must be enabled")
+            check(enabledStatus.getInt("sidekickShortcutCount") == 2, "Must count 2 Sidekick shortcuts")
+
+            // P1 #1 verification: screen_enter for autoRun + appInput raises confirmation card instead of executing
+            val afterWalletEnter = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject().put("type", "window").put("packageName", "org.taku.walletfixture").put("screenName", "MainActivity"),
+            )
+            check(env.actionCount.get() == 0, "autoRun on appInput must NOT silently execute app input")
+            check(afterWalletEnter.optJSONObject("pendingSuggestion")?.optString("shortcutId") == autoAppId, "autoRun on appInput must downgrade to confirmation card")
+            engine.dispatch("shortcuts/delete", JSONObject().put("shortcutId", autoAppId).put("ifRevision", 1))
+
+            // 4. Open Moon+ Reader -> Quick Action Bar shows Moon+ Reader shortcut icon
+            val openMoon = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "window")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("screenName", "ActivityTxt")
+                    .put("appLabel", "Moon+ Reader"),
+            )
+            check(openMoon.getString("activePackage") == "com.flyersoft.moonreader", "Active package updated")
+            val matched = openMoon.getJSONArray("matchedShortcuts")
+            check(matched.length() == 1 && matched.getJSONObject(0).getString("shortcutId") == scId, "Moon+ Reader must match 1 Sidekick shortcut")
+
+            // P1 #2 verification: premature text_selected in Moon+ Reader must NOT prompt
+            val prematureSelect = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject().put("type", "text_selected").put("packageName", "com.flyersoft.moonreader").put("text", "Selecting..."),
+            )
+            check(prematureSelect.isNull("pendingSuggestion"), "Moon+ Reader must not prompt on text_selected before highlight completes")
+
+            // 5. Highlight #1 finishes via colorTemplate click -> fresh passage resolved from app context
+            val passage1 = "Simplicity is about subtracting the obvious and adding the meaningful."
+            var latestNote: Triple<String, String, Long>? = Triple("Frankenstein", passage1, env.nowMs.get() + 50L)
+            env.sidekickContextProvider = { pkg, eventType, eventTsMs, minNoteTsMs ->
+                val cur = latestNote
+                if (pkg == "com.flyersoft.moonreader" && cur != null && (eventType == "manual" || (cur.third > minNoteTsMs && cur.third >= eventTsMs - 2000L))) {
+                    JSONObject().put("screenName", cur.first).put("selection", cur.second).put("ts", cur.third)
+                } else null
+            }
+            val afterHighlight1 = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "click")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("resourceId", "com.flyersoft.moonreader:id/colorTemplate")
+                    .put("elementText", "colorTemplate"),
+            )
+            val sug1 = afterHighlight1.optJSONObject("pendingSuggestion")
+            check(sug1 != null && sug1.getString("snippet") == passage1, "Highlight #1 must raise suggestion with exact passage")
+
+            // 6. Confirm highlight #1 -> saved to Taku Notebook
+            val confirmRes = engine.dispatch(
+                "shortcuts/sidekick/respond",
+                JSONObject().put("suggestionId", sug1!!.getString("suggestionId")).put("action", "confirm"),
+            )
+            check(confirmRes.getJSONObject("execution").getString("status") == "succeeded", "Confirmed Sidekick run must succeed")
+            check(env.savedNotes.size == 1 && env.savedNotes[0].getString("body") == passage1, "Saved Notebook passage must match highlight #1")
+
+            // P1 #2 verification: style toggle click 5s later (no new note committed) must NOT reuse passage1!
+            env.nowMs.addAndGet(5_000L)
+            val styleToggleClick = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "click")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("resourceId", "com.flyersoft.moonreader:id/colorTemplate")
+                    .put("elementText", "colorTemplate"),
+            )
+            check(styleToggleClick.isNull("pendingSuggestion"), "Style toggle click without a new highlight must NOT reuse stale cached selection")
+
+            // P1 #2 verification: highlight #2 within 60s of highlight #1 MUST resolve passage2 (not stale passage1!)
+            env.nowMs.addAndGet(5_000L)
+            val passage2 = "Good design is as little design as possible."
+            latestNote = Triple("Frankenstein", passage2, env.nowMs.get() + 50L)
+            val afterHighlight2 = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "click")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("resourceId", "com.flyersoft.moonreader:id/colorTemplate")
+                    .put("elementText", "colorTemplate"),
+            )
+            val sug2 = afterHighlight2.optJSONObject("pendingSuggestion")
+            check(sug2 != null && sug2.getString("snippet") == passage2, "Highlight #2 must resolve NEW passage2, never stale passage1")
+
+            // P2 #4 verification: expiring >90s makes respond("confirm") fail with SIDEKICK_SUGGESTION_EXPIRED directly
+            env.nowMs.addAndGet(95_000L)
+            expectCode("SIDEKICK_SUGGESTION_EXPIRED") {
+                engine.dispatch(
+                    "shortcuts/sidekick/respond",
+                    JSONObject().put("suggestionId", sug2!!.getString("suggestionId")).put("action", "confirm"),
+                )
+            }
+
+            // P2 #4 verification: revising the shortcut after suggestion creation makes confirm fail REVISION_CHANGED
+            val passage3 = "Less, but better."
+            latestNote = Triple("Frankenstein", passage3, env.nowMs.get() + 50L)
+            val afterHighlight3 = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "click")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("resourceId", "com.flyersoft.moonreader:id/okB")
+                    .put("elementText", "OK"),
+            )
+            val sug3 = afterHighlight3.getJSONObject("pendingSuggestion")
+            val revisedDef = JSONObject(moonTpl.getJSONObject("definition").toString()).put("title", "Save Highlight v2")
+            engine.dispatch("shortcuts/save", JSONObject().put("shortcutId", scId).put("ifRevision", 1).put("definition", revisedDef))
+            expectCode("REVISION_CHANGED") {
+                engine.dispatch(
+                    "shortcuts/sidekick/respond",
+                    JSONObject().put("suggestionId", sug3.getString("suggestionId")).put("action", "confirm"),
+                )
+            }
+
+            // P1 #3 verification: onOwnerUnavailable() (lock / user switch) clears captured text and recent interactions
+            engine.onOwnerUnavailable()
+            val afterLock = engine.dispatch("shortcuts/sidekick/status", JSONObject())
+            check(afterLock.getString("lastSelection").isEmpty(), "onOwnerUnavailable must clear lastSelection")
+            check(afterLock.getJSONArray("recentInteractions").length() == 0, "onOwnerUnavailable must clear recentInteractions")
+            check(afterLock.getString("activePackage").isEmpty(), "onOwnerUnavailable must clear activePackage")
+
+            // P1 #3 verification: turning Sidekick off clears captured text and interactions
+            env.clipboardText = "Copied passage for production ROM"
+            engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "click")
+                    .put("packageName", "com.flyersoft.moonreader")
+                    .put("resourceId", "com.flyersoft.moonreader:id/hb0")
+                    .put("elementText", "Copy"),
+            )
+            val afterDisable = engine.dispatch("shortcuts/sidekick/setEnabled", JSONObject().put("enabled", false))
+            check(!afterDisable.getBoolean("enabled"), "Sidekick disabled")
+            check(afterDisable.getString("lastSelection").isEmpty(), "Disabling Sidekick must clear lastSelection")
+            check(afterDisable.getJSONArray("recentInteractions").length() == 0, "Disabling Sidekick must clear recentInteractions")
+            check(afterDisable.isNull("pendingSuggestion"), "Disabling Sidekick must clear pendingSuggestion")
+
+            // Taku Surf Sidekick template: selecting text on any website asks to save to Notebook with sourceUrl
+            var surfTpl: JSONObject? = null
+            for (i in 0 until templates.length()) {
+                val t = templates.getJSONObject(i)
+                if (t.optString("templateId") == "tpl_taku_surf_sidekick") surfTpl = t
+            }
+            check(surfTpl != null, "Built-in tpl_taku_surf_sidekick template must exist")
+            val surfImported = engine.dispatch(
+                "shortcuts/import",
+                JSONObject().put("bundle", surfTpl).put("save", true),
+            )
+            check(surfImported.getString("importedAs") == "shortcut", "Taku Surf Sidekick template must import cleanly")
+            engine.dispatch("shortcuts/sidekick/setEnabled", JSONObject().put("enabled", true))
+            val surfSelection = "This domain is for use in documentation examples without needing permission."
+            val afterSurfSelect = engine.dispatch(
+                "shortcuts/sidekick/context",
+                JSONObject()
+                    .put("type", "text_selected")
+                    .put("packageName", "org.taku.surf")
+                    .put("screenName", "Example Domain")
+                    .put("sourceUrl", "https://example.com/")
+                    .put("text", surfSelection),
+            )
+            val surfSug = afterSurfSelect.optJSONObject("pendingSuggestion")
+            check(surfSug != null && surfSug.getString("snippet") == surfSelection, "Selecting web text in Taku Surf must raise confirmation card")
+            val surfConfirm = engine.dispatch(
+                "shortcuts/sidekick/respond",
+                JSONObject().put("suggestionId", surfSug!!.getString("suggestionId")).put("action", "confirm"),
+            )
+            check(surfConfirm.getJSONObject("execution").getString("status") == "succeeded", "Confirming Taku Surf selection must succeed")
+            val savedWeb = env.savedNotes.last()
+            check(savedWeb.getString("title") == "Example Domain", "Saved note title must be webpage title")
+            check(savedWeb.getString("body") == surfSelection, "Saved note body must match selected web text")
+            check(savedWeb.getString("sourceUrl") == "https://example.com/", "Saved note must preserve clickable webpage sourceUrl")
+            check(savedWeb.getString("sourcePackage") == "org.taku.surf", "Saved note sourcePackage must be org.taku.surf")
+        } finally {
+            engine.shutdown()
+            dir.deleteRecursively()
+        }
+    }
 }
