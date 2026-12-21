@@ -1,6 +1,7 @@
 """Host Make evaluation of the Taku product declarations."""
 from itertools import product
 from pathlib import Path
+import hashlib
 import re
 import runpy
 import subprocess
@@ -218,6 +219,34 @@ class TakuCoreTest(unittest.TestCase):
                 addon = archive.getmember('node_modules/arm.node')
                 self.assertTrue(addon.issym())
                 self.assertEqual(addon.linkname, '/system_ext/etc/taku-acp/native/node_modules/arm.node')
+
+            # Reconstruct the launch-time digest independently from the fixture.
+            def tree_digest(directory):
+                digest = hashlib.sha256()
+
+                def visit(folder):
+                    for entry in sorted(folder.iterdir(), key=lambda p: p.name.encode()):
+                        name = entry.relative_to(directory).as_posix().encode() + b'\0'
+                        if entry.is_symlink():
+                            digest.update(b'L' + name + hashlib.sha256(str(entry.readlink()).encode()).digest())
+                        elif entry.is_dir():
+                            digest.update(b'D' + name)
+                            visit(entry)
+                        else:
+                            digest.update(b'F' + name + hashlib.sha256(entry.read_bytes()).digest())
+
+                visit(directory)
+                return digest.hexdigest()
+
+            with tempfile.TemporaryDirectory() as unpacked:
+                dest = Path(unpacked)
+                with tarfile.open(root / 'modules.tar.gz') as archive:
+                    # The fixture's only symlink points at a ROM path.
+                    archive.extractall(dest, filter='fully_trusted')
+                pin = (root / 'modules.tree').read_text().strip()
+                self.assertEqual(pin, tree_digest(dest))
+                (dest / 'node_modules/a.js').write_bytes(b'evil source')
+                self.assertNotEqual(pin, tree_digest(dest))
 
 
 if __name__ == '__main__':

@@ -58,7 +58,11 @@ and the stock priv_app domain with only INTERNET requested. Never sign it
 with the platform key. The host checks UID 1000, accepts only fixed launch
 modes and uses Binder for stdio. It has no access to the broker's private
 cache. It checks file lengths and SHA-256 at installation. The launcher
-rehashes the compressed modules archive and each executable at startup.
+checks the extracted tree against the ROM's `modules.tree` digest at startup
+and hashes each executable before passing its open descriptor to the loader.
+If the tree differs, launch stops. Retry rechecks the cached archive and
+extracts a clean tree. Check `runtime/read` for the specific download error
+if `runtime/test` reports `RUNTIME_UNAVAILABLE`.
 Native addons, the musl loader and the Android compatibility library stay in
 the ROM. The library reports io_uring as unavailable to Linux clients so
 libuv uses epoll under Android's existing syscall policy.
@@ -68,3 +72,9 @@ DSH, pause and resume, wait for installed, then test, select and switch back
 to Codex before uninstalling. Verify shared storage, restart behavior,
 a digest failure and a failed network request. The host test uses a fake
 HTTP connection and dummy assets, with no runtime accounts required.
+
+### DSH on Android 17
+
+| Paused download | Integrity check failed | Repaired and ready |
+| --- | --- | --- |
+| <img src="../../docs/assets/runtime-downloads/paused.png" width="240" alt="Resume a paused DSH download"> | <img src="../../docs/assets/runtime-downloads/invalid.png" width="240" alt="An unexpected module blocked launch"> | <img src="../../docs/assets/runtime-downloads/repaired.png" width="240" alt="DSH is ready to use after retry"> |
