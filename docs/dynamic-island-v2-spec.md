@@ -354,11 +354,13 @@ the Live Update path.
 
 ## 8. Taku Agent
 
-Taku Agent publishes v2 with its own capsule content:
+Taku Agent publishes v2 with its own capsule content (`island/AssistantCapsule.kt`):
 - While building an app: A = `animation ai-working`, B = `text "Building..."`.
-- In other states it omits `compact`, so there is no capsule. This keeps the current product rule
-  (no capsule for listening, replies or errors), but the rule now lives in the publisher
-  (`IslandPublisherService.kt:97-137`) instead of in SystemUI.
+- While a task runs or waits for the user: A = `animation ai-working` (or the Taku icon while it
+  waits), B = `text "Working"` / `"Needs you"` (`处理中` / `等你确认`). A folded card keeps the task
+  at the top of the screen until it ends; tapping the capsule expands the card (TAKU-587).
+- Otherwise (replies, errors, idle listening) it omits `compact`, so there is no capsule. The rule
+  lives in the publisher, not in SystemUI.
 
 ## 9. Security and access (prerequisite)
 

@@ -51,6 +51,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
     private static final Set<String> CREDENTIAL_METHODS = new HashSet<>(Arrays.asList("account/login/start", "jev/connect",
             // Signing in or out moves the device's Taku Credits spending to another account.
             "taku_account/login_password", "taku_account_login_password",
+            "taku_account/login_email_code", "taku_account_login_email_code",
             "taku_account/login_oauth_start", "taku_account_login_oauth_start",
             "taku_account/logout", "taku_account_logout",
             "runtime/configure", "runtime/select", "runtime/remove",
@@ -206,6 +207,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     case AgentGatewayProtocol.COMPOSER_HANDOFF: result = ComposerState.handoff(prefs, thread, input.getString("handoffId"), input.getString("text")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE: result = ComposerState.restore(prefs, thread, input.getString("expectedRevision"), input.getString("recoveryId")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE_TASK: result = ComposerDelivery.restoreTask(context, input); break;
+                    case AgentGatewayProtocol.COMPOSER_DISMISS_TASK: result = ComposerDelivery.dismissTask(context, input); break;
                     case AgentGatewayProtocol.COMPOSER_OPTIONS_READ:
                     case AgentGatewayProtocol.COMPOSER_OPTIONS_WRITE: result = ComposerOptions.call(context, method, input); break;
                     default: throw new IOException("UNKNOWN_METHOD");
@@ -342,6 +344,14 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     password = readPasswordFile(input.optString("passwordFile", "").trim());
                 }
                 result = TakuAuthManager.get(context).loginWithPassword(email, password);
+            } else if (method.equals("taku_account/send_email_code") || method.equals("taku_account_send_email_code")) {
+                only(input, "email");
+                TakuAccountTokenServer.ensureStarted(context);
+                result = TakuAuthManager.get(context).sendEmailCode(input.optString("email", ""));
+            } else if (method.equals("taku_account/login_email_code") || method.equals("taku_account_login_email_code")) {
+                only(input, "email", "code");
+                TakuAccountTokenServer.ensureStarted(context);
+                result = TakuAuthManager.get(context).loginWithEmailCode(input.optString("email", ""), input.optString("code", ""));
             } else if (method.equals("taku_account/login_oauth_start") || method.equals("taku_account_login_oauth_start")) {
                 only(input, "redirectUri", "redirect_uri", "launchBrowser");
                 if (input.has("launchBrowser") && !(input.get("launchBrowser") instanceof Boolean)) {
