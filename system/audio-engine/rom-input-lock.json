@@ -130,8 +130,8 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "d321517e4e1d45566425cceee33491a975d436538ad57b68a3a043b8c8cb543b",
-      "bytes": 34977850
+      "sha256": "a0c9ccacd1391f9b122645ea05a0a2b93084bbb11ca1f363b2ab33cff6887e25",
+      "bytes": 34945082
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
@@ -2105,7 +2105,7 @@
     }
   ],
   "apkEntries": {
-    "AndroidManifest.xml": "d60ff3ef008ae7d741134da923a4c009d241111feb66741f79bcc709b3f9835c",
+    "AndroidManifest.xml": "02ac470fbc8be35999d2356969e40356ff1c304ac148da51efca2990ebc1b217",
     "res/drawable/audio_dropdown.xml": "e264f67600326bfd7e95fbfd0f975fe9436d2aa00bf86391b59610b8e7ffcf9f",
     "res/drawable/taku_audio_icon.xml": "8b6ee68da0f5d66b3009eabb48b757ed6225f7722a047fb2a66fd55657786419",
     "res/drawable/taku_brand_mark.xml": "7c8f32d7719ad6076394e72df96cdd4e489c7dc83bd56f3197e4b8059f8896a8",
@@ -2124,7 +2124,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "8d77c8c7b0369e6004a83e4ad5a12d001d9a8b1ef9f9cf3b80211ca1a51a09ad",
+    "classes.dex": "2b1a0042bd1d85ecae3e78879f9d177254fff80045f12c114fc1fe46592c8bd2",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
