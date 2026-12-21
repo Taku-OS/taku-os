@@ -441,4 +441,22 @@ class CardBehaviourTest {
     assertTrue("Colour" in problems())
   }
 
+  @Test fun draftLiftsProgressMathAndLiteralTimerLabelsWithoutReplacingUserState() {
+    val card = JSONObject("""{"ui":{"state":{"ui":{"display0":7,"timer":{"seconds":10}}},
+      "spec":{"root":"p","elements":{
+        "p":{"type":"ProgressBar","props":{"value":{"@sub":[1,{"@div":[{"@state":"/ui/timer/left"},10]}]}}},
+        "b":{"type":"Button","props":{"label":{"@template":"@{/ui/timer/running ? '暂停' : '开始'}"}}}
+      }}}}""".replace('@', '$'))
+    CardBehaviour.repairDraft(card)
+    val ui = card.getJSONObject("ui")
+    val state = CardState(ui.getJSONObject("state"), null, 0)
+    fun read(id: String, key: String) = state.read(ui.getJSONObject("spec").getJSONObject("elements")
+      .getJSONObject(id).getJSONObject("props").getJSONObject(key).getString("\$state"), 5000)
+    assertEquals(7.0, state.read("/ui/display0", 0))
+    assertEquals("开始", read("b", "label"))
+    state.input("/ui/timer/running", true, 5000)
+    assertEquals("暂停", read("b", "label"))
+    assertEquals(0.0, read("p", "value"))
+  }
+
 }

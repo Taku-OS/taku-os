@@ -75,7 +75,7 @@ internal class LiveCards(
       lateinit var mine: Job
       mine = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
         val content = try {
-          content(draftModel().write(instructions(CARD), words(requests, base?.shown?.let(::content), pointed)))
+          content(draftModel().write(instructions(CARD), words(requests, base?.shown?.let(::content), pointed))).also(CardBehaviour::repairDraft)
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (error: Exception) {
