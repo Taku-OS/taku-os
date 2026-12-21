@@ -35,7 +35,9 @@ internal class WebCards(
   }
 
   private fun save(id: String, obj: JSONObject) {
-    val values = ContentValues().apply { put("id",id); put("json",obj.toString()) }
+    val text = obj.toString()
+    if (text.toByteArray().size > 768*1024) throw FeedException("TOO_LARGE","卡片及历史记录过大")
+    val values = ContentValues().apply { put("id",id); put("json",text) }
     if (db.update("web_cards",values,"id=?",arrayOf(id)) == 0) db.insertOrThrow("web_cards",null,values)
     if (id == MODE) enabled = obj.getBoolean("enabled") else rows[id] = obj
   }
@@ -125,15 +127,32 @@ internal class WebCards(
     val current = row.getString("revision")
     if (!enabled || row.optBoolean("removed") || rev != null && rev != current) throw FeedException("CONFLICT","卡片已更改")
     val name = p.getString("actionId")
-    val action = row.getJSONObject("card").getJSONObject("actions").getJSONObject(name)
+    val action = row.getJSONObject("card").getJSONObject("actions").optJSONObject(name)
+      ?: throw FeedException("UNKNOWN_ACTION","此卡片没有该操作")
     val capability = action.getString("capability")
     val args = action.optJSONObject("args") ?: JSONObject()
     val eventId = p.optString("requestId").ifBlank { UUID.randomUUID().toString() }
     require(eventId.length in 1..100)
+    if (capability == "set-state") {
+      synchronized(this) {
+        val latest = get(id) ?: missing()
+        if (!enabled || latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
+        if (latest.optJSONArray("completed")?.strings()?.contains(eventId) == true)
+          return JSONObject().put("eventId",eventId).put("status","completed")
+        val values = latest.getJSONObject("state")
+        val changes = args.getJSONObject("values")
+        changes.keys().forEach { values.put(it,changes.get(it)) }
+        require(values.toString().toByteArray().size <= 65536)
+        val version = latest.optLong("stateRevision")+1
+        rememberEvent(id,latest.put("stateRevision",version),eventId)
+        signal(id,current,JSONObject().put("event","state").put("values",values).put("version",version))
+        return JSONObject().put("eventId",eventId).put("status","completed").put("version",version)
+      }
+    }
     if (capability == "script") {
       synchronized(this) {
         val latest = get(id) ?: missing()
-        if (latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
+        if (!enabled || latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
         val pending = latest.optJSONArray("pending") ?: JSONArray()
         if (latest.optJSONArray("completed")?.strings()?.contains(eventId) == true)
           return JSONObject().put("eventId",eventId).put("status","completed")
@@ -222,7 +241,12 @@ internal class WebCards(
         val id = p.optString("id").ifEmpty { "live."+UUID.randomUUID().toString().take(12) }
         if (author != null && progress[id]?.optString("requestId") != author) throw FeedException("CONFLICT","请求已取消")
         val old = get(id)
-        if (method == "feed/get") return (old ?: progress[id] ?: missing()).also { if (old != null) it.put("request",progress[id]) }
+        if (method == "feed/get") return (old ?: progress[id] ?: missing()).also {
+          if (old != null) {
+            it.put("canUndo",it.remove("previous") != null)
+            it.put("request",progress[id])
+          }
+        }
         if (create && old != null) throw FeedException("CONFLICT","卡片已存在")
         val row = old ?: JSONObject().put("id",id).put("created",System.currentTimeMillis()).put("placement","page")
         if (p.has("base") && p.getString("base") != row.optString("revision")) throw FeedException("CONFLICT","卡片已更改")
@@ -239,7 +263,8 @@ internal class WebCards(
             val script = p.getString("script")
             require(script.isNotBlank() && script.length <= 48000)
             val file = row.getJSONObject("card")
-            require(needsLogic(file) && file.optString("script").isBlank())
+            if (!needsLogic(file) || !file.isNull("script") && file.optString("script").isNotBlank())
+              throw FeedException("CONFLICT","卡片已连接或无需连接")
             file.put("script",script)
             p.optJSONArray("unmet")?.let { file.put("unmet",it) }
             save(id,row)
@@ -266,9 +291,20 @@ internal class WebCards(
             if (old == null) missing()
             if (old.getString("placement") == p.getString("placement")) throw FeedException("NO_CHANGE","已在指定位置")
           }
-          "feed/remove","feed/restore" -> (old ?: missing()).put("removed",method == "feed/remove")
+          "feed/remove","feed/restore" -> {
+            val hidden = method == "feed/remove"
+            if ((old ?: missing()).optBoolean("removed") == hidden) throw FeedException("NO_CHANGE","卡片已在指定状态")
+            row.put("removed",hidden)
+          }
           "feed/undo" -> {
             val previous = old?.optJSONObject("previous") ?: throw FeedException("NO_HISTORY","没有可撤销的更改")
+            val preserve = listOf("completed","lastEvent","shareDecision")
+            if (row.getJSONObject("card").toString() == previous.getJSONObject("card").toString()) {
+              // Placement and visibility history must not rewind subsequent interaction.
+              for (key in listOf("state","stateRevision","deadlines","pending")) previous.put(key,row.opt(key))
+            }
+            for (key in preserve) previous.put(key,row.opt(key))
+            row.keys().asSequence().toList().forEach { row.remove(it) }
             previous.keys().forEach { row.put(it,previous.get(it)) }
             if (!previous.has("previous")) row.remove("previous")
           }
@@ -282,6 +318,7 @@ internal class WebCards(
         if (method != "feed/undo" && old != null) {
           val previous = get(id)!!
           previous.remove("ledger")
+          previous.remove("pending")
           previous.remove("status")
           previous.optJSONObject("previous")?.remove("previous")
           row.put("previous",previous)
@@ -324,10 +361,12 @@ internal class WebCards(
         }
       }
       doc.getJSONObject("actions").let { actions ->
+        require(actions.length() <= 32)
         actions.keys().forEach { key ->
           val action = actions.getJSONObject(key)
-          require(action.getString("capability") in setOf("script","open-app","open-url","assistant","pay","send"))
+          require(action.getString("capability") in setOf("script","set-state","open-app","open-url","assistant","pay","send"))
           require(action.getString("label").length in 1..80)
+          if (action.getString("capability") == "set-state") action.getJSONObject("args").getJSONObject("values")
           if (action.getString("capability") == "send") {
             val args = action.getJSONObject("args")
             require(args.getString("package").matches(Regex("[a-zA-Z0-9_.]{1,200}")))

@@ -97,5 +97,9 @@ class WebCardsTest {
     }.code)
     assertEquals("CONFLICT",assertThrows(FeedException::class.java) { web.action(id,action,rev) }.code)
     assertEquals(1,web.state(id,next).getJSONObject("values").getInt("n"))
+    val restored = web.call("feed/undo",JSONObject().put("id",id)).getString("revision")
+    assertNull(web.next(id,restored))
+    assertEquals(1,web.state(id,restored).getJSONObject("values").getInt("n"))
+    assertEquals("completed",web.action(id,action,restored).getString("status"))
   }
 }

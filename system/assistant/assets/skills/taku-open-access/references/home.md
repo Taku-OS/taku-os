@@ -543,3 +543,9 @@ An applied receipt means displayed, blocked means check source permission or ava
 unchanged preserves the previous file and failed includes a reason. The mounted status
 and ledger report subsequent changes independently. Use request.layoutMs, publishedMs
 and submittedMs for writer timings, ledger firstFrameMs for data callbacks after mount.
+
+For immediate local assignment use a named button with action
+`{"capability":"set-state","label":"Clear","args":{"values":{"note":""}}}`.
+The fixed values merge into the card state. An undeclared action gives UNKNOWN_ACTION.
+Use canUndo to see whether a prior revision exists. Undoing a placement keeps newer input
+and completed event IDs. Oversized stored history returns TOO_LARGE.

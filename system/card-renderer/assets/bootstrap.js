@@ -123,6 +123,7 @@
       const local = Object.keys(doc.actions).filter(name => doc.actions[name].capability === 'script')
       for (const button of buttons) {
         if (!Object.hasOwn(doc.actions,button.name)) throw Error('undeclared')
+        if (doc.actions[button.name].capability === 'set-state') continue
         if (local.includes(button.name)) {
           button.ariaBusy = 'true'
           button.style.opacity = '.65'
@@ -131,7 +132,7 @@
       const pending = new Set(local)
       root.addEventListener('click',e => {
         const button = e.target.closest('button,input[type=button]')
-        if (!e.isTrusted || !button || !local.includes(button.name)) return
+        if (!e.isTrusted || !button || (!local.includes(button.name) && doc.actions[button.name]?.capability !== 'set-state')) return
         send({event:'press',name:button.name})
       })
       let attaching = false
@@ -206,7 +207,7 @@
           return [el.tagName,Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height),style.fontSize,style.color,style.backgroundColor]
         })
         if (document.documentElement.scrollWidth > innerWidth+2) return report('内容超出卡片宽度')
-        const nativeOnly = !before && buttons.length>0 && !local.length &&
+        const nativeOnly = !before && buttons.length>0 && buttons.every(b=>b.hidden) &&
           !root.querySelector('input:not([type=button]),select,textarea,canvas,progress,taku-widget,taku-workspace') &&
           !Object.keys(doc.needs).length && !doc.behavior && !doc.script && !doc.presentation
         send({event:'review',ok:true,text:before.slice(0,800),layout,nativeOnly})
@@ -235,7 +236,7 @@
           if (m.event === 'due') { deadlines.forEach(fn=>fn(m)); return }
           if (m.event === 'state') {
             for (const el of root.querySelectorAll('input,textarea,select,output')) {
-              if (!Object.hasOwn(m.values,el.name)) continue
+              if (el.type === 'button' || !Object.hasOwn(m.values,el.name)) continue
               if (el === document.activeElement && m.input) continue
               if (el.type === 'checkbox') el.checked = m.values[el.name]
               else el.value = m.values[el.name]

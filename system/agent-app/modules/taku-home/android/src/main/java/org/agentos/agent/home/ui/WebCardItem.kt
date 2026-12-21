@@ -107,6 +107,9 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private var attached = false
   private val actions = document.getJSONObject("actions")
   private val needsLogic = org.agentos.agent.home.feed.WebCards.needsLogic(document)
+  private val localActions = actions.keys().asSequence().filter {
+    actions.getJSONObject(it).getString("capability") in setOf("script","set-state")
+  }.toSet()
   private val expected = actions.keys().asSequence().filter { actions.getJSONObject(it).getString("capability") == "script" }.toSet()
   private val clock = Handler(Looper.getMainLooper())
 
@@ -162,7 +165,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
           JSONObject().put("key",key).put("at",if (at == 0L) JSONObject.NULL else at)
         }
         "actions.invoke" -> {
-          require(args.getString("name") in expected)
+          require(args.getString("name") in localActions)
           store.action(card.id,args.put("actionId",args.getString("name")),revision)
         }
         else -> throw IllegalArgumentException()
@@ -195,7 +198,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     actions.keys().forEach { key ->
       val action = actions.getJSONObject(key)
       val capability = action.getString("capability")
-      if (capability != "script") {
+      if (key !in localActions) {
         val args = action.optJSONObject("args") ?: JSONObject()
         val target = when (capability) {
           "open-app" -> args.optString("package")
@@ -333,9 +336,9 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       "refreshRegions" -> send(2,message)
       "ready" -> ready()
       "press" -> {
-        if (message.getString("name") in expected) {
+        if (message.getString("name") in localActions) {
           store.action(card.id,JSONObject().put("actionId",message.getString("name")),revision)
-          if (!attached) status("attaching","已记住操作 · 正在连接")
+          if (!attached && message.getString("name") in expected) status("attaching","已记住操作 · 正在连接")
         }
       }
       "attached" -> {

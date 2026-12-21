@@ -331,3 +331,7 @@ The nine AVD cases at `~/Repo/live-cards-backup/design-rules-review/web/` use re
 ### Permission changes on one-shot reads
 
 A one-shot battery read on the second isolated emulator failed to refresh when the Agent granted permission. Assistant now notifies the per-source grants URI on change. Affected mounted views release their renderer session, close leases and reload under the new permission. Retest with the same file showed needsConsent → 100% with Android BatteryManager and time → 暂无数据 with the consent footer. Agent ledger agreed and last returned null after revoke. Expired lease tasks are removed when closed early.
+
+### Fixed local actions
+
+The set-state capability merges the declared args.values without hydration. Verified a script-free Clear control on the second AVD through feed/action, feed/get and a screenshot. Placement undo retains subsequent state and replay IDs. Limit stored rows to 768 KiB including prior versions and omit prior documents from feed/get. canUndo exposes availability.
