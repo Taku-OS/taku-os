@@ -453,3 +453,7 @@ Accuracy 0 is unreliable. `sources/last` returns the dated stale observation or 
 Use `content read --uri "$streamUri"` as the same UID for newline JSON {seq,observation} for up to 120 seconds.
 Close with `sources/close {"lease":"ID"}`. Sensor rates are best effort. An observation carries source, status, observedAt (epoch ms) and value.
 Handle needsConsent, denied, unavailable and empty without inventing values. Invalid source arguments return INVALID_ARGUMENT.
+
+`sources/read {"source":"usage.apps","args":{"window":"today"}}` and `sources/watch` require separate usage consent.
+The local-day value contains from, to, coverage and apps ({package,label,foregroundMs,coverage,missingPauseStart}).
+These are lower bounds on resumed activity across displays. Missing apps may have no history or be excluded by user policy.

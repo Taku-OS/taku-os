@@ -125,6 +125,53 @@ public final class AppUsageProbe {
         }
     }
 
+    /** One ordered scan for the current user's visible apps. Empty history is not zero use. */
+    public static JSONObject today(Context context) throws Exception {
+        UserManager users = context.getSystemService(UserManager.class);
+        if (!users.isUserForeground() || !users.isUserUnlocked()) throw new SecurityException();
+        var policy = WorkspaceAccess.read(WorkspaceAccess.POLICY_FILE);
+        var blocked = policy.getJSONArray("blockedPackages");
+        var excluded = new java.util.HashSet<String>();
+        for (int i=0; i<blocked.length(); i++) excluded.add(blocked.getString(i));
+        var zone = java.time.ZoneId.systemDefault();
+        long from = java.time.LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli();
+        long now = System.currentTimeMillis();
+        var stream = context.getSystemService(UsageStatsManager.class).queryEvents(from-ContentSignals.DAY, now);
+        if (stream == null) throw new IllegalStateException("USAGE_ACCESS_UNAVAILABLE");
+        var windows = new java.util.LinkedHashMap<String,AppUsageWindow>();
+        var event = new Event();
+        int count = 0;
+        while (stream.hasNextEvent()) {
+            if (++count > 200_000 || !stream.getNextEvent(event)) throw new IllegalStateException("USAGE_EVENT_LIMIT");
+            int type = event.getEventType();
+            long time = event.getTimeStamp();
+            if (AppUsageWindow.endsSession(type)) {
+                for (var w : windows.values()) w.event(time,null,type);
+            } else {
+                String pkg = event.getPackageName();
+                if (pkg == null || excluded.contains(pkg) || !pkg.contains(".")) continue;
+                if (type != Event.ACTIVITY_RESUMED && !windows.containsKey(pkg)) continue;
+                windows.computeIfAbsent(pkg, k -> new AppUsageWindow(from,now)).event(time,event.getClassName(),type);
+            }
+        }
+        var pm = context.getPackageManager();
+        var rows = new org.json.JSONArray();
+        for (var entry : windows.entrySet()) {
+            var w = entry.getValue();
+            if (w.foregroundMs() == 0) continue;
+            try {
+                var info = pm.getApplicationInfo(entry.getKey(),0);
+                rows.put(new JSONObject().put("package",entry.getKey()).put("label",info.loadLabel(pm).toString())
+                    .put("foregroundMs",w.foregroundMs()).put("coverage",w.coverage())
+                    .put("missingPauseStart",w.missingPauseStart()));
+            } catch (android.content.pm.PackageManager.NameNotFoundException removed) {
+                // Exclude apps which are no longer visible.
+            }
+        }
+        if (!users.isUserForeground() || !users.isUserUnlocked()) throw new SecurityException();
+        return new JSONObject().put("apps",rows).put("from",from).put("to",now).put("coverage","lower_bound");
+    }
+
     private static int currentUser() throws Exception {
         return (Integer)Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);
     }
