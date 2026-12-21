@@ -82,7 +82,19 @@ class JournalProvider : ContentProvider() {
         require(offset >= 0)
         val date = args.optString("date").takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) } ?: LocalDate.now()
         return when (method) {
-            "help" -> "status, sync, days, day(date,offset), lines(date,start,offset), search(q), start, pause, resume, stop, open, play, pausePlayback, closePlayback, key/save, key/remove, key/status, cloud(enabled), correction(enabled,calls,retention,days,dailyCapCents)"
+            "help" -> "speakers(action,date,start,rawIds,confirmSoloOwner,confirm,rawId,label,name,offset), status, sync, days, day(date,offset), lines(date,start,offset), search(q), start, pause, resume, stop, open, play, pausePlayback, closePlayback, key/save, key/remove, key/status, cloud(enabled), correction(enabled,calls,retention,days,dailyCapCents)"
+            "speakers" -> {
+                val result=VoiceBook(ctx).execute(args)
+                if (args.optString("action","status") !in listOf("status","list")) host.get()?.let { activity ->
+                    activity.runOnUiThread {
+                        if (activity.active && ctx.unlocked()) {
+                            activity.sheet?.dismiss()
+                            activity.loadDay(activity.date,if (activity.screen=="script") "script" else "day")
+                        }
+                    }
+                }
+                result
+            }
             "correction" -> {
                 val result=Corrections(ctx).settings(args)
                 if (args.length()>0) host.get()?.let { activity ->

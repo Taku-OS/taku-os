@@ -27,6 +27,12 @@ fun MainActivity.detail(script: Boolean, showOriginal: Boolean=false) {
             },0,38,1f)
         },top=18)
     }
+    if (script && !Demo.enabled) body.put(label(
+        if (voiceEnabled) "重新辨識本段 · 點時間標記或改名" else "辨識我的聲音 · 未啟用",
+        TakuText.LABEL_14,sub).apply {
+        pad(4,12)
+        tap { voiceOptions(talk) }
+    })
     val card = col().apply { round(paper); pad(0,6) }
     body.put(card,top=12)
     var target: View? = null
@@ -45,6 +51,18 @@ fun MainActivity.detail(script: Boolean, showOriginal: Boolean=false) {
         body.put(hint("點一句要點，看它出自哪幾句話。"))
     } else {
         for ((i,l) in talk.lines.withIndex()) {
+            val turn=if (voiceEnabled) voiceBook.label(talk,l) else null
+            if (turn!=null) {
+                val origin=when(turn.optString("model")) {
+                    "manual/1" -> "手動"
+                    "route/1" -> "通話方向"
+                    else -> "推測 · 請核對"
+                }
+                card.put(label(turn.getString("display")+"　"+origin,TakuText.EMPHASIS_14,sub).apply {
+                    pad(16,6)
+                    tap { turnOptions(talk,i,turn) }
+                })
+            }
             val copies=listOfNotNull(l.corrected,l.cleaned)
             var layer=when {
                 copies.isEmpty() || showOriginal && i in cited -> -1
@@ -61,7 +79,9 @@ fun MainActivity.detail(script: Boolean, showOriginal: Boolean=false) {
                     round(colors.fillsInsetContentBackground,16)
                     if (target==null) target=this
                 }
-                put(label(l.start.hm(),TakuText.EMPHASIS_14,colors.labelsQuaternary),52,24)
+                put(label(l.start.hm(),TakuText.EMPHASIS_14,colors.labelsQuaternary).apply {
+                    if (voiceEnabled) tap { turnOptions(talk,i,turn) }
+                },52,if (voiceEnabled) 40 else 24)
                 put(words,0,WRAP,1f)
                 lineViews.add(this)
                 tap { player.play(l,this,i in cited) }

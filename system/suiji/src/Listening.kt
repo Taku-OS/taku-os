@@ -73,6 +73,13 @@ fun MainActivity.listening() {
             setLabel(nums(title)); setNote(note?.let { nums(it) }); setValue(value?.let { nums(it) })
         })
     }
+    if (!Demo.enabled) group("說話人 · 本機試用").addRow(TakuListRow(this).apply {
+        type=TakuListRowType.INFO
+        setLabel(if (voiceEnabled) "移除我的聲紋" else "尚未建立聲紋")
+        setNote(if (voiceEnabled) "新對話結束後辨識。多人同時說話可能認錯，不會跨對話認出他人。"
+            else "前往逐字稿，選擇自己單獨說話的原音。聲紋不會上傳。")
+        if (voiceEnabled) tap { removeVoice() }
+    })
     val breaks = group("今天斷過的地方")
     val retention = group("保留")
     retention.info("錄音","空間不足時系統先刪最早的原音，逐句顯示可否播放。")

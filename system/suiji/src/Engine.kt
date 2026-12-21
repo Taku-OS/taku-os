@@ -28,7 +28,7 @@ data class State(val enabled: Boolean, val paused: Boolean, val recording: Boole
 
 class Engine(private val context: Context) {
     private val prefs = context.getSharedPreferences("sync",0)
-    private fun request(method: String, args: JSONObject = JSONObject()): JSONObject {
+    internal fun request(method: String, args: JSONObject = JSONObject()): JSONObject {
         if (!context.unlocked()) throw Failure("UNLOCK_REQUIRED")
         val json = context.contentResolver.call(Uri.parse(AUDIO),"recording/$method",args.toString(),null)
             ?.getString("result") ?: throw Failure("UNAVAILABLE")
@@ -131,6 +131,7 @@ class Engine(private val context: Context) {
         }
         prefs.edit().putLong("seq",seq).putLong("last",now).apply()
         Cloud(context.applicationContext).enqueue(db)
+        VoiceBook(context.applicationContext).schedule()
     }
 
     fun schedule() {

@@ -9,6 +9,9 @@ import java.time.LocalDate
 
 class MainActivity : Views() {
     val engine by lazy { Engine(applicationContext) }
+    val voiceBook by lazy { VoiceBook(applicationContext) }
+    var voiceEnabled=false
+    var speakerDialog:Dialog?=null
     val db by lazy { store() }
     val root by lazy { FrameLayout(this) }
     val main = Handler(Looper.getMainLooper())
@@ -74,6 +77,8 @@ class MainActivity : Views() {
         JournalProvider.host.clear()
         request++
         main.removeCallbacksAndMessages(null)
+        speakerDialog?.dismiss()
+        speakerDialog=null
         player.stop()
         sheet?.dismiss()
         root.removeAllViews()
@@ -121,6 +126,7 @@ class MainActivity : Views() {
         val token = ++request
         val y = if (screen=="day" && date==target) scroll?.scrollY ?: 0 else 0
         worker.execute {
+            val enrolled=runCatching { voiceBook.status().optBoolean("enabled") }.getOrDefault(false)
             val read = runCatching {
                 if (!Demo.enabled) runCatching { engine.refreshAudio(db,target) }
                 val monday = target.minusDays(target.dayOfWeek.value-1L)
@@ -131,6 +137,7 @@ class MainActivity : Views() {
             main.post {
                 if (!active || request!=token || !unlocked()) return@post
                 val week = read.getOrElse { message("無法讀取紀錄"); return@post }
+                voiceEnabled=enrolled
                 date = target
                 journal = week.first { it.date == date }
                 if (next in listOf("note","script")) {
