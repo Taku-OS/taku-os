@@ -19,6 +19,7 @@ CASES = [
 MODELS = {
     'openai/gpt-oss-120b': ['Cerebras','Groq'],
     'google/gemini-3.1-flash-lite': ['Google AI Studio'],
+    'google/gemini-helium': ['Google AI Studio'],
     'qwen/qwen3.6-flash': ['Alibaba'],
     'deepseek/deepseek-v4-flash-0731': ['Wafer'],
 }
@@ -42,7 +43,7 @@ def run(model):
     results = []
     for i, case in enumerate(CASES):
         payload = dict(model=model, temperature=0.2, max_tokens=512, stream=False,
-                       provider={'order': MODELS[model], 'allow_fallbacks':False, 'data_collection':'deny'}, reasoning={'effort':'low' if model.startswith('openai') else 'none'},
+                       provider={'order': MODELS[model], 'allow_fallbacks':False, 'data_collection':'deny'}, reasoning={'effort':'low' if model.startswith('openai') else 'minimal' if model.endswith('helium') else 'none'},
                        messages=[dict(role='system',content=RULES),dict(role='user',content=json.dumps(case,ensure_ascii=False))])
         request = urllib.request.Request('https://openrouter.ai/api/v1/chat/completions',json.dumps(payload).encode(),
                                          {'Authorization':'Bearer '+key,'Content-Type':'application/json'})

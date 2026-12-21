@@ -24,3 +24,19 @@ proposal and a decision, an offer and delivery, and non-reproduction and a
 confirmed fix. The app validates shape, lengths and citation bounds. It
 cannot prove that every claim follows from the lines. The note links to
 the transcript for review.
+
+## Owner's change, later on 2026-12-21
+
+The owner asked for a Gemini 4 model, then chose Gemini Helium after a second
+run of the same five fixtures, one model at a time (so times are not comparable
+with the table above, which ran four models side by side).
+
+| Model | Median | USD per fixture | Result |
+| --- | ---: | ---: | --- |
+| google/gemini-3.1-flash-lite | 1.38 s | 0.00013 | 5 of 5 |
+| google/gemini-helium (minimal reasoning) | 2.2–2.5 s | 0.0008 | 5 of 5, gists keep more of the conditions |
+| google/gemini-4-hydrogen (minimal) | 4.2 s | 0.0042 | 1 of 5 within 512 tokens |
+| google/gemini-4-neon (minimal) | 7.3 s | 0.0082 | 1 of 5 within 512 tokens |
+
+Helium returns HTTP 400 with reasoning effort `none`; the app sends `minimal`.
+The app now uses Helium. Same caveat: five short invented conversations.

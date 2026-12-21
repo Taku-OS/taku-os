@@ -108,7 +108,8 @@ can queue one request. Foreground checks are every 15 seconds, background
 checks are best effort. With no network a future sync can pick up the work.
 The app sends only a JSON array of utterance texts and instructions, never
 audio, timestamps, segment IDs or the rest of the journal. The fixed HTTPS
-endpoint is OpenRouter, with Gemini 3.1 Flash-Lite on Google AI Studio,
+endpoint is OpenRouter, with Gemini Helium on Google AI Studio (minimal
+reasoning; the model rejects reasoning off),
 no provider fallback and data_collection set to deny. See the
 [synthetic comparison](bench/README.md) for measurement and limitations.
 
