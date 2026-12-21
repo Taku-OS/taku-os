@@ -1,15 +1,12 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Alert, AppState, Linking, Pressable, StyleSheet, Text, View} from 'react-native';
+import {AppState, Linking, View} from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import {callAgent, holdSecureScreen} from '../native/agent';
-import {SecretField, type SecretFieldHandle} from '../native/SecretField';
-import type {AccountText, AccountTextKey} from '../i18n/accounts';
+import {ListGroup, ListRow, SkeletonRow, SmoothSurface, TakuText, radius, space, useTakuTheme} from '../design-system';
+import {holdSecureScreen} from '../native/agent';
 import {agyView, type AgyStatus} from '../model/agyGemini';
-import {colors} from '../theme';
-
-export const danger = '#CC2A4A';
-export type AccountPalette = {ink: string; sub: string; line: string; soft: string; card: string};
-type Shared = {palette: AccountPalette; t: AccountText; onChanged?: () => void};
+import {accountFailure} from './accountErrors';
+import {confirm, Note, SecretDialog, useOverlay, useSettings} from './kit';
+import {officialPage, planName} from './model';
 
 /** `accounts/read`: `code` and `url` are present only while a sign-in is pending. */
 type AccountStatus = {connected: boolean; phase: string; kind: string; plan: string; code: string; url: string};
@@ -20,409 +17,216 @@ type SavedKeys = {keys?: SavedKey[]};
 const signInPhases = ['starting', 'pending', 'verifying'];
 const idlePollMs = 15_000;
 const officialHosts = ['auth.openai.com', 'chatgpt.com'];
-const errorKeys: Record<string, AccountTextKey> = {
-  INVALID_CREDENTIAL: 'errorInvalidCredential',
-  SECRET_EMPTY: 'enterKey',
-  ACCOUNT_LOGIN_FAILED: 'errorLogin',
-  ACCOUNT_CANCEL_FAILED: 'errorCancel',
-  KEY_OPERATION_FAILED: 'errorKeyOperation',
-  USER_UNAVAILABLE: 'errorUser',
-  AGY_SIGN_IN_REQUIRED: 'errorAgySignIn',
-  AGY_STATUS_CHECKING: 'errorAgyChecking',
-  AGY_MODEL_UNAVAILABLE: 'errorAgyModel',
-  MAGPIE_AGY_UNSUPPORTED: 'errorAgyUnsupported',
-  AGY_NOT_INSTALLED: 'agyMissing',
-  AGY_UNAVAILABLE: 'errorAgy',
-  AGY_OPERATION_FAILED: 'errorAgy',
-  SIGN_IN_NOT_PENDING: 'errorAgy',
-  TASKS_RUNNING: 'errorTasksRunning',
-  // TakuAuthManager, through the Taku Credits card.
-  ERR_INVALID_CREDENTIALS: 'errorTakuCredentials',
-  ERR_INVALID_ARGUMENT: 'errorTakuCredentials',
-  ERR_TRANSIENT_OFFLINE: 'errorTakuOffline',
-  ERR_USER_LOCKED: 'errorTakuLocked',
-  ERR_ALREADY_SIGNED_IN: 'errorTakuSignedIn',
-  ERR_TOKEN_EXPIRED: 'errorTakuExpired',
-  ERR_NOT_SIGNED_IN: 'takuSignedOut',
-  TAKU_PASSWORD_EMPTY: 'takuEnterPassword',
-  TAKU_EMAIL_EMPTY: 'takuEnterEmail',
-  TAKU_EMAIL_INVALID: 'errorTakuEmail',
-  TAKU_CODE_EMPTY: 'takuEnterCode',
-  ERR_EMAIL_CODE_INVALID: 'errorTakuCode',
-  ERR_ACCOUNT_NOT_FOUND: 'errorTakuNoAccount',
-  ERR_RATE_LIMITED: 'errorTakuRateLimited',
-  BROWSER_UNAVAILABLE: 'browserRequired',
-};
-
-function failure(problem: unknown, t: AccountText): string {
-  const code = problem instanceof Error ? problem.message : String(problem);
-  return t(errorKeys[code] ?? 'errorGeneric');
-}
-
-function officialPage(url: string): string | null {
-  const match = /^https:\/\/([^/?#]+)(?:[/?#]|$)/.exec(url);
-  return match && officialHosts.includes(match[1]) ? url : null;
-}
-
-/** Holds the secure window flag for as long as [active] stays true. */
-export function useSecureScreen(active: boolean) {
-  useEffect(() => (active ? holdSecureScreen() : undefined), [active]);
-}
-
-/** One operation at a time; a second tap while one is running is ignored. */
-export function useWork(t: AccountText) {
-  const running = useRef(false);
-  const mounted = useRef(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  const work = useCallback(async (operation: () => Promise<void>) => {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      await operation();
-    } catch (problem) {
-      if (mounted.current) setError(failure(problem, t));
-    } finally {
-      running.current = false;
-      if (mounted.current) setBusy(false);
-    }
-  }, [t]);
-  const isMounted = useCallback(() => mounted.current, []);
-  return {busy, error, setError, work, running, mounted, isMounted};
-}
-
-export function Copy({children, color, size = 14, medium = false, selectable = false}: {
-  children: React.ReactNode; color: string; size?: number; medium?: boolean; selectable?: boolean;
-}) {
-  return <Text selectable={selectable} style={{fontFamily: medium ? 'TakuChineseMedium' : 'TakuChinese', color, fontSize: size, includeFontPadding: false}}>
-    {children}
-  </Text>;
-}
-
-export function Action({label, onPress, palette, primary = false, destructive = false, disabled = false}: {
-  label: string; onPress: () => void; palette: AccountPalette; primary?: boolean; destructive?: boolean; disabled?: boolean;
-}) {
-  return <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={onPress}
-    style={({pressed}) => [styles.action, {backgroundColor: primary ? colors.brand : palette.soft, opacity: disabled ? 0.45 : pressed ? 0.65 : 1}]}>
-    <Copy color={primary ? '#FFFFFF' : destructive ? danger : palette.ink} size={15} medium>{label}</Copy>
-  </Pressable>;
-}
-
-export function Status({busy, error, notice, palette, t}: {busy: boolean; error: string; notice: string; palette: AccountPalette; t: AccountText}) {
-  return <>
-    {busy ? <ActivityIndicator accessibilityLabel={t('working')} color={colors.brand}/> : null}
-    {error ? <View accessibilityLiveRegion="polite"><Copy color={danger}>{error}</Copy></View> : null}
-    {notice && !error ? <View accessibilityLiveRegion="polite"><Copy color={palette.sub}>{notice}</Copy></View> : null}
-  </>;
-}
 
 /**
- * ChatGPT sign-in: device code or browser authorization, cancel, and connection status. The
- * runtime owns the login; this view only starts it and shows the state the runtime reports.
+ * A one-time code to type on another page, large and spaced. The code is kept out of screenshots
+ * while it shows ([holdSecureScreen]).
  */
-export function ChatGptAccount({palette, t, onChanged}: Shared) {
-  const [status, setStatus] = useState<AccountStatus | null>(null);
+export function SignInCode({code, label}: {code: string; label: string}) {
+  const {colors} = useTakuTheme();
+  useEffect(() => holdSecureScreen(), []);
+  return <SmoothSurface fill={colors.fills.controlBackground} radius={radius.compactCards}
+    style={{paddingVertical: space.standard, paddingHorizontal: space.standard, alignItems: 'center', gap: space.tight, marginVertical: space.small}}>
+    <TakuText variant="caption/12-compact" color="secondary">{label}</TakuText>
+    <TakuText variant="title/24-compact" selectable accessibilityLabel={`${label} ${code.split('').join(' ')}`} style={{letterSpacing: 3}}>{code}</TakuText>
+  </SmoothSurface>;
+}
+
+/** Follows an account read: closely while [following] says a sign-in runs, otherwise now and then. */
+function usePolledRead<T>(read: () => Promise<T>, following: (value: T) => boolean) {
+  const [value, setValue] = useState<T | null>(null);
   const [unavailable, setUnavailable] = useState(false);
-  const [notice, setNotice] = useState('');
-  const {busy, error, setError, work, running, mounted, isMounted} = useWork(t);
   const reading = useRef(false);
-  const connected = useRef<boolean | null>(null);
-  const phase = useRef('');
+  const latest = useRef<T | null>(null);
   const lastRead = useRef(0);
-  const changed = useRef(onChanged);
-  useEffect(() => { changed.current = onChanged; }, [onChanged]);
-
-  const show = useCallback((next: AccountStatus) => {
-    if (!isMounted()) return;
-    setStatus(next);
+  const mounted = useRef(true);
+  const show = useCallback((next: T) => {
+    if (!mounted.current) return;
+    latest.current = next;
+    setValue(next);
     setUnavailable(false);
-    if (connected.current !== null && connected.current !== next.connected) changed.current?.();
-    connected.current = next.connected;
-    phase.current = next.phase;
-  }, [isMounted]);
-
+  }, []);
   useEffect(() => {
+    mounted.current = true;
     let foreground = AppState.currentState === 'active';
-    const read = (now = false) => {
-      if (!foreground || reading.current || running.current) return;
-      // Follow a sign-in closely; otherwise only look occasionally for a change made elsewhere.
-      const signingIn = signInPhases.includes(phase.current);
-      if (!now && !signingIn && Date.now() - lastRead.current < idlePollMs) return;
+    const tick = (now = false) => {
+      if (!foreground || reading.current) return;
+      const follow = latest.current !== null && following(latest.current);
+      if (!now && !follow && Date.now() - lastRead.current < idlePollMs) return;
       lastRead.current = Date.now();
       reading.current = true;
-      void callAgent<AccountStatus>('accounts/read')
-        .then(show, () => { if (mounted.current) setUnavailable(true); })
-        .finally(() => { reading.current = false; });
+      void read().then(show, () => { if (mounted.current) setUnavailable(true); }).finally(() => { reading.current = false; });
     };
-    read(true);
-    // The runtime reports sign-in progress only through its account state, so follow it while visible.
-    const timer = setInterval(() => read(), 1000);
+    tick(true);
+    const timer = setInterval(() => tick(), 1000);
     const subscription = AppState.addEventListener('change', state => {
       foreground = state === 'active';
-      if (foreground) read(true);
+      if (foreground) tick(true);
     });
-    return () => { clearInterval(timer); subscription.remove(); };
-  }, [mounted, running, show]);
+    return () => { mounted.current = false; clearInterval(timer); subscription.remove(); };
+  }, [following, read, show]);
+  return {value, unavailable, show};
+}
 
+const chatGptFollowing = (status: AccountStatus) => signInPhases.includes(status.phase);
+
+/**
+ * ChatGPT sign-in for Codex: device code or browser authorization, cancel, and connection status.
+ * The runtime owns the login; this view only starts it and shows the state the runtime reports.
+ */
+export function ChatGptAccount({onChanged}: {onChanged?: () => void}) {
+  const {accountText: t, t: settingsText, call, toast} = useSettings();
+  const read = useCallback(() => call<AccountStatus>('accounts/read'), [call]);
+  const {value: status, unavailable, show} = usePolledRead(read, chatGptFollowing);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const connected = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!status) return;
+    if (connected.current !== null && connected.current !== status.connected) onChanged?.();
+    connected.current = status.connected;
+  }, [onChanged, status]);
+
+  const command = (action: 'accounts/refresh' | 'accounts/login' | 'accounts/cancel', params: Record<string, unknown> = {}) => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    void call<AccountStatus>(action, params).then(show, problem => setError(accountFailure(problem, t))).finally(() => setBusy(false));
+  };
   const challenge = status && status.phase === 'pending' ? status : null;
-  const pending = challenge !== null;
-  const page = challenge ? officialPage(challenge.url) : null;
-  // The one-time code must not reach screenshots or the recents preview.
-  useSecureScreen(pending);
-
-  const command = (action: 'accounts/refresh' | 'accounts/login' | 'accounts/cancel', params: Record<string, unknown> = {}) =>
-    void work(async () => {
-      setNotice('');
-      show(await callAgent<AccountStatus>(action, params));
-    });
-  const copy = (value: string, done: AccountTextKey) => void Clipboard.setStringAsync(value).then(() => {
-    if (mounted.current) setNotice(t(done));
-  }).catch(() => {});
+  const page = challenge ? officialPage(challenge.url, officialHosts) : null;
+  const copy = (value: string, done: 'codeCopied' | 'linkCopied') => void Clipboard.setStringAsync(value).then(() => toast(t(done)), () => undefined);
   const open = () => {
     if (!page) { setError(t('pageUnavailable')); return; }
-    void Linking.openURL(page).catch(() => { if (mounted.current) setError(t('browserRequired')); });
+    void Linking.openURL(page).catch(() => setError(t('browserRequired')));
   };
 
   const summary = !status ? '' : status.connected
-    ? status.kind === 'magpie' ? t('phaseMagpie') : status.plan ? t('phaseConnectedPlan', {plan: status.plan}) : t('phaseConnected')
+    ? status.kind === 'magpie' ? t('phaseMagpie') : status.plan ? t('phaseConnectedPlan', {plan: planName(status.plan)}) : t('phaseConnected')
     : status.phase === 'starting' ? t('phaseStarting')
-      : pending ? t('phasePending')
+      : challenge ? t('phasePending')
         : status.phase === 'verifying' ? t('phaseVerifying')
           : status.phase === 'failed' ? t('phaseFailed') : t('phaseDisconnected');
-  const idle = !!status && !status.connected && !pending && status.phase !== 'starting' && status.phase !== 'verifying';
+  const idle = !!status && !status.connected && !challenge && status.phase !== 'starting' && status.phase !== 'verifying';
 
-  return <View style={styles.block}>
-    <Copy color={palette.ink} size={16} medium>{t('chatGptTitle')}</Copy>
-    {!status && !unavailable ? <ActivityIndicator color={colors.brand}/> : null}
-    {unavailable ? <Copy color={danger}>{t('statusUnavailable')}</Copy> : null}
-    {summary ? <Copy color={palette.sub}>{summary}</Copy> : null}
-    {challenge ? <>
-      {challenge.code ? <View style={[styles.code, {backgroundColor: palette.soft}]}>
-        <Copy color={palette.sub} size={12}>{t('deviceCode')}</Copy>
-        <Text accessibilityLabel={`${t('deviceCode')} ${challenge.code.split('').join(' ')}`} selectable
-          style={[styles.codeText, {color: palette.ink}]}>{challenge.code}</Text>
-      </View> : null}
-      {challenge.code ? <Action palette={palette} label={t('copyCode')} disabled={busy} onPress={() => copy(challenge.code, 'codeCopied')}/> : null}
-      <Action palette={palette} primary label={t('openPage')} disabled={busy} onPress={open}/>
-      {page ? <Action palette={palette} label={t('copyLink')} disabled={busy} onPress={() => copy(page, 'linkCopied')}/> : null}
-      <Action palette={palette} destructive label={t('cancelSignIn')} disabled={busy} onPress={() => command('accounts/cancel')}/>
-    </> : null}
-    {idle ? <>
-      <Action palette={palette} primary label={t('signInDeviceCode')} disabled={busy} onPress={() => command('accounts/login', {type: 'chatgptDeviceCode'})}/>
-      <Action palette={palette} label={t('signInBrowser')} disabled={busy} onPress={() => command('accounts/login', {type: 'chatgpt'})}/>
-    </> : null}
-    <Status busy={busy} error={error} notice={notice} palette={palette} t={t}/>
-    <Action palette={palette} label={t('refreshStatus')} disabled={busy} onPress={() => command('accounts/refresh')}/>
+  return <View style={{gap: space.small}}>
+    <ListGroup title={t('chatGptTitle')}>
+      {!status ? (unavailable ? <ListRow type="info" label={t('statusUnavailable')} /> : <SkeletonRow note />) : <ListRow type="info" label="ChatGPT" note={summary}
+        noteTone={status.phase === 'failed' ? 'destructive' : 'secondary'}
+        status={status.connected ? {tone: 'active', label: settingsText('runtimeSignedIn')} : undefined} />}
+      {challenge?.code ? <View><SignInCode code={challenge.code} label={t('deviceCode')} /></View> : null}
+      {challenge?.code ? <ListRow type="action" label={t('copyCode')} disabled={busy} onPress={() => copy(challenge.code, 'codeCopied')} /> : null}
+      {challenge ? <ListRow type="external" label={t('openPage')} disabled={busy} onPress={open} /> : null}
+      {challenge && page ? <ListRow type="action" label={t('copyLink')} disabled={busy} onPress={() => copy(page, 'linkCopied')} /> : null}
+      {challenge ? <ListRow type="destructive" label={t('cancelSignIn')} disabled={busy} onPress={() => command('accounts/cancel')} /> : null}
+      {idle ? <ListRow type="action" label={t('signInDeviceCode')} disabled={busy} onPress={() => command('accounts/login', {type: 'chatgptDeviceCode'})} /> : null}
+      {idle ? <ListRow type="external" label={t('signInBrowser')} disabled={busy} onPress={() => command('accounts/login', {type: 'chatgpt'})} /> : null}
+      {status ? <ListRow type="action" label={t('refreshStatus')} disabled={busy} onPress={() => command('accounts/refresh')} /> : null}
+    </ListGroup>
+    {error ? <Note tone="destructive">{error}</Note> : null}
   </View>;
 }
 
 /**
- * Saved OpenRouter keys: add, replace and remove. The key is typed into a native field and goes
- * straight to the system gateway; this component never holds it, and only masked summaries are
- * ever read back.
+ * Saved OpenRouter keys: add, replace and delete. The key is typed into a native field and goes
+ * straight to the system gateway; only masked summaries are ever read back.
  */
-export function OpenRouterKeys({palette, t, onChanged}: Shared) {
+export function OpenRouterKeys({onChanged}: {onChanged?: () => void}) {
+  const {accountText: t, t: settingsText, call, toast} = useSettings();
+  const overlay = useOverlay();
   const [keys, setKeys] = useState<SavedKey[] | null>(null);
-  const [editor, setEditor] = useState<{existing: SavedKey | null} | null>(null);
-  const [visible, setVisible] = useState(false);
-  const field = useRef<SecretFieldHandle>(null);
-  const [notice, setNotice] = useState('');
   const [unavailable, setUnavailable] = useState(false);
-  const {busy, error, work, mounted} = useWork(t);
-  useSecureScreen(editor !== null);
-
-  const show = useCallback((view: SavedKeys) => {
-    if (!mounted.current) return;
-    setKeys((view.keys ?? []).filter(key => key.provider === 'openrouter'));
-    setUnavailable(false);
-  }, [mounted]);
-  const read = useCallback(async () => show(await callAgent<SavedKeys>('accounts/keys')), [show]);
+  const show = useCallback((view: SavedKeys) => setKeys((view.keys ?? []).filter(key => key.provider === 'openrouter')), []);
+  const read = useCallback(async () => show(await call<SavedKeys>('accounts/keys')), [call, show]);
   useEffect(() => {
     let alive = true;
-    void callAgent<SavedKeys>('accounts/keys').then(view => { if (alive) show(view); }).catch(() => { if (alive) setUnavailable(true); });
+    void call<SavedKeys>('accounts/keys').then(view => { if (alive) show(view); }, () => { if (alive) setUnavailable(true); });
     return () => { alive = false; };
-  }, [show]);
+  }, [call, show]);
 
-  const close = () => {
-    setEditor(null);
-    setVisible(false);
-  };
-  const edit = (existing: SavedKey | null) => {
-    close();
-    setNotice('');
-    setEditor({existing});
-  };
-  // The editor stays open while saving: the native field holds the key until the gateway accepts it.
-  const save = () => {
-    const existing = editor?.existing;
-    const entry = field.current;
-    if (!entry) return;
-    void work(async () => {
-      const view = await entry.submit<SavedKeys>('accounts/saveKey', existing ? {id: existing.id, ref: existing.ref} : {});
-      if (!mounted.current) return;
-      close();
+  // A saved key opens the same dialog to replace it, with Delete under the field.
+  const edit = (existing: SavedKey | null) => overlay.present(<SecretDialog
+    title={t(existing ? 'replaceKeyTitle' : 'addKeyTitle')} message={existing ? `${existing.name} · ${existing.masked}` : undefined}
+    placeholder={t('keyField')} confirmLabel={settingsText('save')} errorText={problem => accountFailure(problem, t)}
+    footer={existing ? <ListRow type="destructive" label={settingsText('deleteKey')} onPress={() => { overlay.dismiss(); remove(existing); }} /> : undefined}
+    onSubmit={async field => {
+      const view = await field.submit<SavedKeys>('accounts/saveKey', existing ? {id: existing.id, ref: existing.ref} : {});
       if (view.keys) show(view); else await read();
-      if (mounted.current) setNotice(t('keySaved'));
+      toast(t('keySaved'));
       onChanged?.();
-    });
-  };
-  const remove = (key: SavedKey) => Alert.alert(t('removeKeyTitle'), key.masked, [
-    {text: t('cancel'), style: 'cancel'},
-    {text: t('remove'), style: 'destructive', onPress: () => void work(async () => {
-      const view = await callAgent<SavedKeys>('accounts/removeKey', {id: key.id, ref: key.ref});
+    }} />);
+  const remove = (key: SavedKey) => confirm(overlay, settingsText, {
+    title: t('removeKeyTitle'), message: key.masked, confirmLabel: t('remove'), destructive: true,
+    onConfirm: () => void call<SavedKeys>('accounts/removeKey', {id: key.id, ref: key.ref}).then(async view => {
       if (view.keys) show(view); else await read();
-      if (mounted.current) setNotice(t('keyRemoved'));
+      toast(t('keyRemoved'));
       onChanged?.();
-    })},
-  ]);
+    }, problem => toast(accountFailure(problem, t), 'error')),
+  });
 
-  return <View style={styles.block}>
-    <Copy color={palette.ink} size={16} medium>{t('keysTitle')}</Copy>
-    {keys === null && !unavailable ? <ActivityIndicator color={colors.brand}/> : null}
-    {unavailable ? <Copy color={danger}>{t('errorGeneric')}</Copy> : null}
-    {keys?.length === 0 ? <Copy color={palette.sub}>{t('noKeys')}</Copy> : null}
-    {keys?.map(key => <View key={`${key.id}:${key.ref}`} style={[styles.key, {borderColor: palette.line}]}>
-      <Copy color={palette.ink} size={15} medium>{`${key.name} · ${key.masked}`}</Copy>
-      <View style={styles.pair}>
-        <View style={styles.half}><Action palette={palette} label={t('replaceKey')} disabled={busy} onPress={() => edit(key)}/></View>
-        <View style={styles.half}><Action palette={palette} destructive label={t('removeKey')} disabled={busy} onPress={() => remove(key)}/></View>
-      </View>
-    </View>)}
-    {editor ? <View style={[styles.key, {borderColor: palette.line}]}>
-      <Copy color={palette.ink} size={15} medium>{t(editor.existing ? 'replaceKeyTitle' : 'addKeyTitle')}</Copy>
-      {editor.existing ? <Copy color={palette.sub}>{editor.existing.masked}</Copy> : null}
-      <View style={[styles.field, {borderColor: palette.line}]}>
-        <SecretField ref={field} placeholder={t('keyField')} textColor={palette.ink} placeholderColor={palette.sub}
-          revealed={visible} autoFocus onSubmitEditing={save} style={styles.input}/>
-        <Pressable accessibilityRole="button" accessibilityLabel={t(visible ? 'hideKey' : 'showKey')} hitSlop={8}
-          onPress={() => setVisible(!visible)} style={styles.reveal}>
-          <Copy color={palette.sub} size={13}>{t(visible ? 'hideKey' : 'showKey')}</Copy>
-        </Pressable>
-      </View>
-      <View style={styles.pair}>
-        <View style={styles.half}><Action palette={palette} label={t('cancel')} disabled={busy} onPress={close}/></View>
-        <View style={styles.half}><Action palette={palette} primary label={t('save')} disabled={busy} onPress={save}/></View>
-      </View>
-    </View> : <Action palette={palette} primary label={t('addKey')} disabled={busy || keys === null} onPress={() => edit(null)}/>}
-    <Status busy={busy} error={error} notice={notice} palette={palette} t={t}/>
-    <Action palette={palette} label={t('refresh')} disabled={busy} onPress={() => void work(read)}/>
-  </View>;
+  return <ListGroup title={t('keysTitle')}>
+    {keys === null ? (unavailable ? <ListRow type="info" label={t('errorGeneric')} /> : <SkeletonRow />) : null}
+    {keys?.map(key => <ListRow key={`${key.id}:${key.ref}`} type="nav" label={key.name} value={key.masked} onPress={() => edit(key)} />)}
+    <ListRow type="action" label={t('addKey')} disabled={keys === null} onPress={() => edit(null)} />
+  </ListGroup>;
 }
+
+const agyFollowing = (status: AgyStatus) => agyView(status).signingIn || status.checking;
 
 /**
  * Gemini through Magpie's agy provider: Google sign-in (agy prints the page; the code Google shows
  * goes back through a native field and never reaches JavaScript) and the switch of the main
  * assistant to Gemini. Codex keeps running the assistant; only its model service changes.
  */
-export function AgyGeminiAccount({palette, t, onChanged}: Shared) {
-  const [status, setStatus] = useState<AgyStatus | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
-  const [notice, setNotice] = useState('');
-  const field = useRef<SecretFieldHandle>(null);
-  const {busy, error, setError, work, running, mounted, isMounted} = useWork(t);
-  const reading = useRef(false);
-  const following = useRef(false);
-  const lastRead = useRef(0);
-
-  const show = useCallback((next: AgyStatus) => {
-    if (!isMounted()) return;
-    setStatus(next);
-    setUnavailable(false);
-    const view = agyView(next);
-    following.current = view.signingIn || next.checking;
-  }, [isMounted]);
-
-  useEffect(() => {
-    let foreground = AppState.currentState === 'active';
-    const read = (now = false) => {
-      if (!foreground || reading.current || running.current) return;
-      // Follow a sign-in or a status check closely; otherwise only look occasionally.
-      if (!now && !following.current && Date.now() - lastRead.current < idlePollMs) return;
-      lastRead.current = Date.now();
-      reading.current = true;
-      void callAgent<AgyStatus>('accounts/agyRead')
-        .then(show, () => { if (mounted.current) setUnavailable(true); })
-        .finally(() => { reading.current = false; });
-    };
-    read(true);
-    const timer = setInterval(() => read(), 1000);
-    const subscription = AppState.addEventListener('change', state => {
-      foreground = state === 'active';
-      if (foreground) read(true);
-    });
-    return () => { clearInterval(timer); subscription.remove(); };
-  }, [mounted, running, show]);
-
+export function AgyGeminiAccount({onChanged}: {onChanged?: () => void}) {
+  const {accountText: t, t: settingsText, call, toast} = useSettings();
+  const overlay = useOverlay();
+  const read = useCallback(() => call<AgyStatus>('accounts/agyRead'), [call]);
+  const {value: status, unavailable, show} = usePolledRead(read, agyFollowing);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const view = status ? agyView(status) : null;
   // Google's page and the code it shows must not reach screenshots or the recents preview.
-  useSecureScreen(!!view?.signingIn);
+  const signingIn = !!view?.signingIn;
+  useEffect(() => (signingIn ? holdSecureScreen() : undefined), [signingIn]);
 
-  const command = (action: 'accounts/agyRefresh' | 'accounts/agySignIn' | 'accounts/agyCancel') =>
-    void work(async () => {
-      setNotice('');
-      show(await callAgent<AgyStatus>(action));
-    });
+  const command = (action: 'accounts/agyRefresh' | 'accounts/agySignIn' | 'accounts/agyCancel') => {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    void call<AgyStatus>(action).then(show, problem => setError(accountFailure(problem, t))).finally(() => setBusy(false));
+  };
   const open = () => {
     if (!view?.page) { setError(t('pageUnavailable')); return; }
-    void Linking.openURL(view.page).catch(() => { if (mounted.current) setError(t('browserRequired')); });
+    void Linking.openURL(view.page).catch(() => setError(t('browserRequired')));
   };
-  const submit = () => {
-    const entry = field.current;
-    if (!entry) return;
-    void work(async () => {
-      setNotice('');
-      show(await entry.submit<AgyStatus>('accounts/agyCode'));
-    });
-  };
+  const enterCode = () => overlay.present(<SecretDialog title={t('agyCodeField')} placeholder={t('agyCodeField')} revealed
+    confirmLabel={t('agySubmitCode')} errorText={problem => accountFailure(problem, t)}
+    onSubmit={async field => { show(await field.submit<AgyStatus>('accounts/agyCode')); }} />);
   const use = () => {
-    if (!view) return;
-    void work(async () => {
-      setNotice('');
-      show(await callAgent<AgyStatus>('accounts/agyUse', {model: view.model}));
-      if (mounted.current) setNotice(t('agyUsed'));
+    if (!view || busy) return;
+    setBusy(true);
+    setError('');
+    void call<AgyStatus>('accounts/agyUse', {model: view.model}).then(next => {
+      show(next);
+      toast(t('agyUsed'));
       onChanged?.();
-    });
+    }, problem => setError(accountFailure(problem, t))).finally(() => setBusy(false));
   };
 
-  return <View style={styles.block}>
-    <Copy color={palette.ink} size={16} medium>{t('agyTitle')}</Copy>
-    <Copy color={palette.sub} size={13}>{t('agyIntro')}</Copy>
-    {!status && !unavailable ? <ActivityIndicator color={colors.brand}/> : null}
-    {unavailable ? <Copy color={danger}>{t('statusUnavailable')}</Copy> : null}
-    {view ? <Copy color={palette.sub}>{t(view.summary, {plan: view.plan})}</Copy> : null}
-    {view?.restingUntil ? <Copy color={danger}>{t('agyResting', {until: new Date(view.restingUntil).toLocaleString()})}</Copy> : null}
-    {view?.awaitingCode ? <>
-      <Action palette={palette} primary label={t('agyOpenPage')} disabled={busy} onPress={open}/>
-      <View style={[styles.field, {borderColor: palette.line}]}>
-        <SecretField ref={field} placeholder={t('agyCodeField')} textColor={palette.ink} placeholderColor={palette.sub}
-          revealed onSubmitEditing={submit} style={styles.input}/>
-      </View>
-      <Action palette={palette} label={t('agySubmitCode')} disabled={busy} onPress={submit}/>
-    </> : null}
-    {view?.signingIn ? <Action palette={palette} destructive label={t('cancelSignIn')} disabled={busy} onPress={() => command('accounts/agyCancel')}/> : null}
-    {view?.canSignIn ? <Action palette={palette} primary label={t('agySignIn')} disabled={busy} onPress={() => command('accounts/agySignIn')}/> : null}
-    {view?.canUse ? <Action palette={palette} primary label={t('agyUse')} disabled={busy} onPress={use}/> : null}
-    {view?.active ? <Copy color={palette.sub} size={13}>{t('agySwitchBack')}</Copy> : null}
-    <Status busy={busy} error={error} notice={notice} palette={palette} t={t}/>
-    <Action palette={palette} label={t('refreshStatus')} disabled={busy} onPress={() => command('accounts/agyRefresh')}/>
+  return <View style={{gap: space.small}}>
+    <ListGroup title={t('agyTitle')}>
+      {!view ? (unavailable ? <ListRow type="info" label={t('statusUnavailable')} /> : <SkeletonRow note />)
+        : <ListRow type="info" label="Gemini" note={t(view.summary, {plan: view.plan})}
+          status={view.active ? {tone: 'active', label: settingsText('on')} : undefined} />}
+      {view?.restingUntil ? <ListRow type="info" label={t('agyResting', {until: new Date(view.restingUntil).toLocaleString()})} /> : null}
+      {view?.awaitingCode ? <ListRow type="external" label={t('agyOpenPage')} disabled={busy} onPress={open} /> : null}
+      {view?.awaitingCode ? <ListRow type="action" label={t('agySubmitCode')} disabled={busy} onPress={enterCode} /> : null}
+      {view?.signingIn ? <ListRow type="destructive" label={t('cancelSignIn')} disabled={busy} onPress={() => command('accounts/agyCancel')} /> : null}
+      {view?.canSignIn ? <ListRow type="action" label={t('agySignIn')} disabled={busy} onPress={() => command('accounts/agySignIn')} /> : null}
+      {view?.canUse ? <ListRow type="action" label={t('agyUse')} disabled={busy} onPress={use} /> : null}
+      {view ? <ListRow type="action" label={t('refreshStatus')} disabled={busy} onPress={() => command('accounts/agyRefresh')} /> : null}
+    </ListGroup>
+    {error ? <Note tone="destructive">{error}</Note> : <Note>{t('agyIntro')}</Note>}
   </View>;
 }
-
-export const styles = StyleSheet.create({
-  block: {gap: 10},
-  action: {minHeight: 48, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 10, alignItems: 'center', justifyContent: 'center'},
-  code: {borderRadius: 12, paddingVertical: 14, paddingHorizontal: 16, alignItems: 'center', gap: 6},
-  codeText: {fontFamily: 'TakuChineseMedium', fontSize: 28, letterSpacing: 3, includeFontPadding: false},
-  key: {borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, padding: 12, gap: 10},
-  pair: {flexDirection: 'row', gap: 10},
-  half: {flex: 1},
-  field: {flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 12, paddingLeft: 12},
-  input: {flex: 1, height: 48},
-  reveal: {paddingHorizontal: 12, paddingVertical: 12},
-});

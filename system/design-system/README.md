@@ -35,7 +35,10 @@ Components: `Button`, `IconButton`, `FloatingControl`, `Toggle`, `TextField`, `S
 `ListGroup`, `ListRow` (nav, info, toggle, select, secret, action, destructive, external), `Divider`,
 `StatusIndicator`, `MenuItem`, `PopupMenu`, `Toast`, `Dialog`, `BottomSheet`, `Scrim`,
 `GlassSurface`, `FrostedSurface`, `SmoothSurface`, `SmoothShape`, `WindowBlur`, `Header`,
-`GestureIndicator`, `TakuText`, `TakuIcon`. Tokens: `colors.light|dark`, `text`, `space`, `radius`,
+`GestureIndicator`, `TakuText`, `TakuIcon`, and for settings `AccountCard` (Figma Mobile / Account), `Meter`
+(a usage bar), `SkeletonRow` (a loading row as tall as the row it stands for) and `EmptyState`. `ListRow`
+takes a trailing `status` (StatusIndicator) and `noteTone`; a `BottomSheet` scrolls content taller than
+about half the window. React Native only so far. Tokens: `colors.light|dark`, `text`, `space`, `radius`,
 `shape`, `size`, `opacity`, `shadow` (for `boxShadow`), `blur`, `glass`.
 `<TakuThemeProvider appearance="dark">` pins an appearance below it. Glass and frosted surfaces blur
 what is behind them by default: on Android through the native `TakuGlassView` (the shared

@@ -1,5 +1,5 @@
 import type {ReactNode} from 'react';
-import {Modal, Pressable, StyleSheet, View, useWindowDimensions, type StyleProp, type ViewStyle} from 'react-native';
+import {Modal, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type StyleProp, type ViewStyle} from 'react-native';
 import {Button} from './Button';
 import {FrostedSurface, GlassSurface, SmoothSurface, WindowBlur, overColor} from './Glass';
 import {TakuText} from './Text';
@@ -116,16 +116,20 @@ export interface BottomSheetProps {
   type?: 'selection' | 'actions';
 }
 
-/** A floating sheet near the bottom edge: title, content and a full-width Cancel (Figma Mobile / Bottom Sheet). */
+/**
+ * A floating sheet near the bottom edge: title, content and a full-width Cancel (Figma Mobile / Bottom
+ * Sheet). Content taller than about half the window scrolls inside the card; the title and Cancel stay.
+ */
 export function BottomSheet({visible, title, children, cancelLabel, onCancel, type = 'selection'}: BottomSheetProps) {
-  const {width} = useWindowDimensions();
+  const {width, height} = useWindowDimensions();
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onCancel} statusBarTranslucent>
       <View style={{flex: 1, alignItems: 'center', justifyContent: 'flex-end', padding: space.standard}}>
         <Scrim onPress={onCancel} window />
         <OverlayCard glass={type === 'actions' ? 'soft' : false} frosted={type === 'selection'} width={Math.min(size.sheet.width, width - 2 * space.standard)}>
           <TakuText variant="label/16-tall" accessibilityRole="header" style={{textAlign: 'center'}}>{title}</TakuText>
-          <View style={{gap: type === 'actions' ? space.tight : 0}}>{children}</View>
+          <ScrollView style={{maxHeight: Math.max(160, height * 0.55)}} contentContainerStyle={{gap: type === 'actions' ? space.tight : 0}}
+            bounces={false} showsVerticalScrollIndicator={false}>{children}</ScrollView>
           <Button label={cancelLabel} hierarchy="secondary" fill onPress={onCancel} style={{flexBasis: 'auto'}} />
         </OverlayCard>
       </View>

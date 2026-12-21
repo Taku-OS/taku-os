@@ -1,0 +1,288 @@
+/**
+ * The frame every Settings page shares (TAKU-581): one context with the gateway, page navigation
+ * and toasts, the page scaffold (design-system Header over a scrolling column of groups) and the
+ * overlays the pages use. All of it is built from `src/design-system`.
+ *
+ * Dialogs that take a secret are drawn inside the activity's own window (`InlineDialog`), not in a
+ * `Modal`: a Modal is a separate window, which the screenshot protection of the activity
+ * (`holdSecureScreen`) does not cover.
+ */
+import React, {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
+import {BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, useWindowDimensions} from 'react-native';
+import {useSafeAreaInsets} from 'react-native-safe-area-context';
+import {
+  BottomSheet, Button, Header, ListGroup, ListRow, Scrim, SmoothSurface, TakuText, Toast, overColor, radius, size, space,
+  useTakuTheme, type ToastTone,
+} from '../design-system';
+import type {AgentAction} from '../native/agent';
+import {holdSecureScreen} from '../native/agent';
+import {SecretField, type SecretFieldHandle} from '../native/SecretField';
+import type {AccountText} from '../i18n/accounts';
+import type {Language} from '../i18n';
+import type {SettingsText, SettingsTextKey} from '../i18n/settings';
+import type {SystemAiState} from './model';
+
+export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'models' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge';
+export type PageRef = {name: PageName; params?: Record<string, string>};
+export type Gateway = <T = Record<string, unknown>>(action: AgentAction, params?: Record<string, unknown>) => Promise<T>;
+export type ToastAction = {label: string; onPress: () => void};
+
+export interface SettingsContextValue {
+  language: Language;
+  t: SettingsText;
+  accountText: AccountText;
+  call: Gateway;
+  push(page: PageRef): void;
+  back(): void;
+  /** Another screen of the app, such as `/workspaces`. */
+  route(path: string): void;
+  toast(message: string, tone?: ToastTone, action?: ToastAction): void;
+  /** `readSystemAi`, shared by every page and read again while Settings is in front. */
+  system: SystemAiState | null;
+  systemFailed: boolean;
+  refreshSystem(): void;
+  /** True in the web catalog, where there is no gateway and no native credential field. */
+  preview: boolean;
+}
+
+export const SettingsContext = createContext<SettingsContextValue | null>(null);
+
+export function useSettings(): SettingsContextValue {
+  const value = useContext(SettingsContext);
+  if (!value) throw new Error('Settings pages render inside SettingsApp');
+  return value;
+}
+
+const errorKeys: Record<string, SettingsTextKey> = {
+  TASKS_RUNNING: 'tasksRunning',
+  ASSISTANT_MODE_NOT_MAGPIE: 'switchAssistantFirst',
+  INVALID_CONNECTION: 'invalidConnection',
+  FEATURE_UNAVAILABLE: 'featureUnavailable',
+  GROUP_IN_USE: 'groupInUse',
+  INVALID_GROUP: 'errorGroup',
+  INVALID_MEMBERS: 'errorMembers',
+  GROUP_EXISTS: 'errorExists',
+  GROUP_NOT_FOUND: 'errorMissing',
+  INVALID_SCENE: 'errorScene',
+  SCENE_NOT_FOUND: 'errorScene',
+};
+
+/** A failed gateway call, said for people. */
+export function failureText(problem: unknown, t: SettingsText): string {
+  const code = problem instanceof Error ? ((problem as {code?: string}).code || problem.message) : String(problem);
+  const key = errorKeys[code] ?? errorKeys[problem instanceof Error ? problem.message : ''];
+  return key ? t(key) : t('updateFailed');
+}
+
+/** Runs one operation at a time and reports a failure as an error toast. */
+export function useOperation() {
+  const {toast, t} = useSettings();
+  const running = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const run = useCallback(async (operation: () => Promise<void>, failure?: (problem: unknown) => string | null) => {
+    if (running.current) return false;
+    running.current = true;
+    setBusy(true);
+    try {
+      await operation();
+      return true;
+    } catch (problem) {
+      const message = failure ? failure(problem) : failureText(problem, t);
+      if (message) toast(message, 'error');
+      return false;
+    } finally {
+      running.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }, [t, toast]);
+  return {busy, run, mounted};
+}
+
+type Overlay = {present(node: ReactNode): void; dismiss(): void};
+const OverlayContext = createContext<Overlay>({present: () => undefined, dismiss: () => undefined});
+
+/** Shows a dialog over the current page (in the activity's window); [dismiss] closes it. */
+export const useOverlay = () => useContext(OverlayContext);
+
+/**
+ * Holds the dialog shown over one page (in the activity's window). Back closes the dialog first.
+ * SettingsApp puts one around each page, so the page and everything in it can present dialogs.
+ */
+export function OverlayHost({children}: {children: ReactNode}) {
+  const [overlay, setOverlay] = useState<ReactNode>(null);
+  const value = useMemo<Overlay>(() => ({present: setOverlay, dismiss: () => setOverlay(null)}), []);
+  useEffect(() => {
+    if (!overlay || Platform.OS === 'web') return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => { setOverlay(null); return true; });
+    return () => subscription.remove();
+  }, [overlay]);
+  return <OverlayContext.Provider value={value}>
+    <View style={{flex: 1}}>
+      {children}
+      {overlay}
+    </View>
+  </OverlayContext.Provider>;
+}
+
+/**
+ * A Settings page: the design-system Header with Back, then the page's groups 24 apart in a
+ * column that scrolls and makes room for the keyboard.
+ */
+export function Page({title, children, footer}: {title: string; children: ReactNode; footer?: ReactNode}) {
+  const {back, t} = useSettings();
+  const {colors} = useTakuTheme();
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={{flex: 1, backgroundColor: colors.backgrounds.primary, paddingTop: insets.top}}>
+      <Header title={title} leading={{icon: 'chevronLeft', accessibilityLabel: t('back'), onPress: back}} />
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{flex: 1}}>
+        <ScrollView keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{paddingHorizontal: space.standard, paddingTop: space.small, paddingBottom: insets.bottom + space.large, gap: space.section}}>
+          {children}
+          {footer}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </View>
+  );
+}
+
+/** One line under a group or at the top of a page, in the secondary (or destructive) label color. */
+export function Note({children, tone = 'secondary'}: {children: ReactNode; tone?: 'secondary' | 'tertiary' | 'destructive'}) {
+  return <TakuText variant="caption/12-compact" color={tone} style={{paddingHorizontal: space.tight}}>{children}</TakuText>;
+}
+
+/** A group with a short explanation under its card. */
+export function NotedGroup({title, note, children}: {title?: string; note?: string; children: ReactNode}) {
+  return <View style={{gap: space.small}}>
+    <ListGroup title={title}>{children}</ListGroup>
+    {note ? <Note>{note}</Note> : null}
+  </View>;
+}
+
+/** A card for forms (sign-in, editors): the group fill and radius with padding instead of rows. */
+export function FormCard({title, children}: {title?: string; children: ReactNode}) {
+  const {colors} = useTakuTheme();
+  return <View style={{gap: space.standard}}>
+    {title ? <TakuText variant="label/16" accessibilityRole="header">{title}</TakuText> : null}
+    <SmoothSurface fill={colors.fills.tagBackground} radius={radius.cardsAndMenus} style={{padding: space.standard, gap: space.regular}}>
+      {children}
+    </SmoothSurface>
+  </View>;
+}
+
+export type SelectOption = {key: string; label: string; note?: string; selected: boolean; disabled?: boolean; onSelect: () => void};
+
+/** A choice that takes effect when tapped: a selection BottomSheet of select rows; it closes on a choice. */
+export function SelectSheet({visible, title, note, options, empty, onClose}: {
+  visible: boolean; title: string; note?: string; options: SelectOption[]; empty?: string; onClose: () => void;
+}) {
+  const {t} = useSettings();
+  return <BottomSheet visible={visible} title={title} cancelLabel={t('cancel')} onCancel={onClose}>
+    {note ? <View style={{paddingBottom: space.regular}}><TakuText variant="caption/12-compact" color="secondary" style={{textAlign: 'center'}}>{note}</TakuText></View> : null}
+    {options.length ? <ListGroup>
+      {options.map(option => <ListRow key={option.key} type="select" label={option.label} note={option.note} selected={option.selected}
+        disabled={option.disabled} onPress={() => { onClose(); if (!option.selected) option.onSelect(); }} />)}
+    </ListGroup> : <TakuText variant="body/16-24" color="tertiary" style={{textAlign: 'center', paddingVertical: space.standard}}>{empty}</TakuText>}
+  </BottomSheet>;
+}
+
+/**
+ * A centered dialog drawn in the activity's window: the scrim, then the popup card with a title, an
+ * optional message, content and two buttons. Inputs that take secrets use it (see the file comment).
+ */
+export function InlineDialog({title, message, children, confirmLabel, cancelLabel, onConfirm, onCancel, destructive = false, busy = false}: {
+  title: string; message?: string; children?: ReactNode; confirmLabel: string; cancelLabel: string;
+  onConfirm: () => void; onCancel: () => void; destructive?: boolean; busy?: boolean;
+}) {
+  const {colors} = useTakuTheme();
+  const {width} = useWindowDimensions();
+  return <View style={[StyleSheet.absoluteFill, {alignItems: 'center', justifyContent: 'center', padding: space.standard}]} accessibilityViewIsModal>
+    <Scrim onPress={busy ? undefined : onCancel} />
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'position'}>
+      <SmoothSurface fill={overColor(colors.overlays.popupSurface, colors.fills.controlBackground)} radius={radius.sheets}
+        style={{width: Math.min(size.dialog.width, width - 2 * space.standard), padding: space.standard, gap: space.standard}}>
+        <TakuText variant="label/16-tall" accessibilityRole="header" style={{textAlign: 'center'}}>{title}</TakuText>
+        {message ? <TakuText variant="body/16-24" color="secondary">{message}</TakuText> : null}
+        {children ? <View style={{gap: space.small}}>{children}</View> : null}
+        <View style={{flexDirection: 'row', gap: space.small, marginTop: space.small}}>
+          <Button label={cancelLabel} hierarchy="secondary" fill disabled={false} onPress={onCancel} />
+          <Button label={confirmLabel} hierarchy={destructive ? 'destructive' : 'primary'} fill disabled={busy} onPress={onConfirm} />
+        </View>
+      </SmoothSurface>
+    </KeyboardAvoidingView>
+  </View>;
+}
+
+/** A confirmation before something that cannot be undone or that opens access. */
+export function confirm(overlay: Overlay, t: SettingsText, options: {title: string; message?: string; confirmLabel: string; destructive?: boolean; onConfirm: () => void}) {
+  overlay.present(<InlineDialog title={options.title} message={options.message} confirmLabel={options.confirmLabel} cancelLabel={t('cancel')}
+    destructive={options.destructive} onCancel={overlay.dismiss} onConfirm={() => { overlay.dismiss(); options.onConfirm(); }} />);
+}
+
+/** The pill input of the design system around the native credential field; in the web catalog a stand-in. */
+export function SecretInput({fieldRef, placeholder, revealed = false, autoFocus = false, onSubmitEditing}: {
+  fieldRef: React.Ref<SecretFieldHandle>; placeholder: string; revealed?: boolean; autoFocus?: boolean; onSubmitEditing?: () => void;
+}) {
+  const {colors} = useTakuTheme();
+  const {preview} = useSettings();
+  return <View style={{height: size.field.height, borderRadius: radius.full, backgroundColor: colors.fills.controlBackground,
+    paddingHorizontal: space.standard, justifyContent: 'center'}}>
+    {preview ? <TakuText variant="body/16-24" color="placeholder">{placeholder}</TakuText>
+      : <SecretField ref={fieldRef} placeholder={placeholder} textColor={colors.labels.primary} placeholderColor={colors.labels.placeholder}
+        revealed={revealed} autoFocus={autoFocus} onSubmitEditing={onSubmitEditing} style={{flex: 1, height: size.field.height}} />}
+  </View>;
+}
+
+/**
+ * A dialog that sends one secret straight from the native field to the gateway. It keeps the
+ * window out of screenshots while open, stays open on an error (shown under the field) and
+ * closes once [onSubmit] resolves.
+ */
+export function SecretDialog({title, message, placeholder, confirmLabel, revealed = false, children, footer, onSubmit, errorText}: {
+  title: string; message?: string; placeholder: string; confirmLabel: string; revealed?: boolean; children?: ReactNode;
+  /** Under the field, such as Delete for a saved key. */
+  footer?: ReactNode;
+  onSubmit: (field: SecretFieldHandle) => Promise<void>;
+  /** The error to show for a failure, or null to show the generic one. */
+  errorText?: (problem: unknown) => string | null;
+}) {
+  const {t} = useSettings();
+  const overlay = useOverlay();
+  const field = useRef<SecretFieldHandle>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => holdSecureScreen(), []);
+  const submit = () => {
+    const entry = field.current;
+    if (!entry || busy) return;
+    setBusy(true);
+    setError('');
+    void onSubmit(entry).then(() => overlay.dismiss(), problem => {
+      setBusy(false);
+      setError(errorText?.(problem) ?? failureText(problem, t));
+    });
+  };
+  return <InlineDialog title={title} message={message} confirmLabel={confirmLabel} cancelLabel={t('cancel')} busy={busy}
+    onCancel={overlay.dismiss} onConfirm={submit}>
+    {children}
+    <SecretInput fieldRef={field} placeholder={placeholder} revealed={revealed} autoFocus onSubmitEditing={submit} />
+    {error ? <TakuText variant="caption/12-compact" color="destructive" accessibilityLiveRegion="polite">{error}</TakuText> : null}
+    {footer}
+  </InlineDialog>;
+}
+
+/** The toast at the bottom of Settings: a design-system Toast, with an optional action beside it. */
+export function ToastHost({toast}: {toast: {message: string; tone: ToastTone; action?: ToastAction} | null}) {
+  const insets = useSafeAreaInsets();
+  if (!toast) return null;
+  return <View pointerEvents="box-none" style={{position: 'absolute', left: 0, right: 0, bottom: insets.bottom + space.section,
+    flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: space.small, paddingHorizontal: space.standard}}>
+    <Toast tone={toast.tone} message={toast.message} style={{flexShrink: 1}} />
+    {toast.action ? <Button label={toast.action.label} hierarchy="primary" size="compact" onPress={toast.action.onPress} /> : null}
+  </View>;
+}

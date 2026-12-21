@@ -1,10 +1,11 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {ActivityIndicator, Alert, AppState, TextInput, View} from 'react-native';
-import {callAgent} from '../native/agent';
-import {SecretField, type SecretFieldHandle} from '../native/SecretField';
-import type {AccountText} from '../i18n/accounts';
-import {colors} from '../theme';
-import {Action, Copy, danger, Status, styles, useSecureScreen, useWork, type AccountPalette} from './AccountSettings';
+import {AppState, View, type TextInput} from 'react-native';
+import {Button, ListGroup, ListRow, SkeletonRow, TakuText, TextField, space} from '../design-system';
+import {holdSecureScreen} from '../native/agent';
+import type {SecretFieldHandle} from '../native/SecretField';
+import type {AccountTextKey} from '../i18n/accounts';
+import {accountFailure} from './accountErrors';
+import {confirm, FormCard, Note, SecretInput, useOverlay, useSettings} from './kit';
 import {codeStillFresh, emailCodeWorking, resendSeconds as secondsUntil, type TakuEmailCode} from './takuEmailCode';
 
 /** `takuAccountRead`: the sanitized `taku_account_state` from TakuAuthManager. */
@@ -33,12 +34,15 @@ const codeWaitLimit = 120;
  * asks it to act and shows the state it reports. The password is typed into a native field and
  * goes straight to the system gateway. [onSignedIn] runs when this view sees a sign-in complete.
  */
-export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConnectors = false, heading = 'credits'}: {
-  palette: AccountPalette; t: AccountText; onChanged?: () => void; onSignedIn?: () => void; fromConnectors?: boolean; heading?: 'account' | 'credits';
+export function TakuCreditsAccount({onChanged, onSignedIn, fromConnectors = false}: {
+  onChanged?: () => void; onSignedIn?: () => void; fromConnectors?: boolean;
 }) {
+  const {accountText: t, t: settingsText, call, toast} = useSettings();
+  const overlay = useOverlay();
   const [account, setAccount] = useState<TakuAccountState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState('');
   // Signed out: an emailed code by default (few remember the password they gave Taku), or a password.
   const [passwordForm, setPasswordForm] = useState(false);
@@ -48,7 +52,8 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
   const [now, setNow] = useState(Date.now);
   const password = useRef<SecretFieldHandle>(null);
   const codeField = useRef<React.ComponentRef<typeof TextInput>>(null);
-  const {busy, error, setError, work, running, mounted, isMounted} = useWork(t);
+  const running = useRef(false);
+  const mounted = useRef(true);
   const reading = useRef(false);
   const state = useRef('');
   const lastRead = useRef(0);
@@ -56,22 +61,38 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
   useEffect(() => { changed.current = onChanged; }, [onChanged]);
   const signedInCallback = useRef(onSignedIn);
   useEffect(() => { signedInCallback.current = onSignedIn; }, [onSignedIn]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const codeWorking = useRef(false);
   const show = useCallback((next: TakuAccountState) => {
-    if (!isMounted()) return;
+    if (!mounted.current) return;
     codeWorking.current = emailCodeWorking(next.emailCode);
     setAccount(next);
     setUnavailable(false);
-    if (state.current && state.current !== next.authState) {
-      changed.current?.();
-    }
+    if (state.current && state.current !== next.authState) changed.current?.();
     // A cold return may see the completed exchange on its very first read.
-    if (next.authState === 'signed_in' && state.current !== 'signed_in' && state.current !== 'refreshing') {
-      signedInCallback.current?.();
-    }
+    if (next.authState === 'signed_in' && state.current !== 'signed_in' && state.current !== 'refreshing') signedInCallback.current?.();
     state.current = next.authState;
-  }, [isMounted]);
+  }, []);
+
+  /** One operation at a time; a failure is shown with the form or under the group. */
+  const work = useCallback(async (operation: () => Promise<void>) => {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await operation();
+    } catch (problem) {
+      if (mounted.current) setError(accountFailure(problem, t));
+    } finally {
+      running.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }, [t]);
 
   useEffect(() => {
     if (!codeSentTo || now >= resendAt) return;
@@ -86,7 +107,7 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
       if (!now && !busyStates.includes(state.current) && !codeWorking.current && Date.now() - lastRead.current < idlePollMs) return;
       lastRead.current = Date.now();
       reading.current = true;
-      void callAgent<TakuAccountState>('takuAccountRead')
+      void call<TakuAccountState>('takuAccountRead')
         .then(show, () => { if (mounted.current) setUnavailable(true); })
         .finally(() => { reading.current = false; });
     };
@@ -98,23 +119,22 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
       if (foreground) read(true);
     });
     return () => { clearInterval(timer); subscription.remove(); };
-  }, [mounted, running, show]);
+  }, [call, show]);
 
   const signedOut = account?.authState === 'signed_out';
   // The password and the one-time code must not reach screenshots or the recents preview.
-  useSecureScreen(signedOut && (passwordForm || !!codeSentTo));
+  const secure = signedOut && (passwordForm || !!codeSentTo);
+  useEffect(() => (secure ? holdSecureScreen() : undefined), [secure]);
 
-  const command = (action: 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountClearExpired', done?: Parameters<AccountText>[0]) =>
+  const command = (action: 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountClearExpired', done?: AccountTextKey) =>
     void work(async () => {
-      setNotice('');
-      show(await callAgent<TakuAccountState>(action, action === 'takuAccountGoogle' && fromConnectors ? {fromConnectors} : {}));
-      if (done && mounted.current) setNotice(t(done));
+      show(await call<TakuAccountState>(action, action === 'takuAccountGoogle' && fromConnectors ? {fromConnectors} : {}));
+      if (done && mounted.current) toast(t(done));
     });
   const signIn = () => {
     const field = password.current;
     if (!field) return;
     void work(async () => {
-      setNotice('');
       if (!email.trim()) throw new Error('TAKU_EMAIL_EMPTY');
       try {
         show(await field.submit<TakuAccountState>('takuAccountLogin', {email: email.trim()}));
@@ -130,14 +150,13 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
     let next = first;
     for (let i = 0; emailCodeWorking(next.emailCode) && i < codeWaitLimit && mounted.current; i++) {
       await new Promise(resolve => setTimeout(resolve, codeWaitMs));
-      next = await callAgent<TakuAccountState>('takuAccountRead');
+      next = await call<TakuAccountState>('takuAccountRead');
     }
     show(next);
     return next.emailCode ?? null;
   };
   // The Resend button and the email field's keyboard Send both come here.
   const sendCode = () => void work(async () => {
-    setNotice('');
     const address = email.trim();
     if (!address) throw new Error('TAKU_EMAIL_EMPTY');
     if (!emailPattern.test(address)) throw new Error('TAKU_EMAIL_INVALID');
@@ -146,7 +165,7 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
       codeField.current?.focus();
       return;
     }
-    const attempt = await settle(await callAgent<TakuAccountState>('takuAccountSendCode', {email: address}));
+    const attempt = await settle(await call<TakuAccountState>('takuAccountSendCode', {email: address}));
     if (!mounted.current || !attempt) return;
     if (attempt.error) throw new Error(attempt.error);
     if (attempt.email !== codeSentTo) setCode('');
@@ -155,88 +174,97 @@ export function TakuCreditsAccount({palette, t, onChanged, onSignedIn, fromConne
     setNow(Date.now());
   });
   const codeSignIn = () => void work(async () => {
-    setNotice('');
     const digits = code.replace(/\s+/g, '');
     if (!digits) throw new Error('TAKU_CODE_EMPTY');
-    const attempt = await settle(await callAgent<TakuAccountState>('takuAccountCodeLogin', {email: codeSentTo, code: digits}));
+    const attempt = await settle(await call<TakuAccountState>('takuAccountCodeLogin', {email: codeSentTo, code: digits}));
     if (attempt?.error) throw new Error(attempt.error);
     if (mounted.current && !attempt) { setCodeSentTo(''); setCode(''); }
   });
-  const otherEmail = () => { setCodeSentTo(''); setCode(''); setError(''); setNotice(''); };
+  const otherEmail = () => { setCodeSentTo(''); setCode(''); setError(''); };
   const resendSeconds = secondsUntil(resendAt, now);
-  const signOut = () => Alert.alert(t('takuSignOutTitle'), t('takuSignOutBody'), [
-    {text: t('cancel'), style: 'cancel'},
-    {text: t('takuSignOut'), style: 'destructive', onPress: () => void work(async () => {
-      setNotice('');
-      show(await callAgent<TakuAccountState>('takuAccountLogout'));
-      if (mounted.current) setNotice(t('takuSignedOutNotice'));
-    })},
-  ]);
+  const signOut = () => confirm(overlay, settingsText, {
+    title: t('takuSignOutTitle'), message: t('takuSignOutBody'), confirmLabel: t('takuSignOut'), destructive: true,
+    onConfirm: () => void work(async () => {
+      show(await call<TakuAccountState>('takuAccountLogout'));
+      if (mounted.current) toast(t('takuSignedOutNotice'));
+    }),
+  });
 
   const signedIn = account?.authState === 'signed_in' || account?.authState === 'refreshing';
   const balance = typeof account?.creditsBalance === 'number'
     ? t('takuBalance', {balance: account.creditsBalance.toFixed(2)}) : t('takuBalanceUnknown');
-  const availability = !account ? '' : account.transientOffline ? t('takuOffline')
+  const availability = !account ? undefined : account.transientOffline ? t('takuOffline')
     : account.providerRegistered ? t('takuAvailable') : t('takuConnecting');
+  const errorLine = error ? <TakuText variant="caption/12-compact" color="destructive" accessibilityLiveRegion="polite">{error}</TakuText> : null;
+  const groupNote = error ? <Note tone="destructive">{error}</Note> : null;
 
-  return <View style={styles.block}>
-    <Copy color={palette.ink} size={16} medium>{t(heading === 'account' ? 'takuAccountTitle' : 'takuTitle')}</Copy>
-    <Copy color={palette.sub} size={13}>{t(heading === 'account' ? 'takuAccountIntro' : 'takuIntro')}</Copy>
-    {!account && !unavailable ? <ActivityIndicator color={colors.brand}/> : null}
-    {unavailable ? <Copy color={danger}>{t('statusUnavailable')}</Copy> : null}
-    {account?.authState === 'locked_boot' ? <Copy color={palette.sub}>{t('takuLocked')}</Copy> : null}
-    {signedIn ? <>
-      <Copy color={palette.ink} size={15} medium>{t('takuSignedInAs', {email: account?.email || ''})}</Copy>
-      <Copy color={palette.ink} size={20} medium>{balance}</Copy>
-      <Copy color={account?.transientOffline ? danger : palette.sub} size={13}>{availability}</Copy>
-      <Action palette={palette} label={t('takuRefresh')} disabled={busy} onPress={() => command('takuAccountRefresh', 'takuRefreshed')}/>
-      <Action palette={palette} destructive label={t('takuSignOut')} disabled={busy} onPress={signOut}/>
-    </> : null}
-    {account?.authState === 'oauth_pending' ? <>
-      <Copy color={palette.sub}>{t('takuPending')}</Copy>
-      <Action palette={palette} destructive label={t('cancelSignIn')} disabled={busy} onPress={() => command('takuAccountCancel')}/>
-    </> : null}
-    {account?.authState === 'expired' ? <>
-      <Copy color={danger}>{t('takuExpired')}</Copy>
-      <Action palette={palette} primary label={t('takuSignInAgain')} disabled={busy} onPress={() => command('takuAccountClearExpired')}/>
-    </> : null}
-    {signedOut ? <>
-      <Action palette={palette} primary label={t('takuGoogle')} disabled={busy} onPress={() => command('takuAccountGoogle')}/>
-      <Copy color={palette.sub} size={13}>{t('takuOr')}</Copy>
-      <View style={[styles.field, {borderColor: palette.line}]}>
-        <TextInput value={email} onChangeText={next => { setEmail(next); if (codeSentTo) otherEmail(); }}
-          placeholder={t('takuEmailField')} placeholderTextColor={palette.sub} editable={!busy}
-          autoCapitalize="none" autoComplete="email" autoCorrect={false} keyboardType="email-address" inputMode="email"
-          textContentType="username" returnKeyType={passwordForm ? 'next' : 'send'}
-          onSubmitEditing={passwordForm ? undefined : sendCode}
-          style={[styles.input, {color: palette.ink, fontFamily: 'TakuChinese'}]}/>
+  if (!account) {
+    return <ListGroup title={t('takuAccountTitle')}>
+      {unavailable ? <ListRow type="info" label={t('statusUnavailable')} /> : <SkeletonRow note />}
+    </ListGroup>;
+  }
+  if (signedIn) {
+    return <View style={{gap: space.small}}>
+      <ListGroup title={t('takuAccountTitle')}>
+        <ListRow type="info" label={account.email || t('takuAccountTitle')} status={{tone: 'active', label: t('phaseConnected')}} />
+        <ListRow type="info" label={t('takuTitle')} value={balance} note={availability}
+          noteTone={account.transientOffline ? 'destructive' : 'secondary'} />
+        <ListRow type="action" label={t('takuRefresh')} disabled={busy} onPress={() => command('takuAccountRefresh', 'takuRefreshed')} />
+        <ListRow type="destructive" label={t('takuSignOut')} disabled={busy} onPress={signOut} />
+      </ListGroup>
+      {groupNote ?? <Note>{t('takuIntro')}</Note>}
+    </View>;
+  }
+  if (account.authState === 'oauth_pending') {
+    return <View style={{gap: space.small}}>
+      <ListGroup title={t('takuAccountTitle')}>
+        <ListRow type="info" label={t('takuGoogle')} note={t('takuPending')} />
+        <ListRow type="destructive" label={t('cancelSignIn')} disabled={busy} onPress={() => command('takuAccountCancel')} />
+      </ListGroup>
+      {groupNote}
+    </View>;
+  }
+  if (account.authState === 'expired') {
+    return <View style={{gap: space.small}}>
+      <ListGroup title={t('takuAccountTitle')}>
+        <ListRow type="info" label={account.email || t('takuAccountTitle')} note={t('takuExpired')} noteTone="destructive" />
+        <ListRow type="action" label={t('takuSignInAgain')} disabled={busy} onPress={() => command('takuAccountClearExpired')} />
+      </ListGroup>
+      {groupNote}
+    </View>;
+  }
+  if (account.authState === 'locked_boot') {
+    return <ListGroup title={t('takuAccountTitle')}><ListRow type="info" label={t('takuLocked')} /></ListGroup>;
+  }
+  return <FormCard title={t('takuAccountTitle')}>
+    <TakuText variant="body/16-24" color="secondary">{t('takuAccountIntro')}</TakuText>
+    <Button label={t('takuGoogle')} hierarchy="primary" fill disabled={busy} onPress={() => command('takuAccountGoogle')} style={{flexBasis: 'auto'}} />
+    <TakuText variant="caption/12-compact" color="tertiary" style={{textAlign: 'center'}}>{t('takuOr')}</TakuText>
+    <TextField value={email} onChangeText={next => { setEmail(next); if (codeSentTo) otherEmail(); }}
+      placeholder={t('takuEmailField')} disabled={busy} autoCapitalize="none" autoComplete="email" autoCorrect={false}
+      keyboardType="email-address" inputMode="email" textContentType="username" returnKeyType={passwordForm ? 'next' : 'send'}
+      onSubmitEditing={passwordForm ? undefined : sendCode} />
+    {passwordForm ? <>
+      <SecretInput fieldRef={password} placeholder={t('takuPasswordField')} onSubmitEditing={signIn} />
+      {errorLine}
+      <Button label={t('takuEmailCodeSignIn')} hierarchy="primary" fill disabled={busy} onPress={signIn} style={{flexBasis: 'auto'}} />
+      <Button label={t('takuUseCode')} hierarchy="tertiary" fill disabled={busy} onPress={() => { setPasswordForm(false); setError(''); }} style={{flexBasis: 'auto'}} />
+    </> : codeSentTo ? <>
+      <TakuText variant="caption/12-compact" color="secondary">{t('takuEmailCodeSent', {email: codeSentTo})}</TakuText>
+      <TextField ref={codeField} value={code} onChangeText={setCode} placeholder={t('takuEmailCodeField')} autoFocus disabled={busy}
+        keyboardType="number-pad" inputMode="numeric" autoComplete="one-time-code" textContentType="oneTimeCode" maxLength={12}
+        returnKeyType="done" onSubmitEditing={codeSignIn} />
+      {errorLine}
+      <Button label={t('takuEmailCodeSignIn')} hierarchy="primary" fill disabled={busy} onPress={codeSignIn} style={{flexBasis: 'auto'}} />
+      <View style={{flexDirection: 'row', gap: space.small}}>
+        <Button label={resendSeconds ? t('takuEmailCodeResendIn', {seconds: String(resendSeconds)}) : t('takuEmailCodeResend')}
+          hierarchy="secondary" fill size="compact" disabled={busy || resendSeconds > 0} onPress={sendCode} />
+        <Button label={t('takuOtherEmail')} hierarchy="secondary" fill size="compact" disabled={busy} onPress={otherEmail} />
       </View>
-      {passwordForm ? <>
-        <View style={[styles.field, {borderColor: palette.line}]}>
-          <SecretField ref={password} placeholder={t('takuPasswordField')} textColor={palette.ink} placeholderColor={palette.sub}
-            onSubmitEditing={signIn} style={styles.input}/>
-        </View>
-        <Action palette={palette} primary label={t('takuEmailCodeSignIn')} disabled={busy} onPress={signIn}/>
-        <Action palette={palette} label={t('takuUseCode')} disabled={busy} onPress={() => { setPasswordForm(false); setError(''); }}/>
-      </> : codeSentTo ? <>
-        <Copy color={palette.sub} size={13}>{t('takuEmailCodeSent', {email: codeSentTo})}</Copy>
-        <View style={[styles.field, {borderColor: palette.line}]}>
-          <TextInput ref={codeField} value={code} onChangeText={setCode} placeholder={t('takuEmailCodeField')} placeholderTextColor={palette.sub}
-            autoFocus editable={!busy} keyboardType="number-pad" inputMode="numeric" autoComplete="one-time-code"
-            textContentType="oneTimeCode" maxLength={12} returnKeyType="done" onSubmitEditing={codeSignIn}
-            style={[styles.input, {color: palette.ink, fontFamily: 'TakuChinese', letterSpacing: 2}]}/>
-        </View>
-        <Action palette={palette} primary label={t('takuEmailCodeSignIn')} disabled={busy} onPress={codeSignIn}/>
-        <View style={styles.pair}>
-          <View style={styles.half}><Action palette={palette} label={resendSeconds ? t('takuEmailCodeResendIn', {seconds: String(resendSeconds)}) : t('takuEmailCodeResend')}
-            disabled={busy || resendSeconds > 0} onPress={sendCode}/></View>
-          <View style={styles.half}><Action palette={palette} label={t('takuOtherEmail')} disabled={busy} onPress={otherEmail}/></View>
-        </View>
-      </> : <>
-        <Action palette={palette} label={t('takuEmailCodeSend')} disabled={busy} onPress={sendCode}/>
-        <Action palette={palette} label={t('takuUsePassword')} disabled={busy} onPress={() => { setNotice(''); setError(''); setPasswordForm(true); }}/>
-      </>}
-    </> : null}
-    <Status busy={busy} error={error} notice={notice} palette={palette} t={t}/>
-  </View>;
+    </> : <>
+      {errorLine}
+      <Button label={t('takuEmailCodeSend')} hierarchy="secondary" fill disabled={busy} onPress={sendCode} style={{flexBasis: 'auto'}} />
+      <Button label={t('takuUsePassword')} hierarchy="tertiary" fill disabled={busy} onPress={() => { setError(''); setPasswordForm(true); }} style={{flexBasis: 'auto'}} />
+    </>}
+  </FormCard>;
 }

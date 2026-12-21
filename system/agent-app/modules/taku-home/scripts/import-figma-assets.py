@@ -31,7 +31,6 @@ def fit(path, dest, size, square=False, crop_top=False, fmt='webp', aspect=None)
         im.save(target, 'WEBP', quality=88, method=6)
 
 fit('0-0/wallpaper.png', 'home/wallpaper.jpg', (1240, 2760), aspect=412 / 917, fmt='jpg')
-fit('feed/header/avatar-user.png', 'home/avatar-user.webp', (144, 144), square=True)
 fit('0-0/avatar-jack.png', 'slack/avatar-jack.webp', (96, 96), square=True, crop_top=True)
 fit('feed/slack/avatar-mary.png', 'slack/avatar-mary.webp', (96, 96), square=True, crop_top=True)
 fit('feed/slack/relevant-tag-blur-bg.png', 'slack/relevant-tag-bg.webp', (210, 150))

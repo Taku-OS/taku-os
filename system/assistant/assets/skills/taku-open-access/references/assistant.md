@@ -59,7 +59,7 @@ taku_call "$D" thread/usage '{"threadId":"THREAD_ID"}'
 taku_call "$D" thread/step '{"threadId":"THREAD_ID"}'
 ```
 
-App Permission Center `read` and `setMode` above use the same policy as Taku AI settings. In manual mode, per-app grants and mode escalation are reserved for its UI (`MANUAL_MODE_LOCKED`).
+App Permission Center `read` and `setMode` above use the same policy as Settings → App access. In manual mode, per-app grants and mode escalation are reserved for its UI (`MANUAL_MODE_LOCKED`).
 Scopes are `memory.read`, `memory.write`, `taku.control`, `taku.root` and `taku.agent.invoke` (the app's notification buttons may run the Taku Agent; see [Notification AI actions](notifications.md#notification-ai-actions)). Auto mode never grants `memory.write`, `taku.root` or `taku.agent.invoke` by itself. A manual grant without a value for `taku.agent.invoke` (saved before the scope existed, or made by switching other scopes) leaves it undecided: not allowed, and `check` reports `by` `manual:unset` instead of `manual:deny` (the user's explicit off). Block (`deny`) mode refuses every scope except one per-app exception: an app's own manual grant of `taku.agent.invoke`, which only the user makes (the lock-screen consent alert's Allow, or the App permissions screen). `read` shows it in `effectiveScopes` in deny mode; other stored grants stay inactive there. Outside manual mode `setScope` changes one app's grant (`taku.root` cannot be granted this way: `PERMISSION_DENIED`; `taku.agent.invoke` cannot be granted in deny mode: `DENY_MODE_LOCKED`; revoking with `"allowed":false` works in every mode except manual):
 
 ```sh
@@ -194,11 +194,9 @@ Page capture requires `org.agentos.memory/.ObservationService` in `settings get 
 
 ## Assistant settings and authorization
 
-Taku AI settings live in the standalone homescreen app `org.taku.ai` (`TakuAiActivity`, handling `org.agentos.action.AI_SETTINGS`, with `-p org.agentos.agent` forwarding seamlessly):
+Settings live in Taku Agent (`/system-ai`, the gear in the chat sidebar; `org.agentos.action.AI_SETTINGS` opens it). There is no other Taku AI settings app. `section` opens one page over Settings home: `account` (Taku account, agent runtime sign-ins, Gemini, OpenRouter keys), `connection` (Models: agent runtime, main assistant, feature model groups, AI access), `usage`, `jev` (Developer) or `routing` (model groups and scenes):
 
 ```sh
-am start -a org.agentos.action.AI_SETTINGS -p org.taku.ai
-am start -a org.agentos.action.AI_SETTINGS -p org.taku.ai --es section account
 am start -a org.agentos.action.AI_SETTINGS -p org.agentos.agent
 am start -a org.agentos.action.AI_SETTINGS -p org.agentos.agent --es section account
 taku_call "$D" readTaskDetail '{"taskId":"TASK_ID"}'
@@ -233,7 +231,7 @@ taku_call "$D" runtime/account/clear '{"id":"claude"}'
 taku_call "$D" runtime/account/auth '{"id":"acp:host-claude","methodId":"oauth"}'
 ```
 
-`runtime/*` and `runtime/account/*` manage Taku OS's multi-runtime agent harness (`codex`, `claude`, `dsh`, or custom `acp:<slug>` profiles) and their unified per-runtime connection & account model: `connectionMode` is either `"direct"` (provider **Subscription** login via `runtime/account/login` when `supportsSubscription == true` such as `codex` or `claude`, or isolated direct `api_key`) or `"magpie"` (routes through local Magpie `127.0.0.1:3425` with an optional `magpieModel` slug from the Magpie catalog), matching **Agent Runtime** and **Runtime accounts** in `Taku AI` (`org.taku.ai`). Errors: `RUNTIME_NOT_FOUND`, `RUNTIME_NOT_INSTALLED`, `RUNTIME_UNAVAILABLE`, `TASKS_RUNNING`, `INVALID_RUNTIME_CONFIG`, `INVALID_CREDENTIAL`, `UNSUPPORTED_RUNTIME_CAPABILITY`.
+`runtime/*` and `runtime/account/*` manage Taku OS's multi-runtime agent harness (`codex`, `claude`, `dsh`, or custom `acp:<slug>` profiles) and their unified per-runtime connection & account model: `connectionMode` is either `"direct"` (provider **Subscription** login via `runtime/account/login` when `supportsSubscription == true` such as `codex` or `claude`, or isolated direct `api_key`) or `"magpie"` (routes through local Magpie `127.0.0.1:3425` with an optional `magpieModel` slug from the Magpie catalog), matching Settings: **Models › Agent runtime** (`runtime/select`) and **Models › Main assistant** (`runtime/account/save` `connectionMode`/`magpieModel`; for Codex `manageSystemAi selectConnection`), **Account › Agent runtimes** (subscription sign-in, API key and base URL, sign out), and **Developer › Runtime bridges** (`runtime/configure`, `runtime/test`, `runtime/remove`). Errors: `RUNTIME_NOT_FOUND`, `RUNTIME_NOT_INSTALLED`, `RUNTIME_UNAVAILABLE`, `TASKS_RUNNING`, `INVALID_RUNTIME_CONFIG`, `INVALID_CREDENTIAL`, `UNSUPPORTED_RUNTIME_CAPABILITY`.
 
 ACP conversations use the same `permissionMode` as the composer. In `ask` mode, a runtime permission request needs a one-time user decision on the native approval card. In `readOnly` mode, the broker denies runtime permission requests and blocks phone writes. In `full` mode it selects only a one-time permission when offered. Phone tools keep their individual approval rules. This covers requests made through the broker. An external runtime must enforce any restrictions on its own tools.
 
@@ -241,7 +239,7 @@ A stopped ACP turn reports `cancelled` on the task and `interrupted` in the conv
 
 ARM64 images ship Claude Code and DeepSeek Harness as built-in runtimes. Use `runtime/list` to read their `installed` and `active` state, then use `runtime/test` with `id:"claude"` or `id:"dsh"` to check the ACP connection. Use `runtime/select` with the same ID to select the runtime for new conversations. Preinstallation does not configure provider credentials. The default runtime on a fresh install is Codex.
 
-Taku AI account UI is `/system-ai?section=account`. `accounts/login` also accepts `type:"chatgpt"` for browser sign-in. Read/refresh/login/cancel return `{connected,phase,kind,plan,code,url}`; phase is disconnected, starting, pending, verifying, connected or failed. While pending, root/system/shell can read the official `url` (only auth.openai.com or chatgpt.com) and one-time device `code`; third-party callers never receive either. Open the URL, enter the code where requested, then poll `accounts/read` until authorization settles. Avoid logging the challenge. Failure codes: `ACCOUNT_LOGIN_FAILED`, `ACCOUNT_CANCEL_FAILED`.
+The Settings account page is `/system-ai?section=account`; Codex's ChatGPT sign-in is under Account › Agent runtimes › Codex. `accounts/login` also accepts `type:"chatgpt"` for browser sign-in. Read/refresh/login/cancel return `{connected,phase,kind,plan,code,url}`; phase is disconnected, starting, pending, verifying, connected or failed. While pending, root/system/shell can read the official `url` (only auth.openai.com or chatgpt.com) and one-time device `code`; third-party callers never receive either. Open the URL, enter the code where requested, then poll `accounts/read` until authorization settles. Avoid logging the challenge. Failure codes: `ACCOUNT_LOGIN_FAILED`, `ACCOUNT_CANCEL_FAILED`.
 
 `accounts/keys` and save/remove use masked summaries. For new keys omit `id,ref`; for replacement/removal use both from the list. Instead of `key` in JSON, a `ContentResolver.call` client can pass a regular read-only UTF-8 FD in `extras["credential"]`. Errors: `KEY_SOURCE_AMBIGUOUS` (both), `KEY_SOURCE_REQUIRED` (neither), `INVALID_CREDENTIAL`, `INVALID_KEY_REFERENCE`, `KEY_OPERATION_FAILED`. Plaintext keys are never read back. `accounts/openMagpie` opens the Magpie console in TakuAgent's own console screen (not a browser) without revealing the console URL; the console's admin key changes every time Magpie starts, and port 3430 accepts only root, system and TakuAgent. `MAGPIE_MANAGEMENT_UNAVAILABLE` on failure.
 

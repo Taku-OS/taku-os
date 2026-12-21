@@ -3,7 +3,6 @@ package org.agentos.agent.home.ui
 import org.agentos.agent.home.design.*
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -50,7 +49,6 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -128,7 +126,7 @@ fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, 
       verticalArrangement = Arrangement.spacedBy(TakuSpacing.lg),
       modifier = Modifier.fillMaxSize(),
     ) {
-      item(key = "header", contentType = "header") { Header(Modifier.padding(horizontal = TakuSpacing.gutter)) { controller.openProfile() } }
+      item(key = "header", contentType = "header") { Header(Modifier.padding(horizontal = TakuSpacing.gutter)) }
       item(key = "pins", contentType = "pins") {
         PinnedRow(state.pins, controller, backdrop, Modifier.onGloballyPositioned { pinnedBounds = it.boundsInRoot() })
       }
@@ -171,16 +169,12 @@ private fun FeedLoadError(modifier: Modifier, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun Header(modifier: Modifier = Modifier, onProfile: () -> Unit) {
+private fun Header(modifier: Modifier = Modifier) {
   val type = TakuTheme.type
   val date = remember { SimpleDateFormat("EEEE, MMM d", Locale.getDefault()).format(Date()) }
-  val avatar = rememberAssetImage("asset:feed/home/avatar-user.webp", 144)
-  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = modifier.fillMaxWidth().height(40.dp)) {
+  // Settings open from Taku Agent's sidebar (TAKU-581); the feed header is only the date.
+  Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier.fillMaxWidth().height(40.dp)) {
     BasicText(date.replaceFirstChar { it.titlecase(Locale.getDefault()) }, style = type.headingXl)
-    // Issue #32 F1: the avatar is a control; it opens Taku AI (the account and AI settings).
-    Box(Modifier.size(40.dp).clip(CircleShape).background(TakuTheme.colors.fillPlaceholder).clickable(onClick = onProfile).semantics { contentDescription = "Taku AI settings"; role = Role.Button }) {
-      if (avatar != null) Image(avatar, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-    }
   }
 }
 

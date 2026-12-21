@@ -73,20 +73,26 @@ export interface ListRowProps {
   onReveal?: () => void;
   revealed?: boolean;
   disabled?: boolean;
+  /** A connection or availability status shown before the trailing content (nav, info, external). */
+  status?: {tone: StatusTone; label: string};
+  /** Notes that report a problem read in the destructive color. */
+  noteTone?: 'secondary' | 'destructive';
 }
 
 /** One settings row: label (and note) on the left, the type's trailing content on the right. */
-export function ListRow({type = 'nav', label, note, value, selected = false, onPress, onValueChange, onReveal, revealed = false, disabled = false}: ListRowProps) {
+export function ListRow({type = 'nav', label, note, value, selected = false, onPress, onValueChange, onReveal, revealed = false, disabled = false,
+  status, noteTone = 'secondary'}: ListRowProps) {
   const {colors} = useTakuTheme();
   // The whole row takes the tap: a toggle flips, a secret reveals or hides its value.
   const press = type === 'toggle' ? () => onValueChange?.(!selected) : type === 'secret' ? onReveal ?? onPress : onPress;
+  const badge = status ? <StatusIndicator tone={status.tone} label={status.label} /> : null;
   const trailing = (() => {
     switch (type) {
       case 'nav':
-        return <>{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1}>{value}</TakuText> : null}
+        return <>{badge}{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1} style={{flexShrink: 1}}>{value}</TakuText> : null}
           <TakuIcon name="chevronRight" size={size.listRow.navIcon} color={colors.icons.secondary} /></>;
       case 'info':
-        return value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1}>{value}</TakuText> : null;
+        return badge || value ? <>{badge}{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1} style={{flexShrink: 1}}>{value}</TakuText> : null}</> : null;
       case 'toggle':
         return <View pointerEvents="none"><Toggle value={selected} size="medium" /></View>;
       case 'select':
@@ -96,7 +102,8 @@ export function ListRow({type = 'nav', label, note, value, selected = false, onP
         return <>{value ? <TakuText variant="body/16-24" color="tertiary" numberOfLines={1}>{value}</TakuText> : null}
           <TakuIcon name={revealed ? 'eyeOn' : 'eyeOff'} size={size.listRow.selectIcon} color={colors.icons.tertiary} /></>;
       case 'external':
-        return <TakuIcon name="arrowTopRight" size={size.listRow.navIcon} color={colors.icons.primary} />;
+        return <>{badge}{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1} style={{flexShrink: 1}}>{value}</TakuText> : null}
+          <TakuIcon name="arrowTopRight" size={size.listRow.navIcon} color={colors.icons.primary} /></>;
       default:
         return null;
     }
@@ -111,9 +118,9 @@ export function ListRow({type = 'nav', label, note, value, selected = false, onP
         alignItems: 'center', gap: space.regular, opacity: disabled ? opacity.disabled : pressed && press ? opacity.pressed : 1})}>
       <View style={{flex: 1, gap: space.tight, justifyContent: 'center'}}>
         <TakuText variant="body/16-24" color={type === 'destructive' ? 'destructive' : 'primary'}>{label}</TakuText>
-        {note ? <TakuText variant="caption/12-compact" color="secondary">{note}</TakuText> : null}
+        {note ? <TakuText variant="caption/12-compact" color={noteTone}>{note}</TakuText> : null}
       </View>
-      {trailing ? <View style={{flexDirection: 'row', alignItems: 'center', gap: space.tight, minHeight: 24}}>{trailing}</View> : null}
+      {trailing ? <View style={{flexDirection: 'row', alignItems: 'center', gap: space.small, minHeight: 24, flexShrink: 1, maxWidth: '60%'}}>{trailing}</View> : null}
     </Pressable>
   );
 }

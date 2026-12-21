@@ -77,6 +77,9 @@ export type AgentAction =
   | 'connectors'
   | 'takuAccountRead' | 'takuAccountLogin' | 'takuAccountSendCode' | 'takuAccountCodeLogin' | 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountLogout' | 'takuAccountClearExpired'
   | 'readAppPermissions' | 'setAppPermissionMode' | 'setAppPermissionScope' | 'resetAppPermission'
+  // Agent runtimes (Codex, Claude Code, DSH, ACP bridges) and their sign-ins: RuntimeUiBridge.
+  | 'runtime/list' | 'runtime/read' | 'runtime/select' | 'runtime/configure' | 'runtime/test' | 'runtime/remove'
+  | 'runtime/account/read' | 'runtime/account/save' | 'runtime/account/clear' | 'runtime/account/login' | 'runtime/account/cancel' | 'runtime/account/auth'
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
   | 'events'
   | 'figurine/read' | 'figurine/view';

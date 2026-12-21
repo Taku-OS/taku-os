@@ -9,6 +9,9 @@ import {isPermissionMode} from '../model/appPermissions';
 import {createFixturePermissionsRepository, FIXTURE_NOW} from '../model/appPermissionsFixture';
 import {ProactiveChatShot, ProactivePanelShot} from '../gallery/ProactiveShots';
 import {DesignSystemShot} from '../gallery/DesignSystemGallery';
+import {SettingsApp} from '../settings/SettingsApp';
+import {createSettingsFixture} from '../settings/fixture';
+import type {PageName, PageRef} from '../settings/kit';
 import {ConnectorsScreen} from '../connectors/ConnectorsScreen';
 import {createFixtureConnectorGateway, type FixtureConnectorVariant} from '../connectors/fixtureGateway';
 import {AgentGatewayError} from '../native/agent';
@@ -66,6 +69,10 @@ export default function ComponentsPage() {
     return proactive === 'chat' ? <ProactiveChatShot language={sample} interface={languageFor(navigator.language)}/>
       : <ProactivePanelShot variant={/^[a-z][a-z0-9_.-]{1,63}$/.test(proactive) ? proactive : 'panel'} language={sample}/>;
   }
+  // `?settings=<page>[&id=<runtime or group>][&variant=signed-out|taku-off|claude|empty][&theme=light]`: Settings on its fixture.
+  const settings = params.get('settings');
+  if (settings !== null) return <SettingsShot page={settings} id={params.get('id') ?? ''} variant={params.get('variant') ?? ''}
+    theme={params.get('theme') === 'light' ? 'light' : 'dark'}/>;
   const connectors = params.get('connectors');
   if (connectors !== null) return <ConnectorsShot variant={connectors} sheet={params.get('sheet') ?? ''} fail={params.get('fail') ?? ''}/>;
   return <ComponentGallery assetBase={assetBase}/>;
@@ -85,6 +92,15 @@ function ConnectorsShot({variant, sheet, fail}: {variant: string; sheet: string;
   // On a device the page sits on the chat's blurred window; the catalog stands in its dark fallback.
   // `connected` also shows Discord as it is while its sign-in is being opened, so all four buttons are on one page.
   return <View style={styles.dark}><ConnectorsScreen gateway={gateway} authorizing={variant === 'connected' ? 'discord' : ''} sheet={sheet}/></View>;
+}
+
+function SettingsShot({page, id, variant, theme}: {page: string; id: string; variant: string; theme: 'dark' | 'light'}) {
+  const [call] = useState(() => createSettingsFixture(variant));
+  const name = (['home', 'account', 'runtime', 'gemini', 'models', 'usage', 'calls', 'developer', 'routing', 'group', 'bridge'] as const)
+    .find(item => item === page) as PageName | undefined;
+  const initial: PageRef[] = name && name !== 'home' ? [{name: 'home'}, {name, params: id ? {id} : {}}] : [{name: 'home'}];
+  return <SettingsApp language={languageFor(navigator.language)} call={call} initial={initial} onExit={() => undefined} route={() => undefined}
+    preview appearance={theme}/>;
 }
 
 /** `?permissions=deny|manual|auto|yolo`: the App permissions screen on the deterministic fixture (never on-device). */

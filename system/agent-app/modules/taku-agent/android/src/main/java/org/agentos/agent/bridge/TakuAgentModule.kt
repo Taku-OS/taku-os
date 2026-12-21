@@ -50,6 +50,12 @@ internal data class PanelTarget(val panelId: String, val sourceVersion: Long, va
 /** No execution or credentials live in this client; the system gateway owns all decisions. */
 class TakuAgentModule : Module() {
   companion object {
+    /**
+     * Gateway calls a [SecretFieldView]'s text may be sent with: saved keys, sign-in codes and
+     * passwords, and an agent runtime's API key, sign-in code or bridge token (Settings).
+     */
+    val SECRET_ACTIONS = setOf("accounts/saveKey", "accounts/agyCode", "manageAssistant", "takuAccountLogin",
+      "runtime/account/save", "runtime/account/auth", "runtime/configure")
 
     /**
      * Standard Android extras the exported conversation Activity accepts. A Panel target is
@@ -797,7 +803,7 @@ class TakuAgentModule : Module() {
      * The field is emptied once the gateway accepts it.
      */
     AsyncFunction("submitSecret") { fieldId: String, action: String, params: String, promise: Promise ->
-      if (action != "accounts/saveKey" && action != "accounts/agyCode" && action != "manageAssistant" && action != "takuAccountLogin") {
+      if (action !in SECRET_ACTIONS) {
         promise.reject("INVALID_ARGUMENT", "Unsupported secret action", null); return@AsyncFunction
       }
       submitCredential(action, params, listOf(fieldId), promise) { SecretFields.bytes(fieldId) }

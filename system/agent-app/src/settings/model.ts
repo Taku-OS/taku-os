@@ -1,0 +1,268 @@
+/**
+ * Settings data as the system gateway reports it, and the pure rules the pages show it by. No
+ * React here, so `model.test.mjs` covers them on the host.
+ */
+import type {SettingsText} from '../i18n/settings';
+import {hasSettingsText} from '../i18n/settings';
+
+export type SystemAiModel = {id: string; name: string; kind?: string; textInput?: boolean; imageInput?: boolean};
+export type ModelGroup = {id: string; name?: string; members: string[]};
+export type UsageRecord = {consumer: string; model: string; at: number; elapsedMs: number; status: string; code?: string};
+export type TakuAccountSummary = {
+  authState: string;
+  email?: string | null;
+  providerRegistered?: boolean;
+  transientOffline?: boolean;
+  creditsBalance?: number | null;
+};
+
+/** `readSystemAi`. */
+export type SystemAiState = {
+  enabled: boolean;
+  assistScreenshotsEnabled: boolean;
+  assistantMode: string;
+  jevEnabled: boolean;
+  models: SystemAiModel[];
+  groups: ModelGroup[];
+  bindings: Record<string, string>;
+  assistantModel: string;
+  connected: boolean;
+  apps: {id: string; name: string; enabled: boolean}[];
+  usage: UsageRecord[];
+  audioAvailable: boolean;
+  providers: {name: string; configured: boolean}[];
+  takuAccount?: TakuAccountSummary;
+};
+
+/** `manageSystemAi readConnection`: the main assistant's model service while Codex runs it. */
+export type Connection = {mode: string; model: string; models: SystemAiModel[]; running: boolean; message: string; version: string};
+
+/** `runtime/list`, one runtime. */
+export type RuntimeAccount = {
+  id?: string;
+  provider?: string;
+  connectionMode?: string;
+  authMode?: string;
+  authKind?: string;
+  configured?: boolean;
+  magpieModel?: string;
+  keyMasked?: string;
+  baseUrl?: string;
+  supportsSubscription?: boolean;
+  subscriptionLabel?: string;
+  subscription?: {supported?: boolean; connected?: boolean; phase?: string; plan?: string; code?: string; url?: string};
+};
+export type AgentRuntime = {
+  id: string;
+  name: string;
+  transport?: string;
+  command?: string;
+  endpoint?: string;
+  useMagpie?: boolean;
+  builtIn?: boolean;
+  installed?: boolean;
+  running?: boolean;
+  ready?: boolean;
+  version?: string;
+  hasToken?: boolean;
+  capabilities?: Record<string, boolean>;
+  account?: RuntimeAccount;
+};
+export type RuntimeList = {active: string; runtimes: AgentRuntime[]};
+
+export const CODEX = 'codex';
+
+/** The model-group features the Models page lists. The main assistant and Jev have their own rows. */
+export const featureScenes = ['ime.vision', 'screen', 'memory.text', 'org.agentos.assistant.text'] as const;
+export const builtInScenes = ['assistant', 'ime.vision', 'screen', 'memory.text', 'jev', 'org.agentos.assistant.text'];
+
+export function sceneName(scene: string, t: SettingsText): string | undefined {
+  const key = `scene.${scene}`;
+  return hasSettingsText(key) ? t(key) : undefined;
+}
+
+/** A group's name for people: built-in names, else its own unless it is an ID or a migrated route. */
+export function groupName(group: ModelGroup, t: SettingsText): string {
+  const key = `group.${group.id}`;
+  if (hasSettingsText(key)) return t(key);
+  const name = group.name?.trim();
+  if (!name || name === group.id || name.includes('/') || name.startsWith('原有路由') || name.startsWith('Legacy route') || /^route[-/]/.test(name))
+    return t('customGroup');
+  return name;
+}
+
+/** A model's name for people: the catalog's, else the last path part of its ID, capitalized. */
+export function modelName(id: string, models: SystemAiModel[], t: SettingsText): string {
+  const name = models.find(model => model.id === id)?.name;
+  if (name && name !== id && !name.includes('/')) return name;
+  const last = id.split('/').pop() || '';
+  if (!last || /^(local|model)$/i.test(last)) return t('unnamedModel');
+  return last.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).replace(/\bGpt\b/g, 'GPT');
+}
+
+export function boundGroup(state: Pick<SystemAiState, 'bindings' | 'groups'>, scene: string): ModelGroup | undefined {
+  const id = state.bindings[scene]?.replace(/^group\//, '');
+  return state.groups.find(group => group.id === id);
+}
+
+/** Whether [group] can serve [scene], by the capabilities its catalog entry reports. */
+export function compatible(scene: string, group: ModelGroup, models: SystemAiModel[]): boolean {
+  const model = models.find(item => item.id === `group/${group.id}`);
+  if (!model) return false;
+  const decision = model.kind === 'decision';
+  if (scene === 'jev') return decision && !!model.textInput;
+  if (scene === 'memory.text') return !!model.textInput;
+  if (decision) return false;
+  return !!(scene === 'ime.vision' || scene === 'screen' ? model.imageInput : model.textInput);
+}
+
+export type BindingView = {value: string; unavailable: boolean};
+
+export function bindingView(state: Pick<SystemAiState, 'bindings' | 'groups'>, scene: string, t: SettingsText): BindingView {
+  if (!state.bindings[scene]) return {value: t('noModelGroup'), unavailable: false};
+  const group = boundGroup(state, scene);
+  return group ? {value: groupName(group, t), unavailable: false} : {value: t('groupUnavailable'), unavailable: true};
+}
+
+/** A group's members in order, by name, for a select row's note. */
+export function membersLine(group: ModelGroup, models: SystemAiModel[], t: SettingsText): string {
+  return group.members?.length ? group.members.map(id => modelName(id, models, t)).join(' → ') : t('noModels');
+}
+
+export type RuntimeStatus = {label: string; tone: 'active' | 'idle' | 'error'; signingIn: boolean; connected: boolean};
+
+const signingInPhases = ['starting', 'pending', 'verifying'];
+
+/** How a runtime is connected, for its row in Account. */
+export function runtimeStatus(runtime: AgentRuntime, t: SettingsText): RuntimeStatus {
+  const account = runtime.account ?? {};
+  const subscription = account.subscription ?? {};
+  const signingIn = signingInPhases.includes(subscription.phase ?? '');
+  if (signingIn) return {label: t('runtimeSigningIn'), tone: 'idle', signingIn, connected: false};
+  if (!runtime.installed && runtime.id !== CODEX) return {label: t('runtimeNotInstalled'), tone: 'idle', signingIn, connected: false};
+  if (account.connectionMode === 'magpie') return {label: t('runtimeViaMagpie'), tone: 'active', signingIn, connected: true};
+  if (subscription.connected) {
+    const plan = planName(subscription.plan ?? '');
+    return {label: plan ? t('runtimeSignedInPlan', {plan}) : t('runtimeSignedIn'), tone: 'active', signingIn, connected: true};
+  }
+  if (account.authKind === 'api_key' && account.configured) return {label: t('runtimeApiKey'), tone: 'active', signingIn, connected: true};
+  return {label: t('runtimeNotConnected'), tone: 'idle', signingIn, connected: false};
+}
+
+export const planName = (plan: string) => plan ? plan.charAt(0).toUpperCase() + plan.slice(1) : '';
+
+/** The direct option of a runtime other than Codex: which credential it would use, if any. */
+export function directCredential(runtime: AgentRuntime): 'subscription' | 'api_key' | null {
+  const account = runtime.account ?? {};
+  if (account.keyMasked && (account.authKind === 'api_key' || !account.subscription?.connected)) return 'api_key';
+  if (account.subscription?.connected) return 'subscription';
+  if (account.keyMasked) return 'api_key';
+  return null;
+}
+
+/** Only the trusted sign-in hosts open from Settings; anything else is shown as unavailable. */
+export function officialPage(url: string | undefined, hosts: string[]): string | null {
+  if (!url) return null;
+  const match = /^https:\/\/([^/?#@]+)(?:[/?#]|$)/.exec(url);
+  return match && hosts.includes(match[1].toLowerCase()) ? url : null;
+}
+
+export type Metric = {key: string; label: string; value: string | number | boolean};
+export type Limits = {limits?: Metric[]; usage?: Metric[]; limitsError?: string; usageError?: string};
+export type LimitWindow = {id: string; minutes: number | null; usedPercent: number | null; resetsAt: number | null; name: string};
+
+/**
+ * The rate-limit windows in `readLimits`: metrics share a path such as `rateLimits.primary`, with
+ * `usedPercent`, `windowDurationMins` and `resetsAt` beside each other. Windows are named by their
+ * length, never by `primary` / `secondary`, which do not say how long they are.
+ */
+export function limitWindows(limits: Metric[] | undefined): LimitWindow[] {
+  const windows = new Map<string, LimitWindow>();
+  for (const metric of limits ?? []) {
+    if (!['usedPercent', 'windowDurationMins', 'resetsAt', 'limitName'].includes(metric.key)) continue;
+    const dot = metric.label.lastIndexOf('.');
+    const id = dot < 0 ? '' : metric.label.slice(0, dot);
+    const window = windows.get(id) ?? {id, minutes: null, usedPercent: null, resetsAt: null, name: ''};
+    if (metric.key === 'usedPercent' && typeof metric.value === 'number') window.usedPercent = metric.value;
+    if (metric.key === 'windowDurationMins' && typeof metric.value === 'number') window.minutes = metric.value;
+    if (metric.key === 'resetsAt' && typeof metric.value === 'number') window.resetsAt = metric.value;
+    if (metric.key === 'limitName' && typeof metric.value === 'string') window.name = metric.value;
+    windows.set(id, window);
+  }
+  return [...windows.values()].filter(window => window.usedPercent !== null)
+    .sort((a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity));
+}
+
+export function windowLabel(window: LimitWindow, t: SettingsText): string {
+  const minutes = window.minutes;
+  if (minutes === null) return window.name || t('groupLimits');
+  if (minutes === 7 * 24 * 60) return t('weeklyLimit');
+  if (minutes === 24 * 60) return t('dailyLimit');
+  const duration = minutes % (24 * 60) === 0 ? t('days', {n: minutes / (24 * 60)})
+    : minutes % 60 === 0 ? t('hours', {n: minutes / 60}) : t('minutes', {n: minutes});
+  return t('windowLimit', {duration});
+}
+
+/** Token and cost figures, labelled without the gateway's field paths. */
+export function tokenRows(usage: Metric[] | undefined): {label: string; value: string}[] {
+  const names: Record<string, string> = {
+    totalTokens: 'Total tokens', inputTokens: 'Input tokens', cachedInputTokens: 'Cached input tokens', outputTokens: 'Output tokens',
+    reasoningOutputTokens: 'Reasoning tokens', totalCost: 'Cost', estimatedCostUsd: 'Estimated cost (USD)', costUsd: 'Cost (USD)',
+    requestCount: 'Requests', count: 'Count', balance: 'Balance',
+  };
+  return (usage ?? []).filter(metric => names[metric.key]).map(metric => {
+    const scope = metric.label.split('.').slice(0, -1).filter(part => !/^(usage|data|totals?)$/i.test(part)).join(' · ');
+    const label = scope ? `${names[metric.key]} · ${scope}` : names[metric.key];
+    const value = typeof metric.value === 'number' ? metric.value.toLocaleString() : String(metric.value);
+    return {label, value};
+  });
+}
+
+export function consumerName(consumer: string, t: SettingsText): string {
+  const key = `consumer.${consumer}`;
+  return hasSettingsText(key) ? t(key) : consumer;
+}
+
+export function callStatus(record: UsageRecord, t: SettingsText): string {
+  return record.status === 'completed' ? t('callCompleted') : record.status === 'canceled' ? t('callCanceled') : t('callIncomplete');
+}
+
+/** Why a call did not complete, or null when it did. */
+export function callReason(record: UsageRecord, t: SettingsText): string | null {
+  if (record.status === 'completed' && !record.code) return null;
+  const key = `reason.${record.code ?? ''}`;
+  if (hasSettingsText(key)) return t(key);
+  return record.status === 'canceled' ? null : t('reason.other');
+}
+
+/** Calls newest first, split into today and earlier by the phone's day. */
+export function callSections(usage: UsageRecord[], now: number): {today: UsageRecord[]; earlier: UsageRecord[]} {
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  const sorted = [...usage].sort((a, b) => b.at - a.at);
+  return {today: sorted.filter(record => record.at >= start.getTime()), earlier: sorted.filter(record => record.at < start.getTime())};
+}
+
+const groupIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
+const sceneIdPattern = /^[A-Za-z0-9_.-]{1,128}$/;
+const bridgeIdPattern = /^acp:[a-z0-9][a-z0-9-]{0,62}$/;
+
+export const validGroupId = (id: string) => groupIdPattern.test(id);
+export const validSceneId = (id: string) => sceneIdPattern.test(id);
+export const validBridgeId = (id: string) => bridgeIdPattern.test(id);
+
+/** Moves the item at [index] by [delta] places; out-of-range moves return the list unchanged. */
+export function move<T>(items: T[], index: number, delta: number): T[] {
+  const target = index + delta;
+  if (index < 0 || index >= items.length || target < 0 || target >= items.length) return items;
+  const next = [...items];
+  const [item] = next.splice(index, 1);
+  next.splice(target, 0, item);
+  return next;
+}
+
+/** One or two letters for the account avatar. */
+export function initials(name: string): string {
+  const letters = name.replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean).map(part => part[0]);
+  return (letters.slice(0, 2).join('') || 'T').toUpperCase();
+}

@@ -1,0 +1,122 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {settingsTextFor} from '../i18n/settings.ts';
+import {
+  bindingView, callReason, callSections, compatible, directCredential, groupName, initials, limitWindows, modelName, move,
+  officialPage, runtimeStatus, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
+} from './model.ts';
+
+const t = settingsTextFor('en');
+const zh = settingsTextFor('zh');
+
+test('rate-limit windows are named by their length, never primary or secondary', () => {
+  const windows = limitWindows([
+    {key: 'usedPercent', label: 'rateLimits.secondary.usedPercent', value: 84},
+    {key: 'windowDurationMins', label: 'rateLimits.secondary.windowDurationMins', value: 10080},
+    {key: 'usedPercent', label: 'rateLimits.primary.usedPercent', value: 19},
+    {key: 'windowDurationMins', label: 'rateLimits.primary.windowDurationMins', value: 300},
+    {key: 'resetsAt', label: 'rateLimits.primary.resetsAt', value: 1_800_000_000},
+    {key: 'windowDurationMins', label: 'rateLimits.other.windowDurationMins', value: 60},
+  ]);
+  // Shortest first; a window without a used figure is left out.
+  assert.deepEqual(windows.map(window => window.id), ['rateLimits.primary', 'rateLimits.secondary']);
+  assert.equal(windows[0].resetsAt, 1_800_000_000);
+  assert.equal(windowLabel(windows[0], t), '5-hour limit');
+  assert.equal(windowLabel(windows[1], t), 'Weekly limit');
+  assert.equal(windowLabel({id: '', minutes: 1440, usedPercent: 1, resetsAt: null, name: ''}, t), 'Daily limit');
+  assert.equal(windowLabel({id: '', minutes: 90, usedPercent: 1, resetsAt: null, name: ''}, t), '90-minute limit');
+  assert.equal(windowLabel(windows[0], zh), '5 小时限额');
+  assert.deepEqual(limitWindows(undefined), []);
+});
+
+test('token rows keep the figure and drop the gateway paths', () => {
+  assert.deepEqual(tokenRows([
+    {key: 'totalTokens', label: 'totals.totalTokens', value: 1200},
+    {key: 'outputTokens', label: 'byModel.gpt-6.outputTokens', value: 30},
+    {key: 'planType', label: 'planType', value: 'pro'},
+  ]), [{label: 'Total tokens', value: (1200).toLocaleString()}, {label: 'Output tokens · byModel · gpt-6', value: '30'}]);
+});
+
+test('runtime status: sign-in first, then Magpie, subscription, key, and not connected', () => {
+  const runtime = (account, extra = {}) => ({id: 'claude', name: 'Claude Code', installed: true, account, ...extra});
+  assert.equal(runtimeStatus(runtime({subscription: {phase: 'pending'}}), t).signingIn, true);
+  assert.equal(runtimeStatus(runtime({}, {installed: false}), t).label, 'Not installed');
+  // Codex is part of the image even when its binary reports otherwise.
+  assert.equal(runtimeStatus({...runtime({}, {installed: false}), id: 'codex'}, t).label, 'Not connected');
+  assert.equal(runtimeStatus(runtime({connectionMode: 'magpie'}), t).label, 'Via Magpie');
+  assert.deepEqual(runtimeStatus(runtime({subscription: {connected: true, plan: 'max'}}), t),
+    {label: 'Signed in · Max', tone: 'active', signingIn: false, connected: true});
+  assert.equal(runtimeStatus(runtime({authKind: 'api_key', configured: true}), t).label, 'API key');
+  assert.equal(runtimeStatus(runtime({}), t).tone, 'idle');
+});
+
+test('the direct option uses the saved key or the subscription, and is absent without either', () => {
+  const runtime = account => ({id: 'claude', name: 'Claude Code', account});
+  assert.equal(directCredential(runtime({keyMasked: 'sk-…1', authKind: 'api_key', subscription: {connected: true}})), 'api_key');
+  assert.equal(directCredential(runtime({keyMasked: '', subscription: {connected: true}})), 'subscription');
+  assert.equal(directCredential(runtime({keyMasked: 'sk-…1', authKind: 'subscription', subscription: {connected: true}})), 'subscription');
+  assert.equal(directCredential(runtime({keyMasked: 'sk-…1'})), 'api_key');
+  assert.equal(directCredential(runtime({})), null);
+});
+
+test('only https pages of the named hosts open', () => {
+  const hosts = ['auth.openai.com'];
+  assert.equal(officialPage('https://auth.openai.com/device?x=1', hosts), 'https://auth.openai.com/device?x=1');
+  for (const url of ['http://auth.openai.com/', 'https://auth.openai.com.evil.test/', 'https://user@auth.openai.com/', 'https://evil.test/auth.openai.com', undefined])
+    assert.equal(officialPage(url, hosts), null);
+});
+
+test('groups and models read as names, scenes as their binding', () => {
+  const models = [{id: 'group/vision', name: 'Vision', imageInput: true, textInput: true}, {id: 'group/jev', name: 'Jev', kind: 'decision', textInput: true},
+    {id: 'openai/gpt-6.1-terra', name: 'GPT-6.1 Terra'}];
+  assert.equal(groupName({id: 'route-vision', name: 'route-vision', members: []}, t), 'Image model');
+  assert.equal(groupName({id: 'mine', name: 'route/legacy', members: []}, t), 'Custom model group');
+  assert.equal(groupName({id: 'mine', name: 'Work', members: []}, t), 'Work');
+  assert.equal(modelName('openai/gpt-6.1-terra', models, t), 'GPT-6.1 Terra');
+  assert.equal(modelName('deepseek/deep_seek-r2', models, t), 'Deep Seek R2');
+  assert.equal(modelName('vendor/local', models, t), 'Unnamed model');
+  assert.equal(compatible('screen', {id: 'vision', members: []}, models), true);
+  assert.equal(compatible('jev', {id: 'vision', members: []}, models), false);
+  assert.equal(compatible('jev', {id: 'jev', members: []}, models), true);
+  assert.equal(compatible('memory.text', {id: 'missing', members: []}, models), false);
+  const state = {bindings: {screen: 'group/vision', jev: 'group/gone'}, groups: [{id: 'vision', name: 'Eyes', members: []}]};
+  assert.deepEqual(bindingView(state, 'screen', t), {value: 'Eyes', unavailable: false});
+  assert.deepEqual(bindingView(state, 'jev', t), {value: 'Unavailable', unavailable: true});
+  assert.deepEqual(bindingView(state, 'memory.text', t), {value: 'None selected', unavailable: false});
+});
+
+test('calls split by the phone day and explain what did not complete', () => {
+  const now = new Date(2026, 11, 21, 9, 0).getTime();
+  const at = (hoursAgo) => now - hoursAgo * 3600_000;
+  const usage = [{consumer: 'memory', model: 'm', at: at(10), elapsedMs: 1, status: 'completed'},
+    {consumer: 'ime', model: 'm', at: at(1), elapsedMs: 1, status: 'failed', code: 'timeout'},
+    {consumer: 'ime', model: 'm', at: at(2), elapsedMs: 1, status: 'canceled'}];
+  const sections = callSections(usage, now);
+  assert.deepEqual(sections.today.map(call => call.at), [at(1), at(2)]);
+  assert.deepEqual(sections.earlier.map(call => call.at), [at(10)]);
+  assert.equal(callReason(usage[0], t), null);
+  assert.equal(callReason(usage[1], t), 'The model response timed out.');
+  assert.equal(callReason(usage[2], t), null);
+  assert.equal(callReason({...usage[1], code: 'unknown'}, t), 'The connection was temporarily unavailable.');
+});
+
+test('editor rules: IDs, moving models and the avatar letters', () => {
+  assert.equal(validGroupId('my-group_1'), true);
+  assert.equal(validGroupId('my group'), false);
+  assert.equal(validSceneId('memory.text'), true);
+  assert.equal(validSceneId(''), false);
+  assert.equal(validBridgeId('acp:host-claude'), true);
+  for (const id of ['acp:', 'acp:Host', 'host-claude', 'acp:-x']) assert.equal(validBridgeId(id), false);
+  assert.deepEqual(move(['a', 'b', 'c'], 0, 1), ['b', 'a', 'c']);
+  assert.deepEqual(move(['a', 'b', 'c'], 2, -1), ['a', 'c', 'b']);
+  assert.deepEqual(move(['a', 'b'], 0, -1), ['a', 'b']);
+  assert.equal(initials('alex.morgan@taku.ai'), 'AM');
+  assert.equal(initials(''), 'T');
+});
+
+test('every Chinese settings string is present and placeholders match', () => {
+  for (const key of ['windowLimit', 'deleteGroupTitle', 'bridgeTestPassed', 'signOutRuntimeBody']) {
+    const placeholders = text => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
+    assert.deepEqual(placeholders(zh(key)), placeholders(t(key)));
+  }
+});

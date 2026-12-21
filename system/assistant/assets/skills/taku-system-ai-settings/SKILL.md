@@ -5,9 +5,17 @@ description: Inspect and update Taku AI model routing and Taku Audio voice setti
 
 # Taku AI model settings
 
-The Expo `/system-ai` page and Android content calls use the same backend settings owners.
-Direct sections are `/system-ai?section=connection`, `account`, `usage`, `jev`, and `routing` (hand-edited model groups and scene bindings).
-The background workspace entry opens `/workspaces`.
+Settings in Taku Agent (`/system-ai`, the sidebar gear; the only settings screen) and Android content
+calls use the same backend settings owners. Settings home has the Taku account card, then **Taku**
+(`setSystemAi` master switch), **Intelligence** (Models; Memory, Voice and Keyboard open their apps'
+settings with `openFeature`), **Access** (App access `/app-permissions`, assistant screenshots
+`setAssistScreenshots`, Connectors, Plugins, Proactivity), **Activity** (Usage = `readLimits` and
+`readAccount`, Workspaces `/workspaces`, Recent calls = `readSystemAi.usage`), **Appearance** (Theme =
+`taku_chat_appearance`, which Settings itself follows; Photos in cards) and **Developer** (Magpie
+providers, gateway status, model groups and scenes, Jev, runtime bridges, Codex plugins, MCP, skills).
+Turning Taku off greys the rows that depend on it; their values are kept.
+Direct sections are `/system-ai?section=connection` (Models), `account`, `usage`, `jev` (Developer), and
+`routing` (hand-edited model groups and scene bindings). Models › AI access lists `apps` (`setApp`).
 
 ```sh
 content call --uri content://org.agentos.assistant.open-access --method readSystemAi --arg '{}'
@@ -94,8 +102,8 @@ The Settings provider does not offer compare-and-swap.
 
 ## Chat appearance
 
-Taku AI settings → **Chat appearance** chooses the chat assistant's background: **Dark** (the
-default, Figma 300:661: 92 % black over a moderate blur of what lies behind the chat) or **Light**
+Settings → Appearance → **Theme** chooses the chat assistant's background and the appearance of
+Settings itself: **Dark** (the default, Figma 300:661: 92 % black over a moderate blur of what lies behind the chat) or **Light**
 (a 24 % white tint over a stronger blur, dark text). It applies to the chat, its Taku Home page and
 the window behind them, at once and for the current Android user. The GUI and Agents share one
 value, `Settings.Secure` `taku_chat_appearance`:
@@ -124,9 +132,10 @@ settings get global taku_account_state
 
 `taku_account_state` contains sanitized JSON only (`authState`, `userUnlocked`, `providerId`, `providerRegistered`, `transientOffline`, `priorityHint`, `email`, `creditsBalance`, `creditsUpdatedAt`). Access tokens, refresh tokens, passwords, Keystore keys, and local relay tokens never enter Settings, command logs, or responses.
 
-The Taku AI page is the only GUI for this account: its first row (**Sign in to Taku**, or the signed-in
-email) opens the **Taku account** page (`/system-ai?section=taku`), which Connectors' **Sign in** also
-opens directly (`&from=connectors` returns there once signed in). The page signs in with Google, an
+Settings is the only GUI for this account: the account card at the top of Settings home (the email
+and balance, or **Not signed in**) opens **Account** (`/system-ai?section=taku` or `account`), whose
+first group is the Taku account; Connectors' **Sign in** opens it directly (`&from=connectors`
+returns there once signed in). The page signs in with Google, an
 emailed code or a password, shows the balance, refreshes and signs out through the same native
 `TakuAuthManager` authority as the methods below.
 
@@ -170,7 +179,7 @@ Open `org.agentos.audio/.AudioHomeActivity` for the Taku Audio app. It owns the
 voice switch, Live Talk provider and keys, "Hey Taku", default fal translation model,
 local reading preferences, and links to video translation, call translation,
 and audio status. Opening it starts no recording or inference. OpenRouter
-keys and global AI remain in Taku AI.
+keys and global AI are in Settings (Account and Models).
 
 Use the same root settings owner as the Audio GUI through standard device-local
 content calls. No assistant permission or private socket access is needed.

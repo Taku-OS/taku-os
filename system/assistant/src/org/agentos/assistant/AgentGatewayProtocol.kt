@@ -24,7 +24,6 @@ internal class AgentGatewayProtocol private constructor() {
         const val AUTHORITY = "org.agentos.assistant.agent-gateway"
         const val PERMISSION = "org.agentos.permission.AGENT_CLIENT"
         const val CLIENT_PACKAGE = "org.agentos.agent"
-        const val TAKU_AI_PACKAGE = "org.taku.ai"
         const val MAX_REQUEST = 48_000
         // 400 entries of 12k UTF-16 units, even if every unit needs a six-byte JSON escape.
         const val MAX_CALL_REQUEST = 30_000_000
@@ -112,22 +111,6 @@ internal class AgentGatewayProtocol private constructor() {
             else -> GatewayAdmission.Lane.BROKER
         }
 
-        /** Actions the standalone platform-signed Taku AI app (`org.taku.ai`) may invoke. */
-        @JvmField val TAKU_AI_ACTIONS: Set<String> = java.util.Set.of(
-            "readSystemAi", "setSystemAi", "bindSystemAi", "bindSystemAiModel", "reorderSystemAi",
-            "restoreSystemAi", "deleteSystemAiGroup", "manageSystemAi", "openMagpieManagement",
-            "openAssistantConnection",
-            "accounts/read", "accounts/refresh", "accounts/login", "accounts/cancel",
-            "accounts/openMagpie", "accounts/keys", "accounts/removeKey", "accounts/saveKey",
-            "accounts/agyRead", "accounts/agyRefresh", "accounts/agySignIn", "accounts/agyCancel",
-            "accounts/agyCode", "accounts/agyUse",
-            "takuAccountRead", "takuAccountLogin", "takuAccountSendCode", "takuAccountCodeLogin", "takuAccountGoogle",
-            "takuAccountCancel", "takuAccountRefresh", "takuAccountLogout", "takuAccountClearExpired",
-            "readAppPermissions", "setAppPermissionMode", "setAppPermissionScope", "resetAppPermission",
-            "readAccount", "connectChatGpt", "cancelChatGpt", "readJev", "connectJev", "enableJev",
-            "runtime/list", "runtime/read", "runtime/select", "runtime/configure", "runtime/test", "runtime/remove",
-            "runtime/account/read", "runtime/account/save", "runtime/account/clear",
-            "runtime/account/login", "runtime/account/cancel", "runtime/account/auth")
         /**
          * What the Proactivity page and the chat's proposal cards do on the event bus's user surface
          * (`proactiveEvents`, the open-access `events/<operation>` calls). Producing events and purging
