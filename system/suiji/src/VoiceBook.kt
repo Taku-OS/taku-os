@@ -34,7 +34,7 @@ class VoiceBook(private val context:Context) {
             "owner" -> "我"
             "local" -> "本機端"
             "remote" -> "對方端"
-            else -> "說話人 $key"
+            else -> if (row.has("letter")) "說話人 "+row.getString("letter") else "手動 $key"
         })
     }
 
@@ -67,9 +67,9 @@ class VoiceBook(private val context:Context) {
         val since=state.getLong("since")
         when(action) {
             "list" -> Unit
-            "analyse" -> {
+            "analyse","cluster" -> {
                 require(args.opt("confirm")==true)
-                analyse(talk,since,true)
+                analyse(talk,since,true,action=="cluster")
             }
             "assign","rename" -> synchronized(lock) {
                 require(prefs.getLong("since",0)==since)
@@ -103,22 +103,28 @@ class VoiceBook(private val context:Context) {
         return state.put("lines",rows).put("total",lines.size)
     }
 
-    private fun analyse(talk:Talk,since:Long,explicit:Boolean) {
+    private fun analyse(talk:Talk,since:Long,explicit:Boolean,cluster:Boolean=false) {
         require(talk.end<=System.currentTimeMillis()-2*MIN)
+        if (cluster) require(!talk.call && talk.end-talk.start<=5*MIN)
         val candidates=talk.lines.filter { line ->
+            if (cluster) return@filter line.speech && !line.call && !line.background &&
+                line.segmentId!=null && line.audioState=="available" && line.offsetMs==0L
             val previous=prefs.getString(line.id,null)?.let(::JSONObject)
             val known=previous?.optLong("talk")==talk.start
             (!known || explicit && previous.optString("model")!="manual/1") &&
                 (eligible(line) || line.call && line.speech && line.segmentId!=null)
         }
-        for (batch in candidates.chunked(12)) {
-            val result=audio("analyse",JSONObject().put("ids",JSONArray(batch.map { it.segmentId })))
+        if (cluster) require(candidates.size in 2..128)
+        for (batch in candidates.chunked(if (cluster) 128 else 12)) {
+            val result=audio(if (cluster) "cluster" else "analyse",JSONObject().put("confirm",explicit)
+                .put("ids",JSONArray(batch.map { it.segmentId })))
             val rows=result.getJSONArray("labels")
             synchronized(lock) {
                 require(result.getLong("since")==since && prefs.getLong("since",0)==since)
                 val editor=prefs.edit()
                 for (line in batch) {
-                    if (prefs.getString(line.id,null)?.let(::JSONObject)?.optString("model")=="manual/1") continue
+                    val old=prefs.getString(line.id,null)?.let(::JSONObject)
+                    if (old?.optString("model")=="manual/1" || !explicit && old?.optLong("talk")==talk.start) continue
                     val row=(0 until rows.length()).map { rows.getJSONObject(it) }.find {
                         it.getString("id")==line.segmentId && it.getLong("start")==line.start &&
                             it.getLong("duration")==line.end-line.start

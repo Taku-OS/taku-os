@@ -37,11 +37,18 @@ fun MainActivity.removeVoice() {
 
 fun MainActivity.voiceOptions(talk:Talk) {
     if (voiceEnabled) {
-        showVoice(AlertDialog.Builder(this).setTitle("重新辨識這段對話？")
-            .setMessage("只在本機分析尚未刪除的原音。保留手動標記。多人交談時可能認錯，請核對原音。")
+        val dialog=AlertDialog.Builder(this).setTitle("重新辨識這段對話？")
+            .setMessage("只在本機分析尚未刪除的原音，保留手動標記。可選擇同時分辨本段匿名說話人（限五分鐘內環境音，可能需等候一分鐘）。沒把握時不標記，請核對原音。")
             .setNegativeButton("取消",null).setPositiveButton("辨識") { _,_->
                 changeVoice(talk,"analyse",JSONObject().put("confirm",true))
-            })
+            }
+        if (!talk.call && talk.end-talk.start<=5*MIN) {
+            dialog.setNeutralButton("含匿名分組") { _,_->
+                message("正在本機分組，請保持解鎖。")
+                changeVoice(talk,"cluster",JSONObject().put("confirm",true))
+            }
+        }
+        showVoice(dialog)
         return
     }
     val choices=talk.lines.indices.filter { VoiceBook.eligible(talk.lines[it]) }
@@ -70,7 +77,7 @@ fun MainActivity.voiceOptions(talk:Talk) {
 }
 
 fun MainActivity.turnOptions(talk:Talk,index:Int,row:JSONObject?) {
-    val items=mutableListOf("不標記","我") + VoiceBook.manual.drop(2).map { "說話人 $it" } +
+    val items=mutableListOf("不標記","我") + VoiceBook.manual.drop(2).map { "手動 $it" } +
         if (row==null) emptyList() else listOf("為此人改名（只限本段）")
     showVoice(AlertDialog.Builder(this).setTitle("這句是誰說的？").setItems(items.toTypedArray()) { _,i->
         if (i<VoiceBook.manual.size) {

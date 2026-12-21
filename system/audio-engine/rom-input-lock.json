@@ -22,9 +22,9 @@
     "system/audio-engine/contract/org/agentos/audio/VoiceCatalog.kt": "6faa21d17a61113dda53735b3fb003612b591f46a3271ef176935a7664a3539e",
     "system/audio-engine/models/KWS-NOTICE.md": "960c3e558ecc2abd40f6439882281d167e37914cb7dc4e3f89fb12922d953ecc",
     "system/audio-engine/models/SPEAKER-NOTICE.md": "43a2670f981188749c061b16bfcee8de32882fc2a544e31444e15c9263b6ed7d",
-    "system/audio-engine/models/dependencies.lock.json": "5ec05e12b63888660349d6fcd074d481f747776d39478b6efacb88d557bfef7c",
+    "system/audio-engine/models/dependencies.lock.json": "7ec3eae1c43d0123559d61a402958cc32cb36e30935932a0c910311f362188e3",
     "system/audio-engine/models/notices.lock.json": "339bef22037ec586c3041f3d0f94f52e822ef248eed7daf78c6707ff2204faf0",
-    "system/audio-engine/models/prepare.py": "03ca62dbcda34fe4d6d681b24ace2d338abb075c2b6810ab8e38fb3a9e1a0155",
+    "system/audio-engine/models/prepare.py": "b6ece163505af95259a287c9e0969d5606caa25fa89e20cd02243712b0090d46",
     "system/audio-engine/network/LICENSE-2.0.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "system/audio-engine/network/NOTICE.txt": "1708f7b1f5daa897cc51e3e4df57c7ce3d42fb101dfab5ba3f96baa3223a894c",
     "system/audio-engine/network/prepare.py": "d243675c3dfacd08a549e1b25c208829651a9875d25bcd04b9cb95e870701445",
@@ -133,9 +133,10 @@
     "system/audio-engine/src/org/agentos/audio/RecordingRecall.kt": "bdc9876d56f2aa63f4735b82b07088cc8a6d10faa3be279646f63e674453b61b",
     "system/audio-engine/src/org/agentos/audio/RecordingSession.kt": "5d825d7a5d3979c54ff063f3f61f6b5030959d0f659133e03ec978d3b22dc904",
     "system/audio-engine/src/org/agentos/audio/RecordingTimeline.kt": "f5441889125e88a5b425caec3f8be8de98dca3d96aea30b760395670d613ef6c",
+    "system/audio-engine/src/org/agentos/audio/RecordingTurns.kt": "ea5eea21366f3c644a63f8253ebabc7c6f86d79c9999b9e15f7470d6d5f4d23e",
     "system/audio-engine/src/org/agentos/audio/RecordingVad.kt": "b01547ac434177cccb1089b9b7019b869af407cd2c2c663ed5bd32a346324a03",
     "system/audio-engine/src/org/agentos/audio/RecordingVisualiserActivity.kt": "c2a1f1e595615b2ed3da8ac00576e6c571866409922f20cf8726140f4eb3a549",
-    "system/audio-engine/src/org/agentos/audio/RecordingVoices.kt": "30742f8820838df0e9414e44a3fd4a055a6adbeb489af24baf18f3c48f23e280",
+    "system/audio-engine/src/org/agentos/audio/RecordingVoices.kt": "efd8197f178e606a2c80fd6c2df846bdf28ceffbabbe444e326e95b759aeb49a",
     "system/audio-engine/src/org/agentos/audio/RouteGate.kt": "8577320f60b2394e5b788a2a4bc6990e2495d40df2242830ef02cdd5ef2c833a",
     "system/audio-engine/src/org/agentos/audio/SpeechSlices.kt": "49aee26cde6cdc4c26e4c60a2fab83c7f1354355b556c96d8d8b17c23cedd7a0",
     "system/audio-engine/src/org/agentos/audio/StreamingPlayback.kt": "890b8e5a72ecaaaf64281872895f6a447a16cc1f087ce5b364e85716ef42bb31",
@@ -160,8 +161,8 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "730a35ac533e8d0d828efdecc91992103336d120a731f5240baf1feac512d2ce",
-      "bytes": 368446683
+      "sha256": "1568db53ffcd229184fe22628805ed997cd6e5901c52420d136879c381fedeba",
+      "bytes": 374443369
     },
     {
       "path": "system/audio-engine/prebuilt/audio-bridge.jar",
@@ -2169,8 +2170,10 @@
     "assets/recording/encoder.onnx": "7f6aa62056efd8af9da13e0faa81cd3f284d2fb2e3b63de56fd2dfd3450910dc",
     "assets/recording/joiner.onnx": "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3",
     "assets/recording/tokens.txt": "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c",
+    "assets/speaker/CNRS-LICENSE": "14d7016ad68e7394d6e6b78d96cc2ae431c905287b89674cfdf021e79e62b8ba",
     "assets/speaker/cam.onnx": "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25",
-    "classes.dex": "e1b830af07e5c3880c0783ef4400a7da130306295cc74faeb1a9e5117c63ad11",
+    "assets/speaker/seg.onnx": "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+    "classes.dex": "b1a8254cffe3c2977efc53f07929dc360c3667c00f1f3335b989bee3933e3c81",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",

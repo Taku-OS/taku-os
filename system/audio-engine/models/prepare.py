@@ -14,7 +14,7 @@ models=root/'out/model-cache';models.mkdir(parents=True,exist_ok=True)
 # Install payload: exactly manifest.json and the files it lists, rebuilt on every run.
 pack=root/'out/model-pack'
 # The Matcha voice goes into the APK's assets, never into the model cache or the payload.
-speech={role for role in pinned if role not in ('sdk','recording','speaker') and not role.startswith('matcha')}
+speech={role for role in pinned if role not in ('sdk','recording','speaker','segmentation') and not role.startswith('matcha')}
 for role in speech:
     # Older checkouts extracted straight into the payload; keep that work, TTS included, as cache.
     if not (models/role/'tokens.txt').exists() and (pack/role/'tokens.txt').is_file():
@@ -38,6 +38,14 @@ for role,entry in lock.items():
             for name in archive.namelist():
                 if name.startswith('jni/arm64-v8a/') and name.endswith('.so'):
                     target=sdk/'lib/arm64-v8a'/Path(name).name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(archive.read(name))
+    elif role=='segmentation':
+        directory=root/'out/assets/speaker'
+        directory.mkdir(parents=True,exist_ok=True)
+        with tarfile.open(path) as package:
+            for name,target in [('model.onnx','seg.onnx'),('LICENSE','CNRS-LICENSE')]:
+                member=package.getmember('sherpa-onnx-pyannote-segmentation-3-0/'+name)
+                assert member.isfile()
+                (directory/target).write_bytes(package.extractfile(member).read())
     elif role=='speaker':
         directory=root/'out/assets/speaker'
         directory.mkdir(parents=True,exist_ok=True)

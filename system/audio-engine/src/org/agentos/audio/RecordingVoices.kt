@@ -28,7 +28,12 @@ internal object RecordingVoices {
         if (!ok) throw AudioFailure("INVALID_ARGUMENT","Select distinct retained solo speech spans")
     }
 
-    @Synchronized fun execute(ctx:Context,args:JSONObject):JSONObject {
+    fun execute(ctx:Context,args:JSONObject):JSONObject {
+        if (args.optString("action","status")=="status") return process(ctx,args)
+        return synchronized(this) { process(ctx,args) }
+    }
+
+    private fun process(ctx:Context,args:JSONObject):JSONObject {
         fun unlocked() {
             if (!RecordingArchive.unlocked(ctx)) throw AudioFailure("UNLOCK_REQUIRED","Unlock first")
         }
@@ -45,11 +50,12 @@ internal object RecordingVoices {
             return status()
         }
         val enrol=action=="enrol"
-        checked(enrol || action=="analyse")
+        val cluster=action=="cluster"
+        checked(enrol || action=="analyse" || cluster && args.opt("confirm")==true)
         if (enrol) checked(args.opt("confirmSoloOwner")==true && !prefs.contains("owner"))
         else checked(prefs.contains("owner"))
         val ids=args.optJSONArray("ids") ?: throw AudioFailure("INVALID_ARGUMENT","Missing ids")
-        checked(ids.length() in 1..16)
+        checked(ids.length() in 1..(if (cluster) 128 else 16))
         val keys=List(ids.length()){ ids.getString(it) }
         checked(keys.distinct().size==keys.size)
         val old=Process.getThreadPriority(Process.myTid())
@@ -82,17 +88,18 @@ internal object RecordingVoices {
             val training=if (enrol) FloatArray(480000) else FloatArray(0)
             var used=0
             val labels=JSONArray()
+            val turns=if (cluster) RecordingTurns() else null
             for (id in keys) {
                 unlocked()
                 val entry=index.read(id)
                 val file=index.sealedAudio(id)
                 if (entry==null || file==null || !entry.speech) {
-                    checked(!enrol)
+                    checked(!enrol && !cluster)
                     continue
                 }
                 val row=JSONObject().put("id",id).put("start",entry.startedAt).put("duration",entry.durationMs)
                 if (entry.source=="call") {
-                    checked(!enrol)
+                    checked(!enrol && !cluster)
                     val side=when(entry.route) {
                         "uplink" -> "local"
                         "downlink","playback" -> "remote"
@@ -102,8 +109,8 @@ internal object RecordingVoices {
                     labels.put(row.put("label",side).put("model","route/1").put("confidence",1))
                     continue
                 }
-                if (entry.media || entry.source!="ambient" || entry.durationMs !in 3000L..7999L) {
-                    checked(!enrol)
+                if (entry.media || entry.source!="ambient" || entry.durationMs !in (if (cluster) 96L..8000L else 3000L..7999L)) {
+                    checked(!enrol && !cluster)
                     continue
                 }
                 val x=FloatArray(entry.durationMs.toInt()*16)
@@ -120,13 +127,26 @@ internal object RecordingVoices {
                     used+=n
                     continue
                 }
+                turns?.add(row,x)
+                if (entry.durationMs<3000L) continue
                 val a=vector(x.copyOfRange(0,x.size/2))
                 val b=vector(x.copyOfRange(x.size/2,x.size))
-                if (cos(a,b)<.65 || minOf(cos(owner,a),cos(owner,b))<.65) continue
+                val agreement=cos(a,b)
+                if (agreement<.65) continue
+                turns?.candidate(row,agreement)
+                if (entry.durationMs==8000L || minOf(cos(owner,a),cos(owner,b))<.65) continue
                 val score=cos(owner,vector(x))
                 if (score>=.75) labels.put(row.put("label","owner").put("confidence",score).put("model",MODEL))
             }
             unlocked()
+            if (turns!=null) {
+                net?.release()
+                net=null
+                if (!cool()) throw AudioFailure("RESOURCE_BUSY","Wait for cooling")
+                turns.assign(ctx,labels)
+                unlocked()
+                checked(keys.all { index.sealedAudio(it)!=null })
+            }
             if (!enrol) return status().put("labels",labels)
             checked(used==training.size)
             repeat(6) { n ->
