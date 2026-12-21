@@ -68,10 +68,54 @@ export type AgentRuntime = {
   hasToken?: boolean;
   capabilities?: Record<string, boolean>;
   account?: RuntimeAccount;
+  download?: {
+    state: string;
+    totalBytes: number;
+    downloadedBytes: number;
+    remainingBytes: number;
+    costConfirmed?: boolean;
+    error?: string;
+    busy: boolean;
+  };
 };
 export type RuntimeList = {active: string; runtimes: AgentRuntime[]};
 
 export const CODEX = 'codex';
+/** Only offer a transfer once the broker has checked shared files and quoted its cost. */
+export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: SettingsText) {
+  const d = runtime.download;
+  if (!d || runtime.id === CODEX) return null;
+  const size = (bytes: number) => Math.ceil(bytes / 1_000_000) + ' MB';
+  const remaining = size(d.remainingBytes);
+  const cost = d.remainingBytes ? t('rtCost', {size: remaining}) : t('rtCached');
+  const checking = d.state === 'checking' || d.costConfirmed === false;
+  const transferring = d.state === 'downloading';
+  const pending = checking || transferring || d.busy || d.state === 'pausing' || d.state === 'removing';
+  const idle = !pending && ['installed', 'available', 'paused', 'failed'].includes(d.state);
+  const summary = () => {
+    switch (d.state) {
+      case 'downloading': return d.remainingBytes === 0 ? t('rtVerifying')
+        : t('rtProgress', {done: size(d.downloadedBytes), total: size(d.totalBytes)});
+      case 'pausing': return t('rtPausing');
+      case 'removing': return t('rtRemoving');
+      case 'unavailable': return t('rtUnavailable');
+      case 'installed': return '';
+      default:
+        if (checking) return t('rtChecking');
+        if (d.state === 'paused') return t('rtPaused', {size: remaining});
+        return cost;
+    }
+  };
+  return {
+    summary: summary(), cost, poll: pending && d.state !== 'unavailable',
+    pause: transferring && !checking && d.remainingBytes > 0,
+    install: idle && !runtime.installed ? t(d.state === 'paused' ? 'rtResume' : d.state === 'failed'
+      ? 'retry' : d.remainingBytes ? 'rtDownload' : 'rtInstall') : null,
+    remove: idle && !active && (runtime.installed || d.state === 'paused' || d.state === 'failed'),
+    fallback: active && !runtime.installed && !pending,
+  };
+}
+
 export const chatGptAccountPage: PageRef = {name: 'runtime', params: {id: CODEX}};
 
 /** The model-group features the Models page lists. The main assistant and Jev have their own rows. */

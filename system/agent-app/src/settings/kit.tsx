@@ -64,6 +64,17 @@ export function useSettings(): SettingsContextValue {
 }
 
 const errorKeys: Record<string, SettingsTextKey> = {
+  RUNTIME_DOWNLOAD_FAILED: 'rtInterrupted',
+  RUNTIME_INVALID_MANIFEST: 'rtUnavailable',
+  RUNTIME_DOWNLOAD_UNAVAILABLE: 'rtUnavailable',
+  RUNTIME_STORAGE_ERROR: 'rtSpace',
+  RUNTIME_INTEGRITY_FAILED: 'rtIntegrity',
+  RUNTIME_DOWNLOAD_BUSY: 'rtBusy',
+  RUNTIME_ACTIVE: 'rtActive',
+  RUNTIME_COST_CHANGED: 'rtCostChanged',
+  RUNTIME_ADDRESS_REFUSED: 'rtAddress',
+  RUNTIME_UNAVAILABLE: 'rtOffline',
+  RUNTIME_NOT_INSTALLED: 'runtimeNotInstalled',
   TASKS_RUNNING: 'tasksRunning',
   ASSISTANT_MODE_NOT_MAGPIE: 'switchAssistantFirst',
   INVALID_CONNECTION: 'invalidConnection',

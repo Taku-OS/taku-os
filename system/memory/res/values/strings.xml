@@ -50,7 +50,7 @@
  <string name="no_edits">This memory has no edits. Classification never changes the original text. Up to five previous versions are retained.</string>
  <string name="done">Done</string>
  <string name="delete_title">Delete this memory?</string>
- <string name="delete_help">This removes the text, edit history, and search results, and takes out what the board and user card drew from it; they are reorganized shortly. The same page will not be captured again for 30 days.</string>
+ <string name="delete_help">Remove the text, edits and derived entries. Matching automatic copies stay in local management only. Automatic capture of the same content pauses for 30 days.</string>
  <string name="delete">Delete</string>
  <string name="deleted">Memory deleted</string>
  <string name="edit_help">Edits update only this memory and retain the previous version.</string>
@@ -360,7 +360,7 @@
  <string name="explicit_private">Private to this device</string>
  <string name="explicit_edit">Edit</string>
  <string name="explicit_forget">Forget</string>
- <string name="explicit_forget_help">Remove this memory and stop future use. The original chat is kept separately.</string>
+ <string name="explicit_forget_help">Forget this entry and stop using matching automatic copies. The original chat is kept separately. Automatic capture of the same content pauses for 30 days.</string>
  <string name="explicit_allow">Allow use</string>
  <string name="explicit_stop">Stop use</string>
  <string name="explicit_stop_help">Keep this entry only on this device. Answers already sent remain in chat.</string>

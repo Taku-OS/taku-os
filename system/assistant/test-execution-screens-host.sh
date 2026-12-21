@@ -15,6 +15,7 @@ mkdir -p "$task_out/display-android"
  system/assistant/broker/org/agentos/lab/CleanupWork.java \
  system/assistant/broker/org/agentos/lab/PhoneExecutionScreens.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
+ system/assistant/broker/org/agentos/lab/WorkspaceAccess.java \
  system/assistant/broker/org/agentos/lab/WorkspacePolicy.java \
  system/assistant/broker/org/agentos/lab/WorkspaceAdmissions.java \
  system/assistant/broker/org/agentos/lab/PhoneExecutionScreensPointers.java \

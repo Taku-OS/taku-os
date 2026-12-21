@@ -80,4 +80,3 @@ function SceneDialog({groups, onBind}: {groups: ModelGroup[]; onBind: (scene: st
     </ListGroup>
   </InlineDialog>;
 }
-

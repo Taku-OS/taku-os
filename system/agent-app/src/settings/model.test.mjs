@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
   bindingView, callReason, callSections, compatible, directCredential, groupName, initials, limitWindows, modelName, move,
-  officialPage, readingLanguages, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
+  officialPage, readingLanguages, runtimeDownload, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
@@ -154,4 +154,27 @@ test('Settings preserves the bottom across a list reload, without snapping a par
   assert.equal(settingsScrollPosition(-10, 1200, 800), 0);
   assert.equal(settingsScrollPosition(225, 1200, 800), 225);
   assert.equal(settingsScrollPosition(399.7, 1200, 800), 'end');
+});
+
+test('runtime downloads follow broker verification, transfer, pause and removal states', () => {
+  const view = (state, extra = {}, active = false) => runtimeDownload({
+    id: 'dsh', installed: state === 'installed',
+    download: {state, busy: false, costConfirmed: true, remainingBytes: 1000001, ...extra},
+  }, active, t);
+  assert.equal(runtimeDownload({id: 'dsh'}, false, t), null);
+  assert.equal(view('checking').install, null);
+  assert.equal(view('available', {costConfirmed: false}).install, null);
+  assert.equal(view('available', {busy: true}).install, null);
+  assert.match(view('available').cost, /2 MB/);
+  assert.equal(view('available', {remainingBytes: 0}).install, 'Install');
+  assert.equal(view('downloading', {busy: true}).pause, true);
+  assert.equal(view('downloading', {remainingBytes: 0}).pause, false);
+  assert.equal(view('pausing').poll, true);
+  assert.equal(view('paused', {error: 'RUNTIME_COST_CHANGED'}).install, 'Resume');
+  assert.equal(view('failed').install, 'Try again');
+  assert.equal(view('removing').remove, false);
+  assert.equal(view('installed', {}, true).remove, false);
+  assert.equal(view('installed').remove, true);
+  assert.equal(view('unavailable', {}, true).fallback, true);
+  assert.equal(view('unavailable').install, null);
 });

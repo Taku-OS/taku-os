@@ -367,22 +367,6 @@ cc_prebuilt_binary {
 }
 
 prebuilt_etc {
-    name: "taku-codex-runtime-archive",
-    src: "adapters/codex-runtime/downloads/codex.tar.gz",
-    filename: "codex.tar.gz",
-    sub_dir: "codex",
-    system_ext_specific: true,
-}
-
-prebuilt_etc {
-    name: "taku-code-mode-runtime-archive",
-    src: "adapters/codex-runtime/downloads/code-mode-host.tar.gz",
-    filename: "code-mode-host.tar.gz",
-    sub_dir: "codex",
-    system_ext_specific: true,
-}
-
-prebuilt_etc {
     name: "taku-runtime-ca-bundle",
     src: "image/runtime/cacert.pem",
     filename: "cacert.pem",

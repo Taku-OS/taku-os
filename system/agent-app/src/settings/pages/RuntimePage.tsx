@@ -3,9 +3,9 @@ import {Linking, View} from 'react-native';
 import {ListGroup, ListRow, SkeletonRow, TextField} from '../../design-system';
 import {holdSecureScreen} from '../../native/agent';
 import {ChatGptAccount, SignInCode} from '../AccountSettings';
-import {confirm, Note, NotedGroup, Page, SecretDialog, useOperation, useOverlay, useSettings} from '../kit';
+import {confirm, failureText, Note, NotedGroup, Page, SecretDialog, useOperation, useOverlay, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {CODEX, planName, runtimeStatus, type AgentRuntime, type RuntimeAccount, type RuntimeList} from '../model';
+import {CODEX, planName, runtimeDownload, runtimeStatus, type AgentRuntime, type RuntimeAccount, type RuntimeList} from '../model';
 
 /** Sign-in pages a runtime may open; anything else is shown as unavailable. */
 const signInHosts = ['claude.ai', 'console.anthropic.com', 'platform.claude.com', 'auth.openai.com', 'chatgpt.com',
@@ -20,7 +20,8 @@ export function RuntimePage({params}: {params: Record<string, string>}) {
   const id = params.id ?? CODEX;
   const {t, refreshSystem} = useSettings();
   const list = useGatewayRead<RuntimeList>('runtime/list', {}, {intervalMs: 1500,
-    follow: value => value.runtimes.some(runtime => runtime.id === id && runtimeStatus(runtime, t).signingIn)});
+    follow: value => value.runtimes.some(runtime => runtime.id === id &&
+      (runtimeStatus(runtime, t).signingIn || runtimeDownload(runtime, value.active === id, t)?.poll === true))});
   const runtime = list.value?.runtimes.find(item => item.id === id);
   const name = runtime?.name || (id === CODEX ? 'Codex' : id);
   if (id === CODEX) {
@@ -30,12 +31,51 @@ export function RuntimePage({params}: {params: Record<string, string>}) {
     </Page>;
   }
   return <Page title={name}>
+    {runtime?.download ? <RuntimeFiles runtime={runtime} active={list.value?.active === id} refresh={list.read} /> : null}
     {runtime ? <RuntimeAccountGroups runtime={runtime} onChanged={account => {
       if (list.value) list.show({...list.value, runtimes: list.value.runtimes.map(item => item.id === id ? {...item, account} : item)});
       void list.read();
       refreshSystem();
     }} /> : <ListGroup>{list.failed ? <ListRow type="info" label={t('unavailableTitle')} /> : <SkeletonRow note />}</ListGroup>}
   </Page>;
+}
+
+function RuntimeFiles({runtime, active, refresh}: {runtime: AgentRuntime; active: boolean; refresh: () => Promise<void>}) {
+  const {call, refreshSystem, t} = useSettings();
+  const {busy, run} = useOperation();
+  const overlay = useOverlay();
+  const view = runtimeDownload(runtime, active, t);
+  if (!view) return null;
+  const name = runtime.name || runtime.id;
+  const error = runtime.download?.error;
+  const change = (action: 'runtime/install' | 'runtime/install/cancel' | 'runtime/uninstall' | 'runtime/select') =>
+    void run(async () => {
+      try {
+        await call(action, {id: action === 'runtime/select' ? CODEX : runtime.id});
+      } finally {
+        await refresh();
+        refreshSystem();
+      }
+    });
+  if (!view.summary && !view.remove && !view.install && !view.fallback && !error) return null;
+  return <>
+    {view.summary ? <Note>{view.summary}</Note> : null}
+    {error && runtime.download?.state !== 'unavailable' ? <Note>{failureText(error, t)}</Note> : null}
+    {view.fallback ? <Note>{t('rtFallback')}</Note> : null}
+    {view.pause || view.install || view.remove || view.fallback ? <ListGroup>
+      {view.pause ? <ListRow type="action" label={t('rtPause')} disabled={busy}
+        onPress={() => change('runtime/install/cancel')} /> : null}
+      {view.install ? <ListRow type="action" label={view.install} disabled={busy} onPress={() => confirm(overlay, t, {
+        title: t('rtInstallTitle', {name}), message: view.cost, confirmLabel: view.install!,
+        onConfirm: () => change('runtime/install'),
+      })} /> : null}
+      {view.fallback ? <ListRow type="action" label={t('rtCodex')} disabled={busy} onPress={() => change('runtime/select')} /> : null}
+      {view.remove ? <ListRow type="destructive" label={t('rtRemove')} disabled={busy} onPress={() => confirm(overlay, t, {
+        title: t('rtRemoveTitle', {name}), message: t('rtKeep'), confirmLabel: t('rtRemove'), destructive: true,
+        onConfirm: () => change('runtime/uninstall'),
+      })} /> : null}
+    </ListGroup> : null}
+  </>;
 }
 
 function RuntimeAccountGroups({runtime, onChanged}: {runtime: AgentRuntime; onChanged: (account: RuntimeAccount) => void}) {
@@ -75,9 +115,11 @@ function RuntimeAccountGroups({runtime, onChanged}: {runtime: AgentRuntime; onCh
   });
 
   if (!runtime.installed) {
+    if (runtime.download) return null;
     return <ListGroup><ListRow type="info" label={name} status={{tone: 'idle', label: t('runtimeNotInstalled')}} /></ListGroup>;
   }
   return <>
+    {subscription.phase === 'reauth_required' ? <Note>{t('rtReauth')}</Note> : null}
     {account.supportsSubscription || subscription.supported ? <NotedGroup title={account.subscriptionLabel || t('subscription')}
       note={status.signingIn && !code ? t('signInNote') : undefined}>
       <ListRow type="info" label={name} status={subscription.connected

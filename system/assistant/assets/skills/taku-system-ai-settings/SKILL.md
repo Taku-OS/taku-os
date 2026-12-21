@@ -25,6 +25,12 @@ ChatGPT (`selectConnection` `mode:"openai"`, then `setAssistantModel` for the mo
 use; `composer/options/read` `{"threadId":""}` lists ChatGPT's catalog while ChatGPT is the connection),
 Gemini (`accounts/agyUse` `{"model":"<id>"}`) or a Magpie model (`selectConnection` `mode:"magpie"`).
 Other runtimes use their own account or a Magpie model (`runtime/account/save`).
+On images with on-demand runtimes, Account › Agent runtimes offers downloads. Check
+`runtime/list` first. Wait for `download.costConfirmed`, show `remainingBytes` and recommend
+Wi-Fi before using `runtime/install` (also resume or retry). Pause with `runtime/install/cancel`
+and remove inactive downloads with `runtime/uninstall`. Only pass `id` (`dsh` or `claude`).
+If `RUNTIME_COST_CHANGED` occurs, confirm the new size first. See the runtime section in
+`taku-open-access/references/assistant.md` for states and errors.
 
 ```sh
 content call --uri content://org.agentos.assistant.open-access --method readSystemAi --arg '{}'

@@ -390,7 +390,7 @@ public final class MemoryActivity extends Activity {
   int shown=0;
   for(String part:new String[]{"active","done"}){JSONArray a=b.optJSONArray(part);if(a==null||a.length()==0)continue;section(s(part.equals("active")?R.string.board_active:R.string.board_done));
    for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i);String nm=x.optString("name");shown++;LinearLayout c=card(body);
-    itemRow(c,nm,16,INK,null,s(R.string.board_remove),()->confirmDerived(s(R.string.board_remove_title,nm),s(R.string.board_remove_help),()->store.deleteBoardItem(part,nm)));
+    itemRow(c,nm,16,INK,null,s(R.string.board_remove),()->confirmDerived(s(R.string.board_remove_title,nm),s(R.string.board_remove_help),()->store.deleteBoardItem(part,nm,x.optString("state"))));
     add(c,ui.text(x.optString("state"),14,INK),2,8);add(c,ui.text(s(R.string.board_aliases,Recall.join(x.optJSONArray("aliases")," / "),x.optString("last")),12,MUTED),0,0);}
   }
   if(shown==0)empty(body,"document",s(R.string.board_empty),s(R.string.board_empty_help),null,null);

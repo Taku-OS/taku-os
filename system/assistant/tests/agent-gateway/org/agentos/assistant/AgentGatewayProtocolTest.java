@@ -200,6 +200,12 @@ public final class AgentGatewayProtocolTest {
     }
 
     public static void main(String[] args) throws Exception {
+        // The system broker's legacy endpoint must stay out of the signed UI protocol.
+        for (String action : new String[]{"evaluate", "set_budget", "clear_budget"}) {
+            JSONObject budget = new JSONObject().put("action", action).put("packageName", "com.instagram.android")
+                    .put("permissionMode", "full").put("confirmed", true).put("dailyLimitMinutes", 1);
+            rejects(() -> AgentGatewayProtocol.request("nativeContentWellbeing", budget.toString()));
+        }
         cachedAndStreamedMailPrivacy();
         lanes();
         openingReads();

@@ -7,7 +7,7 @@ import org.json.JSONObject;
 
 final class AppUsageReader {
     static JSONObject read(JSONObject args) throws Exception {
-        String pkg=ContentSignals.pkg(args); WorkspacePolicy.requireAppAllowed(pkg);
+        String pkg=ContentSignals.usagePackage(args); WorkspacePolicy.requireAppAllowed(pkg);
         long now=System.currentTimeMillis(), from=ContentSignals.number(args,"from",1,now-1),to=ContentSignals.number(args,"to",from+1,now);
         if(to-from>31*ContentSignals.DAY)throw new IllegalArgumentException("INVALID_USAGE_WINDOW");
         int user=PhoneAppCatalog.currentUser();
