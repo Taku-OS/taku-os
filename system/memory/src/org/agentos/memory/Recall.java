@@ -144,12 +144,12 @@ final class Recall {
  static synchronized List<Object[]> nodeView(SQLiteDatabase db,long t)throws Exception{
   loadNodes(db);
   List<Object[]> out=new ArrayList<>();
-  for(Map.Entry<String,List<JSONObject>> e:nodes.entrySet()){JSONObject v=null;float[] vec=null;List<JSONObject> vs=e.getValue();List<float[]> fv=nodeVecs.get(e.getKey());for(int i=0;i<vs.size();i++)if(vs.get(i).optLong("t")<=t){v=vs.get(i);vec=fv.get(i);}if(v!=null)out.add(new Object[]{e.getKey(),v,vec});}
+  for(Map.Entry<String,List<JSONObject>> e:nodes.entrySet()){JSONObject v=null;float[] vec=null;List<JSONObject> vs=e.getValue();List<float[]> fv=nodeVecs.get(e.getKey());for(int i=0;i<vs.size();i++)if(vs.get(i).optLong("t")<=t){v=vs.get(i);vec=fv.get(i);}if(v!=null && !v.optBoolean("hidden"))out.add(new Object[]{e.getKey(),v,vec});}
   return out;
  }
  static String ntext(JSONObject v){return v.optString("title")+"｜"+v.optString("summary")+"｜"+v.optString("when")+"｜"+v.optString("amount")+"｜"+join(v.optJSONArray("people")," ")+(v.optString("stake").isEmpty()?"":"｜"+v.optString("stake"));}
- static String nrender(JSONObject v){
-  JSONArray ev=v.optJSONArray("evidence");StringBuilder e=new StringBuilder();for(int i=0;ev!=null&&i<Math.min(3,ev.length());i++){if(i>0)e.append(' ');e.append(ev.optString(i));}
+ static String nrender(JSONObject v,JSONArray ev){
+  StringBuilder e=new StringBuilder();for(int i=0;ev!=null&&i<Math.min(3,ev.length());i++){if(i>0)e.append(' ');e.append(ev.optString(i));}
   return "["+v.optString("type")+"] "+v.optString("title")+"："+v.optString("summary")+"（"+(v.optString("when").isEmpty()?"—":v.optString("when"))+(v.optString("amount").isEmpty()?"":"，"+v.optString("amount"))+(v.optString("due").isEmpty()?"":", by "+v.optString("due")+" at the latest")+(v.optString("stake").isEmpty()?"":", stakes: "+v.optString("stake"))+"；"+v.optString("status")+"; evidence "+e+"）";
  }
  static String join(JSONArray a,String sep){StringBuilder b=new StringBuilder();for(int i=0;a!=null&&i<a.length();i++){if(i>0)b.append(sep);b.append(a.optString(i));}return b.toString();}
@@ -158,7 +158,7 @@ final class Recall {
  /** Latest version of each node visible at time t, in the node cache's order, as {@link NodeVer}. */
  static synchronized List<NodeVer> view(long t){
   List<NodeVer> out=new ArrayList<>();if(nodeVers==null)return out;
-  for(List<NodeVer> vs:nodeVers.values()){NodeVer v=null;for(NodeVer x:vs)if(x.t<=t)v=x;if(v!=null)out.add(v);}
+  for(List<NodeVer> vs:nodeVers.values()){NodeVer v=null;for(NodeVer x:vs)if(x.t<=t)v=x;if(v!=null && !v.v.optBoolean("hidden"))out.add(v);}
   return out;
  }
  /**
@@ -184,14 +184,15 @@ final class Recall {
   static final Scope AUTO=new Scope(null,0,Long.MAX_VALUE);
   final Boolean taku;final long from,to;
   final String excludePage;
-  Scope(Boolean taku,long from,long to){this(taku,from,to,null);}
-  Scope(Boolean taku,long from,long to,String excludePage){this.taku=taku;this.from=from;this.to=to;this.excludePage=excludePage;}
+  final boolean history;
+  Scope(Boolean taku,long from,long to){this(taku,from,to,null,false);}
+  Scope(Boolean taku,long from,long to,String excludePage,boolean history){this.history=history;this.taku=taku;this.from=from;this.to=to;this.excludePage=excludePage;}
   boolean bounded(){return from>0||to<Long.MAX_VALUE;}
  }
  private record VectorHits(float[] query, List<String> evidence, long encodingNs, long rankingNs) {}
 
  private static VectorHits rankEvidence(MemoryStore store, SQLiteDatabase db, String query,
-                                        long from, long until, int size) throws Exception {
+                                        long from, long until, int size, MemoryValidity policy, boolean history) throws Exception {
     long start = System.nanoTime();
     float[] vector = queryVector(store.context, query);
     long encoded = System.nanoTime();
@@ -199,7 +200,7 @@ final class Recall {
     if (vector != null) {
         synchronized (Recall.class) {
             loadVectors(db);
-            hits = topK(vector, from, until, false, size);
+            hits = topK(vector, from, until, false, size, policy, history);
         }
     }
     return new VectorHits(vector, hits, encoded - start, System.nanoTime() - encoded);
@@ -207,13 +208,13 @@ final class Recall {
 
  /** Only this lane reads assistant rows. An explicit scope overrides inference in either direction. */
  private static void addReplies(List<List<String>> lists, SQLiteDatabase db, List<String> terms,
-                                float[] vector, long from, long until, int size) {
+                                float[] vector, long from, long until, int size, MemoryValidity policy, boolean history) {
     List<String> subject = new ArrayList<>();
     for (String term : terms) if (!SearchTerms.askWord(term)) subject.add(term);
     if (!subject.isEmpty()) lists.add(takuReplies(db, subject, from, until, size));
     if (vector != null) {
         synchronized (Recall.class) {
-            lists.add(topK(vector, from, until, true, size));
+            lists.add(topK(vector, from, until, true, size, policy, history));
         }
     }
  }
@@ -224,14 +225,15 @@ final class Recall {
     SQLiteDatabase db = store.getReadableDatabase();
     long now = store.now(), from = scope.from, until = Math.min(now, scope.to);
     int size = Math.max(LIST, k);
-    var vectors = QUERY.submit(() -> rankEvidence(store, db, query, from, until, size));
+    MemoryValidity policy = store.validity(now);
+    var vectors = QUERY.submit(() -> rankEvidence(store, db, query, from, until, size, policy, scope.history));
 
     List<List<String>> lists = new ArrayList<>();
     List<String> terms = SearchTerms.forQuery(query);
     StringBuilder where = new StringBuilder("first_seen<=? AND first_seen>=?");
     List<String> args = new ArrayList<>(List.of(Long.toString(until), Long.toString(from)));
     for (String term : terms) keyword(where, args, term);
-    lists.add(keywordList(db, where, args, size));
+    lists.add(keywordList(db, where, args, size, policy, scope.history));
     long mark = lap(times, 0, start);
 
     // A date window bounds observation time. Node versions carry organization time instead.
@@ -240,6 +242,7 @@ final class Recall {
         synchronized (Recall.class) {
             loadNodes(db);
             nodes = view(now);
+            if (!scope.history) nodes.removeIf(n -> !MemoryValidity.active(n.v));
         }
     }
     Map<String, NodeVer> byId = new HashMap<>();
@@ -265,7 +268,7 @@ final class Recall {
     boolean replies = scope.taku != null ? scope.taku
             : store.intents.matches(MemoryIntents.Task.REPLY, query, hits.query());
     if (replies) {
-        addReplies(lists, db, terms, hits.query(), from, until, size);
+        addReplies(lists, db, terms, hits.query(), from, until, size, policy, scope.history);
         mark = lap(times, 0, mark);
     }
     if (!nodes.isEmpty()) {
@@ -293,7 +296,8 @@ final class Recall {
     JSONArray result = new JSONArray();
     for (String item : ranked.subList(0, Math.min(k, ranked.size()))) {
         String id = item.substring(2);
-        result.put(item.startsWith("e:") ? store.evidenceItem(id) : store.nodeItem(id, byId.get(id).v));
+        result.put(item.startsWith("e:") ? store.evidenceItem(id).put("validity",policy.state(id))
+                : store.nodeItem(id, byId.get(id).v, scope.history));
     }
     lap(times, 6, mark);
     if (times != null) times[7] = System.nanoTime() - start;
@@ -309,13 +313,15 @@ final class Recall {
   for(String t:terms){if(conds.length()>0)conds.append(" AND ");conds.append(cond(t,ca));}
   List<String> args=new ArrayList<>();args.add(""+until);args.add(""+from);args.addAll(ca);args.add(ChatTurn.SOURCE);args.addAll(ca);
   List<String> out=new ArrayList<>();
-  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE speaker='assistant' AND first_seen<=? AND first_seen>=? AND (("+conds+") OR page IN (SELECT replace(page,':user',':assistant') FROM memories WHERE speaker='user' AND source=? AND "+conds+")) ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
+  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE speaker='assistant' AND id NOT IN (SELECT id FROM recall_exclusions) AND first_seen<=? AND first_seen>=? AND (("+conds+") OR page IN (SELECT replace(page,':user',':assistant') FROM memories WHERE speaker='user' AND source=? AND "+conds+")) ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
   return out;
  }
  /** Evidence ids matching the filter, newest first, leaving out Taku's replies (takuReplies reads those). */
- static List<String> keywordList(SQLiteDatabase d,CharSequence where,List<String> args,int size){
+ static List<String> keywordList(SQLiteDatabase d,CharSequence where,List<String> args,int size,MemoryValidity policy,boolean history){
   List<String> out=new ArrayList<>();
-  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE "+where+" AND speaker<>'assistant' ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
+  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE "+where+" AND speaker<>'assistant' ORDER BY first_seen DESC,id DESC",args.toArray(new String[0]))){
+   while(out.size()<size && c.moveToNext())if(policy.allows(c.getString(0),history))out.add("e:"+c.getString(0));
+  }
   return out;
  }
  /**
@@ -366,9 +372,9 @@ final class Recall {
   best[p]=i;bs[p]=sc;return Math.min(n+1,best.length);
  }
  /** The size rows closest to the query vector among those first seen in [from, until]: Taku's replies only, or the rest. */
- static List<String> topK(float[] qv,long from,long until,boolean taku,int size){
+ static List<String> topK(float[] qv,long from,long until,boolean taku,int size,MemoryValidity policy,boolean history){
   int[] best=new int[size];float[] bs=new float[size];int n=0;
-  for(int i=0;i<vecCount;i++)if(vecSeen[i]<=until&&vecSeen[i]>=from&&vecTaku[i]==taku)n=offer(best,bs,n,i,Embedder.dot(vecs[i],qv));
+  for(int i=0;i<vecCount;i++)if(vecSeen[i]<=until&&vecSeen[i]>=from&&vecTaku[i]==taku&&policy.allows(vecIds[i],history))n=offer(best,bs,n,i,Embedder.dot(vecs[i],qv));
   List<String> out=new ArrayList<>();for(int i=0;i<n;i++)out.add("e:"+vecIds[best[i]]);return out;
  }
 
@@ -490,8 +496,11 @@ final class Recall {
   List<Object[]> cand=new ArrayList<>();
   String user=s.userName().isEmpty()?"user":s.userName();
   String speakers=turn?"speaker NOT IN ('assistant','user')":"speaker<>'assistant'";
-  try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,title,head,body,first_seen,speaker FROM memories WHERE first_seen>? AND first_seen<=? AND "+speakers+" ORDER BY first_seen DESC LIMIT 400",new String[]{""+builtAt,""+now})){
-   while(c.moveToNext()){String title=c.getString(1),head=c.getString(2);String[] lines=c.getString(3).split("\n");boolean dm=names.contains(head),mine=c.getString(5).equals("user");
+  MemoryValidity validity=s.validity(now);
+  try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,title,head,body,first_seen,speaker,id FROM memories WHERE first_seen>? AND first_seen<=? AND "+speakers+" ORDER BY first_seen DESC LIMIT 400",new String[]{""+builtAt,""+now})){
+   while(c.moveToNext()){
+    if(!validity.allows(c.getString(6),false))continue;
+    String title=c.getString(1),head=c.getString(2);String[] lines=c.getString(3).split("\n");boolean dm=names.contains(head),mine=c.getString(5).equals("user");
     for(int i=0;i<lines.length;i++){String l=lines[i].trim();if(l.length()<6||l.matches("[\\d/: ]+"))continue;
      String spk=mine?user:i>0&&all.contains(lines[i-1].trim())?lines[i-1].trim():(dm?head:"");   // A Taku chat message is the user's own words, not Taku's.
      int ov=0;for(String g:grams)if(l.contains(g))ov++;String flat=l.replace(" ","");for(String n:nums)if(flat.contains(n))ov++;

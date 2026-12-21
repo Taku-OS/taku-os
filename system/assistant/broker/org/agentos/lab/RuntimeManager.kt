@@ -193,6 +193,8 @@ internal object RuntimeManager {
             }
             "accountAuth" -> {
                 val id = input.getString("id")
+                // Reject before acquireAcp starts a child or forwards a login method.
+                if (registry.profile(id)?.isLocalOpenCode == true) throw IOException("UNSUPPORTED_RUNTIME_CAPABILITY")
                 val code = input.optString("code").trim()
                 if (id == RuntimeRegistry.CLAUDE_ID && code.isNotEmpty()) {
                     submitClaudeAuthCode(code)
