@@ -40,7 +40,13 @@ class HomeFeedProvider : ContentProvider() {
       }
       val p = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
       val repo = FeedRepository.get(ctx)
-      val result: Any = when (method) {
+      val web = method == "feed/webMode" || p.optJSONObject("skeleton")?.optString("format") == "taku-web-1" ||
+        (p.has("id") && repo.web.get(p.optString("id")) != null)
+      val result: Any = if (web) repo.web.call(method,p).also { response ->
+        if (p.optBoolean("open") && response.optString("placement") == "page") {
+          org.agentos.agent.home.assistant.TakuLivePanels.opener(ctx)(response.getString("id"))
+        }
+      } else when (method) {
         "feed/list" -> { awaitFirstPage(repo); repo.snapshot() }
         "feed/get" -> {
           awaitFirstPage(repo)
@@ -51,7 +57,7 @@ class HomeFeedProvider : ContentProvider() {
             .put("state", state.opt("state")).put("stateRevision", state.opt("stateRevision"))
             .also { o -> repo.live(card.id)?.let { o.put("live", it.describe()) } }
         }
-        "feed/describe" -> JSONObject().put("catalog", "taku-feed-1")
+        "feed/describe" -> JSONObject().put("catalog", "taku-feed-1").put("webEnabled",repo.web.enabled).put("webFormat","taku-web-1")
           .put("instructions", asset(ctx, "card")).put("finalizeInstructions", asset(ctx, "finalize"))
         "feed/skeleton" -> LiveCards.get(ctx).publish(p.getJSONObject("skeleton"), placement(p, required = false) ?: CardPlacement.PAGE, ORIGIN, p.optBoolean("manual"))
         "feed/hydrate" -> if (p.has("logic")) LiveCards.get(ctx).attach(id(p), p.getJSONObject("logic"), ORIGIN)

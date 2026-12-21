@@ -31,7 +31,7 @@ fun CardPage(card: FeedCard, state: FeedState, controller: HomeController, backd
     // The pin label comes from this same header or heading when the card has one.
     val spec = card.json.optJSONObject("ui")?.optJSONObject("spec")
     val root = spec?.optJSONObject("elements")?.optJSONObject(spec.optString("root"))
-    if (LiveCard.title(card.json) == null && root?.optString("type")?.endsWith("Preset") != true) BasicText(
+    if (card.sourceId != "web" && LiveCard.title(card.json) == null && root?.optString("type")?.endsWith("Preset") != true) BasicText(
       card.pin.label.ifBlank { "Panel" },
       style = TakuTheme.type.headingXl,
       modifier = Modifier.padding(horizontal = TakuSpacing.gutter, vertical = TakuSpacing.md).semantics { heading() },

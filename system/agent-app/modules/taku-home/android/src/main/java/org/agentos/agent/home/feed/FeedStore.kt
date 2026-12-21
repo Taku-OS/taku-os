@@ -86,6 +86,7 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
    */
   override fun onOpen(db: SQLiteDatabase) {
     if (db.isReadOnly) return
+    db.execSQL("CREATE TABLE IF NOT EXISTS web_cards (id TEXT PRIMARY KEY, json TEXT NOT NULL)")
     db.execSQL("CREATE TABLE IF NOT EXISTS live_cards (ordinal INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, json TEXT NOT NULL)")
     db.execSQL("CREATE TABLE IF NOT EXISTS card_states (id TEXT PRIMARY KEY, json TEXT NOT NULL, revision INTEGER NOT NULL)")
   }

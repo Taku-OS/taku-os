@@ -59,6 +59,10 @@ class FeedRepository private constructor(context: Context, private val sources: 
   private val lock = Object()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val store = FeedStore(context)
+  internal val web = WebCards(store) {
+    synchronized(lock) { revision++ }
+    publish()
+  }
   private var preferences: FeedPreferences
   private val published = LinkedHashMap<String, FeedCard>()
   private var eventHead: Long
@@ -122,7 +126,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
 
   fun card(id: String): FeedCard? = synchronized(lock) { find(id) }
 
-  private fun find(id: String): FeedCard? = live[id]?.shown ?: published[id] ?: loaded[id]
+  private fun find(id: String): FeedCard? = live[id]?.shown ?: published[id] ?: loaded[id] ?: web.projection().find { it.id == id }
 
   fun isRemoved(id: String): Boolean = synchronized(lock) { id in preferences.removed }
 
@@ -827,7 +831,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
     // One card per id: an Agent card shadows a source card with the same id that a later page
     // brought in (publishing only rejects ids already loaded). Rows are keyed by id.
     // A live card shadows a published or source card of its id: it is that card as the user reshaped it.
-    val all = (live.values.map { it.shown } + published.values.filter { it.id !in live } +
+    val all = (web.projection() + live.values.map { it.shown } + published.values.filter { it.id !in live } +
       loaded.values.filter { it.id !in published && it.id !in live }).filterNot { it.expired(now) }
     val presentation = projectFeedCards(all, preferences, leaving)
     val placed = all.filter { it.placement == CardPlacement.PAGE && it.id !in preferences.removed }

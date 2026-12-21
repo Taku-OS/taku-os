@@ -47,6 +47,7 @@ public final class CardService extends Service {
             else if (page != null && m.what == 4) page.host.relayout(m.arg1,m.arg2);
             else if (m.what == 1) reply(m.replyTo,3,null);
         } catch (Exception | LinkageError failure) {
+            android.util.Log.w("CardSurface","Cannot create surface: "+failure.getClass().getSimpleName()+" "+failure.getStackTrace()[0]);
             if (page != null) page.close();
             reply(m.replyTo,3,null);
         }

@@ -201,6 +201,10 @@ private fun Header(modifier: Modifier = Modifier, onProfile: () -> Unit) {
  */
 @Composable
 fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?, leaving: Boolean, reported: Float?, modifier: Modifier = Modifier, live: LiveStatus? = null) {
+  if (card.sourceId == "web" && card.json.has("document")) {
+    WebCardItem(card,controller,modifier)
+    return
+  }
   val haptics = LocalHapticFeedback.current
   val layer = rememberGraphicsLayer()
   DisposableEffect(card.id, layer) {

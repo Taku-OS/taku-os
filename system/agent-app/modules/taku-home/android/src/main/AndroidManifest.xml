@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <queries><package android:name="org.taku.cardrenderer" /></queries>
   <!-- Direct Audio Engine binding and Live FGS promotion (same signing certificate). -->
   <uses-permission android:name="org.agentos.audio.USE_AUDIO" />
   <!-- Music widget: list/control active media sessions (signature|privileged; platform-signed app). -->

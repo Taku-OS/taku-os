@@ -15,6 +15,13 @@ fi
 echo '265604786ea1c9679e3f860f7f13072375c141f46db9092ed8ef5ecd599a516d  out/webkit.aar' | shasum -a 256 -c -
 unzip -p out/webkit.aar classes.jar >"$tmp/webkit.jar"
 "$TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml -A "$tmp/assets" -o "$tmp/app.apk"
+if ! test -f out/core.aar; then
+  curl -fsSL https://dl.google.com/dl/android/maven2/androidx/core/core/1.16.0/core-1.16.0.aar -o "$tmp/core.aar"
+  mv "$tmp/core.aar" out/core.aar
+fi
+echo '6bf03d39dbe3744acce227d3b697374c3625aae1025fbec8ad9fd7bd58bce431  out/core.aar' | shasum -a 256 -c -
+unzip -p out/core.aar classes.jar >"$tmp/core.jar"
+unzip -q "$tmp/core.jar" androidx/core/util/Pair.class -d "$tmp/classes"
 "$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR:$tmp/webkit.jar" -d "$tmp/classes" src/*.java
 "$JDK/bin/jar" cf "$tmp/classes.jar" -C "$tmp/classes" .
 "$TOOLS/d8" --lib "$ANDROID_JAR" --min-api 36 --output "$tmp/dex" "$tmp/classes.jar" "$tmp/webkit.jar"

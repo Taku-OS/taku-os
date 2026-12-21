@@ -1,0 +1,261 @@
+package org.agentos.agent.home.ui
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.graphics.Rect
+import android.os.*
+import android.view.SurfaceControlViewHost
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.*
+import org.agentos.agent.home.R
+import org.agentos.agent.home.assistant.AgentGateway
+import org.agentos.agent.home.feed.FeedCard
+import org.agentos.agent.home.feed.WebCards
+import org.json.JSONObject
+
+@Composable
+internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: Modifier) {
+  key(card.id, card.json.getString("revision")) {
+    AndroidView(
+      factory = { WebCardView(it,card,controller.repo.web) },
+      onRelease = { it.stop() },
+      modifier = modifier.fillMaxWidth().height(card.json.getJSONObject("document").optInt("height",360).coerceIn(160,720).dp),
+    )
+  }
+}
+
+/** Native chrome and permissions remain outside the permissionless surface. */
+private class WebCardView(context: Context, val card: FeedCard, val store: WebCards) :
+    LinearLayout(context), SurfaceHolder.Callback, ServiceConnection {
+  private val pkg = "org.taku.cardrenderer"
+  private val revision = card.json.getString("revision")
+  private val document = card.json.getJSONObject("document")
+  private val gateway = AgentGateway(context.contentResolver)
+  private val surface = SurfaceView(context)
+  private val footer = TextView(context).apply {
+    setBackgroundColor(0xff202333.toInt())
+    setTextColor(0xffe6edff.toInt())
+    textSize = 13f
+    setPadding(28,18,28,18)
+    text = "正在连接…"
+  }
+  private var endpoint: Messenger? = null
+  private var incoming: Messenger? = null
+  private var bound = false
+  private var session: Job? = null
+  private var started = 0L
+  private val ledger = JSONObject()
+  private val labels = linkedMapOf<String,String>()
+  private val bounds = Rect()
+  private var made = false
+  private var visible = false
+  private val watchVisibility = object : Runnable {
+    override fun run() {
+      if (!isAttachedToWindow) return
+      val now = made && hasWindowFocus() && surface.getGlobalVisibleRect(bounds) &&
+        bounds.width() > surface.width / 2 && bounds.height() > 20
+      if (now != visible) {
+        visible = now
+        if (now) start() else stop()
+      }
+      postDelayed(this,150)
+    }
+  }
+
+  init {
+    orientation = VERTICAL
+    addView(surface, LayoutParams(-1,0,1f))
+    addView(footer, LayoutParams(-1,-2))
+    surface.holder.addCallback(this)
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    post(watchVisibility)
+  }
+  override fun onDetachedFromWindow() {
+    removeCallbacks(watchVisibility)
+    stop()
+    super.onDetachedFromWindow()
+  }
+  override fun surfaceCreated(holder: SurfaceHolder) { made = true }
+  override fun surfaceDestroyed(holder: SurfaceHolder) { made = false; stop() }
+  override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { send(4) }
+
+  private fun start() {
+    started = SystemClock.elapsedRealtime()
+    val pm = context.packageManager
+    val cert = context.getString(R.string.card_renderer_signer)
+    if (cert.length != 64 || !pm.hasSigningCertificate(pkg,cert.chunked(2).map { it.toInt(16).toByte() }.toByteArray(),PackageManager.CERT_INPUT_SHA256)) {
+      fail("渲染服务未安装或签名不匹配")
+      return
+    }
+    val intent = Intent().setClassName(pkg,"$pkg.CardService")
+    bound = runCatching { context.bindService(intent,this,Context.BIND_AUTO_CREATE) }.getOrDefault(false)
+    if (!bound) fail("渲染服务不可用")
+  }
+
+  fun stop() {
+    session?.cancel()
+    session = null
+    send(3)
+    incoming = null
+    endpoint = null
+    if (bound) context.unbindService(this)
+    bound = false
+    visible = false
+  }
+
+  private fun send(kind: Int, json: JSONObject? = null) {
+    val remote = endpoint ?: return
+    val msg = Message.obtain().apply {
+      what = kind
+      arg1 = surface.width
+      arg2 = surface.height
+      replyTo = incoming
+      if (kind == 1) {
+        data.putBinder("token",surface.hostToken)
+        data.putInt("display",surface.display.displayId)
+      }
+      if (json != null) data.putString("json",json.toString())
+    }
+    try { remote.send(msg) } catch (_: RemoteException) { fail("渲染服务连接中断") }
+  }
+
+  override fun onServiceDisconnected(name: ComponentName) {
+    endpoint = null
+    session?.cancel()
+    fail("渲染服务连接中断")
+  }
+
+  override fun onServiceConnected(name: ComponentName, service: IBinder) {
+    if (!bound || !made) return
+    val remote = Messenger(service)
+    endpoint = remote
+    val uid = context.packageManager.getApplicationInfo(pkg,0).uid
+    incoming = Messenger(Handler(Looper.getMainLooper()) { m ->
+      if (endpoint === remote && m.sendingUid == uid) runCatching {
+        when (m.what) {
+          1 -> surface.setChildSurfacePackage(m.data.getParcelable("surface",SurfaceControlViewHost.SurfacePackage::class.java)!!)
+          2 -> receive(JSONObject(m.data.getString("json")!!))
+          else -> fail("无法加载网页")
+        }
+      }.onFailure { fail("网页响应无效") }
+      true
+    })
+    send(1,JSONObject(document.toString()).put("initial",store.get(card.id)?.getJSONObject("state")))
+  }
+
+  private fun status(phase: String, label: String) {
+    footer.text = label
+    val data = JSONObject().put("phase",phase).put("message",label).put("mountMs",SystemClock.elapsedRealtime()-started)
+    store.record(card.id,revision,"status",data)
+  }
+
+  private fun fail(reason: String) = status("failed","未连接：$reason")
+
+  private fun receive(message: JSONObject) {
+    when (message.getString("event")) {
+      "ready" -> if (session == null) subscribe()
+      "error" -> fail("网页内容或脚本无效")
+      "input" -> {
+        val state = store.get(card.id)?.getJSONObject("state") ?: return
+        state.put(message.getString("name"),message.get("value"))
+        store.record(card.id,revision,"state",state)
+      }
+      "frame" -> {
+        val name = message.getString("name")
+        if (name in labels && ledger.optJSONObject(name)?.has("firstFrameMs") == false) {
+          ledger.getJSONObject(name).put("firstFrameMs",SystemClock.elapsedRealtime()-started)
+          store.record(card.id,revision,"ledger",ledger)
+        }
+      }
+    }
+  }
+
+  private fun subscribe() {
+    session?.cancel()
+    val needs = document.getJSONObject("needs")
+    if (needs.length() == 0) status("ready","可用 · 本地卡片")
+    session = CoroutineScope(Dispatchers.Main).launch {
+      needs.keys().forEach { name ->
+        launch(Dispatchers.IO) {
+          val request = needs.getJSONObject(name)
+          val method = "sources/"+request.getString("mode")
+          while (isActive) {
+            var lease: String? = null
+            try {
+              val result = gateway.call(method,request)
+              if (!result.has("streamUri")) {
+                withContext(Dispatchers.Main) { deliver(name,result) }
+                break
+              }
+              lease = result.getString("lease")
+              val uri = android.net.Uri.parse(result.getString("streamUri"))
+              require(uri.scheme == "content" && uri.authority == "org.agentos.assistant.agent-gateway" && uri.path == "/source-events/$lease")
+              runInterruptible {
+                context.contentResolver.openInputStream(uri)!!.bufferedReader().use { reader ->
+                  while (isActive) {
+                    val line = reader.readLine() ?: break
+                    val o = JSONObject(line).getJSONObject("observation")
+                    post { if (isActive) deliver(name,o) }
+                  }
+                }
+              }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+              withContext(Dispatchers.Main) { fail("数据源暂不可用") }
+              break
+            } finally {
+              lease?.let { runCatching { gateway.call("sources/close",JSONObject().put("lease",it)) } }
+            }
+            delay(250)
+          }
+        }
+      }
+    }
+  }
+
+  private fun deliver(name: String, o: JSONObject) {
+    val source = o.getJSONObject("source")
+    val id = source.getString("id")
+    val provider = source.getString("provider")
+    if (o.optString("status") == "needsConsent") {
+      status("needsConsent","允许所有卡片读取 $id？\n$provider · 仅限本机，点此授权")
+      footer.setOnClickListener {
+        footer.setOnClickListener(null)
+        CoroutineScope(Dispatchers.IO).launch {
+          runCatching { gateway.call("sources/consent",JSONObject().put("source",id).put("operation","grant")) }
+          post { if (visible) subscribe() }
+        }
+      }
+      return
+    }
+    val good = o.optString("status") == "ok"
+    val at = o.optLong("observedAt")
+    if (!ledger.has(name) || at - ledger.getJSONObject(name).optLong("observedAt") >= 5000 || !good) {
+      val entry = JSONObject(o.toString()).apply { remove("value") }
+      ledger.optJSONObject(name)?.opt("firstFrameMs")?.let { entry.put("firstFrameMs",it) }
+      ledger.put(name,entry)
+      store.record(card.id,revision,"ledger",ledger)
+      val time = if (good) android.text.format.DateFormat.format("HH:mm",at) else "未获数据"
+      labels[name] = "$provider · $time"
+      status(if (good) "ready" else "unavailable",labels.values.joinToString("  "))
+    }
+    send(2,JSONObject().put("event","observation").put("name",name).put("value",o))
+  }
+}

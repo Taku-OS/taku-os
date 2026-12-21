@@ -250,3 +250,7 @@ The API 36 drill installed both merged APKs over the baselines and restored both
 ### Directory bring-up
 
 Main already compiles AppUsageProbe and AppUsageWindow into Assistant. Added a single-pass today query in that same Java package. The result is `value.apps[]` with label, package, foregroundMs, coverage and missingPauseStart. Apps without positive evidence are omitted. On the AVD both sources returned needsConsent after revoke. After grant, the Agent received actual UsageEvents and rotation vector samples through a caller-bound source-events pipe. Separate source-events paths keep session tokens disjoint.
+
+### 1–2 · First native surface
+
+Build `bash system/card-renderer/build.sh` before Home to pin its local non-platform signing certificate. The SDK-only build includes the Pair dependency required by WebViewAssetLoader. A missing pin disables rendering. One outer native parent owns the surface and footer. Home persists web rows in a new table, projects them alongside the existing cards and hides them with web mode off. The AVD showed a compass turning from 0° to 300° under a changed magnetic field (Agent reading 298.9° while settling), then three usage rows and a 115 ms first usage callback from mount. Turning web mode off restored the byte-identical legacy counter. This uses reviewed presentation files. Timings exclude authorship.

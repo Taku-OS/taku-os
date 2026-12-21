@@ -22,11 +22,14 @@ android {
   defaultConfig {
     consumerProguardFiles 'taku-live-rules.pro'
     testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    def cardSigner = file("${projectDir}/../../../../card-renderer/out/cert.sha256")
+    resValue 'string', 'card_renderer_signer', cardSigner.exists() ? cardSigner.text.trim() : 'disabled'
     versionCode 1
     versionName '0.1.0'
   }
   buildFeatures {
     compose true
+    resValues true
   }
   // The androidTest APK is an app of its own. Give it the platform rules of the real one.
   testOptions {
