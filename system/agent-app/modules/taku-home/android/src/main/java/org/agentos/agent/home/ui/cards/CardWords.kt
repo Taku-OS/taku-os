@@ -19,7 +19,7 @@ internal data class CardWords(
   val promptNew: String, val promptNewHint: String, val promptChange: String, val promptChangeHint: String, val send: String,
   val notWritten: String, val nothingToUndo: String, val busy: String, val noDraft: String, val gone: String,
   val modelUnavailable: String, val emptyPrompt: String, val failed: String,
-  val panel: String,
+  val panel: String, val consent: String, val unavailable: String, val sourceHint: String,
 ) {
   fun action(action: CardAction): String = when (action) {
     CardAction.Remove -> remove
@@ -35,6 +35,8 @@ internal data class CardWords(
   }
 
   fun phase(phase: CardPhase, draft: Boolean): String = when (phase) {
+    CardPhase.Consent -> consent
+    CardPhase.Unavailable -> unavailable
     CardPhase.Writing -> writing
     CardPhase.Draft -> this.draft
     CardPhase.Finalising -> finalising
@@ -45,6 +47,7 @@ internal data class CardWords(
 
   /** What to say below the phase when the capsule is open. */
   fun hint(line: CardStatusLine): String = when (line.phase) {
+    CardPhase.Consent, CardPhase.Unavailable -> sourceHint
     CardPhase.Writing -> writingHint
     CardPhase.Draft -> draftHint
     CardPhase.Finalising -> finalisingHint
@@ -81,6 +84,7 @@ internal data class CardWords(
       busy = "It is still being written.", noDraft = "There is no draft.", gone = "This card is no longer here.",
       modelUnavailable = "No model is available.", emptyPrompt = "Say what you want in up to 4,000 characters.",
       failed = "That did not work.", panel = "Panel",
+      consent = "Permission needed", unavailable = "Data unavailable", sourceHint = "Tap the source on the card to manage access.",
     )
 
     val zh = CardWords(
@@ -98,6 +102,7 @@ internal data class CardWords(
       busy = "还在写，请稍候。", noDraft = "没有布局已就绪。", gone = "这张卡片已经不在了。",
       modelUnavailable = "没有可用的模型。", emptyPrompt = "请用不超过 4000 个字说明你想要什么。",
       failed = "没有成功。", panel = "面板",
+      consent = "等待授权", unavailable = "数据不可用", sourceHint = "轻点卡片上的来源管理授权。",
     )
 
     fun of(language: String): CardWords = if (language == "zh") zh else en

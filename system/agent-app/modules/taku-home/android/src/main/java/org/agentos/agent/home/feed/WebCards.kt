@@ -97,7 +97,8 @@ internal class WebCards(
       val phase = status.optString("phase")
       if (phase == "unmounted") continue
       put(id,LiveStatus(false,true,phase == "skeleton",phase in setOf("attaching","reading","reconnecting"),
-        status.optString("message").takeIf { phase == "failed" },null))
+        status.optString("message").takeIf { phase == "failed" },null,
+        sourcePhase = phase.takeIf { it == "needsConsent" || it == "unavailable" }))
     }
   }
 

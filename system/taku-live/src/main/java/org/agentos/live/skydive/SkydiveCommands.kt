@@ -409,8 +409,8 @@ internal class SkydiveCommands(
                             if (verb in setOf("create", "edit", "action", "place")) {
                                 val value = request.substringAfter(' ', "").trim()
                                 if (value.isEmpty() || verb == "place") throw SkydiveRejected("panel operation needs a valid argument")
-                                val destination = value.substringBefore(' ').lowercase()
-                                if (verb == "create" && destination in setOf("feed", "page") && ' ' in value)
+                                val destination = value.substringBefore(' ').substringAfter("--placement=", "")
+                                if (verb == "create" && value.startsWith("--placement=") && destination in setOf("feed", "page") && ' ' in value)
                                     PanelAsk.Operation(verb, value.substringAfter(' ').trim(), destination)
                                 else PanelAsk.Operation(verb, value)
                             } else PanelAsk.Write(if (fresh) request.drop(4).trim() else request, fresh)

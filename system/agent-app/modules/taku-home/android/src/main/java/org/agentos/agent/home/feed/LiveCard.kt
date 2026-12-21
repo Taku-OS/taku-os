@@ -24,6 +24,7 @@ data class LiveStatus(
   /** Why the last finalising or rewrite came to nothing, until the next one. */
   val failure: String?,
   val selection: CardSelection?,
+  val sourcePhase: String? = null,
 )
 
 /**

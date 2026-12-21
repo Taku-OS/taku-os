@@ -30,18 +30,18 @@
     border: 0;
     border-radius: var(--taku-radius-medium-elements);
     padding: var(--taku-space-intermediate) var(--taku-space-standard);
-    min-height: var(--taku-space-spacious);
+    min-height: var(--taku-size-touch-target);
     background: var(--taku-fills-control-background);
   }
   button {
     font-weight: 600;
-    min-width: var(--taku-space-spacious);
+    min-width: var(--taku-size-touch-target);
     color: var(--taku-backgrounds-primary);
     background: var(--taku-labels-solid);
   }
   :is(button,summary,label) { user-select: none }
-  :is(button,summary,label):active { opacity: .72 }
-  :disabled { opacity: .45 }
+  :is(button,summary,label):active { opacity: var(--taku-opacity-pressed) }
+  :disabled { opacity: var(--taku-opacity-disabled) }
   :focus-visible { outline: 2px solid var(--taku-accents-brand); outline-offset: 2px }
 }
 [hidden] { display: none !important }

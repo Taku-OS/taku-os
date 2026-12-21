@@ -37,7 +37,7 @@ public final class CardService extends Service {
         IBinder key = m.replyTo.getBinder();
         Page page = pages.get(key);
         try {
-            if ((m.what == MOUNT || m.what == PREVIEW) && page == null && pages.size() < 5) {
+            if ((m.what == MOUNT || m.what == PREVIEW || m.what == LOCAL_ACTION) && page == null && pages.size() < 5) {
                 page = new Page(m.replyTo);
                 pages.put(key,page);
                 key.linkToDeath(page,0);
@@ -59,7 +59,7 @@ public final class CardService extends Service {
                     try { page.view.dispatchTouchEvent(touch); }
                     finally { touch.recycle(); }
                 }
-            } else if (m.what == MOUNT || m.what == PREVIEW) reply(m.replyTo,CLOSE,null);
+            } else if (m.what == MOUNT || m.what == PREVIEW || m.what == LOCAL_ACTION) reply(m.replyTo,CLOSE,null);
         } catch (Exception | LinkageError failure) {
             android.util.Log.w("CardSurface","Cannot create surface: "+failure.getClass().getSimpleName()+" "+failure.getStackTrace()[0]);
             if (page != null) page.close();
@@ -128,9 +128,9 @@ public final class CardService extends Service {
             Context context = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION,null);
             doc.put("preview",m.what == PREVIEW);
             doc.remove("localAction");
-            if (m.what == PREVIEW && m.getData().containsKey("localAction"))
+            if (m.what == LOCAL_ACTION)
                 doc.put("localAction",new JSONObject(m.getData().getString("localAction")));
-            if (m.what != PREVIEW) host = new SurfaceControlViewHost(context,display,m.getData().getBinder("token"));
+            if (m.what == MOUNT) host = new SurfaceControlViewHost(context,display,m.getData().getBinder("token"));
             view = new WebView(context);
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) throw new IOException("Mute unavailable");
             WebViewCompat.setAudioMuted(view,true);
@@ -209,7 +209,7 @@ public final class CardService extends Service {
                     view.postWebMessage(new WebMessage(doc.toString(),new WebMessagePort[]{channel[1]}),Uri.parse(origin));
                 }
             });
-            if (m.what == PREVIEW) {
+            if (m.what != MOUNT) {
                 int width = (int)(340*getResources().getDisplayMetrics().density);
                 int height = (int)(400*getResources().getDisplayMetrics().density);
                 view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),

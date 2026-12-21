@@ -89,7 +89,7 @@
         },watch: listen},
         time: {onDue: fn => subscribe(deadlines,fn),schedule: (key,at) => call('time.schedule',{key,at}),cancel: key => call('time.cancel',{key})}
       })
-      if (!doc.preview) {
+      if (!doc.preview && !doc.localAction) {
         const slots = Object.entries(doc.regions || {})
         const report = () => {
           const occupied = []
@@ -184,6 +184,30 @@
         watchers.get(name)?.forEach(fn => fn(o))
       }
       render?.(data,root)
+      async function runIsolated(action) {
+        const fixtureState = structuredClone(doc.initial)
+        const logic = await import('/behavior.js')
+        // A suspended local action gets only an isolated state snapshot. Native
+        // checks the revision and event ID before committing the result.
+        let executing = false
+        let version = action?.version ?? 0
+        const snapshotState = () => ({values:structuredClone(fixtureState),version})
+        await logic.default({...api,state:{...api.state,
+          get:async()=>snapshotState(),
+          set:async(values,base)=>{
+            if (!executing || base !== version) throw Error('state conflict')
+            Object.assign(fixtureState,structuredClone(values))
+            version++
+            return snapshotState()
+          }
+        }})
+        if (action) {
+          executing = true
+          await handlers.get(action.event.name)(action.event)
+          send({event:'actionResult',ok:true,values:fixtureState})
+        }
+      }
+      if (doc.localAction) return await runIsolated(doc.localAction)
       if (doc.preview) {
         const report = reason => send({event:'review',ok:false,reason})
         const text = () => root.innerText.trim()
@@ -227,31 +251,9 @@
           const original = new Map(controls.map(el=>[el,el.textContent]))
           const refs = elements()
           const snapshot = refs.map(el => [el.id,el.name,el.tagName])
-          const fixtureState = structuredClone(doc.initial)
-          const logic = await import('/behavior.js')
-          // A suspended local action gets only an isolated state snapshot. Native
-          // checks the revision and event ID before committing the result.
-          let executing = false
-          let version = doc.localAction?.version ?? 0
-          const snapshotState = () => ({values:structuredClone(fixtureState),version})
-          await logic.default({...api,state:{...api.state,
-            get:async()=>snapshotState(),
-            set:async(values,base)=>{
-              if (!executing || base !== version) throw Error('state conflict')
-              Object.assign(fixtureState,structuredClone(values))
-              version++
-              return snapshotState()
-            }
-          }})
+          await runIsolated()
           if (local.some(name => !handlers.has(name))) return report('操作未连接')
           if (controls.some(el=>el.tagName==='BUTTON' && el.textContent !== original.get(el))) return report('连接前后按钮文字不一致')
-          if (doc.localAction) {
-            executing = true
-            const action = doc.localAction.event
-            await handlers.get(action.name)(action)
-            send({event:'review',ok:true,values:fixtureState})
-            return
-          }
           const next = elements()
           if (refs.length !== next.length || refs.some((el,i) => el !== next[i] ||
             el.id !== snapshot[i][0] || el.name !== snapshot[i][1])) return report('连接操作时改变了原有结构')
