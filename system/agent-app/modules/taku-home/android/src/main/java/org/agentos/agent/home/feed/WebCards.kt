@@ -95,10 +95,20 @@ internal class WebCards(
     progress[id] = update
     rows[id]?.let { acknowledge(id,it) }
   }
+  private var selected: String? = null
+
+  @Synchronized fun visibleFeed(): Set<String> = if (!enabled) emptySet() else mounted.keys.filterTo(linkedSetOf()) { id ->
+    val row = rows[id]
+    row != null && !row.optBoolean("removed") && row.optString("placement") == "feed" &&
+      row.optString("revision") == mounted[id]?.first
+  }
+
+  @Synchronized fun selectedFeed() = selected?.takeIf { it in visibleFeed() }
+
   @Synchronized fun mount(id: String, revision: String, callback: (JSONObject)->Unit): AutoCloseable {
     val slot = Pair(revision,callback)
     mounted[id] = slot
-    return AutoCloseable { synchronized(this) { mounted.remove(id,slot) } }
+    return AutoCloseable { synchronized(this) { if (mounted.remove(id,slot) && selected == id) selected = null } }
   }
   @Synchronized fun signal(id: String, revision: String, event: JSONObject) {
     if (!enabled || rows[id]?.optString("revision") != revision) return
@@ -243,7 +253,7 @@ internal class WebCards(
       if (method == "feed/webMode") {
         if (p.has("enabled")) {
           save(MODE,JSONObject().put("enabled",p.getBoolean("enabled")))
-          if (!enabled) progress.clear()
+          if (!enabled) { progress.clear(); selected = null }
         }
         JSONObject().put("enabled",enabled).put("ids",JSONArray(rows.keys))
       } else {
@@ -253,6 +263,7 @@ internal class WebCards(
         val old = get(id)
         if (method == "feed/get") return (old ?: progress[id] ?: missing()).also {
           if (old != null) {
+            it.put("selected",id == selectedFeed()).put("visibleFeed",id in visibleFeed())
             it.put("canUndo",it.remove("previous") != null)
             it.put("request",progress[id])
           }
@@ -261,6 +272,11 @@ internal class WebCards(
         val row = old ?: JSONObject().put("id",id).put("created",System.currentTimeMillis()).put("placement","page")
         if (p.has("base") && p.getString("base") != row.optString("revision")) throw FeedException("CONFLICT","卡片已更改")
         when (method) {
+          "feed/select" -> {
+            if (id !in visibleFeed()) throw FeedException("NOT_VISIBLE","请先打开信息流中的卡片")
+            selected = if (p.optBoolean("selected",true)) id else selected?.takeUnless { it == id }
+            return JSONObject().put("id",id).put("selected",selected == id)
+          }
           "feed/input" -> {
             val rev = (old ?: missing()).getString("revision")
             val state = state(id,rev,p.getJSONObject("values"))

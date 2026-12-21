@@ -124,9 +124,13 @@ internal class TakuLivePanels(
   /** The card on the page in view, else the one the user pointed into. */
   private fun current(): String? {
     val live = repo.state.value.live
-    return shown()?.takeIf { repo.card(it) != null && repo.state.value.pages.any { page -> page.id == it } }
-      ?: live.entries.lastOrNull { it.value.selection != null }?.key
-      ?: shaped.lastOrNull { repo.card(it)?.placement == CardPlacement.FEED && !repo.isRemoved(it) }
+    shown()?.takeIf { repo.card(it) != null && repo.state.value.pages.any { page -> page.id == it } }?.let { return it }
+    repo.web.selectedFeed()?.let { return it }
+    val pointed = live.filterValues { it.selection != null }.keys
+    if (pointed.isNotEmpty()) return pointed.singleOrNull()
+    val visible = repo.web.visibleFeed()
+    if (visible.isNotEmpty()) return visible.singleOrNull()
+    return shaped.singleOrNull { !repo.web.knows(it) && repo.card(it)?.placement == CardPlacement.FEED && !repo.isRemoved(it) }
   }
 
 

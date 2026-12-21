@@ -48,6 +48,7 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: M
 private class WebCardView(context: Context, val card: FeedCard, controller: HomeController, canvas: Int, ink: Int) :
     LinearLayout(context), SurfaceHolder.Callback, ServiceConnection {
   private val store = controller.repo.web
+  private val nativeOnly = card.json.optBoolean("nativeOnly")
   private val pkg = "org.taku.cardrenderer"
   private val revision = card.json.getString("revision")
   private val document = card.json.getJSONObject("document")
@@ -109,8 +110,9 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       }
       // An embedded input owns window focus while Home remains resumed.
       val resumed = findViewTreeLifecycleOwner()?.lifecycle?.currentState == Lifecycle.State.RESUMED
-      val now = made && resumed && windowVisibility == View.VISIBLE && surface.getGlobalVisibleRect(bounds) &&
-        bounds.width() > surface.width / 2 && bounds.height() > 20
+      val target = if (nativeOnly) this@WebCardView else surface
+      val now = (nativeOnly || made) && resumed && windowVisibility == View.VISIBLE && target.getGlobalVisibleRect(bounds) &&
+        bounds.width() > target.width / 2 && bounds.height() > 20
       if (now != visible) {
         visible = now
         if (now) start() else stop()
@@ -240,6 +242,14 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     footer.filterTouchesWhenObscured = true
     footer.isSoundEffectsEnabled = false
     footer.setOnClickListener { manage() }
+    if (card.placement.wire == "feed") footer.setOnLongClickListener {
+      val selected = store.selectedFeed() != card.id
+      runCatching {
+        store.call("feed/select",JSONObject().put("id",card.id).put("base",revision).put("selected",selected))
+        android.widget.Toast.makeText(context,if (selected) "已选中这张卡片" else "已取消选择",android.widget.Toast.LENGTH_SHORT).show()
+      }
+      true
+    }
     addView(footer, LayoutParams(-1,-2))
     surface.holder.addCallback(this)
   }
@@ -249,11 +259,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     redraws = 0
     if (sources.length() > 0) context.contentResolver.registerContentObserver(
       android.net.Uri.parse("content://org.agentos.assistant.agent-gateway/sources/grants"),true,grants)
-    if (card.json.optBoolean("nativeOnly")) {
-      started = SystemClock.elapsedRealtime()
-      mountMs = null
-      status("ready","可用 · 系统操作")
-    } else post(watchVisibility)
+    post(watchVisibility)
   }
   override fun onDetachedFromWindow() {
     if (sources.length() > 0) context.contentResolver.unregisterContentObserver(grants)
@@ -268,6 +274,11 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private fun start() {
     started = SystemClock.elapsedRealtime()
     mountMs = null
+    if (nativeOnly) {
+      connection = store.mount(card.id,revision) {}
+      status("ready","可用 · 系统操作")
+      return
+    }
     if (!WebPreview.trusted(context)) {
       fail("渲染服务未安装或签名不匹配")
       return

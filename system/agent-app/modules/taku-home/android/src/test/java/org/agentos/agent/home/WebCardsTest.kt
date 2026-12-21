@@ -102,4 +102,25 @@ class WebCardsTest {
     assertEquals(1,web.state(id,restored).getJSONObject("values").getInt("n"))
     assertEquals("completed",web.action(id,action,restored).getString("status"))
   }
+
+  @Test fun feedSelectionExpiresWhenSurfaceLeavesAndIsScopedToVisibleRevision() {
+    fun make() = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)).put("placement","feed"))
+    val first = make()
+    val other = make()
+    val id = first.getString("id")
+    val p = JSONObject().put("id",id)
+    assertTrue(web.visibleFeed().isEmpty())
+    assertEquals("NOT_VISIBLE",assertThrows(FeedException::class.java) { web.call("feed/select",p) }.code)
+    web.mount(id,first.getString("revision")) {}.use {
+      assertEquals(id,web.visibleFeed().single())
+      web.mount(other.getString("id"),other.getString("revision")) {}.use {
+        assertNull(web.visibleFeed().singleOrNull())
+        web.call("feed/select",p)
+        assertEquals(id,web.selectedFeed())
+        assertTrue(web.call("feed/get",p).getBoolean("selected"))
+      }
+    }
+    assertNull(web.selectedFeed())
+    assertFalse(web.call("feed/get",p).getBoolean("visibleFeed"))
+  }
 }
