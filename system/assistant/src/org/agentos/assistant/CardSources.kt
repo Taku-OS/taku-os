@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit
 /** Both content providers enter here after caller checks. No card-supplied URI is resolved. */
 internal object CardSources {
     private const val HEADING = "sensor.heading"
+    private const val SHORTCUT = "shortcut.result"
     private const val USAGE = "usage.apps"
     private val sensors = mapOf(HEADING to Sensor.TYPE_ROTATION_VECTOR,
         "sensor.acceleration" to Sensor.TYPE_ACCELEROMETER, "sensor.gyro" to Sensor.TYPE_GYROSCOPE,
@@ -69,6 +70,7 @@ internal object CardSources {
     }
 
     private fun fields(id: String): String = when (id) {
+        SHORTCUT -> "result,observedAt,receipt,appId,revision"
         HEADING -> "degrees,accuracy,reference,timestampNs"
         "sensor.acceleration","sensor.gyro" -> "x,y,z,accuracy,timestampNs"
         "sensor.light","sensor.pressure","sensor.steps" -> "reading,accuracy,timestampNs"
@@ -97,6 +99,9 @@ internal object CardSources {
             args.put("resourceId",JSONObject().put("type","string"))
         }
         if (id == USAGE) args.put("window",JSONObject().put("const","today"))
+        if (id == SHORTCUT) for (key in listOf("shortcutId","appId","revision","output")) {
+            args.put(key,JSONObject().put("type",if (key == "revision") "integer" else "string"))
+        }
         val values = JSONObject()
         fields(id).split(',').filter { it.isNotEmpty() }.forEach { values.put(it,JSONObject()) }
         return JSONObject().put("id",id)
@@ -107,7 +112,10 @@ internal object CardSources {
 
     private fun execute(c: Context, uid: Int, method: String, p: JSONObject, gateway: Boolean): JSONObject {
         val name = p.optString("source")
-        val args = p.optJSONObject("args") ?: JSONObject()
+        val rawArgs = p.optJSONObject("args") ?: JSONObject()
+        val args = JSONObject().also { sorted ->
+            rawArgs.keys().asSequence().sorted().forEach { sorted.put(it,rawArgs.get(it)) }
+        }
         when (method) {
             "sources/list" -> return JSONObject().put("sources", JSONArray(names.map { key ->
                 schema(key).put("modes", JSONArray(if (key in sensors) listOf("read","stream") else listOf("read","watch")))
@@ -128,16 +136,23 @@ internal object CardSources {
                 "revoke" -> "needsConsent"
                 else -> throw IllegalArgumentException()
             }
+            if (name == SHORTCUT && status == "ok") require(args.length() == 4 && args.has("shortcutId") && args.has("revision") && args.has("appId") && args.has("output"))
             synchronized(this) {
                 val edit = prefs(c).edit().putString(name, status)
+                if (name == SHORTCUT) {
+                    edit.putString("shortcut.scope",if (status == "ok") args.toString() else null)
+                    edit.remove("last.$name")
+                }
                 if (status != "ok") edit.remove("last.$name")
                 check(edit.commit())
             }
-            if (status != "ok") leases.values.filter { it.name == name }.forEach { it.close() }
+            if (status != "ok" || name == SHORTCUT) leases.values.filter { it.name == name }.forEach { it.close() }
             return JSONObject().put("status", status)
         }
         when (name) {
             "memory.query","weather.current" -> require(args.length() == 1 && args.getString("resourceId").length in 1..256)
+            SHORTCUT -> if (permission(c,name) == "ok" && args.toString() != prefs(c).getString("shortcut.scope",null))
+                return observation(name,null,"needsConsent")
             USAGE -> require(args.length() == 0 || args.length() == 1 && args.getString("window") == "today")
             else -> require(args.length() == 0)
         }
@@ -194,7 +209,7 @@ internal object CardSources {
                         while (leases[id] == l && allowed(l.context,l.name)) {
                             val sample = l.latest.poll(1,TimeUnit.SECONDS) ?: continue
                             val value = if (l.name in sensors) sample else read(l.context,l.name,l.args)
-                            if (!allowed(l.context,l.name)) break
+                            if (leases[id] !== l || !allowed(l.context,l.name)) break
                             writer.write(JSONObject().put("seq", ++seq).put("observation",value).toString())
                             writer.newLine()
                             writer.flush()
@@ -254,15 +269,25 @@ internal object CardSources {
 
     @Synchronized private fun remember(c: Context,name: String,o: JSONObject): JSONObject {
         if (!allowed(c,name)) return observation(name,null,"denied")
+        if (name == SHORTCUT && o.getJSONObject("source").optString("scope") != prefs(c).getString("shortcut.scope",null))
+            return observation(name,null,"denied")
         if (o.optString("status") == "ok") prefs(c).edit().putString("last.$name",o.toString()).apply()
         return o
     }
 
     private fun read(c: Context,name: String,args: JSONObject): JSONObject {
         val data = runCatching { SourceAdapters(c).resolve(name).read(args) }.getOrNull()
+        if (data == null && name == SHORTCUT && allowed(c,name)) {
+            val prior = prefs(c).getString("last.$name",null)?.let(::JSONObject)
+            if (prior != null && prior.getJSONObject("source").optString("scope") == args.toString())
+                return prior.put("status","stale")
+        }
         if (data == null || data.toString().toByteArray().size > 120000) return observation(name,null)
         val o = observation(name,data)
         o.getJSONObject("source").put("scope",args.toString())
+        if (name == SHORTCUT) {
+            o.getJSONObject("source").put("provider",data.getString("appId")).put("receipt",data.getString("receipt"))
+        }
         if (data.has("observedAt")) o.put("observedAt",data.getLong("observedAt"))
         if (name == "location.current" && System.currentTimeMillis()-data.getLong("observedAt") > 300_000) o.put("status","stale")
         return remember(c,name,o)

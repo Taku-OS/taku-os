@@ -20,8 +20,33 @@ import org.json.JSONObject
 object ShortcutEngineTest {
     private var passed = 0
 
+    private fun testCardReceipt() {
+        val spec = JSONObject().put("shortcutId",UUID.randomUUID().toString()).put("appId","fixture")
+            .put("revision",3).put("output","balance")
+        val receipt = JSONObject(spec.toString()).put("runId","r1").put("createdAtMs",8)
+            .put("startedAtMs",9).put("finishedAtMs",14).put("status","succeeded").put("effect","read")
+            .put("outputs",JSONObject().put("balance",JSONObject().put("value","12").put("capturedAtMs",11)))
+        fun read(kv: String) = org.agentos.assistant.ShortcutObservation.read(spec) { method,_ ->
+            when (method) {
+                "shortcuts/get","shortcuts/runStatus" -> receipt
+                "shortcuts/runs" -> JSONObject().put("runs",JSONArray().put(receipt))
+                "shortcuts/kv/get" -> JSONObject().put("exists",true).put("value",kv)
+                else -> error("Unexpected operation")
+            }
+        }
+        check(read("12").getLong("observedAt") == 11L)
+        check(runCatching { read("unrelated") }.isFailure)
+        receipt.put("revision",4)
+        check(runCatching { read("12") }.isFailure)
+        receipt.put("revision",3).put("status","failed")
+        check(runCatching { read("12") }.isFailure)
+        receipt.put("status","succeeded").remove("outputs")
+        check(runCatching { read("12") }.isFailure)
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
+        testCardReceipt()
         testStrictJsonAndSchemaValidation()
         testSelectorMatchingAndDerivation()
         testPointerHitTesting()

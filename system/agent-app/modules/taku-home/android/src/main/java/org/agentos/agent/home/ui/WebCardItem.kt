@@ -387,11 +387,11 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private val awaiting = linkedMapOf<String,String>()
   private var consent: android.app.AlertDialog? = null
 
-  private fun access(id: String, provider: String, granted: Boolean) {
+  private fun access(id: String, provider: String, granted: Boolean, args: JSONObject?) {
     if (consent?.isShowing == true) return
     val notice = when (id) {
       "weather.current" -> "查询时会把指定坐标发送给 Open-Meteo。"
-      "shortcut.result" -> "读取已经授权的快捷指令结果，不启动自动操作。"
+      "shortcut.result" -> "仅查看 ${args?.optString("appId")} 已有的快捷指令结果。不会启动自动操作或发给模型。版本 ${args?.optInt("revision")}，字段 ${args?.optString("output")}。"
       else -> "仅在手机上使用，数据不会发送给模型。"
     }
     val title = when (id) {
@@ -406,7 +406,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     fun decide(op: String) {
       CoroutineScope(Dispatchers.IO).launch {
         val ok = runCatching {
-          gateway.call("sources/consent",JSONObject().put("source",id).put("operation",op))
+          gateway.call("sources/consent",JSONObject().put("source",id).put("operation",op).put("args",args))
         }.isSuccess
         post {
           if (!isAttachedToWindow) return@post
@@ -430,7 +430,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     fun select(i: Int) {
       val read = ledger.optJSONObject(keys[i])
       val granted = read?.optString("status") !in listOf("denied","needsConsent",null)
-      access(names[i],read?.optJSONObject("source")?.optString("provider") ?: names[i],granted)
+      access(names[i],read?.optJSONObject("source")?.optString("provider") ?: names[i],granted,sources.getJSONObject(keys[i]).optJSONObject("args"))
     }
     if (keys.size == 1) select(0)
     else android.app.AlertDialog.Builder(context).setTitle("卡片数据来源")
@@ -459,6 +459,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       store.record(card.id,revision,"ledger",ledger)
       val time = if (good) (if (o.optString("status") == "stale") "上次记录 " else "") + android.text.format.DateFormat.format("HH:mm",at) else "未获数据"
       labels[name] = when (id) {
+        "shortcut.result" -> "快捷指令 · $provider · $time"
         "usage.apps" -> "系统使用记录 · 仅含观测时段 · $time"
         "sensor.heading" -> "系统磁北传感器 · $time"
         else -> "$provider · $time"

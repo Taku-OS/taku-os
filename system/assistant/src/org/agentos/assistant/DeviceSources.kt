@@ -22,6 +22,7 @@ import java.util.TimeZone
 internal class DeviceSources(private val c: Context, private val name: String) : SourceAdapter {
     companion object {
         val providers = mapOf(
+            "shortcut.result" to "Taku Shortcuts",
             "device.display" to "Android Settings", "device.theme" to "Android Configuration",
             "device.audio" to "Android AudioManager", "device.battery" to "Android BatteryManager",
             "device.power" to "Android PowerManager", "device.network" to "Android ConnectivityManager",
@@ -136,6 +137,9 @@ internal class DeviceSources(private val c: Context, private val name: String) :
                 PublicSourceAdapter(c,"weather").weatherData(resource)
             }
             "usage.apps" -> org.agentos.lab.AppUsageProbe.today(c)
+            "shortcut.result" -> ShortcutObservation.read(resource) { method, input ->
+                ShortcutCommands.call(c,method,input.toString(),android.os.Process.myUid())
+            }
             else -> throw IOException("SOURCE_UNAVAILABLE")
         }
     }

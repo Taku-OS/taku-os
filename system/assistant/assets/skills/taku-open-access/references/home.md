@@ -510,3 +510,13 @@ Third-party widgets are view-only. Open starts the provider's launcher. Provider
 Long press the native label to unbind. Up to two slots. Keep slots in bounds and nonoverlapping.
 A `taku-workspace` element declares `{"kind":"workspace","workspaceId":"ALLOCATION_ID"}` from the home workspace list.
 Use inspect or open. Previews depend on an active workspace and gateway permission. No embedded input is forwarded.
+
+For a previously approved third-party read, use source `shortcut.result` with args
+`{"shortcutId":"SHORTCUT_UUID","appId":"PACKAGE","revision":1,"output":"order"}` on both consent grant and read.
+The output must be a bounded scalar from a successful matching read receipt. Verify provider,
+receipt and observedAt. Changed scope returns needsConsent. Expired output, KV disagreement
+or failure yields stale prior evidence or unavailable. Revoke with sources/consent.
+See automation.md for scheduling. A Meituan proposal may use shortcuts/triggers/save
+with `{"shortcutId":"SHORTCUT_UUID","kind":"interval","everyMinutes":60,"enabled":false,"allowAutonomousAppInput":false}`.
+Leave this disabled until the owner approves the specific tested procedure and cadence.
+Ask the assistant to propose repairs without sending private results. Review revisions before granting again.
