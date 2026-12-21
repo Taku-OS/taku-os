@@ -339,3 +339,7 @@ The set-state capability merges the declared args.values without hydration. Veri
 ### Native navigation and share validation
 
 The existing Feed ShareText contract limits handoff to com.whatsapp. An invalid package in an emulator fixture caused an exception when the confirmation appeared. Validate against that same constructor before admission and dispatch and handle invalid older rows inside the activity. The valid test displayed the package and exact text, and Back recorded declined without handing anything off. Pay stayed blocked. A separate open-app test reached Android Settings once and a duplicate request did not launch it again. Web placement uses Home's existing intent route to either the Feed or a page.
+
+### Observation and visual checks
+
+Preview and live delivery now use the same observation binder. The review exercises changed heading, battery and usage fixtures, verifies that the list changes and clears on denial and accepts a single-package scalar. All 74 layout/attachment submissions across the 36 requests and four additional probes that returned files passed the revised preview. For the first successful observation and attachment, Android now waits for WebView.postVisualStateCallback. The second emulator reported 136 ms from mount for usage and 215 ms for heading. This guarantees drawing readiness, not scanout. Per-sample frame receipts are unnecessary. The renderer caps outgoing messages at 160 per second and 65,536 characters each.

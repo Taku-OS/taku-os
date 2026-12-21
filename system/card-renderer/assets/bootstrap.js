@@ -153,6 +153,22 @@
           send({event:'attached',names:local})
         } catch { fail() }
       }
+      const numbers = new Intl.NumberFormat(undefined,{maximumFractionDigits:2})
+      for (const [alias,need] of Object.entries(doc.needs)) {
+        data[alias] = {status:'pending',value:null,observedAt:null,source:{id:need.source}}
+      }
+      function observe(name,o) {
+        data[name] = o
+        for (const el of root.querySelectorAll('output[name]')) {
+          if (el.name !== name) continue
+          let v = o.value
+          for (const field of (doc.needs[name].field || '').split('/').slice(1)) v = v?.[field]
+          const value = v == null || typeof v === 'object' ? '暂无数据' : typeof v === 'number' ? numbers.format(v) : String(v)
+          if (el.textContent !== value) el.textContent = value
+        }
+        render?.(data,root)
+        watchers.get(name)?.forEach(fn => fn(o))
+      }
       if (doc.preview) {
         const report = reason => send({event:'review',ok:false,reason})
         const text = () => root.innerText.trim()
@@ -161,9 +177,13 @@
           if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域')
         }
         const before = text()
-        const fixture = (source,turn) => {
-          if (source === 'usage.apps') return {apps:[{label:'Sample A',foregroundMs:2000},{label:'Sample B',foregroundMs:turn?500000:300000}]}
-          if (source === 'sensor.heading') return {degrees:turn?100:270,accuracy:3}
+        const fixture = (need,turn) => {
+          if (need.source === 'usage.apps') {
+            const apps = [{label:'Sample A',foregroundMs:2000},{label:'Sample B',foregroundMs:turn?500000:300000}]
+            return need.args?.package ? {apps:apps.slice(1),foregroundMinutes:apps[1].foregroundMs/60000,foregroundMs:apps[1].foregroundMs} : {apps}
+          }
+          if (need.source === 'sensor.heading') return {degrees:turn?100:270,accuracy:3,reference:'magnetic'}
+          if (need.source === 'device.battery') return {percent:turn?70:20,charging:false,celsius:22}
           return null
         }
         const elements = () => [...root.querySelectorAll('*')]
@@ -171,20 +191,42 @@
         if (controls.some(el => !el.name)) return report('控件缺少名稱')
         const names = Object.keys(doc.actions)
         if (names.some(name => !buttons.some(b => b.name === name))) return report('操作与按钮不匹配')
-        for (const [name,need] of Object.entries(doc.needs)) {
-          const value = fixture(need.source,false)
-          if (!value) continue
-          data[name] = {status:'ok',value}
-          if (!render && (!need.field?.startsWith('/') || ![...root.querySelectorAll('output')].some(el=>el.name===name))) return report('需要 output name 对应数据别名并在 need 中指定 field 字段路径，或提供 presentation 展示数据')
-          if (need.source === 'usage.apps' && !render) return report('使用记录缺少列表')
+        const needs = Object.entries(doc.needs)
+        const usageList = needs.some(([,n])=>n.source==='usage.apps' && !n.args?.package)
+        if (usageList && !render) return report('使用记录缺少列表')
+        function simulate(turn) {
+          for (const [name,need] of needs) {
+            const value = fixture(need,turn)
+            if (value) observe(name,{value,status:'ok',observedAt:1700000000000,source:{id:need.source}})
+          }
         }
-        if (render && Object.keys(data).length) render(data,root)
-        if (Object.values(doc.needs).some(need=>need.source==='usage.apps')) {
+        for (const [name,need] of needs) {
+          if (!render && (!need.field?.startsWith('/') || ![...root.querySelectorAll('output')].some(el=>el.name===name))) return report('需要 output name 对应数据别名并在 need 中指定 field 字段路径，或提供 presentation 展示数据')
+        }
+        simulate(false)
+        if (usageList) {
           const output = text()
           if (output.includes('Sample A') && output.indexOf('Sample B') > output.indexOf('Sample A')) return report('请将使用时长从大到小排列')
           if (!output.includes('Sample A') || !output.includes('Sample B')) return report('使用记录没有显示应用')
           if (/Sample A\s*0\s*(分钟|分|m)/u.test(output)) return report('短时间需要显示秒数')
           if (/\d+\s*(小时|分钟|秒)/.test(before)) return report('读取前不可写入虚构时间')
+        }
+        if (needs.length) {
+          const first = text()
+          simulate(true)
+          if (needs.some(([,n])=> {
+            const field = n.field?.slice(1)
+            const a = fixture(n,false), b = fixture(n,true)
+            return a && a[field] !== b[field]
+          }) && text()===first && !render) return report('切换测试数据后没有可见变化，请核对字段')
+          if (usageList && text()===first) return report('使用记录没有随数据变化')
+          if (usageList) {
+            for (const [name,need] of needs) if (need.source==='usage.apps') {
+              observe(name,{value:null,status:'denied',observedAt:null,source:{id:need.source}})
+              if (text().includes('Sample B')) return report('拒绝授权后仍在显示使用记录')
+            }
+            simulate(false)
+          }
         }
         if (doc.script) {
           const original = new Map(controls.map(el=>[el,el.textContent]))
@@ -192,7 +234,7 @@
           const snapshot = refs.map(el => [el.id,el.name,el.tagName])
           const fixtureState = structuredClone(doc.initial)
           const logic = await import('/behavior.js')
-          await logic.default({...api,state:{...api.state,
+          await logic.default({...api,time:{...api.time,now:async()=>({unixMs:Date.now(),elapsedMs:performance.now(),zone:Intl.DateTimeFormat().resolvedOptions().timeZone})},state:{...api.state,
             get:async()=>({values:fixtureState,version:0}),
             set:async()=>{throw Error('state write on attach')}
           }})
@@ -213,7 +255,7 @@
         send({event:'review',ok:true,text:before.slice(0,800),layout,nativeOnly})
         return
       }
-      const numbers = new Intl.NumberFormat(undefined,{maximumFractionDigits:2})
+      const displayed = new Set()
       port.onmessage = async e => {
         try {
           const m = JSON.parse(e.data)
@@ -246,17 +288,11 @@
           }
 
           if (m.event !== 'observation') return
-          const o = m.value
-          data[m.name] = o
-          for (const el of root.querySelectorAll('output[name]')) {
-            if (el.name !== m.name) continue
-            let v = o.value
-            for (const field of (doc.needs[m.name].field || '').split('/').slice(1)) v = v?.[field]
-            el.textContent = v == null || typeof v === 'object' ? '暂无数据' : typeof v === 'number' ? numbers.format(v) : String(v)
+          observe(m.name,m.value)
+          if (!displayed.has(m.name) && ['ok','stale'].includes(m.value.status)) {
+            displayed.add(m.name)
+            requestAnimationFrame(() => send({event:'frame',name:m.name}))
           }
-          render?.(data,root)
-          watchers.get(m.name)?.forEach(fn => fn(o))
-          requestAnimationFrame(() => send({event:'frame',name:m.name}))
         } catch { fail() }
       }
       send({event:'ready'})

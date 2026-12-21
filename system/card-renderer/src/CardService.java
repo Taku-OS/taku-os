@@ -76,6 +76,8 @@ public final class CardService extends Service {
         WebView view;
         WebMessagePort port;
         volatile boolean closed;
+        long rateWindow;
+        int messages;
         volatile String behavior;
         Page(Messenger client) { this.client = client; }
         public void binderDied() { main.post(this::close); }
@@ -164,10 +166,26 @@ public final class CardService extends Service {
                     port.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
                         @Override public void onMessage(WebMessagePort p,WebMessage message) {
                             String data = message.getData();
-                            if (closed || data == null || data.length() > 65536) return;
+                            if (closed || data == null) return;
+                            long now = SystemClock.elapsedRealtime();
+                            if (now-rateWindow >= 1000) { rateWindow = now; messages = 0; }
+                            if (data.length() > 65536 || ++messages > 160) {
+                                reply(client,3,null);
+                                close();
+                                return;
+                            }
                             Bundle body = new Bundle();
                             body.putString("json",data);
-                            reply(client,2,body);
+                            String event;
+                            try { event = new JSONObject(data).optString("event"); }
+                            catch (org.json.JSONException malformed) { return; }
+                            if (host != null && ("frame".equals(event) || "attached".equals(event))) {
+                                view.postVisualStateCallback(now,new WebView.VisualStateCallback() {
+                                    @Override public void onComplete(long ignored) {
+                                        if (!closed) reply(client,2,body);
+                                    }
+                                });
+                            } else reply(client,2,body);
                         }
                     });
                     view.postWebMessage(new WebMessage(doc.toString(),new WebMessagePort[]{channel[1]}),Uri.parse(origin));
