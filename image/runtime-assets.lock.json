@@ -140,7 +140,7 @@
       "versionName": "0.5.71",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "7cbfbf9be4666fa84932873327f1715d9c6f89cc",
+      "sourceCommit": "62c1f9b20de0401dbf7d214da909606f92dbbde3",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
@@ -651,6 +651,7 @@
         "system/agent-app/modules/taku-home/android/src/test/resources/cards/beh-speech-1.json": "96b36121a7ed539a50c1fe227549fb9c44a2cc21aa49fec101c5a61dea1fa055",
         "system/agent-app/modules/taku-home/android/src/test/resources/cards/beh-vote-1.json": "80497debf5fea2e218793b06cb3baa4439798a85aec68319f38868b04772a2e0",
         "system/agent-app/modules/taku-home/android/taku-live-rules.pro": "93c9f5691d05c184f868aaf70554b4439cc311fbc9170d3b9b1315e57fe20388",
+        "system/agent-app/modules/taku-home/docs/WEB-CARDS-OUTPUT.csv": "66ab3bb3d5d5db31e7c8673f8334496d03c5413d13baf6b3cbc288b128e35f7f",
         "system/agent-app/modules/taku-home/expo-module.config.json": "e5bdb5e9c2d16b7fe8a92b03ce15bb1089ce64cce49a3aa6ccf6469331f0382f",
         "system/agent-app/modules/taku-home/package.json": "4f00862afe78fda264dba4623551cd73bb3037c1da4651631402217ab9ae7b61",
         "system/agent-app/modules/taku-home/scripts/generate-feed-card.mjs": "36c94cb405486e927279610cda43d96cd26acd64f44bf3f0d9faea8679ce68fc",
