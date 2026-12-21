@@ -44,9 +44,96 @@
         await load('/presentation.js')
         if (typeof render !== 'function') throw Error()
       }
-      port.onmessage = e => {
+      let sequence = 0
+      const requests = new Map()
+      function call(method,params = {}) {
+        const id = String(++sequence)
+        return new Promise((resolve,reject) => {
+          requests.set(id,{resolve,reject})
+          send({id,method,params})
+        })
+      }
+      const handlers = new Map()
+      const watchers = new Map()
+      const listen = async (name,fn) => {
+        if (!Object.hasOwn(doc.needs,name)) throw Error('undeclared')
+        if (!watchers.has(name)) watchers.set(name,new Set())
+        watchers.get(name).add(fn)
+        if (data[name]) fn(data[name])
+        return () => watchers.get(name).delete(fn)
+      }
+      const api = Object.freeze({
+        actions: {
+          on(name,fn) {
+            if (doc.actions[name]?.capability !== 'script' || typeof fn !== 'function' || handlers.has(name)) throw Error('undeclared')
+            handlers.set(name,fn)
+          },
+          invoke: (name,values) => call('actions.invoke',{name,values})
+        },
+        state: {get: () => call('state.get'),set: (values,version) => call('state.set',{values,version})},
+        data: {read: async name => data[name],watch: listen,stream: (name,hz,fn) => listen(name,fn)},
+        time: {now: () => call('time.now'),schedule: (key,at) => call('time.schedule',{key,at}),cancel: key => call('time.cancel',{key})}
+      })
+      const buttons = [...root.querySelectorAll('button')]
+      const local = Object.keys(doc.actions).filter(name => doc.actions[name].capability === 'script')
+      for (const button of buttons) {
+        if (!Object.hasOwn(doc.actions,button.name)) throw Error('undeclared')
+        if (local.includes(button.name)) {
+          button.ariaBusy = 'true'
+          button.style.opacity = '.65'
+        } else button.hidden = true
+      }
+      const pending = new Set(local)
+      root.addEventListener('click',e => {
+        const button = e.target.closest('button')
+        if (!e.isTrusted || !button || !local.includes(button.name)) return
+        send({event:'press',name:button.name})
+      })
+      let attaching = false
+      async function attach() {
+        if (attaching) return
+        attaching = true
+        try {
+          const controls = [...root.querySelectorAll('button,input,textarea,select')]
+          const labels = controls.map(b => [b.id,b.name,b.textContent,b.value])
+          const first = root.firstElementChild
+          const {default:connect} = await import('/behavior.js')
+          Object.defineProperty(window,'taku',{value:api})
+          await connect(api)
+          if (first !== root.firstElementChild || local.some(name => !handlers.has(name)) ||
+              controls.some((b,i) => b !== root.querySelectorAll('button,input,textarea,select')[i] ||
+                b.id !== labels[i][0] || b.name !== labels[i][1] || b.textContent !== labels[i][2])) throw Error('mismatch')
+          for (const b of buttons) if (pending.has(b.name)) { b.ariaBusy = 'false'; b.style.opacity = '' }
+          send({event:'attached',names:local})
+        } catch { fail() }
+      }
+      port.onmessage = async e => {
         try {
           const m = JSON.parse(e.data)
+          if (m.id && requests.has(m.id)) {
+            const callback = requests.get(m.id)
+            requests.delete(m.id)
+            if (m.ok) callback.resolve(m.result)
+            else callback.reject(Error(m.code))
+            return
+          }
+          if (m.event === 'attach') return attach()
+          if (m.event === 'action') {
+            try {
+              await handlers.get(m.name)(m)
+              send({event:'complete',eventId:m.eventId,ok:true})
+            } catch { send({event:'complete',eventId:m.eventId,ok:false}) }
+            return
+          }
+          if (m.event === 'state') {
+            for (const el of root.querySelectorAll('input,textarea,select,output')) {
+              if (!Object.hasOwn(m.values,el.name)) continue
+              if (el.type === 'checkbox') el.checked = m.values[el.name]
+              else el.value = m.values[el.name]
+            }
+            return
+          }
+
           if (m.event !== 'observation') return
           const o = m.value
           data[m.name] = o
@@ -57,10 +144,12 @@
             el.textContent = v == null || typeof v === 'object' ? '暂无数据' : String(v)
           }
           render?.(data,root)
+          watchers.get(m.name)?.forEach(fn => fn(o))
           requestAnimationFrame(() => send({event:'frame',name:m.name}))
         } catch { fail() }
       }
       send({event:'ready'})
+      if (doc.script) attach()
     } catch { fail() }
   })
 })()

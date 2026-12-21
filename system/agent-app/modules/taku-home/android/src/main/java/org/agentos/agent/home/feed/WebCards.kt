@@ -7,7 +7,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** The same DB and Feed projection as native cards. Old APKs ignore both the switch and rows. */
-internal class WebCards(private val store: FeedStore, private val changed: () -> Unit) {
+internal class WebCards(private val context: android.content.Context, private val store: FeedStore, private val changed: () -> Unit) {
   private val rows = LinkedHashMap<String,JSONObject>()
   private val db get() = store.writableDatabase
   @Volatile var enabled = false
@@ -41,6 +41,7 @@ internal class WebCards(private val store: FeedStore, private val changed: () ->
       JSONObject().put("revision",row.getString("revision")).put("document",doc))
   }
 
+  @Synchronized fun knows(id: String) = id in rows || id in progress
   @Synchronized fun get(id: String): JSONObject? = rows[id]?.let { JSONObject(it.toString()) }
 
   @Synchronized fun record(id: String, revision: String, field: String, value: JSONObject) {
@@ -49,7 +50,76 @@ internal class WebCards(private val store: FeedStore, private val changed: () ->
     save(id,row.put(field,value))
   }
 
-  fun call(method: String,p: JSONObject): JSONObject {
+  private val mounted = HashMap<String,Pair<String,(JSONObject)->Unit>>()
+  private val progress = object : LinkedHashMap<String,JSONObject>() {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,JSONObject>) = size > 100
+  }
+  @Synchronized fun progress(id: String, update: JSONObject) { progress[id] = update }
+  @Synchronized fun mount(id: String, revision: String, callback: (JSONObject)->Unit): AutoCloseable {
+    val slot = Pair(revision,callback)
+    mounted[id] = slot
+    return AutoCloseable { synchronized(this) { mounted.remove(id,slot) } }
+  }
+  @Synchronized fun signal(id: String, revision: String, event: JSONObject) {
+    if (!enabled || rows[id]?.optString("revision") != revision) return
+    mounted[id]?.takeIf { it.first == revision }?.second?.invoke(event)
+  }
+  fun reveal(id: String) = org.agentos.agent.home.assistant.TakuLivePanels.opener(context)(id)
+
+  @Synchronized fun state(id: String, rev: String, values: JSONObject? = null, version: Long? = null): JSONObject {
+    val row = get(id) ?: missing()
+    if (!enabled || row.optBoolean("removed") || row.getString("revision") != rev) throw FeedException("CONFLICT","卡片已更改")
+    val data = row.getJSONObject("state")
+    if (values != null) {
+      if (version != null && row.optLong("stateRevision") != version) throw FeedException("CONFLICT","数据已更改")
+      values.keys().forEach { data.put(it,values.get(it)) }
+      require(data.toString().toByteArray().size <= 65536)
+      row.put("stateRevision",row.optLong("stateRevision")+1)
+      save(id,row)
+    }
+    return JSONObject().put("values",data).put("version",row.optLong("stateRevision"))
+  }
+
+  fun action(id: String, p: JSONObject, rev: String? = null): JSONObject {
+    val row = get(id) ?: missing()
+    val current = row.getString("revision")
+    if (!enabled || row.optBoolean("removed") || rev != null && rev != current) throw FeedException("CONFLICT","卡片已更改")
+    val name = p.getString("actionId")
+    val action = row.getJSONObject("card").getJSONObject("actions").getJSONObject(name)
+    val capability = action.getString("capability")
+    val args = action.optJSONObject("args") ?: JSONObject()
+    val eventId = p.optString("requestId").ifBlank { UUID.randomUUID().toString() }
+    if (capability == "script") {
+      synchronized(this) {
+        val latest = get(id) ?: missing()
+        if (latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
+        val pending = latest.optJSONArray("pending") ?: JSONArray()
+        if (pending.length() >= 32) throw FeedException("BUSY","操作队列已满")
+        if ((0 until pending.length()).none { pending.getJSONObject(it).getString("eventId") == eventId }) {
+          pending.put(JSONObject().put("event","action").put("name",name).put("eventId",eventId)
+            .put("values",p.optJSONObject("values") ?: latest.getJSONObject("state")).put("at",System.currentTimeMillis()))
+          save(id,latest.put("pending",pending))
+        }
+        signal(id,current,JSONObject().put("event","drain"))
+      }
+      return JSONObject().put("eventId",eventId).put("status","queued")
+    }
+    return FeedActions.web(context,capability,args)
+  }
+
+  @Synchronized fun next(id: String, rev: String, completed: String? = null): JSONObject? {
+    val row = get(id) ?: return null
+    if (!enabled || row.getString("revision") != rev || row.optBoolean("removed")) return null
+    val queue = row.optJSONArray("pending") ?: return null
+    if (completed != null && queue.optJSONObject(0)?.optString("eventId") == completed) {
+      queue.remove(0)
+      save(id,row.put("lastEvent",completed))
+    }
+    return queue.optJSONObject(0)
+  }
+
+  fun call(method: String,p: JSONObject, create: Boolean = false): JSONObject {
+    if (method == "feed/action") return action(p.getString("id"),p,p.optString("base").ifBlank { null })
     val result = synchronized(this) {
       if (method == "feed/webMode") {
         if (p.has("enabled")) save(MODE,JSONObject().put("enabled",p.getBoolean("enabled")))
@@ -58,14 +128,34 @@ internal class WebCards(private val store: FeedStore, private val changed: () ->
         if (!enabled) throw FeedException("WEB_DISABLED","网页卡片已关闭")
         val id = p.optString("id").ifEmpty { "live."+UUID.randomUUID().toString().take(12) }
         val old = get(id)
+        if (method == "feed/get") return (old ?: progress[id] ?: missing()).also { if (old != null) it.put("request",progress[id]) }
+        if (create && old != null) throw FeedException("CONFLICT","卡片已存在")
         val row = old ?: JSONObject().put("id",id).put("created",System.currentTimeMillis()).put("placement","page")
         if (p.has("base") && p.getString("base") != row.optString("revision")) throw FeedException("CONFLICT","卡片已更改")
         when (method) {
-          "feed/get" -> return old ?: missing()
+          "feed/input" -> {
+            val rev = (old ?: missing()).getString("revision")
+            val state = state(id,rev,p.getJSONObject("values"))
+            signal(id,rev,state.put("event","state"))
+            return state
+          }
+          "feed/hydrate" -> {
+            val rev = (old ?: missing()).getString("revision")
+            require(p.getString("base") == rev)
+            val script = p.getString("script")
+            require(script.isNotBlank() && script.length <= 48000)
+            val file = row.getJSONObject("card")
+            require(needsLogic(file) && file.optString("script").isBlank())
+            file.put("script",script)
+            p.optJSONArray("unmet")?.let { file.put("unmet",it) }
+            save(id,row)
+            signal(id,rev,JSONObject().put("event","attach").put("script",script))
+            return JSONObject().put("id",id).put("revision",rev).put("status","attaching")
+          }
           "feed/state" -> return JSONObject().put("state",(old ?: missing()).getJSONObject("state"))
           "feed/skeleton" -> {
-            if (p.has("id") && old == null) missing()
-            val doc = p.getJSONObject("skeleton")
+            if (!create && p.has("id") && old == null) missing()
+            val doc = JSONObject(p.getJSONObject("skeleton").toString())
             validate(doc)
             row.put("card",doc).put("state",old?.optJSONObject("state") ?: doc.getJSONObject("initial"))
             row.put("removed",false)
@@ -91,6 +181,7 @@ internal class WebCards(private val store: FeedStore, private val changed: () ->
           previous.optJSONObject("previous")?.remove("previous")
           row.put("previous",previous)
         }
+        row.remove("pending")
         row.put("revision",UUID.randomUUID().toString()).remove("ledger")
         row.put("status",JSONObject().put("phase","skeleton"))
         save(id,row)
@@ -104,7 +195,17 @@ internal class WebCards(private val store: FeedStore, private val changed: () ->
   companion object {
     private const val MODE = "_enabled"
     private fun missing(): Nothing = throw FeedException("NOT_FOUND","找不到卡片")
+    fun needsLogic(doc: JSONObject) = doc.getJSONObject("actions").let { actions ->
+      actions.keys().asSequence().any { actions.getJSONObject(it).getString("capability") == "script" }
+    }
     fun validate(doc: JSONObject) {
+      doc.getJSONObject("actions").let { actions ->
+        actions.keys().forEach { key ->
+          val action = actions.getJSONObject(key)
+          require(action.getString("capability") in setOf("script","open-app","open-url","assistant","pay","send"))
+          require(action.getString("label").isNotBlank())
+        }
+      }
       require(doc.getString("format") == "taku-web-1" && doc.toString().toByteArray().size <= 128*1024)
       require(doc.getString("title").isNotBlank() && doc.getString("title").length <= 80)
       require(doc.getString("html").isNotBlank())

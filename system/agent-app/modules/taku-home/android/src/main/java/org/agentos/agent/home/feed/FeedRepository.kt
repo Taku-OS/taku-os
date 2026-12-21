@@ -59,7 +59,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
   private val lock = Object()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val store = FeedStore(context)
-  internal val web = WebCards(store) {
+  internal val web = WebCards(context,store) {
     synchronized(lock) { revision++ }
     publish()
   }

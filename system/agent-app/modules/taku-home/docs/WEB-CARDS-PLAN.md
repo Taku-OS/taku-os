@@ -254,3 +254,16 @@ Main already compiles AppUsageProbe and AppUsageWindow into Assistant. Added a s
 ### 1–2 · First native surface
 
 Build `bash system/card-renderer/build.sh` before Home to pin its local non-platform signing certificate. The SDK-only build includes the Pair dependency required by WebViewAssetLoader. A missing pin disables rendering. One outer native parent owns the surface and footer. Home persists web rows in a new table, projects them alongside the existing cards and hides them with web mode off. The AVD showed a compass turning from 0° to 300° under a changed magnetic field (Agent reading 298.9° while settling), then three usage rows and a 115 ms first usage callback from mount. Turning web mode off restored the byte-identical legacy counter. This uses reviewed presentation files. Timings exclude authorship.
+
+### 3 · Authoring decisions and measured list path
+
+Use the optional fast presentation module for lists. On 21 December three trials per path used the same Chinese usage request and published schema only. GPT-OSS 120B low produced markup and optionally presentation. The two-call condition requested the module separately from Gemini Helium low. The initial output limit was 1,600 tokens and increased to 3,000 after the first missing module. No device data was sent. Replayed the resulting files in production Home on API 36 and inspected the five rendered screenshots against the local rows. Small exploratory sample, no claim about tail latency.
+
+| Path | Returned and rendered | Showed positive time for short sessions | Model + mount to first list, ms | Mean cost per attempt |
+|---|---:|---:|---|---:|
+| Fast presentation | 3/3 | 2/3 | 2773, 1097, 1445 | $0.00057 |
+| Helium presentation | 2/3 | 2/3 | missing, 6047, 7326 | $0.00805 |
+
+These are sums of separate measurements, excluding queueing, IPC before mount and display scanout. The two fast results preserving seconds had a median sum of 2109 ms. One fast list rounded a positive short duration to zero minutes. Require sub-minute units and include a short session in review. Require the native usage ledger to indicate observed coverage regardless of authored copy. Total reported round cost $0.025905. Files are in `~/Repo/live-cards-backup/web-spikes/round1/`.
+
+External navigation and assistant handoffs use native controls outside the scriptable document. A script may invoke only its own declared local actions. Host delegates can prepare a draft. Payment and send stay blocked unless the system has a secure confirmation handler. The renderer serves an attachment at a fixed same-origin URL for dynamic import. CSP permits only the controlled local module paths and the bootstrap. No arbitrary URL loader is exposed.

@@ -79,6 +79,17 @@ object FeedActions {
     return start(context, intent, "ask-taku").put("draft", draft).put("threadId", threadId)
   }
 
+  internal fun web(context: Context, capability: String, args: JSONObject): JSONObject = when (capability) {
+    "open-app" -> openApp(context,Intent.OpenApp(args.getString("package"),null))
+    "open-url" -> {
+      val uri = Uri.parse(args.getString("url"))
+      require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null && uri.fragment == null)
+      start(context,AndroidIntent(AndroidIntent.ACTION_VIEW,uri).addCategory(AndroidIntent.CATEGORY_BROWSABLE),"open-url")
+    }
+    "assistant" -> kotlinx.coroutines.runBlocking { askTaku(context,args.getString("prompt"),FeedCursor(UUID.randomUUID(),0)) }
+    else -> throw FeedException("CONFIRMATION_REQUIRED","需在系统中确认，卡片未执行此操作")
+  }
+
   private fun openApp(context: Context, target: Intent.OpenApp): JSONObject {
     val intent = if (target.uri != null) AndroidIntent(AndroidIntent.ACTION_VIEW, Uri.parse(target.uri)).setPackage(target.packageName)
     else context.packageManager.getLaunchIntentForPackage(target.packageName)

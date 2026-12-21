@@ -76,9 +76,115 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
     }
   }
 
+  private var connection: AutoCloseable? = null
+  private var inFlight: String? = null
+  private var attached = false
+  private val actions = document.getJSONObject("actions")
+  private val expected = actions.keys().asSequence().filter { actions.getJSONObject(it).getString("capability") == "script" }.toSet()
+  private val clock = Handler(Looper.getMainLooper())
+
+  private fun drain() {
+    if (!attached || inFlight != null) return
+    val next = store.next(card.id,revision) ?: return
+    inFlight = next.getString("eventId")
+    send(2,next)
+  }
+
+  private fun ready() {
+    if (connection != null) return
+    connection = store.mount(card.id,revision) { event ->
+      post {
+        if (visible && connection != null) when (event.optString("event")) {
+          "drain" -> drain()
+          "failure" -> fail(event.getString("reason"))
+          else -> send(2,event)
+        }
+      }
+    }
+    subscribe()
+    if (expected.isNotEmpty()) {
+      status("attaching","正在连接操作 · 可以先按")
+      if (document.isNull("script")) {
+        val file = store.get(card.id)?.getJSONObject("card")
+        if (file != null && !file.isNull("script")) send(2,JSONObject().put("event","attach").put("script",file.getString("script")))
+      }
+    }
+  }
+
+  private fun bridge(message: JSONObject) {
+    val out = JSONObject().put("id",message.getString("id"))
+    val args = message.getJSONObject("params")
+    try {
+      val result = when (message.getString("method")) {
+        "state.get" -> store.state(card.id,revision)
+        "state.set" -> store.state(card.id,revision,args.getJSONObject("values"),args.getLong("version"))
+        "time.now" -> JSONObject().put("unixMs",System.currentTimeMillis()).put("elapsedMs",SystemClock.elapsedRealtime())
+          .put("zone",java.util.TimeZone.getDefault().id)
+        "time.schedule","time.cancel" -> {
+          val key = args.getString("key")
+          require(key.length in 1..80)
+          val timers = store.get(card.id)?.optJSONObject("deadlines") ?: JSONObject()
+          require(timers.length() < 32 || timers.has(key))
+          val at = args.optLong("at",0)
+          if (at == 0L) timers.remove(key) else timers.put(key,at)
+          store.record(card.id,revision,"deadlines",timers)
+          schedule()
+          JSONObject().put("key",key).put("at",if (at == 0L) JSONObject.NULL else at)
+        }
+        "actions.invoke" -> {
+          require(args.getString("name") in expected)
+          store.action(card.id,args.put("actionId",args.getString("name")),revision)
+        }
+        else -> throw IllegalArgumentException()
+      }
+      out.put("ok",true).put("result",result)
+    } catch (failure: Exception) {
+      out.put("ok",false).put("code",(failure as? org.agentos.agent.home.feed.FeedException)?.code ?: "DENIED")
+    }
+    send(2,out)
+  }
+
+  private fun schedule() {
+    clock.removeCallbacksAndMessages(null)
+    val timers = store.get(card.id)?.optJSONObject("deadlines") ?: return
+    val key = timers.keys().asSequence().minByOrNull { timers.getLong(it) } ?: return
+    val at = timers.getLong(key)
+    clock.postDelayed({
+      timers.remove(key)
+      store.record(card.id,revision,"deadlines",timers)
+      send(2,JSONObject().put("event","due").put("key",key).put("at",at))
+      schedule()
+    },(at-System.currentTimeMillis()).coerceAtLeast(0))
+  }
+
   init {
     orientation = VERTICAL
     addView(surface, LayoutParams(-1,0,1f))
+    // Model code never receives the touch or a reusable token for external actions.
+    actions.keys().forEach { key ->
+      val action = actions.getJSONObject(key)
+      val capability = action.getString("capability")
+      if (capability != "script") {
+        val args = action.optJSONObject("args") ?: JSONObject()
+        val target = when (capability) {
+          "open-app" -> args.optString("package")
+          "open-url" -> android.net.Uri.parse(args.optString("url")).host
+          "assistant" -> "交给助理起草"
+          else -> "需要系统确认"
+        }
+        addView(android.widget.Button(context).apply {
+          text = action.getString("label")+" · "+target
+          filterTouchesWhenObscured = true
+          isSoundEffectsEnabled = false
+          setOnClickListener {
+            CoroutineScope(Dispatchers.IO).launch {
+              runCatching { store.action(card.id,JSONObject().put("actionId",key),revision) }
+                .onFailure { post { fail("操作未执行，请检查目标应用或权限") } }
+            }
+          }
+        },LayoutParams(-1,-2))
+      }
+    }
     addView(footer, LayoutParams(-1,-2))
     surface.holder.addCallback(this)
   }
@@ -110,6 +216,11 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
   }
 
   fun stop() {
+    connection?.close()
+    connection = null
+    inFlight = null
+    attached = false
+    clock.removeCallbacksAndMessages(null)
     session?.cancel()
     session = null
     send(3)
@@ -169,13 +280,32 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
   private fun fail(reason: String) = status("failed","未连接：$reason")
 
   private fun receive(message: JSONObject) {
+    if (message.has("method")) return bridge(message)
     when (message.getString("event")) {
-      "ready" -> if (session == null) subscribe()
+      "ready" -> ready()
+      "press" -> {
+        if (message.getString("name") in expected) {
+          store.action(card.id,JSONObject().put("actionId",message.getString("name")),revision)
+          if (!attached) status("attaching","已记住操作 · 正在连接")
+        }
+      }
+      "attached" -> {
+        val names = message.getJSONArray("names")
+        require((0 until names.length()).map { names.getString(it) }.toSet() == expected)
+        attached = true
+        schedule()
+        status("ready","可用 · "+labels.values.joinToString("  ").ifBlank { "本地卡片" })
+        drain()
+      }
+      "complete" -> {
+        require(inFlight == message.getString("eventId"))
+        store.next(card.id,revision,inFlight)
+        inFlight = null
+        if (!message.getBoolean("ok")) fail("操作执行失败") else drain()
+      }
       "error" -> fail("网页内容或脚本无效")
       "input" -> {
-        val state = store.get(card.id)?.getJSONObject("state") ?: return
-        state.put(message.getString("name"),message.get("value"))
-        store.record(card.id,revision,"state",state)
+        store.state(card.id,revision,JSONObject().put(message.getString("name"),message.get("value")))
       }
       "frame" -> {
         val name = message.getString("name")
@@ -190,7 +320,7 @@ private class WebCardView(context: Context, val card: FeedCard, val store: WebCa
   private fun subscribe() {
     session?.cancel()
     val needs = document.getJSONObject("needs")
-    if (needs.length() == 0) status("ready","可用 · 本地卡片")
+    if (needs.length() == 0 && expected.isEmpty()) status("ready","可用 · 本地卡片")
     session = CoroutineScope(Dispatchers.Main).launch {
       needs.keys().forEach { name ->
         launch(Dispatchers.IO) {

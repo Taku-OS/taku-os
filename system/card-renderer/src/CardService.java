@@ -42,7 +42,14 @@ public final class CardService extends Service {
                 key.linkToDeath(page,0);
                 page.create(m);
             } else if (page != null && m.what == 2 && page.port != null) {
-                page.port.postMessage(new WebMessage(m.getData().getString("json")));
+                String value = m.getData().getString("json");
+                JSONObject body = new JSONObject(value);
+                if ("attach".equals(body.optString("event"))) {
+                    page.behavior = body.getString("script");
+                    body.remove("script");
+                    value = body.toString();
+                }
+                page.port.postMessage(new WebMessage(value));
             } else if (page != null && m.what == 3) page.close();
             else if (page != null && m.what == 4) page.host.relayout(m.arg1,m.arg2);
             else if (m.what == 1) reply(m.replyTo,3,null);
@@ -69,6 +76,7 @@ public final class CardService extends Service {
         WebView view;
         WebMessagePort port;
         volatile boolean closed;
+        volatile String behavior;
         Page(Messenger client) { this.client = client; }
         public void binderDied() { main.post(this::close); }
         void close() {
@@ -82,7 +90,7 @@ public final class CardService extends Service {
         }
 
         WebResourceResponse resource(String path, JSONObject doc) {
-            String csp = "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; "+
+            String csp = "default-src 'none'; script-src 'self' 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; "+
                 "connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; "+
                 "frame-ancestors 'none'; sandbox allow-scripts allow-same-origin";
             String html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
@@ -98,7 +106,7 @@ public final class CardService extends Service {
                     case "tokens.css", "bootstrap.js" -> getAssets().open(path);
                     case "card.css" -> text(doc.optString("css"));
                     case "presentation.js" -> text(doc.optString("presentation"));
-                    case "behavior.js" -> text(doc.optString("script"));
+                    case "behavior.js" -> behavior == null ? null : text(behavior);
                     default -> null;
                 };
                 if (bytes != null) return new WebResourceResponse(type,"UTF-8",200,"OK",headers,bytes);
@@ -107,6 +115,7 @@ public final class CardService extends Service {
         }
         void create(Message m) throws Exception {
             JSONObject doc = new JSONObject(m.getData().getString("json"));
+            behavior = doc.isNull("script") ? null : doc.optString("script");
             Display display = getSystemService(DisplayManager.class).getDisplay(m.getData().getInt("display"));
             Context context = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION,null);
             host = new SurfaceControlViewHost(context,display,m.getData().getBinder("token"));
