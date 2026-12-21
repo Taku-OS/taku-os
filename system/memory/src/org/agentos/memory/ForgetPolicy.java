@@ -231,7 +231,7 @@ final class ForgetPolicy {
                 JSONObject item = board.optJSONObject(i);
                 String name = item == null ? board.optString(i) : item.optString("name");
                 if ((Privacy.sameBoard(name, title) || value(name).equals(value(summary)))
-                        && Privacy.sameDates(item, title+" "+node.optString("when"))) return true;
+                        && Privacy.sameOccurrence(item, title+" "+node.optString("when"))) return true;
             }
             Set<String> people = Recall.strings(node.optJSONArray("people"));
             for (int i = 0; i < profile.length(); i++) {

@@ -139,21 +139,57 @@ final class Privacy {
   return true;
  }
  static boolean namedAs(JSONObject person,String name){String n=norm(name);if(n.isEmpty())return false;if(norm(person.optString("name")).equals(n))return true;JSONArray a=person.optJSONArray("aliases");for(int i=0;a!=null&&i<a.length();i++)if(norm(a.optString(i)).equals(n))return true;return false;}
- // Store just the date scope, never the board's free-form state in the deletion list.
- static JSONArray boardDates(String text){
+ // Store structured occurrence data only. Board text can contain a time range;
+ // its first clock time corresponds to the graph's normalized start time.
+ private static final Pattern BOARD_CLOCK=Pattern.compile(
+         "(?i)(?<![0-9])([01]?[0-9]|2[0-3])[:：]([0-5][0-9])(?![0-9])(?:\\s*([ap])\\.?m\\.?(?![a-z]))?");
+ private static int startMinute(String text){
+  var clock=BOARD_CLOCK.matcher(text);
+  if(!clock.find())return -1;
+  int hour=Integer.parseInt(clock.group(1));
+  String period=clock.group(3);
+  if(period!=null)hour=hour%12+("p".equalsIgnoreCase(period)?12:0);
+  return hour*60+Integer.parseInt(clock.group(2));
+ }
+ static JSONObject boardRule(String name,String state)throws Exception{
+  String text=name+" "+state;
+  return new JSONObject().put("kind","board").put("name",MemoryStore.bounded(name,200))
+          .put("dates",boardDates(text)).put("minute",startMinute(text));
+ }
+ private static JSONArray boardDates(String text){
   java.time.LocalDate today=java.time.LocalDate.now();
   JSONArray dates=new JSONArray();
   for(long offset:Recall.dayOffsets(text,today))
    dates.put(java.time.MonthDay.from(today.plusDays(offset)).toString());
   return dates;
  }
- static boolean sameDates(JSONObject removed, String text){
-  if(removed==null || !removed.has("dates"))return true;
+ static boolean sameOccurrence(JSONObject removed,String text){
+  if(removed==null || !removed.has("dates"))return boardDates(text).length()==0 && startMinute(text)<0;
   java.util.Set<String> days=Recall.strings(removed.optJSONArray("dates"));
+  int minute=removed.optInt("minute",-1), candidate=startMinute(text);
+  if(minute>=0 && minute!=candidate)return false;
   java.util.Set<String> current=Recall.strings(boardDates(text));
   if(days.isEmpty() && DATES.matcher(removed.optString("name")).find())
    return text.contains(removed.optString("name"));
+  if(days.isEmpty() && minute<0 && candidate>=0)return false;
   return days.equals(current);
+ }
+ static boolean matchesBoardRow(JSONObject removed,JSONObject row){
+  String name=removed.optString("name"), title=row.optString("name");
+  if(name.isEmpty() || !sameOccurrence(removed,title+" "+row.optString("state")))return false;
+  if(sameBoard(title,name))return true;
+  for(String alias:Recall.strings(row.optJSONArray("aliases")))if(norm(alias).equals(norm(name)))return true;
+  return false;
+ }
+ static boolean matchesRemainingRow(JSONObject rule,JSONObject board){
+  for(String part:new String[]{"active","done"}){
+   JSONArray rows=board.optJSONArray(part);
+   for(int i=0;rows!=null && i<rows.length();i++){
+    JSONObject row=rows.optJSONObject(i);
+    if(row!=null && matchesBoardRow(rule,row))return true;
+   }
+  }
+  return false;
  }
  static JSONObject suppressBoard(JSONObject b,JSONArray sup)throws Exception{
   if(sup==null || sup.length()==0)return b;
@@ -166,11 +202,7 @@ final class Privacy {
     for(int k=0;k<sup.length()&&!drop;k++){
      JSONObject removed=sup.optJSONObject(k);
      if(removed==null)continue;
-     String name=removed.optString("name");
-     String title=row.optString("name");
-     if(name.isEmpty() || !sameDates(removed,title+" "+row.optString("state")))continue;
-     drop=sameBoard(title,name);
-     for(String alias:Recall.strings(row.optJSONArray("aliases")))if(norm(alias).equals(norm(name)))drop=true;
+     drop=matchesBoardRow(removed,row);
     }
     if(!drop)kept.put(row);
    }

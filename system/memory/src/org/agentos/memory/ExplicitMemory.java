@@ -219,7 +219,7 @@ final class ExplicitMemory {
         StringBuilder where = new StringBuilder("body IS NOT NULL AND created BETWEEN ? AND ?");
         if (!local) where.append(" AND allowed=1");
         if (current) {
-            where.append(" AND (end_at IS NULL OR end_at>?)");
+            where.append(ScheduleMemory.CURRENT);
             args.add(Long.toString(store.now()));
         }
         for (String term : SearchTerms.forQuery(query)) {

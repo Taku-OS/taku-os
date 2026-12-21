@@ -55,6 +55,7 @@ final class MemoryValidityTests {
         combinedUpdate();
         supplements();
         sameNameDifferentDays();
+        sameDayAndUndated();
     }
 
     private void revisions() throws Exception {
@@ -179,7 +180,36 @@ final class MemoryValidityTests {
         String id=store.explicitAction("remember",message("expired",text).put("quote",text)
                 .put("allowUse",true).put("schedule",slot),false).getString("id");
         test.check(!search("绿洲","current").toString().contains(id),"ended plan absent from current literal and vector results");
-        test.check(search("绿洲","history").toString().contains("ended"),"ended plan remains inspectable in history");
+        JSONObject ref=new JSONObject().put("id",id).put("revision",1);
+        JSONArray refs=new JSONArray().put(ref);
+        JSONObject request=new JSONObject().put("refs",refs).put("index",0);
+        JSONObject past=detail(ref);
+        test.check(past.getJSONObject("schedule").getString("state").equals("ended")
+                && !past.getBoolean("citationEligible"),"ended plan remains readable only as history");
+        JSONArray hits=search("绿洲","history");
+        boolean found=false;
+        for(int i=0;i<hits.length();i++){
+            JSONObject hit=hits.getJSONObject(i);
+            if(id.equals(hit.optString("id")))found=!hit.getBoolean("citationEligible");
+        }
+        test.check(found,"history search cannot offer an ended schedule as a citation");
+
+        // Move only the time boundary in the fixture. The saved ID, grant and revision stay fixed.
+        var db=store.getWritableDatabase();
+        db.execSQL("UPDATE memory_schedule SET end_at=? WHERE memory_id=?",new Object[]{store.now()+60000,id});
+        test.check(store.agentQuery("get",ref).getBoolean("citationEligible") && cite(id).length()==1,
+                "a live schedule is actionable");
+        db.execSQL("UPDATE memory_schedule SET end_at=? WHERE memory_id=?",new Object[]{store.now(),id});
+        test.fails(()->store.agentQuery("get",ref),"ended schedule leaves current get");
+        test.check(cite(id).length()==0 && store.citation(request.put("action","check")).getJSONArray("items").length()==0,
+                "a previously issued citation expires without a revision bump");
+        JSONObject batch=new JSONObject().put("action","checkMany").put("groups",new JSONArray().put(refs));
+        test.check(store.citation(batch).getJSONArray("counts").getInt(0)==0,"batched checks respect schedule end");
+        for(String action:List.of("edit","stop","forget"))
+            test.check("unavailable".equals(store.citation(request.put("action",action)).getString("state")),
+                    "expired citation cannot "+action);
+        test.check(detail(ref).getInt("revision")==1 && !detail(ref).getBoolean("citationEligible"),
+                "rejected actions leave ended plan intact");
     }
 
     private JSONObject notifyFrom(String sender, String text) throws Exception {
@@ -323,6 +353,22 @@ final class MemoryValidityTests {
         test.fails(()->store.agentQuery("get",new JSONObject().put("id",old.getString("id"))),
                 "direct current get cannot bypass the history filter");
         test.check(detail(old).getString("validity").equals("historical"),"history lookup preserves the old statement");
+        for(String status:List.of("cancelled","done","active")){
+            JSONObject plan=chat("plan-"+status,"橙湾答辩会在东厅进行，编号 "+status);
+            JSONObject ending=chat("end-"+status,"橙湾答辩会安排已经失效，编号 "+status);
+            JSONObject decision=node("new:plan-"+status,"橙湾答辩会",status,ending)
+                    .put("evidence",new JSONArray().put(plan.getString("ref")).put(ending.getString("ref")))
+                    .put("currentEvidence",new JSONArray());
+            store.applyGraph(new JSONArray().put(decision),List.of(plan,ending),store.now());
+            String id=plan.getString("id");
+            test.check(cite(id).length()==0,"unsupported before forgetting "+status);
+            store.forget(ending.getString("id"));
+            test.check(!search("橙湾答辩会","current").toString().contains(id)
+                    && search("橙湾答辩会","history").toString().contains(id),status+" stays historical after deleting the change");
+            test.check(!detail(plan).getBoolean("citationEligible") && cite(id).length()==0,
+                    status+" cannot regain citation eligibility");
+            test.check(!Organizer.redoItems(store,store.now()).toString().contains(id),status+" stays out of redo");
+        }
     }
 
     private void supplements() throws Exception {
@@ -344,6 +390,34 @@ final class MemoryValidityTests {
                 "time and place support the current node without leaking old revisions");
         test.check(cite(time.getString("id")).length()==1 && cite(room.getString("id")).length()==1,
                 "old support and new information both remain current");
+        store.forget(room.getString("id"));
+        String current=search("月光画展","current").toString();
+        test.check(current.contains(time.getString("id")) && !current.contains("桃溪厅")
+                && !search("月光画展","history").toString().contains("桃溪厅"),"forget just the room");
+        test.check(cite(time.getString("id")).length()==1 && cite(room.getString("id")).length()==0,
+                "the independent time remains citable");
+        test.check(store.agentQuery("get",lookup).getString("body").contains("周四下午三点")
+                && !store.graphRedo().toString().contains(time.getString("id")),"restore the supported version in place");
+
+        // Partial support: the new room replaced the old one, but the time never changed.
+        JSONObject a=chat("old-room","白帆讲座周五晚上七点举行");
+        JSONObject b=chat("room-b","白帆讲座使用海燕厅");
+        JSONObject c=chat("room-c","白帆讲座改在飞鱼厅");
+        JSONArray both=new JSONArray().put(a.getString("ref")).put(b.getString("ref"));
+        JSONObject original=node("new:sail","白帆讲座","active",a).put("evidence",both)
+                .put("currentEvidence",both).put("summary","周五晚上七点在海燕厅");
+        store.applyGraph(new JSONArray().put(original),List.of(a,b),store.now());
+        String nid=Organizer.candidates(store,List.of(new JSONObject(c.toString()).put("show",c.getString("body"))))
+                .stream().filter(v->"白帆讲座".equals(v.optString("title"))).findFirst().orElseThrow().getString("id");
+        JSONObject moved=node(nid,"白帆讲座","active",c)
+                .put("currentEvidence",new JSONArray().put(a.getString("ref")).put(c.getString("ref")));
+        store.applyGraph(new JSONArray().put(moved),List.of(c),store.now());
+        store.forget(c.getString("id"));
+        String redo=Organizer.redoItems(store,store.now()).toString();
+        test.check(redo.contains(a.getString("id")) && !redo.contains(b.getString("id")),
+                "only surviving current support goes to rebuild");
+        test.check(cite(a.getString("id")).length()==1 && cite(b.getString("id")).length()==0
+                && !search("白帆讲座","current").toString().contains("海燕厅"),"old room cannot ride along with the time");
     }
 
     private void sameNameDifferentDays() throws Exception {
@@ -362,5 +436,39 @@ final class MemoryValidityTests {
         String graph=store.query("graph",new JSONObject(),true,true).toString();
         test.check(!graph.contains("12-21 12:00") && graph.contains("12-23 12:00")
                 && store.agentBoardView().toString().contains("12月23日中午"),"same title on a different date is independent");
+    }
+
+    private void sameDayAndUndated() throws Exception {
+        String name="Training";
+        JSONArray rows=new JSONArray(), nodes=new JSONArray();
+        List<JSONObject> records=new java.util.ArrayList<>();
+        for(String stamp:List.of("12-23 09:00","12-23 14:00","12-24 09:00")){
+            JSONObject record=chat("session-"+stamp,"Training on "+stamp+" in the studio");
+            records.add(record);
+            rows.put(new JSONObject().put("name",name).put("state",stamp+" in the studio"));
+            nodes.put(node("new:"+stamp,name,"active",record).put("when",stamp));
+        }
+        store.applyGraph(nodes,records,store.now());
+        store.saveBoard(store.now(),new JSONObject().put("active",rows).put("done",new JSONArray()));
+        store.deleteBoardItem("active",name,"12-23 09:00 in the studio");
+        String board=store.agentBoardView().toString();
+        String graph=store.query("graph",new JSONObject(),true,true).toString();
+        for(String view:List.of(board,graph))
+            test.check(!view.contains("12-23 09:00") && view.contains("12-23 14:00") && view.contains("12-24 09:00"),
+                    "only the selected session is suppressed");
+        test.check(!store.suppressed("board").toString().contains("studio"),"no free-form state in the rule");
+        rows.getJSONObject(0).put("state","12月23日 9:00");
+        store.saveBoard(store.now()+1,new JSONObject().put("active",rows).put("done",new JSONArray()));
+        test.check(Privacy.suppressBoard(new JSONObject().put("active",rows),store.suppressed("board"))
+                .getJSONArray("active").length()==2,"normalized clock survives a board rewrite");
+
+        String label="Garden supplies";
+        JSONArray undated=new JSONArray().put(new JSONObject().put("name",label).put("state","Get potting soil"))
+                .put(new JSONObject().put("name",label).put("state","Collect seeds"));
+        store.saveBoard(store.now(),new JSONObject().put("active",undated).put("done",new JSONArray()));
+        store.deleteBoardItem("active",label,"Get potting soil");
+        String remaining=store.boardAt(Long.MAX_VALUE).toString();
+        test.check(remaining.contains("Collect seeds") && !remaining.contains("potting soil"),
+                "undated siblings cannot be suppressed by name alone");
     }
 }

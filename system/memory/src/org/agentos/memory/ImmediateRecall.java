@@ -194,7 +194,8 @@ final class ImmediateRecall {
     // The tool already read the current row under the MemoryStore lock. Search
     // access alone does not grant permission to expose a chat quote in a reply.
     void markCitationEligibility(JSONObject row) throws Exception {
-        boolean saved = "explicit".equals(row.optString("kind")) && row.optBoolean("allowUse");
+        boolean saved = "explicit".equals(row.optString("kind")) && row.optBoolean("allowUse")
+                && !ScheduleMemory.ended(row);
         boolean chat = ChatTurn.SOURCE.equals(row.optString("source")) && "user".equals(row.optString("speaker"))
                 && chatCitationsEnabled() && !"historical".equals(row.optString("validity"));
         row.put("citationEligible", (saved || chat) && row.optInt("revision") > 0
@@ -205,11 +206,14 @@ final class ImmediateRecall {
         String id = ref.getString("id");
         boolean saved = id.startsWith("m-");
         if (!saved && (!chatCitationsEnabled() || !store.validity(store.now()).allows(id, false))) return null;
+        // Time can invalidate an otherwise unchanged (id, revision, grant).
         String sql = saved
-                ? "SELECT body,created,modified,source FROM explicit_memory WHERE allowed=1 AND body IS NOT NULL"
+                ? "SELECT body,created,modified,source FROM " + ScheduleMemory.WITH_TIME
+                        + " WHERE allowed=1 AND body IS NOT NULL" + ScheduleMemory.CURRENT
                 : "SELECT body,first_seen,last_seen,source FROM memories WHERE speaker='user' AND source=?";
         String revision = Integer.toString(ref.getInt("revision"));
-        String[] args = saved ? new String[]{id, revision} : new String[]{ChatTurn.SOURCE, id, revision};
+        String[] args = saved ? new String[]{Long.toString(store.now()), id, revision}
+                : new String[]{ChatTurn.SOURCE, id, revision};
         try (Cursor c = store.getReadableDatabase().rawQuery(sql + " AND id=? AND revision=?", args)) {
             if (!c.moveToFirst()) return null;
             return new Candidate(id, c.getString(0), ref.getInt("revision"), c.getLong(1), c.getLong(2),

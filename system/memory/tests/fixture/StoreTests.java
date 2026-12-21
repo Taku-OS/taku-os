@@ -66,6 +66,8 @@ public final class StoreTests extends Instrumentation {
   List<JSONObject> batch=new ArrayList<>();for(JSONObject r:new JSONObject[]{r1,r2,r3})batch.add(new JSONObject().put("ref",r.getString("ref")).put("id",r.getString("id")));
   JSONArray ups=new JSONArray().put(new JSONObject().put("id","new:a").put("type","event").put("title","老周婚礼").put("summary","12月12日成都，要报人数").put("when","12-12").put("amount","").put("status","active").put("people",new JSONArray().put("老周")).put("related",new JSONArray()).put("evidence",new JSONArray().put(r1.getString("ref")).put(r2.getString("ref"))))
    .put(new JSONObject().put("id","new:b").put("type","event").put("title","表哥婚礼").put("summary","12月6日成都").put("when","12-06").put("amount","").put("status","active").put("people",new JSONArray().put("表哥")).put("related",new JSONArray()).put("evidence",new JSONArray().put(r3.getString("ref"))));
+  // Both wedding messages support the current fact; either may be reorganized independently.
+  ups.getJSONObject(0).put("currentEvidence",ups.getJSONObject(0).getJSONArray("evidence"));
   s.applyGraph(ups,batch,System.currentTimeMillis(),s.derivedGen());
   String nidB;try(android.database.Cursor c=s.getReadableDatabase().rawQuery("SELECT nid FROM nodes WHERE data LIKE '%表哥婚礼%'",null)){c.moveToFirst();nidB=c.getString(0);}
   s.forget(r1.getString("id"));

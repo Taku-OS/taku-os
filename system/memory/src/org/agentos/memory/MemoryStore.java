@@ -149,7 +149,7 @@ final class MemoryStore extends SQLiteOpenHelper {
     pruneSoon();
     if (method.equals("get") && p.optString("id").startsWith("m-")) {
         JSONObject entry = explicit.get(p.getString("id"), false, true);
-        if (!historical(p) && entry.has("schedule") && "ended".equals(entry.getJSONObject("schedule").optString("state")))
+        if (!historical(p) && ScheduleMemory.ended(entry))
             throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));
         return entry;
     }
@@ -790,8 +790,10 @@ final class MemoryStore extends SQLiteOpenHelper {
   }
   if(hit==null)throw new IllegalArgumentException(context.getString(R.string.error_board_changed));
   b.put(part,keep);
-  suppress("board",new JSONObject().put("kind","board").put("name",bounded(name,200))
-          .put("dates",Privacy.boardDates(name+" "+hit.optString("state"))));
+  JSONObject rule=Privacy.boardRule(name,hit.optString("state"));
+  // Free-form state selects a row for this edit only. If two rows have no
+  // distinct occurrence key, a persistent rule would also erase its sibling.
+  if(!Privacy.matchesRemainingRow(rule,b))suppress("board",rule);
   saveBoard(Math.max(now(),boardTime(Long.MAX_VALUE)+1),b);
   bumpDerived();
   markRevoked();
@@ -948,9 +950,48 @@ final class MemoryStore extends SQLiteOpenHelper {
  void reserveNodeIds(SQLiteDatabase d){try(Cursor c=d.rawQuery("SELECT COALESCE(MAX(CAST(SUBSTR(nid,2) AS INTEGER)),-1)+1 FROM nodes",null)){c.moveToFirst();int n=c.getInt(0);if(n>Integer.parseInt(kvGet("nextNid","0")))kvSetIn(d,"nextNid",""+n);}}
  private record GraphVersion(int version, JSONObject data) {}
 
- /** Remove affected revisions together so copies never enqueue one another for rebuilding.
-  * Keep the original older revision for history. If a removed correction was the latest
-  * revision, explicitly retire the older one instead of silently promoting it. */
+ // Deleting a supplement can expose a still-valid earlier version. Deleting a
+ // correction, cancellation or unsupported revision must not promote old evidence.
+ private void projectAfterRemoval(SQLiteDatabase db,String nid,GraphVersion latest,GraphVersion survivor,
+                                  Set<String> removed,Set<String> redo,Set<String> historical)throws Exception{
+  Set<String> remaining=Recall.strings(latest.data.optJSONArray("evidence"));
+  remaining.removeAll(removed);
+  Set<String> live=MemoryValidity.active(latest.data)?MemoryValidity.support(latest.data):new HashSet<>();
+  live.retainAll(remaining);
+  Set<String> retired=new LinkedHashSet<>(remaining);
+  retired.removeAll(live);
+  historical.addAll(retired);
+
+  Set<String> previous=survivor!=null && MemoryValidity.active(survivor.data)
+          ? MemoryValidity.support(survivor.data) : Set.of();
+  boolean keepPrior=!previous.isEmpty() && live.containsAll(previous);
+  if(keepPrior)live.removeAll(previous);
+  redo.addAll(live);
+  Set<String> kept=survivor==null?Set.of():Recall.strings(survivor.data.optJSONArray("evidence"));
+  if(keepPrior && kept.containsAll(retired))return;
+  if(survivor==null && retired.isEmpty())return;
+
+  long at=now();
+  if(survivor!=null && (keepPrior || retired.containsAll(kept))){
+   // Preserve a wholly supported supplement or a wholly historical version.
+   // No removed data is copied from the latest version.
+   Set<String> lineage=new LinkedHashSet<>(retired);
+   lineage.addAll(kept);
+   JSONObject prior=survivor.data.put("t",at).put("evidence",new JSONArray(lineage));
+   if(keepPrior)prior.put("support",new JSONArray(previous));
+   else if(MemoryValidity.active(prior))prior.put("status","superseded").put("support",new JSONArray());
+   db.execSQL("INSERT INTO nodes(nid,ver,t,data,v) SELECT nid,?,?,?,v FROM nodes WHERE nid=? AND ver=?",
+           new Object[]{latest.version+1,at,prior.toString(),nid,survivor.version});
+  }else{
+   // Keep only historical references here. A surviving subset of current
+   // sources remains searchable while the organizer rebuilds the fact.
+   JSONObject marker=new JSONObject().put("t",at).put("hidden",true).put("status","superseded")
+           .put("evidence",new JSONArray(retired)).put("support",new JSONArray());
+   db.execSQL("INSERT INTO nodes(nid,ver,t,data) VALUES(?,?,?,?)",new Object[]{nid,latest.version+1,at,marker.toString()});
+  }
+ }
+
+ /** Remove affected revisions together so copies never enqueue one another for rebuilding. */
  void purgeNodes(SQLiteDatabase d, Set<String> refs, Set<String> corrected, boolean forgetFacts)throws Exception{
   reserveNodeIds(d);
   Set<String> editedRefs=new HashSet<>();
@@ -960,59 +1001,32 @@ final class MemoryStore extends SQLiteOpenHelper {
    while(c.moveToNext())byNode.computeIfAbsent(c.getString(0),k->new ArrayList<>())
            .add(new GraphVersion(c.getInt(1),new JSONObject(c.getString(2))));
   }
-  Set<String> redo=new LinkedHashSet<>();
+  Set<String> redo=new LinkedHashSet<>(), historical=new HashSet<>();
   for(var entry:byNode.entrySet()){
    String nid=entry.getKey();
-   Set<String> kept=new HashSet<>(), dropped=new LinkedHashSet<>();
-   Set<String> retired=new HashSet<>();
-   GraphVersion survivor=null;
-   boolean removedLatest=false;
-   for(GraphVersion version:entry.getValue()){
+   List<GraphVersion> versions=entry.getValue();
+   GraphVersion latest=versions.get(versions.size()-1), survivor=null;
+   for(GraphVersion version:versions){
     Set<String> evidence=Recall.strings(version.data.optJSONArray("evidence"));
-    removedLatest=!Collections.disjoint(evidence,refs);
-    if(!removedLatest){
-     kept.addAll(evidence);
+    if(Collections.disjoint(evidence,refs)){
      survivor=version;
      continue;
     }
-    // A redacted mixed document will be organized again. Its surviving facts
-    // must not inherit a value block solely because they shared the document.
+    // A mixed document can still support other facts after redaction.
     if(forgetFacts && refs.containsAll(evidence) && Collections.disjoint(evidence,editedRefs))
         forgotten.rememberFact(d,version.data);
-    if (MemoryValidity.active(version.data) && !MemoryValidity.support(version.data).isEmpty()) {
-     retired.clear();
-     retired.addAll(evidence);
-     retired.removeAll(MemoryValidity.support(version.data));
-    }
-    dropped.addAll(evidence);
     d.delete("nodes","nid=? AND ver=?",new String[]{nid,Integer.toString(version.version)});
    }
-   if(removedLatest && survivor!=null && MemoryValidity.active(survivor.data)){
-    long at=now();
-    JSONObject prior=survivor.data.put("status","superseded").put("t",at);
-    d.execSQL("INSERT INTO nodes(nid,ver,t,data,v) SELECT nid,ver+1,?,?,v FROM nodes WHERE nid=? AND ver=?",
-            new Object[]{at,prior.toString(),nid,survivor.version});
-   }
-   // A first-ever version may already encompass a correction. Preserve retirement
-   // without copying any deleted text or re-enqueuing the obsolete observation.
-   retired.removeAll(refs);
-   retired.removeAll(kept);
-   if(removedLatest && !retired.isEmpty()){
-    long at=now();
-    JSONObject marker=new JSONObject().put("t",at).put("hidden",true).put("status","superseded")
-            .put("evidence",new JSONArray(retired)).put("support",new JSONArray());
-    int version=entry.getValue().get(entry.getValue().size()-1).version+2;
-    d.execSQL("INSERT INTO nodes(nid,ver,t,data) VALUES(?,?,?,?)",new Object[]{nid,version,at,marker.toString()});
-    dropped.removeAll(retired);
-   }
-   dropped.removeAll(kept);
-   redo.addAll(dropped);
+   if(survivor!=latest)projectAfterRemoval(d,nid,latest,survivor,refs,redo,historical);
   }
-  redo.removeAll(refs);
-  JSONArray ids=new JSONArray(kvGet("graphRedo","[]"));Set<String> have=new HashSet<>();for(int i=0;i<ids.length();i++)have.add(ids.optString(i));
-  for(String r:redo){if(!r.matches("e[0-9]{1,9}"))continue;try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE rowid=?",new String[]{r.substring(1)})){if(c.moveToFirst()&&have.add(c.getString(0)))ids.put(c.getString(0));}}
-  for(String id:corrected)if(have.add(id))ids.put(id);
-  kvSetIn(d,"graphRedo",ids.toString());
+  // A previous rebuild request must not bring a now-retired observation back.
+  // Another affected fact may still independently need the same source.
+  historical.removeAll(redo);
+  Set<String> queue=Recall.strings(graphRedo());
+  queue.removeAll(refsToIds(new JSONArray(historical)));
+  queue.addAll(refsToIds(new JSONArray(redo)));
+  queue.addAll(corrected);
+  kvSetIn(d,"graphRedo",new JSONArray(queue).toString());
  }
  synchronized JSONArray graphRedo()throws Exception{return new JSONArray(kvGet("graphRedo","[]"));}
  synchronized void graphRedone(Collection<String> ids)throws Exception{JSONArray a=graphRedo(),o=new JSONArray();for(int i=0;i<a.length();i++)if(!ids.contains(a.optString(i)))o.put(a.optString(i));kvSet("graphRedo",o.toString());}
