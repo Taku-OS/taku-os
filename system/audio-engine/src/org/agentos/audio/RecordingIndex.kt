@@ -18,16 +18,17 @@ internal class RecordingIndex(private val root: File) {
                        val durationMs: Long, val sizeBytes: Long, val state: String = "saved",
                        val transcript: String? = null, val source: String = "ambient", val route: String = "mic",
                        val speech: Boolean = false, val media: Boolean = false,
-                       val revisions: List<String> = emptyList()) {
+                       val revisions: List<String> = emptyList(), val side:String?=null) {
         fun json() = JSONObject().put("segmentId", id).put("startedAt", startedAt)
             .put("endedAt", endedAt).put("durationMs", durationMs).put("sizeBytes", sizeBytes)
             .put("source", source).put("route", route).put("state", state)
             .put("speech",speech).put("media",media).apply {
+                side?.let { put("callSide",it) }
                 transcript?.let { put("transcript", it) }
                 if (revisions.isNotEmpty()) put("rawVersions",org.json.JSONArray(revisions.map { JSONObject(it) }))
             }
     }
-    data class Pending(val id: String, val startedAt: Long, val file: File, val source: String, val route: String, val speech: Boolean, val media: Boolean)
+    data class Pending(val id: String, val startedAt: Long, val file: File, val source: String, val route: String, val speech: Boolean, val media: Boolean, val side:String?=null)
 
     // Avoid scanning and reparsing an entire day of short speech files on each cut.
     private val catalog = mutableMapOf<String,Segment>()
@@ -72,10 +73,10 @@ internal class RecordingIndex(private val root: File) {
     init { check(root.isDirectory || root.mkdirs()) }
 
     @Synchronized
-    fun begin(startedAt: Long, source: String = "ambient", route: String = "mic", disposable: Boolean=false, speech: Boolean=false, media: Boolean=false): Pending {
+    fun begin(startedAt: Long, source: String = "ambient", route: String = "mic", disposable: Boolean=false, speech: Boolean=false, media: Boolean=false, side:String?=null): Pending {
         val id = UUID.randomUUID().toString()
         if (disposable) check(file(id,".discard").createNewFile())
-        return Pending(id, startedAt, file(id, ".partial"), source, route, speech, media).also { recall.begin(it) }
+        return Pending(id, startedAt, file(id, ".partial"), source, route, speech, media, side).also { recall.begin(it) }
     }
 
     @Synchronized
@@ -84,7 +85,7 @@ internal class RecordingIndex(private val root: File) {
         require(endedAt >= pending.startedAt)
         require(pending.file == file(pending.id, ".partial"))
         require(pending.file.isFile && pending.file.length() > 0)
-        val segment = Segment(pending.id, pending.startedAt, endedAt, durationMs, pending.file.length(), source = pending.source, route = pending.route, speech=pending.speech, media=pending.media)
+        val segment = Segment(pending.id, pending.startedAt, endedAt, durationMs, pending.file.length(), source = pending.source, route = pending.route, speech=pending.speech, media=pending.media,side=pending.side)
         // Commit metadata first: if interrupted before the media rename, recovery removes
         // the unpublished entry rather than returning an incomplete audio file.
         FileOutputStream(pending.file, true).use { it.fd.sync() }
@@ -140,7 +141,7 @@ internal class RecordingIndex(private val root: File) {
             value.getLong("durationMs"), value.getLong("sizeBytes"), value.getString("state"),
             if (value.has("transcript")) value.getString("transcript") else null,
             value.optString("source", "ambient"), value.optString("route", "mic"),value.optBoolean("speech"),value.optBoolean("media"),
-            value.optJSONArray("rawVersions")?.let { a -> List(a.length()) { a.getJSONObject(it).toString() } }.orEmpty())
+            value.optJSONArray("rawVersions")?.let { a -> List(a.length()) { a.getJSONObject(it).toString() } }.orEmpty(),value.opt("callSide") as? String)
     }
 
     @Synchronized

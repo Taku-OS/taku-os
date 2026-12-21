@@ -1,4 +1,9 @@
 {
+  "speaker": {
+    "file": "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx",
+    "sha256": "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25"
+  },
   "sdk": {
     "file": "sherpa-onnx-1.13.8.aar",
     "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-1.13.8.aar",

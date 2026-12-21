@@ -157,6 +157,18 @@ fun main() {
         recorder.finish("USER")
         val span=index.list().single { it.speech }
         check(span.media && span.durationMs==(8+20+15)*32L)
+        service.playing=false
+        for ((i,expected) in listOf("local","remote",null).withIndex()) {
+            val split=RecordingTimeline(service,index,log) {}
+            val state=RecordingState("call","mic+downlink")
+            for (j in 0 until 50) {
+                val high=if(j in 10..29) 8000 else 0
+                split.write(RecordingInputs.Frame(state,ShortArray(512){high.toShort()},
+                    if(i==0) 0 else high,if(i==1) 0 else high))
+            }
+            split.finish("USER")
+            check(index.list().count { it.route=="mic+downlink" && it.side==expected }==1)
+        }
         println("RecordingInputsTest passed: low battery, saver, idle, clients, silence, Live mix, partial and cellular fallback")
     } finally { dir.deleteRecursively() }
 }

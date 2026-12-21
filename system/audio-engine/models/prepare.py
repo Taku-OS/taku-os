@@ -14,7 +14,7 @@ models=root/'out/model-cache';models.mkdir(parents=True,exist_ok=True)
 # Install payload: exactly manifest.json and the files it lists, rebuilt on every run.
 pack=root/'out/model-pack'
 # The Matcha voice goes into the APK's assets, never into the model cache or the payload.
-speech={role for role in pinned if role not in ('sdk','recording') and not role.startswith('matcha')}
+speech={role for role in pinned if role not in ('sdk','recording','speaker') and not role.startswith('matcha')}
 for role in speech:
     # Older checkouts extracted straight into the payload; keep that work, TTS included, as cache.
     if not (models/role/'tokens.txt').exists() and (pack/role/'tokens.txt').is_file():
@@ -38,6 +38,10 @@ for role,entry in lock.items():
             for name in archive.namelist():
                 if name.startswith('jni/arm64-v8a/') and name.endswith('.so'):
                     target=sdk/'lib/arm64-v8a'/Path(name).name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(archive.read(name))
+    elif role=='speaker':
+        directory=root/'out/assets/speaker'
+        directory.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(path,directory/'cam.onnx')
     elif role=='recording':
         # Ship with the APK so an update also works over a read-only v5 ROM pack.
         directory=root/'out/assets/recording'
@@ -106,6 +110,9 @@ entries=json.loads((root/'models/notices.lock.json').read_text())
 notice_names={entry['file'] for entry in entries}
 # The keyword spotter's licence evidence ships with it (models/KWS-NOTICE.md).
 if 'kws' in lock: notice_names.add('KWS-NOTICE.md')
+if 'speaker' in lock:
+    notice_names.update(['SPEAKER-NOTICE.md','speaker-APACHE-2.0'])
+    shutil.copyfile(root/'models/SPEAKER-NOTICE.md',notices/'SPEAKER-NOTICE.md')
 for path in notices.iterdir():
     if path.is_file() and path.name not in notice_names:
         path.unlink()
@@ -117,3 +124,4 @@ for entry in entries:
         if old.is_file(): shutil.copyfile(old,path)
         else: path.write_bytes(urllib.request.urlopen(entry['url'],timeout=30).read())
     if hashlib.sha256(path.read_bytes()).hexdigest()!=entry['sha256']:raise SystemExit('Notice hash mismatch')
+if 'speaker' in lock: shutil.copyfile(notices/'kws-zipformer-APACHE-2.0',notices/'speaker-APACHE-2.0')

@@ -57,6 +57,11 @@ class AudioOpenAccessProvider : ContentProvider() {
                     isControlGranted(appContext, callerUid)
                     throw AudioFailure("PERMISSION_DENIED", "Recording access requires a trusted local caller")
                 }
+                if (method=="recording/voices") {
+                    if (!RecordingArchive.unlocked(appContext)) throw AudioFailure("UNLOCK_REQUIRED","Unlock first")
+                    val result=RecordingVoices.execute(appContext,RecordingAccess.decode(arg))
+                    return envelope(JSONObject().put("ok",true).put("result",result))
+                }
                 if (method=="recording/correction") {
                     if (!journal && !RecordingArchive.unlocked(appContext))
                         throw AudioFailure("UNLOCK_REQUIRED","Unlock first")

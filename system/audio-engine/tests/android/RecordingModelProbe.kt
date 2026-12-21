@@ -77,3 +77,39 @@ class CorrectionFixture : Instrumentation() {
         }
     }
 }
+
+/** Public AISHELL fixture files only. No microphone, playback or profile creation. */
+class VoiceFixture : Instrumentation() {
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        start()
+    }
+    override fun onStart() {
+        val result=Bundle()
+        try {
+            require(android.os.Build.MODEL.contains("Android SDK"))
+            val index=org.agentos.audio.RecordingAccess.index(targetContext)
+            val now=System.currentTimeMillis()-20*60000L
+            for (n in 0..21) {
+                val bytes=targetContext.filesDir.resolve("phone-${if (n<12) 2 else 3}.enroll").readBytes()
+                require(bytes.size==1920000)
+                val offset=(n%12)*160000
+                val at=now+n*6000L
+                val route=listOf("uplink","downlink","mic+voiceCall","mic+downlink").getOrNull(n-18)
+                val pending=index.begin(at,if (route==null) "ambient" else "call",route ?: "mic",speech=true,
+                    side=if (n==21) "remote" else null)
+                val duration=org.agentos.audio.RecordingCodec(pending.file).use {
+                    it.append(bytes.copyOfRange(offset,offset+160000))
+                    it.finish()
+                }
+                index.seal(pending,at+duration,duration)
+                index.recognized(pending.id,0,duration,"public fixture $n",500L*1024*1024,RecordingConfig.DEFAULT_ASR)
+            }
+            result.putLong("start",now)
+            finish(-1,result)
+        } catch (e:Exception) {
+            result.putString("error",e.javaClass.simpleName)
+            finish(0,result)
+        }
+    }
+}

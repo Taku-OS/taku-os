@@ -77,6 +77,9 @@ internal object RecordingAccess {
         return JSONObject().put("recording", false)
     }
 }
+internal object RecordingVoices {
+    fun execute(ctx: Context, args: JSONObject) = JSONObject().put("fixture",true)
+}
 internal object RecordingCorrection {
     fun execute(ctx: Context, args: JSONObject) = JSONObject().put("fixture",true)
 }

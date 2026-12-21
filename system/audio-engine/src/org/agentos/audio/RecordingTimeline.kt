@@ -26,6 +26,8 @@ internal class RecordingTimeline(private val service: RecordingService, private 
     private var lastFrame = 0L
     private var origin = 0L
     private var frames = 0
+    private var lastLocal=-1L
+    private var lastRemote=-1L
     private var lastMediaMs = -1L
     private val encoderWorker = java.util.concurrent.ThreadPoolExecutor(1,1,0L,
         java.util.concurrent.TimeUnit.MILLISECONDS,java.util.concurrent.ArrayBlockingQueue(24))
@@ -33,11 +35,11 @@ internal class RecordingTimeline(private val service: RecordingService, private 
 
     /** A speech file has exactly one VAD span. Its sample offset is always zero.
      * Encode away from capture so flushing an eight-second slice cannot stall the microphone. */
-    private fun keep(start: Long, clip: ShortArray, state: RecordingState, playing: Boolean) {
+    private fun keep(start: Long, clip: ShortArray, state: RecordingState, playing: Boolean, side:String?) {
         val transcribe = settings.autoTranscribe
         encoderWorker.execute {
             val outcome = runCatching {
-                val file = index.begin(start,state.source,state.route,disposable,speech=true,media=playing)
+                val file = index.begin(start,state.source,state.route,disposable,speech=true,media=playing,side=side)
                 try {
                     val duration = RecordingCodec(file.file).let { encoder ->
                         try {
@@ -126,8 +128,17 @@ internal class RecordingTimeline(private val service: RecordingService, private 
             origin=capturedAt-32
             vadFailed=false
             lastMediaMs=-1L
+            lastLocal=-1L
+            lastRemote=-1L
             slices=SpeechSlices({_,_->}) { start,_,clip ->
-                keep(origin+start,clip,frame.state,lastMediaMs >= start)
+                // Only infer a split side if the other input was digital silence throughout.
+                val side=when {
+                    frame.state.route !in listOf("mic+downlink","mic+playback") -> null
+                    lastLocal>=start && lastRemote<start -> "local"
+                    lastRemote>=start && lastLocal<start -> "remote"
+                    else -> null
+                }
+                keep(origin+start,clip,frame.state,lastMediaMs >= start,side)
             }
         }
         if (!settings.speechOnly && codec == null) {
@@ -151,6 +162,8 @@ internal class RecordingTimeline(private val service: RecordingService, private 
             squares+=x.toDouble()*x
         }
         if (settings.speechOnly) {
+            if (frame.localPeak>0) lastLocal=frames*32L
+            if (frame.remotePeak>0) lastRemote=frames*32L
             if (frames % 8 == 0 && runCatching { service.mediaPlaying() }.getOrDefault(false))
                 lastMediaMs = frames * 32L + 255
         } else {

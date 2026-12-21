@@ -50,6 +50,11 @@ fun main() {
         check(call(thirdParty, arg).getString("code") == "PERMISSION_DENIED") { "credential change refused: $arg" }
     check(EngineConfig.requests.size == writes) { "refused credential changes reach nothing" }
 
+    check(call(thirdParty, "{}", "recording/voices").getString("code")=="PERMISSION_DENIED")
+    RecordingArchive.interactive=false
+    check(call(2000, "{}", "recording/voices").getString("code")=="UNLOCK_REQUIRED")
+    RecordingArchive.interactive=true
+    check(call(2000, "{}", "recording/voices").getJSONObject("result").getBoolean("fixture"))
     check(call(thirdParty, "{}", "recording/status").getString("code") == "PERMISSION_DENIED")
     for (uid in listOf(0, 1000, 2000, platform)) {
         check(!call(uid, "{}", "recording/status").getJSONObject("result").getBoolean("recording"))
