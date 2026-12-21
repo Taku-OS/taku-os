@@ -40,6 +40,8 @@ Taku adds up foreground use on the unlocked main screen
 and sends one reminder per local day at the limit. The app stays available.
 The reminder works after chat closes. Do not create a polling task.
 Use `evaluate` for a read or `clear_budget` to cancel, with the same package.
+Older on-demand limits still support `evaluate` without monitoring. Use
+`set_budget` with native approval when the user asks to enable reminders.
 See [Daily app usage reminders](../taku-open-access/references/automation.md#daily-app-usage-reminders)
 for `app_usage`, trusted shell commands and errors. This reminder works for
 other installed apps too. The post checks above apply only to Instagram.

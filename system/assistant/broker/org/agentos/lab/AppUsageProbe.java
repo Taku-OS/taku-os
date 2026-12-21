@@ -7,6 +7,7 @@ import android.content.Context;
 import android.os.Looper;
 import android.os.UserHandle;
 import android.os.UserManager;
+import java.util.OptionalLong;
 import org.json.JSONObject;
 
 /** Short-lived read-only Android UsageStatsManager probe. No APK, listener or permissions mutation. */
@@ -66,15 +67,15 @@ public final class AppUsageProbe {
     }
     /** Bound a previously observed primary-display session after the monitor process died.
      * UsageEvents has no reliable display identity. Never start a session from this stream. */
-    public static long continuousUntil(Context context, String pkg, long start, long now, boolean stillTop) {
-        if (start >= now) return start;
+    public static OptionalLong continuousUntil(Context context, String pkg, long start, long now, boolean stillTop) {
+        if (start >= now) return OptionalLong.empty();
         UsageEvents events=context.getSystemService(UsageStatsManager.class).queryEvents(start, now);
-        if (events == null) return start;
+        if (events == null) return OptionalLong.empty();
         Recovery recovery = new Recovery(pkg, start);
         Event event = new Event();
         for (int count=0; events.hasNextEvent(); count++) {
-            if (count >= 200_000) return start;
-            if (!events.getNextEvent(event)) return start;
+            if (count >= 200_000) return OptionalLong.empty();
+            if (!events.getNextEvent(event)) return OptionalLong.empty();
             if (!recovery.accept(event.getTimeStamp(), event.getPackageName(),
                     event.getClassName(), event.getEventType())) break;
         }
@@ -118,9 +119,9 @@ public final class AppUsageProbe {
             return true;
         }
 
-        long until(long now, boolean stillTop) {
-            if (pause >= 0) return Math.min(now, pause);
-            return stillTop ? now : start;
+        OptionalLong until(long now, boolean stillTop) {
+            long end = pause >= 0 ? Math.min(now, pause) : stillTop ? now : start;
+            return end > start ? OptionalLong.of(end) : OptionalLong.empty();
         }
     }
 

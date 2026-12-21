@@ -87,6 +87,15 @@ final class AppBudgetNotification {
         }
     }
 
+    static boolean hasActiveReminder(Context context) {
+        var manager = context.getSystemService(NotificationManager.class);
+        for (var notification : manager.getActiveNotifications()) {
+            String tag = notification.getTag();
+            if (notification.getId() == ID && tag != null && tag.startsWith(TAG_PREFIX)) return true;
+        }
+        return false;
+    }
+
     static void cancel(Context context, String pkg) {
         try {
             context.getSystemService(NotificationManager.class).cancel(TAG_PREFIX + pkg, ID);

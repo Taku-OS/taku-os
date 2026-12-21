@@ -1,10 +1,13 @@
 package org.agentos.assistant;
 
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.OptionalLong;
 
 import org.agentos.lab.AppBudgetStore;
+import org.agentos.lab.AppUsageProbe;
 import org.json.JSONObject;
 
 public final class AppBudgetClockTest {
@@ -21,7 +24,8 @@ public final class AppBudgetClockTest {
     static AppBudgetClock tick(AppBudgetStore store, long offset, int boot, String top, long gap) throws Exception {
         var snapshot = store.snapshot();
         AppBudgetClock clock = new AppBudgetClock(snapshot.rules(), snapshot.clock(), NOW + offset, ZONE);
-        clock.advance(NOW + offset, offset, boot, top, NOW + offset - gap);
+        if (gap == 0) clock.advance(NOW + offset, offset, boot, top);
+        else clock.advance(NOW + offset, offset, boot, top, OptionalLong.of(NOW + offset - gap));
         store.checkpoint(snapshot);
         return clock;
     }
@@ -36,7 +40,7 @@ public final class AppBudgetClockTest {
         long now = Instant.parse("2026-12-18T15:05:00Z").toEpochMilli() + elapsed; // Shanghai 23:05
         var snapshot = store.snapshot();
         var clock = new AppBudgetClock(snapshot.rules(), snapshot.clock(), now, zone);
-        clock.advance(now, elapsed, 1, IG, now);
+        clock.advance(now, elapsed, 1, IG);
         store.checkpoint(snapshot);
         return clock;
     }
@@ -85,19 +89,92 @@ public final class AppBudgetClockTest {
         check(clock.used(IG) == 0 && clock.sent(IG), "previous-day receipts migrate without usage");
     }
 
+    static void legacyOptIn(AppBudgetStore store, Path file) throws Exception {
+        JSONObject legacy = new JSONObject().put("packageName", IG).put("revision", "old")
+                .put("dailyLimitMinutes", 30).put("warnAtPercent", 80).put("updatedAt", NOW - 500000);
+        Files.writeString(file, new JSONObject().put(IG, legacy).toString());
+
+        tick(store, 0, 1, IG, 0);
+        var clock = tick(store, 1_800_000, 1, IG, 0);
+        check(!clock.monitors(IG) && clock.used(IG) == 0 && !clock.due(IG), "upgrade leaves on-demand rule inactive");
+        check(clock.delay(NOW + 1_800_000) == Long.MAX_VALUE && legacy.similar(store.get(IG)),
+                "upgrade keeps the old rule and schedules no reminder");
+
+        var request = new JSONObject().put("action", "set_budget").put("packageName", IG)
+                .put("dailyLimitMinutes", 1).put("expectedRevision", "old");
+        long activation = 1_860_000;
+        try {
+            store.change(request, "ask", false, NOW + activation);
+            throw new AssertionError("an unconfirmed edit must not activate monitoring");
+        } catch (SecurityException expected) {
+            check("CONTENT_BUDGET_CONFIRMATION_REQUIRED".equals(expected.getMessage()), "decline requires confirmation");
+        }
+        clock = tick(store, activation, 1, IG, 0);
+        check(!clock.monitors(IG) && clock.used(IG) == 0 && legacy.similar(store.get(IG)),
+                "declining leaves settings and observations unchanged");
+
+        // A build predating the opt-in fix may have persisted this package as active.
+        var snapshot = store.snapshot();
+        snapshot.clock().put("active", IG).put("sessionMs", 60_000);
+        snapshot.clock().getJSONObject("used").put(IG, 60_000);
+        snapshot.clock().getJSONObject("sent").put(IG, true);
+        store.checkpoint(snapshot);
+        activation += 1_000;
+        clock = tick(store, activation, 1, IG, 0);
+        check(clock.used(IG) == 60_000 && clock.session(IG) == 0 && !clock.due(IG),
+                "legacy active interval is closed without adding more usage or prompting");
+
+        store.change(request, "ask", true, NOW + activation);
+        clock = tick(store, activation, 1, IG, 0);
+        check(clock.monitors(IG) && clock.since(IG) == NOW + activation && clock.used(IG) == 0 && !clock.sent(IG),
+                "confirmed activation starts a fresh observation at consent time");
+        clock = tick(store, activation + 59_999, 1, IG, 0);
+        check(!clock.due(IG) && clock.remaining(IG) == 1, "old usage cannot trigger a new reminder");
+        clock = tick(store, activation + 60_000, 1, IG, 0);
+        check(clock.used(IG) == 60_000 && clock.due(IG), "opted-in foreground use reaches the new deadline");
+    }
+
+    static void rollbackRecovery(AppBudgetStore store) throws Exception {
+        set(store, IG, 1);
+        long checkpointOffset = 120_000;
+        tick(store, checkpointOffset, 1, IG, 0);
+        long checkpoint = NOW + checkpointOffset;
+        long rolledBack = checkpoint - 60_000;
+        long elapsedAfterRestart = checkpointOffset + 120_000;
+
+        // No Android context is needed because the production probe rejects the reversed window.
+        var recoveredUntil = AppUsageProbe.continuousUntil(null, IG, checkpoint, rolledBack, false);
+        check(recoveredUntil.isEmpty(), "rollback has no verified continuation");
+        var snapshot = store.snapshot();
+        var clock = new AppBudgetClock(snapshot.rules(), snapshot.clock(), rolledBack, ZONE);
+        clock.advance(rolledBack, elapsedAfterRestart, 1, null, recoveredUntil);
+        check(clock.used(IG) == 0 && !clock.due(IG), "no false one-minute reminder after process death and rollback");
+
+        long partialRollback = checkpoint + 30_000;
+        snapshot = store.snapshot();
+        clock = new AppBudgetClock(snapshot.rules(), snapshot.clock(), partialRollback, ZONE);
+        clock.advance(partialRollback, elapsedAfterRestart, 1, IG, OptionalLong.of(partialRollback));
+        check(clock.used(IG) == 30_000 && !clock.due(IG), "only the verified 30 seconds are counted after a partial rollback");
+
+        snapshot = store.snapshot();
+        clock = new AppBudgetClock(snapshot.rules(), snapshot.clock(), rolledBack, ZONE);
+        clock.advance(rolledBack, elapsedAfterRestart, 1, IG);
+        check(clock.used(IG) == 120_000, "a live observer still uses monotonic elapsed time when the clock changes");
+    }
+
     public static void main(String[] args) throws Exception {
         var dir = Files.createTempDirectory("budget-clock");
+        var file = dir.resolve("app-budgets.json");
         try {
             var store = new AppBudgetStore(dir.toFile());
-            // Existing Instagram rows have no clock or monitoringSince. Keep the exact revision.
-            JSONObject legacy = new JSONObject().put("packageName", IG).put("revision", "old")
-                    .put("dailyLimitMinutes", 30).put("warnAtPercent", 80).put("updatedAt", NOW - 500000);
-            Files.writeString(dir.resolve("app-budgets.json"), new JSONObject().put(IG, legacy).toString());
+            legacyOptIn(store, file);
+            Files.delete(file);
+            rollbackRecovery(store);
+            Files.delete(file);
+            set(store, IG, 30);
             set(store, YT, 5);
             var clock = tick(store, 0, 1, IG, 0);
             check(clock.delay(NOW) == 1800000, "one deadline for current app");
-            check(clock.since(IG) == NOW && store.get(IG).getString("revision").equals("old"),
-                    "legacy settings survive; cross-display usage isn't imported");
             clock = tick(store, 600000, 1, YT, 0);
             check(clock.used(IG) == 600000 && clock.used(YT) == 0, "switch");
             clock = tick(store, 660000, 1, null, 0);
@@ -149,7 +226,7 @@ public final class AppBudgetClockTest {
             }
             System.out.println("AppBudgetClockTest: " + checks + " checks passed");
         } finally {
-            Files.deleteIfExists(dir.resolve("app-budgets.json"));
+            Files.deleteIfExists(file);
             Files.delete(dir);
         }
     }

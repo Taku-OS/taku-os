@@ -24,7 +24,7 @@ public final class AppBudgetAccessTest {
         var snapshot = store.snapshot();
         access.reconcile(snapshot.clock());
         var clock = new AppBudgetClock(snapshot.rules(), snapshot.clock(), NOW + offset, ZoneOffset.UTC);
-        clock.advance(NOW + offset, offset, 1, access.allows(foreground) ? foreground : null, NOW + offset);
+        clock.advance(NOW + offset, offset, 1, access.allows(foreground) ? foreground : null);
         store.checkpoint(snapshot);
         return clock;
     }
@@ -77,10 +77,13 @@ public final class AppBudgetAccessTest {
         check(ContentBudgetManager.legacyPoll(new JSONObject().put("action", "evaluate")) == null,
                 "no empty evaluation for missing package");
 
-        check(ContentBudgetManager.nextWakeup(60_000, 0, true) == 15_000, "bounded checkpoint");
-        check(ContentBudgetManager.nextWakeup(60_000, 14_999, true) == 1, "task callbacks cannot defer a checkpoint");
-        check(ContentBudgetManager.nextWakeup(900, 0, true) == 900, "deadline wins");
-        check(ContentBudgetManager.nextWakeup(Long.MAX_VALUE, 0, false) == Long.MAX_VALUE, "idle without polling");
+        check(ContentBudgetManager.nextWakeup(60_000, 0, true, false) == 15_000, "bounded checkpoint");
+        check(ContentBudgetManager.nextWakeup(60_000, 14_999, true, false) == 1, "task callbacks cannot defer a checkpoint");
+        check(ContentBudgetManager.nextWakeup(900, 0, true, true) == 900, "deadline wins even while rechecking policy");
+        check(ContentBudgetManager.nextWakeup(Long.MAX_VALUE, 0, false, false) == Long.MAX_VALUE,
+                "idle without polling after the reminder disappears");
+        check(ContentBudgetManager.nextWakeup(Long.MAX_VALUE, 0, false, true) == 15_000,
+                "an idle secondary user with a visible reminder rechecks policy without a task or screen event");
         var dir = Files.createTempDirectory("budget-access");
         var policy = dir.resolve(WorkspaceAccess.FILE_NAME);
         try {

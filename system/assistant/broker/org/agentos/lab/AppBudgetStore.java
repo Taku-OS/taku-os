@@ -56,6 +56,22 @@ public final class AppBudgetStore {
         synchronized (LOCK) { JSONObject row=load().optJSONObject(pkg);
             if(row==null) throw new IllegalArgumentException("BUDGET_NOT_FOUND"); return row; }
     }
+
+    public static boolean monitoringEnabled(JSONObject row) {
+        return row != null && row.optLong("monitoringSince", -1) >= 0;
+    }
+
+    private static void dropUsage(JSONObject clock, String pkg) {
+        if (pkg.equals(clock.optString("active"))) {
+            clock.remove("active");
+            clock.remove("sessionMs");
+        }
+        for (String key : new String[]{"used", "previousUsed"}) {
+            JSONObject totals = clock.optJSONObject(key);
+            if (totals != null) totals.remove(pkg);
+        }
+    }
+
     public JSONObject change(JSONObject in, String mode, boolean confirmed, long now) throws Exception {
         ContentWellbeingPolicy.gate(mode, confirmed);
         String pkg=ContentSignals.usagePackage(in), action=in.getString("action");
@@ -70,18 +86,25 @@ public final class AppBudgetStore {
                 JSONObject clock = all.optJSONObject(CLOCK);
                 if (clock != null) {
                     // Drop observations on cancellation, but retain today's receipt across re-creation.
-                    if (pkg.equals(clock.optString("active"))) clock.remove("active");
-                    if (clock.has("used")) clock.getJSONObject("used").remove(pkg);
-                    if (clock.has("previousUsed")) clock.getJSONObject("previousUsed").remove(pkg);
+                    dropUsage(clock, pkg);
                 }
                 save(all); return new JSONObject().put("cleared",true).put("packageName",pkg);
             }
             if ("set_budget".equals(action)) {
                 row=ContentWellbeingPolicy.budget(in);
-                long migrated = all.has(CLOCK) ? all.getJSONObject(CLOCK).optLong("installedAt", now) : now;
-                row.put("monitoringSince", old == null ? now : old.optLong("monitoringSince", migrated));
                 if(old!=null && old.optBoolean("pausedByTaku")) throw new IllegalStateException("APP_RESUME_REQUIRED");
                 if(old==null && all.length()-(all.has(CLOCK)?1:0)>=32) throw new IllegalArgumentException("BUDGET_LIMIT");
+                boolean activated = monitoringEnabled(old);
+                row.put("monitoringSince", activated ? old.getLong("monitoringSince") : now);
+                JSONObject clock = all.optJSONObject(CLOCK);
+                if (old != null && !activated && clock != null) {
+                    // A pre-activation interval or receipt is not part of this confirmed rule.
+                    dropUsage(clock, pkg);
+                    for (String key : new String[]{"sent", "previousSent"}) {
+                        JSONObject receipts = clock.optJSONObject(key);
+                        if (receipts != null) receipts.remove(pkg);
+                    }
+                }
             } else throw new IllegalArgumentException("BUDGET_ACTION_INVALID");
             row.put("revision",UUID.randomUUID().toString()).put("updatedAt",now);
             all.put(pkg,row);save(all);return row;

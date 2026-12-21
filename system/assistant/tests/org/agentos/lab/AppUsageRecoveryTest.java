@@ -16,7 +16,9 @@ public final class AppUsageRecoveryTest {
         for (Step step : events) {
             if (!recovery.accept(START + step.elapsed, step.owner, step.activity, step.type)) break;
         }
-        long actual = recovery.until(START + now, top) - START;
+        var until = recovery.until(START + now, top);
+        if (until.isPresent() != (expected > 0)) throw new AssertionError(label + ": invalid recovery evidence");
+        long actual = until.orElse(START) - START;
         if (actual != expected) throw new AssertionError(label + ": " + actual + " != " + expected);
         checks++;
     }
@@ -46,6 +48,7 @@ public final class AppUsageRecoveryTest {
                 new Step(3300, IG, "B", ACTIVITY_RESUMED));
         check("no evidence of exit, same main display", IG, 5000, true, 5000);
         check("no evidence of exit, no longer top", IG, 5000, false, 0);
+        check("backwards wall clock has no verified continuation", IG, -1000, true, 0);
         check("virtual display resume cannot establish main foreground", IG, 5000, false, 0, resume);
         check("unreliable order", IG, 5000, true, 0, resume, pause);
         for (int boundary : new int[]{KEYGUARD_SHOWN, SCREEN_NON_INTERACTIVE, DEVICE_SHUTDOWN,

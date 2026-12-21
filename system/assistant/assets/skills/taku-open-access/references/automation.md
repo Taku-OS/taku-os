@@ -20,7 +20,9 @@ For example, to remind the user after 15 minutes of YouTube each day, send
   `packageName`. Check `usedMinutes`, `limitMinutes`, `percentUsed`, `coverage`,
   `monitoringSince` (epoch ms), `remindedToday` and `state`. States are
   `within_budget`, `warning_80` (at the configured `warnAtPercent`) and
-  `limit_reached`. Reading the rule does not trigger a reminder.
+  `limit_reached`. Reading the rule does not trigger a reminder. An older
+  on-demand limit has `monitoringSince:null`; `evaluate` reads Android usage
+  since local midnight for that rule.
 - `clear_budget` removes that package's rule. To avoid overwriting a newer
   rule, pass its last known `revision` as `expectedRevision` on a change.
 
@@ -32,8 +34,9 @@ error, report the failure. Read-only conversations cannot make changes.
 Never pass approval flags to the model tool or bypass a decline through the shell.
 
 Taku adds up foreground sessions on the unlocked main screen across app
-switches, excluding background and virtual displays. Counting starts when
-monitoring is enabled, including on upgrade of an existing limit. Earlier
+switches, excluding background and virtual displays. Counting starts after
+the user confirms `set_budget` for that app. Older limits remain available
+for on-demand checks until the user confirms enabling reminders. Earlier
 activity cannot reliably be attributed to a display. At the limit, Taku sends
 one reminder per app per local day, even with chat closed. Android notification
 settings control visibility. Editing a rule preserves today's count. Clearing
