@@ -39,7 +39,8 @@ internal class WebCards(private val context: android.content.Context, private va
     FeedCard(row.getString("id"),"web","Taku",null,CardSpan.FULL,CardSurface.CARD,place,
       row.getLong("created").toDouble(),row.getLong("created"),null,false,title,
       Pin(title,null,null,PinIcon.Pixel("list"),null),emptyMap(),
-      JSONObject().put("revision",row.getString("revision")).put("document",doc))
+      JSONObject().put("revision",row.getString("revision")).put("document",doc)
+        .put("nativeOnly",row.optJSONObject("review")?.optBoolean("nativeOnly") == true))
   }
 
   @Synchronized fun knows(id: String) = id in rows || id in progress

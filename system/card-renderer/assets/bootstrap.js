@@ -119,7 +119,7 @@
           schedule()
         }
       }
-      const buttons = [...root.querySelectorAll('button')]
+      const buttons = [...root.querySelectorAll('button,input[type=button]')]
       const local = Object.keys(doc.actions).filter(name => doc.actions[name].capability === 'script')
       for (const button of buttons) {
         if (!Object.hasOwn(doc.actions,button.name)) throw Error('undeclared')
@@ -130,7 +130,7 @@
       }
       const pending = new Set(local)
       root.addEventListener('click',e => {
-        const button = e.target.closest('button')
+        const button = e.target.closest('button,input[type=button]')
         if (!e.isTrusted || !button || !local.includes(button.name)) return
         send({event:'press',name:button.name})
       })
@@ -206,9 +206,13 @@
           return [el.tagName,Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height),style.fontSize,style.color,style.backgroundColor]
         })
         if (document.documentElement.scrollWidth > innerWidth+2) return report('内容超出卡片宽度')
-        send({event:'review',ok:true,text:before.slice(0,800),layout})
+        const nativeOnly = !before && buttons.length>0 && !local.length &&
+          !root.querySelector('input:not([type=button]),select,textarea,canvas,progress,taku-widget,taku-workspace') &&
+          !Object.keys(doc.needs).length && !doc.behavior && !doc.script && !doc.presentation
+        send({event:'review',ok:true,text:before.slice(0,800),layout,nativeOnly})
         return
       }
+      const numbers = new Intl.NumberFormat(undefined,{maximumFractionDigits:2})
       port.onmessage = async e => {
         try {
           const m = JSON.parse(e.data)
@@ -247,7 +251,7 @@
             if (el.name !== m.name) continue
             let v = o.value
             for (const field of (doc.needs[m.name].field || '').split('/').slice(1)) v = v?.[field]
-            el.textContent = v == null || typeof v === 'object' ? '暂无数据' : String(v)
+            el.textContent = v == null || typeof v === 'object' ? '暂无数据' : typeof v === 'number' ? numbers.format(v) : String(v)
           }
           render?.(data,root)
           watchers.get(m.name)?.forEach(fn => fn(o))

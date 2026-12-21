@@ -30,11 +30,14 @@ import org.json.JSONObject
 @Composable
 internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: Modifier) {
   val colors = TakuTheme.colors
+  val doc = card.json.getJSONObject("document")
+  val height = if (card.json.optBoolean("nativeOnly")) (64+72*doc.getJSONObject("actions").length())
+    else doc.optInt("height",360).coerceIn(160,720)
   key(card.id, card.json.getString("revision"), colors.canvas) {
     AndroidView(
       factory = { WebCardView(it,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) },
       onRelease = { it.stop() },
-      modifier = modifier.fillMaxWidth().height(card.json.getJSONObject("document").optInt("height",360).coerceIn(160,720).dp),
+      modifier = modifier.fillMaxWidth().height(height.dp),
     )
   }
 }
@@ -169,7 +172,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   init {
     orientation = VERTICAL
     frame.addView(surface,android.widget.FrameLayout.LayoutParams(-1,-1))
-    addView(frame, LayoutParams(-1,0,1f))
+    if (!card.json.optBoolean("nativeOnly")) addView(frame, LayoutParams(-1,0,1f))
     // Model code never receives the touch or a reusable token for external actions.
     actions.keys().forEach { key ->
       val action = actions.getJSONObject(key)
@@ -183,6 +186,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
           else -> "需要系统确认"
         }
         addView(android.widget.Button(context).apply {
+          isAllCaps = false
           text = action.getString("label")+" · "+target
           filterTouchesWhenObscured = true
           isSoundEffectsEnabled = false
@@ -192,7 +196,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
                 .onFailure { post { fail("操作未执行，请检查目标应用或权限") } }
             }
           }
-        },LayoutParams(-1,-2))
+        },if (card.json.optBoolean("nativeOnly")) LayoutParams(-1,0,1f) else LayoutParams(-1,-2))
       }
     }
     footer.filterTouchesWhenObscured = true
@@ -204,7 +208,10 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
-    post(watchVisibility)
+    if (card.json.optBoolean("nativeOnly")) {
+      started = SystemClock.elapsedRealtime()
+      status("ready","可用 · 系统操作")
+    } else post(watchVisibility)
   }
   override fun onDetachedFromWindow() {
     removeCallbacks(watchVisibility)

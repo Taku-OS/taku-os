@@ -303,3 +303,17 @@ A superseded author cannot commit after preview. Disabling web mode invalidates 
 ### Package-scoped usage
 
 The single-package example uses the same filtered today query as the list. API 36 returned exactly one matching row and a consistent elapsed time. An unknown package returned no value. The directory supports a fractional minutes field as well as milliseconds.
+
+### API 36 review round · 21 December
+
+The complete prompt with an explicit presentation key was exercised on the original 18 public fixtures twice plus four regression prompts. Replayed through feed/review in the production renderer after adopting border-box sizing, inert form grouping, table captions and standard input buttons. 36/36 first documents passed admission, as did 34/34 attachments. Two seating charts needed no logic. These are admission results only. The reviewer runs attach against fixtures and checks control identity. It cannot establish every requested effect. One additional clock attachment timed out. The combined speed targets are still unverified.
+
+| Measured remote work | median | p95 |
+|---|---:|---:|
+| Layout, 36 | 859 ms | 1359 ms |
+| Behavior, 34 | 4217 ms | 12619 ms |
+| Sum per request, 36 | 4968 ms | 13455 ms |
+
+Mean reported cost $0.00739 per original request. The last round including the four extra prompts reported $0.26904. All six web experiments together reported about $0.7862. Timeouts can incur charges without a usage response. No private data went into these measurements. Budget for mounting, validation, real data and permissions is additional. Results under `~/Repo/live-cards-backup/web-spikes/round6`.
+
+A generated compass displayed too many decimal places. Scalar outputs now use Intl with at most two fractional digits. Native-action-only documents no longer reserve an empty full WebView above their buttons. Numeric formatting beyond the default belongs in presentation. A generated Meituan request reached the real launch path and reported APP_NOT_INSTALLED on the AVD.

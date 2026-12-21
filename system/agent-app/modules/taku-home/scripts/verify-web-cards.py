@@ -68,6 +68,20 @@ try:
         time.sleep(.15)
     assert item['state'] == {'note': 'keep', 'n': 2}, item
     capture('attached')
+    duplicate = call('action', id=card, actionId='up', requestId='one')
+    assert duplicate['status'] == 'completed'
+    assert call('state', id=card)['state']['n'] == 2
+    call('hydrate', id=card, base='expired', script=script, expected='CONFLICT')
+    call('skeleton', id=card, base=created['revision'],
+         skeleton={**doc, 'html': '<iframe src="https://invalid.example"></iframe>'},
+         expected='INVALID_CARD')
+    assert call('get', id=card)['revision'] == created['revision']
+    call('review', skeleton={**doc, 'script': 'throw Error()'}, expected='INVALID_CARD')
+    call('review', skeleton={**doc, 'html': '<template><img src="/"></template>'}, expected='INVALID_CARD')
+    call('webMode', enabled=False)
+    call('action', id=card, actionId='up', expected='WEB_DISABLED')
+    call('webMode', enabled=True)
+    assert call('get', id=card)['state']['n'] == 2
     call('panel', verb='place', id=card, placement='feed')
     call('panel', verb='remove', id=card)
     assert call('get', id=card)['removed']
@@ -75,6 +89,38 @@ try:
     item = call('get', id=card)
     assert item['placement'] == 'feed' and not item['removed'] and item['state']['n'] == 2
     print('PASS web cards')
+finally:
+    if card:
+        call('remove', id=card)
+    call('webMode', enabled=previous)
+
+# A repeated edit must increase the actual computed size, or report a limit.
+clock = dict(doc, title='Clock', behavior=True, actions={}, initial={},
+             html='<output id="clock">--:--</output>',
+             script="""export default function attach(){
+                 const tick=()=>{document.getElementById('clock').textContent=new Date().toTimeString().slice(0,5)}
+                 tick();setInterval(tick,1000)
+             }""")
+card = None
+try:
+    call('webMode', enabled=True)
+    last_size = 0
+    for size in range(32, 145, 16):
+        clock['css'] = f'output{{display:inline-block;font: {size}px monospace;white-space:nowrap}}'
+        params = dict(id=card, base=revision) if card else {}
+        if size >= 128:
+            call('skeleton', skeleton=clock, expected='INVALID_CARD', **params)
+            assert call('get', id=card)['revision'] == revision
+            continue
+        result = call('skeleton', skeleton=clock, placement='page', open=True, **params)
+        card, revision = result['id'], result['revision']
+        item = call('get', id=card)
+        actual = int(item['review']['layout'][0][5].removesuffix('px'))
+        assert actual == size and actual > last_size
+        last_size = actual
+    call('skeleton', id=card, base=revision, skeleton=item['card'], expected='NO_CHANGE')
+    capture('larger-clock')
+    print('PASS clock size and overflow')
 finally:
     if card:
         call('remove', id=card)

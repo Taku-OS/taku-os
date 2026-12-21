@@ -94,7 +94,7 @@ public final class CardService extends Service {
                 "connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; "+
                 "frame-ancestors 'none'; sandbox allow-scripts allow-same-origin";
             String html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
-                "<link rel=stylesheet href=/tokens.css><link rel=stylesheet href=/card.css>"+
+                "<style>*,*::before,*::after{box-sizing:border-box}body{margin:0}input,select,textarea{max-width:100%}[hidden]{display:none!important}</style><link rel=stylesheet href=/tokens.css><link rel=stylesheet href=/card.css>"+
                 "<body><main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>";
             Map<String,String> headers = Map.of("Content-Security-Policy",csp,"Cache-Control","no-store",
                 "X-Content-Type-Options","nosniff","Permissions-Policy",
