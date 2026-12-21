@@ -17,11 +17,17 @@ object Demo {
                     "會場 Wi-Fi 不知道能不能走代理，週二下午先去試。")
                 repeat(duration) { j ->
                     val t = base+(min+j)*MIN
-                    lines += Line(t,t+55000,sample[j%sample.size],call)
+                    val tx = when {
+                        j == 0 -> title
+                        j == 9 && i==0 && min==602 -> "甘特圖明天中午前更新一下。"
+                        j < sample.size -> sample[j]
+                        else -> listOf("我先記下來。","好，那就這樣。","等一下再過一遍。","週二下午兩點。")[j%4]
+                    }
+                    lines += Line(t,t+55000,tx,call)
                 }
             }
             if (i%8 !in 2..3) {
-                talk(602,18,"站會，甘特圖明天中午前更新一下。")
+                talk(602,18,if (i==0) "站會，先對本週的進度" else "面板互動過一遍")
                 talk(688,12,"給合作方的 build 時程",i%3==0)
                 talk(820,25,if (i==0) "週三投資人 demo 流程" else "和設計對規範")
             }

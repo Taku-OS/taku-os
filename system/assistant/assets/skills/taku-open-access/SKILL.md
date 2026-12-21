@@ -251,3 +251,50 @@ Only trusted callers while interactive and unlocked. PERMISSION_DENIED or
 UNLOCK_REQUIRED throws SecurityException. Missing, rotated, active, malformed
 or unsupported paths and write modes throw FileNotFoundException. Release the
 descriptor and stop playback immediately at lock. An open descriptor is not revocable.
+
+### 隨記 local journal (optional org.agentos.suiji APK)
+
+Only use private results on an unlocked, interactive device at the owner's request.
+Do not log or export content. Root, system, shell and platform signatures have
+access. Like recording/transcript, a general App Permission Center control grant
+does not authorize private speech. Missing provider means the separate APK isn't installed.
+
+```sh
+J=content://org.agentos.suiji
+content call --uri "$J" --method help
+content call --uri "$J" --method status
+content call --uri "$J" --method sync
+content call --uri "$J" --method days
+content call --uri "$J" --method day --arg '{"date":"2026-12-21","offset":0}'
+content call --uri "$J" --method lines --arg '{"date":"2026-12-21","start":1797822000000,"offset":0}'
+content call --uri "$J" --method search --arg '{"q":"甘特 圖"}'
+am start -n org.agentos.suiji/.MainActivity
+content call --uri "$J" --method open --arg '{"screen":"script","date":"2026-12-21","start":1797822000000,"index":0}'
+content call --uri "$J" --method play --arg '{"index":0,"silent":true}'
+content call --uri "$J" --method pausePlayback
+content call --uri "$J" --method closePlayback
+```
+
+Read Bundle.result as JSON, ok with result or false with code. Dates default
+to today in local time. sync merges the last 24 hours of retained speech.
+days lists stored dates newest first. day returns count, spokenMs, gaps
+and talks including fragments, title, gist (empty for extracts), citations
+(zero-based line indices), call and start/end Unix ms. Pass the actual talk
+start to lines for text and segmentId when known. day and lines offset is
+zero-based, 100 items per page. search returns up to 30 newest hits including
+fragments. status exposes engine state, rms, stored bytes, retention, foreground
+screen, appearance, counts and player state. No speaker identity, guaranteed
+transcription, or independent capture switches for calls and lock are available.
+
+open queues day, month, sheet, search (optional q), note or script in the
+foreground app. Omitting start selects the latest card or fragment. play
+uses the current script's zero-based index. Always set silent true in tests.
+Omitting silent permits audible playback. Audio requires a sealed segment
+from today and engine 5. The engine can rotate it sooner. With the owner's
+authorization, use start, pause, resume or stop without arguments. start
+opens engine consent and returns current state. Check status again after
+confirmation. Pause and resume are asynchronous. Stop affects shared capture.
+
+Errors include PERMISSION_DENIED, UNLOCK_REQUIRED, UNAVAILABLE, INVALID_ARGUMENT,
+UNSUPPORTED_OPERATION, FOREGROUND_REQUIRED, LINE_REQUIRED, NOT_FOUND and engine
+errors. REQUESTED means queued, check status for actual playback or screen.

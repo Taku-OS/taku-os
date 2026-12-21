@@ -14,7 +14,8 @@ const val WRAP = -2
 fun LocalDate.short() = "$monthValue/$dayOfMonth"
 fun LocalDate.week() = "一二三四五六日"[dayOfWeek.value-1]
 fun duration(ms: Long): String {
-    val m = (ms / MIN).coerceAtLeast(1)
+    if (ms<=0) return "0 分鐘"
+    val m = ((ms+MIN/2) / MIN).coerceAtLeast(1)
     return if (m < 60) "$m 分鐘" else "${m/60} 小時 ${m%60} 分"
 }
 

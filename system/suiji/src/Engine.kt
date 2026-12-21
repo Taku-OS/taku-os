@@ -13,7 +13,7 @@ import java.util.concurrent.Executors
 const val AUDIO = "content://org.agentos.audio.open-access"
 fun Context.unlocked() = !getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
     getSystemService(PowerManager::class.java).isInteractive
-fun Context.store() = Store(filesDir.resolve(if (Demo.enabled) "demo" else "journal"))
+fun Context.store() = Store(filesDir.resolve(if (Demo.enabled) "preview" else "journal"))
 val worker = Executors.newSingleThreadExecutor()
 class Failure(val code: String) : Exception()
 
@@ -71,7 +71,8 @@ class Engine(private val context: Context) {
             return@synchronized
         }
         val now = System.currentTimeMillis()
-        val start = if (full) now-DAY else maxOf(now-DAY,prefs.getLong("last",0)-15*MIN)
+        val last = prefs.getLong("last",0)
+        val start = if (full || last>now) now-DAY else maxOf(now-DAY,last-15*MIN)
         val segments = mutableListOf<Segment>()
         var until = now
         while (until > start) {

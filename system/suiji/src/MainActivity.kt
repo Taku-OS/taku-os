@@ -22,10 +22,10 @@ class MainActivity : Views() {
     var request = 0
     var active = false
     var unavailable = false
+    val lineViews = mutableListOf<View>()
     var selected: Talk? = null
     var cited = emptyList<Int>()
     var query = ""
-    var scrollY = 0
     var scroll: ScrollView? = null
     var months = 2
     val today get() = date == LocalDate.now()
@@ -39,6 +39,7 @@ class MainActivity : Views() {
         window.insetsController?.setSystemBarsAppearance(if (dark) 0 else WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
         root.setBackgroundColor(canvas)
+        root.addView(label("隨記", TakuText.TITLE_24,sub).apply { gravity=Gravity.CENTER })
         root.setOnApplyWindowInsetsListener { v,i ->
             val bars = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
             v.setPadding(bars.left,bars.top,bars.right,bars.bottom)
@@ -48,7 +49,6 @@ class MainActivity : Views() {
         saved?.let {
             date = LocalDate.parse(it.getString("day"))
             screen = it.getString("screen") ?: "loading"
-            query = it.getString("q").orEmpty()
             restoreStart = it.getLong("start",-1)
         }
     }
@@ -64,11 +64,13 @@ class MainActivity : Views() {
     override fun onResume() {
         super.onResume()
         active = true
+        JournalProvider.host = java.lang.ref.WeakReference(this)
         if (!unlocked()) { finish(); return }
         refresh(true)
     }
     override fun onPause() {
         active = false
+        JournalProvider.host.clear()
         request++
         main.removeCallbacksAndMessages(null)
         player.stop()
@@ -99,6 +101,7 @@ class MainActivity : Views() {
                         intent.removeExtra("screen")
                         if (screen == "past") date = date.minusDays(5)
                         if (screen == "search") query = "甘特 圖"
+                        if (screen == "script") cited=listOf(2,3)
                     }
                     when {
                         screen == "first" && (!state.enabled || Demo.enabled) -> first()
@@ -146,9 +149,13 @@ class MainActivity : Views() {
 
     fun page(name: String, content: View, scrolling: Boolean = true) {
         request++
+        window.insetsController?.hide(WindowInsets.Type.ime())
         player.stop()
         root.removeAllViews()
         JournalProvider.screen = name
+        JournalProvider.dark = dark
+        JournalProvider.count = journal.cards.size
+        JournalProvider.lines = selected?.lines?.size ?: 0
         val transition = name != screen
         screen = name
         scroll = if (scrolling) ScrollView(this).apply {

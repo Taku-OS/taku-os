@@ -85,6 +85,8 @@ fun MainActivity.day(week: List<Journal>) {
         state.paused -> "已暫停，這段時間不會有紀錄"
         !state.recording -> state.label
         state.call -> "正在聽通話"
+        d.lines.isNotEmpty() && now-d.lines.last().end >= MIN ->
+            "正在聽，最近 ${(now-d.lines.last().end)/MIN} 分鐘沒有新逐字稿"
         else -> "正在聽環境音"
     },TakuText.BODY_14,sub).apply { pad(0,3) },type="now",call=state.call)
     var previous = Long.MAX_VALUE
@@ -117,7 +119,15 @@ fun MainActivity.day(week: List<Journal>) {
     }
     val fragments = d.talks.filter { it.fragment }
     if (fragments.isNotEmpty()) line(hint("零散片段 ${fragments.size} 段").apply {
-        tap { selected=fragments.last(); cited=emptyList(); detail(true) }
+        tap {
+            val menu = col().apply { pad(16,8); put(bar()) }
+            for (fragment in fragments.asReversed()) menu.put(label(fragment.note.title,TakuText.BODY_16).apply {
+                round(paper,16)
+                pad(16)
+                tap { selected=fragment; cited=emptyList(); detail(true) }
+            },top=8)
+            page("fragments",menu)
+        }
     })
     d.first?.let { line(label("${it.hm()} 開始聽",TakuText.BODY_12,sub).apply { pad(0,5) }) }
     page("day",body)
@@ -153,7 +163,7 @@ fun MainActivity.month() {
                     put(col().apply {
                         put(matrix(d,now,true))
                         val recap = if (d.first==null) "沒有紀錄" else if (d.cards.isEmpty()) "整天沒有對話"
-                            else d.cards.joinToString("、") { it.note.title }
+                            else d.cards.joinToString("、") { it.note.title.substringAfter("　") }
                         put(label(recap,TakuText.BODY_12,sub).apply { maxLines=1; ellipsize=TextUtils.TruncateAt.END },top=8)
                     },0,WRAP,1f)
                     put(label(if (d.cards.isEmpty()) "" else d.cards.size.toString(),TakuText.EMPHASIS_14,sub).apply {

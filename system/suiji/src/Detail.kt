@@ -11,6 +11,7 @@ import org.agentos.design.*
 
 fun MainActivity.detail(script: Boolean) {
     val talk = selected ?: return
+    lineViews.clear()
     val body = col().apply {
         pad(16,8)
         put(bar())
@@ -54,6 +55,7 @@ fun MainActivity.detail(script: Boolean) {
                 }
                 put(label(l.start.hm(),TakuText.EMPHASIS_14,colors.labelsQuaternary),52,24)
                 put(label(l.text,TakuText.BODY_16_24),0,WRAP,1f)
+                lineViews.add(this)
                 tap { player.play(l,this,i in cited) }
             })
         }
@@ -138,6 +140,8 @@ fun MainActivity.search() {
 }
 
 class Playback(private val host: MainActivity) {
+    var silentOnce = false
+    fun pause() { current?.let { if (it.isPlaying) it.pause() } }
     private var current: MediaPlayer? = null
     private var bar: View? = null
     private var restore: (() -> Unit)? = null
@@ -156,6 +160,8 @@ class Playback(private val host: MainActivity) {
 
     fun play(line: Line, view: LinearLayout, cited: Boolean) = with(host) {
         stop()
+        val silent = silentOnce
+        silentOnce=false
         val segment = journal.segment(line)
         if (segment==null || Demo.enabled) {
             message(if (!today) "原音已過保留期，只剩文字。" else "原音尚未儲存或已移除。")
@@ -173,6 +179,7 @@ class Playback(private val host: MainActivity) {
                     val offset = line.start-segment.start
                     val limit = line.end-segment.start
                     try {
+                        if (silent) p.setVolume(0f,0f)
                         p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                         p.setDataSource(it.fileDescriptor)
@@ -217,6 +224,7 @@ class Playback(private val host: MainActivity) {
                                 if (!unlocked() || p.currentPosition>=limit) { stop(); return }
                                 JournalProvider.position=p.currentPosition
                                 JournalProvider.playing=p.isPlaying
+                                toggle.text=if (p.isPlaying) "暫停" else "繼續"
                                 elapsed.text="${line.start.hm()}　${(p.currentPosition-offset).coerceAtLeast(0)/1000} / ${(limit-offset)/1000} s"
                                 main.postDelayed({ tick() },50)
                             }

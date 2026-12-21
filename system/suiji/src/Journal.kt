@@ -23,7 +23,7 @@ object Extracts : Writer {
     override fun write(lines: List<Line>): Note {
         val words = lines.firstOrNull { it.text.count(Char::isLetterOrDigit) >= 4 } ?: lines.first()
         val range = "${lines.first().start.hm()}–${lines.last().end.hm()}"
-        val excerpts = lines.indices.sortedByDescending { lines[it].text.length }.take(3).sorted()
+        val excerpts = lines.indices.distinctBy { lines[it].text.trim() }.sortedByDescending { lines[it].text.length }.take(3).sorted()
         return Note("$range　${words.text.trim().take(16)}", "", excerpts.map { listOf(it) })
     }
 }

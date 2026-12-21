@@ -49,10 +49,50 @@ class JournalProvider : ContentProvider() {
         require(offset >= 0)
         val date = args.optString("date").takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) } ?: LocalDate.now()
         return when (method) {
-            "help" -> "status, sync, days, day(date,offset), lines(date,start,offset), search(q), start, pause, resume, stop"
+            "help" -> "status, sync, days, day(date,offset), lines(date,start,offset), search(q), start, pause, resume, stop, open, play, pausePlayback, closePlayback"
+            "open", "play", "pausePlayback", "closePlayback" -> {
+                val activity = host.get() ?: throw Failure("FOREGROUND_REQUIRED")
+                val name = args.optString("screen","day")
+                val i = args.optInt("index",0)
+                val silent = args.optBoolean("silent")
+                val start = args.optLong("start",-1)
+                val q = args.optString("q")
+                require(name in listOf("day","month","search","sheet","note","script") && i>=0)
+                val talk = if (method=="open" && name in listOf("note","script")) {
+                    val day = db.read(date)
+                    (if (start<0) day.cards.lastOrNull() ?: day.talks.lastOrNull() else day.talks.find { it.start==start })
+                        ?: throw Failure("NOT_FOUND")
+                } else null
+                if (method=="play" && (screen!="script" || i>=lines)) throw Failure("LINE_REQUIRED")
+                activity.runOnUiThread {
+                    if (!activity.active || !ctx.unlocked()) return@runOnUiThread
+                    with(activity) {
+                        when (method) {
+                            "open" -> {
+                                sheet?.dismiss()
+                                selected=talk
+                                cited=if (name=="script") listOf(i) else emptyList()
+                                when (name) {
+                                    "search" -> { query=q; search() }
+                                    "month" -> month()
+                                    else -> loadDay(date,name)
+                                }
+                            }
+                            "play" -> lineViews.getOrNull(i)?.let { if (screen=="script") {
+                                player.silentOnce=silent
+                                it.performClick()
+                            } }
+                            "pausePlayback" -> player.pause()
+                            "closePlayback" -> player.stop()
+                        }
+                    }
+                }
+                "REQUESTED"
+            }
             "status","start","pause","resume","stop" -> {
                 val s = engine.status(method)
                 JSONObject().put("enabled",s.enabled).put("paused",s.paused).put("recording",s.recording)
+                    .put("dark",dark).put("cards",count).put("lineCount",lines).put("days",db.days().size)
                     .put("call",s.call).put("rms",s.rms).put("bytes",db.bytes()).put("audioHours",24)
                     .put("textRetention","indefinite").put("screen",screen).put("playing",playing).put("positionMs",position)
             }
@@ -86,6 +126,10 @@ class JournalProvider : ContentProvider() {
     }
 
     companion object {
+        @Volatile var host = java.lang.ref.WeakReference<MainActivity>(null)
+        @Volatile var dark = false
+        @Volatile var count = 0
+        @Volatile var lines = 0
         @Volatile var screen = "closed"
         @Volatile var playing = false
         @Volatile var position = 0
