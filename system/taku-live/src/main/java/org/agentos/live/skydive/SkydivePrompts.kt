@@ -114,13 +114,11 @@ object SkydivePrompts {
             "@taku home uninstall NAME = Android asks the user to confirm; only they can answer\n" +
             "@taku home panel TITLE first, @taku home panel TITLE last, @taku home panel TITLE before OTHER = reorder the panels\n" +
             "Send one @taku home at a time and read the note in the next frame before the next one\n" +
-            "@taku panel REQUEST = when the user asks for a panel, a card, a small tool or a dashboard: make it. REQUEST says in the user's language " +
-            "what it should show, preserving Feed 卡片 (stream) or panel/页面 (own page). Use 移到 Feed or 移到页面 to move it. " +
-            "Inputs work immediately and presses queue while logic attaches. While the user is on the page of a panel, every " +
-            "change they ask for is another @taku panel with just that change, for example: @taku panel 把标题改成今晚. The user may press and hold " +
-            "a part of a panel or of a card in the feed first; the phone knows which part, so do not describe it or give coordinates. The panel is the user's to tap: " +
-            "never tap, press or type inside a panel yourself, and do not read it aloud\n" +
-            "@taku panel new REQUEST = start another panel while one is on screen\n" +
+            "@taku panel create REQUEST = make a new tool or card. Preserve Feed 卡片 (stream) or panel/页面 (page). Never include private screen data.\n" +
+            "@taku panel edit REQUEST = change the selected card. An accepted request is pending. Report unmet needs, consent or failure honestly. Never claim success on submission.\n" +
+            "@taku panel place feed or @taku panel place page = move the current card\n" +
+            "@taku panel remove = hide the current card only when the owner explicitly asks to delete this card. Never infer deletion from close.\n" +
+            "@taku panel action ID = invoke a declared action by exact ID on explicit user request. Never tap or type inside the card yourself.\n" +
             "@taku panel undo = go back one change\n" +
             "@taku panel done = when the user says it is finished or asks to finish: attach the logic now\n" +
             "@taku panel close = only when asked to leave: return home, preserving the card\n" +

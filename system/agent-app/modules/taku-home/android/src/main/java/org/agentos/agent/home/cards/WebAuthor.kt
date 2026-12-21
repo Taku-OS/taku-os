@@ -1,0 +1,110 @@
+package org.agentos.agent.home.cards
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import org.agentos.agent.home.feed.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/** Model inputs are author instructions and source schemas. Never include observations, runtime state or screenshots. */
+internal class WebAuthor(
+  private val web: WebCards,
+  private val fast: () -> CardModel,
+  private val heavy: () -> List<CardModel>,
+  private val scope: CoroutineScope,
+  private val notify: (String,String) -> Unit,
+) {
+  private val jobs = ConcurrentHashMap<String, Job>()
+
+  @Synchronized fun request(prompt: String, target: String?, destination: CardPlacement?): JSONObject {
+    val id = target ?: "live."+UUID.randomUUID().toString().take(12)
+    val old = web.get(id)
+    if (target != null && old == null) throw FeedException("NOT_FOUND","没有这个卡片")
+    val base = old?.getString("revision")
+    val place = destination?.wire ?: old?.getString("placement") ?: "feed"
+    val receipt = UUID.randomUUID().toString()
+    val result = JSONObject().put("id",id).put("requestId",receipt).put("status","accepted")
+      .put("created",old == null).put("placement",place)
+    web.progress(id,result)
+    jobs.remove(id)?.cancel()
+    val job = scope.launch(start = CoroutineStart.LAZY) {
+      var published: String? = null
+      fun report(status: String, reason: String) {
+        val update = JSONObject(result.toString()).put("status",status).put("reason",reason)
+          .put("revision",published ?: base).put("unmet",web.get(id)?.optJSONObject("card")?.optJSONArray("unmet") ?: JSONArray())
+        web.progress(id,update)
+        notify(id,reason)
+      }
+      try {
+        val previous = old?.getJSONObject("card")
+        val input = if (previous == null) prompt else "$prompt\nEdit this author file. Keep unrelated controls and keys.\n$previous"
+        val doc = parse(fast().write(AUTHOR,input))
+        ensureActive()
+        WebCards.validate(doc)
+        if (previous != null && listOf("html","css","presentation","actions","needs").all { previous.optString(it) == doc.optString(it) }) {
+          report("unchanged","布局和功能没有变化，已保留原版")
+          return@launch
+        }
+        val needsLogic = WebCards.needsLogic(doc)
+        suspend fun attach() {
+          for (model in heavy()) {
+            try {
+              val code = parse(model.write(LOGIC,"$prompt\n$doc"))
+              ensureActive()
+              val script = code.getString("script")
+              require(script.isNotBlank() && script.length <= 48000)
+              doc.put("script",script)
+              code.optJSONArray("unmet")?.let { missing ->
+                repeat(missing.length()) { doc.getJSONArray("unmet").put(missing.get(it)) }
+              }
+              return
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { ensureActive() }
+          }
+          throw FeedException("ATTACH_FAILED","未能连接操作，请重试")
+        }
+        // Keep the old working document on screen throughout an edit.
+        if (old != null && needsLogic) attach()
+        ensureActive()
+        val mutation = JSONObject().put("id",id).put("placement",place).put("base",base).put("skeleton",doc)
+        val applied = web.call("feed/skeleton",mutation,create = old == null)
+        published = applied.getString("revision")
+        if (place == "page") web.reveal(id)
+        if (old == null && needsLogic) {
+          report("attaching","已显示布局，正在连接操作")
+          attach()
+          ensureActive()
+          web.call("feed/hydrate",JSONObject().put("id",id).put("base",published)
+            .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")))
+        }
+        val unmet = doc.getJSONArray("unmet")
+        report("submitted",if (unmet.length() > 0) "未能满足：$unmet" else "已提交显示，等待卡片确认")
+      } catch (cancel: CancellationException) { throw cancel }
+      catch (failure: Exception) {
+        val reason = (failure as? FeedException)?.message ?: "生成内容无法验证，请重试"
+        published?.let { web.signal(id,it,JSONObject().put("event","failure").put("reason",reason)) }
+        report("failed",reason)
+      }
+    }
+    jobs[id] = job
+    job.invokeOnCompletion { jobs.remove(id,job) }
+    job.start()
+    return result
+  }
+
+  private fun parse(text: String) = JSONObject(text.trim().removePrefix("```json").removePrefix("```").removeSuffix("```"))
+  companion object {
+    private const val DESIGN = """One clear focal point, confident size hierarchy, one chromatic accent, contrast, spacious 44px targets, no duplicate title. Adapt to narrow 340px screens. Use Chinese unless asked otherwise. Never invent facts. Only local DOM, no network, forms submission, images, imports, inline handlers or external assets."""
+    private const val AUTHOR = """Write a concise mobile card as one JSON object only:
+{"format":"taku-web-1","title":"...","height":370,"html":"...","css":"...","initial":{},"actions":{},"needs":{},"regions":{},"unmet":[]}
+HTML fragment inside main. Headings, div, span, output, lists, progress, canvas, label, input, select, textarea, button. Use CSS. No script tags. Body margin 0. Allow 52px height for host footer. Bind inputs by name matching initial keys. Every button type=button name=ID declares actions[ID]={label,capability,args}. Capability script for local behavior (second model attaches), open-app args {package} for a real app launch (Meituan com.sankuai.meituan), open-url args {url} for fixed https only, assistant args {prompt} for delegated draft. Never substitute local state for effects.
+Declare needs by alias, each {source,mode,args:{}}. sensor.heading stream value={degrees,accuracy} magnetic north, usage.apps watch value={apps:[{label,foregroundMs}]} today lower bound. For lists or custom formatting only add presentation string module calling present((data,root)=>{...}) once. data[alias] is {status,value,observedAt,source}. Handle null, sort usage descending and show seconds for <1min. Use textContent only for untrusted values. No handlers in presentation. Show waiting text before data. Otherwise omit presentation. No script field. For every unsupported request add {request,reason} to unmet. """ + DESIGN
+    private const val LOGIC = """Return only JSON {script,unmet:[]}. script is JS module 'export default async function attach(taku){...}' to add behavior to the provided existing DOM. Never replace, move or relabel elements on attach. Register every script action with taku.actions.on('ID',async ({values,at})=>{...}). No DOM listeners. const {values,version}=await taku.state.get(); await taku.state.set({key:value},version) merges and returns {values,version}. Re-read before updates. Named inputs are saved automatically. Persist timer deadline as epoch ms and derive remaining via Date.now(), setInterval and textContent. Update running button label and disabled state. at is original press time. No unsupported side effects. """ + DESIGN
+  }
+}

@@ -2,6 +2,7 @@ package org.agentos.agent.home.assistant
 
 import android.content.Context
 import android.content.Intent
+import org.json.JSONObject
 import org.agentos.agent.home.cards.LiveCards
 import org.agentos.agent.home.feed.CardPlacement
 import org.agentos.agent.home.feed.FeedException
@@ -50,7 +51,34 @@ internal class TakuLivePanels(
     "Making the card in ${repo.card(id)?.placement?.wire}. Inputs work on arrival. Presses wait for logic. Wait for the user."
   }
 
+  private var removed: String? = null
+
+  fun operation(verb: String, value: String): String = guarded {
+    val id = when (verb) {
+      "create" -> null
+      "undo" -> removed ?: current() ?: throw SkydiveRejected(NONE)
+      else -> current() ?: throw SkydiveRejected(NONE)
+    }
+    val p = JSONObject().put("verb",verb).put("id",id)
+    when (verb) {
+      "create","edit" -> p.put("request",value)
+      "place" -> p.put("placement",value)
+      "action" -> p.put("actionId",value)
+    }
+    val response = cards.panel(p,FeedOrigin.GUI)
+    removed = if (verb == "remove") id else null
+    if (verb == "create" || verb == "edit") {
+      val next = response.getString("id")
+      shaped += next
+      if (repo.card(next)?.placement == CardPlacement.PAGE) open(next)
+    }
+    if (verb == "place" && value == "page" && id != null) open(id)
+    if (verb == "remove") open(HOME)
+    response.toString()
+  }
+
   fun undo(): String = guarded {
+    if (removed != null || current()?.let { repo.web.knows(it) } == true) return@guarded operation("undo","")
     val id = current() ?: throw SkydiveRejected(NONE)
     cards.undo(id, FeedOrigin.GUI)
     "The panel is back to how it was before."
@@ -64,6 +92,7 @@ internal class TakuLivePanels(
 
   fun done(): String = guarded {
     val id = current() ?: throw SkydiveRejected(NONE)
+    repo.web.get(id)?.let { return@guarded it.optJSONObject("status")?.toString() ?: "pending" }
     cards.settle(listOf(id), FeedOrigin.GUI)
     "Attaching any pending logic now."
   }

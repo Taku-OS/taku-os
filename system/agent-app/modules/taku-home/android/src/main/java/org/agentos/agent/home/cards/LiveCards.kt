@@ -37,6 +37,28 @@ internal class LiveCards(
   /** What became of a request, in words for whoever asked: the Live model relays them to the user. */
   @Volatile var listener: ((id: String, said: String) -> Unit)? = null
 
+  private val author by lazy { WebAuthor(repo.web,layoutModel,logicModels,scope) { id,text -> listener?.invoke(id,text) } }
+
+  fun panel(p: JSONObject,origin: FeedOrigin): JSONObject {
+    val verb = p.getString("verb")
+    val id = p.optString("id").ifBlank { null }
+    if (verb == "create" || verb == "edit") {
+      if ((verb == "create") != (id == null)) throw FeedException("INVALID_ARGUMENT","需要明确目标卡片")
+      if (p.has("base") && p.getString("base") != repo.web.get(id.orEmpty())?.optString("revision")) throw FeedException("CONFLICT","卡片已更改")
+      val placement = if (p.has("placement")) CardPlacement.entries.single { it.wire == p.getString("placement") } else null
+      return request(p.getString("request"),id,placement,null,origin)
+    }
+    if (id == null) throw FeedException("INVALID_ARGUMENT","需要明确目标卡片")
+    if (verb !in setOf("remove","place","undo","action")) throw FeedException("INVALID_ARGUMENT","未知操作")
+    if (repo.web.knows(id)) return repo.web.call("feed/$verb",p)
+    return when (verb) {
+      "remove" -> repo.remove(id,origin).also { stop(id) }
+      "place" -> repo.livePlace(id,CardPlacement.entries.single { it.wire == p.getString("placement") },origin)
+      "undo" -> undo(id,origin)
+      else -> throw FeedException("INVALID_ARGUMENT","请使用 feed/action")
+    }
+  }
+
   private val writing = HashMap<String, Job>()
   private val attaching = HashMap<String, Job>()
   private val settleOnArrival = mutableSetOf<String>()
@@ -50,6 +72,9 @@ internal class LiveCards(
    */
   fun request(prompt: String, id: String?, placement: CardPlacement?, selected: String?, origin: FeedOrigin): JSONObject {
     val request = prompt.trim().also { if (it.isEmpty() || it.length > MAX_PROMPT) throw FeedException("INVALID_ARGUMENT", "prompt must contain 1 to $MAX_PROMPT characters") }
+    if (repo.web.enabled && (id == null || repo.web.knows(id))) {
+      return author.request(request,id,placement ?: placementFor(request))
+    }
     val created = id == null
     val card = id ?: repo.liveBegin(request.take(TITLE), placement ?: placementFor(request) ?: CardPlacement.PAGE)
     val live = repo.liveAdopt(card)
