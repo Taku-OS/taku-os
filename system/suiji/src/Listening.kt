@@ -75,7 +75,7 @@ fun MainActivity.listening() {
     }
     val breaks = group("今天斷過的地方")
     val retention = group("保留")
-    retention.info("錄音","只播放今天的原音，由系統管理儲存","1 天")
+    retention.info("錄音","空間不足時系統先刪最早的原音，逐句顯示可否播放。")
     worker.execute {
         val d = db.read(LocalDate.now())
         val size = db.bytes()
@@ -99,8 +99,8 @@ fun MainActivity.listening() {
         addRow(TakuListRow(this@listening).apply {
             type=TakuListRowType.TOGGLE
             checked=cloud.enabled
-            setLabel("雲端標題與摘要")
-            setNote("新對話結束後，透過 OpenRouter 將逐字稿文字送至 Google 雲端模型撰寫標題與摘要，不傳錄音。關閉後只用手機上的原文摘錄。")
+            setLabel("雲端標題、摘要與逐字稿清理")
+            setNote("新對話結束後，透過 OpenRouter 將逐字稿文字送至 Google 雲端模型撰寫標題、摘要並清理逐字稿。這個開關只傳文字，不傳錄音。")
             tap {
                 val desired = checked
                 isEnabled=false
@@ -118,6 +118,44 @@ fun MainActivity.listening() {
                     }
                 }
             }
+        })
+        val corrections=Corrections(applicationContext)
+        val options=corrections.settings()
+        fun toggle(key: String, title: String, note: String) {
+            addRow(TakuListRow(this@listening).apply {
+                type=TakuListRowType.TOGGLE
+                checked=options.getBoolean(key)
+                isEnabled=key!="calls" || options.getBoolean("enabled")
+                setLabel(title)
+                setNote(note)
+                tap {
+                    val value=checked
+                    isEnabled=false
+                    worker.execute {
+                        val result=runCatching { corrections.settings(org.json.JSONObject().put(key,value)) }
+                        main.post {
+                            if (sheet===dialog && active) {
+                                if (result.isFailure) message("請先設定 OpenRouter 金鑰並確認設定")
+                                dialog.dismiss()
+                                loadDay(date,"sheet")
+                            }
+                        }
+                    }
+                }
+            })
+        }
+        toggle("enabled","雲端聽錄音校正（另計費）","將新對話的語音錄音（包括他人的聲音）透過 OpenRouter 傳給 Google。充電、熄屏、低溫及不限流量時使用金鑰。可能聽錯。預設校正通過後立即刪除該段原音。")
+        toggle("calls","也上傳通話錄音","包括通話對方的聲音，同樣傳給 OpenRouter 與 Google。請先取得同意。")
+        addRow(TakuListRow(this@listening).apply {
+            type=TakuListRowType.ACTION
+            setLabel("校正費用與原音保留")
+            val retention=when (options.getString("retention")) {
+                "immediate" -> "通過後立即刪除"
+                "days" -> "通過後保留 ${options.getInt("days")} 天"
+                else -> "保留至空間上限"
+            }
+            setNote("每天上限 ${options.getInt("dailyCapCents")} 美分 · $retention")
+            tap { correctionDialog(options) }
         })
         info("鎖屏時繼續聽",value="系統自動")
         info("通話時改收通話",value="系統自動")
@@ -149,4 +187,44 @@ fun MainActivity.listening() {
     body.animate().translationY(0f).setDuration(320).start()
     JournalProvider.screen="sheet"
     if (state.recording) level.sample()
+}
+
+private fun MainActivity.correctionDialog(state: org.json.JSONObject) {
+    fun number(key: String)=EditText(this).apply {
+        inputType=android.text.InputType.TYPE_CLASS_NUMBER
+        setText(state.getInt(key).toString())
+    }
+    val cap=number("dailyCapCents")
+    val days=number("days")
+    val keys=listOf("immediate","days","cap")
+    val rules=RadioGroup(this)
+    listOf("通過校正後立即刪除原音","通過校正後保留指定天數","保留至空間上限").forEachIndexed { i,name ->
+        rules.addView(RadioButton(this).apply { id=i+1; text=name })
+    }
+    rules.check(keys.indexOf(state.getString("retention"))+1)
+    val body=col().apply {
+        pad(20,10)
+        put(label("每天上限（1–10000 美分）",TakuText.BODY_14))
+        put(cap)
+        put(rules)
+        put(label("指定天數（1–3650）",TakuText.BODY_14))
+        put(days)
+        put(label("適用於所有已校正錄音。刪除後無法核對或重新轉寫。未校正或未通過的錄音只受系統空間上限限制。",TakuText.BODY_14))
+    }
+    android.app.AlertDialog.Builder(this).setTitle("校正費用與原音保留")
+        .setView(ScrollView(this).apply { addView(body) }).setNegativeButton("取消",null)
+        .setPositiveButton("儲存") { _,_ ->
+            val args=org.json.JSONObject().put("retention",keys[rules.checkedRadioButtonId-1])
+                .put("dailyCapCents",cap.text.toString().toIntOrNull() ?: 0).put("days",days.text.toString().toIntOrNull() ?: 0)
+            worker.execute {
+                val result=runCatching { Corrections(applicationContext).settings(args) }
+                main.post {
+                    if (active && unlocked()) {
+                        if (result.isFailure) message("無法儲存，請檢查金額和天數")
+                        sheet?.dismiss()
+                        loadDay(date,"sheet")
+                    }
+                }
+            }
+        }.show().window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
 }

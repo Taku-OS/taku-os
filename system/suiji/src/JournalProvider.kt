@@ -82,7 +82,19 @@ class JournalProvider : ContentProvider() {
         require(offset >= 0)
         val date = args.optString("date").takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) } ?: LocalDate.now()
         return when (method) {
-            "help" -> "status, sync, days, day(date,offset), lines(date,start,offset), search(q), start, pause, resume, stop, open, play, pausePlayback, closePlayback, key/save, key/remove, key/status, cloud(enabled)"
+            "help" -> "status, sync, days, day(date,offset), lines(date,start,offset), search(q), start, pause, resume, stop, open, play, pausePlayback, closePlayback, key/save, key/remove, key/status, cloud(enabled), correction(enabled,calls,retention,days,dailyCapCents)"
+            "correction" -> {
+                val result=Corrections(ctx).settings(args)
+                if (args.length()>0) host.get()?.let { activity ->
+                    activity.runOnUiThread {
+                        if (activity.active && activity.sheet!=null && ctx.unlocked()) {
+                            activity.sheet?.dismiss()
+                            activity.loadDay(activity.date,"sheet")
+                        }
+                    }
+                }
+                result
+            }
             "key/status", "key/save", "key/remove", "cloud" -> {
                 val cloud = Cloud(ctx)
                 if (method=="key/remove") cloud.remove()
@@ -109,6 +121,8 @@ class JournalProvider : ContentProvider() {
                 val silent = args.optBoolean("silent")
                 val start = args.optLong("start",-1)
                 val q = args.optString("q")
+                val layer=args.optString("layer","default")
+                require(layer in listOf("default","raw","cleaned","corrected"))
                 require(name in listOf("day","month","search","sheet","note","script") && i>=0)
                 val talk = if (method=="open" && name in listOf("note","script")) {
                     val day = db.read(date)
@@ -122,6 +136,7 @@ class JournalProvider : ContentProvider() {
                         when (method) {
                             "open" -> {
                                 sheet?.dismiss()
+                                requestedLayer=if (name=="script") layer else "default"
                                 selected=talk
                                 cited=if (name=="script") listOf(i) else emptyList()
                                 when (name) {
@@ -145,7 +160,7 @@ class JournalProvider : ContentProvider() {
                 val s = engine.status(method)
                 JSONObject().put("enabled",s.enabled).put("paused",s.paused).put("recording",s.recording)
                     .put("dark",dark).put("cards",count).put("lineCount",lines).put("days",db.days().size)
-                    .put("call",s.call).put("rms",s.rms).put("bytes",db.bytes()).put("audioHours",24)
+                    .put("call",s.call).put("rms",s.rms).put("bytes",db.bytes()).put("audioRetention",Corrections(ctx).settings())
                     .put("textRetention","indefinite").put("screen",screen).put("playing",playing).put("positionMs",position)
             }
             "sync" -> { engine.sync(true); db.days().size }
@@ -161,18 +176,23 @@ class JournalProvider : ContentProvider() {
                 })).put("count",d.cards.size).put("spokenMs",d.spoken)
             }
             "lines" -> {
+                if (!Demo.enabled) engine.refreshAudio(db,date)
                 val day = db.read(date)
                 val start = args.getLong("start")
                 val talk = day.talks.find { it.start == start } ?: throw Failure("NOT_FOUND")
                 JSONArray(talk.lines.drop(offset).take(100).map {
-                    JSONObject().put("text",it.text).put("start",it.start).put("end",it.end)
-                        .put("segmentId",day.segment(it)?.id ?: JSONObject.NULL)
+                    it.provenance()
                 })
             }
-            "search" -> JSONArray(db.search(args.getString("q")).map {
+            "search" -> {
+                val q=args.getString("q")
+                val hits=db.search(q)
+                if (!Demo.enabled) hits.map { it.date }.distinct().forEach { engine.refreshAudio(db,it) }
+                JSONArray(db.search(q).map {
                 JSONObject().put("date",it.date.toString()).put("start",it.talk.start).put("index",it.index)
-                    .put("text",it.talk.lines[it.index].text)
-            })
+                    .put("text",it.talk.lines[it.index].text).put("line",it.talk.lines[it.index].provenance())
+                })
+            }
             else -> throw Failure("UNSUPPORTED_OPERATION")
         }
     }
@@ -195,6 +215,19 @@ class JournalProvider : ContentProvider() {
 }
 
 fun Journal.segment(line: Line): Segment? {
-    if (date != LocalDate.now() || System.currentTimeMillis()-line.start >= DAY) return null
-    return segments.firstOrNull { it.call == line.call && line.start >= it.start && line.start < it.end }
+    val id=line.segmentId ?: return null
+    val offset=line.offsetMs ?: return null
+    if (line.audioState!="available") return null
+    return Segment(id,line.start-offset,line.end,line.call)
+}
+
+fun Line.provenance(): JSONObject {
+    fun layer(value: Derived?)=value?.json()?.put("start",start)?.put("end",end)
+        ?.put("segmentId",segmentId)?.put("offsetMs",offsetMs) ?: JSONObject.NULL
+    return JSONObject().put("id",id).put("text",text).put("start",start).put("end",end)
+        .put("source",if (call) "call" else "ambient").put("audioState",audioState)
+        .put("segmentId",segmentId ?: JSONObject.NULL).put("offsetMs",offsetMs ?: JSONObject.NULL)
+        .put("model",model ?: JSONObject.NULL).put("modelVersion",modelVersion ?: JSONObject.NULL)
+        .put("speech",speech).put("deviceMedia",media).put("modelMedia",modelMedia)
+        .put("cleaned",layer(cleaned)).put("corrected",layer(corrected))
 }

@@ -13,7 +13,7 @@ import java.util.concurrent.Executors
 const val AUDIO = "content://org.agentos.audio.open-access"
 fun Context.unlocked() = !getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
     getSystemService(PowerManager::class.java).isInteractive
-fun Context.store() = Store(filesDir.resolve(if (Demo.enabled) "preview" else "journal"), Cloud(applicationContext).summaries)
+fun Context.store() = Store(filesDir.resolve(if (Demo.enabled) "preview" else "journal"), Cloud(applicationContext).summaries, Cloud(applicationContext).layers)
 val worker = Executors.newSingleThreadExecutor()
 class Failure(val code: String) : Exception()
 
@@ -60,8 +60,24 @@ class Engine(private val context: Context) {
         val array = page.getJSONArray("utterances")
         repeat(array.length()) {
             val u = array.getJSONObject(it)
-            lines.add(Line(u.getLong("start"),u.getLong("end"),u.getString("text"),u.getString("source")=="call"))
+            lines.add(Line(u.getLong("start"),u.getLong("end"),u.getString("text"),u.getString("source")=="call",
+                u.opt("segmentId") as? String,(u.opt("offsetMs") as? Number)?.toLong(),
+                u.opt("model") as? String,u.opt("modelVersion") as? String,
+                u.optString("audioState","unknown"),u.optBoolean("speech"),u.optBoolean("media")))
         }
+    }
+
+    fun refreshAudio(db: Store, date: LocalDate) = synchronized(lock) {
+        val day=db.readRaw(date)
+        val current=mutableMapOf<String,String>()
+        day.lines.filter { it.audioState!="deleted" }.mapNotNull { it.segmentId }.distinct().chunked(200).forEach { ids ->
+            val state=request("audioState",JSONObject().put("ids",org.json.JSONArray(ids)))
+            for (id in ids) current[id]=state.getString(id)
+        }
+        val changes=day.lines.mapNotNull { l ->
+            current[l.segmentId]?.takeIf { it!=l.audioState }?.let { l.copy(audioState=it) }
+        }
+        if (changes.isNotEmpty()) db.save(Journal(date,changes))
     }
 
     fun sync(full: Boolean = false) = synchronized(lock) {
@@ -81,7 +97,7 @@ class Engine(private val context: Context) {
             repeat(rows.length()) {
                 val r = rows.getJSONObject(it)
                 val at = r.getLong("startedAt")
-                segments += Segment(r.getString("segmentId"),at,at+r.getLong("durationMs"),r.getString("source")=="call")
+                segments += Segment(r.getString("segmentId"),at,at+r.getLong("durationMs"),r.getString("source")=="call",r.optBoolean("speech"))
             }
             if (rows.length() < 100) break
             until = segments.last().start

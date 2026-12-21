@@ -24,6 +24,7 @@ class MainActivity : Views() {
     var unavailable = false
     val lineViews = mutableListOf<View>()
     var selected: Talk? = null
+    var requestedLayer="default"
     var cited = emptyList<Int>()
     var query = ""
     var scroll: ScrollView? = null
@@ -121,6 +122,7 @@ class MainActivity : Views() {
         val y = if (screen=="day" && date==target) scroll?.scrollY ?: 0 else 0
         worker.execute {
             val read = runCatching {
+                if (!Demo.enabled) runCatching { engine.refreshAudio(db,target) }
                 val monday = target.minusDays(target.dayOfWeek.value-1L)
                 val week = (0..6).map { db.read(monday.plusDays(it.toLong())) }
                 week.forEach { it.cards }
@@ -136,7 +138,8 @@ class MainActivity : Views() {
                         ?: if (Demo.enabled) journal.cards.lastOrNull() else null
                     if (talk != null) {
                         selected = talk
-                        detail(next=="script")
+                        detail(next=="script",requestedLayer=="raw")
+                        requestedLayer="default"
                         return@post
                     }
                 }
@@ -208,7 +211,7 @@ class MainActivity : Views() {
             setPadding(dp(24),0,dp(24),dp(110))
             put(label("讓手機幫你記住每天說過的話",TakuText.TITLE_28))
             put(label("開始後，手機會一直聽周圍的聲音，通話時改收通話。每段對話結束，時間線上就多一段。",TakuText.BODY_16_24,sub),top=16)
-            put(label("錄音只存在這支手機，隨記只播放今天的原音，文字留下。通知列隨時可以暫停。請先確認身邊的人都同意。",TakuText.BODY_16_24,sub),top=12)
+            put(label("錄音只存在這支手機，只要原音仍保留，就能從逐字稿核對。通知列隨時可以暫停。請先確認身邊的人都同意。",TakuText.BODY_16_24,sub),top=12)
             put(action("開始聽") { command("start") },h=52,top=24)
         },false)
     }

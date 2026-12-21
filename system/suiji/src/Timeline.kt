@@ -30,7 +30,6 @@ fun MainActivity.day(week: List<Journal>) {
             else -> "${cards.size} 段對話，說了 ${duration(d.spoken)}。"
         }
         put(label(summary + when {
-            !today && d.first!=null -> "原音已過保留期，只剩文字。"
             gaps.size==1 -> "中間斷過一次。"
             gaps.isNotEmpty() -> "中間斷過 ${gaps.size} 次。"
             else -> ""

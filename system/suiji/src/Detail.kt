@@ -9,7 +9,7 @@ import android.view.inputmethod.*
 import android.widget.*
 import org.agentos.design.*
 
-fun MainActivity.detail(script: Boolean) {
+fun MainActivity.detail(script: Boolean, showOriginal: Boolean=false) {
     val talk = selected ?: return
     lineViews.clear()
     val body = col().apply {
@@ -37,7 +37,7 @@ fun MainActivity.detail(script: Boolean) {
                 pad(18,8)
                 put(label(words,TakuText.BODY_16_24,sub))
                 put(label(refs.joinToString(" ") { talk.lines[it].start.hm() },TakuText.EMPHASIS_12,colors.labelsQuaternary),top=3)
-                tap { cited=refs; detail(true) }
+                tap { cited=refs; detail(true,true) }
             })
         }
         card.put(TakuDivider(this),top=8)
@@ -45,6 +45,14 @@ fun MainActivity.detail(script: Boolean) {
         body.put(hint("點一句要點，看它出自哪幾句話。"))
     } else {
         for ((i,l) in talk.lines.withIndex()) {
+            val copies=listOfNotNull(l.corrected,l.cleaned)
+            var layer=when {
+                copies.isEmpty() || showOriginal && i in cited -> -1
+                requestedLayer=="cleaned" && i in cited && l.cleaned!=null -> copies.lastIndex
+                else -> 0
+            }
+            var folded=l.background && i !in cited
+            val words=label(copies.getOrNull(layer)?.text ?: l.text,TakuText.BODY_16_24)
             card.put(row().apply {
                 pad(16,10)
                 gravity=Gravity.TOP
@@ -54,13 +62,44 @@ fun MainActivity.detail(script: Boolean) {
                     if (target==null) target=this
                 }
                 put(label(l.start.hm(),TakuText.EMPHASIS_14,colors.labelsQuaternary),52,24)
-                put(label(l.text,TakuText.BODY_16_24),0,WRAP,1f)
+                put(words,0,WRAP,1f)
                 lineViews.add(this)
                 tap { player.play(l,this,i in cited) }
             })
+            val audio=when (l.audioState) {
+                "deleted" -> "原音已删除，无法核对"
+                "available" -> "點文字播放原音"
+                "pending" -> "原音儲存中"
+                else -> "舊紀錄，無法確認原音"
+            }
+            val meta=label("",TakuText.BODY_12,sub).apply { pad(16,6) }
+            fun render() {
+                val value=copies.getOrNull(layer)
+                val name=when {
+                    value==null -> "原文"
+                    value.audioHash!=null -> "已校正"
+                    else -> "已清理"
+                }
+                val toggle=if (copies.isEmpty()) "" else if (value==null) " · 看處理結果" else " · 看原文"
+                val tag=when { l.media -> " · 手機播放中"; l.modelMedia -> " · 疑似背景媒體"; else -> "" }
+                lineViews[i].visibility=if (folded) View.GONE else View.VISIBLE
+                words.text=value?.text ?: l.text
+                meta.text=if (folded) "${l.start.hm()}$tag · 展開 · $audio" else "$name$toggle$tag · $audio"
+            }
+            render()
+            if (copies.isNotEmpty() || l.background) meta.tap {
+                if (folded) folded=false
+                else if (copies.isEmpty()) folded=true
+                else layer=if (layer<0) 0 else -1
+                render()
+            }
+            card.put(meta)
+            if (copies.size==2) card.put(label("查看文字清理版",TakuText.BODY_12,sub).apply {
+                pad(16,6)
+                tap { layer=1; render() }
+            })
         }
-        body.put(hint((if (today) "點一句播放那一段原音。" else "這段原音已過一天的保留期，只剩文字。")+
-            "逐字稿是手機自己轉的，可能有錯字，也分不出是誰說的。"))
+        body.put(hint("逐字稿和雲端校正可能有錯，也分不出是誰說的。請以原音為準。"))
         body.put(View(this),h=76)
     }
     page(if (script) "script" else "note",body)
@@ -119,9 +158,20 @@ fun MainActivity.search() {
                                 for (hit in results) put(col().apply {
                                     pad(16,14)
                                     val line = hit.talk.lines[hit.index]
-                                    put(label(line.text,TakuText.BODY_16_24))
+                                    val match=listOfNotNull(line.corrected,line.cleaned).firstOrNull { Keyword(q).matches(it.text) }
+                                    val display=when {
+                                        match==null -> line.text
+                                        match.audioHash!=null -> "已校正 · "+match.text
+                                        else -> "已清理 · "+match.text
+                                    }
+                                    put(label(display,TakuText.BODY_16_24))
                                     put(label("${hit.date.short()} ${line.start.hm()}　${hit.talk.note.title}",TakuText.BODY_12,sub),top=4)
                                     tap {
+                                        requestedLayer=when {
+                                            match==null -> "raw"
+                                            match.audioHash!=null -> "default"
+                                            else -> "cleaned"
+                                        }
                                         selected=hit.talk
                                         cited=listOf(hit.index)
                                         loadDay(hit.date,"script")
@@ -164,7 +214,7 @@ class Playback(private val host: MainActivity) {
         silentOnce=false
         val segment = journal.segment(line)
         if (segment==null || Demo.enabled) {
-            message(if (!today) "原音已過保留期，只剩文字。" else "原音尚未儲存或已移除。")
+            message(if (line.audioState=="deleted") "原音已删除，无法核对" else "原音尚未儲存或已移除。")
             return@with
         }
         val token = generation
