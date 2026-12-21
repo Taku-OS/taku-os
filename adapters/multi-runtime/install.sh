@@ -20,10 +20,17 @@ fi
 "$ADB" -s "$SERIAL" shell '
 set -e
 mkdir -p /data/local/agentos/bin /data/local/agentos/home /data/local/agentos/tmp
-rm -rf /data/local/agentos/runtimes
+# Other ACP deployments keep their executables and conversation state here.
+for name in bun claude dsh musl; do
+  rm -rf "/data/local/agentos/runtimes/$name"
+done
 tar -xzf /data/local/tmp/taku-runtimes-arm64.tar.gz -C /data/local/agentos
 rm -f /data/local/tmp/taku-runtimes-arm64.tar.gz
-chown -R root:root /data/local/agentos/runtimes /data/local/agentos/bin
+for name in bun claude dsh musl; do
+  chown -R root:root "/data/local/agentos/runtimes/$name"
+done
+chown root:root /data/local/agentos/bin/bun /data/local/agentos/bin/claude \
+  /data/local/agentos/bin/claude-acp /data/local/agentos/bin/dsh /data/local/agentos/bin/dsh-acp
 chmod 755 /data/local/agentos/bin/bun /data/local/agentos/bin/claude \
   /data/local/agentos/bin/claude-acp /data/local/agentos/bin/dsh /data/local/agentos/bin/dsh-acp
 echo "bun:    $(/data/local/agentos/bin/bun --version)"

@@ -38,6 +38,7 @@ internal class AcpAgentRuntime(
     private val runtimeHome: File = File("/data/local/agentos/runtimes", profile.id.replace(':', '_')),
     private val accountEnv: Map<String, String> = emptyMap(),
     private val serviceControls: (() -> Unit)? = null,
+    private val promptClockNanos: () -> Long = System::nanoTime,
     private val permissionHandler: ((threadId: String, turnId: String, params: JSONObject, mode: String) -> CompletableFuture<Boolean>)? = null,
 ) : AgentRuntime {
 
@@ -77,11 +78,14 @@ internal class AcpAgentRuntime(
         val permissionMode: String,
         val promptReply: CompletableFuture<JSONObject> = CompletableFuture(),
         @Volatile var stopping: Boolean = false,
+        @Volatile var progressed: Boolean = false,
         val messageItemId: String = "msg-${UUID.randomUUID()}",
         val reasoningItemId: String = "rsn-${UUID.randomUUID()}",
         var messageStarted: Boolean = false,
         var reasoningStarted: Boolean = false,
         val textBuffer: StringBuilder = StringBuilder(),
+        val toolTitles: MutableMap<String, String> = mutableMapOf(),
+        var pendingParagraph: Boolean = false,
     )
 
     private val activeTurns = ConcurrentHashMap<String, ActiveTurnContext>()
@@ -156,15 +160,16 @@ internal class AcpAgentRuntime(
         if (activeTurns.putIfAbsent(remoteSessionId, ctx) != null) throw IOException("THREAD_BUSY")
         try {
             val params = JSONObject().put("sessionId", remoteSessionId).put("prompt", prompt.blocks)
-            val result = rpcCall("session/prompt", params, PROMPT_TIMEOUT_MS, ctx.promptReply) {
+            val result = rpcCall("session/prompt", params, PROMPT_TIMEOUT_MS, ctx) {
                 emitTurnStarted(threadId, turnId)
                 val item = JSONObject().put("id", UUID.randomUUID().toString()).put("type", "userMessage")
                     .put("content", prompt.input)
                 emitEvent("item/completed", JSONObject().put("threadId", threadId).put("turnId", turnId).put("item", item))
             }
 
-            val outcome = TurnOutcome.fromStopReason(result.optString("stopReason"))
-            val finalText = ctx.textBuffer.toString().ifEmpty { result.optString("text") }
+            // A runtime can complete normally while a cancel is already in flight.
+            val outcome = if (ctx.stopping) TurnOutcome.STOPPED else TurnOutcome.fromStopReason(result.optString("stopReason"))
+            val finalText = ctx.textBuffer.toString().ifEmpty { if (ctx.stopping) "" else result.optString("text") }
             if (finalText.isNotEmpty() || ctx.messageStarted) {
                 if (!ctx.messageStarted) {
                     ctx.messageStarted = true
@@ -441,11 +446,18 @@ internal class AcpAgentRuntime(
     private fun handleSessionUpdate(params: JSONObject) {
         val sessionId = params.optString("sessionId")
         val ctx = activeTurns[sessionId] ?: return
+        if (ctx.stopping || ctx.promptReply.isDone) return
         val update = params.optJSONObject("update") ?: return
         when (update.optString("sessionUpdate")) {
             "agent_message_chunk" -> {
-                val delta = extractChunkText(update)
-                if (delta.isEmpty()) return
+                val chunk = extractChunkText(update)
+                if (chunk.isEmpty()) return
+                if (chunk.isNotBlank()) ctx.progressed = true
+                // A progress note and its post-tool answer are distinct text blocks.
+                val delta = if (ctx.pendingParagraph && ctx.textBuffer.isNotEmpty() &&
+                    !ctx.textBuffer.endsWith("\n") && !chunk.startsWith("\n")
+                ) "\n\n$chunk" else chunk
+                ctx.pendingParagraph = false
                 if (!ctx.messageStarted) {
                     ctx.messageStarted = true
                     emitEvent(
@@ -476,6 +488,7 @@ internal class AcpAgentRuntime(
             "agent_thought_chunk" -> {
                 val delta = extractChunkText(update)
                 if (delta.isEmpty()) return
+                if (delta.isNotBlank()) ctx.progressed = true
                 if (!ctx.reasoningStarted) {
                     ctx.reasoningStarted = true
                     emitEvent(
@@ -502,8 +515,12 @@ internal class AcpAgentRuntime(
                 )
             }
             "tool_call", "tool_call_update" -> {
+                ctx.progressed = true
                 val toolCallId = update.optString("toolCallId", "tool-${UUID.randomUUID()}")
-                val title = update.optString("title", update.optString("kind", "tool"))
+                val title = update.optString("title").takeIf { it.isNotBlank() }
+                    ?: ctx.toolTitles[toolCallId] ?: update.optString("kind", "tool")
+                ctx.toolTitles[toolCallId] = title
+                ctx.pendingParagraph = true
                 val status = update.optString("status", "in_progress")
                 val item = JSONObject()
                     .put("id", toolCallId)
@@ -534,6 +551,7 @@ internal class AcpAgentRuntime(
                 ctx == null || ctx.stopping || ctx.promptReply.isDone || once.isEmpty() -> null
                 ctx.permissionMode == "full" -> CompletableFuture.completedFuture(true)
                 ctx.permissionMode == "ask" -> runCatching {
+                    ctx.progressed = true
                     permissionHandler?.invoke(ctx.threadId, ctx.turnId, params, ctx.permissionMode)
                 }.getOrNull()
                 else -> null
@@ -637,11 +655,12 @@ internal class AcpAgentRuntime(
     @Throws(Exception::class)
     private fun rpcCall(
         method: String, params: JSONObject, timeoutMs: Long,
-        future: CompletableFuture<JSONObject> = CompletableFuture(),
+        prompt: ActiveTurnContext? = null,
         guard: () -> Unit = {},
         beforeWrite: () -> Unit = {},
     ): JSONObject {
         val id = nextId.getAndIncrement()
+        val future = prompt?.promptReply ?: CompletableFuture<JSONObject>()
         pending[id] = future
         try {
             synchronized(writeLock) {
@@ -652,16 +671,28 @@ internal class AcpAgentRuntime(
             // Only the broker queue owner waits for session/prompt. Let that same
             // thread drain controls, never the socket reader or another poller.
             val pump = serviceControls
-            if (method != "session/prompt" || pump == null) return future.get(timeoutMs, TimeUnit.MILLISECONDS)
-            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            val watchFirst = runtimeId == "acp:opencode" && profile.useMagpie
+            if (prompt == null || (pump == null && !watchFirst)) return future.get(timeoutMs, TimeUnit.MILLISECONDS)
+            val started = promptClockNanos()
+            val deadline = started + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
             val interval = TimeUnit.MILLISECONDS.toNanos(100)
             while (true) {
-                val remaining = deadline - System.nanoTime()
+                val now = promptClockNanos()
+                val remaining = deadline - now
                 if (remaining <= 0) throw java.util.concurrent.TimeoutException()
+                // OpenCode can stay alive while Magpie waits for an unreachable upstream.
+                // Once work starts, keep the normal budget for tools, approvals and streaming.
+                if (watchFirst && !prompt.progressed && now - started >= FIRST_PROGRESS_NANOS) {
+                    synchronized(writeLock) {
+                        if (!prompt.stopping && !prompt.progressed) {
+                            future.completeExceptionally(java.util.concurrent.TimeoutException())
+                        }
+                    }
+                }
                 try {
                     return future.get(minOf(remaining, interval), TimeUnit.NANOSECONDS)
                 } catch (_: java.util.concurrent.TimeoutException) {
-                    if (!future.isDone) pump()
+                    if (!future.isDone) pump?.invoke()
                 }
             }
         } catch (e: Exception) {
@@ -688,6 +719,7 @@ internal class AcpAgentRuntime(
         private const val HANDSHAKE_TIMEOUT_MS = 10_000L
         private const val SESSION_TIMEOUT_MS = 20_000L
         private const val PROMPT_TIMEOUT_MS = 15 * 60 * 1000L
+        private val FIRST_PROGRESS_NANOS = TimeUnit.SECONDS.toNanos(60)
         private const val MAX_LINE_CHARS = 8 * 1024 * 1024
     }
 }

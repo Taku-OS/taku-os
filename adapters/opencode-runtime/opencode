@@ -1,0 +1,30 @@
+#!/system/bin/sh
+# Local ACP for Taku development devices. Only the broker supplies the Magpie credential.
+set -eu
+umask 077
+bin=/data/local/agentos/runtimes/opencode-2.6.6
+export LD_LIBRARY_PATH="$bin/lib"
+export HOME=/data/local/agentos/runtimes/acp_opencode
+export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache" XDG_STATE_HOME="$HOME/state" TMPDIR="$HOME/tmp"
+export PATH=/system/bin:/system_ext/bin
+export OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_CLAUDE_CODE=1
+export OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_FILEWATCHER=1 OPENCODE_DISABLE_FFF=1
+export OPENCODE_FLAGS=-full_codemode
+case "${1-}" in
+  --version) exec "$bin/opencode" --version ;;
+  acp) [ "$#" -eq 1 ] || exit 64 ;;
+  *) exit 64 ;;
+esac
+# Direct credentials must never be forwarded to the local gateway.
+[ -z "${TAKU_RUNTIME_API_KEY-}" ] || exit 78
+[ "${OPENAI_BASE_URL-}" = http://127.0.0.1:3425/v1 ] && [ -n "${OPENAI_API_KEY-}" ] || exit 78
+OPENAI_MODEL=${OPENAI_MODEL:-group/route-assistant}
+case "$OPENAI_MODEL" in ''|*[!a-zA-Z0-9._/-]*) exit 78 ;; esac
+mkdir -p "$HOME" "$TMPDIR" "$XDG_STATE_HOME" "$HOME/work"
+cd "$HOME/work"
+export TAKU_OC_KEY="$OPENAI_API_KEY"
+unset ANTHROPIC_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_MODEL DEEPSEEK_API_KEY DEEPSEEK_BASE_URL OPENAI_API_KEY OPENAI_BASE_URL
+# Only the four authenticated phone RPCs may reach the broker. NativeBridge
+# checks the current turn and owns Ask / Read-only for the actual arguments.
+export OPENCODE_CONFIG_CONTENT='{"model":"taku/assistant","providers":{"taku":{"name":"Taku Magpie","env":["TAKU_OC_KEY"],"package":"@opencode/ai/providers/openai-compatible/responses","settings":{"baseURL":"http://127.0.0.1:3425/v1"},"models":{"assistant":{"name":"Assistant","modelID":"'"$OPENAI_MODEL"'"}}}},"policies":[{"action":"provider.use","resource":"*","effect":"deny"},{"action":"provider.use","resource":"taku","effect":"allow"}],"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"taku-phone_apps","resource":"*","effect":"allow"},{"action":"taku-phone_request_apps","resource":"*","effect":"allow"},{"action":"taku-phone_release_apps","resource":"*","effect":"allow"},{"action":"taku-phone_device_info","resource":"*","effect":"allow"}]}'
+exec "$bin/opencode" acp --log-level none 2>/dev/null

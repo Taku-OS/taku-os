@@ -12,7 +12,11 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -27,6 +31,10 @@ object MultiRuntimeHostTest {
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
         testAcpRuntimeWithMcpCallback()
+        testOpenCodeThreadSwitch()
+        testFirstProgress("acp:opencode", true)
+        testFirstProgress("acp:opencode", false)
+        testFirstProgress("acp:other", true)
         println("MultiRuntimeHostTest passed: prompt, history, permissions, control, outcomes, MCP / ACP loopback")
     }
 
@@ -198,14 +206,18 @@ object MultiRuntimeHostTest {
     private fun testMcpBridgeAuthAndTools() {
         val toolCalls = CopyOnWriteArrayList<JSONObject>()
         val bridge = TakuMcpBridge(
-            listenPort = 0,
             toolDefinitionsProvider = {
-                JSONArray().put(
-                    JSONObject()
-                        .put("name", "device_info")
-                        .put("description", "Read device model")
+                val phone = JSONArray().put(
+                    JSONObject().put("name", "device_info").put("description", "Read device model")
                         .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject())),
+                ).put(
+                    JSONObject().put("name", "apps")
+                        .put("parameters", JSONObject().put("type", "object")
+                            .put("properties", JSONObject().put("query", JSONObject().put("type", "string")))),
                 )
+                JSONArray().put(
+                    JSONObject().put("type", "namespace").put("name", "taku_phone").put("tools", phone),
+                ).put(JSONObject().put("name", "flat_tool"))
             },
             toolExecutor = { call ->
                 toolCalls.add(call)
@@ -219,8 +231,17 @@ object MultiRuntimeHostTest {
         )
         bridge.ensureStarted()
         try {
-            val url = URL("http://127.0.0.1:${bridge.port}/mcp")
+            TakuMcpBridge().use { other ->
+                other.ensureStarted()
+                check(bridge.port > 0 && other.port > 0 && other.port != bridge.port)
+            }
             val token = bridge.mintToken("thread-1", "turn-1", "acp:test")
+            val descriptor = bridge.serverDescriptor(token)
+            check(descriptor.getString("type") == "http")
+            val url = URL(descriptor.getString("url"))
+            check(url.host == "127.0.0.1" && url.port == bridge.port && url.path == "/mcp")
+            val header = descriptor.getJSONArray("headers").getJSONObject(0)
+            check(header.getString("name") == "Authorization" && header.getString("value") == "Bearer $token")
 
             // 1. Missing token -> 401
             val unauth = postJson(url, null, JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/list"))
@@ -230,11 +251,42 @@ object MultiRuntimeHostTest {
             val wrong = postJson(url, "Bearer wrong", JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/list"))
             check(wrong.first == 401) { "expected 401 with wrong token, got ${wrong.first}" }
 
+            val init = postJson(url, "Bearer $token", JSONObject().put("jsonrpc", "2.0").put("id", "init")
+                .put("method", "initialize").put("params", JSONObject().put("protocolVersion", "2025-06-18")))
+            check(init.first == 200)
+            val handshake = JSONObject(init.second)
+            check(handshake.getString("id") == "init")
+            check(handshake.getJSONObject("result").getString("protocolVersion") == "2025-06-18")
+            check(handshake.getJSONObject("result").getJSONObject("capabilities").has("tools"))
+            val initialized = postJson(url, "Bearer $token",
+                JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"))
+            check(initialized.first == 202 && initialized.second.isEmpty())
+
             // 3. Valid token -> tools/list
             val listed = postJson(url, "Bearer $token", JSONObject().put("jsonrpc", "2.0").put("id", 2).put("method", "tools/list"))
             check(listed.first == 200) { "expected 200, got ${listed.first}" }
             val tools = JSONObject(listed.second).getJSONObject("result").getJSONArray("tools")
-            check(tools.length() == 1 && tools.getJSONObject(0).getString("name") == "device_info")
+            check((0 until tools.length()).map { tools.getJSONObject(it).getString("name") } ==
+                listOf("device_info", "apps", "flat_tool"))
+            check(tools.getJSONObject(0).getString("description") == "Read device model")
+            check(tools.getJSONObject(1).getJSONObject("inputSchema").getJSONObject("properties")
+                .getJSONObject("query").getString("type") == "string")
+            check(toolCalls.isEmpty())
+
+            val openCode = bridge.mintToken("thread-oc", "turn-oc", "acp:opencode")
+            val ocList = postJson(url, "Bearer $openCode", JSONObject().put("jsonrpc", "2.0")
+                .put("id", 10).put("method", "tools/list"))
+            val ocTools = JSONObject(ocList.second).getJSONObject("result").getJSONArray("tools")
+            check((0 until ocTools.length()).map { ocTools.getJSONObject(it).getString("name") } ==
+                listOf("device_info", "apps"))
+            for ((binding, tool) in listOf(openCode to "flat_tool", token to "unknown_tool")) {
+                val denied = postJson(url, "Bearer $binding", JSONObject().put("jsonrpc", "2.0")
+                    .put("id", 11).put("method", "tools/call")
+                    .put("params", JSONObject().put("name", tool).put("arguments", JSONObject())))
+                check(JSONObject(denied.second).getJSONObject("error").getString("message") == "INVALID_TOOL_NAME")
+            }
+            check(toolCalls.isEmpty())
+            bridge.revokeToken(openCode)
 
             // 4. Valid token -> tools/call binds threadId & turnId
             val called = postJson(
@@ -248,6 +300,7 @@ object MultiRuntimeHostTest {
             )
             check(called.first == 200)
             check(toolCalls.size == 1)
+            check(toolCalls[0].getString("tool") == "device_info")
             check(toolCalls[0].getString("threadId") == "thread-1")
             check(toolCalls[0].getString("turnId") == "turn-1")
             val text = JSONObject(called.second).getJSONObject("result").getJSONArray("content").getJSONObject(0).getString("text")
@@ -267,7 +320,7 @@ object MultiRuntimeHostTest {
         val queued = java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
         val bridge = TakuMcpBridge(
             listenPort = 0,
-            toolDefinitionsProvider = { JSONArray() },
+            toolDefinitionsProvider = { JSONArray().put(JSONObject().put("name", "device_info")) },
             toolExecutor = { call ->
                 callbackTurns.add(call.getString("turnId"))
                 JSONObject()
@@ -290,6 +343,12 @@ object MultiRuntimeHostTest {
                     writer.write(obj.toString())
                     writer.write("\n")
                     writer.flush()
+                }
+                fun textUpdate(sid: String, text: String) {
+                    send(JSONObject().put("jsonrpc", "2.0").put("method", "session/update")
+                        .put("params", JSONObject().put("sessionId", sid).put("update", JSONObject()
+                            .put("sessionUpdate", "agent_message_chunk")
+                            .put("content", JSONObject().put("type", "text").put("text", text)))))
                 }
                 while (true) {
                     val line = reader.readLine() ?: break
@@ -348,6 +407,7 @@ object MultiRuntimeHostTest {
                                     ),
                                 ),
                             )
+                            textUpdate(sid, "Checking.")
                             // Emit tool call & invoke TakuMcpBridge over HTTP
                             send(
                                 JSONObject().put("jsonrpc", "2.0").put("method", "session/update").put(
@@ -370,7 +430,7 @@ object MultiRuntimeHostTest {
                                     "params",
                                     JSONObject().put("sessionId", sid).put(
                                         "update",
-                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "tc-1").put("title", "device_info").put("status", "completed"),
+                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "tc-1").put("status", "completed"),
                                     ),
                                 ),
                             )
@@ -395,8 +455,11 @@ object MultiRuntimeHostTest {
                             )
                             send(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("stopReason", "end_turn")))
                         }
-                        "session/cancel" -> send(JSONObject().put("id",delayedId)
-                            .put("result",JSONObject().put("stopReason","cancelled")))
+                        "session/cancel" -> {
+                            textUpdate("acp-sess-1", "late text")
+                            send(JSONObject().put("id", delayedId).put("result", JSONObject()
+                                .put("stopReason", "end_turn").put("text", "late reply")))
+                        }
                         "session/steer" -> send(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("accepted", true)))
                         "authenticate" -> send(JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", JSONObject().put("authenticated", true)))
                     }
@@ -442,7 +505,7 @@ object MultiRuntimeHostTest {
                 return runtime.runPrompt("thread-acp", sessionId, "turn-acp", AcpPrompt(input, input, emptyList()), mode)
             }
             val reply = run("Check device")
-            check(reply.outcome == TurnOutcome.DONE && reply.text == "Phone says: android-17-ok") { "unexpected reply: $reply" }
+            check(reply.outcome == TurnOutcome.DONE && reply.text == "Checking.\n\nPhone says: android-17-ok") { "unexpected reply: $reply" }
 
             check(callbackTurns.remove() == "turn-acp")
             val methods = events.map { it.getString("method") }
@@ -451,6 +514,11 @@ object MultiRuntimeHostTest {
             check("item/agentMessage/delta" in methods)
             check("item/completed" in methods)
             check("turn/completed" in methods)
+            check(events.any { event ->
+                val item = event.getJSONObject("params").optJSONObject("item")
+                event.optString("method") == "item/completed" && item?.optString("id") == "tc-1" &&
+                    item.optString("tool") == "device_info"
+            })
 
             for (reason in listOf("cancelled","failed","error","max_tokens")) {
                 val result = run(reason)
@@ -484,7 +552,9 @@ object MultiRuntimeHostTest {
             check(runCatching { runtime.steer("thread-acp", sessionId, "old-turn", extra) }.isFailure)
             check(runtime.steer("thread-acp", sessionId, "turn-acp", extra).optBoolean("accepted"))
             runtime.cancel("thread-acp",sessionId,"turn-acp")
-            check(waiting.get(3, java.util.concurrent.TimeUnit.SECONDS).outcome == TurnOutcome.STOPPED)
+            val stopped = waiting.get(3, java.util.concurrent.TimeUnit.SECONDS)
+            check(stopped.outcome == TurnOutcome.STOPPED && stopped.text.isEmpty())
+            check(events.none { "late text" in it.toString() })
             check(runtime.authMethods().length() == 1)
             val authRes = runtime.authenticate("oauth")
             check(authRes.optBoolean("authenticated"))
@@ -497,11 +567,164 @@ object MultiRuntimeHostTest {
         }
     }
 
+    private fun testOpenCodeThreadSwitch() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3000
+            val profile = RuntimeProfile("acp:opencode", "OpenCode", RuntimeProfile.TRANSPORT_ACP_TCP,
+                endpoint = "127.0.0.1:${server.localPort}", useMagpie = true)
+            val bridge = TakuMcpBridge()
+            try {
+                bridge.ensureStarted()
+                val saved = mutableMapOf<String, String>()
+                val retired = mutableSetOf<String>()
+                val ping = JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "ping")
+                for ((index, thread) in listOf("a", "b", "a", "a").withIndex()) {
+                    val runtime = AcpAgentRuntime(profile, "", RuntimeEvents { })
+                    try {
+                        val init = CompletableFuture.runAsync { runtime.initialize() }
+                        server.accept().use { socket ->
+                            socket.soTimeout = 3000
+                            val reader = socket.getInputStream().bufferedReader()
+                            val writer = socket.getOutputStream().bufferedWriter()
+                            fun reply(request: JSONObject, result: JSONObject) {
+                                writer.write(JSONObject().put("id", request.getInt("id")).put("result", result).toString())
+                                writer.newLine()
+                                writer.flush()
+                            }
+                            val handshake = JSONObject(reader.readLine())
+                            check(handshake.getString("method") == "initialize")
+                            reply(handshake, JSONObject().put("agentCapabilities", JSONObject().put("loadSession", true)))
+                            init.get(3, TimeUnit.SECONDS)
+                            val existing = saved[thread].orEmpty()
+                            val attached = CompletableFuture.supplyAsync {
+                                RuntimeManager.attach(runtime, bridge, thread, "turn-$index", existing) {
+                                    check(existing.isEmpty())
+                                    saved[thread] = it
+                                }
+                            }
+                            val request = JSONObject(reader.readLine())
+                            val params = request.getJSONObject("params")
+                            if (index < 2) {
+                                check(request.getString("method") == "session/new")
+                                reply(request, JSONObject().put("sessionId", "session-$thread"))
+                            } else {
+                                check(request.getString("method") == "session/load")
+                                check(params.getString("sessionId") == saved.getValue("a"))
+                                reply(request, JSONObject())
+                            }
+                            val session = attached.get(3, TimeUnit.SECONDS)
+                            val serverInfo = params.getJSONArray("mcpServers").getJSONObject(0)
+                            val auth = serverInfo.getJSONArray("headers").getJSONObject(0).getString("value")
+                            check(auth == "Bearer ${session.binding}" && session.session == "session-$thread")
+                            val url = URL(serverInfo.getString("url"))
+                            for (old in retired) check(postJson(url, old, ping).first == 401)
+                            check(postJson(url, auth, ping).first == 200)
+                            RuntimeManager.releaseAttachment(runtime, bridge, session.binding)
+                            check(!runtime.isReady && reader.readLine() == null)
+                            check(retired.add(auth))
+                            for (old in retired) check(postJson(url, old, ping).first == 401)
+                        }
+                    } finally {
+                        runtime.close()
+                    }
+                }
+                check(saved == mapOf("a" to "session-a", "b" to "session-b"))
+            } finally {
+                bridge.close()
+            }
+        }
+    }
+
+    // Advance the broker's clock between control polls. No real network outage or minute-long wait.
+    private fun testFirstProgress(id: String, magpie: Boolean) {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 3000
+            val profile = RuntimeProfile(id, "Mock ACP", RuntimeProfile.TRANSPORT_ACP_TCP,
+                endpoint = "127.0.0.1:${server.localPort}", useMagpie = magpie)
+            val controls = ConcurrentLinkedQueue<() -> Unit>()
+            val approval = CompletableFuture<Boolean>()
+            val events = CopyOnWriteArrayList<JSONObject>()
+            var clock = 0L // Only accessed on the prompt thread.
+            val runtime = AcpAgentRuntime(profile, "", RuntimeEvents { events.add(it) },
+                serviceControls = { controls.poll()?.invoke() }, promptClockNanos = { clock },
+                permissionHandler = { _, _, _, _ -> approval })
+            try {
+                val init = CompletableFuture.runAsync { runtime.initialize() }
+                server.accept().use { socket ->
+                    socket.soTimeout = 3000
+                    val reader = socket.getInputStream().bufferedReader()
+                    val writer = socket.getOutputStream().bufferedWriter()
+                    fun read() = JSONObject(reader.readLine())
+                    fun send(msg: JSONObject) {
+                        writer.write(msg.toString() + "\n")
+                        writer.flush()
+                    }
+                    fun reply(request: JSONObject) = send(JSONObject().put("id", request.getInt("id"))
+                        .put("result", JSONObject().put("stopReason", "end_turn")))
+                    reply(read())
+                    init.get(3, TimeUnit.SECONDS)
+                    val guarded = id == "acp:opencode" && magpie
+                    val cases = if (guarded) listOf("text", "thought", "tool", "approve", "cancel", "silent") else listOf("silent")
+                    for (case in cases) {
+                        val input = ComposerInput.text(case)
+                        val result = CompletableFuture.supplyAsync {
+                            runtime.runPrompt("thread", "sid", case, AcpPrompt(input, input, emptyList()), "ask")
+                        }
+                        val request = read()
+                        val params = JSONObject().put("sessionId", "sid")
+                        when (case) {
+                            "approve" -> send(JSONObject().put("id", 80).put("method", "session/request_permission")
+                                .put("params", params.put("options", JSONArray().put(JSONObject()
+                                    .put("kind", "allow_once").put("optionId", "once")))))
+                            "cancel" -> {
+                                runtime.cancel("thread", "sid", case)
+                                check(read().getString("method") == "session/cancel")
+                            }
+                            else -> {
+                                val update = when (case) {
+                                    "text" -> JSONObject().put("sessionUpdate", "agent_message_chunk").put("text", "Hello")
+                                    "thought" -> JSONObject().put("sessionUpdate", "agent_thought_chunk").put("text", "Thinking")
+                                    "tool" -> JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "tool1")
+                                    else -> JSONObject().put("sessionUpdate", "agent_message_chunk").put("text", "")
+                                }
+                                send(JSONObject().put("method", "session/update").put("params", params.put("update", update)))
+                            }
+                        }
+                        // A reply to this unsupported request proves the reader processed all preceding frames.
+                        send(JSONObject().put("id", 81).put("method", "test/barrier"))
+                        check(read().getInt("id") == 81)
+                        val polled = CompletableFuture<Unit>()
+                        controls.add { clock += TimeUnit.SECONDS.toNanos(60) }
+                        controls.add { polled.complete(Unit) }
+                        if (guarded && case == "silent") {
+                            val error = runCatching { result.get(3, TimeUnit.SECONDS) }.exceptionOrNull()
+                            check(error?.cause?.cause is TimeoutException && !runtime.isReady)
+                            check(events.last().getJSONObject("params").getJSONObject("turn").getString("status") == "failed")
+                            break
+                        }
+                        polled.get(3, TimeUnit.SECONDS)
+                        check(!result.isDone)
+                        if (case == "approve") {
+                            approval.complete(true)
+                            check(read().getJSONObject("result").getJSONObject("outcome").getString("optionId") == "once")
+                        }
+                        reply(request)
+                        val outcome = result.get(3, TimeUnit.SECONDS).outcome
+                        check(outcome == if (case == "cancel") TurnOutcome.STOPPED else TurnOutcome.DONE)
+                    }
+                }
+            } finally {
+                runtime.close()
+            }
+        }
+    }
+
     private fun postJson(url: URL, auth: String?, body: JSONObject): Pair<Int, String> {
         val conn = url.openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/json")
+        conn.setRequestProperty("Accept", "application/json, text/event-stream")
         if (auth != null) conn.setRequestProperty("Authorization", auth)
         conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
         val code = conn.responseCode

@@ -13,6 +13,7 @@ import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -113,7 +114,20 @@ internal class TakuMcpBridge(
             } catch (_: IOException) {
                 break
             }
-            workers.execute { handleClient(client) }
+            try {
+                workers.execute {
+                    try {
+                        handleClient(client)
+                    } catch (_: IOException) {
+                        // A client may reset an SSE probe or cancel during a write.
+                        // On Android an uncaught worker exception kills the whole broker.
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                // close() raced with accept().
+                runCatching { client.close() }
+                break
+            }
         }
     }
 
@@ -151,7 +165,7 @@ internal class TakuMcpBridge(
                     "initialize" -> jsonRpcResult(
                         id,
                         JSONObject()
-                            .put("protocolVersion", "2024-11-05")
+                            .put("protocolVersion", negotiatedVersion(params.optString("protocolVersion")))
                             .put("capabilities", JSONObject().put("tools", JSONObject()))
                             .put(
                                 "serverInfo",
@@ -159,7 +173,7 @@ internal class TakuMcpBridge(
                             ),
                     )
                     "ping" -> jsonRpcResult(id, JSONObject())
-                    "tools/list" -> jsonRpcResult(id, JSONObject().put("tools", mcpTools()))
+                    "tools/list" -> jsonRpcResult(id, JSONObject().put("tools", mcpTools(lease)))
                     "tools/call" -> jsonRpcResult(id, invokeTool(lease, params))
                     else -> jsonRpcError(id, -32601, "Method not found: $method")
                 }
@@ -170,27 +184,40 @@ internal class TakuMcpBridge(
         }
     }
 
-    private fun mcpTools(): JSONArray {
-        val raw = toolDefinitionsProvider()
+    private fun mcpTools(lease: TurnLease): JSONArray {
         val out = JSONArray()
-        for (i in 0 until raw.length()) {
-            val tool = raw.optJSONObject(i) ?: continue
-            val schema = tool.optJSONObject("inputSchema")
-                ?: tool.optJSONObject("parameters")
-                ?: JSONObject().put("type", "object").put("properties", JSONObject())
-            out.put(
-                JSONObject()
-                    .put("name", tool.getString("name"))
-                    .put("description", tool.optString("description"))
-                    .put("inputSchema", schema),
-            )
+        // Codex groups definitions by namespace. MCP expects the individual names;
+        // NativeBridge.acpTool supplies the taku_phone namespace at dispatch.
+        fun append(definitions: JSONArray) {
+            for (i in 0 until definitions.length()) {
+                val tool = definitions.optJSONObject(i) ?: continue
+                if (tool.optString("type") == "namespace") {
+                    if (tool.optString("name") == "taku_phone") tool.optJSONArray("tools")?.let { append(it) }
+                    continue
+                }
+                val name = tool.optString("name")
+                if (name.isBlank() || (lease.runtimeId == "acp:opencode" && name !in OPENCODE_TOOLS)) continue
+                val schema = tool.optJSONObject("inputSchema")
+                    ?: tool.optJSONObject("parameters")
+                    ?: JSONObject().put("type", "object").put("properties", JSONObject())
+                out.put(
+                    JSONObject()
+                        .put("name", name)
+                        .put("description", tool.optString("description"))
+                        .put("inputSchema", schema),
+                )
+            }
         }
+        append(toolDefinitionsProvider())
         return out
     }
 
     private fun invokeTool(lease: TurnLease, params: JSONObject): JSONObject {
         val name = params.optString("name")
-        if (name.isEmpty()) throw IOException("INVALID_TOOL_NAME")
+        // Enforce discovery on dispatch too. A client can send calls directly.
+        val allowed = mcpTools(lease)
+        if ((0 until allowed.length()).none { allowed.getJSONObject(it).getString("name") == name })
+            throw IOException("INVALID_TOOL_NAME")
         val arguments = params.optJSONObject("arguments") ?: JSONObject()
         val call = JSONObject()
             .put("threadId", lease.threadId)
@@ -309,7 +336,17 @@ internal class TakuMcpBridge(
     }
 
     companion object {
-        const val DEFAULT_PORT = 3428
+        // Magpie's worker relay can already own 3428. Publish the actual port in
+        // the authenticated descriptor after the OS binds a free loopback port.
+        const val DEFAULT_PORT = 0
+
+        private fun negotiatedVersion(requested: String): String = when (requested) {
+            "2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25" -> requested
+            else -> "2025-11-25"
+        }
+
+        // Mirror the phone-local OpenCode launcher. No gestures, shell, or outbound actions.
+        private val OPENCODE_TOOLS = setOf("apps", "request_apps", "device_info", "release_apps")
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024
     }

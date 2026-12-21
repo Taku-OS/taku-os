@@ -399,7 +399,7 @@ internal object RuntimeManager {
             finish(directory, request, reply.outcome.task, reply.outcome.message)
         } finally {
             activeAcpTurn = null
-            mcpBridge.revokeToken(attachment.binding)
+            releaseAttachment(runtime, mcpBridge, attachment.binding)
             PhoneGestures.endTurn(threadId, turnId)
         }
     }
@@ -448,9 +448,18 @@ internal object RuntimeManager {
             }
             return AcpAgentRuntime.Attachment(session, binding).also { runtime.attached[thread] = it }
         } catch (error: Exception) {
-            bridge.revokeToken(binding)
+            releaseAttachment(runtime, bridge, binding)
             throw error
         }
+    }
+
+    internal fun releaseAttachment(runtime: AcpAgentRuntime, bridge: TakuMcpBridge, binding: String) {
+        bridge.revokeToken(binding)
+        // OpenCode shares one named MCP server across sessions. Its ACP updates carry
+        // a session ID but no turn ID. A new connection per turn keeps late events
+        // and prior tool grants out of the next prompt, even in the same chat.
+        // acquireAcp replaces the closed instance and attach restores the saved session.
+        if (runtime.runtimeId == "acp:opencode") runtime.close()
     }
 
     @Synchronized
