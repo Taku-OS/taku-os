@@ -131,6 +131,10 @@ export const feedActions = {
 type Entry = {props?: z.ZodType; params?: z.ZodType; description: string; slots?: readonly string[]; events?: readonly string[]};
 function feedPrompt({catalog: data, formatZodType, options}: PromptContext): string {
   const {components, actions} = data as {components: Record<string, Entry>; actions: Record<string, Entry>};
+  if (options.system === 'live-primitives') {
+    return Object.entries(components).filter(([name]) => !name.endsWith('Preset'))
+      .map(([name, entry]) => `- ${name} ${formatZodType(entry.props!)}`).join('\n');
+  }
   const describe = (entries: Record<string, Entry>) => Object.entries(entries).map(([name, e]) => `- ${name} ${formatZodType(e.props ?? e.params!)}: ${e.description}${e.slots?.length ? '; has children' : ''}${e.events?.length ? `; events ${e.events.join(',')}` : ''}`).join('\n');
   return [
     options.system ?? 'Design the body of one Taku home feed card.',

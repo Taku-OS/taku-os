@@ -27,6 +27,10 @@ import kotlin.coroutines.resume
 internal fun interface CardModel {
   /** Throws [IOException] with a reason a person can be told. Cancellation ends the request. */
   suspend fun write(instructions: String, prompt: String): String
+
+  suspend fun logic(instructions: String, prompt: String, line: suspend (String) -> Unit) {
+    write(instructions, prompt).lineSequence().filter(String::isNotBlank).forEach { line(it) }
+  }
 }
 
 /**
@@ -39,8 +43,14 @@ internal class OpenRouterCardModel(
   private val url: String = URL,
   private val model: String = MODEL,
 ) : CardModel {
-  override suspend fun write(instructions: String, prompt: String): String {
-    val body = JSONObject().put("model", model).put("temperature", 0.2).put("max_tokens", 6_000)
+  override suspend fun write(instructions: String, prompt: String) = request(instructions, prompt, null)
+
+  override suspend fun logic(instructions: String, prompt: String, line: suspend (String) -> Unit) {
+    request(instructions, prompt, line)
+  }
+
+  private suspend fun request(instructions: String, prompt: String, line: (suspend (String) -> Unit)?): String {
+    val body = JSONObject().put("stream", line != null).put("model", model).put("temperature", 0.2).put("max_tokens", 6_000)
       .put("reasoning", JSONObject().put("effort", "low"))
       .apply { if (model == MODEL) put("provider", JSONObject().put("order", JSONArray(HOSTS))) }
       .put("messages", JSONArray()
@@ -51,6 +61,29 @@ internal class OpenRouterCardModel(
     val response = call.await()
     return withContext(Dispatchers.IO) {
       response.use {
+        if (line != null && it.isSuccessful) {
+          val source = it.body!!.source()
+          val pending = StringBuilder()
+          while (true) {
+            val event = source.readUtf8Line() ?: throw IOException("incomplete stream")
+            if (!event.startsWith("data:")) continue
+            val payload = event.substringAfter(':').trim()
+            if (payload == "[DONE]") break
+            val frame = JSONObject(payload)
+            if (frame.has("error")) throw IOException("stream error")
+            val delta = frame.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+            pending.append(delta?.opt("content") as? String ?: "")
+            while ('\n' in pending) {
+              val end = pending.indexOf("\n")
+              val chunk = pending.substring(0, end).trim()
+              pending.delete(0, end + 1)
+              if (chunk.isNotEmpty()) line(chunk)
+            }
+          }
+          if (pending.isNotBlank()) line(pending.toString())
+          android.util.Log.i("TakuLiveCards", "$model streamed in ${(System.nanoTime() - started) / 1_000_000} ms")
+          return@withContext ""
+        }
         val text = it.body?.string().orEmpty()
         if (!it.isSuccessful) throw IOException(refusal(it.code, text))
         val answer = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("the draft model answered something unreadable")

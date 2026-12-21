@@ -368,40 +368,6 @@ object CardBehaviour {
     else -> isExprMap(value)
   }
 
-  /** Keep a fast draft usable when the writer puts derived display values directly in props.
-   * Only lift known expressions and a single path choosing two literal labels. Never evaluate template code. */
-  fun repairDraft(card: JSONObject) {
-    val ui = card.optJSONObject("ui") ?: return
-    val data = ui.optJSONObject("state")?.optJSONObject("ui") ?: return
-    val elements = ui.optJSONObject("spec")?.optJSONObject("elements") ?: return
-    var next = 0
-    fun lift(props: JSONObject, key: String, expr: JSONObject) {
-      while (data.has("display$next")) next++
-      val name = "display${next++}"
-      data.put(name, expr)
-      props.put(key, JSONObject().put("\$state", "/ui/$name"))
-    }
-    for (id in names(elements)) {
-      val e = elements.optJSONObject(id) ?: continue
-      val props = e.optJSONObject("props") ?: continue
-      when (e.optString("type")) {
-        "ProgressBar", "ArcGauge" -> {
-          val value = props.optJSONObject("value") ?: continue
-          if (isExpr(value) && value.keys().next() in NUMERIC) lift(props, "value", value)
-        }
-        "Button" -> {
-          val template = props.optJSONObject("label")?.optString("\$template") ?: continue
-          val match = LABEL_CHOICE.matchEntire(template) ?: continue
-          val (path, yes, no) = match.destructured
-          val args = JSONArray().put(JSONObject().put("\$state", path)).put(yes).put(no)
-          lift(props, "label", JSONObject().put("\$if", args))
-        }
-      }
-    }
-  }
-
-  private val LABEL_CHOICE = Regex("""[$]\{\s*(/ui/[\w/-]+)\s*\?\s*'([^']+)'\s*:\s*'([^']+)'\s*\}""")
-
   /** Tolerant fixes in place on a card or card content ({ui:{state},actions}); returns one note per fix. */
   fun repair(card: JSONObject): List<String> {
     val notes = ArrayList<String>()
