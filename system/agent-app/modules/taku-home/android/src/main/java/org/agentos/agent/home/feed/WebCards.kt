@@ -35,15 +35,15 @@ internal class WebCards(
       val row = runCatching { JSONObject(text) }.getOrNull() ?: continue
       if (row.optJSONObject("card")?.optString("format") != "taku-web-1") continue
       store.state(id)?.let { (json,version) -> row.put("state",JSONObject(json)).put("stateRevision",version) }
-      store.runtime(id)?.let { runtime ->
+      val runtime = store.runtime(id)
+      if (runtime != null) {
         for (key in RUNTIME) row.put(key,runtime.opt(key))
-      }
+      } else if (RUNTIME.any(row::has) || row.has("ledger")) legacyRows += id
       rows[id] = row
     }
     for (row in rows.values) {
       row.remove("status")
       row.remove("ledger")
-      if (RUNTIME.any(row::has) && store.runtime(row.getString("id")) == null) legacyRows += row.getString("id")
     }
   }
 
@@ -79,8 +79,26 @@ internal class WebCards(
   @Synchronized operator fun contains(id: String) = id in rows || id in progress
   @Synchronized fun get(id: String): JSONObject? = rows[id]?.let { JSONObject(it.toString()) }
 
+  // Document and history are immutable between revisions. Copy only mutable
+  // runtime values before a transaction, so rollback leaves memory unchanged.
+  @Synchronized private fun runtimeCopy(id: String): JSONObject? = rows[id]?.let { row ->
+    JSONObject().also { copy ->
+      row.keys().forEach { key ->
+        val value = row.get(key)
+        copy.put(key,if (key !in RUNTIME && key != "state") value else when (value) {
+          is JSONObject -> JSONObject(value.toString())
+          is JSONArray -> JSONArray(value.toString())
+          else -> value
+        })
+      }
+    }
+  }
+
+  @Synchronized fun deadlines(id: String, revision: String): JSONObject? =
+    rows[id]?.takeIf { it.optString("revision") == revision }?.optJSONObject("deadlines")?.let { JSONObject(it.toString()) }
+
   @Synchronized fun record(id: String, revision: String, field: String, value: JSONObject) {
-    val row = if (field == "ledger" || field == "status") rows[id] ?: return else get(id) ?: return
+    val row = (if (field == "ledger" || field == "status") rows[id] else runtimeCopy(id)) ?: return
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision) return
     val previous = row.optJSONObject(field)
     if (field == "status" && (previous?.optString("phase") != value.optString("phase") ||
@@ -244,7 +262,7 @@ internal class WebCards(
   }
 
   @Synchronized fun timer(id: String, revision: String, key: String, at: Long?, origin: FeedOrigin = FeedOrigin.GUI): JSONObject {
-    val row = get(id) ?: missing()
+    val row = runtimeCopy(id) ?: missing()
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision)
       throw FeedException("CONFLICT","卡片已更改")
     if (key.length !in 1..80 || at != null && at <= 0) throw FeedException("INVALID_ARGUMENT","计时器名称或时间无效")
@@ -260,7 +278,7 @@ internal class WebCards(
   }
 
   @Synchronized fun takeDue(id: String, revision: String, key: String, at: Long): Boolean {
-    val row = get(id) ?: return false
+    val row = runtimeCopy(id) ?: return false
     val timers = row.optJSONObject("deadlines") ?: return false
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision ||
         timers.optLong(key) != at || at > System.currentTimeMillis()) return false
@@ -291,7 +309,7 @@ internal class WebCards(
       }.getOrNull()
       synchronized(this) {
         running.remove(id)
-        val current = get(id) ?: return@synchronized
+        val current = runtimeCopy(id) ?: return@synchronized
         if (!enabled || current.optBoolean("removed") || current.optString("revision") != revision) return@synchronized
         val pending = current.optJSONArray("pending") ?: return@synchronized
         val token = event.getString("eventId")
@@ -310,7 +328,7 @@ internal class WebCards(
   private val launching = mutableSetOf<Pair<String,String>>()
 
   fun action(id: String, p: JSONObject, rev: String? = null, origin: FeedOrigin = FeedOrigin.GUI): JSONObject {
-    val row = get(id) ?: missing()
+    val row = runtimeCopy(id) ?: missing()
     val current = row.getString("revision")
     if (!enabled || row.optBoolean("removed") || rev != null && rev != current) throw FeedException("CONFLICT","卡片已更改")
     val name = p.getString("actionId")
@@ -322,7 +340,7 @@ internal class WebCards(
     require(eventId.length in 1..100)
     if (capability == "set-state") {
       synchronized(this) {
-        val latest = get(id) ?: missing()
+        val latest = runtimeCopy(id) ?: missing()
         if (!enabled || latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
         if (latest.optJSONArray("completed")?.strings()?.contains(eventId) == true)
           return JSONObject().put("eventId",eventId).put("status","completed")
@@ -338,7 +356,7 @@ internal class WebCards(
     }
     if (capability == "script") {
       synchronized(this) {
-        val latest = get(id) ?: missing()
+        val latest = runtimeCopy(id) ?: missing()
         if (!enabled || latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
         val pending = latest.optJSONArray("pending") ?: JSONArray()
         if (latest.optJSONArray("completed")?.strings()?.contains(eventId) == true)
@@ -355,7 +373,7 @@ internal class WebCards(
       return JSONObject().put("eventId",eventId).put("status","queued")
     }
     synchronized(this) {
-      val latest = get(id) ?: missing()
+      val latest = runtimeCopy(id) ?: missing()
       if (!enabled || latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
       if (latest.optJSONArray("completed")?.strings()?.contains(eventId) == true)
         return JSONObject().put("eventId",eventId).put("status","alreadyRequested")
@@ -366,7 +384,7 @@ internal class WebCards(
         Intent.ShareText(args.getString("package"),args.getString("text"))
         FeedActions.confirmWebShare(context,id,current,name,eventId)
       } else FeedActions.web(context,capability,args)
-      synchronized(this) { get(id)?.let { rememberEvent(id,it,eventId,origin) } }
+      synchronized(this) { runtimeCopy(id)?.let { rememberEvent(id,it,eventId,origin) } }
       return result.put("eventId",eventId)
     } finally {
       synchronized(this) { launching.remove(id to eventId) }
@@ -381,7 +399,7 @@ internal class WebCards(
 
   @Synchronized fun next(id: String, rev: String, completed: String? = null): JSONObject? {
     if (id in running) return null
-    val row = get(id) ?: return null
+    val row = runtimeCopy(id) ?: return null
     if (!enabled || row.getString("revision") != rev || row.optBoolean("removed")) return null
     val queue = row.optJSONArray("pending") ?: return null
     if (completed != null && queue.optJSONObject(0)?.optString("eventId") == completed) {

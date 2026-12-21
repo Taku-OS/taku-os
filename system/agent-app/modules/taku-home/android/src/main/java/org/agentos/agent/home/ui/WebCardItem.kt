@@ -204,7 +204,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
 
   private fun schedule() {
     clock.removeCallbacksAndMessages(null)
-    val timers = store.get(card.id)?.takeIf { it.optString("revision") == revision }?.optJSONObject("deadlines") ?: return
+    val timers = store.deadlines(card.id,revision) ?: return
     val key = timers.keys().asSequence().minByOrNull { timers.getLong(it) } ?: return
     val at = timers.getLong(key)
     clock.postDelayed({

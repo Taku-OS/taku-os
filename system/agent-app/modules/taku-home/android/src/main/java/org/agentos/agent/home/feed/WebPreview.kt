@@ -29,7 +29,7 @@ internal object WebPreview {
     val sink = Messenger(Handler(Looper.getMainLooper()) { message ->
       if (message.sendingUid == uid && !result.isDone) {
         val body = runCatching { JSONObject(message.data.getString("json")!!) }.getOrNull()
-        if (body?.optString("event") == (if (action == null) "review" else "actionResult") && body != null) result.complete(body)
+        if (body?.optString("event") == (if (action == null) "review" else "actionResult")) result.complete(body)
         else result.completeExceptionally(IllegalStateException("Invalid document"))
       }
       true

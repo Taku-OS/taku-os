@@ -195,6 +195,22 @@ class WebCardsTest {
     assertEquals("text",restored.state(id,rev).getJSONObject("values").getString("input"))
   }
 
+  @Test fun oldCombinedRowMigratesOnFirstRuntimeWrite() {
+    val card = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)))
+    val id = card.getString("id")
+    val rev = card.getString("revision")
+    val legacy = web.get(id)!!.put("deadlines",JSONObject().put("wake",99)).put("ledger",JSONObject())
+    store.writableDatabase.execSQL("UPDATE live_cards SET json=? WHERE id=?",arrayOf(legacy.toString(),id))
+    store.writableDatabase.execSQL("UPDATE card_states SET runtime=NULL WHERE id=?",arrayOf(id))
+    val reopened = FeedRepository(RuntimeEnvironment.getApplication(),emptyList()).web
+    assertFalse(reopened.get(id)!!.has("ledger"))
+    reopened.state(id,rev,JSONObject().put("n",8))
+    val written = JSONObject(store.liveCards().single { it.first == id }.second)
+    assertFalse(written.has("ledger") || written.has("deadlines"))
+    assertEquals(99,store.runtime(id)!!.getJSONObject("deadlines").getInt("wake"))
+    assertEquals(8,JSONObject(store.state(id)!!.first).getInt("n"))
+  }
+
   @Test fun rejectedEffectsCanRetryTheSameRequest() {
     val denied = JSONObject(doc)
     denied.getJSONObject("actions").getJSONObject("add").put("capability","pay")

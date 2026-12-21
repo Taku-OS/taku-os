@@ -14,7 +14,8 @@
     const send = value => post(port,stringify(value))
     const doc = parse(event.data)
     const data = Object.create(null)
-    const fail = () => send({event:'error'})
+    let stage = '布局'
+    const fail = () => send(doc.preview ? {event:'review',ok:false,reason:stage+'加载失败'} : {event:'error'})
     try {
       const content = document.createElement('template')
       content.innerHTML = doc.html
@@ -43,6 +44,7 @@
       })
       let render
       if (doc.presentation) {
+        stage = '展示模块'
         // Support the registration convention of stored v1 documents only.
         if (!doc.presentation.includes('export default')) {
           Object.defineProperty(window,'present',{value:fn => { render = fn }})
@@ -51,6 +53,7 @@
         render = module.default ?? render
         if (typeof render !== 'function') throw Error()
       }
+      stage = '控件'
       let sequence = 0
       const requests = new Map()
       function call(method,params = {}) {
@@ -183,8 +186,10 @@
         render?.(data,root)
         watchers.get(name)?.forEach(fn => fn(o))
       }
+      stage = '等待数据时的展示模块（value 为 null）'
       render?.(data,root)
       async function runIsolated(action) {
+        stage = '行为模块'
         const fixtureState = structuredClone(doc.initial)
         const logic = await import('/behavior.js')
         // A suspended local action gets only an isolated state snapshot. Native
@@ -227,6 +232,7 @@
           status,value,observedAt:value ? 1700000000000 : null,source:{id:doc.needs[name].source}
         })
         for (const [name] of needs) sample(name,'pending')
+        stage = '展示模块的数据绑定'
         for (const [name] of needs) sample(name,'ok',doc.samples[name][0])
         for (const [name] of needs) {
           const [a,b] = doc.samples[name]
@@ -238,13 +244,15 @@
             return report(name+' 没有可见的标量读数')
           sample(name,'ok',b)
           if (outputs.length ? outputs.some((el,i) => pointed(el,a) !== pointed(el,b) && readings[i] === el.innerText) : text() === first) return report(name+' 的测试数据改变后没有可见变化')
+          const second = outputs.map(el => el.innerText)
           sample(name,'denied')
-          if (outputs.some(el => el.innerText !== '暂无数据')) return report(name+' 没有清除读数')
+          const denied = outputs.map(el => el.innerText)
+          if (denied.some((value,i) => value === readings[i] || value === second[i])) return report(name+' 没有清除读数')
           const cleared = text()
           sample(name,'ok',a)
           if (cleared === text()) return report(name+' 在拒绝授权后仍显示读数')
           sample(name,'denied')
-          if (text() !== cleared) return report(name+' 在拒绝授权后没有清除旧值')
+          if (text() !== cleared || outputs.some((el,i) => el.innerText !== denied[i])) return report(name+' 在拒绝授权后没有清除旧值')
           sample(name,'ok',a)
         }
         if (doc.script) {

@@ -46,8 +46,8 @@ internal sealed interface FeedCardWrite {
   data object Reset : FeedCardWrite
   /** A live card as it now stands, or gone when [json] is null. Its state goes with it. */
   data class Live(val id: String, val json: String?) : FeedCardWrite
-  /** The state a card resumes from. */
   data class WebMode(val enabled: Boolean) : FeedCardWrite
+  /** The state a card resumes from. */
   data class State(val id: String, val json: String, val revision: Long, val runtime: String? = null) : FeedCardWrite
 }
 
