@@ -50,7 +50,7 @@ internal class LiveCards(
     }
     if (id == null) throw FeedException("INVALID_ARGUMENT","需要明确目标卡片")
     if (verb !in setOf("remove","place","undo","action")) throw FeedException("INVALID_ARGUMENT","未知操作")
-    if (repo.web.knows(id)) return repo.web.call("feed/$verb",p)
+    repo.webOperation("feed/$verb",p,origin)?.let { return it }
     return when (verb) {
       "remove" -> repo.remove(id,origin).also { stop(id) }
       "place" -> repo.livePlace(id,CardPlacement.entries.single { it.wire == p.getString("placement") },origin)

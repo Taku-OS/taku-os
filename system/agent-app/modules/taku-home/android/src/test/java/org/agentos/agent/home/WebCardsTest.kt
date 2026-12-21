@@ -89,7 +89,9 @@ class WebCardsTest {
     val rev = created.getString("revision")
     val action = JSONObject().put("id",id).put("requestId","v1").put("actionId","add")
     web.action(id,action,rev)
-    val placed = web.call("feed/place",JSONObject().put("id",id).put("placement","feed"))
+    val repo = FeedRepository(RuntimeEnvironment.getApplication(),emptyList())
+    web = repo.web
+    val placed = repo.livePlace(id,CardPlacement.FEED,FeedOrigin.AGENT)
     val next = placed.getString("revision")
     assertEquals("v1",web.next(id,next)!!.getString("eventId"))
     assertNull(web.next(id,next,"v1"))
@@ -100,10 +102,14 @@ class WebCardsTest {
     }.code)
     assertEquals("CONFLICT",assertThrows(FeedException::class.java) { web.action(id,action,rev) }.code)
     assertEquals(1,web.state(id,next).getJSONObject("values").getInt("n"))
-    val restored = web.call("feed/undo",JSONObject().put("id",id)).getString("revision")
+    val restored = repo.liveUndo(id,FeedOrigin.AGENT).getString("revision")
     assertNull(web.next(id,restored))
     assertEquals(1,web.state(id,restored).getJSONObject("values").getInt("n"))
     assertEquals("completed",web.action(id,action,restored).getString("status"))
+    repo.remove(id,FeedOrigin.GUI)
+    assertTrue(repo.isRemoved(id))
+    repo.liveUndo(id,FeedOrigin.AGENT)
+    assertFalse(repo.isRemoved(id))
   }
 
   @Test fun feedSelectionExpiresWhenSurfaceLeavesAndIsScopedToVisibleRevision() {

@@ -188,6 +188,7 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
           FeedCardWrite.Reset -> {
             db.delete("published_cards", null, null)
             db.delete("live_cards", null, null)
+            db.delete("web_cards", "id != ?",arrayOf("_enabled"))
             db.delete("card_states", null, null)
           }
           is FeedCardWrite.Live -> writeLive(cards)

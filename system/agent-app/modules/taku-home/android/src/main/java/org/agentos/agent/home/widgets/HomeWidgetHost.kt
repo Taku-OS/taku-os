@@ -88,6 +88,14 @@ class HomeWidgetHost private constructor(val context: Context) {
 
   // Region IDs share the existing host. A card slot never accepts an ID supplied by HTML.
   private val regions = context.getSharedPreferences("card-widget-slots",Context.MODE_PRIVATE)
+  internal fun releaseCardWidgets(cardId: String) {
+    for (key in regions.all.keys.filter { it.startsWith("$cardId/") }) {
+      val id = regions.getInt(key,-1)
+      if (id != -1) host.deleteAppWidgetId(id)
+      regions.edit().remove(key).apply()
+    }
+  }
+
   internal fun cardWidget(slot: String, component: String, operation: String): JSONObject {
     var id = regions.getInt(slot,-1)
     val target = ComponentName.unflattenFromString(component) ?: throw FeedException("INVALID_PROVIDER","无效的小组件")

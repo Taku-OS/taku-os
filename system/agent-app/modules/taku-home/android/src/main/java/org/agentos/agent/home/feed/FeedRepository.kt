@@ -55,7 +55,7 @@ object FeedWelcome {
 /** Removal requested while the card may be on screen; the state is already committed while the UI animates. */
 data class LeaveRequest(val cardId: String, val origin: FeedOrigin)
 
-class FeedRepository private constructor(context: Context, private val sources: List<FeedSource>) {
+class FeedRepository internal constructor(private val context: Context, private val sources: List<FeedSource>) {
   private val lock = Object()
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val store = FeedStore(context)
@@ -241,8 +241,82 @@ class FeedRepository private constructor(context: Context, private val sources: 
     if (synchronized(lock) { loaded.isEmpty() && !loading }) loadMore()
   }
 
+  /** Provider and Live share one route. Placement, pins and removal belong to the Feed. */
+  internal fun webOperation(method: String, p: JSONObject, origin: FeedOrigin): JSONObject? {
+    val id = p.optString("id")
+    if (method == "feed/webMode" || method in setOf("feed/skeleton","feed/review") && p.optJSONObject("skeleton")?.optString("format") == "taku-web-1")
+      return web.call(method,p)
+    if (method in setOf("feed/panel","feed/draft","feed/pin","feed/unpin") || !web.knows(id)) return null
+    return when (method) {
+      "feed/place" -> changeWeb(id,FeedOperation.PLACE,origin,p)
+      "feed/remove" -> changeWeb(id,FeedOperation.REMOVE,origin,p)
+      "feed/restore" -> changeWeb(id,FeedOperation.RESTORE,origin,p)
+      "feed/undo" -> changeWeb(id,FeedOperation.UNDO,origin,p)
+      "feed/get" -> web.call(method,p).put("pinned",synchronized(lock) { id in preferences.pins })
+      else -> web.call(method,p)
+    }
+  }
+
+  private fun changeWeb(id: String, operation: FeedOperation, origin: FeedOrigin, args: JSONObject = JSONObject()): JSONObject {
+    val result = synchronized(lock) {
+      synchronized(web) {
+        if (!web.enabled) throw FeedException("WEB_DISABLED","网页卡片已关闭")
+        val before = web.get(id) ?: notFound(id)
+        if (args.has("base") && args.getString("base") != before.getString("revision"))
+          throw FeedException("CONFLICT","卡片已更改")
+        val row = if (operation == FeedOperation.UNDO) {
+          val previous = before.optJSONObject("previous") ?: throw FeedException("NO_HISTORY","没有可撤销的更改")
+          if (before.getJSONObject("card").toString() == previous.getJSONObject("card").toString()) {
+            for (key in listOf("state","stateRevision","deadlines","pending")) previous.put(key,before.opt(key))
+          }
+          for (key in listOf("completed","lastEvent","shareDecision")) previous.put(key,before.opt(key))
+          previous
+        } else {
+          val next = JSONObject(before.toString())
+          before.remove("ledger")
+          before.remove("status")
+          before.optJSONObject("previous")?.remove("previous")
+          next.put("previous",before)
+          if (operation == FeedOperation.PLACE) {
+            val placement = args.getString("placement")
+            require(CardPlacement.entries.any { it.wire == placement })
+            if (next.getString("placement") == placement) throw FeedException("NO_CHANGE","已在指定位置")
+            next.put("placement",placement)
+          } else {
+            val remove = operation == FeedOperation.REMOVE
+            if (next.optBoolean("removed") == remove) throw FeedException("NO_CHANGE","卡片已在指定状态")
+            next.put("removed",remove)
+          }
+        }
+        val hidden = row.optBoolean("removed")
+        val prefs = if (hidden) preferences.removing(id) else preferences.copy(removed = preferences.removed - id)
+        val rev = java.util.UUID.randomUUID().toString()
+        row.put("revision",rev).remove("ledger")
+        row.put("status",JSONObject().put("phase","unmounted"))
+        val (live,state) = web.writes(id,row)
+        val placement = row.getString("placement")
+        commit(FeedEvent.mutation(origin,operation,id,JSONObject().put("placement",placement)),prefs,live,state)
+        web.committed(id,row)
+        revision++
+        JSONObject().put("id",id).put("revision",rev).put("placement",placement).put("removed",hidden)
+          .put("status","applied").put("changed",JSONArray(listOf(when (operation) {
+            FeedOperation.PLACE -> "placement"
+            FeedOperation.UNDO -> "revision"
+            else -> "removed"
+          })))
+      }
+    }
+    if (result.optBoolean("removed")) runCatching {
+      org.agentos.agent.home.widgets.HomeWidgetHost.get(context).releaseCardWidgets(id)
+    }.onFailure { Log.w(TAG,"Widget release failed",it) }
+    _changes.tryEmit(id)
+    publish()
+    return result
+  }
+
   /** Removes a card. If the shell is showing it, the card leaves with the dust animation first. */
   fun remove(id: String, origin: FeedOrigin): JSONObject {
+    if (web.knows(id)) return changeWeb(id,FeedOperation.REMOVE,origin)
     val wasVisible: Boolean
     synchronized(lock) {
       if (id in preferences.removed) return JSONObject().put("id", id).put("removed", true).put("changed", false)
@@ -269,6 +343,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
   }
 
   fun restore(id: String, origin: FeedOrigin): JSONObject {
+    if (web.knows(id)) return changeWeb(id,FeedOperation.RESTORE,origin)
     synchronized(lock) {
       if (id !in preferences.removed) {
         if (find(id) == null) notFound(id)
@@ -403,7 +478,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
       commit(FeedEvent.mutation(origin, FeedOperation.RESET, null), next, FeedCardWrite.Reset)
       generation++
       published.clear(); loaded.clear(); cursors.clear(); exhausted.clear(); leaving.clear()
-      live.clear(); states.clear(); pageOrder = emptyList()
+      live.clear(); web.reset(); states.clear(); pageOrder = emptyList()
       loading = false; error = null
       revision++
     }
@@ -469,6 +544,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
 
   /** One draft revision back. */
   internal fun liveUndo(id: String, origin: FeedOrigin): JSONObject {
+    if (web.knows(id)) return changeWeb(id,FeedOperation.UNDO,origin)
     val revisions: Int
     synchronized(lock) {
       val card = live[id] ?: throw FeedException("NOT_LIVE_CARD", "$id is not a live card")
@@ -540,6 +616,7 @@ class FeedRepository private constructor(context: Context, private val sources: 
 
   /** Moves a card between the stream and a page of its own. Any card can be placed; doing so makes it a live card. */
   internal fun livePlace(id: String, placement: CardPlacement, origin: FeedOrigin): JSONObject {
+    if (web.knows(id)) return changeWeb(id,FeedOperation.PLACE,origin,JSONObject().put("placement",placement.wire))
     synchronized(lock) {
       val card = liveAdopt(id)
       if (card.shown.placement != placement) {

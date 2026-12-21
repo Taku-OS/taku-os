@@ -51,21 +51,37 @@ internal class WebCards(
       enabled = obj.getBoolean("enabled")
       return
     }
+    val (live,state) = writes(id,obj)
+    db.beginTransaction()
+    try {
+      store.writeLive(live)
+      store.writeState(state)
+      db.delete("web_cards","id=?",arrayOf(id))
+      db.setTransactionSuccessful()
+    } finally { db.endTransaction() }
+    committed(id,obj)
+  }
+
+  @Synchronized fun committed(id: String,obj: JSONObject) {
+    legacyRows.remove(id)
+    rows[id] = obj
+  }
+
+  @Synchronized fun reset() {
+    rows.clear()
+    legacyRows.clear()
+    progress.clear()
+    selected = null
+  }
+
+  fun writes(id: String,obj: JSONObject): Pair<FeedCardWrite.Live,FeedCardWrite.State> {
     val persisted = JSONObject(obj.toString())
     persisted.remove("state")
     persisted.remove("stateRevision")
     persisted.remove("status")
     val text = persisted.toString()
     if (text.toByteArray().size > 768*1024) throw FeedException("TOO_LARGE","卡片及历史记录过大")
-    db.beginTransaction()
-    try {
-      store.writeLive(FeedCardWrite.Live(id,text))
-      store.writeState(FeedCardWrite.State(id,obj.getJSONObject("state").toString(),obj.optLong("stateRevision")))
-      db.delete("web_cards","id=?",arrayOf(id))
-      db.setTransactionSuccessful()
-    } finally { db.endTransaction() }
-    legacyRows.remove(id)
-    rows[id] = obj
+    return FeedCardWrite.Live(id,text) to FeedCardWrite.State(id,obj.getJSONObject("state").toString(),obj.optLong("stateRevision"))
   }
 
   @Synchronized fun projection(): List<FeedCard> = if (!enabled) emptyList() else rows.values.filterNot { it.optBoolean("removed") }.map { row ->
@@ -413,6 +429,7 @@ internal class WebCards(
             if (!create && p.has("id") && old == null) missing()
             val doc = JSONObject(p.getJSONObject("skeleton").toString())
             validate(doc)
+            if (old?.optBoolean("removed") == true) throw FeedException("CARD_REMOVED","请先恢复卡片")
             val previous = old?.optJSONObject("card")
             if (previous != null && old.optJSONObject("review")?.toString() == review.toString() &&
               listOf("needs","actions","script","presentation","regions").all { previous.optString(it) == doc.optString(it) }) {
@@ -424,35 +441,14 @@ internal class WebCards(
             row.put("card",doc).put("state",values)
             row.put("removed",false)
           }
-          "feed/place" -> {
-            if (old == null) missing()
-            if (old.getString("placement") == p.getString("placement")) throw FeedException("NO_CHANGE","已在指定位置")
-          }
-          "feed/remove","feed/restore" -> {
-            val hidden = method == "feed/remove"
-            if ((old ?: missing()).optBoolean("removed") == hidden) throw FeedException("NO_CHANGE","卡片已在指定状态")
-            row.put("removed",hidden)
-          }
-          "feed/undo" -> {
-            val previous = old?.optJSONObject("previous") ?: throw FeedException("NO_HISTORY","没有可撤销的更改")
-            val preserve = listOf("completed","lastEvent","shareDecision")
-            if (row.getJSONObject("card").toString() == previous.getJSONObject("card").toString()) {
-              // Placement and visibility history must not rewind subsequent interaction.
-              for (key in listOf("state","stateRevision","deadlines","pending")) previous.put(key,row.opt(key))
-            }
-            for (key in preserve) previous.put(key,row.opt(key))
-            row.keys().asSequence().toList().forEach { row.remove(it) }
-            previous.keys().forEach { row.put(it,previous.get(it)) }
-            if (!previous.has("previous")) row.remove("previous")
-          }
           else -> throw FeedException("UNKNOWN_METHOD","不支持此操作")
         }
-        if (method == "feed/place" || method == "feed/skeleton" && p.has("placement")) {
+        if (p.has("placement")) {
           val place = p.getString("placement")
           require(place == "page" || place == "feed")
           row.put("placement",place)
         }
-        if (method != "feed/undo" && old != null) {
+        if (old != null) {
           val previous = get(id)!!
           previous.remove("ledger")
           previous.remove("pending")

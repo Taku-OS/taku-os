@@ -40,13 +40,11 @@ class HomeFeedProvider : ContentProvider() {
       }
       val p = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
       val repo = FeedRepository.get(ctx)
-      val web = method == "feed/webMode" || p.optJSONObject("skeleton")?.optString("format") == "taku-web-1" ||
-        (method !in setOf("feed/panel","feed/draft") && p.has("id") && repo.web.knows(p.optString("id")))
-      val result: Any = if (web) repo.web.call(method,p).also { response ->
+      val result: Any = repo.webOperation(method,p,ORIGIN)?.also { response ->
         if (p.optBoolean("open") && response.has("placement") && method in setOf("feed/skeleton","feed/place","feed/restore","feed/undo")) {
           org.agentos.agent.home.assistant.TakuLivePanels.opener(ctx)(response.getString("id"))
         }
-      } else when (method) {
+      } ?: when (method) {
         "feed/panel" -> LiveCards.get(ctx).panel(p,ORIGIN)
         "feed/list" -> { awaitFirstPage(repo); repo.snapshot() }
         "feed/get" -> {
