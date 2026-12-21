@@ -792,6 +792,22 @@ object CardCheck {
     if ((state.hasTimers || state.has("/ui/running", t)) && labels.values.any { it.size == 1 }) {
       design?.add("Label: the primary action stays the same. Change its label and action while running.")
     }
+    // A stopped timer at zero cannot be resumed. Probe this separately after the normal button trace.
+    if (design != null && state.hasTimers) {
+      fun finish(o: JSONObject, path: String): Boolean {
+        if (o.opt("seconds") is Number && state.timerPath(path) == path) {
+          state.input("$path/running", false, t)
+          return state.input("$path/left", 0, t)
+        }
+        return o.keys().asSequence().any { key -> o.optJSONObject(key)?.let { finish(it, "$path/$key") } == true }
+      }
+      if (data != null && finish(data, "/ui")) {
+        lines += "At zero: " + shown()
+        lines += "At zero, show green and label the next action Restart, never Resume. Starting at zero does nothing. " +
+          "Before toggling running, set the timer left to total if left equals zero, otherwise keep left. " +
+          "Use derived labels and preserve the user's requested controls."
+      }
+    }
     return lines.joinToString("\n")
   }
 

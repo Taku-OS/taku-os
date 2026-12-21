@@ -433,7 +433,7 @@ class CardBehaviourTest {
       }}}, "actions":{"toggle":{"intent":{"type":"local","do":[{"set":"/ui/t/running","to":{"@eq":[{"@state":"/ui/t/running"},false]}}]}}}}""".replace('@', '$'))
     fun problems(): Set<String> {
       val out = linkedSetOf<String>()
-      CardCheck.trace(card, 0, design = out)
+      assertTrue(CardCheck.trace(card, 0, design = out).contains("At zero:"))
       return out.map { it.substringBefore(':') }.toSet()
     }
     assertEquals(setOf("Lead", "Shape", "Title", "Brand", "Label", "Primary"), problems())

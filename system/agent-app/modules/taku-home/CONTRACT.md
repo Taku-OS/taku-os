@@ -629,7 +629,8 @@ The check before finalising is the validation issues React Native reported for t
 the card shows before and after each button is pressed twice and three seconds pass
 (`CardCheck.trace`). The simulator also reports design problems with the lead, state colour,
 simultaneous brand accents, timer labels, repeated titles, missing progress shapes and multiple
-primary buttons. It inspects the first press too, since two presses can undo a toggle. These are
+primary buttons. It inspects the first press too, since two presses can undo a toggle. For a duration timer
+it also shows the expired state and explains that starting at zero requires restoring time first. These are
 advisory and sampled, not part of catalog acceptance. The card frame shows the current phase.
 
 Automatic correction sends the requests, draft and check to OpenRouter `google/gemini-helium`
