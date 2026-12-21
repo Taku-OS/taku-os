@@ -609,25 +609,34 @@ everything else starts from the new card.
 ### Draft and formal
 
 A live card has a formal version, a draft, or both. What is shown and used is the draft when
-there is one. A draft is written by the fast model and is usable at once; finalising has the
-main model correct it, and only a card that passes validation replaces the formal version.
+there is one. A draft is written by the fast model and is usable at once; finalising has a
+second model correct it, and only a card that passes validation replaces the formal version.
 
 | Operation | Effect |
 |---|---|
 | draft (prompt) | Writes a new card, or rewrites the shown version of an existing one, as its draft. Each finished rewrite is a revision; 20 are kept. A request that arrives while one is being written replaces it and both are written together. |
 | undo | Drops what is being written, else goes back one draft revision. |
 | discard | Drops the draft. A card with no formal version is removed. |
-| finalise | Checks the draft, has the main model correct it, validates the answer and makes it the formal version. The draft stays usable meanwhile; on failure it stays a draft and the reason is recorded. |
+| finalise | Checks the draft, asks for a correction, validates the answer and makes it the formal version. The draft stays usable meanwhile; on failure it stays a draft and the reason is recorded. |
 | place | Moves the card between `feed` and `page`. Independent of draft state. |
 
 A draft is finalised when asked, when it has not been changed for 30 seconds
 (`LiveCards.SETTLE_MS`) and nothing is being written, and when the Live session that shaped it
-ends. Changing a formal card makes a draft of it; discarding that returns to the formal version.
+ends (if still writing, as soon as the draft arrives). Changing a formal card makes a draft of it; discarding that returns to the formal version.
 
 The check before finalising is the validation issues React Native reported for this revision
 (`reportCardIssues`), the behaviour problems `CardBehaviour.check` found, and a trace of what
 the card shows before and after each button is pressed twice and three seconds pass
-(`CardCheck.trace`). The model that finalises gets the requests, the draft and this check.
+(`CardCheck.trace`). The simulator also reports design problems with the lead, state colour,
+simultaneous brand accents, timer labels, repeated titles, missing progress shapes and multiple
+primary buttons. It inspects the first press too, since two presses can undo a toggle. These are
+advisory and sampled, not part of catalog acceptance. The card frame shows the current phase.
+
+Automatic correction sends the requests, draft and check to OpenRouter `google/gemini-helium`
+with low reasoning using the draft key. Without the key or on request failure it uses the
+configured system UI text model. There is no assistant conversation. One invalid correction
+gets one retry with the validation details. On failure the draft stays usable, with the reason
+in `live.failure` for this session. The Agent can still submit a correction directly.
 
 ### What `feed/get` and `feed/list` add
 
@@ -644,7 +653,7 @@ the card shows before and after each button is pressed twice and three seconds p
 | `feed/draft` | `{prompt, id?, placement?, selected?}` | Starts writing; `{id, created}`. Poll `feed/get` until `live.writing` is false |
 | `feed/undo` | `{id}` | `{id, revisions}`; `NOTHING_TO_UNDO` |
 | `feed/discard` | `{id}` | `{id, removed}` |
-| `feed/finalize` | `{id, card?}` | Without `card`: starts finalising, `{id, started}`. With `card` (`{summary, ui, actions}`): validates it and makes it the formal version, `{id, finalized:true}` or `INVALID_SPEC` / `INVALID_CARD` with `issues` |
+| `feed/finalize` | `{id, card?}` | Without `card`: starts finalising, `{id, started}`. With `card` (`{summary, ui, actions}`): validates it and makes it the formal version, `{id, finalized:true}` or `INVALID_SPEC` / `INVALID_CARD` with a diagnostic `message` |
 | `feed/place` | `{id, placement}` | `{id, placement}` |
 | `feed/state` | `{id}` | `{state, stateRevision}` |
 | `feed/input` | `{id, path, value}` | Writes one bound path; `{stateRevision}`; `READ_ONLY_STATE` for derived values, a timer's computed fields and paths outside `/ui`. A path under `/ui` that the card does not hold yet is created, since a control may bind one |

@@ -234,15 +234,20 @@ taku_call "$F" feed/input '{"id":"CARD_ID","path":"/ui/total","value":480}'
 taku_call "$F" feed/action '{"id":"CARD_ID","actionId":"add","values":{}}'   # a local action answers {effect:"local", stateRevision}
 taku_call "$F" feed/undo '{"id":"CARD_ID"}'
 taku_call "$F" feed/discard '{"id":"CARD_ID"}'
-taku_call "$F" feed/finalize '{"id":"CARD_ID"}'       # the main model corrects the draft; poll feed/get until live.finalizing is false
+taku_call "$F" feed/finalize '{"id":"CARD_ID"}'       # start correction, poll feed/get until live.finalizing is false
 taku_call "$F" feed/finalize "$(printf '{"id":"CARD_ID","card":%s}' "$(cat /sdcard/Download/card.json)")"   # hand in the corrected card yourself
 taku_call "$F" feed/place '{"id":"CARD_ID","placement":"feed"}'              # feed | page
 ```
 
 `feed/draft` returns at once: the fast model writes the draft in about a second and `live.writing` turns false. A draft
-works immediately and is finalised by itself 30 seconds after its last change, or at once with `feed/finalize`. A card
+works immediately and is finalised by itself 30 seconds after its last change, at Live stop (once writing finishes), or at once with `feed/finalize`.
+Automatic correction uses OpenRouter `google/gemini-helium` (low) with the draft key and falls back to the system
+UI text model if the key is missing or the request fails. The design check guides automatic correction.
+A failed validation gets one retry with the specific problems. Poll `feed/get` for `live.finalizing`, then
+read `live.status` and `live.failure` for the outcome. Failure leaves a usable draft. The reason is transient.
+A card
 handed in with `feed/finalize` is `{summary, ui:{catalog,spec,state}, actions}`; it replaces the draft only if it passes
-validation (`INVALID_CARD` names the behaviour problems, `INVALID_SPEC` means the body does not fit the catalog).
+validation (`INVALID_CARD` names the behaviour problems, `INVALID_SPEC` means the body does not fit the catalog). Read the error `message` for details.
 `state` is the realised state: derived values computed and timers as `{total,left,running,clock}`. `feed/input` writes
 one value the card binds (`READ_ONLY_STATE` for derived values, timer fields the phone computes and paths outside `/ui`); to do what a button does, call
 `feed/action`. `feed/list` adds `pages` (cards on a page of their own) and `status`/`placement` per live card.
