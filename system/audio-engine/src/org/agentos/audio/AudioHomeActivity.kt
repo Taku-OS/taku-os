@@ -144,9 +144,16 @@ class AudioHomeActivity : Activity() {
         if (savedInstanceState == null) intent.getStringExtra("page")?.let { openPage(it) }
     }
 
+    private val wakeChanged: () -> Unit = {
+        runOnUiThread {
+            if (resumed) requests.refreshOnFocus(shows = failure == null && snapshot != null)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
+        WakeRuntime.observe(wakeChanged)
         wakeEnsured = false
         render()
         if (!busy && failure == null) request(AudioSettingsCommand.Read)
@@ -220,6 +227,8 @@ class AudioHomeActivity : Activity() {
      * on but not started in this boot starts here (as it does when Taku Agent's home screen is shown).
      */
     private fun startWakeIfDue(wake: AudioWakeSettings) {
+        if (requests.refreshDue) return
+        if (!wake.enabled) wakeEnsured = false
         if (!resumed || wakeEnsured || !wake.enabled || wake.state != WakeStatus.OFF) return
         wakeEnsured = true
         WakeRuntime.ensure(applicationContext)
@@ -375,6 +384,7 @@ class AudioHomeActivity : Activity() {
 
     override fun onPause() {
         resumed = false
+        WakeRuntime.unobserve(wakeChanged)
         requests.left()
         super.onPause()
     }
