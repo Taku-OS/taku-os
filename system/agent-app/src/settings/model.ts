@@ -4,6 +4,7 @@
  */
 import type {SettingsText} from '../i18n/settings';
 import {hasSettingsText} from '../i18n/settings';
+import type {PageRef} from './kit';
 
 export type SystemAiModel = {id: string; name: string; kind?: string; textInput?: boolean; imageInput?: boolean};
 export type ModelGroup = {id: string; name?: string; members: string[]};
@@ -35,7 +36,7 @@ export type SystemAiState = {
 };
 
 /** `manageSystemAi readConnection`: the main assistant's model service while Codex runs it. */
-export type Connection = {mode: string; model: string; models: SystemAiModel[]; running: boolean; message: string; version: string};
+export type Connection = {mode: string; model: string; models: SystemAiModel[]; running: boolean; message: string; version: string; defaultModel?: string};
 
 /** `runtime/list`, one runtime. */
 export type RuntimeAccount = {
@@ -265,4 +266,36 @@ export function move<T>(items: T[], index: number, delta: number): T[] {
 export function initials(name: string): string {
   const letters = name.replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean).map(part => part[0]);
   return (letters.slice(0, 2).join('') || 'T').toUpperCase();
+}
+
+/** Deep-link sections (`/system-ai?section=…`, kept for native callers) and the page each opens. */
+const sectionPages: Record<string, PageRef> = {
+  taku: {name: 'account'}, account: {name: 'account'}, connection: {name: 'models'}, usage: {name: 'usage'}, jev: {name: 'developer'},
+  routing: {name: 'routing'}, voice: {name: 'voice'}, 'voice-input': {name: 'voiceInput'}, reading: {name: 'reading'},
+  'video-translation': {name: 'translation', params: {page: 'video'}}, 'call-translation': {name: 'translation', params: {page: 'call'}},
+  'audio-status': {name: 'audioStatus'}, keyboard: {name: 'keyboard'}, 'app-access': {name: 'appAccess'}, workspaces: {name: 'workspaces'},
+};
+
+/** The pages a link opens: Home, then the section's page (Voice pages over Settings › Voice, so Back goes there first). */
+export function settingsStack(section: unknown, from: unknown): PageRef[] {
+  const page = typeof section === 'string' && Object.hasOwn(sectionPages, section) ? sectionPages[section] : undefined;
+  if (!page) return [{name: 'home'}];
+  if (page.name === 'account' && from === 'connectors') return [{name: 'account', params: {from: 'connectors'}}];
+  if (['voiceInput', 'reading', 'translation', 'audioStatus'].includes(page.name)) return [{name: 'home'}, {name: 'voice'}, page];
+  return [{name: 'home'}, page];
+}
+
+/**
+ * The voice and speed each reading language uses: the saved choice, else the engine's own default
+ * (the language's first on-phone voice at 1×, as Taku Audio reads when nothing is saved).
+ */
+export function readingLanguages(snapshot: {reading: Record<string, {voiceId: string; speed: number}>; localVoices?: {id: string; language: string}[]}):
+  {language: string; voiceId: string; speed: number; saved: boolean}[] {
+  const voices = snapshot.localVoices ?? [];
+  const languages = [...new Set([...voices.map(voice => voice.language), ...Object.keys(snapshot.reading)])].sort();
+  return languages.map(language => {
+    const saved = snapshot.reading[language];
+    return saved ? {language, voiceId: saved.voiceId, speed: saved.speed, saved: true}
+      : {language, voiceId: voices.find(voice => voice.language === language)?.id ?? '', speed: 1, saved: false};
+  });
 }

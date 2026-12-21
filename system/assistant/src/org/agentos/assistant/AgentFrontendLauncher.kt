@@ -14,12 +14,16 @@ internal object AgentFrontendLauncher {
     private const val HOME_ACTIVITY = "$PACKAGE.home.HomeActivity"
     private const val FLAGS = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
     private val routes = setOf("/", "/task-detail", "/system-ai", "/workspaces", "/plugin-market", "/connectors", "/assistant-suggestion", "/assistant-management")
-    private val sections = setOf("connection", "account", "usage", "jev", "routing", "voice", "voice-input", "video-translation", "call-translation", "reading", "audio-status", "keyboard")
+    /** The Settings sections a link may open, the same list as the Taku Agent's route table (assistantRoute.ts). */
+    private val sections = setOf("taku", "connection", "account", "usage", "jev", "routing", "voice", "voice-input", "video-translation",
+        "call-translation", "reading", "audio-status", "keyboard", "app-access", "workspaces")
 
     @JvmStatic
     fun openSystemAi(context: Context, section: String? = null): Boolean {
         val validSection = section?.takeIf { it in sections }
-        val path = if (validSection != null) "/system-ai?section=$validSection" else "/system-ai"
+        // A nonce: an open Settings rebuilds its pages for every link, even one naming the same section again.
+        val open = "open=${android.os.SystemClock.elapsedRealtime()}"
+        val path = if (validSection != null) "/system-ai?section=$validSection&$open" else "/system-ai?$open"
         return openRoute(context, path)
     }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
   bindingView, callReason, callSections, compatible, directCredential, groupName, initials, limitWindows, modelName, move,
-  officialPage, runtimeStatus, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
+  officialPage, readingLanguages, runtimeStatus, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
@@ -119,4 +119,32 @@ test('every Chinese settings string is present and placeholders match', () => {
     const placeholders = text => [...text.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
     assert.deepEqual(placeholders(zh(key)), placeholders(t(key)));
   }
+});
+
+test('a link to Settings opens its page over Home, Voice pages over Voice, and the Connectors account alone', () => {
+  assert.deepEqual(settingsStack(undefined, undefined), [{name: 'home'}]);
+  assert.deepEqual(settingsStack('constructor', undefined), [{name: 'home'}]);
+  assert.deepEqual(settingsStack('workspaces', undefined), [{name: 'home'}, {name: 'workspaces'}]);
+  assert.deepEqual(settingsStack('app-access', undefined), [{name: 'home'}, {name: 'appAccess'}]);
+  assert.deepEqual(settingsStack('voice-input', undefined), [{name: 'home'}, {name: 'voice'}, {name: 'voiceInput'}]);
+  assert.deepEqual(settingsStack('call-translation', undefined), [{name: 'home'}, {name: 'voice'}, {name: 'translation', params: {page: 'call'}}]);
+  assert.deepEqual(settingsStack('taku', 'connectors'), [{name: 'account', params: {from: 'connectors'}}]);
+  assert.deepEqual(settingsStack('taku', 'other'), [{name: 'home'}, {name: 'account'}]);
+});
+
+test('local reading lists every language the phone has voices for, with the engine default until one is saved', () => {
+  const localVoices = [
+    {id: 'zh-CN-local-3', language: 'zh-CN'}, {id: 'zh-CN-local-20', language: 'zh-CN'},
+    {id: 'en-US-local-0', language: 'en-US'}, {id: 'en-US-local-1', language: 'en-US'},
+  ];
+  assert.deepEqual(readingLanguages({reading: {}, localVoices}), [
+    {language: 'en-US', voiceId: 'en-US-local-0', speed: 1, saved: false},
+    {language: 'zh-CN', voiceId: 'zh-CN-local-3', speed: 1, saved: false},
+  ]);
+  // A reset removes the saved choice: the language stays, back on its default.
+  assert.deepEqual(readingLanguages({reading: {'zh-CN': {voiceId: 'zh-CN-local-20', speed: 1.25}}, localVoices}), [
+    {language: 'en-US', voiceId: 'en-US-local-0', speed: 1, saved: false},
+    {language: 'zh-CN', voiceId: 'zh-CN-local-20', speed: 1.25, saved: true},
+  ]);
+  assert.deepEqual(readingLanguages({reading: {}, localVoices: []}), []);
 });

@@ -10,7 +10,10 @@ import {
 } from '../model';
 
 type Receipt = {undo?: Record<string, unknown>};
-type Sheet = {kind: 'runtime'} | {kind: 'assistant'} | {kind: 'scene'; scene: string} | null;
+type Via = 'openai' | 'gemini' | 'magpie';
+type Sheet = {kind: 'runtime'} | {kind: 'assistant'} | {kind: 'assistantModel'; via: Via} | {kind: 'scene'; scene: string} | null;
+/** `composer/options/read` with no conversation: the catalog of the current connection (ChatGPT's while it is the connection). */
+type Catalog = {models: {model: string; displayName?: string}[]};
 
 /**
  * Models: which agent runtime runs the assistant and which model it uses, the model group of each
@@ -23,6 +26,8 @@ export function ModelsPage() {
   const runtimes = useGatewayRead<RuntimeList>('runtime/list');
   const connection = useGatewayRead<Connection>('manageSystemAi', {operation: 'readConnection'});
   const agy = useGatewayRead<AgyStatus>('accounts/agyRead');
+  const chatGpt = useGatewayRead<{connected: boolean}>('manageSystemAi', {operation: 'readAccount'});
+  const catalog = useGatewayRead<Catalog>('composer/options/read', {threadId: ''});
   if (!system) return null;
 
   const active = runtimes.value?.runtimes.find(runtime => runtime.id === runtimes.value?.active);
@@ -41,12 +46,18 @@ export function ModelsPage() {
       toast(t('undone'));
     })} : undefined);
   };
-  const changed = () => { void runtimes.read(); void connection.read(); void agy.read(); refreshSystem(); toast(t('updated')); };
+  const changed = () => { void runtimes.read(); void connection.read(); void agy.read(); void catalog.read(); refreshSystem(); toast(t('updated')); };
 
-  // The main assistant's model service, as the active runtime reports it.
-  const codexValue = gemini?.active ? t('geminiOption')
-    : system.assistantMode === 'openai' ? (system.assistantModel ? `ChatGPT · ${system.assistantModel}` : t('chatGptSubscription'))
-      : system.assistantMode === 'magpie' && connection.value?.model ? modelName(connection.value.model, magpieModels, t) : undefined;
+  // ChatGPT's model for new conversations: the runtime default, or the one chosen here. Its catalog is listed while ChatGPT is the connection.
+  const onChatGpt = system.assistantMode === 'openai' && !gemini?.active;
+  const codexModels = onChatGpt ? catalog.value?.models ?? [] : [];
+  const codexModelName = (id: string) => codexModels.find(model => model.model === id)?.displayName || id;
+  const chosenCodexModel = connection.value?.defaultModel || null;
+  const chatGptModel = chosenCodexModel ? codexModelName(chosenCodexModel) : t('runtimeDefault');
+  // The main assistant's model service, as the active runtime reports it: the connection, then its model.
+  const codexValue = gemini?.active ? `${t('geminiOption')} · ${gemini.model}`
+    : system.assistantMode === 'openai' ? `ChatGPT · ${chatGptModel}`
+      : system.assistantMode === 'magpie' && connection.value?.model ? `Magpie · ${modelName(connection.value.model, magpieModels, t)}` : undefined;
   const selectedMagpie = activeId === CODEX ? (system.assistantMode === 'magpie' && !gemini?.active ? connection.value?.model : undefined)
     : account.connectionMode === 'magpie' ? account.magpieModel : undefined;
   const magpieMissing = !!selectedMagpie && connection.value !== null && !magpieModels.some(model => model.id === selectedMagpie);
@@ -60,32 +71,61 @@ export function ModelsPage() {
     onSelect: () => void run(async () => { await call('runtime/select', {id: runtime.id}); changed(); }),
   }));
 
+  // Step 1: the connection. ChatGPT, Gemini and Magpie go on to their models; a runtime's own account has only its default.
+  const openModels = (via: Via) => setSheet({kind: 'assistantModel', via});
   const assistantOptions: SelectOption[] = [];
   if (activeId === CODEX) {
-    assistantOptions.push({key: 'openai', label: t('chatGptSubscription'), note: t('chatGptSubscriptionNote'),
-      selected: system.assistantMode === 'openai' && !gemini?.active,
-      onSelect: () => void run(async () => { await call('manageSystemAi', {operation: 'selectConnection', mode: 'openai', model: ''}); changed(); })});
-    if (gemini && (gemini.canUse || gemini.active)) assistantOptions.push({key: 'gemini', label: t('geminiOption'), note: t('geminiOptionNote'),
-      selected: gemini.active, onSelect: () => void run(async () => { await call('accounts/agyUse', {model: gemini.model}); changed(); })});
+    const signedIn = chatGpt.value?.connected ?? system.connected;
+    assistantOptions.push({key: 'openai', label: t('chatGptSubscription'), note: signedIn ? t('chatGptSubscriptionNote') : t('chatGptSignInFirst'),
+      selected: system.assistantMode === 'openai' && !gemini?.active, next: true,
+      onSelect: () => { if (signedIn) openModels('openai'); else { setSheet(null); push({name: 'account'}); } }});
+    if (gemini && (gemini.canUse || gemini.active || gemini.canSignIn)) assistantOptions.push({key: 'gemini', label: t('geminiOption'),
+      note: gemini.canSignIn ? t('geminiSignInFirst') : t('geminiOptionNote'), selected: gemini.active, next: true,
+      onSelect: () => { if (gemini.canSignIn) { setSheet(null); push({name: 'gemini'}); } else openModels('gemini'); }});
   } else if (active) {
     const name = active.name || active.id;
     assistantOptions.push({key: 'direct', label: t('directAccount', {name}),
       note: credential === 'subscription' ? t('directSubscriptionNote', {name}) : credential === 'api_key' ? t('directKeyNote') : t('directMissingNote'),
-      disabled: !credential, selected: account.connectionMode !== 'magpie' && !!credential,
-      onSelect: () => void run(async () => {
-        await call('runtime/account/save', {id: active.id, connectionMode: 'direct', authKind: credential, magpieModel: '', baseUrl: account.baseUrl ?? ''});
-        changed();
-      })});
+      selected: account.connectionMode !== 'magpie' && !!credential,
+      onSelect: () => {
+        if (!credential) { setSheet(null); push({name: 'runtime', params: {id: active.id}}); return; }
+        void run(async () => {
+          await call('runtime/account/save', {id: active.id, connectionMode: 'direct', authKind: credential, magpieModel: '', baseUrl: account.baseUrl ?? ''});
+          changed();
+        });
+      }});
   }
-  for (const model of magpieModels) {
-    assistantOptions.push({key: `magpie:${model.id}`, label: modelName(model.id, magpieModels, t), note: t('magpieModelNote'),
+  assistantOptions.push({key: 'magpie', label: 'Magpie',
+    note: magpieModels.length ? t('magpieModelCount', {count: String(magpieModels.length)}) : t('noMagpieModels'),
+    disabled: !magpieModels.length, selected: !!selectedMagpie, next: true, onSelect: () => openModels('magpie')});
+
+  // Step 2: the chosen connection's models.
+  const modelOptions = (via: Via): SelectOption[] => {
+    if (via === 'openai') {
+      const choose = (model: string) => void run(async () => {
+        if (!onChatGpt) await call('manageSystemAi', {operation: 'selectConnection', mode: 'openai', model: ''});
+        await call('manageSystemAi', {operation: 'setAssistantModel', model});
+        changed();
+      });
+      return [
+        {key: 'default', label: t('runtimeDefault'), note: onChatGpt ? undefined : t('chatGptModelsAfterSwitch'),
+          selected: onChatGpt && !chosenCodexModel, onSelect: () => choose('')},
+        ...codexModels.map(model => ({key: model.model, label: model.displayName || model.model, selected: onChatGpt && chosenCodexModel === model.model,
+          onSelect: () => choose(model.model)})),
+      ];
+    }
+    if (via === 'gemini') return (agy.value?.models ?? []).map(model => ({key: model, label: model,
+      note: model === agy.value?.defaultModel ? t('runtimeDefault') : undefined, selected: !!gemini?.active && gemini.model === model,
+      onSelect: () => void run(async () => { await call('accounts/agyUse', {model}); changed(); })}));
+    return magpieModels.map(model => ({key: model.id, label: modelName(model.id, magpieModels, t), note: t('magpieModelNote'),
       selected: selectedMagpie === model.id,
       onSelect: () => void run(async () => {
         if (activeId === CODEX) await call('manageSystemAi', {operation: 'selectConnection', mode: 'magpie', model: model.id});
         else await call('runtime/account/save', {id: activeId, connectionMode: 'magpie', authKind: 'none', magpieModel: model.id, baseUrl: account.baseUrl ?? ''});
         changed();
-      })});
-  }
+      })}));
+  };
+  const viaName = (via: Via) => via === 'openai' ? t('chatGptSubscription') : via === 'gemini' ? t('geminiOption') : 'Magpie';
 
   const sceneOptions = (scene: string): SelectOption[] => system.groups.filter(group => compatible(scene, group, system.models)).map(group => ({
     key: group.id, label: groupName(group, t), note: membersLine(group, system.models, t), selected: boundGroup(system, scene)?.id === group.id,
@@ -121,9 +161,11 @@ export function ModelsPage() {
     </ListGroup>
     <SelectSheet visible={sheet?.kind === 'runtime'} title={t('agentRuntime')} note={t('mainAssistantNote')} options={runtimeOptions}
       onClose={() => setSheet(null)} />
-    <SelectSheet visible={sheet?.kind === 'assistant'} title={t('mainAssistant')}
-      note={magpieMissing ? t('selectedUnavailable') : t('mainAssistantNote')} options={assistantOptions}
-      empty={t('noMagpieModels')} onClose={() => setSheet(null)} />
+    <SelectSheet visible={sheet?.kind === 'assistant'} title={t('assistantConnection')}
+      note={magpieMissing ? t('selectedUnavailable') : t('assistantConnectionNote')} options={assistantOptions} onClose={() => setSheet(null)} />
+    <SelectSheet visible={sheet?.kind === 'assistantModel'} title={sheet?.kind === 'assistantModel' ? t('assistantModelTitle', {connection: viaName(sheet.via)}) : ''}
+      note={t('mainAssistantNote')} options={sheet?.kind === 'assistantModel' ? modelOptions(sheet.via) : []}
+      empty={sheet?.kind === 'assistantModel' && sheet.via === 'magpie' ? t('noMagpieModels') : t('noModelsYet')} onClose={() => setSheet(null)} />
     <SelectSheet visible={sheet?.kind === 'scene'} title={sheet?.kind === 'scene' ? sceneName(sheet.scene, t) ?? sheet.scene : ''}
       options={sheet?.kind === 'scene' ? sceneOptions(sheet.scene) : []} empty={t('noCompatibleGroups')} onClose={() => setSheet(null)} />
   </Page>;

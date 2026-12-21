@@ -1,6 +1,6 @@
 const scheme = 'taku-agent://';
 const sections = {connection: true, account: true, usage: true, jev: true, routing: true, voice: true, 'voice-input': true,
-  'video-translation': true, 'call-translation': true, reading: true, 'audio-status': true, keyboard: true};
+  'video-translation': true, 'call-translation': true, reading: true, 'audio-status': true, keyboard: true, 'app-access': true, workspaces: true};
 const threadIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const screenKeyPattern = /^task-[a-f0-9]{20}$/;
 
@@ -33,11 +33,15 @@ export function redirectSystemPath({path}: {path: string; initial: boolean}): st
   try {
     const params = new URLSearchParams(query ?? '');
     if (name === 'system-ai') {
+      // `open`: a native caller's nonce, so a second link to the same section still opens it.
+      const fields = new URLSearchParams();
       const section = one(params, 'section');
-      if (section === 'taku') {
-        return one(params, 'from') === 'connectors' ? '/system-ai?section=taku&from=connectors' : '/system-ai?section=taku';
-      }
-      return section && Object.hasOwn(sections, section) ? `${route}?section=${section}` : route;
+      if (section === 'taku' || section && Object.hasOwn(sections, section)) fields.set('section', section);
+      if (section === 'taku' && one(params, 'from') === 'connectors') fields.set('from', 'connectors');
+      const open = one(params, 'open');
+      if (open && /^[0-9]{1,20}$/.test(open)) fields.set('open', open);
+      const result = fields.toString();
+      return result ? `${route}?${result}` : route;
     }
     if (name === 'proactive-events') {
       // Proactivity, optionally opened on one event source.

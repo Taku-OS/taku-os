@@ -74,9 +74,11 @@ export function createSettingsFixture(variant: string): Gateway {
     'accounts/agyRead': {state: 'ready', checking: false, installed: true, configured: true, models: ['gemini-3-pro'], defaultModel: 'gemini-3-pro',
       plan: 'Google AI Pro', restingUntil: '', assistantModel: '', active: false, signIn: {phase: 'idle', url: '', error: ''}},
     readAppPermissions: {revision: 1, mode: 'deny', allowRootInYolo: false, apps: [], recentEvents: []},
-    'manageSystemAi:readConnection': {mode: system.assistantMode, model: 'openai/gpt-6-luna', running: true, message: '', version: '0.1.2204',
+    'manageSystemAi:readConnection': {mode: system.assistantMode, model: 'openai/gpt-6-luna', running: true, message: '', version: '0.1.2204', defaultModel: 'gpt-6.1',
       models: [{id: 'openai/gpt-6.1-terra', name: 'GPT-6.1 Terra'}, {id: 'openai/gpt-6-luna', name: 'GPT-6 Luna'}]},
     'manageSystemAi:readAccount': {connected: true, type: 'chatgpt', planType: 'pro', requiresOpenaiAuth: false},
+    'composer/options/read': {threadId: null, options: {}, effective: {model: 'gpt-6.1'},
+      models: [{model: 'gpt-6.1', displayName: 'GPT-6.1'}, {model: 'gpt-6.1-mini', displayName: 'GPT-6.1 mini'}]},
     'manageSystemAi:readLimits': {limits: [
       {key: 'usedPercent', label: 'rateLimits.primary.usedPercent', value: 19},
       {key: 'windowDurationMins', label: 'rateLimits.primary.windowDurationMins', value: 300},

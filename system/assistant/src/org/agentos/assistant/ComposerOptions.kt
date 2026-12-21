@@ -283,7 +283,31 @@ internal object ComposerOptions {
     fun readConnection(context: Context): JSONObject = synchronized(connectionLock) {
         val state = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "read"))
         commitConnection(context, state, resetModel = false)
-        state
+        withDefaultModel(context, state)
+    }
+
+    /**
+     * Sets the ChatGPT model new conversations use (Settings › Models › Main assistant), the
+     * composer's default that a conversation's own choice overrides; null follows the runtime
+     * default. ChatGPT must be the connection. Returns the connection with its `defaultModel`.
+     */
+    @JvmStatic
+    @Throws(Exception::class)
+    fun setDefaultModel(context: Context, model: String?): JSONObject = synchronized(connectionLock) {
+        if (model != null && (model.isBlank() || model.length > 256)) invalid()
+        val state = NativeClient.exchange(JSONObject().put("op", "modelConnection").put("action", "read"))
+        commitConnection(context, state, resetModel = false)
+        if (state.optString("mode") != "openai") throw IOException("INVALID_CONNECTION")
+        val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
+        val catalog = currentCatalog(context, prefs)
+        synchronized(monitor) { write(prefs, null, mutableMapOf(Field.MODEL to model), catalog) }
+        withDefaultModel(context, state)
+    }
+
+    /** [state] with `defaultModel`: the model new conversations use, "" for the runtime default. */
+    private fun withDefaultModel(context: Context, state: JSONObject): JSONObject {
+        val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
+        return JSONObject(state.toString()).put("defaultModel", prefs.getString(Field.MODEL.key, null) ?: "")
     }
 
     /** Commits the Broker's answer [state]; only a commit that succeeds clears the uncertainty. */

@@ -388,6 +388,12 @@ final class SystemAiUiBridge {
           throw new IOException("INVALID_CONNECTION");
         return ComposerOptions.switchConnection(c, mode, model);
       }
+      case "setAssistantModel": {
+        // The ChatGPT model new conversations use; "" follows the runtime default.
+        fields(input, "model");
+        String model = string(input, "model");
+        return ComposerOptions.setDefaultModel(c, model.isEmpty() ? null : model);
+      }
       case "readAccount": {
         fields(input);
         JSONObject source = NativeClient.rpcSync("account/read", new JSONObject().put("refreshToken", false));
@@ -408,7 +414,7 @@ final class SystemAiUiBridge {
             metrics(source, "", values);
             result.put(kind, values);
           } catch (Exception unavailable) {
-            result.put(kind + "Error", "The account service did not provide " + kind + ". Refresh to retry.");
+            result.put(kind + "Error", "The account service did not provide " + kind + ". Read again to retry.");
           }
         }
         return result;

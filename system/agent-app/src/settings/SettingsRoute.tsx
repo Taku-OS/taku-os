@@ -1,5 +1,5 @@
-import React, {useCallback} from 'react';
-import {useRouter, type Href} from 'expo-router';
+import React, {useCallback, useState} from 'react';
+import {useFocusEffect, useRouter, type Href} from 'expo-router';
 import {useLocales} from 'expo-localization';
 import {callAgent, closeAgent} from '../native/agent';
 import {nativeDeviceGateway} from '../native/deviceSettings';
@@ -22,5 +22,11 @@ export function SettingsRoute({initial}: {initial: PageRef[]}) {
     void closeAgent();
   }, [router]);
   const route = useCallback((path: string) => router.push(path as Href), [router]);
-  return <SettingsApp language={language} call={callAgent} device={nativeDeviceGateway} initial={initial} onExit={onExit} route={route} />;
+  const [focused, setFocused] = useState(true);
+  useFocusEffect(useCallback(() => {
+    setFocused(true);
+    return () => setFocused(false);
+  }, []));
+  return <SettingsApp language={language} call={callAgent} device={nativeDeviceGateway} initial={initial} onExit={onExit} route={route}
+    focused={focused} />;
 }

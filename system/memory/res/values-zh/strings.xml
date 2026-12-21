@@ -301,8 +301,8 @@
  <string name="token_count">约 %1$s 万 token</string>
  <integer name="token_unit">10000</integer>
  <string name="nudges">主动开口（实验）</string>
- <string name="nudges_summary">每晚整理后给一段睡前提醒；新通知碰到记忆里的事时提醒一句。经 Taku AI 使用你的模型账号。</string>
- <string name="nudges_consent">开启后，Taku 记忆会在晚上把用户卡、在新通知碰到记忆里的事时把这条通知和相关的几行记忆，经 Taku AI 交给整理模型，有值得说的再用通知提醒你。消息提醒每天最多 8 条，随时可以关掉。</string>
+ <string name="nudges_summary">每晚整理后给一段睡前提醒；新通知碰到记忆里的事时提醒一句。使用「设置 › 模型」中选择的模型。</string>
+ <string name="nudges_consent">开启后，Taku 记忆会在晚上把用户卡、在新通知碰到记忆里的事时把这条通知和相关的几行记忆，交给「设置 › 模型」中选择的整理模型，有值得说的再用通知提醒你。消息提醒每天最多 8 条，随时可以关掉。</string>
  <string name="nudges_recent">Taku 主动提醒过的</string>
  <string name="nudge_kind_evening">睡前提醒</string>
  <string name="nudge_kind_message">新消息相关</string>

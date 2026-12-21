@@ -4,6 +4,7 @@ import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {hasSettingsText, type SettingsText, type SettingsTextKey} from '../../i18n/settings';
 import {Note, NotedGroup, Page, SelectSheet, useOperation, useSettings, type SelectOption} from '../kit';
 import {useGatewayRead} from '../hooks';
+import {readingLanguages} from '../model';
 
 /** Taku Audio's settings snapshot (`settings {action:"read"}`), the fields Settings shows. */
 export type AudioKey = {configured: boolean; masked: string | null; error: string | null};
@@ -24,6 +25,8 @@ export type AudioSnapshot = {
 };
 
 const DICTATION_SCOPE = 'assistant-entry';
+/** Translation models that run on fal and need its key (Taku Audio's `AudioProfiles.fal`). */
+const falProfiles = new Set(['fal-kotoba', 'fal-grok', 'fal-whisper']);
 const liveProviders = ['fal-grok', 'gemini-live', 'moss-live'] as const;
 const speeds = [0.75, 1, 1.25, 1.5];
 
@@ -60,7 +63,10 @@ export function useAudio() {
 
 export function audioFailure(problem: unknown, t: SettingsText): string {
   const code = problem instanceof Error ? ((problem as {code?: string}).code || problem.message) : '';
-  return hasSettingsText(`error.${code}`) ? t(`error.${code}` as SettingsTextKey) : t('updateFailed');
+  if (hasSettingsText(`error.${code}`)) return t(`error.${code}` as SettingsTextKey);
+  // Why a translation did not start, in the engine's words, rather than a bare failure.
+  const message = code === 'TRANSLATION_NOT_STARTED' && problem instanceof Error && problem.message !== code ? problem.message : '';
+  return message ? t('translationEnded', {reason: message}) : t('updateFailed');
 }
 
 const providerName = (t: SettingsText, id: string) => label(t, `live.${id}`, id);
@@ -111,8 +117,10 @@ export function VoicePage() {
           onPress={() => void device.requestPermissions(false).catch(() => void device.openPage('audioApp'))} />}
     </NotedGroup>
     <ListGroup title={t('groupLiveTalk')}>
-      <ListRow label={t('liveProvider')} note={t('liveProviderNote')} value={providerName(t, snapshot.live.profileId)} disabled={busy || !on}
-        status={liveKey(snapshot, snapshot.live.profileId) ? undefined : {tone: 'error', label: t('liveKeyMissing')}}
+      {/* A missing key goes on the second line, so the provider's name keeps the value slot. */}
+      <ListRow label={t('liveProvider')} value={providerName(t, snapshot.live.profileId)} disabled={busy || !on}
+        note={liveKey(snapshot, snapshot.live.profileId) ? t('liveProviderNote') : t('liveKeyMissing')}
+        noteTone={liveKey(snapshot, snapshot.live.profileId) ? 'secondary' : 'destructive'}
         onPress={() => setSheet('live')} />
       <ListRow type="toggle" label={t('lockedReads')} note={t('lockedReadsNote')} selected={snapshot.live.allowLockedReads} disabled={busy || !on}
         onValueChange={allowLockedReads => apply({action: 'configureLiveTalk', allowLockedReads})} />
@@ -210,10 +218,13 @@ type TranslationSheet = 'app' | 'from' | 'to' | 'model' | 'voice' | 'outModel' |
  * session itself (Start and Stop) and the floating entry, which opens this page from other apps.
  */
 export function TranslationPage({params}: {params: Record<string, string>}) {
-  const {t, device, toast} = useSettings();
+  const {t, device, toast, push} = useSettings();
   const call = params.page === 'call';
+  const audio = useAudio();
   const [state, setState] = useState<TranslationState | null>(null);
   const [failed, setFailed] = useState(false);
+  // Started from this page: a session that ends again on its own keeps its reason here.
+  const [attempted, setAttempted] = useState(false);
   const [sheet, setSheet] = useState<TranslationSheet>(null);
   const {busy, run} = useOperation();
   const mounted = useRef(true);
@@ -259,7 +270,11 @@ export function TranslationPage({params}: {params: Record<string, string>}) {
     ? (page.profileId === 'local-hybrid' && page.outgoingProfileId === 'local-hybrid' ? t('callLocal') : t('callCloud'))
     : page.profileId === 'fal-whisper' ? t('translationWhisper') : page.profileId === 'local-hybrid' ? t('translationLocal') : t('translationCloud');
   const otherRunning = active && state.session.page !== (call ? 'call' : 'video');
-  const start = () => send({action: 'startTranslation', page: call ? 'call' : 'video'});
+  // fal models need the fal key: say so before starting, with the way to Account › API keys.
+  const needsFal = falProfiles.has(page.profileId) || call && falProfiles.has(page.outgoingProfileId ?? '');
+  const missingKey = needsFal && audio.snapshot !== null && !audio.snapshot.fal.configured;
+  const start = () => { setAttempted(true); send({action: 'startTranslation', page: call ? 'call' : 'video'}); };
+  const ended = attempted && !active && state.session.status ? state.session.status : '';
 
   return <Page title={title}>
     <NotedGroup title={t('groupSource')} note={call ? t('callInstructions') : undefined}>
@@ -280,11 +295,14 @@ export function TranslationPage({params}: {params: Record<string, string>}) {
         onValueChange={speech => configure({speech})} />
       <ListRow type="toggle" label={t('replaceAudio')} selected={!!page.replace} disabled={locked || !page.speech} onValueChange={replace => configure({replace})} />
     </ListGroup>}
+    {ended && !missingKey ? <Note tone="destructive">{t('translationEnded', {reason: ended})}</Note> : null}
     <NotedGroup title={t('groupSession')} note={disclosure}>
       <ListRow type="info" label={active ? (otherRunning ? t('sessionOtherPage') : state.session.status || title) : t('sessionIdle')}
         status={active ? {tone: 'active', label: t('on')} : undefined} />
       {active ? <ListRow type="destructive" label={t('stopTranslation')} disabled={busy} onPress={() => send({action: 'stopTranslation'})} />
-        : <ListRow type="action" label={call ? t('startCall') : t('startVideo')} disabled={busy} onPress={start} />}
+        : <ListRow type="action" label={call ? t('startCall') : t('startVideo')} disabled={busy || missingKey} onPress={start} />}
+      {!active && missingKey ? <ListRow label={t('addFalKey')} note={t('error.PROVIDER_NOT_CONFIGURED')} noteTone="destructive"
+        onPress={() => push({name: 'account'})} /> : null}
       {state.overlay.permitted ? <ListRow type="toggle" label={t('floatingEntry')} note={t('floatingEntryNote')} selected={state.overlay.enabled} disabled={busy}
         onValueChange={enabled => send({action: 'setTranslationOverlay', enabled})} />
         : <ListRow type="external" label={t('overlayPermission')} note={t('overlayPermissionNote')}
@@ -302,23 +320,25 @@ export function TranslationPage({params}: {params: Record<string, string>}) {
   </Page>;
 }
 
-/** Settings › Voice › Local reading: the on-phone voice and speed for each reading language. */
+/** Settings › Voice › Local reading: the on-phone voice and speed for each reading language; Use defaults removes the saved choice. */
 export function ReadingPage() {
   const {t} = useSettings();
   const {snapshot, failed, busy, apply} = useAudio();
   const [sheet, setSheet] = useState<{language: string; kind: 'voice' | 'speed'} | null>(null);
   if (!snapshot) return <Page title={t('localReading')}><ListGroup>{failed ? <ListRow type="info" label={t('featureUnavailable')} /> : <SkeletonRow />}</ListGroup></Page>;
   const voices = snapshot.localVoices ?? [];
-  const languages = Object.keys(snapshot.reading).sort();
+  const languages = readingLanguages(snapshot);
   const voiceLabel = (id: string) => voices.find(voice => voice.id === id)?.label ?? id;
-  const current = sheet ? snapshot.reading[sheet.language] : undefined;
+  const current = sheet ? languages.find(entry => entry.language === sheet.language) : undefined;
   return <Page title={t('localReading')}>
-    {languages.map(language => {
-      const settings = snapshot.reading[language];
+    {!languages.length ? <ListGroup><ListRow type="info" label={t('noLocalVoices')} /></ListGroup> : null}
+    {languages.map(settings => {
+      const language = settings.language;
       return <ListGroup key={language} title={label(t, `language.${language}`, language)}>
-        <ListRow label={t('readingVoice')} value={voiceLabel(settings.voiceId)} disabled={busy} onPress={() => setSheet({language, kind: 'voice'})} />
+        <ListRow label={t('readingVoice')} value={voiceLabel(settings.voiceId)} note={settings.saved ? undefined : t('readingDefault')}
+          disabled={busy} onPress={() => setSheet({language, kind: 'voice'})} />
         <ListRow label={t('readingSpeed')} value={`${settings.speed}×`} disabled={busy} onPress={() => setSheet({language, kind: 'speed'})} />
-        <ListRow type="action" label={t('useDefaults')} disabled={busy} onPress={() => apply({action: 'resetReading', language})} />
+        {settings.saved ? <ListRow type="action" label={t('useDefaults')} disabled={busy} onPress={() => apply({action: 'resetReading', language})} /> : null}
       </ListGroup>;
     })}
     <Note>{t('readingNote')}</Note>
@@ -360,6 +380,7 @@ export function AudioStatusPage() {
     </ListGroup>
     {value?.availability?.length ? <ListGroup title={t('groupStatusModels')}>
       {value.availability.map((entry, index) => <ListRow key={`${entry.profileId}-${index}`} type="info" label={label(t, `model.${entry.profileId}`, entry.profileId)}
+        note={entry.output ? label(t, `output.${entry.output}`, entry.output) : undefined}
         status={entry.available ? {tone: 'active', label: t('modelReady')}
           : {tone: 'error', label: entry.unavailableReasons.map(reason => label(t, `reason.${reason}`, reason)).join(' · ') || t('groupUnavailable')}} />)}
     </ListGroup> : null}

@@ -301,8 +301,8 @@
  <string name="token_count">about %1$sk tokens</string>
  <integer name="token_unit">1000</integer>
  <string name="nudges">Speak up first (experimental)</string>
- <string name="nudges_summary">A bedtime brief after nightly organizing, and a short note when a new notification touches something remembered. Uses your model account through Taku AI.</string>
- <string name="nudges_consent">Taku Memory will send your user card at night, and a new notification with the few remembered lines it touches, to the organizing model through Taku AI, then show a notification when there is something worth saying. At most 8 message notes a day. You can turn this off at any time.</string>
+ <string name="nudges_summary">A bedtime brief after nightly organizing, and a short note when a new notification touches something remembered. Uses the model set in Settings › Models.</string>
+ <string name="nudges_consent">Taku Memory will send your user card at night, and a new notification with the few remembered lines it touches, to the organizing model set in Settings › Models, then show a notification when there is something worth saying. At most 8 message notes a day. You can turn this off at any time.</string>
  <string name="nudges_recent">Reminders Taku brought up</string>
  <string name="nudge_kind_evening">Bedtime brief</string>
  <string name="nudge_kind_message">About a new message</string>

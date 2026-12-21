@@ -34,6 +34,13 @@ test('other assistant links keep their own destinations and validated parameters
   assert.equal(open('taku-agent:///'), '/');
   assert.equal(open('taku-agent:///system-ai?section=usage'), '/system-ai?section=usage');
   assert.equal(open('taku-agent:///system-ai?section=constructor'), '/system-ai');
+  // Every section Settings opens, and the native caller's nonce, so a repeated link still rebuilds the pages.
+  for (const section of ['app-access', 'workspaces', 'voice-input', 'audio-status']) {
+    assert.equal(open(`taku-agent:///system-ai?section=${section}&open=1234`), `/system-ai?section=${section}&open=1234`);
+  }
+  assert.equal(open('taku-agent:///system-ai?open=99'), '/system-ai?open=99');
+  assert.equal(open('taku-agent:///system-ai?section=voice&open=x1'), '/system-ai?section=voice');
+  assert.equal(open('taku-agent:///system-ai?section=voice&open=1&open=2'), '/system-ai?section=voice');
   assert.equal(open(`taku-agent:///workspaces?${lease}`), `/workspaces?${lease}`);
   assert.equal(open('taku-agent://plugin-market'), '/plugin-market');
   assert.equal(open('taku-agent://proactive-events'), '/proactive-events');

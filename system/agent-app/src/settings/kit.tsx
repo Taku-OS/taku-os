@@ -50,6 +50,9 @@ export interface SettingsContextValue {
   refreshSystem(): void;
   /** True in the web catalog, where there is no gateway and no native credential field. */
   preview: boolean;
+  /** The open page's place in the stack, and each place's last scroll offset: Back returns to where the parent was. */
+  depth: number;
+  scrollMemory: Map<number, number>;
 }
 
 export const SettingsContext = createContext<SettingsContextValue | null>(null);
@@ -141,14 +144,24 @@ export function OverlayHost({children}: {children: ReactNode}) {
  * column that scrolls and makes room for the keyboard.
  */
 export function Page({title, children, footer}: {title: string; children: ReactNode; footer?: ReactNode}) {
-  const {back, t} = useSettings();
+  const {back, t, depth, scrollMemory} = useSettings();
   const {colors} = useTakuTheme();
   const insets = useSafeAreaInsets();
+  const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  // Where this page was when a page opened over it; restored once its content is tall enough again.
+  const restore = useRef(scrollMemory.get(depth) ?? 0);
   return (
     <View style={{flex: 1, backgroundColor: colors.backgrounds.primary, paddingTop: insets.top}}>
       <Header title={title} leading={{icon: 'chevronLeft', accessibilityLabel: t('back'), onPress: back}} />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{flex: 1}}>
-        <ScrollView keyboardShouldPersistTaps="handled"
+        <ScrollView ref={scroller} keyboardShouldPersistTaps="handled" scrollEventThrottle={100}
+          onScroll={event => scrollMemory.set(depth, event.nativeEvent.contentOffset.y)}
+          onContentSizeChange={(_, height) => {
+            if (restore.current > 0 && height > restore.current) {
+              scroller.current?.scrollTo({y: restore.current, animated: false});
+              restore.current = 0;
+            }
+          }}
           contentContainerStyle={{paddingHorizontal: space.standard, paddingTop: space.small, paddingBottom: insets.bottom + space.large, gap: space.section}}>
           {children}
           {footer}
@@ -182,7 +195,8 @@ export function FormCard({title, children}: {title?: string; children: ReactNode
   </View>;
 }
 
-export type SelectOption = {key: string; label: string; note?: string; selected: boolean; disabled?: boolean; onSelect: () => void};
+/** [next]: the choice opens a further step (such as a connection's models), so it opens even when already selected. */
+export type SelectOption = {key: string; label: string; note?: string; selected: boolean; disabled?: boolean; next?: boolean; onSelect: () => void};
 
 /** A choice that takes effect when tapped: a selection BottomSheet of select rows; it closes on a choice. */
 export function SelectSheet({visible, title, note, options, empty, onClose}: {
@@ -193,7 +207,7 @@ export function SelectSheet({visible, title, note, options, empty, onClose}: {
     {note ? <View style={{paddingBottom: space.regular}}><TakuText variant="caption/12-compact" color="secondary" style={{textAlign: 'center'}}>{note}</TakuText></View> : null}
     {options.length ? <ListGroup>
       {options.map(option => <ListRow key={option.key} type="select" label={option.label} note={option.note} selected={option.selected}
-        disabled={option.disabled} onPress={() => { onClose(); if (!option.selected) option.onSelect(); }} />)}
+        disabled={option.disabled} onPress={() => { onClose(); if (option.next || !option.selected) option.onSelect(); }} />)}
     </ListGroup> : <TakuText variant="body/16-24" color="tertiary" style={{textAlign: 'center', paddingVertical: space.standard}}>{empty}</TakuText>}
   </BottomSheet>;
 }

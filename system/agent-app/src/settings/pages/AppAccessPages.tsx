@@ -97,6 +97,17 @@ export function AppAccessPage() {
         note={mode === 'deny' ? `${t('recommended')} · ${t.modeBody(mode)}` : t.modeBody(mode)} selected={snapshot.mode === mode} disabled={busy}
         onPress={() => chooseMode(mode)} />)}
     </ListGroup>
+    {/* Open access only: Root for every app, off by default and confirmed before it turns on. */}
+    {snapshot.mode === 'yolo' ? <ListGroup>
+      <ListRow type="toggle" label={t('rootForAll')} note={snapshot.allowRootInYolo ? t('rootForAllOn') : t('rootForAllOff')}
+        noteTone={snapshot.allowRootInYolo ? 'destructive' : 'secondary'} selected={snapshot.allowRootInYolo} disabled={busy}
+        onValueChange={allow => {
+          const apply = () => void change(() => permissions.setMode('yolo', allow));
+          if (allow) confirm(overlay, settingsText, {title: t('confirmRootAllTitle'), message: t('confirmRootAllBody'),
+            confirmLabel: t('confirmRootAllAction'), destructive: true, onConfirm: apply});
+          else apply();
+        }} />
+    </ListGroup> : null}
     {recent.length ? <ListGroup title={t('recentSection')}>
       {recent.map(({event, app}) => {
         const actor = eventActor(event.by);

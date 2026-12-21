@@ -39,7 +39,8 @@ function native(): DeviceNativeModule {
 
 function result<T>(envelope: string): T {
   const response = JSON.parse(envelope);
-  if (response.ok !== true) throw new AgentGatewayError(response.code || response.message || 'CONFIG_UNAVAILABLE', response.code);
+  // The owner's message (an engine's reason) when it gave one; the code stays the error's code.
+  if (response.ok !== true) throw new AgentGatewayError(response.message || response.code || 'CONFIG_UNAVAILABLE', response.code);
   return response.result as T;
 }
 

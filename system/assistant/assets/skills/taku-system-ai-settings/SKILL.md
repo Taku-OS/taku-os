@@ -7,15 +7,24 @@ description: Inspect and update Taku AI model routing and Taku Audio voice setti
 
 Settings in Taku Agent (`/system-ai`, the sidebar gear; the only settings screen) and Android content
 calls use the same backend settings owners. Settings home has the Taku account card, then **Taku**
-(`setSystemAi` master switch), **Intelligence** (Models; Memory, Voice and Keyboard open their apps'
-settings with `openFeature`), **Access** (App access `/app-permissions`, assistant screenshots
+(`setSystemAi` master switch), **Intelligence** (Models; Voice and Keyboard are Settings pages over Taku
+Audio's and the keyboard's own settings owners, see `voice.md`; Memory opens the Memory app), **Access** (App access `/app-permissions`, assistant screenshots
 `setAssistScreenshots`, Connectors, Plugins, Proactivity), **Activity** (Usage = `readLimits` and
 `readAccount`, Workspaces `/workspaces`, Recent calls = `readSystemAi.usage`), **Appearance** (Theme =
 `taku_chat_appearance`, which Settings itself follows; Photos in cards) and **Developer** (Magpie
 providers, gateway status, model groups and scenes, Jev, runtime bridges, Codex plugins, MCP, skills).
 Turning Taku off greys the rows that depend on it; their values are kept.
-Direct sections are `/system-ai?section=connection` (Models), `account`, `usage`, `jev` (Developer), and
-`routing` (hand-edited model groups and scene bindings). Models › AI access lists `apps` (`setApp`).
+Direct sections are `/system-ai?section=connection` (Models), `account`, `usage`, `jev` (Developer),
+`routing` (hand-edited model groups and scene bindings), `voice`, `voice-input`, `reading`,
+`video-translation`, `call-translation`, `audio-status`, `keyboard`, `app-access` and `workspaces`. A link
+to a Settings that is already open replaces its pages with the link's. Models › AI access lists `apps`
+(`setApp`).
+
+Models › Main assistant is chosen in two steps, the connection and then its model. With Codex:
+ChatGPT (`selectConnection` `mode:"openai"`, then `setAssistantModel` for the model new conversations
+use; `composer/options/read` `{"threadId":""}` lists ChatGPT's catalog while ChatGPT is the connection),
+Gemini (`accounts/agyUse` `{"model":"<id>"}`) or a Magpie model (`selectConnection` `mode:"magpie"`).
+Other runtimes use their own account or a Magpie model (`runtime/account/save`).
 
 ```sh
 content call --uri content://org.agentos.assistant.open-access --method readSystemAi --arg '{}'
@@ -46,8 +55,9 @@ every voice model is ready.
 | `bindScene` | `scene` (`[A-Za-z0-9_.-]{1,128}`), `group` id | Binds any scene id to an existing group. A built-in scene behaves exactly like `bindSystemAi` and returns its undo receipt; any other scene returns `{scene,binding}` without a compatibility check. |
 | `unbindScene` | `scene` | `{scene}`. Removes an added scene's binding. A built-in scene returns `INVALID_SCENE` and an unbound one `SCENE_NOT_FOUND`. |
 | `setApp` | `app` from `readSystemAi.apps[].id`, boolean `enabled` | `{app,enabled}`. Uses the system AI broker's existing app policy. |
-| `readConnection` | None. | `{mode,model,models,running,message,version}` from the current broker. Reconciles composer options with the selected connection. |
+| `readConnection` | None. | `{mode,model,models,running,message,version,defaultModel}` from the current broker. `defaultModel` is the model new conversations use (`""` follows the runtime default). Reconciles composer options with the selected connection. |
 | `selectConnection` | `mode`, `model` | The selected connection. `openai` requires an empty model. `magpie` requires an ID from `readConnection.models`. The broker rejects switching while tasks run or remain queued. |
+| `setAssistantModel` | `model`: a ChatGPT catalog id, or `""` for the runtime default | The connection with its new `defaultModel`. New conversations use this model unless they pick their own in the composer. Requires ChatGPT as the connection (`INVALID_CONNECTION` otherwise); an id the catalog does not list returns `MODEL_UNAVAILABLE`. |
 | `readAccount` | None. | `{connected,type,planType,requiresOpenaiAuth}`. A service failure returns an error, not a disconnected account. |
 | `readLimits` | None. | `limits` and `usage` arrays of `{key,label,value}`. Each array projects supported limit or usage fields. An unavailable request has `limitsError` or `usageError` instead. |
 | `readJev` | None. | The existing Jev catalog with `models`, `selected`, and `enabled`. Runs the existing legacy credential and model migration before reading. |
