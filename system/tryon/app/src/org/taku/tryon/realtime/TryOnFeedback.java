@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.taku.tryon.realtime;
+
+/** The UI only exposes fixed copy. Never surface an arbitrary service response, URI or credential. */
+final class TryOnFeedback {
+    private TryOnFeedback() {}
+
+    static String message(String code) {
+        return switch (code == null ? "" : code) {
+            case "reference_required" -> "Choose a reference image first.";
+            case "invalid_reference", "reference_permission_denied" -> "Can’t open that image. Choose another photo.";
+            case "live_admission_invalid" -> "This request expired. Try again from the live video.";
+            case "reference_expired" -> "This reference expired. Choose a new image.";
+            case "reference_import_busy" -> "An image is still being prepared. Try again in a moment.";
+            case "invalid_prompt" -> "Use 2,000 characters or fewer.";
+            case "busy" -> "Wait for the current preview to finish.";
+            case "missing_key" -> "Add a key for the selected model in Model & keys.";
+            case "matting_key_required" -> "Add a fal matting key in Model & keys to prepare this outfit.";
+            case "camera_permission_required" -> "Allow camera access to preview a look.";
+            case "overlay_permission_required" -> "Allow Taku Try-On to display over other apps.";
+            case "no_previous_request" -> "No preview to retry. Start a new preview.";
+            case "invalid_credential" -> "Check the key format and paste the entire key.";
+            case "credential_storage_failed" -> "Couldn’t update this key. Try again.";
+            case "invalid_provider", "invalid_configuration" -> "Check the model and region.";
+            case "storage_failed" -> "Couldn’t save your changes. Try again.";
+            case "no_active_session", "presentation_unavailable" -> "No preview window is available.";
+            case "live_admission_cancelled" -> "Try-on cancelled.";
+            case "live_start_timeout" -> "The preview took too long to open. Try again.";
+            case "foreground_required", "foreground_service_denied" -> "Open AI try-on and check camera access before starting.";
+            case "live_start_failed" -> "Couldn’t open live try-on. Return to the live video and try again.";
+            default -> "Couldn’t start the preview. Please try again.";
+        };
+    }
+}

@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# Try-on is an application on the OS, so its host checks cover only where it meets the OS: API
-# argument and credential-write gates, credential pipes, manifest/source boundaries and the system
-# preview host. No SDK, dependency download, Android runtime, camera, credentials or cloud.
+# Offline UI decisions and OS boundary checks. No SDK, downloads, camera, credentials or cloud.
 set -euo pipefail
 MODULE_ROOT="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$MODULE_ROOT/../.." && pwd)"
@@ -11,11 +9,18 @@ if [ -z "$JDK" ] && [ -x /usr/libexec/java_home ]; then JDK=$(/usr/libexec/java_
 if [ -z "$JDK" ]; then JDK="$(dirname "$(dirname "$(command -v javac)")")"; fi
 OUT="$REPO_ROOT/out/tryon/host-tests"
 mkdir -p "$OUT"
-SOURCES=("$MODULE_ROOT/app/src/org/taku/tryon/api/ApiArguments.java" "$MODULE_ROOT/app/src/org/taku/tryon/api/CredentialWriteGate.java" "$MODULE_ROOT/contract/org/taku/cosplay/api/CosplayContract.java")
-find "$MODULE_ROOT/tests/host/api" -name '*.java' > "$OUT/fixtures.txt"
-"$JDK/bin/javac" --release 17 -encoding UTF-8 -d "$OUT" "${SOURCES[@]}" @"$OUT/fixtures.txt"
+APP="$MODULE_ROOT/app/src/org/taku/tryon"
+SOURCES=("$APP/api/ApiArguments.java" "$APP/api/CredentialWriteGate.java"
+  "$APP/realtime/ShoppingIslandGeometry.java" "$APP/realtime/ShoppingPreviewLayout.java"
+  "$APP/realtime/TryOnStep.java" "$APP/realtime/TryOnFeedback.java"
+  "$MODULE_ROOT/contract/org/taku/cosplay/api/CosplayContract.java")
+"$JDK/bin/javac" --release 17 -encoding UTF-8 -d "$OUT" "${SOURCES[@]}" \
+  "$MODULE_ROOT"/tests/host/{api,realtime}/*.java
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.api.ApiArgumentsTest
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.api.CredentialWriteGateTest
+"$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.TryOnStepTest
+"$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.TryOnFeedbackTest
+"$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.ShoppingPreviewLayoutTest
 
 python3 "$MODULE_ROOT/tests/check-boundaries.py"
 python3 "$MODULE_ROOT/tests/api-pipes/test-credential-pipes.py"

@@ -3,6 +3,7 @@ package org.agentos.design
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Typeface
+import android.os.Build
 import android.util.TypedValue
 import android.view.View
 import android.widget.TextView
@@ -87,7 +88,12 @@ object TakuTheme {
         view.typeface = typeface(view.context, style, view.text)
         view.includeFontPadding = false
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, style.sizeSp)
-        view.setLineHeight(TypedValue.COMPLEX_UNIT_SP, style.lineHeightSp)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            view.setLineHeight(TypedValue.COMPLEX_UNIT_SP, style.lineHeightSp)
+        } else {
+            val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, style.lineHeightSp, view.resources.displayMetrics)
+            view.setLineHeight(Math.round(px))
+        }
         view.letterSpacing = if (cjk) 0f else style.letterSpacingEm
         if (style.titleCase) view.transformationMethod = TitleCase
     }

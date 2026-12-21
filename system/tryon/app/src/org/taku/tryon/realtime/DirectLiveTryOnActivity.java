@@ -185,9 +185,8 @@ public final class DirectLiveTryOnActivity extends Activity {
     private void showFailure() {
         String code = pendingFailure; pendingFailure = null;
         if (code != null) {
-            String message = "matting_key_required".equals(code)
-                    ? "Save the fal Key for reference preparation in Try-On settings." : code;
-            Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+            // The 1×1 bridge closes immediately. A window-anchored popup would disappear with it.
+            Toast.makeText(this, TryOnFeedback.message(code), Toast.LENGTH_SHORT).show();
         }
         finishBridge();
     }

@@ -3,170 +3,523 @@ package org.taku.tryon.realtime;
 
 import android.Manifest;
 import android.app.Activity;
-import android.content.*;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
-import android.os.*;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
-import android.text.InputType;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.TextWatcher;
+import android.view.Gravity;
 import android.view.View;
-import android.widget.*;
-import org.taku.tryon.ui.Ui;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+import org.agentos.design.*;
 import org.taku.cosplay.api.CosplayContract;
+import org.taku.tryon.data.FalKeyStore;
+import org.taku.tryon.ui.Ui;
 
-/** Visible camera start boundary. Picking an image or changing settings never contacts a model. */
+import static org.agentos.design.TakuButtonHierarchy.*;
+import static org.agentos.design.TakuListRowType.*;
+import static org.taku.tryon.realtime.TryOnController.CHARACTER;
+import static org.taku.tryon.realtime.TryOnController.OUTFIT;
+
+/** The visible start boundary. Editing, authorizing and selecting a model never start a session. */
 public class TryOnActivity extends Activity {
+    private static final int PICK = 31, CAMERA = 32, NOTIFICATIONS = 33;
+    private static final String BILLING = "Uses your front camera. Cloud charges may apply.";
+    private final Handler main = new Handler(Looper.getMainLooper());
     private Ui ui;
-    private TextView status,reference;
-    private EditText prompt,key,mattingKey;
-    private Spinner mode,provider,region;
-    private Switch voiceEnabled,voicePreview;
-    private TextView voiceStatus;
-    private boolean renderingVoice;
-    private String storedConfiguration="";
-    private Uri selected;
-    private long referenceExpires,draftRevision;
-    private boolean resumeAction,loadingDraft;
-    private final Handler main=new Handler(Looper.getMainLooper());
-    // What the last render() drew from: the service's snapshot, whether an attempt holds the
-    // admission, and the Controller's change count. The timer only compares these.
-    private Object renderedSnapshot;
-    private boolean renderedBusy;
-    private long renderedChanges=-1;
-    private boolean stale(){
-        return renderedSnapshot!=CallTryOnService.snapshot()||renderedBusy!=CallTryOnService.busy()
-                ||renderedChanges!=TryOnController.changes();
+    private ScrollView scroll;
+    private TakuHeader header;
+    private TryOnDialogs dialogs;
+    private TakuShownMenu menu;
+    private LinearLayout controls;
+    private TextView outfit, character, detail;
+    private ReferenceTile tile;
+    private TakuTextField prompt;
+    private TakuButton change, primary;
+    private TakuStatusIndicator indicator;
+    private TakuListGroup models, voice;
+    private TakuListRow provider, region, key, matting, voiceEnabled, voicePreview, camera, overlay, notifications;
+    private String mode = OUTFIT, reference = "";
+    private long expires, revision = -1;
+    private boolean expired, syncing, showRegion, pendingAction;
+    private RealtimeCallConfiguration config;
+    private CallTryOnService.Snapshot snapshot;
+    private boolean busy;
+    private long changes;
+    private TryOnStep step;
+
+    private final Runnable refresh = new Runnable() {
+        @Override public void run() {
+            if (stale()) render();
+            main.postDelayed(this, 500);
+        }
+    };
+
+    private boolean stale() {
+        return changes != TryOnController.changes() || snapshot != CallTryOnService.snapshot()
+                || busy != CallTryOnService.busy() || expired != isExpired();
     }
-    private final Runnable refresh=new Runnable(){public void run(){if(stale())render();main.postDelayed(this,500);}};
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        if(!allowResultIntent(getIntent())){finish();return;}
-        ui=new Ui(this);
-        ScrollView scroll=new ScrollView(this);LinearLayout column=ui.column();column.setPadding(ui.dp(24),ui.dp(32),ui.dp(24),ui.dp(24));scroll.addView(column);setContentView(scroll);
-        ui.add(column,ui.text("AI try-on",28,Ui.INK,true));ui.space(column,12);
-        ui.add(column,ui.text("Uses your front camera and your saved model key. Each explicit start or retry opens one cloud session, up to 60 seconds. Provider charges may apply. Stop closes the camera and cloud connection.",15,Ui.MUTED,false));ui.space(column,16);
-        mode=spinner(column,"Mode",new String[]{"Outfit","Character"});
-        provider=spinner(column,"Model provider",new String[]{"Lucy","XMax"});region=spinner(column,"XMax region",new String[]{"Global","China"});
-        mode.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> p,android.view.View v,int n,long id){loadConfiguration();saveDraft();}public void onNothingSelected(android.widget.AdapterView<?> p){}});
-        button(column,"Save model settings",()->show(TryOnController.configure(this,configurationArgs())));
-        key=new EditText(this);key.setHint("Provider key");key.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);key.setSingleLine(true);ui.add(column,key);
-        button(column,"Save encrypted key",()->{show(TryOnController.credential(this,providerId(),key.getText().toString(),false));key.setText("");});
-        button(column,"Remove key",()->show(TryOnController.credential(this,providerId(),null,true)));
-        mattingKey=new EditText(this);
-        mattingKey.setHint("fal key for reference preparation");
-        mattingKey.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        mattingKey.setSingleLine(true);
-        mattingKey.setSaveEnabled(false);
-        mattingKey.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        ui.add(column,mattingKey);
-        button(column,"Save fal matting key",()->{
-            Bundle result=TryOnController.credential(this,"matting",mattingKey.getText().toString(),false);
-            mattingKey.setText("");
-            show(result);
+        // A recreation must not redeem the same notification or start a second paid attempt.
+        if (state == null && !allowResultIntent(getIntent())) { finish(); return; }
+        pendingAction = state == null;
+        ui = new Ui(this);
+        dialogs = new TryOnDialogs(this, ui, this::render);
+        getWindow().setDecorFitsSystemWindows(false);
+        LinearLayout root = ui.column();
+        root.setBackgroundColor(ui.colors.backgroundsPrimary);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+            v.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            return WindowInsets.CONSUMED;
         });
-        button(column,"Remove fal matting key",()->show(TryOnController.credential(this,"matting",null,true)));
-        button(column,"Video diagnostics",()->{
-            try {
-                org.json.JSONObject snapshot=new org.json.JSONObject(TryOnController.diagnostics(this).getString("json","{}"));
-                new android.app.AlertDialog.Builder(this).setTitle("Video diagnostics")
-                        .setMessage(VideoDiagnosticSummary.text(snapshot)).setPositiveButton("Close",(dialog,which)->{}).show();
-            } catch(Exception unavailable){Toast.makeText(this,"Video diagnostics unavailable",Toast.LENGTH_SHORT).show();}
+        header = new TakuHeader(this);
+        header.setTitle("AI try-on");
+        header.setAction(false, TakuIcon.ARROW_LEFT, "Back", v -> finish());
+        header.setAction(true, TakuIcon.MORE, "More options", this::more);
+        ui.add(root, header, 0);
+
+        scroll = new ScrollView(this);
+        scroll.setId(android.R.id.list);
+        scroll.setVerticalScrollBarEnabled(false);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout page = ui.column();
+        page.setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(24));
+        page.setFocusableInTouchMode(true);
+        scroll.addView(page);
+        buildEditor(page);
+        buildSettings(page);
+        setContentView(root);
+        page.requestFocus();
+        render();
+    }
+
+    private void buildEditor(LinearLayout page) {
+        LinearLayout editor = ui.card();
+        ui.add(page, editor, 0);
+        LinearLayout tabs = ui.row();
+        tabs.setBackground(TakuShapes.fill(this, ui.colors.fillsControlBackground, TakuRadius.FULL));
+        int inset = ui.dp(4);
+        tabs.setPadding(inset, inset, inset, inset);
+        outfit = tab("Outfit", OUTFIT);
+        character = tab("Character", CHARACTER);
+        ui.flex(tabs, outfit, 0);
+        ui.flex(tabs, character, 4);
+        ui.add(editor, tabs, 0);
+
+        LinearLayout imageHeader = ui.row();
+        imageHeader.setPadding(inset, 0, 0, 0);
+        imageHeader.setMinimumHeight(ui.dp(52));
+        ui.flex(imageHeader, ui.text("Reference image", TakuText.LABEL_16, ui.colors.labelsPrimary), 0);
+        change = ui.button("Change", TERTIARY, this::pick);
+        change.setIcon(TakuIcon.PHOTOS);
+        change.setSize(TakuButtonSize.COMPACT);
+        imageHeader.addView(change);
+        ui.add(editor, imageHeader, 0);
+        tile = new ReferenceTile(this, ui, this::pick, this::render);
+        int height = Math.min(ui.dp(248), Math.max(ui.dp(172), getResources().getDisplayMetrics().heightPixels / 4));
+        editor.addView(tile, new LinearLayout.LayoutParams(-1, height));
+        prompt = new TakuTextField(this);
+        prompt.editText.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
+        prompt.editText.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        prompt.editText.setContentDescription("Optional description");
+        prompt.editText.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (syncing) return;
+                Bundle edit = new Bundle();
+                edit.putString("prompt", s.toString());
+                Bundle saved = TryOnController.draft(TryOnActivity.this, edit);
+                if (!saved.getBoolean("ok")) {
+                    error(saved);
+                    revision = -1;
+                    main.post(TryOnActivity.this::render);
+                    return;
+                }
+                // A local keystroke already updated the view. Only acknowledge that one change:
+                // a concurrent Agent edit still needs a refresh before a start can be accepted.
+                long current = TryOnController.changes();
+                if (step == TryOnStep.RETRY) {
+                    render();
+                } else if (current == changes + 1 && saved.getLong("revision") == revision + 1) {
+                    changes = current;
+                    revision = saved.getLong("revision");
+                }
+            }
         });
-        reference=ui.text("Select a reference image",15,Ui.INK,false);ui.add(column,reference);
-        button(column,"Choose reference image",()->{if(CallTryOnService.busy()){show(TryOnController.result(false,"busy"));return;}startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),31);});
-        prompt=new EditText(this);prompt.setHint("Optional outfit or character description");prompt.setMaxLines(4);ui.add(column,prompt);
-        prompt.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}public void onTextChanged(CharSequence s,int start,int before,int count){saveDraft();}public void afterTextChanged(android.text.Editable value){}});
-        button(column,"Allow camera",()->requestPermissions(new String[]{Manifest.permission.CAMERA,Manifest.permission.POST_NOTIFICATIONS},32));
-        button(column,"Allow preview over other apps",()->startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName()))));
-        button(column,"Start 60-second preview",this::start);
-        button(column,"Retry previous preview",()->show(TryOnController.retry(this)));
-        button(column,"Minimize",()->show(TryOnController.presentation("minimize")));
-        button(column,"Expand",()->show(TryOnController.presentation("expand")));
-        button(column,"Full screen",()->show(TryOnController.presentation("fullscreen")));
-        button(column,"Stop",()->show(TryOnController.stop(this)));
-        status=ui.text("",14,Ui.INK,false);ui.space(column,16);ui.add(column,status);
-        ui.space(column,24);ui.add(column,ui.text("TikTok character requests",20,Ui.INK,true));
-        ui.add(column,ui.text("Enable the Assistant entry for the TikTok video you are watching. Voice-only keeps the camera off; preview starts only after you tap Try on.",14,Ui.MUTED,false));
-        voiceEnabled=new Switch(this);voiceEnabled.setText("Enable voice character requests");ui.add(column,voiceEnabled);
-        voicePreview=new Switch(this);voicePreview.setText("Allow camera preview after Try on");ui.add(column,voicePreview);
-        voiceEnabled.setOnCheckedChangeListener((button,enabled)->saveVoiceSetting("enabled",enabled));
-        voicePreview.setOnCheckedChangeListener((button,enabled)->saveVoiceSetting("voiceOnly",!enabled));
-        voiceStatus=ui.text("",14,Ui.MUTED,false);ui.add(column,voiceStatus);
-        button(column,"Assistant voice language",()->{
-            try{startActivity(new Intent().setComponent(new ComponentName(CosplayContract.SPEECH_SETTINGS_PACKAGE,CosplayContract.SPEECH_SETTINGS_ACTIVITY)));}
-            catch(ActivityNotFoundException unavailable){Toast.makeText(this,"Install Taku Audio to open Assistant voice settings.",Toast.LENGTH_LONG).show();}
+        ui.add(editor, prompt, 12);
+        indicator = new TakuStatusIndicator(this);
+        indicator.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.add(editor, indicator, 16);
+        detail = ui.text("", TakuText.BODY_14, ui.colors.labelsTertiary);
+        ui.add(editor, detail, 4);
+        android.content.res.Configuration screen = getResources().getConfiguration();
+        boolean stack = screen.screenWidthDp < 360 || screen.fontScale > 1.15f;
+        controls = stack ? ui.column() : ui.row();
+        for (String operation : List.of("Minimize", "Expand", "Full screen")) {
+            String id = operation.toLowerCase(java.util.Locale.ROOT).replace(" ", "");
+            TakuButton button = ui.button(operation, SECONDARY, () -> result(TryOnController.presentation(id)));
+            button.setSize(TakuButtonSize.COMPACT);
+            int gap = controls.getChildCount() == 0 ? 0 : 8;
+            if (stack) ui.add(controls, button, gap);
+            else ui.flex(controls, button, gap);
+        }
+        ui.add(editor, controls, 12);
+        primary = ui.button("", ATTENTION, this::act);
+        primary.setSize(TakuButtonSize.COMFORTABLE);
+        ui.add(editor, primary, 12);
+    }
+
+    private TextView tab(String label, String value) {
+        TextView tab = ui.text(label, TakuText.LABEL_16, ui.colors.labelsPrimary);
+        tab.setGravity(Gravity.CENTER);
+        tab.setFocusable(true);
+        tab.setMinimumHeight(ui.dp(40));
+        tab.setOnClickListener(v -> {
+            if (value.equals(mode)) return;
+            Bundle change = new Bundle();
+            change.putString("mode", value);
+            result(TryOnController.draft(this, change));
         });
-        loadDraft();loadConfiguration();renderVoiceSettings();handle(getIntent());
+        return tab;
     }
-    private void saveVoiceSetting(String key,boolean value){
-        if(renderingVoice)return;
-        Bundle values=new Bundle();values.putString("schema",CosplayContract.SCHEMA);values.putBoolean(key,value);
-        Bundle result=LegacyCosplayGateway.call(this,CosplayContract.CONFIGURE,null,values,null);
-        Toast.makeText(this,result.getString("userMessage","Could not save voice settings."),Toast.LENGTH_SHORT).show();renderVoiceSettings();
+
+    private void select(TextView tab, boolean selected) {
+        tab.setSelected(selected);
+        tab.setEnabled(!busy);
+        tab.setTextColor(selected ? ui.colors.labelsPrimary : ui.colors.labelsTertiary);
+        int fill = TakuTheme.isDark(this) ? ui.colors.fillsControlBackground : ui.colors.backgroundsPrimary;
+        tab.setBackground(selected ? TakuShapes.fill(this, fill, TakuRadius.FULL) : null);
     }
-    private void renderVoiceSettings(){
-        if(voiceStatus==null)return;
-        Bundle value=LegacyCosplayGateway.call(this,CosplayContract.MODEL_STATUS,null,null,null);
-        renderingVoice=true;
-        voiceEnabled.setChecked(value.getBoolean("enabled"));voicePreview.setChecked(!value.getBoolean("voiceOnly",true));
-        voiceEnabled.setEnabled(!CallTryOnService.busy());voicePreview.setEnabled(!CallTryOnService.busy());
-        voiceStatus.setText(value.getString("userMessage","Voice settings are unavailable."));renderingVoice=false;
+
+    private void buildSettings(LinearLayout page) {
+        provider = ui.item("Model provider", NAV, () -> dialogs.choose(mode, false));
+        region = ui.item("XMax region", NAV, () -> dialogs.choose(mode, true));
+        key = ui.item("Provider key", NAV, this::providerKey);
+        matting = ui.item("fal matting key", NAV, () ->
+                dialogs.key("matting", FalKeyStore.forMatting(this).hasKey()));
+        models = ui.group(page, "Model & keys", provider, key, matting);
+
+        voiceEnabled = ui.item("Voice requests", TOGGLE,
+                () -> saveVoiceSetting("enabled", voiceEnabled.getChecked()));
+        voicePreview = ui.item("Camera preview", TOGGLE,
+                () -> saveVoiceSetting("voiceOnly", !voicePreview.getChecked()));
+        voicePreview.setNote("Use the camera only after you tap Try on.");
+        TakuListRow language = ui.item("Assistant voice language", EXTERNAL, () ->
+                launch(new Intent().setComponent(new ComponentName(CosplayContract.SPEECH_SETTINGS_PACKAGE,
+                        CosplayContract.SPEECH_SETTINGS_ACTIVITY)), "Install Taku Audio to change the Assistant language."));
+        voice = ui.group(page, "TikTok character requests", voiceEnabled, voicePreview, language);
+
+        camera = ui.item("Camera access", NAV, () -> permission(Manifest.permission.CAMERA, CAMERA));
+        overlay = ui.item("Display over other apps", NAV, this::openOverlay);
+        notifications = ui.item("Notifications", NAV, () -> permission(Manifest.permission.POST_NOTIFICATIONS, NOTIFICATIONS));
+        ui.group(page, "System", camera, overlay, notifications, ui.item("Video diagnostics", NAV, dialogs::diagnostics));
     }
-    private Spinner spinner(LinearLayout column,String label,String[] values){ui.add(column,ui.text(label,14,Ui.MUTED,false));Spinner s=new Spinner(this);s.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,values));ui.add(column,s);return s;}
-    private void button(LinearLayout column,String label,Runnable action){Button b=ui.button(label,false);b.setOnClickListener(v->action.run());ui.space(column,8);ui.add(column,b);}
-    private String modeId(){return mode.getSelectedItemPosition()==1?TryOnController.CHARACTER:TryOnController.OUTFIT;}
-    private String providerId(){return provider.getSelectedItemPosition()==1?"xmax":"lucy";}
-    private Bundle configurationArgs(){Bundle b=new Bundle();b.putString("mode",modeId());b.putString("provider",providerId());b.putString("region",region.getSelectedItemPosition()==1?"china":"global");return b;}
-    private void loadConfiguration(){if(provider==null)return;RealtimeCallConfiguration c=TryOnController.configuration(this,modeId());storedConfiguration=modeId()+":"+c.providerId()+":"+c.environment;provider.setSelection(c.provider==RealtimeCallConfiguration.Provider.XMAX?1:0);region.setSelection("china".equals(c.environment)?1:0);}
-    private void saveDraft(){
-        if(loadingDraft||prompt==null)return;
-        Bundle b=new Bundle();b.putString("mode",modeId());b.putString("referenceUri",selected==null?"":selected.toString());b.putString("prompt",prompt.getText().toString());b.putLong("referenceExpires",referenceExpires);
-        Bundle saved=TryOnController.draft(this,b);draftRevision=saved.getLong("revision",draftRevision);
+
+    private void providerKey() { dialogs.key(config.providerId(), config.hasKey(this)); }
+
+    private void more(View anchor) {
+        List<TakuMenuAction> actions = new ArrayList<>();
+        actions.add(new TakuMenuAction("Model & keys", TakuIcon.LOCK, false, () -> jump(models)));
+        actions.add(new TakuMenuAction("Voice requests", TakuIcon.MIC, false, () -> jump(voice)));
+        actions.add(new TakuMenuAction("Diagnostics", TakuIcon.SETTINGS, false, dialogs::diagnostics));
+        if (!busy && !reference.isEmpty()) actions.add(new TakuMenuAction("Remove image", TakuIcon.TRASH, true,
+                () -> updateImage("")));
+        menu = TakuPopupMenu.show(anchor, actions);
     }
-    private void loadDraft(){
-        Bundle b=TryOnController.draft(this,null);draftRevision=b.getLong("revision");loadingDraft=true;
-        mode.setSelection(TryOnController.CHARACTER.equals(b.getString("mode"))?1:0);
-        String uri=b.getString("referenceUri","");selected=uri.isEmpty()?null:Uri.parse(uri);referenceExpires=b.getLong("referenceExpires",0);
-        prompt.setText(b.getString("prompt",""));reference.setText(selected==null?"Select a reference image":"Reference selected: "+selected);loadingDraft=false;
+
+    private void jump(View target) {
+        getWindow().getInsetsController().hide(WindowInsets.Type.ime());
+        prompt.editText.clearFocus();
+        scroll.smoothScrollTo(0, Math.max(0, target.getTop() - ui.dp(12)));
     }
-    private void start(){
-        if(selected==null){show(TryOnController.result(false,"reference_required"));return;}
-        Bundle args=new Bundle();args.putString("mode",modeId());args.putString("referenceUri",selected.toString());args.putString("prompt",prompt.getText().toString());args.putLong("referenceExpires",referenceExpires);
-        Bundle result=TryOnController.start(this,args);show(result);
+
+    private void saveVoiceSetting(String name, boolean value) {
+        Bundle change = new Bundle();
+        change.putString("schema", CosplayContract.SCHEMA);
+        change.putBoolean(name, value);
+        Bundle result = LegacyCosplayGateway.call(this, CosplayContract.CONFIGURE, null, change, null);
+        if (!result.getBoolean("ok")) toast(result.getString("userMessage", "Couldn’t save voice settings."));
+        render();
     }
-    private void show(Bundle b){Toast.makeText(this,b.getString("code","unknown"),Toast.LENGTH_SHORT).show();render();}
-    private void render(){
-        if(status==null)return;
-        renderedSnapshot=CallTryOnService.snapshot();renderedBusy=CallTryOnService.busy();renderedChanges=TryOnController.changes();
-        renderVoiceSettings();
-        boolean editable=!CallTryOnService.busy();mode.setEnabled(editable);provider.setEnabled(editable);region.setEnabled(editable);prompt.setEnabled(editable);key.setEnabled(editable);
-        mattingKey.setEnabled(editable);
-        Bundle draft=TryOnController.draft(this,null);if(draft.getLong("revision")!=draftRevision)loadDraft();
-        RealtimeCallConfiguration config=TryOnController.configuration(this,modeId());
-        if(!storedConfiguration.equals(modeId()+":"+config.providerId()+":"+config.environment))loadConfiguration();
-        try {
-            org.json.JSONObject s=new org.json.JSONObject(TryOnController.status(this).getString("json","{}"));
-            status.setText(s.optString("detail")+"\n"+(s.optBoolean("active")?s.optLong("remainingSeconds")+" seconds remaining\n":"")
-                    +"Lucy key: "+(s.optBoolean("lucyKeyConfigured")?"configured":"not configured")+"\nXMax key: "+(s.optBoolean("xmaxKeyConfigured")?"configured":"not configured")
-                    +"\nfal matting key: "+(s.optBoolean("mattingKeyConfigured")?"configured":"not configured")
-                    +(s.optBoolean("cleanupPending")?"\nFinishing the previous connection. Wait before starting again.":""));
-        }catch(Exception ignored){status.setText("State unavailable");}
+
+    private void renderSettings(boolean cameraAllowed, boolean overlayAllowed, boolean hasKey) {
+        boolean xmax = "xmax".equals(config.providerId());
+        if (xmax != showRegion) {
+            models.removeAllRows();
+            models.addRow(provider);
+            if (xmax) models.addRow(region);
+            models.addRow(key);
+            models.addRow(matting);
+            showRegion = xmax;
+        }
+        provider.setValue(xmax ? "XMax" : "Lucy");
+        region.setValue("china".equals(config.environment) ? "China" : "Global");
+        key.setValue(hasKey ? "Saved" : "Add key");
+        matting.setValue(FalKeyStore.forMatting(this).hasKey() ? "Saved" : "Add key");
+        for (TakuListRow row : List.of(provider, region, key, matting)) row.setEnabled(!busy);
+        Bundle state = LegacyCosplayGateway.call(this, CosplayContract.MODEL_STATUS, null, null, null);
+        boolean enabled = state.getBoolean("enabled");
+        voiceEnabled.setChecked(enabled);
+        voiceEnabled.setNote(enabled ? state.getString("userMessage") : "Ask about a character in a TikTok video.");
+        voicePreview.setChecked(!state.getBoolean("voiceOnly", true));
+        voiceEnabled.setEnabled(!busy);
+        voicePreview.setEnabled(enabled && !busy);
+        camera.setValue(cameraAllowed ? "Allowed" : "Allow");
+        overlay.setValue(overlayAllowed ? "Allowed" : "Allow");
+        notifications.setValue(granted(Manifest.permission.POST_NOTIFICATIONS) ? "Allowed" : "Allow");
     }
-    protected boolean allowResultIntent(Intent intent){return true;}
-    @Override protected void onResume(){super.onResume();if(ui==null)return;TryOnController.visible(true);loadDraft();renderedSnapshot=null;main.post(refresh);if(resumeAction){resumeAction=false;handleAction(getIntent());}}
-    @Override protected void onPause(){if(ui!=null){TryOnController.visible(false);main.removeCallbacks(refresh);}super.onPause();}
-    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);if(!allowResultIntent(intent))return;setIntent(intent);handle(intent);}
-    private void handle(Intent intent){
-        resumeAction=true;
-        if(hasWindowFocus()){resumeAction=false;handleAction(intent);}
+
+    private boolean isExpired() { return expires > 0 && SystemClock.elapsedRealtime() >= expires; }
+
+    private void syncDraft() {
+        Bundle draft = TryOnController.draft(this, null);
+        boolean updated = revision != draft.getLong("revision");
+        if (!updated && expired == isExpired()) return;
+        String uri = draft.getString("referenceUri", "");
+        String nextMode = draft.getString("mode", OUTFIT);
+        String text = draft.getString("prompt", "");
+        long nextExpiry = draft.getLong("referenceExpires");
+        boolean reload = revision < 0 || !uri.equals(reference) || expires != nextExpiry
+                || expired != isExpired() || (!nextMode.equals(mode) && uri.isEmpty())
+                || (updated && TryOnController.IMPORTED_REFERENCE.equals(uri)
+                    && nextMode.equals(mode) && text.contentEquals(prompt.editText.getText()));
+        reference = uri;
+        mode = nextMode;
+        expires = nextExpiry;
+        expired = isExpired();
+        revision = draft.getLong("revision");
+        syncing = true;
+        if (!text.contentEquals(prompt.editText.getText())) prompt.editText.setText(text);
+        prompt.editText.setHint(CHARACTER.equals(mode) ? "Describe the character (optional)" : "Describe the outfit (optional)");
+        syncing = false;
+        if (reload) tile.load(reference, CHARACTER.equals(mode), expired);
     }
-    private void handleAction(Intent intent){
-        if(!(this instanceof TryOnRetryActivity))return;
-        if(this instanceof TryOnRetryActivity&&"retry".equals(intent.getAction())){show(TryOnController.retry(this));return;}
-        if("expand".equals(intent.getAction())&&CallTryOnService.busy()){TryOnController.presentation("expand");finish();}}
-    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){super.onActivityResult(requestCode,resultCode,data);
-        if(requestCode==31&&resultCode==RESULT_OK&&data!=null&&data.getData()!=null){selected=data.getData();referenceExpires=0;
-            try{getContentResolver().takePersistableUriPermission(selected,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(SecurityException ignored){}
-            reference.setText("Reference selected: "+selected);saveDraft();}
+
+    private void render() {
+        if (isDestroyed() || isFinishing()) return;
+        changes = TryOnController.changes();
+        snapshot = CallTryOnService.snapshot();
+        busy = CallTryOnService.busy();
+        syncDraft();
+        config = TryOnController.configuration(this, mode);
+        boolean hasKey = config.hasKey(this);
+        boolean cameraAllowed = granted(Manifest.permission.CAMERA);
+        boolean overlayAllowed = TryOnController.overlayAllowed(this);
+        boolean retry = "failed".equals(snapshot.state) && TryOnController.matchesPrevious(mode,
+                reference, prompt.editText.getText().toString(), expires);
+        step = TryOnStep.next(snapshot.active, busy, !reference.isEmpty(), tile.loading(), tile.ready(),
+                hasKey, cameraAllowed, overlayAllowed, retry);
+        select(outfit, OUTFIT.equals(mode));
+        select(character, CHARACTER.equals(mode));
+        change.setVisibility(reference.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        change.setEnabled(!busy);
+        tile.setEnabled(!busy);
+        prompt.setEnabled(!busy);
+        renderSettings(cameraAllowed, overlayAllowed, hasKey);
+        renderAction();
+    }
+
+    private void renderAction() {
+        String name = "xmax".equals(config.providerId()) ? "XMax" : "Lucy";
+        controls.setVisibility(step == TryOnStep.ACTIVE && !"closed".equals(snapshot.presentation)
+                ? View.VISIBLE : View.GONE);
+        primary.setEnabled(step != TryOnStep.LOADING && step != TryOnStep.EMPTY);
+        primary.setText(step.button);
+        primary.setHierarchy(switch (step) {
+            case ACTIVE, CLOSING -> TakuButtonHierarchy.DESTRUCTIVE;
+            case START, RETRY -> ATTENTION;
+            default -> PRIMARY;
+        });
+        switch (step) {
+            case EMPTY -> status(TakuStatusTone.IDLE, "No reference selected", config.hasKey(this)
+                    ? "Choose a photo to set up your preview." : "Choose a photo and add your " + name + " key below.");
+            case LOADING -> status(TakuStatusTone.IDLE, "Checking image", "Your camera is still off.");
+            case REPLACE -> status(TakuStatusTone.ERROR, expired ? "Reference expired" : "Image unavailable",
+                    "Choose a new reference to continue.");
+            case KEY -> status(TakuStatusTone.IDLE, name + " key needed", "Your key is encrypted on this device.");
+            case CAMERA -> status(TakuStatusTone.IDLE, "Camera access needed",
+                    "Use your front camera to see the look on you.");
+            case OVERLAY -> status(TakuStatusTone.IDLE, "Preview permission needed",
+                    "Let Taku Try-On show a floating preview over other apps.");
+            case START -> status(TakuStatusTone.ACTIVE, "Ready to preview", BILLING);
+            case RETRY -> status(TakuStatusTone.ERROR, "Preview interrupted",
+                    snapshot.detail + "\nRetrying starts a new session. Charges may apply.");
+            case ACTIVE -> status(TakuStatusTone.ACTIVE, snapshot.detail, snapshot.remainingSeconds
+                    + "s left · Stop closes the camera and cloud session.");
+            case CLOSING -> status(TakuStatusTone.IDLE, "Finishing the previous session",
+                    "Wait before starting again. Tap Stop to retry cleanup.");
+        }
+    }
+
+    private void status(TakuStatusTone tone, String title, String message) {
+        indicator.setTone(tone);
+        indicator.setText(title);
+        detail.setText(message);
+    }
+
+    private void act() {
+        // A change from the Agent or a previous attempt must not turn a setup tap into a start.
+        if (stale()) { render(); return; }
+        switch (step) {
+            case REPLACE -> pick();
+            case KEY -> providerKey();
+            case CAMERA -> permission(Manifest.permission.CAMERA, CAMERA);
+            case OVERLAY -> openOverlay();
+            case START, RETRY -> startPreview();
+            case ACTIVE, CLOSING -> result(TryOnController.stop(this));
+            default -> { }
+        }
+    }
+
+    private void startPreview() {
+        Bundle outcome;
+        synchronized (TryOnController.class) {
+            if (stale()) { render(); return; }
+            if (step == TryOnStep.RETRY) {
+                outcome = TryOnController.retry(this);
+            } else {
+                outcome = TryOnController.start(this, (Bundle) null);
+            }
+        }
+        result(outcome);
+    }
+
+    private void pick() {
+        if (CallTryOnService.busy()) { render(); return; }
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/*").putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg","image/png","image/webp"})
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try { startActivityForResult(picker, PICK); }
+        catch (ActivityNotFoundException absent) { toast("No image picker is available."); }
+    }
+
+    @Override protected void onActivityResult(int request, int code, Intent data) {
+        super.onActivityResult(request, code, data);
+        if (request != PICK || code != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (!"content".equals(uri.getScheme())) { toast("Choose an image from Files."); return; }
+        try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+        catch (SecurityException transientGrant) { /* Some document providers only allow this session. */ }
+        updateImage(uri.toString());
+    }
+
+    private void updateImage(String uri) {
+        Bundle edit = new Bundle();
+        edit.putString("referenceUri", uri);
+        edit.putLong("referenceExpires", 0);
+        revision = -1;
+        result(TryOnController.draft(this, edit));
+    }
+
+    private boolean granted(String permission) {
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void permission(String name, int request) {
+        if (granted(name) || (!shouldShowRequestPermissionRationale(name)
+                && getPreferences(MODE_PRIVATE).getBoolean(name, false))) {
+            launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())),
+                    "Open Settings to change app permissions.");
+        } else {
+            getPreferences(MODE_PRIVATE).edit().putBoolean(name, true).apply();
+            requestPermissions(new String[]{name}, request);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == CAMERA || request == NOTIFICATIONS) {
+            render();
+            if (results.length > 0 && results[0] != PackageManager.PERMISSION_GRANTED)
+                toast("Permission not granted. You can change it in Settings.");
+        }
+    }
+
+    private void openOverlay() {
+        launch(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())),
+                "Open Settings to allow display over other apps.");
+    }
+
+    private void launch(Intent intent, String message) {
+        try { startActivity(intent); }
+        catch (ActivityNotFoundException | SecurityException unavailable) { toast(message); }
+    }
+
+    private void result(Bundle result) {
+        if (!result.getBoolean("ok")) error(result);
+        render();
+    }
+
+    private void error(Bundle result) { toast(TryOnFeedback.message(result.getString("code"))); }
+
+    private void toast(String text) {
+        if (header.isAttachedToWindow() && !isFinishing()) TakuToast.show(header, TakuToastTone.ERROR, text);
+        else header.post(() -> { if (header.isAttachedToWindow() && !isFinishing()) TakuToast.show(header, TakuToastTone.ERROR, text); });
+    }
+
+    protected boolean allowResultIntent(Intent intent) { return true; }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (ui == null) return;
+        TryOnController.visible(true);
+        render();
+        main.postDelayed(refresh, 500);
+        if (pendingAction) handleAction(getIntent());
+    }
+
+    @Override protected void onPause() {
+        if (ui != null) {
+            TryOnController.visible(false);
+            main.removeCallbacks(refresh);
+            if (menu != null) menu.dismiss();
+        }
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        main.removeCallbacksAndMessages(null);
+        if (tile != null) tile.release();
+        if (dialogs != null) dialogs.dismiss();
+        super.onDestroy();
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (!allowResultIntent(intent)) return;
+        setIntent(intent);
+        pendingAction = true;
+        if (hasWindowFocus()) handleAction(intent);
+    }
+
+    private void handleAction(Intent intent) {
+        pendingAction = false;
+        if (intent == null) return;
+        if (this instanceof TryOnRetryActivity && "retry".equals(intent.getAction())) {
+            result(TryOnController.retry(this));
+        } else if (this instanceof TryOnRetryActivity && "expand".equals(intent.getAction())
+                && CallTryOnService.busy()) {
+            TryOnController.presentation("expand");
+            finish();
+        }
     }
 }

@@ -14,7 +14,7 @@ and `diagnostics` keeps `cloudCleanupConfirmed:false` until the provider confirm
 
 The result window preserves live preview, drag, pinch resize, hold-to-compare, minimize, expand, full screen, and close. Only a decoded cloud frame changes Preparing to Live or triggers the first result reveal. The original Preparing/Live capsule is visible and touchable; tapping it restores the same preview. Active and normally stopped sessions do not publish a separate `AI try-on` text card with Expand/Stop controls. The required low-priority camera foreground notification remains in the notification shade; its body restores the existing window and its stop action uses the same controller. With the v2 notification publisher, a terminal failure remains a regular notification with its available actions. SystemUI reserves custom island cards for ongoing activities.
 
-`ShoppingPreviewHost` transports the existing camera/video tree. An integration can register an explicit `Factory` before creating a preview. Otherwise, devices retaining the platform-signed `org.agentos.assistant/org.agentos.surfaces.IslandViewHostService` and granting `org.agentos.surfaces.permission.HOST_ISLAND_VIEW` use the original system-owned SurfaceControlViewHost transport. This restores the capsule's input above the status bar. The module bundles only its permission-checked client; it does not add a privileged host service or a shared UID. Other devices retain the application-overlay fallback, whose input cannot reach above a higher system status-bar window. Host attachment is asynchronous, has a five-second deadline and gates camera start on the actual attached root. Capture/layout updates also reach pending attachment; a late callback cannot restart a closing camera.
+`ShoppingPreviewHost` transports the existing camera/video tree. An integration can register an explicit `Factory` before creating a preview. Otherwise, devices retaining the platform-signed `org.agentos.assistant/org.agentos.surfaces.IslandViewHostService` and granting `org.agentos.surfaces.permission.HOST_ISLAND_VIEW` use the original system-owned SurfaceControlViewHost transport. This restores the capsule's input above the status bar. The module bundles only its permission-checked client; it does not add a privileged host service or a shared UID. The application-overlay fallback places its capsule below the status bar so the restore and stop actions can receive touches. Host attachment is asynchronous, has a five-second deadline and gates camera start on the actual attached root. Capture/layout updates also reach pending attachment; a late callback cannot restart a closing camera.
 
 A host failure uses the existing failed-state/error-card path after camera closure, never the user-stop path. `status.code` and `diagnostics.failureCode` preserve the fixed codes `system_island_timeout`, `system_island_unavailable`, `system_island_disconnected`, `system_island_binding_died`, `system_island_bind_failed`, `system_island_layout_failed`, `system_island_error`, `system_island_invalid_display`, `system_island_missing_surface`, `system_island_attach_failed`, and `system_island_connection_lost`. An unrecognized integration response becomes `preview_host_failed`; raw host text is never published. The error does not start or retry a model, and late failure/ready callbacks after close are ignored.
 
@@ -28,13 +28,17 @@ From repository root, with JDK 17+:
 bash system/tryon/test-host.sh
 ```
 
-Try-on is an application on the OS, so the host suite covers only where it meets the OS: the API
-argument and credential-write gates, the credential pipes, the manifest and source boundaries, and
-the system preview host and its failure path, against deterministic Android doubles. The app's own
-preview geometry, camera frames, RTC protocol, model and character flows have no host tests and are
-not run in CI. The observed Lucy/fal `INTERNAL_ERROR` during initialization remains unresolved.
+The host suite checks all 512 combinations of preview prerequisites and session flags, including
+stop and retry availability, and verifies that unknown errors never echo service responses.
+It also covers the API argument and credential-write gates, credential pipes, manifest and source
+boundaries, and the system preview host and its failure path with deterministic Android doubles.
+The layout suite checks 9,600 combinations of screen size, density, display cutout, window size,
+position, mode and presentation. These offline checks do not exercise camera frames, RTC transport
+or a live model session. The observed Lucy/fal `INTERNAL_ERROR` during initialization remains unresolved.
 
-For a standalone APK, install the repository's Android SDK/build tools from `scripts/android-env.sh`, then:
+The standalone APK needs the Android SDK, build tools and Kotlin JVM compiler. The environment
+scripts `scripts/android-env.sh` and `scripts/kotlin-env.sh` locate them. With Kotlin 2.3.20,
+export `TAKU_BUILD_TOOLS=37.0.0` to use a D8 version that supports its metadata.
 
 ```sh
 python3 system/tryon/app/prepare-native-deps.py --download
@@ -53,11 +57,25 @@ python3 system/tryon/app/prepare-native-deps.py --download --soong
 
 `Android.bp` statically links the pinned WebRTC, Java-WebSocket/SLF4J, and Agora AARs. The product flag enables the app and its binary dependencies in Soong and adds the app to the debug image. The shared Java contracts remain available in a source-only build. The built-in app uses the platform certificate with an ordinary UID. The versioned character handoff contract is shared with Home, and application permission and notification helpers remain app-owned.
 
-Third-party provenance, original licenses and notices are in `app/third-party/`, and standalone APKs include them with the verified dependency receipt. Android's installed sans-serif is used; no unlicensed reference artwork or font binaries are included.
+Both builds use `system/design-system` for Android components, icons, bundled fonts and day/night
+resources. Soong links `taku-design-system` and the standalone builder compiles the same Kotlin
+sources and resources. Standalone APKs include the font and Kotlin notices alongside the verified
+dependency receipt and the third-party notices from `app/third-party/`.
 
 ## GUI and Agent API
 
-Open the same native controller UI before starting a camera:
+Choose Outfit or Character, add a photo and optionally describe the look. Each mode keeps its
+own provider and XMax region. The primary button shows the next missing prerequisite. Granting
+a permission or saving a key returns to the editor and never starts the preview. The overflow
+menu links to model settings, voice requests and diagnostics. The editor supports both system
+appearances, including its picker sheets, key dialogs and error feedback.
+
+The GUI and API check the overlay permission of Taku Try-On itself, even for privileged callers.
+During a preview, the floating toolbar stays above the video. Hold the video or the full-screen
+comparison button to see local camera frames, then release to return to the result. The comparison
+path does not open a second camera or store frames on disk.
+
+Open the native editor and inspect its state with the following commands.
 
 ```sh
 adb shell am start -n org.taku.tryon/.realtime.TryOnActivity

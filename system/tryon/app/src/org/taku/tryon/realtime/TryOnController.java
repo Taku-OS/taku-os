@@ -206,12 +206,21 @@ public final class TryOnController {
         try { return start(context,Request.from(context,values)); }
         catch (IllegalArgumentException invalid) { return result(false,fixedRequestError(invalid.getMessage())); }
     }
+    /** A provider call must report the app's overlay grant, even when its caller is privileged. */
+    static boolean overlayAllowed(Context context) {
+        long identity = android.os.Binder.clearCallingIdentity();
+        try {
+            return Settings.canDrawOverlays(context);
+        } finally {
+            android.os.Binder.restoreCallingIdentity(identity);
+        }
+    }
     static synchronized Bundle start(Context context,Request request) {
         if (CallTryOnService.busy()) return result(false,"busy");
         if (ReferenceImport.writing()) return result(false,"reference_import_busy");
         if (!visible) return result(false,"foreground_required");
         if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return result(false,"camera_permission_required");
-        if (!Settings.canDrawOverlays(context)) return result(false,"overlay_permission_required");
+        if (!overlayAllowed(context)) return result(false,"overlay_permission_required");
         if (request.referenceExpires != 0 && SystemClock.elapsedRealtime() >= request.referenceExpires) return result(false,"reference_expired");
         if (request.preparedTikTokOutfit() && (request.preparedTikTokRevision != draft(context,null).getLong("revision")
                 || !"xmax".equals(request.configuration.providerId()))) return result(false,"invalid_request");
@@ -224,6 +233,12 @@ public final class TryOnController {
             context.startForegroundService(service); previous=request;
             Bundle accepted=result(true,"starting");accepted.putLong("attemptGeneration",generation);return accepted;
         } catch (RuntimeException denied) { CallTryOnService.releaseReservation(generation); return result(false,"foreground_service_denied"); }
+    }
+    /** Never offer Retry on the editor for another look, a LIVE handoff or an edited draft. */
+    static synchronized boolean matchesPrevious(String mode, String reference, String prompt, long expires) {
+        return previous != null && !previous.admittedLiveOutfit && !previous.preparedTikTokOutfit()
+                && previous.mode.equals(mode) && previous.reference.toString().equals(reference)
+                && previous.prompt.equals(prompt.trim()) && previous.referenceExpires == expires;
     }
     public static synchronized Bundle retry(Context context) {
         return retry(context,null);
@@ -268,7 +283,7 @@ public final class TryOnController {
             json.put("referencePreparing",DirectCosplayActivity.referencePreparing());
             json.put("schema","taku.tryon.v1"); json.put("foreground",visible);
             json.put("cameraPermission",context.checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED);
-            json.put("overlayPermission",Settings.canDrawOverlays(context));
+            json.put("overlayPermission",overlayAllowed(context));
             json.put("lucyKeyConfigured",new FalKeyStore(context).hasKey()); json.put("xmaxKeyConfigured",new XmaxKeyStore(context).hasKey());
             json.put("mattingKeyConfigured",FalKeyStore.forMatting(context).hasKey());
             for(String mode:new String[]{OUTFIT,CHARACTER}) {
