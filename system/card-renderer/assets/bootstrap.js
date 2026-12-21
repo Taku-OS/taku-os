@@ -169,9 +169,13 @@
         render?.(data,root)
         watchers.get(name)?.forEach(fn => fn(o))
       }
+      const digits = value => (value.match(/\p{Nd}+/gu) || []).join(' ')
+      const initialDigits = doc.preview ? digits(root.innerText) : ''
+      render?.(data,root)
       if (doc.preview) {
         const report = reason => send({event:'review',ok:false,reason})
         const text = () => root.innerText.trim()
+        if (render && digits(text()) !== initialDigits) return report('数据到达前不应显示读数')
         if (!text() && !buttons.length && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace') && !doc.script) return report('卡片内容为空')
         for (const [slot,spec] of Object.entries(doc.regions || {})) {
           if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域')
@@ -203,6 +207,14 @@
         for (const [name,need] of needs) {
           if (!render && (!need.field?.startsWith('/') || ![...root.querySelectorAll('output')].some(el=>el.name===name))) return report('需要 output name 对应数据别名并在 need 中指定 field 字段路径，或提供 presentation 展示数据')
         }
+        // Run the real binder with no authorized data, both before and after a read.
+        const denied = () => {
+          for (const [name,need] of needs) {
+            observe(name,{value:null,status:'denied',observedAt:null,source:{id:need.source}})
+          }
+          return digits(text()) === digits(before) && (!usageList || !text().includes('Sample B'))
+        }
+        if (needs.length && !denied()) return report('未授权时出现了读数，请在缺少数据时显示等待读取')
         simulate(false)
         if (usageList) {
           const output = text()
@@ -220,13 +232,8 @@
             return a && a[field] !== b[field]
           }) && text()===first && !render) return report('切换测试数据后没有可见变化，请核对字段')
           if (usageList && text()===first) return report('使用记录没有随数据变化')
-          if (usageList) {
-            for (const [name,need] of needs) if (need.source==='usage.apps') {
-              observe(name,{value:null,status:'denied',observedAt:null,source:{id:need.source}})
-              if (text().includes('Sample B')) return report('拒绝授权后仍在显示使用记录')
-            }
-            simulate(false)
-          }
+          if (!denied()) return report('数据不可用后仍有读数，请清除失效的内容')
+          simulate(false)
         }
         if (doc.script) {
           const original = new Map(controls.map(el=>[el,el.textContent]))

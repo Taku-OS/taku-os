@@ -79,6 +79,12 @@ card = None
 try:
     call('webMode', enabled=True)
     call('review', skeleton={**doc, 'html': '<script>throw Error()</script>'}, expected='INVALID_CARD')
+    compass = dict(doc, actions={}, needs={'north': dict(source='sensor.heading', mode='stream', field='/degrees')},
+                   html='<output name="north">Waiting</output>', initial={})
+    call('review', skeleton=compass)
+    call('review', skeleton=dict(compass, presentation="""
+      present(({north},root)=>{root.querySelector('output').textContent=(north?.value?.degrees || 0)+'°'})
+    """), expected='INVALID_CARD')
     created = call('skeleton', skeleton=doc, placement='page', open=True)
     card = created['id']
     touch_control('d823a2')
