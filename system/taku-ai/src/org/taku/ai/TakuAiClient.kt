@@ -162,6 +162,12 @@ internal data class RuntimeAccountStatus(
     val needsMagpieSetup: Boolean get() = magpieOnly && !configured
 }
 
+internal data class RuntimeDownload(
+    val state: String, val total: Long, val received: Long, val remaining: Long, val error: String, val busy: Boolean,
+    /** False while local files are still being checked: [remaining] may drop once they verify. */
+    val costConfirmed: Boolean,
+)
+
 internal data class AgentRuntimeInfo(
     val id: String,
     val name: String,
@@ -177,6 +183,7 @@ internal data class AgentRuntimeInfo(
     val hasToken: Boolean,
     val capabilities: List<String>,
     val account: RuntimeAccountStatus,
+    val download: RuntimeDownload?,
 )
 
 internal data class AgentRuntimesSnapshot(
@@ -416,6 +423,10 @@ internal class TakuAiClient(private val context: Context) {
         parseAppPermissions(callRaw("resetAppPermission", JSONObject().put("packageName", packageName)))
 
     fun listRuntimes(): AgentRuntimesSnapshot = parseRuntimes(callRaw("runtime/list"))
+
+    fun changeDownload(action: String, id: String) {
+        callRaw("runtime/$action", JSONObject().put("id", id))
+    }
 
     fun selectRuntime(id: String): AgentRuntimesSnapshot =
         parseRuntimes(callRaw("runtime/select", JSONObject().put("id", id)))
@@ -715,6 +726,10 @@ internal class TakuAiClient(private val context: Context) {
             version = o.optString("version"),
             hasToken = o.optBoolean("hasToken"),
             capabilities = caps,
+            download = o.optJSONObject("download")?.let {
+                RuntimeDownload(it.optString("state"), it.optLong("totalBytes"), it.optLong("downloadedBytes"),
+                    it.optLong("remainingBytes"), it.optString("error"), it.optBoolean("busy"), it.optBoolean("costConfirmed", true))
+            },
             account = parseRuntimeAccount(o.optJSONObject("account") ?: JSONObject(), o.optString("id")),
         )
     }

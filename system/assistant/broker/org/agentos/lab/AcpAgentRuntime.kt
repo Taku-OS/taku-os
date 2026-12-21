@@ -55,6 +55,7 @@ internal class AcpAgentRuntime(
     override val isReady: Boolean
         get() = ready && !closed && isTransportAlive()
 
+    val usesHost = RuntimeHostClient.manages(profile)
     private var process: Process? = null
     private var socket: Socket? = null
     private lateinit var writer: BufferedWriter
@@ -122,7 +123,7 @@ internal class AcpAgentRuntime(
         if (!openCodeStdio && token.isNotEmpty()) {
             params.put("_meta", JSONObject().put("takuToken", token))
         }
-        val result = rpcCall("initialize", params, HANDSHAKE_TIMEOUT_MS)
+        val result = rpcCall("initialize", params, if (usesHost) 60_000L else HANDSHAKE_TIMEOUT_MS)
         val agentInfo = result.optJSONObject("agentInfo")
         runtimeVersion = agentInfo?.optString("version").orEmpty().ifEmpty {
             agentInfo?.optString("name").orEmpty().ifEmpty { "acp-v1" }
@@ -347,7 +348,9 @@ internal class AcpAgentRuntime(
                 val pb = ProcessBuilder(cmd)
                 pb.redirectErrorStream(false)
                 val env = pb.environment()
-                if (profile.isLocalOpenCode) {
+                if (usesHost) {
+                    env.clear()
+                } else if (profile.isLocalOpenCode) {
                     // Inherited provider keys, plugins and proxy credentials do not belong to the child.
                     env.keys.retainAll(setOf("ANDROID_ROOT", "ANDROID_DATA", "ANDROID_TZDATA_ROOT", "LANG", "TZ"))
                     env["PATH"] = "/system/bin:/system_ext/bin"
@@ -377,7 +380,10 @@ internal class AcpAgentRuntime(
                     if (profile.isLocalOpenCode && k !in OPENCODE_ROUTE_ENV) continue
                     if (v.isNotEmpty()) env[k] = v
                 }
-                val started = pb.start()
+                val started = if (usesHost) {
+                    if (profile.args.isNotEmpty()) throw IOException("INVALID_RUNTIME_CONFIG")
+                    RuntimeHostClient.start(profile.id, "start", env)
+                } else pb.start()
                 process = started
                 writer = BufferedWriter(OutputStreamWriter(started.outputStream, StandardCharsets.UTF_8))
                 reader = BufferedReader(InputStreamReader(started.inputStream, StandardCharsets.UTF_8))

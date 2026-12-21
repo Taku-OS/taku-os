@@ -13,6 +13,10 @@ import org.json.JSONObject
 internal class RuntimeRegistry(
     private val runtimeRoot: File = TaskBroker.ROOT,
     private val secretRoot: File = File("/data/local/agentos/private/runtimes"),
+    private val hosted: Boolean = RuntimeHostClient.enabled,
+    /** Whether the on-demand host owns [RuntimeProfile]'s files, and whether they are installed (host tests replace both). */
+    private val managed: (RuntimeProfile) -> Boolean = RuntimeHostClient::manages,
+    private val hostInstalled: (String) -> Boolean = RuntimeHostClient::installed,
 ) {
     private val configFile = File(runtimeRoot, "agent-runtime.json")
     private val threadsDir = File(runtimeRoot, "threads")
@@ -21,6 +25,9 @@ internal class RuntimeRegistry(
     fun activeRuntimeId(): String {
         val state = readState()
         val active = state.optString("active", CODEX_ID)
+        // The user's choice stands while its files are missing or the host does not answer: a new
+        // task then fails with a runtime error the user can repair or switch from, and is never sent
+        // to Codex, another provider and account, in its place.
         return if (profile(active) != null) active else CODEX_ID
     }
 
@@ -64,7 +71,9 @@ internal class RuntimeRegistry(
     @Synchronized
     fun isInstalled(profile: RuntimeProfile): Boolean = when (profile.transport) {
         RuntimeProfile.TRANSPORT_CODEX -> File(profile.command).let { it.isFile && it.canExecute() }
-        RuntimeProfile.TRANSPORT_ACP_STDIO -> profile.command.isNotEmpty() && File(profile.command).let { it.isFile && it.canExecute() }
+        RuntimeProfile.TRANSPORT_ACP_STDIO ->
+            (!managed(profile) || hostInstalled(profile.id)) &&
+                profile.command.isNotEmpty() && File(profile.command).let { it.isFile && it.canExecute() }
         RuntimeProfile.TRANSPORT_ACP_TCP -> profile.endpoint.isNotEmpty()
         else -> false
     }
@@ -304,7 +313,12 @@ internal class RuntimeRegistry(
             legacyAuthMode == "acp_oauth" || legacyAuthMode == "subscription" -> "subscription"
             else -> "none"
         }
-        val subPhase = meta.optString("subscriptionPhase", if (authKind == "subscription") "connected" else "idle")
+        // A CLI login is bound to its Unix home. Never import the broker's private
+        // credentials into the downloaded runtime or advertise a stale login.
+        val staleLogin = id == CLAUDE_ID && authKind == "subscription" &&
+            meta.optBoolean("hostedLogin", false) != hosted
+        val subPhase = if (staleLogin) "reauth_required" else
+            meta.optString("subscriptionPhase", if (authKind == "subscription") "connected" else "idle")
         val subConnected = authKind == "subscription" && subPhase == "connected"
         val model = meta.optString("magpieModel")
         val configured = when {
@@ -338,9 +352,9 @@ internal class RuntimeRegistry(
                     .put("supported", subSupported)
                     .put("connected", subConnected)
                     .put("phase", subPhase)
-                    .put("plan", meta.optString("subscriptionPlan"))
-                    .put("code", meta.optString("subscriptionCode"))
-                    .put("url", meta.optString("subscriptionUrl")),
+                    .put("plan", if (staleLogin) "" else meta.optString("subscriptionPlan"))
+                    .put("code", if (staleLogin) "" else meta.optString("subscriptionCode"))
+                    .put("url", if (staleLogin) "" else meta.optString("subscriptionUrl")),
             )
             .put("updatedAt", meta.optLong("updatedAt", 0L))
     }
@@ -423,6 +437,7 @@ internal class RuntimeRegistry(
             .put("magpieModel", cleanModel)
             .put("keyMasked", if (resolvedAuthKind == "api_key") masked else existingMeta.optString("keyMasked"))
             .put("baseUrl", cleanBase)
+            .put("hostedLogin", existingMeta.optBoolean("hostedLogin", false))
             .put("subscriptionPhase", subPhase)
             .put("subscriptionPlan", existingMeta.optString("subscriptionPlan"))
             .put("updatedAt", System.currentTimeMillis())
@@ -453,6 +468,7 @@ internal class RuntimeRegistry(
             .put("connectionMode", "direct")
             .put("authKind", if (phase == "idle") meta.optString("authKind", "none") else "subscription")
             .put("authMode", if (phase == "connected") "subscription" else "none")
+            .put("hostedLogin", hosted)
             .put("subscriptionPhase", phase)
             .put("subscriptionPlan", plan)
             .put("subscriptionCode", code)
@@ -585,6 +601,7 @@ internal class RuntimeRegistry(
         }
 
         private fun resolveBuiltInBinary(name: String): String {
+            if (RuntimeHostClient.enabled) return "/system_ext/bin/$name"
             val local = File("/data/local/agentos/bin/$name")
             if (local.isFile && local.canExecute()) return local.path
             return "/system_ext/bin/$name"

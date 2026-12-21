@@ -45,6 +45,8 @@ variant="${TAKU_BUILD_VARIANT:-$(python3 -c "import json; print(json.load(open('
 [[ "$variant" = user || "$variant" = userdebug ]] || { echo "Unsupported build variant: $variant" >&2; exit 2; }
 TAKU_RELEASE_HARDENED=$(python3 /taku/image/release_variant.py resolve --run-input /results/run-input.json --build-variant "$variant")
 export TAKU_RELEASE_HARDENED
+TAKU_PREINSTALL_ACP=$(python3 -c "import json; print('false' if json.load(open('/results/run-input.json')).get('acpPreinstall') is False else 'true')")
+export TAKU_PREINSTALL_ACP
 if [[ ( "$variant" != userdebug || "$TAKU_RELEASE_HARDENED" != false ) && ( -e /taku/out/pixel-camera-runtime || -L /taku/out/pixel-camera-runtime ) ]]; then
     echo 'The Pixel camera runtime requires the dev variant (TAKU_BUILD_VARIANT=userdebug TAKU_RELEASE_HARDENED=false)' >&2
     exit 2

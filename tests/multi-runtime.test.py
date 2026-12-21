@@ -25,31 +25,25 @@ class MultiRuntimeContractTest(unittest.TestCase):
         open_access = (ROOT / "system/assistant/src/org/agentos/assistant/AgentOpenAccessProvider.java").read_text(encoding="utf-8")
         policy = (ROOT / "system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java").read_text(encoding="utf-8")
 
-        for action in (
-            '"runtime/list"',
-            '"runtime/read"',
-            '"runtime/select"',
-            '"runtime/configure"',
-            '"runtime/test"',
-            '"runtime/remove"',
-            '"runtime/account/read"',
-            '"runtime/account/save"',
-            '"runtime/account/clear"',
-            '"runtime/account/login"',
-            '"runtime/account/cancel"',
-            '"runtime/account/auth"',
-        ):
-            self.assertIn(action, proto)
+        bridge = (ROOT / "system/assistant/src/org/agentos/assistant/RuntimeUiBridge.kt").read_text(encoding="utf-8")
+        reads = ("list", "read", "account/read")
+        trusted = ("configure", "select", "remove", "install", "install/cancel", "uninstall",
+                   "account/save", "account/clear", "account/login", "account/cancel", "account/auth")
+        for action in (*reads, *trusted, "test"):
+            self.assertIn(f'"runtime/{action}"', proto)
+            self.assertIn(f'"runtime/{action}"', bridge)
         self.assertIn('method.startsWith("runtime/")', provider)
         self.assertIn('method.startsWith("runtime/")', open_access)
-        self.assertIn('"runtime/configure"', open_access)
-        self.assertIn('"runtime/account/save"', open_access)
-        self.assertIn('"runtime/account/login"', open_access)
-        self.assertIn('"runtime/account/cancel"', open_access)
-        self.assertIn("redactChallenges", open_access)
-        self.assertIn('"runtime/list"', policy)
-        self.assertIn('"runtime/account/read"', policy)
+        self.assertIn("RuntimeUiBridge.execute(method, input, extras)", open_access)
+        self.assertIn("RuntimeUiBridge.redactChallenges", open_access)
+        # The open-access provider now delegates the trusted-only gate to the shared policy.
+        self.assertIn("AgentOpenAccessPolicy.denial(method, trusted", open_access)
+        self.assertIn("CREDENTIAL_METHODS.contains(method) && !trusted", policy)
         self.assertIn('method.startsWith("runtime/")', policy)
+        for group, actions in (("CONTROL_READS", reads), ("CREDENTIAL_METHODS", trusted)):
+            methods = policy.split(f"{group} = Set.of(", 1)[1].split(");", 1)[0]
+            for action in actions:
+                self.assertIn(f'"runtime/{action}"', methods)
 
     def test_mcp_bridge_enforces_loopback_and_constant_time_bearer_auth(self):
         bridge = (ROOT / "system/assistant/broker/org/agentos/lab/TakuMcpBridge.kt").read_text(encoding="utf-8")

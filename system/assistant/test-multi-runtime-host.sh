@@ -33,7 +33,7 @@ trap 'rm -rf "$work"' EXIT
 
 [ -f out/broker-classes.jar ] || bash ./build.sh
 compile_jvm "$work/classes" "$JSON_JAR:$ANDROID_JAR:out/broker-classes.jar" \
-  "-Xfriend-paths=$PWD/out/broker-classes.jar" tests/multi-runtime/MultiRuntimeHostTest.kt
+  "-Xfriend-paths=$PWD/out/broker-classes.jar" "$repo"/adapters/multi-runtime/host/*.kt tests/multi-runtime/MultiRuntimeHostTest.kt
 
 "$JDK/bin/java" -cp "$work/classes:$JSON_JAR:out/broker-classes.jar:$TASK_BROKER_LIBRARIES:$KOTLIN_LIB/kotlin-stdlib.jar:$ANDROID_JAR" \
   org.agentos.lab.MultiRuntimeHostTest "$@"
