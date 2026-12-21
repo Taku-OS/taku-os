@@ -1,0 +1,101 @@
+package org.agentos.agent.home
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runTest
+import org.agentos.agent.home.cards.CardModel
+import org.agentos.agent.home.cards.WebAuthor
+import org.agentos.agent.home.feed.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/** Real FeedStore. Substitute only the gateway, preview and network calls. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], manifest = Config.NONE)
+class WebCardsTest {
+  private lateinit var store: FeedStore
+  private lateinit var web: WebCards
+  private val doc = """{"format":"taku-web-1","title":"Count","initial":{"n":0},
+    "actions":{"add":{"label":"Add","capability":"script"}},"needs":{},"unmet":[],
+    "html":"<button name=add>Add</button>","css":"button{height:50px}"}"""
+  private val logic = """{"script":"export default function attach(taku){taku.actions.on('add',()=>{})}","unmet":[]}"""
+
+  @Before fun start() {
+    val context = RuntimeEnvironment.getApplication()
+    store = FeedStore(context)
+    web = WebCards(context,store,reviewDocument = {
+      if (it.optString("html") == "bad") throw FeedException("INVALID_CARD","内容超出卡片宽度")
+      JSONObject().put("layout",it.getString("css"))
+    },loadSources = { JSONArray() }) {}
+    mode(true)
+  }
+
+  private fun mode(enabled: Boolean) = web.call("feed/webMode",JSONObject().put("enabled",enabled))
+  @After fun end() { store.close() }
+
+  @Test fun correctionAndAttachmentKeepPrivateStateOutOfThePrompt() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val prompts = mutableListOf<String>()
+    val author = WebAuthor(web,{
+      CardModel { _,input ->
+        prompts += input
+        if (prompts.size == 1) JSONObject(doc).put("html","bad").toString() else doc
+      }
+    },{ listOf(CardModel { _,input -> gate.await(); prompts += input; logic }) },backgroundScope) { _,_ -> }
+    val request = author.request("counter",null,CardPlacement.FEED)
+    val id = request.getString("id")
+    testScheduler.runCurrent()
+    val rev = web.get(id)!!.getString("revision")
+    assertTrue(prompts.last().contains("内容超出卡片宽度"))
+    web.state(id,rev,JSONObject().put("note","private text"))
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    assertTrue(prompts.none { it.contains("private text") })
+    assertEquals("private text",web.get(id)!!.getJSONObject("state").getString("note"))
+    assertTrue(web.get(id)!!.getJSONObject("card").has("script"))
+    fun status() = web.call("feed/get",JSONObject().put("id",id)).getJSONObject("request").getString("status")
+    assertEquals("submitted",status())
+    web.record(id,rev,"status",JSONObject().put("phase","ready").put("message","可用"))
+    assertEquals("applied",status())
+  }
+
+  @Test fun fallbackInvalidatesInFlightWorkEvenAfterReenable() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val author = WebAuthor(web,{ CardModel { _,_ -> gate.await(); doc } },{ emptyList() },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    mode(false)
+    mode(true)
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    assertNull(web.get(id))
+  }
+
+  @Test fun stateRevisionAndDuplicateReplaySurviveMovement() {
+    val created = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)))
+    val id = created.getString("id")
+    val rev = created.getString("revision")
+    val action = JSONObject().put("id",id).put("requestId","v1").put("actionId","add")
+    web.action(id,action,rev)
+    val placed = web.call("feed/place",JSONObject().put("id",id).put("placement","feed"))
+    val next = placed.getString("revision")
+    assertEquals("v1",web.next(id,next)!!.getString("eventId"))
+    assertNull(web.next(id,next,"v1"))
+    assertEquals("completed",web.action(id,action,next).getString("status"))
+    web.state(id,next,JSONObject().put("n",1),0)
+    assertEquals("CONFLICT",assertThrows(FeedException::class.java) {
+      web.state(id,next,JSONObject().put("n",2),0)
+    }.code)
+    assertEquals("CONFLICT",assertThrows(FeedException::class.java) { web.action(id,action,rev) }.code)
+    assertEquals(1,web.state(id,next).getJSONObject("values").getInt("n"))
+  }
+}

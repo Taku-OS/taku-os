@@ -7,7 +7,15 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** The same DB and Feed projection as native cards. Old APKs ignore both the switch and rows. */
-internal class WebCards(private val context: android.content.Context, private val store: FeedStore, private val changed: () -> Unit) {
+internal class WebCards(
+  private val context: android.content.Context,
+  private val store: FeedStore,
+  private val reviewDocument: (JSONObject) -> JSONObject = { WebPreview.review(context,it) },
+  loadSources: () -> JSONArray = {
+    org.agentos.agent.home.assistant.AgentGateway(context.contentResolver).call("sources/list").getJSONArray("sources")
+  },
+  private val changed: () -> Unit,
+) {
   @Volatile var onReceipt: ((String,String)->Unit)? = null
   private val rows = LinkedHashMap<String,JSONObject>()
   private val db get() = store.writableDatabase
@@ -88,8 +96,7 @@ internal class WebCards(private val context: android.content.Context, private va
     mounted[id]?.takeIf { it.first == revision }?.second?.invoke(event)
   }
   private val directory by lazy {
-    org.agentos.agent.home.assistant.AgentGateway(context.contentResolver).call("sources/list").getJSONArray("sources")
-      .let { items -> (0 until items.length()).map { items.getJSONObject(it) }.associateBy { it.getString("id") } }
+    loadSources().let { items -> (0 until items.length()).map { items.getJSONObject(it) }.associateBy { it.getString("id") } }
   }
 
   fun sources() = directory.entries.joinToString("\n") { (id,source) ->
@@ -191,14 +198,14 @@ internal class WebCards(private val context: android.content.Context, private va
           val source = directory[need.getString("source")] ?: throw FeedException("INVALID_CARD","此数据源尚不可用")
           if (need.getString("mode") !in source.getJSONArray("modes").strings()) throw FeedException("INVALID_CARD","数据源不支持这种读取方式")
         }
-        WebPreview.review(context,doc)
+        reviewDocument(doc)
       }
       "feed/hydrate" -> {
         val row = get(p.getString("id")) ?: missing()
         if (row.getString("revision") != p.getString("base")) throw FeedException("CONFLICT","卡片已更改")
         val doc = row.getJSONObject("card").put("script",p.getString("script"))
         validate(doc)
-        WebPreview.review(context,doc)
+        reviewDocument(doc)
       }
       else -> null
     }
