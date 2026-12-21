@@ -50,7 +50,9 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private val revision = card.json.getString("revision")
   private val document = card.json.getJSONObject("document")
   private val gateway = AgentGateway(context.contentResolver)
-  private val surface = SurfaceView(context)
+  private val surface = SurfaceView(context).apply {
+    if (Build.VERSION.SDK_INT >= 34) setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
+  }
   private val frame = android.widget.FrameLayout(context)
   private val regions = WebCardRegions(frame,controller,card,canvas,ink)
   private val footer = TextView(context).apply {
@@ -70,10 +72,16 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private val labels = linkedMapOf<String,String>()
   private val bounds = Rect()
   private var made = false
+  private var redraws = 0
   private var visible = false
   private val watchVisibility = object : Runnable {
     override fun run() {
       if (!isAttachedToWindow) return
+      // A keyed replacement can be laid out after the last pre-draw of an idle pager.
+      if (!made && surface.isShown && surface.width > 0 && redraws < 3) {
+        redraws++
+        rootView.postInvalidateOnAnimation()
+      }
       val now = made && (hasWindowFocus() || consent?.isShowing == true) && surface.getGlobalVisibleRect(bounds) &&
         bounds.width() > surface.width / 2 && bounds.height() > 20
       if (now != visible) {
@@ -208,6 +216,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    redraws = 0
     if (card.json.optBoolean("nativeOnly")) {
       started = SystemClock.elapsedRealtime()
       status("ready","可用 · 系统操作")
@@ -234,7 +243,8 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   }
 
   fun stop() {
-    regions.clear()
+    // Surface destruction also runs during child traversal. Never remove siblings in that stack.
+    regions.release()
     connection?.close()
     connection = null
     inFlight = null

@@ -24,6 +24,16 @@ internal class WebCardRegions(
 
   fun clear() { slots.keys.toList().forEach { remove(it) } }
 
+  fun release() {
+    updates.values.forEach { it.cancel() }
+    updates.clear()
+    val children = slots.values.toList()
+    slots.clear()
+    if (children.isNotEmpty()) android.os.Handler(android.os.Looper.getMainLooper()).post {
+      children.forEach { container.removeView(it) }
+    }
+  }
+
   private fun remove(id: String) {
     updates.remove(id)?.cancel()
     slots.remove(id)?.let { container.removeView(it) }

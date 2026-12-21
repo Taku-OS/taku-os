@@ -115,6 +115,12 @@ try:
         result = call('skeleton', skeleton=clock, placement='page', open=True, **params)
         card, revision = result['id'], result['revision']
         item = call('get', id=card)
+        for _ in range(3):
+            if item['status']['phase'] == 'ready':
+                break
+            time.sleep(.15)
+            item = call('get', id=card)
+        assert item['status']['phase'] == 'ready', item['status']
         actual = int(item['review']['layout'][0][5].removesuffix('px'))
         assert actual == size and actual > last_size
         last_size = actual
