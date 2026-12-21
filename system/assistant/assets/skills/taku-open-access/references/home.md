@@ -219,7 +219,7 @@ Cards use `taku.feed-card/1`; repository schema and parameters are in `system/ag
 
 Feed errors: `NOT_FOUND`, `INVALID_ARGUMENT`, `INVALID_CARD`, `CARD_TOO_LARGE`, `CARD_REMOVED`, `INVALID_ORDER`, `ID_CONFLICT`, `NOT_AGENT_CARD`, `UNKNOWN_ACTION`, `APP_NOT_INSTALLED`, `NO_ACTIVITY`, `STATE_READ_FAILED`, `STATE_WRITE_FAILED`, `EVENT_TOO_LARGE`, `TIMEOUT`, `UNKNOWN_METHOD`. Streams also return `INVALID_CURSOR`, `CURSOR_EPOCH_MISMATCH`, `CURSOR_AHEAD`, `STREAM_BUSY`.
 
-### Live cards: drafts, state and finalising
+### Live cards, state and hydration
 
 A card written with the user (by voice in Taku Live, by hand on the home screen, or by you) is a live card. You do
 everything a person can do to one, through the same provider. Read `feed/describe` before writing a card yourself.
@@ -227,27 +227,29 @@ everything a person can do to one, through the same provider. Read `feed/describ
 ```sh
 taku_call "$F" feed/describe '{}'      # {catalog, instructions, finalizeInstructions}: what a card may contain
 taku_call "$F" feed/draft '{"prompt":"Count tonight'"'"'s toasts, one button adds one","placement":"page"}'   # {id, created}
-taku_call "$F" feed/draft '{"id":"CARD_ID","prompt":"Rename it to Christmas toasts"}'                       # rewrite as a draft
+taku_call "$F" feed/draft '{"id":"CARD_ID","prompt":"Rename it to Christmas toasts"}'                       # request an updated layout
 taku_call "$F" feed/get '{"id":"CARD_ID"}'            # card, state, stateRevision, live:{status,writing,finalizing,issues,failure,…}
 taku_call "$F" feed/state '{"id":"CARD_ID"}'          # {state, stateRevision}
 taku_call "$F" feed/input '{"id":"CARD_ID","path":"/ui/total","value":480}'
 taku_call "$F" feed/action '{"id":"CARD_ID","actionId":"add","values":{}}'   # a local action answers {effect:"local", stateRevision}
 taku_call "$F" feed/undo '{"id":"CARD_ID"}'
 taku_call "$F" feed/discard '{"id":"CARD_ID"}'
-taku_call "$F" feed/finalize '{"id":"CARD_ID"}'       # start correction, poll feed/get until live.finalizing is false
-taku_call "$F" feed/finalize "$(printf '{"id":"CARD_ID","card":%s}' "$(cat /sdcard/Download/card.json)")"   # hand in the corrected card yourself
+taku_call "$F" feed/hydrate '{"id":"CARD_ID"}'       # skip the debounce
+taku_call "$F" feed/skeleton '{"skeleton":{"summary":"Count","root":"r","elements":{"r":{"type":"Button","props":{"label":"Add"},"intent":"add one"}}},"manual":true}'
+taku_call "$F" feed/hydrate '{"id":"CARD_ID","logic":{"state":{"ui":{"n":0}},"bindings":{"r":{"label":{"$template":"Add (${/ui/n})"}}},"actions":{"r":{"type":"local","do":[{"set":"/ui/n","to":{"$add":[{"$state":"/ui/n"},1]}}]}}}}'
+
 taku_call "$F" feed/place '{"id":"CARD_ID","placement":"feed"}'              # feed | page
 ```
 
-`feed/draft` returns at once: the fast model writes the draft in about a second and `live.writing` turns false. A draft
-works immediately and is finalised by itself 30 seconds after its last change, at Live stop (once writing finishes), or at once with `feed/finalize`.
-Automatic correction uses OpenRouter `google/gemini-helium` (low) with the draft key and falls back to the system
-UI text model if the key is missing or the request fails. The design check guides automatic correction.
-A failed validation gets one retry with the specific problems. Poll `feed/get` for `live.finalizing`, then
-read `live.status` and `live.failure` for the outcome. Failure leaves a usable draft. The reason is transient.
-A card
-handed in with `feed/finalize` is `{summary, ui:{catalog,spec,state}, actions}`; it replaces the draft only if it passes
-validation (`INVALID_CARD` names the behaviour problems, `INVALID_SPEC` means the body does not fit the catalog). Read the error `message` for details.
+Poll `feed/get` after `feed/draft`. The live status advances through writing, skeleton, attaching and ready.
+On failed, read `live.failure`. The last usable card stays visible. Inputs work immediately at `/ui/<elementId>`.
+Pressing a pending button returns `effect:"queued"` and replays once in order when attached. A new layout cancels pending events.
+Logic starts after 1.5 seconds or immediately on touch, done or Live stop. The optional `manual` flag on
+`feed/skeleton` suppresses speculative generation. Hydration accepts only state, dynamic bindings and handlers by existing ID.
+Check `feed/describe` for both schemas. INVALID_ARGUMENT, INVALID_CARD, CARD_CHANGED or INVALID_SPEC includes a diagnostic message.
+`feed/finalize` is the compatibility name with `card` instead of `logic`. Complete replacements apply only to legacy cards.
+Live close navigates home. Explicitly use `feed/place` with `placement:"feed"` or `"page"` to move a card.
+Query `content call --uri content://org.agentos.agent.panel-navigation --method directory` for the pinned directory read count, list revision and last error.
 `state` is the realised state: derived values computed and timers as `{total,left,running,clock}`. `feed/input` writes
 one value the card binds (`READ_ONLY_STATE` for derived values, timer fields the phone computes and paths outside `/ui`); to do what a button does, call
 `feed/action`. `feed/list` adds `pages` (cards on a page of their own) and `status`/`placement` per live card.
