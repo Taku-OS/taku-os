@@ -321,3 +321,9 @@ A generated compass displayed too many decimal places. Scalar outputs now use In
 ### Repeated edits and native teardown
 
 An edit test initially passed on preview geometry alone while the third replacement had no Android surface. The emulator window hierarchy had the new View, SurfaceFlinger only had the offscreen neighbor. Use attachment-based SurfaceView lifetime and request pre-draw on an idle pager. Replayed 32, 48, 64, 80, 96, 112 px and inspected the final screenshot. All mounted in 64–85 ms. The 128 and 144 px attempts exceeded 340 px width, returned a reason and preserved the visible 112 px clock. Added a mounted-ready assertion. The emulator log also showed an earlier crash during widget detach. Cancel region work immediately and defer child removal outside ViewGroup traversal. Repeated widget ID 5 bind, inspect, unbind and removal.
+
+### Pager measurements and gallery
+
+Isolated API 36, production app, warm cache. Summed PSS in KiB of Agent, renderer and visible Chromium child at 0/1/3/6 compass pages was 191331 / 265644 / 267646 / 275993. After four swipes it was 269722. With mode off it was 196121. One child process with the pager active, none with mode off. The sensor registration section showed one active CardSources listener while visible and zero after switching off. The historical registration log includes previous mounts and must be excluded. Process sharing, caches and graphics mean these are directional measurements. They exclude Assistant and do not establish Pixel memory cost.
+
+The nine AVD cases at `~/Repo/live-cards-backup/design-rules-review/web/` use replay of the saved model files. The list's mount-to-data callback was 133 ms and the compass's was 199 ms. These are callback timings, not actual screen presentation. The gallery includes the pending and active states for the script cases.

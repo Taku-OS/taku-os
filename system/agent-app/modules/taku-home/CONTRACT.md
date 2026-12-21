@@ -545,6 +545,39 @@ outcome; read `feed/list` before choosing to resend. This is a create operation 
 automatic retry or deduplication across process death. Android callers must invoke it
 off the main thread.
 
+## Opt-in web cards
+
+`feed/webMode {"enabled":true}` selects HTML for new Live and Agent cards.
+`false` hides the web rows, invalidates pending publication and selects the original
+card writer. Neither operation migrates, republishes or edits a legacy card.
+Use the original renderer for existing native cards. Build the isolated ordinary-UID
+renderer with `bash system/card-renderer/build.sh` before assembling Home. Keep
+its development keystore across upgrades. Home checks the signer and fails closed
+if the pin is missing. See [the plan and implementation record](docs/WEB-CARDS-PLAN.md).
+
+`feed/panel` is the shared tool for create, edit, place, remove, undo and action.
+Supply request on create/edit, id for existing cards, base to guard against stale
+edits, placement feed/page to move and actionId to invoke a declared action.
+Agent callers read feed/get by id after acceptance. Live receives the status through
+the same writer. Closing a panel only navigates away. Removal is reversible.
+
+`feed/skeleton` accepts a taku-web-1 file with title, html, css, height in dp,
+initial state, needs, actions, optional regions and unmet. All data and action
+names are document-local. Bind named inputs and outputs. A need names a directory
+source, args, mode and optional scalar field path. Use a presentation module
+calling present(fn) for formatting or lists. A script action or behavior=true
+requests a module with a default attach(taku) export. `feed/hydrate` requires id,
+base and script. The same file can carry the script on first publication.
+The review gate reads fixture observations, never user data. Neither browser text
+nor script return values are receipts for system effects. The host keeps the
+document, state, bounded pending events, deadlines and observation ledger in
+web_cards in FeedStore. The Agent can read them with feed/get.
+
+The preinstalled **taku-open-access** home reference lists source permissions,
+arguments, errors, control operations and limitations. Exercise the renderer
+on a dedicated emulator with `scripts/verify-web-cards.py --serial emulator-PORT
+--output /tmp/card-check`. Review screenshots as well as status and geometry.
+
 ## Live cards: skeletons, hydration and state
 
 A card is one serialisable thing: what it shows (`ui.spec`), what it holds (`ui.state`) and what

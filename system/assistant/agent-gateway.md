@@ -222,3 +222,21 @@ to read the session list in the same run. Compare `homeScreens` by screen identi
 status with the eligible rows from the Agent's `workspaces/list` command.
 
 `previewSamples` accepts 1–10 (default 1) and records per-sample catalog/JPEG timings, verified counts and failure phase without conversation contents. Save the instrumentation JSON with the APK hashes and device build fingerprint. `passed:true` covers only the reported checks. `previewVerified:false` or `workspaceCount:0` means frame transport remains unverified. `largeResultPipeExercised:false` means the actual history did not exercise the oversized-result path. These are not UI layout, live streaming, mutation, Pixel or ROM acceptance; those need separate evidence from the actual APK.
+
+## Visible card data
+
+Home calls the same per-user directory as trusted Agent callers on open-access. The gateway
+checks the Agent client before entering CardSources. `sources/list` returns exact names,
+argument schemas, top-level fields, modes and provider. `sources/grants` reads user decisions.
+Use `sources/consent` with source and operation grant, deny or revoke after an owner decision.
+A shortcut grant additionally pins args. The Android permission is independent.
+
+`sources/read` and `sources/last` take {source,args} and return
+{status,value,observedAt,source}. Only ok and dated stale observations carry values.
+`sources/watch` or `sources/stream` (hz up to 60) may instead return {lease,streamUri}.
+Read the single-use URI as newline-delimited {seq,observation} on a worker. The
+source-events path is bound to the caller UID and separate from session events.
+Call `sources/close` with {lease} on visibility loss. Renew only while visible after
+the two-minute lease. At most eight concurrent streams. Invalid requests return
+INVALID_ARGUMENT and inaccessible upstream data can return unavailable. See the
+preinstalled taku-open-access home reference for actual arguments and limitations.

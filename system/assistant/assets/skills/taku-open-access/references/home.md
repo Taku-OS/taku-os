@@ -529,3 +529,17 @@ No automatic delivery. Pay returns CONFIRMATION_REQUIRED with no payment.
 
 For one application pass args {"window":"today","package":"PACKAGE"} to usage.apps.
 The value contains just that row, foregroundMs and fractional foregroundMinutes. A missing session gives unavailable, never an inferred zero.
+
+Use behavior=true for passive logic (clocks, totals) without buttons.
+The default script export receives taku. Use state.get(), state.set(values,version)
+and state.watch(fn), data.read(alias), data.watch(alias,fn) and data.stream(alias,hz,fn),
+time.now(), time.schedule(key,at), time.cancel(key), time.onDue(fn) and
+actions.on(name,fn) or actions.invoke(name,values) for local script actions.
+The host opens declared needs while visible. Callbacks consume that stream.
+Named input changes reach state.watch as {values,version}. Schedule uses epoch ms.
+Inspect deadlines, ledger, pending, lastEvent and stateRevision in feed/get.
+Read request.status after authoring. A submitted revision is waiting for display.
+An applied receipt means displayed, blocked means check source permission or availability,
+unchanged preserves the previous file and failed includes a reason. The mounted status
+and ledger report subsequent changes independently. Use request.layoutMs, publishedMs
+and submittedMs for writer timings, ledger firstFrameMs for data callbacks after mount.

@@ -628,3 +628,13 @@ an unlocked device. Expect `PERMISSION_DENIED` for insufficient access,
 and `SESSION_CHANGED` for a stale session.
 Opening can fail with `DEVICE_LOCKED`, `VOICE_BUSY` or `UNAVAILABLE`. Resuming
 the mic can fail with `DEVICE_LOCKED` or `VOICE_UNAVAILABLE`.
+
+### Live panels
+
+Use one explicit operation per utterance. Live understands `@taku panel create REQUEST`,
+`edit REQUEST`, `place feed`, `place page`, `remove`, `undo`, `action ID`, `done`
+and `close` with that same prefix. Close navigates home. Only remove hides the card.
+Ambiguous targets require the owner to select one. Never infer permission or success from
+an accepted request. Report missing data and pending consent. Never include private screen
+contents or observations in a model prompt. For the Agent equivalent see home.md,
+feed/panel and feed/get. Inspect the actual revision, status, request and source ledger.
