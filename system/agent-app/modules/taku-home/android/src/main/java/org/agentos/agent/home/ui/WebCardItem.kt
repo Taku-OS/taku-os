@@ -12,6 +12,8 @@ import android.view.SurfaceView
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -51,6 +53,18 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private val document = card.json.getJSONObject("document")
   private val gateway = AgentGateway(context.contentResolver)
   private val surface = SurfaceView(context).apply {
+    isFocusableInTouchMode = true
+    filterTouchesWhenObscured = true
+    // Home owns hit testing, including cancellation when the pager takes a drag.
+    setOnTouchListener { view, event ->
+      if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+        // A second tap restores focus to Home even if SurfaceView still reports focused.
+        if (view.isFocused) view.clearFocus()
+        view.requestFocus()
+      }
+      send(7, touch = event)
+      true
+    }
     if (Build.VERSION.SDK_INT >= 34) setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
   }
   private val frame = android.widget.FrameLayout(context)
@@ -68,6 +82,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private var session: Job? = null
   private val liveLeases = java.util.concurrent.CopyOnWriteArraySet<Job>()
   private var started = 0L
+  private var mountMs: Long? = null
   private val ledger = JSONObject()
   private val labels = linkedMapOf<String,String>()
   private val grants = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
@@ -92,7 +107,9 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
         redraws++
         rootView.postInvalidateOnAnimation()
       }
-      val now = made && (hasWindowFocus() || consent?.isShowing == true) && surface.getGlobalVisibleRect(bounds) &&
+      // An embedded input owns window focus while Home remains resumed.
+      val resumed = findViewTreeLifecycleOwner()?.lifecycle?.currentState == Lifecycle.State.RESUMED
+      val now = made && resumed && windowVisibility == View.VISIBLE && surface.getGlobalVisibleRect(bounds) &&
         bounds.width() > surface.width / 2 && bounds.height() > 20
       if (now != visible) {
         visible = now
@@ -234,6 +251,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       android.net.Uri.parse("content://org.agentos.assistant.agent-gateway/sources/grants"),true,grants)
     if (card.json.optBoolean("nativeOnly")) {
       started = SystemClock.elapsedRealtime()
+      mountMs = null
       status("ready","可用 · 系统操作")
     } else post(watchVisibility)
   }
@@ -249,6 +267,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
 
   private fun start() {
     started = SystemClock.elapsedRealtime()
+    mountMs = null
     if (!WebPreview.trusted(context)) {
       fail("渲染服务未安装或签名不匹配")
       return
@@ -282,7 +301,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
     visible = false
   }
 
-  private fun send(kind: Int, json: JSONObject? = null) {
+  private fun send(kind: Int, json: JSONObject? = null, touch: android.view.MotionEvent? = null) {
     val remote = endpoint ?: return
     val msg = Message.obtain().apply {
       what = kind
@@ -293,6 +312,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
         data.putBinder("token",surface.hostToken)
         data.putInt("display",surface.display.displayId)
       }
+      if (touch != null) data.putParcelable("touch",touch)
       if (json != null) data.putString("json",json.toString())
     }
     try { remote.send(msg) } catch (_: RemoteException) { fail("渲染服务连接中断") }
@@ -323,7 +343,8 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
 
   private fun status(phase: String, label: String) {
     footer.text = label
-    val data = JSONObject().put("phase",phase).put("message",label).put("mountMs",SystemClock.elapsedRealtime()-started)
+    if (mountMs == null) mountMs = SystemClock.elapsedRealtime() - started
+    val data = JSONObject().put("phase",phase).put("message",label).put("mountMs",mountMs)
     store.record(card.id,revision,"status",data)
   }
 
@@ -346,9 +367,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
         require((0 until names.length()).map { names.getString(it) }.toSet() == expected)
         attached = true
         schedule()
-        if (awaiting.isEmpty() && labels.size == sources.length()) {
-          status("ready","可用 · "+labels.values.joinToString("  ").ifBlank { "本地卡片" })
-        }
+        sourceStatus()
         drain()
       }
       "complete" -> {
@@ -503,13 +522,25 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
         "sensor.heading" -> "系统磁北传感器 · $time"
         else -> "$provider · $time"
       }
-      if (awaiting.isEmpty()) status(when {
-        labels.size < sources.length() -> "reading"
-        labels.keys.any { ledger.getJSONObject(it).optString("status") !in setOf("ok","stale") } -> "unavailable"
-        needsLogic && !attached -> "attaching"
-        else -> "ready"
-      },labels.values.joinToString("  "))
+      sourceStatus()
     }
     send(2,JSONObject().put("event","observation").put("name",name).put("value",o))
+  }
+
+  private fun sourceStatus() {
+    if (awaiting.isNotEmpty()) return
+    val phase = when {
+      labels.size < sources.length() -> "reading"
+      labels.keys.any { ledger.getJSONObject(it).optString("status") !in setOf("ok","stale") } -> "unavailable"
+      needsLogic && !attached -> "attaching"
+      else -> "ready"
+    }
+    val prefix = when (phase) {
+      "reading" -> "正在读取"
+      "unavailable" -> "部分数据不可用"
+      "attaching" -> "正在连接操作"
+      else -> "可用"
+    }
+    status(phase, prefix + " · " + labels.values.joinToString("  ").ifBlank { "本地卡片" })
   }
 }

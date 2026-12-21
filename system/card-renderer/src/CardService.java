@@ -52,7 +52,13 @@ public final class CardService extends Service {
                 page.port.postMessage(new WebMessage(value));
             } else if (page != null && m.what == 3) page.close();
             else if (page != null && m.what == 4) page.host.relayout(m.arg1,m.arg2);
-            else if (m.what == 1 || m.what == 6) reply(m.replyTo,3,null);
+            else if (page != null && m.what == 7) {
+                MotionEvent touch = m.getData().getParcelable("touch", MotionEvent.class);
+                if (touch != null) {
+                    try { page.view.dispatchTouchEvent(touch); }
+                    finally { touch.recycle(); }
+                }
+            } else if (m.what == 1 || m.what == 6) reply(m.replyTo,3,null);
         } catch (Exception | LinkageError failure) {
             android.util.Log.w("CardSurface","Cannot create surface: "+failure.getClass().getSimpleName()+" "+failure.getStackTrace()[0]);
             if (page != null) page.close();

@@ -3,6 +3,7 @@
 import argparse
 import json
 import shlex
+import struct
 import subprocess
 import time
 from pathlib import Path
@@ -35,10 +36,34 @@ def capture(name):
         subprocess.run(device + ['exec-out', 'screencap', '-p'], stdout=output, check=True, timeout=10)
 
 
+def touch_control(color):
+    # Locate the fixture by its paint, independent of system insets and display density.
+    for _ in range(12):
+        pixels = subprocess.check_output(device + ['exec-out', 'screencap'], timeout=10)
+        width, height, fmt = struct.unpack_from('<III', pixels)
+        assert fmt == 1
+        rgba = pixels[-width * height * 4:]
+        run = bytes.fromhex(color + 'ff') * 24
+        first, last = rgba.find(run), rgba.rfind(run)
+        if first >= 0:
+            y = (first // (4 * width) + last // (4 * width)) // 2
+            subprocess.run(device + ['shell', 'input', 'tap', str(width // 2), str(y)], check=True)
+            time.sleep(.6)
+            return
+        time.sleep(.15)
+    raise AssertionError('Fixture was not painted')
+
+
+def type_text(text):
+    subprocess.run(device + ['shell', 'input', 'text', text], check=True)
+    time.sleep(.6)
+
+
 doc = dict(format='taku-web-1', title='Replay check', needs={}, unmet=[], initial={'n': 0, 'note': ''},
            html='<h2>Replay check</h2><output id="result">0</output>'
                 '<button name="up" type="button">Add</button><input name="note">',
-           css='output{font-size:56px;display:block} button,input{height:48px}',
+           css='output{font-size:56px;display:block} button,input{height:48px;width:100%;box-sizing:border-box}'
+               'button{background:#d823a2;opacity:1!important}input{background:#28e7b5}',
            actions={'up': dict(label='Add', capability='script', args={})}, regions={})
 script = """export default async function attach(taku) {
   const output = document.getElementById('result')
@@ -56,7 +81,12 @@ try:
     call('review', skeleton={**doc, 'html': '<script>throw Error()</script>'}, expected='INVALID_CARD')
     created = call('skeleton', skeleton=doc, placement='page', open=True)
     card = created['id']
-    call('input', id=card, values={'note': 'keep'})
+    touch_control('d823a2')
+    assert len(call('get', id=card)['pending']) == 1
+    touch_control('28e7b5')
+    type_text('14')
+    capture('focus')
+    assert call('state', id=card)['state']['note'] == '14', call('state', id=card)
     for event in ['one', 'one', 'two']:
         call('action', id=card, actionId='up', requestId=event)
     capture('pending')
@@ -66,11 +96,12 @@ try:
         if not item.get('pending'):
             break
         time.sleep(.15)
-    assert item['state'] == {'note': 'keep', 'n': 2}, item
+    type_text('42')
+    assert call('state', id=card)['state'] == {'note': '1442', 'n': 3}, item
     capture('attached')
     duplicate = call('action', id=card, actionId='up', requestId='one')
     assert duplicate['status'] == 'completed'
-    assert call('state', id=card)['state']['n'] == 2
+    assert call('state', id=card)['state']['n'] == 3
     call('hydrate', id=card, base='expired', script=script, expected='CONFLICT')
     call('skeleton', id=card, base=created['revision'],
          skeleton={**doc, 'html': '<iframe src="https://invalid.example"></iframe>'},
@@ -81,13 +112,13 @@ try:
     call('webMode', enabled=False)
     call('action', id=card, actionId='up', expected='WEB_DISABLED')
     call('webMode', enabled=True)
-    assert call('get', id=card)['state']['n'] == 2
+    assert call('get', id=card)['state']['n'] == 3
     call('panel', verb='place', id=card, placement='feed')
     call('panel', verb='remove', id=card)
     assert call('get', id=card)['removed']
     call('panel', verb='undo', id=card)
     item = call('get', id=card)
-    assert item['placement'] == 'feed' and not item['removed'] and item['state']['n'] == 2
+    assert item['placement'] == 'feed' and not item['removed'] and item['state']['n'] == 3
     print('PASS web cards')
 finally:
     if card:

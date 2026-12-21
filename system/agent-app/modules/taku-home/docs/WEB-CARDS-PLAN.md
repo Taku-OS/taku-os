@@ -347,3 +347,9 @@ Preview and live delivery now use the same observation binder. The review exerci
 ### Clock and bindings
 
 Added device.time via the same read/watch directory. A digital clock now needs only a named output, field /time or /hourMinute and a visible subscription. A generated test produced a real ticking clock at 22:39:06 and 22:39:09 on API 36. Layout inference 576 ms, mount to visual callback 164 ms, measured separately. A shorter prompt lost both native launch declarations. Keep concrete example bindings and action declarations. In the next 16 extra layout cases, 15 passed and one usage presentation had invalid JS. Both launch cases declared open-app. Rounds 7–9 reported $0.00520, $0.01034 and $0.01260, with one request failure lacking a usage record. Display receipts now distinguish changed text and layout from changed code, so Live can report an unchanged appearance.
+
+### Real input and embedded window focus
+
+On the second API 36 emulator, the Home window consumed taps above the embedded surface. A successful Agent action did not prove touch worked. Home now sends the original MotionEvent through its existing authenticated connection including pager cancellation. On down it renews embedded focus. An embedded keyboard can take window focus without pausing Home, so visibility uses resumed lifecycle, window visibility and clipped bounds. Mount timing stops at the first status. The source footer retains unavailable status when behavior attaches.
+
+An actual early Start tap gave one pending event, replayed to running, then Pause froze the countdown at 24:57. A bill input accepted 144 before attachment and another 8 without a second tap, showing 362 per person. The regression script uses Android taps and keyboard input before and after attachment, together with deduplicated Agent actions. Its color targets belong only to the isolated fixture.
