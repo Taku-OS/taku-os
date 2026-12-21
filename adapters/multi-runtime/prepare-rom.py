@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Stage the locked ARM64 ACP runtime inputs without running npm lifecycle scripts."""
+from collections import defaultdict
 import fcntl
 import gzip
 import hashlib
 import json
-from pathlib import Path
+import os
+from pathlib import Path, PurePosixPath
+import posixpath
+import re
 import shutil
 import struct
 import subprocess
@@ -18,15 +22,50 @@ DOWNLOADS = ADAPTER / 'downloads'
 ROM = DOWNLOADS / 'rom'
 PACKAGE_FILES = ('package.json', 'package-lock.json')
 PREPARE = ADAPTER / 'prepare-rom.py'
+GZIP_COMPRESSLEVEL = 6
+DEDUP_ROOT_REL = 'node_modules/.taku-dedup'
+# Explicit allowlist of zero-dependency pure-JS leaf packages eligible for
+# relative directory-symlink deduplication (103 identical copies of zod@4.6.6).
+DEDUP_PACKAGE_ALLOWLIST = frozenset({'zod'})
+# Targeted removal of glibc-only packages incompatible with the ROM musl runtime:
+# sherpa-onnx-linux-arm64 (38.44 MiB) lacks required glibc symbols under musl;
+# experimental SenseVoice is out of ROM scope because TakuAudioEngine owns speech.
+PRUNED_PACKAGES = frozenset({'node_modules/sherpa-onnx-linux-arm64'})
+PRUNED_DIR_PREFIXES = (
+    'node_modules/@deepseek-ai/dsh-cua-windows/native/bin',
+    'node_modules/node-pty/third_party/conpty',
+)
+PRUNED_PREBUILD_PREFIXES = ('darwin-', 'win32-', 'freebsd-', 'openbsd-', 'sunos-', 'android-')
+PRUNED_PREBUILD_EXACT = frozenset({'linux-x64', 'linux-ia32', 'linux-arm', 'linux-armhf', 'linuxmusl-x64'})
+SAFE_VERSION_RE = re.compile(r'^[A-Za-z0-9._+-]{1,64}$')
 REQUIRED = (
     'node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js',
     'node_modules/@deepseek-ai/dsh/lib/bin.js',
 )
+# Required ARM64 Linux native addons/binaries that must survive staging intact.
+REQUIRED_NATIVE_RELATIVE_PATHS = (
+    'node_modules/@deepseek-ai/node-addon-system-linux-arm64/bin/glibc/system.node',
+    'node_modules/@deepseek-ai/node-addon-system-linux-arm64/bin/landlock-run',
+    'node_modules/@deepseek-ai/node-addon-system-linux-arm64/bin/musl/system.node',
+    'node_modules/@img/sharp-libvips-linuxmusl-arm64/lib/libvips-cpp.so.8.18.7',
+    'node_modules/@img/sharp-linuxmusl-arm64/lib/sharp-linuxmusl-arm64-0.35.5.node',
+    'node_modules/@koromix/koffi-linux-arm64/linux_arm64/koffi.node',
+    'node_modules/@koromix/koffi-linux-arm64/musl_arm64/koffi.node',
+    'node_modules/@vscode/ripgrep-linux-arm64/bin/rg',
+    'node_modules/node-addon-require-builtin-linux-arm64-musl/prebuilt/linux-arm64-musl-napi-v9.node',
+    'node_modules/node-pty/prebuilds/linux-arm64/pty.node',
+)
 
 
 def sha256(path):
+    if hasattr(hashlib, 'file_digest'):
+        with path.open('rb') as stream:
+            return hashlib.file_digest(stream, 'sha256').hexdigest()
+    digest = hashlib.sha256()
     with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def native_inputs(root):
@@ -57,14 +96,174 @@ def extract_member(package, member, output):
         shutil.copyfileobj(source, target)
 
 
-def elf_machine(path):
+def _is_macho_header(header, total_size):
+    if len(header) < 8:
+        return False
+    magic = header[:4]
+    if magic in (b'\xfe\xed\xfa\xce', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xcf\xfa\xed\xfe'):
+        return True
+    if magic == b'\xca\xfe\xba\xbe':
+        nfat = struct.unpack_from('>I', header, 4)[0]
+        return 1 <= nfat <= 16 and total_size >= 8 + nfat * 20
+    return False
+
+
+def binary_kind_bytes(data):
+    """Return ('elf', machine), ('pe', 0), ('macho', 0), or (None, 0) for in-memory bytes."""
+    if len(data) >= 4 and data[:4] == b'\x7fELF':
+        if len(data) >= 20 and data[4:6] == b'\x02\x01':
+            return ('elf', int.from_bytes(data[18:20], 'little'))
+        return ('elf', 0)
+    if len(data) >= 64 and data[:2] == b'MZ':
+        pe_off = struct.unpack_from('<I', data, 60)[0]
+        if pe_off + 4 <= len(data) and data[pe_off:pe_off + 4] == b'PE\x00\x00':
+            return ('pe', 0)
+    if _is_macho_header(data, len(data)):
+        return ('macho', 0)
+    return (None, 0)
+
+
+def binary_kind(path):
+    """Classify executable/library binary formats by file header magic."""
+    size = path.stat().st_size
     with path.open('rb') as stream:
-        header = stream.read(20)
-    if header[:4] != b'\x7fELF':
-        return None
-    if header[4:6] == b'\x02\x01':
-        return int.from_bytes(header[18:20], 'little')
-    return 0
+        header = stream.read(4096)
+        if len(header) >= 4 and header[:4] == b'\x7fELF':
+            if len(header) >= 20 and header[4:6] == b'\x02\x01':
+                return ('elf', int.from_bytes(header[18:20], 'little'))
+            return ('elf', 0)
+        if len(header) >= 64 and header[:2] == b'MZ':
+            pe_off = struct.unpack_from('<I', header, 60)[0]
+            if pe_off + 4 <= len(header):
+                if header[pe_off:pe_off + 4] == b'PE\x00\x00':
+                    return ('pe', 0)
+            elif pe_off + 4 <= size and pe_off < 1024 * 1024:
+                stream.seek(pe_off)
+                if stream.read(4) == b'PE\x00\x00':
+                    return ('pe', 0)
+    if _is_macho_header(header, size):
+        return ('macho', 0)
+    return (None, 0)
+
+
+def elf_machine(path):
+    kind, machine = binary_kind(path)
+    return machine if kind == 'elf' else None
+
+
+def should_prune(relative):
+    """Return True for explicitly pruned packages, non-ARM64 prebuilds, debug symbols, or TS declarations."""
+    posix = relative.as_posix()
+    parts = relative.parts
+    for pkg in PRUNED_PACKAGES:
+        if posix == pkg or posix.startswith(pkg + '/'):
+            return True
+    for prefix in PRUNED_DIR_PREFIXES:
+        if posix == prefix or posix.startswith(prefix + '/'):
+            return True
+    if 'prebuilds' in parts:
+        idx = parts.index('prebuilds')
+        if idx + 1 < len(parts):
+            platform_dir = parts[idx + 1]
+            if platform_dir.startswith(PRUNED_PREBUILD_PREFIXES) or platform_dir in PRUNED_PREBUILD_EXACT:
+                return True
+    name = relative.name
+    if name == '.package-lock.json' or relative.suffix in ('.map', '.pdb'):
+        return True
+    if name.endswith(('.d.ts', '.d.mts', '.d.cts')):
+        return True
+    return False
+
+
+def _top_package_name(relative):
+    parts = relative.parts
+    if len(parts) < 2 or parts[0] != 'node_modules':
+        return '(root)'
+    if parts[1].startswith('@') and len(parts) >= 3:
+        return f'{parts[1]}/{parts[2]}'
+    return parts[1]
+
+
+def plan_directory_dedup(tree):
+    """Plan allowlisted, byte-identical, zero-dependency package directory deduplication.
+
+    Returns (canonical_sources, dedup_links, stats) where:
+      - canonical_sources maps canonical relative POSIX dir -> source Path
+      - dedup_links maps package dir Path -> (canonical_posix, rel_symlink_target)
+    """
+    node_modules = tree / 'node_modules'
+    groups = defaultdict(list)
+    for pkg_json in sorted(node_modules.rglob('package.json')):
+        pkg_dir = pkg_json.parent
+        if pkg_dir.is_symlink() or pkg_json.is_symlink():
+            continue
+        if pkg_dir.name not in DEDUP_PACKAGE_ALLOWLIST or pkg_dir.parent.name != 'node_modules':
+            continue
+        rel_dir = pkg_dir.relative_to(tree).as_posix()
+        if rel_dir == DEDUP_ROOT_REL or rel_dir.startswith(DEDUP_ROOT_REL + '/'):
+            continue
+        try:
+            meta = json.loads(pkg_json.read_text(encoding='utf-8'))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(meta, dict) or meta.get('name') != pkg_dir.name:
+            continue
+        version = meta.get('version')
+        if not isinstance(version, str) or not SAFE_VERSION_RE.fullmatch(version):
+            continue
+        # Only dedup pure zero-dependency leaf packages so Node realpath resolution
+        # never alters downstream dependency lookup without --preserve-symlinks.
+        if meta.get('dependencies') or meta.get('peerDependencies') or meta.get('optionalDependencies'):
+            continue
+        if (pkg_dir / 'node_modules').exists():
+            continue
+
+        eligible = True
+        digest = hashlib.sha256()
+        surviving_bytes = 0
+        surviving_files = 0
+        for entry in sorted(pkg_dir.rglob('*')):
+            if entry.is_symlink():
+                eligible = False
+                break
+            if not entry.is_file():
+                continue
+            rel_entry = entry.relative_to(tree)
+            if should_prune(rel_entry):
+                continue
+            kind, _ = binary_kind(entry)
+            if kind is not None:
+                eligible = False
+                break
+            rel_in_pkg = entry.relative_to(pkg_dir).as_posix()
+            digest.update(rel_in_pkg.encode('utf-8') + b'\0' + sha256(entry).encode('ascii') + b'\n')
+            surviving_bytes += entry.stat().st_size
+            surviving_files += 1
+        if not eligible or surviving_files == 0:
+            continue
+        groups[(pkg_dir.name, version, digest.hexdigest()[:12])].append((pkg_dir, surviving_bytes, surviving_files))
+
+    canonical_sources = {}
+    dedup_links = {}
+    dedup_groups = []
+    for (pkg_name, version, short_hash), items in sorted(groups.items()):
+        if len(items) < 2:
+            continue
+        canonical_posix = f'{DEDUP_ROOT_REL}/{pkg_name}-{version}-{short_hash}'
+        canonical_sources[canonical_posix] = items[0][0]
+        copy_bytes = items[0][1]
+        for pkg_dir, _, _ in items:
+            parent_posix = pkg_dir.parent.relative_to(tree).as_posix()
+            rel_target = PurePosixPath(os.path.relpath(canonical_posix, start=parent_posix)).as_posix()
+            dedup_links[pkg_dir] = (canonical_posix, rel_target)
+        dedup_groups.append({
+            'package': pkg_name,
+            'version': version,
+            'canonicalPath': canonical_posix,
+            'copies': len(items),
+            'savedUnpackedBytes': copy_bytes * (len(items) - 1),
+        })
+    return canonical_sources, dedup_links, dedup_groups
 
 
 def native_module(path, relative, output):
@@ -95,37 +294,190 @@ def native_module(path, relative, output):
     return name, module, base + target.relative_to(output).as_posix()
 
 
-def stage_nodes(tree, output):
+def verify_staged_archive(output, native_links, *, required_natives=REQUIRED_NATIVE_RELATIVE_PATHS):
+    """Fail-closed validation of modules.tar.gz and staged native ARM64 binaries."""
+    tar_path = output / 'modules.tar.gz'
+    seen_names = set()
+    regular_files = set()
+    native_symlinks = {}
+    dedup_symlinks = {}
+
+    with tarfile.open(tar_path, mode='r:gz') as archive:
+        for member in archive:
+            name = member.name
+            rel = PurePosixPath(name)
+            if not name or rel.is_absolute() or '..' in rel.parts:
+                raise ValueError(f'Unsafe tar member path in modules.tar.gz: {name!r}')
+            if name in seen_names:
+                raise ValueError(f'Duplicate tar member in modules.tar.gz: {name!r}')
+            seen_names.add(name)
+            for pruned in PRUNED_PACKAGES:
+                if name == pruned or name.startswith(pruned + '/'):
+                    raise ValueError(f'Pruned package leaked into modules.tar.gz: {name}')
+
+            if member.isfile():
+                if name.endswith('.pdb'):
+                    raise ValueError(f'Debug symbol (.pdb) leaked into modules.tar.gz: {name}')
+                extracted = archive.extractfile(member)
+                assert extracted is not None
+                data = extracted.read()
+                kind, _ = binary_kind_bytes(data)
+                if kind is not None:
+                    raise ValueError(f'Raw {kind.upper()} binary leaked into modules.tar.gz: {name}')
+                regular_files.add(name)
+            elif member.issym():
+                target = member.linkname
+                if target.startswith(('/system_ext/etc/taku-acp/native/', '/system_ext/bin/taku-acp-native/')):
+                    expected = native_links.get(name)
+                    if expected != target:
+                        raise ValueError(f'Native symlink mismatch for {name}: {target!r} != {expected!r}')
+                    staged_native = output / 'native' / name
+                    if not staged_native.is_file() or binary_kind(staged_native) != ('elf', 183):
+                        raise ValueError(f'Native symlink target missing or not ARM64 ELF: {name}')
+                    native_symlinks[name] = target
+                else:
+                    if not target or target.startswith('/'):
+                        raise ValueError(f'Unexpected absolute symlink in modules.tar.gz: {name} -> {target!r}')
+                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), target))
+                    if not resolved.startswith(DEDUP_ROOT_REL + '/') or '..' in PurePosixPath(resolved).parts:
+                        raise ValueError(f'Dedup symlink escapes {DEDUP_ROOT_REL}: {name} -> {target!r} ({resolved})')
+                    dedup_symlinks[name] = resolved
+            else:
+                raise ValueError(f'Unsupported tar member type {member.type!r} in modules.tar.gz: {name}')
+
+    for entry in REQUIRED:
+        if entry not in regular_files:
+            raise ValueError(f'Missing required entrypoint in modules.tar.gz: {entry}')
+    for link_name, resolved_dir in dedup_symlinks.items():
+        if f'{resolved_dir}/package.json' not in regular_files:
+            raise ValueError(f'Dangling dedup symlink in modules.tar.gz: {link_name} -> {resolved_dir}')
+    if set(native_symlinks) != set(native_links):
+        raise ValueError('Staged native binary set disagrees with modules.tar.gz symlinks')
+
+    native_root = output / 'native'
+    if native_root.is_dir():
+        for path in sorted(native_root.rglob('*')):
+            if not path.is_file():
+                continue
+            rel_posix = path.relative_to(native_root).as_posix()
+            for pruned in PRUNED_PACKAGES:
+                if rel_posix == pruned or rel_posix.startswith(pruned + '/'):
+                    raise ValueError(f'Pruned package leaked into staged native/: {rel_posix}')
+            if binary_kind(path) != ('elf', 183):
+                raise ValueError(f'Non-ARM64 ELF staged under native/: {rel_posix}')
+
+    for req_native in required_natives:
+        if req_native not in native_symlinks:
+            raise ValueError(f'Missing required ARM64 native addon symlink: {req_native}')
+        staged_native = output / 'native' / req_native
+        if not staged_native.is_file() or binary_kind(staged_native) != ('elf', 183):
+            raise ValueError(f'Missing or invalid required ARM64 native addon binary: {req_native}')
+
+
+def stage_nodes(tree, output, *, required_natives=REQUIRED_NATIVE_RELATIVE_PATHS):
     for entry in REQUIRED:
         if not (tree / entry).is_file():
             raise ValueError(f'Missing ACP entry point: {entry}')
+
+    canonical_sources, dedup_links, dedup_groups = plan_directory_dedup(tree)
+    dedup_dir_set = set(dedup_links)
+
+    def _inside_dedup_copy(path):
+        return any(anc in dedup_dir_set for anc in path.parents)
+
     modules = {}
-    # Android's tar supports GNU long links, including the full system_ext addon paths.
+    native_links = {}
+    pkg_unpacked_bytes = defaultdict(int)
+    pruned_files = 0
+    pruned_bytes = 0
+    native_bytes = 0
+    tar_unpacked_bytes = 0
+
+    def _add_regular_file(archive, src_path, archive_name):
+        nonlocal tar_unpacked_bytes
+        size = src_path.stat().st_size
+        entry = tarfile.TarInfo(archive_name)
+        entry.size = size
+        entry.mode = 0o644
+        with src_path.open('rb') as stream:
+            archive.addfile(entry, stream)
+        tar_unpacked_bytes += size
+        pkg_unpacked_bytes[_top_package_name(PurePosixPath(archive_name))] += size
+
+    # Android's tar supports GNU long links, including full system_ext addon paths
+    # and relative directory symlinks for allowlisted deduplicated packages.
     with (output / 'modules.tar.gz').open('wb') as compressed, \
-         gzip.GzipFile(filename='', fileobj=compressed, mode='wb', mtime=0, compresslevel=3) as zip_stream, \
+         gzip.GzipFile(filename='', fileobj=compressed, mode='wb', mtime=0,
+                       compresslevel=GZIP_COMPRESSLEVEL) as zip_stream, \
          tarfile.open(fileobj=zip_stream, mode='w|', format=tarfile.GNU_FORMAT) as archive:
+        # 1) Emit canonical deduplicated package directories first.
+        for canonical_posix, src_dir in sorted(canonical_sources.items()):
+            for path in sorted(src_dir.rglob('*')):
+                if path.is_symlink() or not path.is_file():
+                    continue
+                if should_prune(path.relative_to(tree)):
+                    continue
+                rel_in_pkg = path.relative_to(src_dir).as_posix()
+                _add_regular_file(archive, path, f'{canonical_posix}/{rel_in_pkg}')
+
+        # 2) Emit relative directory symlinks for every deduplicated package copy.
+        for pkg_dir, (_canonical_posix, rel_target) in sorted(dedup_links.items()):
+            entry = tarfile.TarInfo(pkg_dir.relative_to(tree).as_posix())
+            entry.type = tarfile.SYMTYPE
+            entry.linkname = rel_target
+            entry.mode = 0o777
+            archive.addfile(entry)
+
+        # 3) Emit remaining files and stage ARM64 ELF binaries into native/.
         for path in sorted((tree / 'node_modules').rglob('*')):
-            if path.is_symlink() or not path.is_file() or path.suffix == '.map' or path.name == '.package-lock.json':
+            if path.is_symlink() or not path.is_file() or _inside_dedup_copy(path):
                 continue
             relative = path.relative_to(tree)
-            machine = elf_machine(path)
-            if machine not in (None, 183):
+            if should_prune(relative):
+                pruned_files += 1
+                pruned_bytes += path.stat().st_size
                 continue
-            entry = tarfile.TarInfo(relative.as_posix())
-            if machine == 183:
-                name, module, entry.linkname = native_module(path, relative, output)
+            kind, machine = binary_kind(path)
+            if kind in ('pe', 'macho') or (kind == 'elf' and machine != 183):
+                pruned_files += 1
+                pruned_bytes += path.stat().st_size
+                continue
+            if kind == 'elf' and machine == 183:
+                name, module, link_target = native_module(path, relative, output)
                 modules[name] = module
+                native_links[relative.as_posix()] = link_target
+                native_bytes += path.stat().st_size
+                entry = tarfile.TarInfo(relative.as_posix())
                 entry.type = tarfile.SYMTYPE
+                entry.linkname = link_target
                 entry.mode = 0o777
                 archive.addfile(entry)
             else:
-                entry.size = path.stat().st_size
-                entry.mode = 0o644
-                with path.open('rb') as stream:
-                    archive.addfile(entry, stream)
+                _add_regular_file(archive, path, relative.as_posix())
+
     required = ''.join(f'        "{name}",\n' for name in modules)
     group = f'phony {{\n    name: "taku-acp-native-addons",\n    required: [\n{required}    ],\n}}'
     (output / 'Android.bp').write_text('\n\n'.join([*modules.values(), group]) + '\n')
+
+    verify_staged_archive(output, native_links, required_natives=required_natives)
+
+    tar_gz_bytes = (output / 'modules.tar.gz').stat().st_size
+    top_packages = [
+        {'package': pkg, 'unpackedBytes': sz}
+        for pkg, sz in sorted(pkg_unpacked_bytes.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+    ]
+    return {
+        'gzipCompressLevel': GZIP_COMPRESSLEVEL,
+        'modulesTarGzBytes': tar_gz_bytes,
+        'nativeBytes': native_bytes,
+        'totalRomBytes': tar_gz_bytes + native_bytes,
+        'unpackedModulesBytes': tar_unpacked_bytes,
+        'nativeCount': len(native_links),
+        'prunedFiles': pruned_files,
+        'prunedBytes': pruned_bytes,
+        'dedupGroups': dedup_groups,
+        'topPackagesByUnpackedBytes': top_packages,
+    }
 
 
 def set_node_interpreter(path, loader='/system_ext/bin/ld-musl'):
@@ -178,7 +530,7 @@ def build_stage(root, assets):
         # CLAUDE_CODE_EXECUTABLE selects the verified CLI already included in the ROM.
         for duplicate in (work / 'node_modules/@anthropic-ai').glob('claude-agent-sdk-*'):
             shutil.rmtree(duplicate)
-        stage_nodes(work, output)
+        size_report = stage_nodes(work, output)
         shutil.copyfile(native['claude'], output / 'claude')
         node = native['node']
         node_prefix = node.name.removesuffix('.tar.xz')
@@ -198,7 +550,18 @@ def build_stage(root, assets):
         files = {path.relative_to(output).as_posix(): sha256(path)
                  for path in sorted(output.rglob('*')) if path.is_file() and path.name != 'modules.tar.gz'}
         files['modules.tar.gz'] = module_digest
-        (output / 'manifest.json').write_text(json.dumps({'inputSha256': source_digest, 'files': files}) + '\n')
+        (output / 'manifest.json').write_text(
+            json.dumps({'inputSha256': source_digest, 'files': files, 'sizeReport': size_report}, indent=2) + '\n'
+        )
+        print(
+            f"ACP ROM stage: modules.tar.gz={size_report['modulesTarGzBytes'] / 1048576:.2f} MiB, "
+            f"native={size_report['nativeBytes'] / 1048576:.2f} MiB "
+            f"({size_report['nativeCount']} ARM64 ELFs), "
+            f"total={size_report['totalRomBytes'] / 1048576:.2f} MiB, "
+            f"unpacked={size_report['unpackedModulesBytes'] / 1048576:.2f} MiB, "
+            f"dedup_groups={len(size_report['dedupGroups'])}",
+            file=sys.stderr,
+        )
         stage_path = root / ROM
         if stage_path.exists():
             shutil.rmtree(stage_path)
