@@ -386,6 +386,9 @@ object WindowBackdrop {
     fun background(window: Window, sigmaPx: Float, cornerPx: Float) {
         val manager = window.context.getSystemService(WindowManager::class.java)
         window.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply { setColor(0); cornerRadius = cornerPx })
+        // The blur outline has a larger radius than the smoothed card. Material dialogs clip
+        // their content to it by default, cutting the glass rim off at all four corners.
+        window.setClipToOutline(false)
         if (sigmaPx > 0f && manager?.isCrossWindowBlurEnabled == true) window.setBackgroundBlurRadius(radius(sigmaPx))
     }
 
