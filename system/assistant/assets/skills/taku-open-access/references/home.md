@@ -515,7 +515,10 @@ A `taku-workspace` element declares `{"kind":"workspace","workspaceId":"ALLOCATI
 Use inspect or open. Previews depend on an active workspace and gateway permission. No embedded input is forwarded.
 
 For a previously approved third-party read, use source `shortcut.result` with args
-`{"shortcutId":"SHORTCUT_UUID","appId":"PACKAGE","revision":1,"output":"order"}` on both consent grant and read.
+`{"shortcutId":"SHORTCUT_UUID","appId":"PACKAGE/.Activity","revision":1,"output":"order"}` on both consent grant and read.
+Copy the exact appId component and revision from `shortcuts/get {"shortcutId":"SHORTCUT_UUID"}`.
+A bare package name cannot match a component. Select one declared output and use the same scope for watch and last.
+The card only reads receipts. Checking it cannot start a run or enable a schedule.
 The output must be a bounded scalar from a successful matching read receipt. Verify provider,
 receipt and observedAt. Changed scope returns needsConsent. Expired output, KV disagreement
 or failure yields stale prior evidence or unavailable. Revoke with sources/consent.
