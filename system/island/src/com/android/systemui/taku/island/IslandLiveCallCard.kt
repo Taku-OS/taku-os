@@ -15,7 +15,6 @@ import android.os.SystemClock
 import android.util.PathParser
 import android.view.Gravity
 import android.view.View
-import android.widget.ImageView
 import android.widget.LinearLayout
 import org.json.JSONObject
 
@@ -25,9 +24,8 @@ import org.json.JSONObject
  *
  * - Expanded island: Bot, live waveform and the three call controls share a single glass row.
  *   Tap the card to reopen Live or the bottom handle to collapse it.
- * - Lock screen (`lockScreen = true`), drawn like the lock screen's notification cards (Figma 979:835
- *   "Slack Card": a 24 dp rounded rect of white at 64 %, 12 dp padding, a 48 dp picture, Label/18 title
- *   over a Body/14 line): avatar, name, duration, then Mic and Hang up only (no Share, no transcript).
+ * - Lock screen: the Agent face, title and timer on dark glass, with only Mic and Hang up.
+ *   No Share, transcript or tap to open the conversation.
  */
 internal class IslandLiveCallCard(
     context: Context,
@@ -39,23 +37,18 @@ internal class IslandLiveCallCard(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var current: IslandActivity? = null
     private var connectedAtMs = 0L
-    private val avatar = if (lockScreen) ImageView(context).apply {
-        scaleType = ImageView.ScaleType.CENTER_CROP
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x14000000) }
-        clipToOutline = true
-    } else null
     private val wave = if (lockScreen) null else LiveWaveView(context)
-    private val titleView = if (lockScreen) IslandStyle.label(context, 18f, LOCK_INK, IslandStyle.medium(context)).apply {
+    private val titleView = if (lockScreen) IslandStyle.label(context, 18f, IslandStyle.TEXT_PRIMARY, IslandStyle.medium(context)).apply {
         maxLines = 1
     } else null
-    private val timerView = if (lockScreen) IslandStyle.label(context, 14f, LOCK_SECONDARY).apply {
+    private val timerView = if (lockScreen) IslandStyle.label(context, 14f, IslandStyle.TEXT_BODY).apply {
         maxLines = 1
         fontFeatureSettings = "tnum"
     } else null
 
-    private val shareBtn = CircleCallButton(context, CircleCallButton.Kind.SHARE, lockScreen)
-    private val micBtn = CircleCallButton(context, CircleCallButton.Kind.MIC, lockScreen)
-    private val stopBtn = CircleCallButton(context, CircleCallButton.Kind.HANGUP, lockScreen)
+    private val shareBtn = CircleCallButton(context, CircleCallButton.Kind.SHARE)
+    private val micBtn = CircleCallButton(context, CircleCallButton.Kind.MIC)
+    private val stopBtn = CircleCallButton(context, CircleCallButton.Kind.HANGUP)
 
     /** Only the lock screen draws a timer. The collapsed capsule has its own clock. */
     private val tick = object : Runnable {
@@ -74,11 +67,10 @@ internal class IslandLiveCallCard(
     }
 
     private fun buildLockScreen() {
-        val pad = dp(LOCK_PADDING_DP)
-        setPadding(pad, pad, pad, pad)
+        setPadding(dp(16), dp(LOCK_PADDING_DP), dp(16), dp(LOCK_PADDING_DP))
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        addView(avatar, LayoutParams(dp(LOCK_AVATAR_DP), dp(LOCK_AVATAR_DP)).apply { marginEnd = dp(12) })
+        addView(BotFace(context, square = true), LayoutParams(dp(LOCK_AVATAR_DP), dp(LOCK_AVATAR_DP)).apply { marginEnd = dp(12) })
         val info = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER_VERTICAL
@@ -148,7 +140,6 @@ internal class IslandLiveCallCard(
         val level = call.optDouble("level", 0.0).toFloat().coerceIn(0f, 1f)
 
         if (lockScreen) {
-            avatar?.setImageIcon(activity.pics["taku"] ?: activity.pics[IslandActivity.APP_PIC])
             titleView?.text = activity.title
             updateTimerText()
             mainHandler.removeCallbacks(tick)
@@ -185,7 +176,7 @@ internal class IslandLiveCallCard(
     }
 
     fun desiredHeight(): Int = dp(
-        if (lockScreen) LOCK_PADDING_DP * 2 + LOCK_AVATAR_DP
+        if (lockScreen) LOCK_PADDING_DP * 2 + BUTTON_DP
         else ISLAND_HEIGHT_DP)
 
     fun state(): JSONObject = JSONObject()
@@ -199,14 +190,12 @@ internal class IslandLiveCallCard(
     private fun dp(value: Int) = (value * d).toInt()
 
     companion object {
-        /** The lock screen's notification card (Figma 979:835): surface/700, white at 64 %, 24 dp corners. */
-        val LOCK_FILL = Color.argb(0.64f, 1f, 1f, 1f)
+        // Dark Backgrounds/Translucent Primary and Glass/Rim over the keyguard's blurred wallpaper.
+        const val LOCK_FILL = 0xA31B1B1B.toInt()
+        const val LOCK_RIM = 0x29FFFFFF
         const val LOCK_CORNER_DP = 24
-        /** content/900 and /700 on the light card. */
-        private const val LOCK_INK = 0xeb000000.toInt()
-        private const val LOCK_SECONDARY = 0xa3000000.toInt()
-        private const val LOCK_PADDING_DP = 12
-        private const val LOCK_AVATAR_DP = 48
+        private const val LOCK_PADDING_DP = 14
+        private const val LOCK_AVATAR_DP = 40
         private const val BUTTON_DP = 44
         private const val HANDLE_AREA_DP = 14
         private const val ISLAND_HEIGHT_DP = BUTTON_DP + 2 * HANDLE_AREA_DP
@@ -222,19 +211,27 @@ internal class IslandLiveCallCard(
         }
     }
 
-    /** Small Taku Bot face on the expanded island, independent of the publisher app icon. */
-    private class BotFace(context: Context) : View(context) {
+    /** Draw the Agent even when an older publisher sends its launcher icon. */
+    private class BotFace(context: Context, private val square: Boolean = false) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         override fun onDraw(canvas: Canvas) {
-            val r = width / 2f
-            paint.color = Color.WHITE
-            canvas.drawCircle(r, r, r, paint)
+            // 80-unit TakuBotAvatar grid. The lock screen matches the compact capsule's idle gaze.
+            canvas.save()
+            canvas.scale(width / 80f, height / 80f)
+            paint.color = if (square) 0xFFF1F1F3.toInt() else Color.WHITE
+            val radius = if (square) 24f else 40f
+            canvas.drawRoundRect(0f, 0f, 80f, 80f, radius, radius, paint)
             paint.color = 0xff1b1b1b.toInt()
-            val eye = r * 0.12f
-            for (side in intArrayOf(-1, 1)) {
-                val x = r + side * r * 0.28f
-                canvas.drawRoundRect(x - eye, r * 0.76f, x + eye, r * 1.24f, eye, eye, paint)
+            val cx = if (square) 51f else 40f
+            val cy = if (square) 32f else 40f
+            val offset = if (square) 9f else 11.2f
+            val eye = if (square) 5f else 4.8f
+            val halfHeight = if (square) 12f else 9.6f
+            for (side in -1..1 step 2) {
+                val x = cx + side * offset
+                canvas.drawRoundRect(x - eye, cy - halfHeight, x + eye, cy + halfHeight, eye, eye, paint)
             }
+            canvas.restore()
         }
     }
 
@@ -266,12 +263,8 @@ internal class IslandLiveCallCard(
         }
     }
 
-    /**
-     * A round call button (Figma 297:447): on the island's dark card a white-8 % glass disc with a white
-     * glyph, inverted to white with a dark glyph when on; on the light lock-screen card a black-8 % disc
-     * with a dark glyph, inverted to main/foreground with a white glyph. Hang up is the red #F14E42.
-     */
-    private class CircleCallButton(context: Context, private val kind: Kind, private val light: Boolean) : View(context) {
+    /** The mic and sharing controls invert on activation. Hang up stays red. */
+    private class CircleCallButton(context: Context, private val kind: Kind) : View(context) {
         enum class Kind { SHARE, MIC, HANGUP }
         var inverted = false
             private set
@@ -301,18 +294,11 @@ internal class IslandLiveCallCard(
             val r = minOf(width, height) * 0.5f
             bgPaint.color = when {
                 kind == Kind.HANGUP -> HANGUP
-                inverted -> if (light) FOREGROUND else Color.WHITE
-                light -> 0x14000000
-                else -> 0x14FFFFFF
+                inverted -> Color.WHITE
+                else -> IslandStyle.CHIP
             }
             canvas.drawCircle(cx, cy, r, bgPaint)
-            val fg = when {
-                kind == Kind.HANGUP -> Color.WHITE
-                inverted -> if (light) Color.WHITE else FOREGROUND
-                light -> FOREGROUND
-                else -> Color.WHITE
-            }
-            iconPaint.color = fg
+            iconPaint.color = if (inverted && kind != Kind.HANGUP) FOREGROUND else Color.WHITE
             val s = r * 0.40f
             when (kind) {
                 Kind.SHARE -> {
