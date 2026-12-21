@@ -274,8 +274,12 @@ pixel shell content call --uri content://org.agentos.audio.open-access --method 
 [Agent access](../assistant/assets/skills/taku-open-access/SKILL.md#隨記-v4-and-engine-v8-speaker-trial)
 
 The locked 1.13.8 SDK already supports speaker extraction and offline
-diarization. Only the 28,281,139-byte Mandarin CAM++ export ships in
-the APK. No changes to dictation, wake, synthesis or the external pack.
+diarization. The APK includes the 28,281,139-byte Mandarin CAM++ export
+and the 5,992,913-byte pyannote segmentation 3.0 model. The latter is
+used only on explicit request for anonymous grouping of one closed talk
+up to five minutes long. The engine fills gaps with zeros and processes
+the whole timeline with one worker. The output is discarded on lock or
+eviction. No cluster can propagate an owner match to other lines. No changes to dictation, wake, synthesis or the external pack.
 The optional owner profile is a normalized 192-float mean of six five-second
 examples. Its 768 bytes are encrypted with an Android Keystore AES-GCM key
 in private, backup-disabled storage. Removal deletes the key and stored

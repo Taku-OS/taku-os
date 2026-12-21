@@ -43,7 +43,7 @@ includes all sealed files and validates their source and content hashes. A
 rebuild that changes bytes requires a reviewed lock refresh, not a disabled
 check.
 
-`prebuilt/` is about 899 MB. Engine 8 includes the 28.3 MB CAM++ export in `assets/speaker/cam.onnx` and its Apache-2.0 notice. The APK includes the bilingual Matcha voice
+`prebuilt/` is about 905 MB. Engine 8 includes the 28.3 MB CAM++ export in `assets/speaker/cam.onnx` and its Apache-2.0 notice, plus 6 MB for pyannote segmentation 3.0 with its CNRS MIT license. The APK includes the bilingual Matcha voice
 and the offline X-ASR recording transducer (175 MB of weights and tokens
 under `assets/recording/`). The latter ships inside the APK so an update
 over v5 also works without modifying system_ext. The Apache-2.0 license

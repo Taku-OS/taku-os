@@ -27,7 +27,11 @@ use the same journal and engine validation as the [Agent commands](../assistant/
 
 The background worker checks new closed talks at unlocked sync, at most once
 per minute, over the current import horizon. Calls show unambiguous sides.
-Tap 重新辨識本段 to process older retained audio. Tap a time to mark an unknown
+Tap 重新辨識本段 to process older retained audio. On closed ambient talks up to five minutes
+long, 含匿名分組 also tries to find repeated speakers. This is a slow,
+optional whole-talk pass. Groups can split or merge and may be absent.
+Changing membership resets the displayed alias for that group. The plain
+owner-only rerun can replace previous automatic groups. Tap a time to mark an unknown
 turn manually, or a label to change it or give that speaker a name within
 this talk. The local sidecar keys labels by immutable raw ID and checks the
 conversation start and enrolment epoch. A new estimate replaces only an
