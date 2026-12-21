@@ -70,6 +70,16 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   private var started = 0L
   private val ledger = JSONObject()
   private val labels = linkedMapOf<String,String>()
+  private val grants = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
+    override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
+      val source = uri?.lastPathSegment
+      if (isAttachedToWindow && sources.keys().asSequence().any { sources.getJSONObject(it).optString("source") == source }) {
+        // Tear down the JS context, including values from one-shot reads and any buffered samples.
+        stop()
+        footer.text = "正在核对授权…"
+      }
+    }
+  }
   private val bounds = Rect()
   private var made = false
   private var redraws = 0
@@ -217,12 +227,15 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     redraws = 0
+    if (sources.length() > 0) context.contentResolver.registerContentObserver(
+      android.net.Uri.parse("content://org.agentos.assistant.agent-gateway/sources/grants"),true,grants)
     if (card.json.optBoolean("nativeOnly")) {
       started = SystemClock.elapsedRealtime()
       status("ready","可用 · 系统操作")
     } else post(watchVisibility)
   }
   override fun onDetachedFromWindow() {
+    if (sources.length() > 0) context.contentResolver.unregisterContentObserver(grants)
     removeCallbacks(watchVisibility)
     stop()
     super.onDetachedFromWindow()
@@ -283,8 +296,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
   }
 
   override fun onServiceDisconnected(name: ComponentName) {
-    endpoint = null
-    session?.cancel()
+    stop()
     fail("渲染服务连接中断")
   }
 

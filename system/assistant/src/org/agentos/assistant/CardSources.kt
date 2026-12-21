@@ -34,6 +34,7 @@ internal object CardSources {
     private class Lease(val context: Context, val uid: Int, val name: String, val hz: Int, val args: JSONObject) {
         val id = UUID.randomUUID().toString()
         var opened = false
+        var expiryTask: java.util.concurrent.ScheduledFuture<*>? = null
         var output: ParcelFileDescriptor? = null
         var listener: AutoCloseable? = null
         val latest = ArrayBlockingQueue<JSONObject>(1)
@@ -43,6 +44,8 @@ internal object CardSources {
         }
         @Synchronized fun close() {
             leases.remove(id)
+            expiryTask?.cancel(false)
+            expiryTask = null
             listener?.close()
             listener = null
             runCatching { output?.close() }
@@ -50,7 +53,7 @@ internal object CardSources {
         }
     }
     private val leases = ConcurrentHashMap<String, Lease>()
-    private val expiry = Executors.newSingleThreadScheduledExecutor()
+    private val expiry = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private val workers = Executors.newFixedThreadPool(8)
     private val sensorThread by lazy { HandlerThread("card-sensors").apply { start() } }
 
@@ -148,6 +151,7 @@ internal object CardSources {
                 check(edit.commit())
             }
             if (status != "ok" || name == SHORTCUT) leases.values.filter { it.name == name }.forEach { it.close() }
+            c.contentResolver.notifyChange(android.net.Uri.parse("content://${AgentGatewayProtocol.AUTHORITY}/sources/grants/$name"),null,false)
             return JSONObject().put("status", status)
         }
         when (name) {
@@ -180,10 +184,12 @@ internal object CardSources {
         require(method == if (name in sensors) "sources/stream" else "sources/watch")
         val lease = Lease(c,uid,name,p.optInt("hz",30).coerceIn(1,60),args)
         synchronized(this) {
+            if (!allowed(c,name) || name == SHORTCUT && prefs(c).getString("shortcut.scope",null) != args.toString())
+                return observation(name,null,"denied")
             require(leases.size < 8)
             leases[lease.id] = lease
         }
-        expiry.schedule({ lease.close() }, 120, TimeUnit.SECONDS)
+        lease.expiryTask = expiry.schedule({ lease.close() }, 120, TimeUnit.SECONDS)
         val authority = if (gateway) AgentGatewayProtocol.AUTHORITY else "org.agentos.assistant.open-access"
         return JSONObject().put("lease",lease.id).put("streamUri","content://$authority/source-events/${lease.id}")
     }
@@ -191,7 +197,7 @@ internal object CardSources {
     @JvmStatic fun open(id: String, uid: Int): ParcelFileDescriptor {
         val l = leases[id] ?: throw FileNotFoundException("STREAM_EXPIRED")
         synchronized(l) {
-            if (l.uid != uid || l.opened || !allowed(l.context,l.name)) throw FileNotFoundException("DENIED")
+            if (leases[id] !== l || l.uid != uid || l.opened || !allowed(l.context,l.name)) throw FileNotFoundException("DENIED")
             l.opened = true
             val pipe = ParcelFileDescriptor.createPipe()
             l.output = pipe[1]
