@@ -83,6 +83,18 @@ class TakuHomeModule : Module() {
       }.take(32))
     }
 
+    Function("touchCard") { cardId: String, id: String, rectJson: String ->
+      val target = runCatching { JSONObject(rectJson) }.getOrNull()?.let { rect ->
+        org.agentos.agent.home.feed.CardSelection(id, rect.getDouble("x").toFloat(), rect.getDouble("y").toFloat(),
+          rect.getDouble("width").toFloat(), rect.getDouble("height").toFloat())
+      }
+      val repo = FeedRepository.get(context)
+      if (repo.live(cardId)?.needsLogic == true) {
+        repo.liveTarget(cardId, target)
+        org.agentos.agent.home.cards.LiveCards.get(context).settle(listOf(cardId), FeedOrigin.GUI)
+      }
+    }
+
     Function("selectCardElement") { cardId: String, elementJson: String, rectJson: String ->
       val rect = runCatching { JSONObject(rectJson) }.getOrNull()
       val selection = if (elementJson == "null" || rect == null) null else org.agentos.agent.home.feed.CardSelection(

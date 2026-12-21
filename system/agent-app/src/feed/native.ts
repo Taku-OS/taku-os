@@ -15,6 +15,7 @@ type TakuHomeModule = {
   getCardState?(cardId: string): string | null;
   cardInput?(cardId: string, path: string, valueJson: string): boolean;
   reportCardIssues?(cardId: string, issuesJson: string): void;
+  touchCard?(cardId: string, id: string, rect: string): void;
   selectCardElement?(cardId: string, elementJson: string, rectJson: string): void;
 };
 
@@ -75,6 +76,10 @@ export function reportCardIssues(cardId: string, issuesJson: string): void {
 }
 
 /** `elementJson` `{"id","type","props"}` with `rectJson` `{"x","y","width","height"}` in dp inside the card, or `"null"` for none. */
+export function touchCard(cardId: string, id: string, rect: string): void {
+  nativeModule?.touchCard?.(cardId, id, rect);
+}
+
 export function selectCardElement(cardId: string, elementJson: string, rectJson: string): void {
   try { nativeModule?.selectCardElement?.(cardId, elementJson, rectJson); } catch { /* as above */ }
 }

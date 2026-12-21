@@ -31,14 +31,12 @@ import org.agentos.agent.home.feed.CardSelection
 import org.agentos.agent.home.feed.LiveStatus
 
 /**
- * How a card's frame says draft or formal, as animated amounts read while drawing. A draft is glass held slightly
- * off the page; when it becomes formal it sets: the solid card surface, full size again with one small overshoot.
+ * Pending glass changes opacity while the content stays at its final size.
  */
 @Stable
 internal class CardMaterial(
   /** 0 the formal card surface … 1 draft glass. */
   private val glassState: State<Float>,
-  private val scaleState: State<Float>,
   /** 0 … 1: the body gives way while it is being rewritten. */
   private val writingState: State<Float>,
   private val pulse: State<Float>?,
@@ -48,14 +46,11 @@ internal class CardMaterial(
   val pointed: CardSelection?,
 ) {
   val glass get() = glassState.value
-  val scale get() = scaleState.value
   val point get() = pointState.value
   /** The body's opacity: full, or breathing while a rewrite is on its way. */
   val body get() = 1f - (1f - (pulse?.value ?: STILL_BODY)) * writingState.value
 
   companion object {
-    /** A draft is held at this size. */
-    const val DRAFT_SCALE = 0.975f
     const val PULSE_LOW = 0.45f
     /** With reduced motion the body does not breathe; it stays this far back while written. */
     const val STILL_BODY = 0.7f
@@ -69,8 +64,6 @@ internal fun rememberCardMaterial(live: LiveStatus?): CardMaterial {
   val draft = live?.draft == true
   val writing = live?.writing == true
   val glass = animateFloatAsState(if (draft) 1f else 0f, if (motion) TakuMotion.material() else snap(), label = "card material")
-  val scale = animateFloatAsState(if (draft) CardMaterial.DRAFT_SCALE else 1f,
-    if (!motion) snap() else if (draft) TakuMotion.settle() else TakuMotion.set(), label = "card scale")
   val written = animateFloatAsState(if (writing) 1f else 0f, if (motion) tween(300) else snap(), label = "card writing")
   // Keeps breathing until it has faded back, so the body never jumps.
   val pulse = if (motion && (writing || written.value > 0f)) rememberInfiniteTransition(label = "card writing").animateFloat(
@@ -80,7 +73,7 @@ internal fun rememberCardMaterial(live: LiveStatus?): CardMaterial {
   val pointed = remember { arrayOfNulls<CardSelection>(1) }
   live?.selection?.let { pointed[0] = it }
   val point = animateFloatAsState(if (live?.selection != null) 1f else 0f, if (motion) TakuMotion.morph() else snap(), label = "card point")
-  return CardMaterial(glass, scale, written, pulse, point, pointed[0])
+  return CardMaterial(glass, written, pulse, point, pointed[0])
 }
 
 /** Where the aurora sits: the whole card ([frame], with [corner]) moving to the element pointed at inside its body. */

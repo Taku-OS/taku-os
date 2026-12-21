@@ -153,6 +153,15 @@ function DispatchButton({label, variant, size, icon, flex, emit}: {label: string
   return <FeedButton label={label} variant={variant} size={size} icon={icon} flex={flex} busy={sending} onPress={() => { void press(); }}/>;
 }
 
+function BoundSwitch({label, on, binding, emit}: {label: string; on: boolean; binding?: string; emit: (event: string) => void}) {
+  const [bound, setBound] = useBoundProp<boolean>(on, binding);
+  const checked = binding ? bound ?? on : on;
+  return <Pressable accessibilityRole="switch" accessibilityLabel={label} accessibilityState={{checked}}
+    onPress={() => { if (binding) setBound(!checked); emit('press'); }} hitSlop={8} style={({pressed}) => [styles.switchBox, pressed && styles.pressed]}>
+    <Toggle on={checked}/>
+  </Pressable>;
+}
+
 function Segmented({options, value, binding, emit}: {options: {id: string; label: string}[]; value?: string | null; binding?: string; emit: (event: string) => void}) {
   const [bound, setBound] = useBoundProp<string | null | undefined>(value, binding);
   const [local, setLocal] = useState(value ?? options[0]?.id);
@@ -436,10 +445,7 @@ const {registry: feedRegistry} = defineRegistry(feedCatalog, {components: {
     {props.dot ? <View style={[styles.statusDot, {backgroundColor: props.dot === 'green' ? '#34C759' : accent.brand}]}/> : null}
     <T text={props.label} tone="secondary" lines={1}/>
   </View>,
-  Switch: ({props, emit}) => <Pressable accessibilityRole="switch" accessibilityLabel={props.label} accessibilityState={{checked: props.on}}
-    onPress={() => emit('press')} hitSlop={8} style={({pressed}) => [styles.switchBox, pressed && styles.pressed]}>
-    <Toggle on={props.on}/>
-  </Pressable>,
+  Switch: ({props, bindings, emit}) => <BoundSwitch label={props.label} on={props.on} binding={bindings?.on} emit={emit}/>,
   LevelTrack: ({props, bindings, emit}) => <LevelTrack value={props.value} min={props.min} max={props.max} label={props.label} binding={bindings?.value} emit={emit}/>,
   Timeline: ({props}) => <View>
     {props.items.map((item, i) => {

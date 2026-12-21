@@ -8,16 +8,16 @@ import {FeedActionError, FeedBackdrop, feedRegistry} from './feedRegistry';
 import {FeedStatus, FeedText} from './feedVisual';
 import {CardSurfaceContext, CardThemeContext} from './cardTheme';
 import {createCardStore} from './cardStore';
-import {cardInput, dispatchAction, getCard, getCardState, onCardChanged, onCardState, reportCardHeight, reportCardIssues, selectCardElement, type DispatchResult} from './native';
+import {cardInput, dispatchAction, getCard, getCardState, onCardChanged, onCardState, reportCardHeight, reportCardIssues, selectCardElement, touchCard, type DispatchResult} from './native';
 
 export type FeedCard = {
   schema: 'taku.feed-card/1'; id: string; summary: string;
   source: {id: string; app: string; package?: string; icon?: string};
   layout?: {span?: 'full' | 'half'; surface?: 'card' | 'control'};
   ui: {catalog: string; spec: Spec; state?: Record<string, unknown>};
-  actions?: Record<string, {label?: string; intent: {type: string}}>;
+  actions?: Record<string, {pending?: boolean; label?: string; intent: {type: string}}>;
   /** Present on live cards (CONTRACT.md "Live cards"). */
-  live?: {status?: 'draft' | 'formal'; writing?: boolean; finalizing?: boolean};
+  live?: {status?: 'writing' | 'skeleton' | 'attaching' | 'ready' | 'failed'; writing?: boolean; attaching?: boolean};
   [key: string]: unknown;
 };
 
@@ -52,6 +52,7 @@ const LONG_PRESS_MS = 500;
 const SLOP_DP = 10;
 
 /** Set while a live card is shown: element wrappers tell the card which of them the finger is on. */
+const Pending = createContext<FeedCard['actions']>(undefined);
 const Selecting = createContext<{ids: Map<unknown, string>; touched: (target: Target) => void} | null>(null);
 
 /**
@@ -60,10 +61,13 @@ const Selecting = createContext<{ids: Map<unknown, string>; touched: (target: Ta
  */
 function SelectTarget({element, children}: {element: {children?: unknown}; children: ReactNode}) {
   const selecting = useContext(Selecting);
+  const actions = useContext(Pending);
   const node = useRef<React.ComponentRef<typeof View>>(null);
   const id = selecting?.ids.get(element.children);
   if (!selecting || id === undefined) return children;
-  return <View ref={node} style={styles.contents} onTouchStart={() => selecting.touched({id, node: node.current as unknown as Box | null})}>{children}</View>;
+  const control = element as {type?: string; props?: {flex?: number}};
+  const button = ['Button', 'IconButton', 'Link', 'SlideToAct'].includes(control.type ?? '') && actions?.[id];
+  return <View ref={node} style={button ? {flex: control.props?.flex, opacity: button.pending ? 0.6 : 1} : styles.contents} onTouchStart={() => selecting.touched({id, node: node.current as unknown as Box | null})}>{children}</View>;
 }
 
 type RegistryComponent = ComponentType<{element: {children?: unknown}; [key: string]: unknown}>;
@@ -95,7 +99,7 @@ function boundsIn(root: Box | null, node: Box | null): ElementRect | null {
  * is skipped (`held`).
  */
 function useSelection(spec: FeedSpec, onSelect: ((element: SelectedElement | null, rect: ElementRect | null) => void) | undefined,
-  rootRef: RefObject<React.ComponentRef<typeof View> | null>, heldRef: RefObject<boolean>) {
+  rootRef: RefObject<React.ComponentRef<typeof View> | null>, heldRef: RefObject<boolean>, pendingId?: string) {
   const touch = useRef<{target: Target | null; timer?: ReturnType<typeof setTimeout>; x: number; y: number}>({target: null, x: 0, y: 0});
   const selected = useRef<string | null>(null);
   const cancel = useCallback(() => { clearTimeout(touch.current.timer); touch.current.timer = undefined; }, []);
@@ -112,6 +116,7 @@ function useSelection(spec: FeedSpec, onSelect: ((element: SelectedElement | nul
       cancel();
       heldRef.current = false;
       if (event.nativeEvent.touches.length > 1) return;
+      if (pendingId) touchCard(pendingId, target?.id ?? '', JSON.stringify(boundsIn(rootRef.current, target?.node ?? null)));
       touch.current.x = event.nativeEvent.pageX;
       touch.current.y = event.nativeEvent.pageY;
       touch.current.timer = setTimeout(() => {
@@ -130,7 +135,7 @@ function useSelection(spec: FeedSpec, onSelect: ((element: SelectedElement | nul
     },
     onTouchEnd: cancel,
     onTouchCancel: cancel,
-  }, [spec, onSelect, cancel, rootRef, heldRef]);
+  }, [spec, onSelect, cancel, rootRef, heldRef, pendingId]);
   return {context, handlers};
 }
 
@@ -176,7 +181,7 @@ export function FeedCardView({card, onDispatch, onHeight, store: external, onIss
   const root = useRef<React.ComponentRef<typeof View>>(null);
   /** True from the moment a long press fires until the next touch begins. */
   const held = useRef(false);
-  const {context: selecting, handlers: touches} = useSelection(spec, onSelect, root, held);
+  const {context: selecting, handlers: touches} = useSelection(spec, onSelect, root, held, card.live && card.live.status !== 'ready' ? card.id : undefined);
   // While a long press holds the finger down, its release must not also press or toggle what is under it.
   const guarded = useMemo<StateStore>(() => !onSelect ? store : {
     ...store,
@@ -202,9 +207,9 @@ export function FeedCardView({card, onDispatch, onHeight, store: external, onIss
     <CardThemeContext.Provider value="light"><CardSurfaceContext.Provider value="feed"><FeedActionError.Provider value={setActionError}>
       {issues.length ? <Summary text={card.summary}/> : <CardBoundary key={card.id} fallback={card.summary}>
         <JSONUIProvider registry={registry} store={guarded} handlers={handlers}>
-          <FeedBackdrop.Provider value={backdrop}><Selecting.Provider value={selecting}>
+          <FeedBackdrop.Provider value={backdrop}><Selecting.Provider value={selecting}><Pending.Provider value={card.actions}>
             <Renderer spec={spec as Spec} registry={registry} includeStandard={false}/>
-          </Selecting.Provider></FeedBackdrop.Provider>
+          </Pending.Provider></Selecting.Provider></FeedBackdrop.Provider>
         </JSONUIProvider>
       </CardBoundary>}
     </FeedActionError.Provider></CardSurfaceContext.Provider></CardThemeContext.Provider>

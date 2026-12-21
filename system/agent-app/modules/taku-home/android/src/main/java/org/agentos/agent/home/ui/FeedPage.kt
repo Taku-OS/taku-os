@@ -220,13 +220,18 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
     live?.finalizing == true -> words.finalising
     live?.failure != null -> live.failure
     live?.draft == true -> words.draft
+    live != null -> words.finalised
     else -> null
   }
+  val context = LocalContext.current
   val sizing = cardSizing(card, reported, squareHalf = true)
   CardFrame(card, controller.pool, backdrop, if (status == null) sizing else Modifier.fillMaxWidth(), modifier, layer, leaving,
     status = status, bodyHeight = (reported ?: ESTIMATE).dp,
     onPlaced = { controller.place(card.id, it) },
-    onTap = controller::feedCardTapped,
+    onTap = {
+      controller.feedCardTapped()
+      if (live?.draft == true) org.agentos.agent.home.cards.LiveCards.get(context).settle(listOf(card.id), org.agentos.agent.home.feed.FeedOrigin.GUI)
+    },
     onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); controller.openMenu(card.id) },
     live = live, attention = Attention.on(live, focused = controller.shaping.focus == card.id))
 }
@@ -254,7 +259,7 @@ fun cardPadding(surface: CardSurface): Dp = when (surface) {
  * Everything is recorded into [layer] (menus and dissolves redraw it).
  *
  * A live card's state is in the frame, never in a bar beside it. A draft ([live]) is glass (Surface/600 with the
- * glass rim), held at 0.975 with a shadow around it; when it becomes formal it sets into the card surface. The
+ * glass rim), with a shadow around it; when it becomes formal it sets into the card surface. The
  * aurora ([attention]) is around the card, or around the one element the user pointed at. Neither the shadow nor
  * the light is part of [layer].
  */
@@ -277,20 +282,21 @@ fun CardFrame(
   val colors = TakuTheme.colors
   val material = rememberCardMaterial(live)
   val glow = rememberAttentionGlow(attention)
+  var bodyTop by remember { mutableStateOf(0f) }
   val shadow = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
   val inset = cardPadding(card.surface)
   Box(
     modifier
       .then(sizing)
       .onGloballyPositioned { origin = it.positionInRoot(); onPlaced(it.boundsInRoot()) }
-      .graphicsLayer { alpha = if (leaving) 0f else 1f; scaleX = material.scale; scaleY = material.scale }
+      .graphicsLayer { alpha = if (leaving) 0f else 1f }
       .drawWithContent {
         val corner = if (control) size.height / 2f else TakuRadius.card.toPx()
         if (!media) drawLift(corner, colors.shadowMenu, material.glass, shadow)
         drawContent()
         if (glow != null) {
           val (target, radius) = material.attentionTarget(Rect(0f, 0f, size.width, size.height), corner, inset.toPx(), density, TakuRadius.lg.toPx())
-          glow.draw(this, target, radius)
+          glow.draw(this, target.translate(0f, bodyTop * material.point), radius)
         }
       }
       .drawWithContent {
@@ -315,7 +321,7 @@ fun CardFrame(
     val body = if (live == null) Modifier else Modifier.graphicsLayer { alpha = material.body }
     if (status == null) CardBody(card, pool, body)
     else Column {
-      BasicText(status, style = TakuTheme.type.bodySmMedium, modifier = Modifier.padding(bottom = TakuSpacing.xs))
+      BasicText(status, style = TakuTheme.type.bodySmMedium, modifier = Modifier.onGloballyPositioned { bodyTop = it.size.height.toFloat() }.padding(bottom = TakuSpacing.xs))
       CardBody(card, pool, body.height(bodyHeight))
     }
   }
