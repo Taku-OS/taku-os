@@ -274,11 +274,8 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
           val spec = store.source(id)
           val title = spec.getString("title")
           val granted = ledger.optJSONObject(key)?.optString("status") !in listOf("denied","needsConsent",null)
-          val notice = when (id) {
-            "weather.current" -> "查询时会把指定坐标发送给 Open-Meteo。"
-            "shortcut.result" -> "仅查看 ${args?.optString("appId")} 已有的快捷指令结果。不会启动自动操作或发给模型。版本 ${args?.optInt("revision")}，字段 ${args?.optString("output")}。"
-            else -> "仅在手机上使用，数据不会发送给模型。"
-          }
+          val notice = spec.getString("disclosure") +
+            if (spec.optBoolean("scoped")) "\n" + (args ?: JSONObject()) else ""
           BasicText(if (granted) "管理授权 · $title" else "允许所有卡片读取$title？",style=TakuTheme.type.headingLg)
           BasicText("来源：${spec.getString("provider")}\n$notice\n所有卡片共用此项授权，可随时撤销。",style=TakuTheme.type.bodyMd)
           TakuButton(if (granted) "撤销授权" else "允许",{
@@ -556,7 +553,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       store.record(card.id,revision,"ledger",ledger)
       val time = if (good) (if (o.optString("status") == "stale") "上次记录 " else "") + android.text.format.DateFormat.format("HH:mm",at) else "未获数据"
       val label = store.source(id).getString("label")
-      labels[name] = if (id == "shortcut.result") "$label · $provider · $time" else "$label · $time"
+      labels[name] = if (provider != store.source(id).getString("provider")) "$label · $provider · $time" else "$label · $time"
       sourceStatus()
     }
     send(MESSAGE,JSONObject().put("event","observation").put("name",name).put("value",o))

@@ -484,7 +484,7 @@ Do not provide personal data in the file. An invalid preview returns INVALID_CAR
 
 #### Source arguments and limits
 
-Use `sources/list` for id, title, provider, label, modes, defaultHz, maxHz, ttlMs, argsSchema, valueSchema, examples, permission and available. The two examples are synthetic values for preview only. Never show them as real observations. A missing optional field is not zero. For a stream without hz the adapter chooses defaultHz (10 for magnetic heading). Names are exact. Android grants and the owner's per-user source grant are independent. A missing permission, provider or reading may yield unavailable.
+Use `sources/list` for id, title, provider, label, disclosure, scoped, modes, defaultHz, maxHz, ttlMs, argsSchema, valueSchema, examples, permission and available. Follow argsSchema.required, types, lengths, patterns and constants. A scoped grant covers only the supplied arguments. The two examples are synthetic values for preview only. Never show them as real observations. A missing optional field is not zero. For a stream without hz the adapter chooses defaultHz (10 for magnetic heading). Names are exact. Android grants and the owner's per-user source grant are independent. A missing permission, provider or reading may yield unavailable.
 The native footer manages the same permission as `sources/consent`. Data stays on device, except that an explicitly provided coordinate for weather goes to Open-Meteo.
 For example, `sources/read {"source":"device.battery","args":{}}` returns percent and charging, with temperature when available.
 

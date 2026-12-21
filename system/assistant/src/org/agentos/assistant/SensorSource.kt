@@ -15,7 +15,8 @@ internal class SensorSource(private val c: Context, private val name: String) : 
     private val spec = SourceDescription.all.getValue(name)
     private val sm = c.getSystemService(SensorManager::class.java)
     private val sensor get() = sm.getDefaultSensor(requireNotNull(spec.sensor))
-    fun available() = sensor != null
+    fun available() = sensor != null && (spec.sensorPermission == null ||
+        c.checkSelfPermission(spec.sensorPermission) == android.content.pm.PackageManager.PERMISSION_GRANTED)
     override fun describe() = spec.json()
     override fun read(resource: JSONObject): JSONObject {
         val first = ArrayBlockingQueue<JSONObject>(1)
@@ -32,7 +33,7 @@ internal class SensorSource(private val c: Context, private val name: String) : 
             override fun onSensorChanged(event: SensorEvent) {
                 if (event.timestamp-lastNs < 900_000_000L/hz) return
                 lastNs = event.timestamp
-                if (name != "sensor.heading") {
+                if (device.type != Sensor.TYPE_ROTATION_VECTOR) {
                     val data = JSONObject().put("timestampNs",event.timestamp).put("accuracy",event.accuracy)
                     if (event.values.size >= 3) {
                         data.put("x",event.values[0].toDouble()).put("y",event.values[1].toDouble()).put("z",event.values[2].toDouble())

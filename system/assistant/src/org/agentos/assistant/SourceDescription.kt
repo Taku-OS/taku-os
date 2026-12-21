@@ -10,7 +10,28 @@ internal class SourceDescription(
     val period: Long = 60000, val sensor: Int? = null, val defaultHz: Int = 0,
     val label: String = provider, val args: JSONObject = JSONObject(),
     val optional: Set<String> = emptySet(),
+    val disclosure: String = "仅在手机上使用，数据不会发送给模型。",
+    val requiredArgs: Set<String> = args.keys().asSequence().toSet(),
+    val scoped: Boolean = false,
+    val sensorPermission: String? = null,
 ) {
+    fun validateArgs(input: JSONObject) {
+        require(requiredArgs.all(input::has))
+        input.keys().forEach { key ->
+            require(args.has(key))
+            val field = args.getJSONObject(key)
+            val value = input.get(key)
+            when {
+                field.has("const") -> require(value == field.get("const"))
+                field.getString("type") == "integer" -> require(value is Int && value >= field.optInt("minimum",0))
+                else -> {
+                    require(value is String && value.length in field.getInt("minLength")..field.getInt("maxLength"))
+                    if (field.has("pattern")) require(Regex(field.getString("pattern")).matches(value))
+                }
+            }
+        }
+    }
+
     private fun schema(value: Any, path: String = ""): JSONObject = when (value) {
         is JSONObject -> {
             val fields = JSONObject()
@@ -36,15 +57,15 @@ internal class SourceDescription(
         if (id == "shortcut.result") value.getJSONObject("properties").getJSONObject("result")
             .put("type",JSONArray(listOf("string","number","boolean")))
         return JSONObject().put("id",id).put("title",title).put("provider",provider).put("label",label)
-            .put("valueSchema",value).put("examples",examples).put("ttlMs",period)
-            .put("argsSchema",JSONObject().put("type","object").put("properties",args).put("additionalProperties",false))
+            .put("disclosure",disclosure).put("scoped",scoped).put("valueSchema",value).put("examples",examples).put("ttlMs",period)
+            .put("argsSchema",JSONObject().put("type","object").put("properties",args).put("required",JSONArray(requiredArgs.toList())).put("additionalProperties",false))
             .put("modes",JSONArray(listOf("read",if (sensor == null) "watch" else "stream")))
             .put("defaultHz",defaultHz).put("maxHz",if (sensor == null) 0 else 60)
     }
 
     companion object {
         private fun strings(vararg keys: String) = JSONObject().apply {
-            for (key in keys) put(key,JSONObject().put("type","string"))
+            for (key in keys) put(key,JSONObject().put("type","string").put("minLength",1).put("maxLength",256))
         }
         private const val VECTOR = """[{"x":1,"y":2,"z":3,"timestampNs":1200000000,"accuracy":2},{"x":4,"y":5,"z":6,"timestampNs":2300000000,"accuracy":3}]"""
         private const val MEDIA = """[{"items":[{"id":1,"name":"A","addedAt":1700000000000}]},{"items":[{"id":2,"name":"B","addedAt":1710000000000}]}]"""
@@ -60,7 +81,7 @@ internal class SourceDescription(
             SourceDescription("sensor.light","环境光 (lx)",SENSOR,
                 """[{"reading":54,"timestampNs":1200000000,"accuracy":2},{"reading":723,"timestampNs":2300000000,"accuracy":3}]""",1000,Sensor.TYPE_LIGHT,30),
             SourceDescription("sensor.steps","开机以来的累计步数",SENSOR,
-                """[{"reading":312,"timestampNs":1200000000,"accuracy":2},{"reading":1749,"timestampNs":2300000000,"accuracy":3}]""",1000,Sensor.TYPE_STEP_COUNTER,30),
+                """[{"reading":312,"timestampNs":1200000000,"accuracy":2},{"reading":1749,"timestampNs":2300000000,"accuracy":3}]""",1000,Sensor.TYPE_STEP_COUNTER,30,sensorPermission=android.Manifest.permission.ACTIVITY_RECOGNITION),
             SourceDescription("device.time","本地时间","Android Clock",
                 """[{"time":"22:13:20","hourMinute":"22:13","date":"2023-11-14","zone":"UTC","unixMs":1700000000000},{"time":"08:00:00","hourMinute":"08:00","date":"2024-03-09","zone":"Asia/Shanghai","unixMs":1709942400000}]""",1000),
             SourceDescription("device.display","屏幕设置","Android Settings",
@@ -83,7 +104,7 @@ internal class SourceDescription(
             SourceDescription("calendar.events","未来24小时的日程","Taku Calendar",
                 """[{"instances":[{"title":"A","start":1700000000000,"end":1700003600000}],"total":1,"nextOffset":1},{"instances":[{"title":"B","start":1710000000000,"end":1710003600000},{"title":"C","start":1710007200000,"end":1710010800000}],"total":2,"nextOffset":2}]""",optional=setOf("/nextOffset","/instances/*/title")),
             SourceDescription("weather.current","指定坐标的天气","Open-Meteo",
-                """[{"temperature":21,"unit":"°C","condition":"Clear","zone":"UTC","observedAt":1700000000000,"forecast":{"time":[1700000000],"temperature_2m_max":[25],"temperature_2m_min":[15]}},{"temperature":48,"unit":"°F","condition":"Rain","zone":"Asia/Shanghai","observedAt":1710000000000,"forecast":{"time":[1710000000],"temperature_2m_max":[54],"temperature_2m_min":[45]}}]""",600000,args=strings("resourceId")),
+                """[{"temperature":21,"unit":"°C","condition":"Clear","zone":"UTC","observedAt":1700000000000,"forecast":{"time":[1700000000],"temperature_2m_max":[25],"temperature_2m_min":[15]}},{"temperature":48,"unit":"°F","condition":"Rain","zone":"Asia/Shanghai","observedAt":1710000000000,"forecast":{"time":[1710000000],"temperature_2m_max":[54],"temperature_2m_min":[45]}}]""",600000,disclosure="查询时会把指定坐标发送给 Open-Meteo。",args=strings("resourceId")),
             SourceDescription("media.nowPlaying","正在播放的媒体","Android MediaSession",
                 """[{"sessions":[{"package":"example.a","state":3,"title":"A","artist":"X"}]},{"sessions":[{"package":"example.b","state":2,"title":"B","artist":"Y"}]}]""",3000,optional=setOf("/sessions/*/title","/sessions/*/artist","/sessions/*/state")),
             SourceDescription("music.library","最近音乐","Android MediaStore.Audio",MEDIA),
@@ -98,10 +119,17 @@ internal class SourceDescription(
                 """[{"title":"A","text":"X","updatedAt":1700000000000},{"title":"B","text":"Y","updatedAt":1710000000000}]""",args=strings("resourceId")),
             SourceDescription("usage.apps","今天各应用的使用时长","Android UsageStatsManager",
                 """[{"apps":[{"package":"example.a","label":"A","foregroundMs":43000,"coverage":"lower_bound"}],"from":1700000000000,"to":1700001000000,"coverage":"lower_bound"},{"apps":[{"package":"example.b","label":"B","foregroundMs":7300000,"coverage":"lower_bound"},{"package":"example.c","label":"C","foregroundMs":20000,"coverage":"lower_bound"}],"from":1710000000000,"to":1710010000000,"coverage":"lower_bound"}]""",
-                label="系统使用记录 · 仅含观测时段",args=strings("package").put("window",JSONObject().put("const","today"))),
+                label="系统使用记录 · 仅含观测时段",requiredArgs=emptySet(),
+                args=strings("package").apply { getJSONObject("package").put("pattern","^[a-zA-Z0-9_.]{1,255}$") }
+                    .put("window",JSONObject().put("const","today"))),
             SourceDescription("shortcut.result","快捷指令的结果","Taku Shortcuts",
                 """[{"appId":"example.a","result":"A","receipt":"x","revision":1,"observedAt":1700000000000},{"appId":"example.b","result":"B","receipt":"y","revision":2,"observedAt":1710000000000}]""",
-                args=strings("shortcutId","appId","output").put("revision",JSONObject().put("type","integer")))
+                scoped=true,disclosure="仅读取以下范围内已有的快捷指令结果。不会启动自动操作或发给模型。",
+                args=strings("shortcutId","appId","output").apply {
+                    getJSONObject("shortcutId").put("minLength",36).put("maxLength",36)
+                    getJSONObject("appId").put("maxLength",400)
+                    getJSONObject("output").put("pattern","^[a-z][a-z0-9_]{0,31}$")
+                }.put("revision",JSONObject().put("type","integer").put("minimum",1)))
         ).associateBy { it.id }
     }
 }

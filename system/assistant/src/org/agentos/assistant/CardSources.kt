@@ -15,7 +15,6 @@ import java.util.concurrent.TimeUnit
 /** Both content providers enter here after caller checks. No card-supplied URI is resolved. */
 internal object CardSources {
     private const val SHORTCUT = "shortcut.result"
-    private const val USAGE = "usage.apps"
     private val names = SourceDescription.all.keys
     private val sensors = SourceDescription.all.filterValues { it.sensor != null }.keys
     private fun prefs(c: Context) = c.getSharedPreferences("source-consent", 0)
@@ -84,7 +83,7 @@ internal object CardSources {
                 return JSONObject().put("closed", true)
             }
         }
-        require(name in names)
+        val spec = requireNotNull(SourceDescription.all[name])
         if (method == "sources/consent") {
             val status = when (p.getString("operation")) {
                 "grant" -> "ok"
@@ -92,33 +91,25 @@ internal object CardSources {
                 "revoke" -> "needsConsent"
                 else -> throw IllegalArgumentException()
             }
-            if (name == SHORTCUT && status == "ok") require(args.length() == 4 && args.has("shortcutId") && args.has("revision") && args.has("appId") && args.has("output"))
+            if (spec.scoped && status == "ok") spec.validateArgs(args)
             synchronized(this) {
                 val edit = prefs(c).edit().putString(name, status)
-                if (name == SHORTCUT) {
+                if (spec.scoped) {
                     edit.putString("shortcut.scope",if (status == "ok") args.toString() else null)
                     edit.remove("last.$name")
                 }
                 if (status != "ok") edit.remove("last.$name")
                 check(edit.commit())
             }
-            if (status != "ok" || name == SHORTCUT) leases.values.filter { it.name == name }.forEach { it.close() }
+            if (status != "ok" || spec.scoped) leases.values.filter { it.name == name }.forEach { it.close() }
             c.contentResolver.notifyChange(android.net.Uri.parse("content://${AgentGatewayProtocol.AUTHORITY}/sources/grants/$name"),null,false)
             return JSONObject().put("status", status)
         }
-        when (name) {
-            "memory.query","weather.current" -> require(args.length() == 1 && args.getString("resourceId").length in 1..256)
-            SHORTCUT -> if (permission(c,name) == "ok" && args.toString() != prefs(c).getString("shortcut.scope",null))
-                return observation(name,null,"needsConsent")
-            USAGE -> require(args.keys().asSequence().all { it == "package" || it == "window" } &&
-                args.optString("window","today") == "today" &&
-                (!args.has("package") || args.getString("package").matches(Regex("[a-zA-Z0-9_.]{1,255}"))))
-            else -> require(args.length() == 0)
-        }
+        spec.validateArgs(args)
+        if (spec.scoped && permission(c,name) == "ok" && args.toString() != prefs(c).getString("shortcut.scope",null))
+            return observation(name,null,"needsConsent")
         if (!allowed(c,name)) return observation(name, null, permission(c,name).takeUnless { it == "ok" } ?: "denied")
-        if (name in sensors && (!SensorSource(c,name).available() || name == "sensor.steps" &&
-            c.checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION) != android.content.pm.PackageManager.PERMISSION_GRANTED))
-            return observation(name,null)
+        if (name in sensors && !SensorSource(c,name).available()) return observation(name,null)
         if (method == "sources/last") {
             val cached = prefs(c).getString("last.$name",null)?.let(::JSONObject)
             return cached?.takeIf { it.getJSONObject("source").optString("scope") == args.toString() }
@@ -130,7 +121,7 @@ internal object CardSources {
         require(method == if (name in sensors) "sources/stream" else "sources/watch")
         val lease = Lease(c,uid,name,p.optInt("hz",SourceDescription.all.getValue(name).defaultHz).coerceIn(1,60),args)
         synchronized(this) {
-            if (!allowed(c,name) || name == SHORTCUT && prefs(c).getString("shortcut.scope",null) != args.toString())
+            if (!allowed(c,name) || spec.scoped && prefs(c).getString("shortcut.scope",null) != args.toString())
                 return observation(name,null,"denied")
             require(leases.size < 8)
             leases[lease.id] = lease
