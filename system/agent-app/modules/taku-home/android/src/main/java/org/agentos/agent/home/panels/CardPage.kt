@@ -29,7 +29,9 @@ import org.agentos.agent.home.ui.HomeController
 fun CardPage(card: FeedCard, state: FeedState, controller: HomeController, backdrop: Backdrop?, mounted: Boolean, top: Dp, bottom: Dp, modifier: Modifier = Modifier) {
   Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = top, bottom = bottom)) {
     // The pin label comes from this same header or heading when the card has one.
-    if (LiveCard.title(card.json) == null) BasicText(
+    val spec = card.json.optJSONObject("ui")?.optJSONObject("spec")
+    val root = spec?.optJSONObject("elements")?.optJSONObject(spec.optString("root"))
+    if (LiveCard.title(card.json) == null && root?.optString("type")?.endsWith("Preset") != true) BasicText(
       card.pin.label.ifBlank { "Panel" },
       style = TakuTheme.type.headingXl,
       modifier = Modifier.padding(horizontal = TakuSpacing.gutter, vertical = TakuSpacing.md).semantics { heading() },

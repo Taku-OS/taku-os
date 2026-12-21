@@ -646,7 +646,7 @@ object CardCheck {
       }
       else -> v.mapValues { res(it.value) }
     }
-    fun props(e: Map<*, *>) = res(e["props"] as? Map<*, *> ?: emptyMap<String, Any?>()) as Map<*, *>
+    fun props(e: Map<*, *>) = (e["props"] as? Map<*, *>)?.mapValues { res(it.value) }.orEmpty()
     fun bound(e: Map<*, *>, prop: String) = ((e["props"] as? Map<*, *>)?.get(prop) as? Map<*, *>)?.get("\$bindState") as? String
     fun rows(e: Map<*, *>, p: Map<*, *>) = (if (e["type"] == "Checklist") p["items"] else (p["data"] as? Map<*, *>)?.get("items")) as? List<*> ?: emptyList<Any?>()
     /** The state path a checklist's ticks are bound to. */
@@ -655,10 +655,12 @@ object CardCheck {
       text(e["type"]).endsWith("Preset") -> bound(e, "selection")
       else -> null
     }
+    // Design is feedback for the writer. Never block a hand-authored card on typography.
     val labels = mutableMapOf<Any?, MutableSet<Any?>>()
     var colour = false
-    var interactive = state.hasTimers
-    val progress = ui?.optJSONObject("state")?.optJSONObject("ui")?.keys()?.asSequence()?.any {
+    val data = ui?.optJSONObject("state")?.optJSONObject("ui")
+    var interactive = state.hasTimers || data?.has("count") == true || data?.has("selection") == true
+    val progress = data?.keys()?.asSequence()?.any {
       it.lowercase() in setOf("progress", "fraction", "percent", "percentage", "ratio")
     } == true
     fun inspect() {
@@ -739,7 +741,7 @@ object CardCheck {
     }
     var local = false
     for (e in order) {
-      if (e["type"] != "Button") continue
+      if (e["type"] != "Button" && (design == null || e["type"] != "IconButton")) continue
       val id = (((e["on"] as? Map<*, *>)?.get("press") as? Map<*, *>)?.get("params") as? Map<*, *>)?.get("actionId") as? String
       val intent = id?.let { actions.optJSONObject(it) }?.optJSONObject("intent")
       if (intent == null || intent.optString("type") != "local") { lines += "press [${text(props(e)["label"])}] → ${intent?.optString("type") ?: "no action"}"; continue }

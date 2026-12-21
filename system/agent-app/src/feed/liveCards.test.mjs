@@ -270,7 +270,7 @@ test('real answers validate against the realised state after repair', () => {
 
 test('instructions carry the behaviour vocabulary and stay within the generation limit', () => {
   const card = cardInstructions(), finalize = finalizeInstructions();
-  for (const phrase of ['LOCAL BEHAVIOUR', '{type:"local",do:[step,...]}', 'Prefer local over ask-taku', '{"set":"/ui/path","to":expr}', '{"timer":"/ui/path","run":"start"|"pause"|"reset"}',
+  for (const phrase of ['DESIGN', 'heading-2xl', 'timer/running', 'LOCAL BEHAVIOUR', '{type:"local",do:[step,...]}', 'Prefer local over ask-taku', '{"set":"/ui/path","to":expr}', '{"timer":"/ui/path","run":"start"|"pause"|"reset"}',
     '"$add"', '"$sub"', '"$mul"', '"$div"', '"$mod"', '"$min"', '"$max"', '"$round"', '"$random"', '"$pick"', '"$at"', '"$length"', '"$if"', '"$eq"', '"$lt"', '"$gt"',
     'Division by zero is 0', '{"seconds":1500}', '{"until":"21:00"}', '/ui/timer/clock', '"H:MM:SS"', 'never in props', '{"$template":"${/ui/count}"}',
     'NumberInput {label:string, value:number|null}', '- NumberInput {', '{"$length":{"$state":"/ui/done"}}', 'type:"ask-taku"', 'type:"open-app"', 'type:"open-url"',
@@ -279,7 +279,7 @@ test('instructions carry the behaviour vocabulary and stay within the generation
   }
   assert.equal(card.includes('FINALISING'), false);
   assert.ok(finalize.startsWith(card));
-  assert.match(finalize.slice(card.length), /^\n\nFINALISING\. .*pressed twice and three seconds passed.*do not redesign it\.$/s);
+  assert.match(finalize.slice(card.length), /^\n\nFINALISING\. .*pressed twice and three seconds passed.*correct DESIGN violations.*/s);
   assert.ok(card.length < 60000 && finalize.length < 60000, `${card.length} ${finalize.length}`);
 });
 
