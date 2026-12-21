@@ -1,5 +1,10 @@
 (() => {
   'use strict'
+  // Save the transport before evaluating either authored module. Never look up
+  // port methods, setters or the JSON codec on a model-modifiable prototype.
+  const post = Function.call.bind(MessagePort.prototype.postMessage)
+  const receive = Function.call.bind(Object.getOwnPropertyDescriptor(MessagePort.prototype,'onmessage').set)
+  const {parse,stringify} = JSON
   const nonce = document.currentScript.nonce
   const root = document.querySelector('main')
   document.currentScript.remove()
@@ -7,8 +12,8 @@
     if (!event.ports[0]) return
     removeEventListener('message', init)
     const port = event.ports[0]
-    const send = value => port.postMessage(JSON.stringify(value))
-    const doc = JSON.parse(event.data)
+    const send = value => post(port,stringify(value))
+    const doc = parse(event.data)
     const data = Object.create(null)
     const fail = () => send({event:'error'})
     try {
@@ -16,8 +21,12 @@
       content.innerHTML = doc.html
       const inspect = fragment => { for (const el of fragment.querySelectorAll('*')) {
         if (el.tagName === 'TEMPLATE') inspect(el.content)
-        if (!/^(MAIN|FORM|FIELDSET|LEGEND|DIV|SPAN|P|SMALL|B|I|STRONG|EM|SECTION|HEADER|FOOTER|ARTICLE|ASIDE|H[1-6]|LABEL|INPUT|BUTTON|TEXTAREA|SELECT|OPTION|OUTPUT|PROGRESS|METER|UL|OL|LI|DL|DD|DT|BR|HR|TIME|TABLE|CAPTION|COLGROUP|COL|THEAD|TBODY|TR|TD|TH|CANVAS|TEMPLATE|TAKU-WIDGET|TAKU-WORKSPACE)$/.test(el.tagName)) throw Error()
-        for (const attr of el.attributes) if (/^(on|src|href|form|action|is$)/i.test(attr.name)) throw Error()
+        if (/^(script|iframe|frame|object|embed|base|link|meta|style|audio|video)$/i.test(el.localName)) throw Error()
+        for (const attr of el.attributes) {
+          if (/^(on|srcdoc|formaction|action|is$)/i.test(attr.name)) throw Error()
+          if (attr.localName === 'src' && !(el.localName === 'img' && /^data:image\//i.test(attr.value))) throw Error()
+          if (attr.localName === 'href' && !attr.value.startsWith('#')) throw Error()
+        }
       }
       }
       inspect(content.content)
@@ -234,9 +243,9 @@
         return
       }
       const displayed = new Set()
-      port.onmessage = async e => {
+      receive(port,async e => {
         try {
-          const m = JSON.parse(e.data)
+          const m = parse(e.data)
           if (m.id && requests.has(m.id)) {
             const callback = requests.get(m.id)
             requests.delete(m.id)
@@ -272,7 +281,7 @@
             requestAnimationFrame(() => send({event:'frame',name:m.name}))
           }
         } catch { fail() }
-      }
+      })
       send({event:'ready'})
       if (doc.script) attach()
     } catch { fail() }

@@ -22,7 +22,7 @@ fi
 echo '6bf03d39dbe3744acce227d3b697374c3625aae1025fbec8ad9fd7bd58bce431  out/core.aar' | shasum -a 256 -c -
 unzip -p out/core.aar classes.jar >"$tmp/core.jar"
 unzip -q "$tmp/core.jar" androidx/core/util/Pair.class -d "$tmp/classes"
-"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR:$tmp/webkit.jar" -d "$tmp/classes" src/*.java
+"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR:$tmp/webkit.jar" -d "$tmp/classes" src/*.java ../web-preview/src/org/agentos/webpreview/WebSandbox.java
 "$JDK/bin/jar" cf "$tmp/classes.jar" -C "$tmp/classes" .
 "$TOOLS/d8" --lib "$ANDROID_JAR" --min-api 36 --output "$tmp/dex" "$tmp/classes.jar" "$tmp/webkit.jar"
 zip -qj "$tmp/app.apk" "$tmp/dex/classes.dex"

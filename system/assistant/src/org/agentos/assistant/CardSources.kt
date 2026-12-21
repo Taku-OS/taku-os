@@ -52,6 +52,9 @@ internal object CardSources {
     @JvmStatic fun call(c: Context, uid: Int, method: String, raw: String?, gateway: Boolean): Bundle {
         val result = JSONObject()
         try {
+            // Providers and SharedPreferences are already scoped to their Android user.
+            // Never apply a cross-profile app call to the provider owner's grants.
+            require(uid in setOf(0,1000,2000) || UserHandle.getUserHandleForUid(uid) == android.os.Process.myUserHandle())
             require((raw?.length ?: 0) <= 8192)
             val p = JSONObject(raw ?: "{}")
             val answer = execute(c.applicationContext, uid, method, p, gateway)

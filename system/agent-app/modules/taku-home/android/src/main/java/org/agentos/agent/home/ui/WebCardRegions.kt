@@ -52,6 +52,14 @@ internal class WebCardRegions(
     val h = kotlin.math.ceil((event.getDouble("y")+event.getDouble("height"))*scale).toInt().coerceAtMost(container.height)-y
     if (x < 0 || y < 0 || w < 90*density || h < 80*density ||
         w > container.width-x+1 || h > container.height-y+1) return remove(id)
+    // Page coordinates are hints only. Keep native controls disjoint even if
+    // the document reports fraudulent geometry or changes after layout.
+    if (slots.any { (other,box) ->
+        val bounds = box.layoutParams as? FrameLayout.LayoutParams
+        other != id && bounds != null && android.graphics.Rect.intersects(
+          android.graphics.Rect(x,y,x+w,y+h), android.graphics.Rect(bounds.leftMargin,bounds.topMargin,
+            bounds.leftMargin+bounds.width,bounds.topMargin+bounds.height))
+      }) return remove(id)
     val box = slots.getOrPut(id) {
       LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(canvas); container.addView(this) }
     }

@@ -98,9 +98,8 @@ public final class CardService extends Service {
         }
 
         WebResourceResponse resource(String path, JSONObject doc) {
-            String csp = "default-src 'none'; script-src 'self' 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; "+
-                "connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; "+
-                "frame-ancestors 'none'; sandbox allow-scripts allow-same-origin";
+            String csp = org.agentos.webpreview.WebSandbox.POLICY +
+                "; script-src 'nonce-"+nonce+"' 'strict-dynamic'; img-src data: blob:";
             String html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
                 "<link rel=stylesheet href=/tokens.css><link rel=stylesheet href=/base.css><link rel=stylesheet href=/card.css>"+
                 "<body><main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>";
@@ -154,6 +153,15 @@ public final class CardService extends Service {
             });
             WebViewAssetLoader loader = new WebViewAssetLoader.Builder().setDomain(domain)
                 .addPathHandler("/", path -> resource(path,doc)).build();
+            view.setWebViewRenderProcessClient(new WebViewRenderProcessClient() {
+                @Override public void onRenderProcessUnresponsive(WebView v, WebViewRenderProcess process) {
+                    if (closed) return;
+                    reply(client,3,null);
+                    close();
+                    if (process != null) process.terminate();
+                }
+                @Override public void onRenderProcessResponsive(WebView v, WebViewRenderProcess process) {}
+            });
             view.setWebViewClient(new WebViewClient() {
                 @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r) { return true; }
                 @Override public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r) {
