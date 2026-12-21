@@ -23,5 +23,10 @@ class Process {
         fun myUid() = 10_050
     }
 }
-/** Only named by AudioOpenAccessProvider.openFile (CLI attach), which this test does not exercise. */
-class ParcelFileDescriptor
+class ParcelFileDescriptor(val mode: Int) {
+    fun close() {}
+    companion object {
+        const val MODE_READ_ONLY = 0x10000000
+        fun open(file: java.io.File, mode: Int) = ParcelFileDescriptor(mode)
+    }
+}

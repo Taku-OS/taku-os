@@ -32,6 +32,12 @@ internal object RecordingPolicy {
         else -> null
     }
 
+    fun playbackId(path: String?, mode: String): String? {
+        if (mode != "r" || path == null || !path.startsWith("/recording/audio/")) return null
+        val id = path.removePrefix("/recording/audio/")
+        return id.takeIf { runCatching { java.util.UUID.fromString(it).toString() == it }.getOrDefault(false) }
+    }
+
     data class Stored(val id: String, val startedAt: Long, val sizeBytes: Long)
 
     /** Oldest completed segments only. The active segment is never a rotation candidate. */

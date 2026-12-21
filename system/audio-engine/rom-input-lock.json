@@ -1,15 +1,15 @@
 {
   "schema": "taku.audio-rom-input/1",
   "package": "org.agentos.audio",
-  "versionCode": 4,
-  "versionName": "0.4.0",
+  "versionCode": 5,
+  "versionName": "0.5.0",
   "sourceInputs": {
     "scripts/android-env.sh": "5c053dcf59f6eb2aabf7f970386638ef740523d6cab45fe85c7bd2706e85c65b",
     "scripts/aosp-test-keys.py": "82fc838d0af035e561598c80c010d7399328a010039dedf4abb646e7ef06b0d3",
     "scripts/kotlin-env.sh": "91958a26f6ef40696d23c7723c8f51bb72c2b7678e6572f27636ac9b94ddf344",
     "system/ai/rom_formats.py": "ef0f895152a64614567721be67487f10d316e63cf37761d62c2018fb88482410",
     "system/audio-engine/Android.bp": "a7ab4e21e34431d25db7f70e79ca71c777f10a5f6f8d1ac85aac749e4d325da7",
-    "system/audio-engine/AndroidManifest.xml": "692715f69f0dc54806cc8ff6349dca4b9ecf68058a70772d4da43dd794c37b50",
+    "system/audio-engine/AndroidManifest.xml": "0f96ff43549a6229592d77be5b7e31675ba5f6ddc3781fe5d45b4eea96e0f311",
     "system/audio-engine/build.sh": "fd40174866d1662293f28f1eb3ab383dd1aab63ffd979d35202e2d54ad004e3b",
     "system/audio-engine/client/org/agentos/audio/AudioClient.kt": "e6d73822ad7e5ca0a335cdf84c49de71b559dfac88b0857193f5fc253aceeb29",
     "system/audio-engine/client/org/agentos/audio/AudioConversation.kt": "220f2411542026ccbde258ae048e3bb39dc6559efb95416150895e3d4aced1a4",
@@ -60,7 +60,7 @@
     "system/audio-engine/src/org/agentos/audio/AudioHomeRequests.kt": "feaf9a4a8f3237fb5dad4c253e0668e8baa970e57fb59dfd8ab4a08417479cdf",
     "system/audio-engine/src/org/agentos/audio/AudioHostActivity.kt": "66a0055b78c0186f739e290473b2032d281fdee0ba6cccb1df0f045fe33b2c93",
     "system/audio-engine/src/org/agentos/audio/AudioJson.kt": "9d0ce124dbb11bdad5d771257a2c6cd3c55d2b23207a7fb470b5b73d4763369b",
-    "system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt": "a72f38e0a7336e75a21cccf3ab1f2835992548c1277f9dad5e5e654ee9307cf7",
+    "system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt": "8cce231d808b853e3d2e4cb5e9f3771aed20dd59110b00308177cddfed37772e",
     "system/audio-engine/src/org/agentos/audio/AudioParameters.kt": "fbae5d9fd913b98233109fdb5c6a44621b05a23d57f58c7b7ec9a345415d6a3d",
     "system/audio-engine/src/org/agentos/audio/AudioSettings.kt": "89db37bab6d93007412f6a7a617d3cef3cd17ffd807826c6666dd3311ba9869b",
     "system/audio-engine/src/org/agentos/audio/AudioSettingsActivity.kt": "b34c6bb29bbb244cf5a3858986fad2554674a7d846625fd9218f4484ee2c9aa5",
@@ -126,7 +126,7 @@
     "system/audio-engine/src/org/agentos/audio/RecordingInputs.kt": "f0a1c625d8d74c4aa1da56bbf5e2361f84b2a8d98b1731a956ba2081f6586b8f",
     "system/audio-engine/src/org/agentos/audio/RecordingMetrics.kt": "2c45411651b483bd9829bae17fa5553d46b8eaf89356b69fbeb4b41ee6cbdbdd",
     "system/audio-engine/src/org/agentos/audio/RecordingMonitor.kt": "d3913d7769426828bde62b15e85b5bdaa1f97aadc29f824a7fcd89d140c838af",
-    "system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt": "295f3913c0d2ae7a5baf00132b9b503a94e12cf197ebea1ac550dfe7eb78e13a",
+    "system/audio-engine/src/org/agentos/audio/RecordingPolicy.kt": "0fcce967efdb8562fb09647d9025bdeee853b120fa9f25f2a1a3bd40e14a9d4c",
     "system/audio-engine/src/org/agentos/audio/RecordingRecall.kt": "eee019e69f48b314f6386648ebe6b8ddb2696ab89177519e3d13220fcc49bc70",
     "system/audio-engine/src/org/agentos/audio/RecordingSession.kt": "5d825d7a5d3979c54ff063f3f61f6b5030959d0f659133e03ec978d3b22dc904",
     "system/audio-engine/src/org/agentos/audio/RecordingTimeline.kt": "03d3eca47ecbb4259f20bc66c23c5ee332344aefe1fda33029f8ed9e7808e4f5",
@@ -155,7 +155,7 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "1888866bbe5d148d524e641b1673a66f82045a1dd9591e1d4ba1b42afdf80206",
+      "sha256": "c476fc3c3948ab69dfb4766b9d9469bba71d803b485eadb45675bb6a1395cf90",
       "bytes": 165218947
     },
     {
@@ -2130,7 +2130,7 @@
     }
   ],
   "apkEntries": {
-    "AndroidManifest.xml": "827dcdaef74be314bd1e156188cee9ec66f9bd57f07539dcf9a4d03bbe24acb2",
+    "AndroidManifest.xml": "6db8556b1d25eeb4ae376e2314e81fe125705fd3da0fa4178faa74a4aa1d761f",
     "res/drawable/audio_dropdown.xml": "e264f67600326bfd7e95fbfd0f975fe9436d2aa00bf86391b59610b8e7ffcf9f",
     "res/drawable/taku_audio_icon.xml": "8b6ee68da0f5d66b3009eabb48b757ed6225f7722a047fb2a66fd55657786419",
     "res/drawable/taku_brand_mark.xml": "7c8f32d7719ad6076394e72df96cdd4e489c7dc83bd56f3197e4b8059f8896a8",
@@ -2157,7 +2157,7 @@
     "assets/matcha/phone-zh.fst": "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7",
     "assets/matcha/tokens.txt": "77fee8e5e5dd96b3547119e6159292c648e99e065c54c97777722e3ce710b9a4",
     "assets/matcha/vocos-16khz-univ.onnx": "b599142a1fb8ff03de3e84ac35ff537c619e56f4267a6fe894851a42844acf9e",
-    "classes.dex": "5ec35ebb0c3bdfacd4685f9c3d8ab5a6d2e4dd6e55e45ab2d26868d6a63dd704",
+    "classes.dex": "b616850b1640dde8dd1ace7ba7641b6faa7232a8f6c242c5634f5651fce779b5",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",

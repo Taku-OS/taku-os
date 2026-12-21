@@ -98,6 +98,28 @@ class AudioOpenAccessProvider : ContentProvider() {
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (uri.encodedQuery == null && uri.encodedFragment == null) {
+            RecordingPolicy.playbackId(uri.encodedPath, mode)?.let { id ->
+                val uid = Binder.getCallingUid()
+                val ctx = requireNotNull(context).applicationContext
+                val token = Binder.clearCallingIdentity()
+                try {
+                    val trusted = isTrustedCaller(ctx, uid)
+                    if (!trusted) isControlGranted(ctx, uid) // A control grant never authorizes recording reads.
+                    RecordingPolicy.accessError(trusted, RecordingArchive.unlocked(ctx), "recording/audio")
+                        ?.let { throw SecurityException(it) }
+                    val file = RecordingAccess.index(ctx).sealedAudio(id) ?: throw FileNotFoundException("NOT_FOUND")
+                    val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                    if (!RecordingArchive.unlocked(ctx)) {
+                        fd.close()
+                        throw SecurityException("UNLOCK_REQUIRED")
+                    }
+                    return fd
+                } finally {
+                    Binder.restoreCallingIdentity(token)
+                }
+            }
+        }
         if (uri.path != "/cli/attach" || mode != "rw") {
             throw FileNotFoundException("Unsupported audio URI")
         }

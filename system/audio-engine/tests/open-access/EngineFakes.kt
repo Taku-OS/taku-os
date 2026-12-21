@@ -63,7 +63,14 @@ internal object WakeRuntime {
 }
 
 // RecordingAccessTest exercises actual dispatch separately.
+internal object RecordingArchive {
+    var interactive = true
+    fun unlocked(context: Context) = interactive
+}
 internal object RecordingAccess {
+    fun index(context: Context) = this
+    fun sealedAudio(id: String) = if (id.startsWith("0000")) null else java.io.File("fake")
+
     fun decode(raw: String?) = JSONObject(raw ?: "{}")
     fun execute(context: Context, method: String, args: JSONObject, trusted: Boolean): JSONObject {
         check(trusted && method == "recording/status")

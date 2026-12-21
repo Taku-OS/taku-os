@@ -173,4 +173,17 @@ fun main() {
     permissions.allowed = false
     check(call(thirdParty, wakeControl("stop")).getString("code") == "PERMISSION_DENIED") { "ungranted app refused" }
     println("PASS AudioOpenAccessProviderTest: configureWake/wakeControl validation, snapshot state, and the gate (apps may only switch off, tighten, pause or stop)")
+
+    val uri = android.net.Uri.parse("content://org.agentos.audio.open-access/recording/audio/12345678-1234-1234-1234-123456789abc")
+    permissions.allowed = true
+    Binder.caller = thirdParty
+    check(runCatching { provider.openFile(uri, "r") }.exceptionOrNull()?.message == "PERMISSION_DENIED")
+    for (uid in listOf(0, 1000, 2000, platform)) {
+        Binder.caller = uid
+        RecordingArchive.interactive = false
+        check(runCatching { provider.openFile(uri, "r") }.exceptionOrNull()?.message == "UNLOCK_REQUIRED")
+        RecordingArchive.interactive = true
+        check(provider.openFile(uri, "r").mode == android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        check(runCatching { provider.openFile(uri, "rw") }.exceptionOrNull() is java.io.FileNotFoundException)
+    }
 }

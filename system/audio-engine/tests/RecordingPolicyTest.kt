@@ -2,6 +2,12 @@
 package org.agentos.audio
 
 fun main() {
+    val id = java.util.UUID.randomUUID().toString()
+    val path = "/recording/audio/$id"
+    check(RecordingPolicy.playbackId(path, "r") == id)
+    for (mode in listOf("rw", "w", "wa", "rwt")) check(RecordingPolicy.playbackId(path, mode) == null)
+    for (bad in listOf("", "../$id", "$id/", "$id%2F", "1-2-3-4-5", "$id.partial"))
+        check(RecordingPolicy.playbackId("/recording/audio/$bad", "r") == null)
     val config = RecordingConfig()
     check(config.segmentSeconds == 300)
     check(config.maxBytes == 500L * 1024 * 1024)
@@ -10,7 +16,7 @@ fun main() {
     check(RecordingPolicy.segmentComplete(4_800_000, config))
     check(runCatching { RecordingConfig(segmentSeconds = 0) }.isFailure)
     check(runCatching { RecordingConfig(maxBytes = Long.MAX_VALUE) }.isFailure)
-    for (method in listOf("recording/transcript","recording/start", "recording/resume", "recording/list", "recording/read", "recording/transcribe", "recording/delete", "recording/configure")) {
+    for (method in listOf("recording/audio", "recording/transcript","recording/start", "recording/resume", "recording/list", "recording/read", "recording/transcribe", "recording/delete", "recording/configure")) {
         check(RecordingPolicy.accessError(true, false, method) == "UNLOCK_REQUIRED")
         check(RecordingPolicy.accessError(false, true, method) == "PERMISSION_DENIED")
         check(RecordingPolicy.accessError(true, true, method) == null)

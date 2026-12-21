@@ -21,7 +21,9 @@ fun main() {
         check(cover.getLong("pendingMs")==1000L && cover.getLong("missingMs")==55500L)
         check(query().getJSONArray("utterances").getJSONObject(0).getString("text")=="测试")
         frame.file.writeBytes(byteArrayOf(1))
+        check(index.sealedAudio(frame.id) == null)
         index.seal(frame,65000,5000)
+        check(index.sealedAudio(frame.id)?.length() == 1L)
         check(index.settle(frame.id,4000,5000,"结束"))
         val restored=RecordingIndex(root).apply { recover() }
         q.put("maxChars",3)
@@ -30,6 +32,7 @@ fun main() {
         check(query(restored).getJSONArray("utterances").getJSONObject(1).getString("source")=="call")
         check(query(restored).getJSONObject("coverage").getLong("transcribedMs")==4000L)
         check(index.rotate(1L))
+        check(index.sealedAudio(frame.id) == null)
         check(!index.settle(frame.id,0,500,"late"))
         check(query().getJSONArray("utterances").length()==0)
         check(root.listFiles()!!.none { it.name.startsWith(frame.id) })

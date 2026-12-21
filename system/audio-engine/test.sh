@@ -102,7 +102,7 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/LiveLinkTest.kt -include-runtime -jvm-target 17 -d $TESTS/live-link.jar
 "$JDK/bin/java" -cp $TESTS/live-link.jar org.agentos.audio.LiveLinkTestKt
 # Open-access provider gate and settings decode (configureWake, wakeControl and the wake gate) against Android/broker fakes.
-"$KOTLINC" system/audio-engine/tests/open-access/*.kt system/audio-engine/src/org/agentos/audio/WakePolicy.kt \
+"$KOTLINC" system/audio-engine/tests/open-access/*.kt system/audio-engine/src/org/agentos/audio/{WakePolicy,RecordingPolicy}.kt \
   system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt \
   system/audio-engine/src/org/agentos/audio/AudioSettings.kt system/audio-engine/src/org/agentos/audio/AudioHomeRequests.kt \
   system/audio-engine/src/org/agentos/audio/DictationPolicy.kt \

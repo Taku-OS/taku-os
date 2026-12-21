@@ -238,3 +238,16 @@ and the last 20 close summaries, without archive IDs, client names or
 text in metrics. Deduplicate by second and number respectively. Check
 finishing before reinstalling. Archive history and transcript reads
 remain unlock-only. Unattended tests cannot retrieve audio via this API.
+
+### Sealed recording audio (engine 5)
+
+Use `content call --uri content://org.agentos.audio.open-access --method recording/list --arg '{"offset":0,"limit":50}'`
+for sealed segmentId, startedAt, durationMs and source. Limit is 1–100.
+For requested local playback use ContentResolver.openFileDescriptor with
+`content://org.agentos.audio.open-access/recording/audio/<segmentId>` and mode
+`r`. The equivalent shell command is `content read --uri content://org.agentos.audio.open-access/recording/audio/<segmentId> >/dev/null`
+for a silent availability check on device. Never log or export the bytes.
+Only trusted callers while interactive and unlocked. PERMISSION_DENIED or
+UNLOCK_REQUIRED throws SecurityException. Missing, rotated, active, malformed
+or unsupported paths and write modes throw FileNotFoundException. Release the
+descriptor and stop playback immediately at lock. An open descriptor is not revocable.
