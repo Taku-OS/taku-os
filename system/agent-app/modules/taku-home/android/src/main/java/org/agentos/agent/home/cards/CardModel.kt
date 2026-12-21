@@ -37,15 +37,17 @@ internal class OpenRouterCardModel(
   private val key: String,
   private val client: OkHttpClient = CLIENT,
   private val url: String = URL,
+  private val model: String = MODEL,
 ) : CardModel {
   override suspend fun write(instructions: String, prompt: String): String {
-    val body = JSONObject().put("model", MODEL).put("temperature", 0.2).put("max_tokens", 6_000)
+    val body = JSONObject().put("model", model).put("temperature", 0.2).put("max_tokens", 6_000)
       .put("reasoning", JSONObject().put("effort", "low"))
-      .put("provider", JSONObject().put("order", JSONArray(HOSTS)))
+      .apply { if (model == MODEL) put("provider", JSONObject().put("order", JSONArray(HOSTS))) }
       .put("messages", JSONArray()
         .put(JSONObject().put("role", "system").put("content", instructions))
         .put(JSONObject().put("role", "user").put("content", prompt)))
     val call = client.newCall(Request.Builder().url(url).header("Authorization", "Bearer $key").post(body.toString().toRequestBody(JSON)).build())
+    val started = System.nanoTime()
     val response = call.await()
     return withContext(Dispatchers.IO) {
       response.use {
@@ -53,6 +55,7 @@ internal class OpenRouterCardModel(
         if (!it.isSuccessful) throw IOException(refusal(it.code, text))
         val answer = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("the draft model answered something unreadable")
         answer.optJSONObject("error")?.let { error -> throw IOException("the draft model failed: " + error.optString("message").take(120)) }
+        android.util.Log.i("TakuLiveCards", "$model answered in ${(System.nanoTime() - started) / 1_000_000} ms")
         answer.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
       }
     }
@@ -60,6 +63,7 @@ internal class OpenRouterCardModel(
 
   internal companion object {
     const val URL = "https://openrouter.ai/api/v1/chat/completions"
+    const val HELIUM = "google/gemini-helium"
     const val MODEL = "openai/gpt-oss-120b"
     private val HOSTS = listOf("Cerebras", "Groq")
     private val JSON = "application/json".toMediaType()
@@ -135,83 +139,5 @@ internal class SystemCardModel(private val call: (String, JSONObject) -> JSONObj
         else -> "the phone's model did not write it (${refused.code}: ${said.take(100)})"
       }
     }
-  }
-}
-
-/**
- * The main assistant as the one who finalises: the corrected card is the answer of one task in a conversation kept
- * for this. It reads what a card may contain from `feed/describe` itself, since a message has room for the draft and
- * the check but not for the catalog.
- */
-internal class AssistantCardModel(
-  private val call: (String, JSONObject) -> JSONObject,
-  private val conversation: SavedConversation,
-) : CardModel {
-  interface SavedConversation {
-    var id: String?
-  }
-
-  constructor(context: Context) : this(
-    { action, params -> AgentGateway(context.applicationContext.contentResolver).call(action, params) },
-    object : SavedConversation {
-      private val store = context.applicationContext.getSharedPreferences("live-cards", Context.MODE_PRIVATE)
-      override var id: String?
-        get() = store.getString("conversation", null)
-        set(value) { store.edit().putString("conversation", value).apply() }
-    },
-  )
-
-  /** [instructions] are not sent: the assistant reads them from the Feed provider. */
-  override suspend fun write(instructions: String, prompt: String): String = turn.withLock {
-    val message = (NOTE + "\n\n" + prompt).also { if (it.length > MAX_MESSAGE) throw IOException("the card is too long to hand to the assistant") }
-    withContext(Dispatchers.IO) {
-      val thread = thread()
-      val request = JSONObject().put("threadId", thread).put("requestId", UUID.randomUUID().toString()).put("text", message)
-      val receipt = try { call("sendMessage", request) } catch (refused: GatewayException) {
-        throw IOException("the assistant did not take it (${refused.code})")
-      }
-      val task = (receipt.opt("taskId") as? String)?.takeIf(String::isNotBlank) ?: throw IOException("the assistant did not start the task")
-      val deadline = System.currentTimeMillis() + LIMIT_MS
-      while (true) {
-        delay(POLL_MS)
-        val detail = try { call("readTaskDetail", JSONObject().put("taskId", task)) } catch (failure: GatewayException) {
-          if (failure.code == "TASK_NOT_FOUND") throw IOException("the assistant's task is gone") else null
-        }
-        when (detail?.optString("state")) {
-          "completed" -> return@withContext try {
-            call("manageAssistant", JSONObject().put("operation", "taskFiles/read").put("threadId", thread).put("taskId", task).put("path", "result.txt")).optString("text")
-          } catch (failure: GatewayException) { throw IOException("the assistant's answer could not be read (${failure.code})") }
-          "failed", "cancelled", "needs_user" -> throw IOException("the assistant stopped: " + detail.optString("message").take(120).ifEmpty { detail.optString("state") })
-        }
-        if (System.currentTimeMillis() > deadline) throw IOException("the assistant took longer than ${LIMIT_MS / 1000} seconds")
-      }
-      @Suppress("UNREACHABLE_CODE")
-      ""
-    }
-  }
-
-  private fun thread(): String {
-    conversation.id?.let { saved ->
-      val rows = runCatching { call("listThreads", JSONObject()).optJSONArray("data") }.getOrNull()
-      if (rows == null || (0 until rows.length()).any { rows.optJSONObject(it)?.optString("id") == saved }) return saved
-    }
-    val created = try { call("createThread", JSONObject()).optJSONObject("thread")?.optString("id")?.takeIf(String::isNotEmpty) }
-      catch (_: GatewayException) { null } ?: throw IOException("the assistant's conversation could not be created")
-    conversation.id = created
-    runCatching { call("manageAssistant", JSONObject().put("operation", "thread/name/set").put("threadId", created).put("name", TITLE)) }
-    return created
-  }
-
-  internal companion object {
-    const val MAX_MESSAGE = 16_000
-    const val TITLE = "Panels"
-    private const val POLL_MS = 1_000L
-    private const val LIMIT_MS = 150_000L
-    private val turn = Mutex()
-
-    const val NOTE = "A draft of one of my home-screen cards needs to be finalised. This is not a conversation: answer with the corrected card " +
-      "as one JSON object ({summary, ui:{catalog,spec,state}, actions}) and nothing else, no prose and no code fence. " +
-      "What a card may contain is in the `finalizeInstructions` of `content call --uri content://org.agentos.agent.home-feed --method feed/describe`; " +
-      "read that first. Do not change anything on the phone, do not open apps and do not ask me questions."
   }
 }

@@ -36,7 +36,7 @@ object FeedGeneration {
 
   private sealed interface Input {
     data class Prompt(val prompt: String) : Input
-    data class Card(val card: JSONObject) : Input
+    data class Card(val card: JSONObject, val diagnose: Boolean = false) : Input
   }
 
   private sealed interface State {
@@ -82,7 +82,7 @@ object FeedGeneration {
     var waited = 0L
     while (true) {
       try {
-        run(context, Input.Card(card)) { _, _, _ -> JSONObject() }
+        run(context, Input.Card(card, diagnose = true)) { _, _, _ -> JSONObject() }
         return
       } catch (busy: FeedException) {
         if (busy.code != "BUSY" || waited >= 8_000) throw busy
@@ -250,7 +250,7 @@ object FeedGeneration {
         putMap("input", Arguments.createMap().apply {
           when (val input = attempt.input) {
             is Input.Prompt -> { putString("kind", "prompt"); putString("prompt", input.prompt) }
-            is Input.Card -> { putString("kind", "card"); putMap("card", nativeObject(input.card)) }
+            is Input.Card -> { putString("kind", "card"); putBoolean("diagnose", input.diagnose); putMap("card", nativeObject(input.card)) }
           }
         })
       }
@@ -351,6 +351,9 @@ object FeedGeneration {
         val code = receipt.opt("code") as? String ?: invalidReceipt()
         val message = receipt.opt("message") as? String ?: invalidReceipt()
         if (!ERROR_CODE.matches(code) || message.length > 2_048) invalidReceipt()
+        if ((attempt.input as? Input.Card)?.diagnose == true && code in setOf("INVALID_CARD", "INVALID_SPEC")) {
+          throw FeedException(code, message)
+        }
         val diagnostic = when (code) {
           "INVALID_MODEL_OUTPUT" -> "The model did not return a valid Feed card"
           "INVALID_SPEC" -> "The card body does not satisfy the Feed catalog"

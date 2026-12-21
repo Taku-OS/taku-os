@@ -23,7 +23,7 @@ import java.io.IOException
 
 /**
  * Shaping cards with the user. A request makes a card or rewrites the one it is about, as a draft the fast model
- * writes and the user can use at once. Finalising has the main model correct the draft against a check of what it
+ * writes and the user can use at once. Finalising has a second model correct the draft against a check of what it
  * actually does, and only a card that passes validation becomes the formal version.
  *
  * Taku Live, the home screen and `feed/draft` all come through here, so a person and an Agent do the same things in
@@ -39,6 +39,7 @@ internal class LiveCards(
   private val scope: CoroutineScope,
   private val worker: CoroutineDispatcher = Dispatchers.IO,
   private val settleMs: Long = SETTLE_MS,
+  private val chinese: () -> Boolean = { java.util.Locale.getDefault().language == "zh" },
 ) {
   /** What became of a request, in words for whoever asked: the Live model relays them to the user. */
   @Volatile var listener: ((id: String, said: String) -> Unit)? = null
@@ -148,23 +149,35 @@ internal class LiveCards(
       lateinit var mine: Job
       mine = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
         val draft = live.shown
-        var why = "no model is available to finalise it"
+        var why = if (chinese()) "定稿服务暂时不可用，请稍后重试。" else "The model is unavailable. Try again later."
         var done: JSONObject? = null
         try {
           val check = check(repo.live(id) ?: return@launch)
           val prompt = finalWords(live.requests, content(draft), check)
-          // The main assistant first. The phone's text model corrects it when the assistant cannot be reached.
-          for (model in finalModels()) {
-            try {
-              val corrected = content(model.write(instructions(FINALIZE), prompt))
-              withContext(worker) { validated(id, corrected) }
-              done = corrected
-              break
-            } catch (cancelled: CancellationException) {
-              throw cancelled
-            } catch (error: Exception) {
-              why = (error as? FeedException)?.let { "the corrected card did not pass validation (${it.code})" } ?: error.message ?: "the model did not answer"
-              Log.w(TAG, "finalising $id: $why")
+          var feedback = ""
+          models@ for (model in finalModels()) {
+            while (true) {
+              val answer = try {
+                model.write(instructions(FINALIZE), prompt + feedback)
+              } catch (cancelled: CancellationException) {
+                throw cancelled
+              } catch (_: Exception) {
+                Log.w(TAG, "finalising $id: request failed")
+                continue@models
+              }
+              try {
+                val corrected = content(answer)
+                withContext(worker) { validated(id, corrected) }
+                done = corrected
+                break@models
+              } catch (cancelled: CancellationException) {
+                throw cancelled
+              } catch (error: Exception) {
+                val issue = (error as? FeedException)?.message?.take(1800) ?: "Expected one JSON card with ui.spec."
+                why = validationFailure(issue, chinese())
+                if (feedback.isNotEmpty()) break@models
+                feedback = "\n\nYour correction failed validation. Fix these problems and return the entire card:\n$issue"
+              }
             }
           }
         } finally {
@@ -182,7 +195,7 @@ internal class LiveCards(
           repo.liveFinalize(id, corrected, origin)
           listener?.invoke(id, "The panel \"${title(id)}\" is finalised.")
         } catch (invalid: FeedException) {
-          repo.liveFinalizing(id, false, "the corrected card could not be stored (${invalid.message})")
+          repo.liveFinalizing(id, false, validationFailure(invalid.message ?: invalid.code, chinese()))
         }
       }
       finalizing[id] = mine
@@ -253,6 +266,17 @@ internal class LiveCards(
     const val MAX_SELECTED = 600
     private const val MAX_CHECK = 4_000
     private const val TITLE = 24
+    internal fun validationFailure(issue: String, chinese: Boolean): String {
+      if (!chinese) return "The correction did not pass validation: $issue"
+      val reason = when {
+        "Expected one JSON" in issue -> "模型没有返回完整的卡片"
+        "action" in issue.lowercase() || "on.press" in issue -> "按钮或操作设置有误"
+        "state" in issue || "timer" in issue -> "卡片数据或计时设置有误"
+        else -> "组件或属性不符合要求"
+      }
+      return "未能定稿，$reason。草稿仍可使用。\n$issue"
+    }
+
     const val CARD = "card"
     const val FINALIZE = "finalize"
 
@@ -296,7 +320,11 @@ internal class LiveCards(
         LiveCards(
           repo = FeedRepository.get(app),
           draftModel = { org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)?.let(::OpenRouterCardModel) ?: system },
-          finalModels = { listOf(AssistantCardModel(app), system) },
+          finalModels = {
+            val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)
+            listOfNotNull(key?.let { OpenRouterCardModel(it, model = OpenRouterCardModel.HELIUM) }, system)
+          },
+          chinese = { app.resources.configuration.locales[0].language == "zh" },
           instructions = { name -> synchronized(texts) { texts.getOrPut(name) { app.assets.open("feed/contract/$name-instructions.txt").bufferedReader().use { it.readText() } } } },
           validate = { card -> FeedGeneration.validate(app, card) },
           scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),

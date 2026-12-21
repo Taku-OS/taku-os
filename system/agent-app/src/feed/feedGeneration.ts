@@ -1,6 +1,6 @@
 import {FEED_CATALOG, feedCatalog, repairFeedSpec, validateFeedSpec} from './feedCatalog.ts';
 
-export type GenerationInput = {kind: 'prompt'; prompt: string} | {kind: 'card'; card: unknown};
+export type GenerationInput = {kind: 'prompt'; prompt: string} | {kind: 'card'; card: unknown; diagnose?: boolean};
 export type GenerationContext = {id: string; createdAt: number};
 export type GenerateUi = (args: {
   instructions: string;
@@ -55,7 +55,7 @@ function invalidSpec(): FeedGenerationError {
   return new FeedGenerationError('INVALID_SPEC', 'The Feed body must match taku-feed-1 and contain at most 96 elements.');
 }
 
-function validateContent(value: unknown, code: ContentError): Content {
+function validateContent(value: unknown, code: ContentError, diagnose = false): Content {
   if (!isObject(value) || typeof value.summary !== 'string' || !value.summary.trim()) {
     throw new FeedGenerationError(code, 'Card content requires a nonblank summary.');
   }
@@ -72,8 +72,14 @@ function validateContent(value: unknown, code: ContentError): Content {
   try {
     // A model's answer is mended first; a card a caller supplied is published as written, so it is judged as written.
     if (code === 'INVALID_MODEL_OUTPUT') repairFeedSpec(ui.spec, state, actions);
-    if (validateFeedSpec(ui.spec, state, new Set(Object.keys(actions))).length) throw invalidSpec();
-  } catch {
+    const issues = validateFeedSpec(ui.spec, state, new Set(Object.keys(actions)));
+    if (issues.length && diagnose) {
+      const details = issues.slice(0, 8).map(issue => `${issue.element}: ${issue.message}`).join('\n');
+      throw new FeedGenerationError('INVALID_SPEC', details.slice(0, 1800));
+    }
+    if (issues.length) throw invalidSpec();
+  } catch (error) {
+    if (error instanceof FeedGenerationError) throw error;
     throw invalidSpec();
   }
   return {summary: value.summary, ui, actions};
@@ -157,7 +163,7 @@ export async function prepareFeedGeneration(
       try { serialized = JSON.stringify(card); }
       catch { throw new FeedGenerationError('INVALID_CARD', 'The Feed card must contain JSON data.'); }
       if (exceedsByteLimit(serialized)) throw new FeedGenerationError('INVALID_CARD', 'The Feed card exceeds 96000 UTF8 bytes.');
-      validateContent(card, 'INVALID_CARD');
+      validateContent(card, 'INVALID_CARD', input.diagnose);
       return {card};
     }
     if (input.kind !== 'prompt' || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 16000) {

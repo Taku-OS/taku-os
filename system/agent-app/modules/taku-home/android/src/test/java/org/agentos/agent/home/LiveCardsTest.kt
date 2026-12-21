@@ -55,7 +55,7 @@ class LiveCardsTest {
   private fun TestScope.cards(settleMs: Long = 30_000) = LiveCards(
     repo, { CardModel { _, prompt -> asked += prompt; draft(prompt) } }, { listOf(CardModel { _, prompt -> asked += prompt; final(prompt) }) },
     { "instructions for $it" }, { if (!valid) throw FeedException("INVALID_SPEC", "not sound") }, backgroundScope,
-    StandardTestDispatcher(testScheduler), settleMs,
+    StandardTestDispatcher(testScheduler), settleMs, chinese = { false },
   ).also { it.listener = { _, said -> told += said } }
 
   private fun press(id: String, action: String = "add") = repo.acceptAction(FeedActionRequest.Declared(id, action, FeedSelectionValues.EMPTY), FeedOrigin.GUI)
@@ -145,6 +145,10 @@ class LiveCardsTest {
     var status = repo.state.value.live.getValue(id)
     assertTrue(status.draft); assertFalse(status.finalizing)
     assertTrue(status.failure!!.contains("did not pass validation"))
+    assertEquals(3, asked.size)
+    assertTrue(asked.last().contains("not sound"))
+    assertTrue(status.failure!!.contains("not sound"))
+    assertTrue(LiveCards.validationFailure("timer: bad state", true).contains("计时"))
     // Still the draft, still working.
     press(id)
     assertEquals(2, count(id))
