@@ -385,3 +385,20 @@ In a separate replay all 10 fixtures with named input fields accepted values bef
 The two extra source prompts from the original round estimated 4.196 s for compass and 2.444 s for usage. Rounds 10–13 then tested the two prompts six times each per round. Costs were $0.009435, $0.010056, $0.010429 and $0.010829. In the final round the first review initially rejected one list with empty markup. After executing the pending presentation in preview and on screen, 6/6 compasses and 6/6 usage lists reached a fresh frame without heavy behavior. Estimated medians were 1.289 s and 1.238 s, maxima 1.352 s and 1.713 s, with consent pre-granted on the isolated emulator. These samples are too small to promise a latency ceiling.
 
 On the same AVD changing the emulated magnetic field produced screenshots of 0°, 83° and 175°, followed by Agent samples of 359.97°, 85.71° and 176.74°. The test used a fixed file to isolate sensor delivery. The gallery's checks.html separates this from the generated examples. A final overlay drill preserved the native card under webMode false and the previous hydration APK, then restored the web row and its input after reinstallation and opt-in.
+
+### Release verification and remaining device gates · 21 December
+
+Four 15-minute runs on the isolated API 36 emulator, 16 samples at one-minute intervals per condition. CPU time as percent of one emulator core, using process counters. The profile started before the last input and preview changes. Builds and a second emulator shared the host. These measurements describe the cost of this particular moving dial and static HTML comparison, not wattage or Pixel battery life.
+
+| Visible content | Renderer | Chromium child | Home | Assistant | Active listeners |
+|---|---:|---:|---:|---:|---:|
+| Static | 0.03 | 0.01 | 0.75 | 0.06 | 0 |
+| Compass 10 Hz | 13.81 | 1.91 | 0.96 | 0.42 | 1 |
+| Compass 30 Hz | 31.34 | 3.20 | 1.06 | 0.79 | 1 |
+| Compass 60 Hz | 43.56 | 4.85 | 1.66 | 1.59 | 1 |
+
+Zero active CardSources listeners at all four three-second hidden checks. No long hidden battery run. The last prompt round after screen inspection cost $0.0108294, with one initially blank list as detailed above. Sum of recorded usage across rounds 1–13 was $0.85503, excluding any unreported timeout billing. Earlier guidance-only changes in rounds 11 and 12 did not ship independently.
+
+Home source 73210aee, signed APK SHA-256 prefix 4ce977900ddf, Assistant 815de60cc080 and renderer 835f3ac45f44 are archived with checksums at `~/Repo/live-cards-backup/web-spikes/release-73210aee/`. Release checks passed on the dedicated emulator. Home unit tests 950 passed, one skipped. Agent app 923 passed, typecheck and lint clean. Gateway, shortcut and usage host tests passed. The second display test used the original saved 36 files with the final missing-data gate and had no rejected files.
+
+The Pixel has the initial opt-in packages with web mode off. At the last check another agent's screen remained in front. Do not count the emulator results as Pixel acceptance. Pending gates include an idle Home foreground, safe replacement and integrity checks, owner source decisions, actual phone timings, replay and visibility, real workspace support and power measurements. No phone voice session, recording data access, scheduled third-party app reads or payment tests. The local rollback launcher is `~/Repo/live-cards-backup/web-spikes/base/rollback` for Home and takes `--assistant` for the original Assistant too. It requires unlocked idle Home and disables web mode before restoring the version-compatible APK. The renderer stays installed and unused.
