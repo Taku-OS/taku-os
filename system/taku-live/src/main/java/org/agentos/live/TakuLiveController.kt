@@ -505,6 +505,7 @@ class TakuLiveController(
 
     fun endSession() {
         SystemTakuLive.revokeScreen()
+        activeSession?.finishPanels()
         handoff.end()
         activeSession?.pauseAudio()
         activeAgent?.cancel()

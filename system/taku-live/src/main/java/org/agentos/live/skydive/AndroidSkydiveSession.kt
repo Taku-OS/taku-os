@@ -813,8 +813,15 @@ internal class AndroidSkydiveSession(
         inputGeneration++
     }
 
+    /** End panel editing at Stop, before waiting for media and peer teardown. Also handles remote disconnect. */
+    fun finishPanels() {
+        panels?.shut()
+        panels = null
+    }
+
     override suspend fun close() {
         withContext(Dispatchers.Main.immediate) {
+            finishPanels()
             pauseAudio()
             voice?.close()
             voice = null
@@ -822,8 +829,6 @@ internal class AndroidSkydiveSession(
             model.gate.onInterrupt = {}
             tasks?.close()
             tasks = null
-            panels?.shut()
-            panels = null
         }
         withContext(Dispatchers.Default) {
             if (::peer.isInitialized) peer.close()

@@ -164,6 +164,17 @@ class LiveCardsTest {
     try { cards.finalize(id, FeedOrigin.GUI); fail() } catch (e: FeedException) { assertEquals("NO_DRAFT", e.code) }
   }
 
+  @Test fun sessionEndSettlesBothVisibleAndStillWritingDraftsWithoutWaiting() = runTest {
+    val cards = cards()
+    val first = cards.draft("一", null, null, null, FeedOrigin.GUI).getString("id")
+    testScheduler.runCurrent()
+    val second = cards.draft("二", null, null, null, FeedOrigin.GUI).getString("id")
+    cards.settle(listOf(first, second), FeedOrigin.GUI)
+    testScheduler.runCurrent()
+    assertTrue(repo.live(first)!!.formal != null && repo.live(second)!!.formal != null)
+    assertEquals(4, asked.size)
+  }
+
   @Test fun aDraftLeftAloneIsFinalisedByItself() = runTest {
     val cards = cards(settleMs = 30_000)
     val id = cards.draft("記乾杯", null, null, null, FeedOrigin.GUI).getString("id")

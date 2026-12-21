@@ -91,7 +91,7 @@ internal class TakuLivePanels(
   /** The session is over. The cards stay; what is still a draft is finalised now. */
   fun shut() {
     cards.listener = null
-    cards.settle(shaped.filter { repo.live(it)?.isDraft == true }, FeedOrigin.GUI)
+    cards.settle(shaped, FeedOrigin.GUI)
     shaped.clear()
   }
 

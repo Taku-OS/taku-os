@@ -46,6 +46,7 @@ internal class LiveCards(
 
   private val writing = HashMap<String, Job>()
   private val finalizing = HashMap<String, Job>()
+  private val settleOnArrival = mutableSetOf<String>()
   private val settling = HashMap<String, Job>()
   /** Requests a rewrite in progress has not answered yet, by card. */
   private val waiting = HashMap<String, List<String>>()
@@ -61,6 +62,7 @@ internal class LiveCards(
     val live = repo.liveAdopt(card)
     if (!created && placement != null && live.shown.placement != placement) repo.livePlace(card, placement, origin)
     synchronized(this) {
+      settleOnArrival.remove(card)
       writing.remove(card)?.cancel()
       settling.remove(card)?.cancel()
       // What is being corrected is no longer what will be shown.
@@ -84,13 +86,14 @@ internal class LiveCards(
           if (writing[card] !== mine) return@launch
           writing.remove(card)
           waiting.remove(card)
-        }
-        try {
-          repo.liveDraft(card, content, base?.requests.orEmpty() + requests, origin)
-          settleLater(card, origin)
-        } catch (invalid: FeedException) {
-          repo.liveWriting(card, false, "the draft model wrote a card that cannot be shown (${invalid.message})")
-          listener?.invoke(card, "The panel was not changed: the draft model wrote something that cannot be shown. Tell the user in one sentence.")
+          val immediate = settleOnArrival.remove(card)
+          try {
+            repo.liveDraft(card, content, base?.requests.orEmpty() + requests, origin)
+            if (immediate) settle(listOf(card), origin) else settleLater(card, origin)
+          } catch (invalid: FeedException) {
+            repo.liveWriting(card, false, "the draft model wrote a card that cannot be shown (${invalid.message})")
+            listener?.invoke(card, "The panel was not changed: the draft model wrote something that cannot be shown. Tell the user in one sentence.")
+          }
         }
       }
       writing[card] = mine
@@ -103,6 +106,7 @@ internal class LiveCards(
     synchronized(this) {
       if (writing[card] !== mine) return
       writing.remove(card)
+      settleOnArrival.remove(card)
       waiting.remove(card)
     }
     repo.liveWriting(card, false, why)
@@ -114,6 +118,7 @@ internal class LiveCards(
     val dropped = synchronized(this) {
       settling.remove(id)?.cancel()
       finalizing.remove(id)?.let { it.cancel(); repo.liveFinalizing(id, false) }
+      settleOnArrival.remove(id)
       waiting.remove(id)
       writing.remove(id)?.also(Job::cancel)
     }
@@ -131,6 +136,7 @@ internal class LiveCards(
 
   /** Nothing is being asked of a model about [id] any more. */
   fun stop(id: String) = synchronized(this) {
+    settleOnArrival.remove(id)
     writing.remove(id)?.cancel()
     settling.remove(id)?.cancel()
     finalizing.remove(id)?.cancel()
@@ -216,7 +222,12 @@ internal class LiveCards(
 
   /** The session that shaped [ids] is over: what is still a draft is finalised now instead of after the wait. */
   fun settle(ids: Collection<String>, origin: FeedOrigin) {
-    for (id in ids) runCatching { finalize(id, origin) }
+    for (id in ids) synchronized(this) {
+      if (id in writing) settleOnArrival.add(id)
+      else if (repo.live(id)?.isDraft == true) {
+        try { finalize(id, origin) } catch (e: FeedException) { Log.w(TAG, "settling $id: ${e.code}") }
+      }
+    }
   }
 
   private fun settleLater(id: String, origin: FeedOrigin) {
