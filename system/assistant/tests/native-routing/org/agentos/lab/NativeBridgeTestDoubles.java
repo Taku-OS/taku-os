@@ -312,7 +312,8 @@ final class WorkspaceJevClose {
     static DedicatedScreens.CloseDecision forTurn(String thread,JSONObject completed){return close -> {};}
 }
 final class PhoneAppCatalog {
-    static int currentUser() { return 0; }
+    static volatile int user;
+    static int currentUser() { return user; }
     static JSONObject requireLaunchable(String pkg){return new JSONObject();}
 }
 final class PluginCreator {static JSONObject catalogAdd(java.nio.file.Path path){return new JSONObject();}}

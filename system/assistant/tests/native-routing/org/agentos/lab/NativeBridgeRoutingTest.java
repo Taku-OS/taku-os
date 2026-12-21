@@ -569,25 +569,56 @@ public final class NativeBridgeRoutingTest {
     private static void contentBudgetPermissions(CodexAppServer server) throws Exception {
         String thread="content-budget-thread",turn="content-budget-turn";start(thread,turn);
         int id=15600,before=PhoneNativeTools.executions.get();
+        String pkg="com.google.android.youtube";
         NativeBridge.setPhonePermission(thread,"readOnly");
         for(String tool:new String[]{"content_wellbeing","app_usage","content_assess"}) {
-            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone."+tool,new JSONObject().put("action","evaluate")));
-            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Instagram observation allowed "+tool);
+            JSONObject args=switch(tool){
+                case "app_usage"->new JSONObject().put("packageName",pkg).put("from",1).put("to",2);
+                case "content_assess"->new JSONObject().put("action","entities").put("input",new JSONObject()
+                    .put("packageName","com.instagram.android").put("entities",new JSONArray()));
+                default->new JSONObject().put("action","evaluate").put("packageName",pkg);
+            };
+            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone."+tool,args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"observation allowed "+tool);
         }
         int fetch=id++;
         NativeBridge.request(server,call(fetch,thread,turn,"taku_phone.fetch_card_image",cardImage()));
         check(!server.replies.get(fetch).getBoolean("success"),"An app usage observation cannot be followed by a read-only fetch");
         for(String action:new String[]{"set_budget","clear_budget"}) {
-            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action",action).put("confirmed",true)));
-            check(!server.replies.get(request).getBoolean("success"),"readOnly budget mutation rejected "+action);
+            JSONObject args=new JSONObject().put("packageName",pkg).put("action",action).put("confirmed",true);
+            if(action.equals("set_budget"))args.put("dailyLimitMinutes",30);
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            int blocked=id++;
+            NativeBridge.request(server,call(blocked,thread,turn,"taku_phone.content_wellbeing",args));
+            check(!server.replies.get(blocked).getBoolean("success"),"readOnly budget mutation rejected "+action);
+            NativeBridge.setPhonePermission(thread,"full");
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",args));
+            check(!server.replies.containsKey(request),"model confirmed flag cannot bypass full-mode confirmation");
+            String reason=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getString("reason");
+            check(reason.contains(pkg)&&reason.contains(action.equals("set_budget")?"30 minutes":"Remove"),"approval describes this change");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));awaitReply(server,request);
+            check(!server.replies.get(request).getBoolean("success"),"declined budget change never executes");
         }
-        NativeBridge.setPhonePermission(thread,"full");
-        int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action","set_budget").put("confirmed",true)));
-        check(!server.replies.containsKey(request),"model confirmed flag cannot bypass full-mode confirmation");
-        check(NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getString("reason").contains("system app budget"),"approval describes the system budget rather than a screen tap");
-        NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));awaitReply(server,request);
-        check(!server.replies.get(request).getBoolean("success"),"declined budget change never executes");
-        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"only Instagram reads executed");
+        JSONObject switched=call(id,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action","clear_budget").put("packageName",pkg));
+        switched.getJSONObject("params").put("_budgetUser",10);
+        NativeBridge.request(server,switched);
+        try {
+            PhoneAppCatalog.user=10;
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,id);
+            check(!server.replies.get(id).getBoolean("success") && server.replies.get(id).getString("text").equals("ANDROID_USER_CHANGED"),
+                    "a pending approval cannot cross Android users");
+        } finally { PhoneAppCatalog.user=0; }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"only reads executed");
+        NativeBridge.setPhonePermission(thread,"ask");
+        int accepted=++id;
+        NativeBridge.request(server,call(accepted,thread,turn,"taku_phone.content_wellbeing",
+                new JSONObject().put("action","set_budget").put("dailyLimitMinutes",15).put("packageName",pkg)));
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,accepted);awaitCleanup();
+        check(server.replies.get(accepted).getBoolean("success")&&PhoneNativeTools.executions.get()==before+4,
+                "a confirmed change for the same user reaches the tool exactly once");
         NativeBridge.closed();server.replies.clear();PhoneNativeTools.executions.set(before);
     }
 

@@ -172,7 +172,7 @@ final class PhoneExecutionScreens {
         return failure;
     }
     static void thread(String id)throws IOException{if(id==null||!id.matches("[a-f0-9-]{36}"))throw new IOException("INVALID_SCREEN_THREAD");}
-    static void packageName(String pkg)throws IOException{if(pkg==null||!pkg.matches("[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+"))throw new IOException("INVALID_SCREEN_PACKAGE");}
+    static void packageName(String pkg)throws IOException{WorkspaceAccess.packageName(pkg);}
     static Screen descriptor(String key,JSONObject info,boolean legacy)throws Exception {
         int id=info.getInt("displayId");String generation=info.optString("generation");
         if(id<=0||(!legacy&&(!key.equals(info.optString("screenKey"))||!generation.matches("[a-f0-9-]{36}"))))throw new IOException("INVALID_SCREEN_HOST");
