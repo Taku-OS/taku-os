@@ -145,6 +145,7 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
       post {
         if (visible && connection != null) when (event.optString("event")) {
           "drain" -> drain()
+          "reschedule" -> if (attached) schedule()
           "refreshRegions" -> { regions.clear(); send(2,event) }
           "failure" -> fail(event.getString("reason"))
           else -> send(2,event)
@@ -172,17 +173,8 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
         }
         "time.now" -> JSONObject().put("unixMs",System.currentTimeMillis()).put("elapsedMs",SystemClock.elapsedRealtime())
           .put("zone",java.util.TimeZone.getDefault().id)
-        "time.schedule","time.cancel" -> {
-          val key = args.getString("key")
-          require(key.length in 1..80)
-          val timers = store.get(card.id)?.optJSONObject("deadlines") ?: JSONObject()
-          require(timers.length() < 32 || timers.has(key))
-          val at = args.optLong("at",0)
-          if (at == 0L) timers.remove(key) else timers.put(key,at)
-          store.record(card.id,revision,"deadlines",timers)
-          schedule()
-          JSONObject().put("key",key).put("at",if (at == 0L) JSONObject.NULL else at)
-        }
+        "time.schedule" -> store.timer(card.id,revision,args.getString("key"),args.getLong("at"))
+        "time.cancel" -> store.timer(card.id,revision,args.getString("key"),null)
         "actions.invoke" -> {
           require(args.getString("name") in localActions)
           store.action(card.id,args.put("actionId",args.getString("name")),revision)
@@ -198,13 +190,13 @@ private class WebCardView(context: Context, val card: FeedCard, controller: Home
 
   private fun schedule() {
     clock.removeCallbacksAndMessages(null)
-    val timers = store.get(card.id)?.optJSONObject("deadlines") ?: return
+    val timers = store.get(card.id)?.takeIf { it.optString("revision") == revision }?.optJSONObject("deadlines") ?: return
     val key = timers.keys().asSequence().minByOrNull { timers.getLong(it) } ?: return
     val at = timers.getLong(key)
     clock.postDelayed({
-      timers.remove(key)
-      store.record(card.id,revision,"deadlines",timers)
-      send(2,JSONObject().put("event","due").put("key",key).put("at",at))
+      if (store.takeDue(card.id,revision,key,at)) {
+        send(2,JSONObject().put("event","due").put("key",key).put("at",at))
+      }
       schedule()
     },(at-System.currentTimeMillis()).coerceAtLeast(0))
   }

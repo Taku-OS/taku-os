@@ -66,6 +66,9 @@ class WebCardsTest {
     assertEquals("submitted",status())
     web.record(id,rev,"status",JSONObject().put("phase","ready").put("message","可用"))
     assertEquals("applied",status())
+    val timing = web.call("feed/get",JSONObject().put("id",id)).getJSONObject("request")
+    assertTrue(timing.getLong("firstContentMs") <= timing.getLong("readyMs"))
+    assertTrue(timing.has("mountedMs"))
   }
 
   @Test fun fallbackInvalidatesInFlightWorkEvenAfterReenable() = runTest {
@@ -122,5 +125,19 @@ class WebCardsTest {
     }
     assertNull(web.selectedFeed())
     assertFalse(web.call("feed/get",p).getBoolean("visibleFeed"))
+  }
+
+  @Test fun supersededDeadlinesDoNotFireOrConsumeOtherKeys() {
+    val card = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)))
+    val id = card.getString("id")
+    val revision = card.getString("revision")
+    web.timer(id,revision,"one",1L)
+    web.call("feed/timer",JSONObject().put("id",id).put("key","two").put("operation","schedule").put("at",2))
+    web.timer(id,revision,"one",3L)
+    assertFalse(web.takeDue(id,revision,"one",1L))
+    assertTrue(web.takeDue(id,revision,"two",2L))
+    assertFalse(web.takeDue(id,revision,"two",2L))
+    web.timer(id,revision,"one",null)
+    assertFalse(web.takeDue(id,revision,"one",3L))
   }
 }

@@ -185,7 +185,7 @@ public final class CardService extends Service {
                             String event;
                             try { event = new JSONObject(data).optString("event"); }
                             catch (org.json.JSONException malformed) { return; }
-                            if (host != null && ("frame".equals(event) || "attached".equals(event))) {
+                            if (host != null && ("ready".equals(event) || "frame".equals(event) || "attached".equals(event))) {
                                 view.postVisualStateCallback(now,new WebView.VisualStateCallback() {
                                     @Override public void onComplete(long ignored) {
                                         if (!closed) reply(client,2,body);

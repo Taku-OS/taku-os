@@ -60,7 +60,7 @@ internal class WebCards(
     val row = get(id) ?: return
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision) return
     save(id,row.put(field,value))
-    if (field == "status") acknowledge(id,row)
+    if (field == "status" || field == "ledger") acknowledge(id,row)
   }
 
   private val mounted = HashMap<String,Pair<String,(JSONObject)->Unit>>()
@@ -69,14 +69,29 @@ internal class WebCards(
   }
   private fun acknowledge(id: String,row: JSONObject) {
     val receipt = progress[id] ?: return
-    if (receipt.optString("status") != "submitted" || receipt.optString("revision") != row.optString("revision")) return
+    if (receipt.optString("revision") != row.optString("revision")) return
     val status = row.optJSONObject("status") ?: return
+    val phase = status.optString("phase")
+    if (phase == "skeleton") return
+    val elapsed = android.os.SystemClock.elapsedRealtime() - receipt.getLong("startedElapsedMs")
+    if (!receipt.has("mountedMs")) receipt.put("mountedMs",elapsed)
+    val needs = row.getJSONObject("card").getJSONObject("needs")
+    val ledger = row.optJSONObject("ledger")
+    val frames = needs.keys().asSequence().count { ledger?.optJSONObject(it)?.has("firstFrameMs") == true }
+    if ((frames > 0 || needs.length() == 0 && phase in setOf("attaching","ready")) && !receipt.has("firstContentMs"))
+      receipt.put("firstContentMs",elapsed)
+    if (phase == "ready") {
+      if (frames < needs.length()) return
+      if (!receipt.has("readyMs")) receipt.put("readyMs",elapsed)
+    }
+    if (receipt.optString("status") !in setOf("submitted","blocked")) return
     val result = when (status.optString("phase")) {
       "ready" -> "applied"
       "needsConsent","unavailable" -> "blocked"
       "failed" -> "failed"
       else -> return
     }
+    if (receipt.optString("status") == result) return
     val missing = receipt.optJSONArray("unmet")
     val changed = receipt.optJSONArray("changed")?.strings().orEmpty()
     val detail = when {
@@ -92,8 +107,15 @@ internal class WebCards(
 
   @Synchronized fun progress(id: String, update: JSONObject) {
     if (update.optString("status") != "accepted" && progress[id]?.optString("requestId") != update.optString("requestId")) return
-    progress[id] = update
+    if (update.optString("status") == "accepted") {
+      update.put("startedElapsedMs",android.os.SystemClock.elapsedRealtime())
+    } else {
+      val previous = progress[id] ?: return
+      for (key in listOf("startedElapsedMs","mountedMs","firstContentMs","readyMs")) update.put(key,previous.opt(key))
+    }
+    progress[id] = JSONObject(update.toString())
     rows[id]?.let { acknowledge(id,it) }
+    update.put("status",progress[id]?.optString("status"))
   }
   private var selected: String? = null
 
@@ -137,6 +159,32 @@ internal class WebCards(
       save(id,row)
     }
     return JSONObject().put("values",data).put("version",row.optLong("stateRevision"))
+  }
+
+  @Synchronized fun timer(id: String, revision: String, key: String, at: Long?): JSONObject {
+    val row = get(id) ?: missing()
+    if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision)
+      throw FeedException("CONFLICT","卡片已更改")
+    if (key.length !in 1..80 || at != null && at <= 0) throw FeedException("INVALID_ARGUMENT","计时器名称或时间无效")
+    val timers = row.optJSONObject("deadlines") ?: JSONObject()
+    if (at == null) timers.remove(key)
+    else {
+      if (timers.length() >= 32 && !timers.has(key)) throw FeedException("BUSY","计时器数量已达上限")
+      timers.put(key,at)
+    }
+    save(id,row.put("deadlines",timers))
+    signal(id,revision,JSONObject().put("event","reschedule"))
+    return JSONObject().put("key",key).put("at",at ?: JSONObject.NULL)
+  }
+
+  @Synchronized fun takeDue(id: String, revision: String, key: String, at: Long): Boolean {
+    val row = get(id) ?: return false
+    val timers = row.optJSONObject("deadlines") ?: return false
+    if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision ||
+        timers.optLong(key) != at || at > System.currentTimeMillis()) return false
+    timers.remove(key)
+    save(id,row)
+    return true
   }
 
   fun action(id: String, p: JSONObject, rev: String? = null): JSONObject {
@@ -272,6 +320,14 @@ internal class WebCards(
         val row = old ?: JSONObject().put("id",id).put("created",System.currentTimeMillis()).put("placement","page")
         if (p.has("base") && p.getString("base") != row.optString("revision")) throw FeedException("CONFLICT","卡片已更改")
         when (method) {
+          "feed/timer" -> {
+            val at = when (p.getString("operation")) {
+              "schedule" -> p.getLong("at")
+              "cancel" -> null
+              else -> throw FeedException("INVALID_ARGUMENT","未知计时器操作")
+            }
+            return timer(id,(old ?: missing()).getString("revision"),p.getString("key"),at)
+          }
           "feed/select" -> {
             if (id !in visibleFeed()) throw FeedException("NOT_VISIBLE","请先打开信息流中的卡片")
             selected = if (p.optBoolean("selected",true)) id else selected?.takeUnless { it == id }
@@ -362,6 +418,7 @@ internal class WebCards(
           difference(original?.optJSONObject("review"),row.optJSONObject("review"),"layout","text") +
           difference(original?.optJSONObject("card"),row.optJSONObject("card"),"actions","needs","regions","script","presentation")
         save(id,row)
+        if (author != null) progress[id]?.put("revision",row.getString("revision"))
         JSONObject().put("id",id).put("revision",row.getString("revision")).put("placement",row.getString("placement"))
           .put("status","applied").put("changed",JSONArray(changedFields)).put("unmet",row.getJSONObject("card").getJSONArray("unmet"))
       }

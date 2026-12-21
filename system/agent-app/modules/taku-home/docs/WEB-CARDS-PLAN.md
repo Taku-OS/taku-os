@@ -357,3 +357,9 @@ An actual early Start tap gave one pending event, replayed to running, then Paus
 ### Voice target selection
 
 A previously shaped card can be off screen. For web Feed cards the target must be the sole visible web card or one explicitly selected using a long press on the native footer or feed/select. A visible page takes precedence. Selection expires on unmount. AVD long press on the bill footer set feed/get selected=true, Agent clearing it returned false. The two-card ambiguity and expiry test passed. Section 1 now describes the actual local subscriptions, handler events and revision checks.
+
+### Display timing and deadline parity
+
+WebView ready, attached and first observation frames now wait for Android drawing readiness. Request receipts include mountedMs, firstContentMs and readyMs from acceptance. The first content measurement waits for an observation for cards with needs. Applied requires every declared source to have a frame and any script to have attached. Blocked can progress after consent. Native-only launch buttons report mount instead. These fields do not certify a factual claim or count physical display frames.
+
+feed/timer and the JS schedule/cancel methods use the same host deadline store. The host consumes the exact key, revision and time to prevent an older callback clearing a new deadline. On API 36 an Agent scheduled and canceled one key then delivered a second, the WebView showed Finished, feed/get state agreed and no deadlines remained. Home tests reported 950 passes and one skip. The touch, clock and fallback checks also passed after this change.

@@ -558,3 +558,14 @@ Fields are unixMs, zone, date, time (HH:mm:ss), hourMinute (HH:mm). No behavior 
 is needed for a scalar clock. The changed list distinguishes preview layout and text
 from actions, script, needs, presentation and placement. A script change alone does
 not establish a visible change.
+
+For an attached web card, `feed/timer {"id":"ID","base":"REV","operation":"schedule","key":"tea","at":1798000000000}`
+uses a positive Unix millisecond deadline. Cancel with operation cancel and the same key. Read deadlines with feed/get.
+Up to 32 keys of 1–80 characters are supported. INVALID_ARGUMENT, BUSY and CONFLICT leave them unchanged.
+The script subscribes via taku.time.onDue. Delivery requires a visible attached script and does not wake the device.
+
+For asynchronous authorship, feed/get request timing fields are elapsed milliseconds from acceptance.
+layoutMs measures inference through the final layout attempt, publishedMs includes review, and submittedMs includes script review.
+mountedMs is the first status. firstContentMs is visual readiness for the first declared observation, or the initial local surface for local-only cards.
+readyMs requires all declared observations and any required attachment. Missing fields mean no corresponding receipt.
+These are WebView drawing readiness estimates, not measurements of display scanout or factual accuracy. Native-only actions report mount.
