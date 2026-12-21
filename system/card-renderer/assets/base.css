@@ -1,0 +1,47 @@
+/* Low specificity keeps document CSS in control. The enclosing native surface owns the card edge. */
+@layer taku {
+  *, *::before, *::after { box-sizing: border-box }
+  :root {
+    color-scheme: light dark;
+    color: var(--taku-labels-primary);
+    font: var(--taku-font-body-16), system-ui, sans-serif;
+    accent-color: var(--taku-accents-brand);
+    -webkit-tap-highlight-color: transparent;
+  }
+  body { margin: 0 }
+  body > main { padding: var(--taku-space-standard); overflow-wrap: anywhere }
+  :where(h1,h2,h3,h4,p,ul,ol,dl,dd) { margin: 0 }
+  :where(main,section,article,form,header) > * + * { margin-block-start: var(--taku-space-regular) }
+  article {
+    padding: var(--taku-space-standard);
+    background: var(--taku-fills-inset-content-background);
+    border-radius: var(--taku-radius-compact-cards);
+  }
+  h1 { font: var(--taku-font-title-28), system-ui, sans-serif }
+  h2 { font: var(--taku-font-title-20), system-ui, sans-serif }
+  h3,h4 { font: var(--taku-font-title-16), system-ui, sans-serif }
+  small,dt { font: var(--taku-font-body-14), system-ui, sans-serif; color: var(--taku-labels-tertiary) }
+  output,time { font-variant-numeric: tabular-nums }
+  ul,ol { padding-inline-start: var(--taku-space-section) }
+  li { padding-block: var(--taku-space-tight) }
+  li::marker { color: var(--taku-accents-brand) }
+  input,select,textarea,button { max-width: 100%; font: inherit; color: inherit; touch-action: manipulation }
+  input:not([type=checkbox],[type=radio],[type=range]),select,textarea,button {
+    border: 0;
+    border-radius: var(--taku-radius-medium-elements);
+    padding: var(--taku-space-intermediate) var(--taku-space-standard);
+    min-height: var(--taku-space-spacious);
+    background: var(--taku-fills-control-background);
+  }
+  button {
+    font-weight: 600;
+    min-width: var(--taku-space-spacious);
+    color: var(--taku-backgrounds-primary);
+    background: var(--taku-labels-solid);
+  }
+  :is(button,summary,label) { user-select: none }
+  :is(button,summary,label):active { opacity: .72 }
+  :disabled { opacity: .45 }
+  :focus-visible { outline: 2px solid var(--taku-accents-brand); outline-offset: 2px }
+}
+[hidden] { display: none !important }

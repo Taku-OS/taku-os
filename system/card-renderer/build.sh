@@ -7,7 +7,7 @@ tmp=$(mktemp -d out/build.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp"/{classes,dex,assets}
 cp ../design-system/generated/tokens.css "$tmp/assets/"
-cp assets/*.js "$tmp/assets/"
+cp assets/*.js assets/*.css "$tmp/assets/"
 if ! test -f out/webkit.aar; then
   curl -fsSL https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/1.14.0/webkit-1.14.0.aar -o "$tmp/webkit.aar"
   mv "$tmp/webkit.aar" out/webkit.aar
