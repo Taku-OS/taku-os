@@ -508,3 +508,17 @@ The Pixel dialog prevented swipes and additional launches. On 5586, generated ma
 | Feed back after eight scrolls | 274.5 | 215.9 | 1558.3 |
 
 Reset gfxinfo on the emulator before each eight-gesture sequence. Pager Home 8/351 janky, p95 20 ms, renderer 21/36, p95 34 ms. Feed Home 9/405, p95 19 ms, renderer 12/20, p95 34 ms. The renderer only draws a subset of gesture frames. Do not sum denominators or interpret these as compositor drops. The isolated Chromium child changed repeatedly on pager transitions. Event logs showed “isolated not needed” reclaims. Feed scrolling preserved a child. Screenshots showed that dragging over a card scrolled the outer feed, excess white space on short pages and a dark area near the lower edge of a partly visible surface. Long clicks on the WebView are already intercepted. Standard inputs retain platform editing and keyboard focus cues. Check nested scrolling, selection, touch response, Chinese font fallback, real frame deadlines and surface recreation on the Pixel before deciding. No replacement rendering technology was started.
+
+### Candidate 7cbfbf9b
+
+[All 36 paired records](WEB-CARDS-OUTPUT.csv) include field sizes, elapsed milliseconds and provider usage. Empty behavior columns mean no response, including one timeout. On the benchmark host these examples from round30 give effective completion throughput (all provider-reported completion tokens divided by request duration, including reasoning and transport). They do not estimate Pixel first-paint time.
+
+| Fixture | Layout tokens / ms / tokens per s | Behavior tokens / ms / tokens per s |
+|---|---:|---:|
+| Compass | 262 / 1244 / 211 | None |
+| Usage | 397 / 1197 / 332 | 371 / 2567 / 145 |
+| Bill split 0 | 438 / 1019 / 430 | 946 / 5693 / 166 |
+| Focus 0 | 480 / 689 / 697 | 2225 / 14563 / 153 |
+| Shopping 1 | 548 / 882 / 621 | 660 / 5172 / 128 |
+
+7cbfbf9b contains the explicit placement and shared Messenger changes. Final AVD package hashes match the archived set in ~/Repo/live-cards-backup/web-spikes/release-7cbfbf9b. Full compatibility rollback restored both rows and retained mode off. Test-only web mode re-enabled on 5586 after the drill. Host gateway suite, 413 runtime assertions, 26 shortcut tests, Home 952 passed and one skipped, Agent 923 passed, lint, bun check and tsc passed. Pixel stays on 73210aee. Its usage grant is outstanding. Home’s compiled signer resource and the actual local key alias dev both match the certificate above. The isolated test drive does not authorize a phone upgrade over the consent dialog.
