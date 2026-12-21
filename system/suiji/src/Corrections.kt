@@ -17,7 +17,7 @@ class Corrections(private val ctx: Context) {
     private val layers=cloud.layers
     private val since get()=prefs.getLong("audio",0)
     private val calls get()=prefs.getLong("calls",0)
-    private val policy get()=prefs.getString("retention","immediate")!!
+    private val policy get()=prefs.getString("retention",AudioCorrection.DEFAULT_RETENTION)!!
     private val days get()=prefs.getInt("days",7)
     private val cap get()=prefs.getInt("dailyCapCents",100)
     private fun spent(day: String)=if (prefs.getString("day",null)==day) prefs.getLong("spent",0) else 0L
@@ -78,7 +78,7 @@ class Corrections(private val ctx: Context) {
 
     private fun expire(line: Line) = synchronized(lock) {
         val value=layers.read(line,true) ?: return@synchronized
-        if (policy=="cap" || policy=="days" && System.currentTimeMillis()-value.createdAt<days*DAY) return@synchronized
+        if (!AudioCorrection.dueForDeletion(policy,System.currentTimeMillis()-value.createdAt,days)) return@synchronized
         if (!line.speech || line.background || value.kind!="live" || value.confidence==null ||
             !Guard.accept(line.text,value.text,line.end-line.start,value.confidence)) return@synchronized
         val done=layers.marker(line,"deleted")

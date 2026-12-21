@@ -4,6 +4,12 @@ import java.nio.file.Files
 import java.time.LocalDate
 
 fun main() {
+    check(AudioCorrection.DEFAULT_RETENTION=="cap")
+    check(!AudioCorrection.dueForDeletion(AudioCorrection.DEFAULT_RETENTION,Long.MAX_VALUE,7))
+    check(!AudioCorrection.dueForDeletion("unknown",Long.MAX_VALUE,7))
+    check(AudioCorrection.dueForDeletion("immediate",0,7))
+    check(!AudioCorrection.dueForDeletion("days",7*DAY-1,7))
+    check(AudioCorrection.dueForDeletion("days",7*DAY,7))
     val a = Line(0, MIN, "甲".repeat(50))
     val b = Line(3*MIN, 4*MIN, "乙".repeat(50))
     val c = b.copy(start = b.start-1)

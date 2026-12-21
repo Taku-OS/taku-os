@@ -4,6 +4,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 object AudioCorrection {
+    const val DEFAULT_RETENTION="cap"
+    fun dueForDeletion(policy:String,ageMs:Long,days:Int)=when(policy) {
+        "immediate" -> true
+        "days" -> ageMs>=days*DAY
+        else -> false
+    }
     const val MODEL="google/gemini-helium"
     fun payload(wav: String): JSONObject {
         val audio=JSONObject().put("type","input_audio").put("input_audio",JSONObject().put("format","wav").put("data",wav))

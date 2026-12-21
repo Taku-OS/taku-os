@@ -3,8 +3,9 @@
 **Recommendation**. Use local X-ASR with the more sensitive Silero cut.
 Leave cloud audio off. None of the unguarded outputs are acceptable as
 a record of what people actually said. Retain evidence under the cap
-even when a model agrees. Immediate deletion is implemented as requested,
-but agreement can preserve a shared error and deletion prevents review.
+even when a model agrees. Journal 4 now defaults to ordinary oldest-first rotation at the cap.
+Immediate deletion is optional. Agreement can preserve a shared error
+and deletion prevents review.
 
 ## Same 400 clips
 
