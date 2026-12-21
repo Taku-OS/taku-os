@@ -105,7 +105,7 @@ internal class AcpAgentRuntime(
         if (token.isNotEmpty()) {
             params.put("_meta", JSONObject().put("takuToken", token))
         }
-        val result = rpcCall("initialize", params, HANDSHAKE_TIMEOUT_MS)
+        val result = rpcCall("initialize", params, if (usesHost) 60_000L else HANDSHAKE_TIMEOUT_MS)
         val agentInfo = result.optJSONObject("agentInfo")
         runtimeVersion = agentInfo?.optString("version").orEmpty().ifEmpty {
             agentInfo?.optString("name").orEmpty().ifEmpty { "acp-v1" }

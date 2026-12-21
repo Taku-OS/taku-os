@@ -18,8 +18,9 @@ class RuntimeHost : ContentProvider() {
     private val root by lazy { requireNotNull(context).noBackupFilesDir }
     private val downloads by lazy {
         RuntimeDownloads(cache = File(root, "acp"), prepare = {
-            val result = ProcessBuilder("/system_ext/bin/taku-prepare-acp")
+            val result = ProcessBuilder("/system_ext/bin/taku-prepare-acp", "--repair")
                 .redirectError(ProcessBuilder.Redirect.to(File("/dev/null"))).start().waitFor()
+            if (result == 126) throw IOException("RUNTIME_INTEGRITY_FAILED")
             if (result != 0) throw IOException("RUNTIME_STORAGE_ERROR")
         })
     }

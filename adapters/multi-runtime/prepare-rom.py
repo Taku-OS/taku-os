@@ -112,6 +112,7 @@ def stage_nodes(tree, output):
             raise ValueError(f'Missing ACP entry point: {entry}')
     modules = {}
     by_digest = {}
+    entries = {}
     # Android's tar supports GNU long links, including the full system_ext addon paths.
     with (output / 'modules.tar.gz').open('wb') as compressed, \
          gzip.GzipFile(filename='', fileobj=compressed, mode='wb', mtime=0, compresslevel=6) as zip_stream, \
@@ -129,11 +130,14 @@ def stage_nodes(tree, output):
                 entry = tarfile.TarInfo(relative.as_posix())
                 name, module, entry.linkname = native_module(path, relative, output)
                 modules[name] = module
+                entries[relative] = (b"L", hashlib.sha256(entry.linkname.encode()).digest())
                 entry.type = tarfile.SYMTYPE
                 entry.mode = 0o777
                 archive.addfile(entry)
             else:
-                by_digest.setdefault(sha256(path), []).append(relative)
+                digest = sha256(path)
+                entries[relative] = (b"F", bytes.fromhex(digest))
+                by_digest.setdefault(digest, []).append(relative)
 
         # Keep duplicate content within gzip's 32 KiB window where possible.
         # The broker cannot create hard links, and symlinks change Node resolution.
@@ -145,6 +149,16 @@ def stage_nodes(tree, output):
                 entry.mode = 0o644
                 with path.open('rb') as stream:
                     archive.addfile(entry, stream)
+    # Physical, byte-sorted, depth-first traversal, as in verify-tree.c.
+    for path in list(entries):
+        for parent in path.parents:
+            if parent.parts:
+                entries[parent] = (b"D", b"")
+    tree_hash = hashlib.sha256()
+    for path in sorted(entries, key=lambda p: p.parts):
+        kind, digest = entries[path]
+        tree_hash.update(kind + path.as_posix().encode() + b"\0" + digest)
+    (output / "modules.tree").write_text(tree_hash.hexdigest() + "\n")
     required = ''.join(f'        "{name}",\n' for name in modules)
     group = f'phony {{\n    name: "taku-acp-native-addons",\n    required: [\n{required}    ],\n}}'
     (output / 'Android.bp').write_text('\n\n'.join([*modules.values(), group]) + '\n')

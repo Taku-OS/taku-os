@@ -634,6 +634,11 @@ class TakuAiActivity : Activity() {
         // Row 2: Crisp 1-line summary
         card.addView(bodyNote(runtimeDetailLine(rt, allModels)))
 
+        if (acc.subscriptionPhase == "reauth_required") {
+            card.addView(bodyNote(if (rt.installed) "Sign in again to use your subscription after the system update."
+                else "Install the runtime, then sign in again to use your subscription."))
+        }
+
         // Optional Row 3: Pending sign-in box (device code OR browser OAuth guidance)
         if (acc.subscriptionPhase == "pending" && acc.subscriptionCode.isNotEmpty()) {
             val codeBox = LinearLayout(this).apply {

@@ -250,6 +250,8 @@ object MultiRuntimeHostTest {
             check(savedClaude.getString("keyMasked").contains("9876"))
             check(registry.readApiKey("claude") == "sk-ant-api03-supersecret9876")
 
+            val migrated = RuntimeRegistry(root, secrets, hosted = true)
+            check(migrated.accountStatus("claude").getBoolean("configured"))
             // Switch Claude to Via Magpie with explicit model selection
             val claudeMagpie = registry.saveAccount(
                 id = "claude",
@@ -263,6 +265,7 @@ object MultiRuntimeHostTest {
             check(claudeMagpie.getString("connectionMode") == "magpie")
             check(claudeMagpie.getString("magpieModel") == "anthropic/claude-sonnet-4")
 
+            check(migrated.accountStatus("claude").getString("magpieModel") == "anthropic/claude-sonnet-4")
             // Subscription pending -> connected lifecycle for Claude
             val claudePending = registry.updateSubscriptionState("claude", "pending", "", "ABCD-1234", "https://claude.ai/device")
             val claudePendingSub = claudePending.getJSONObject("subscription")
@@ -274,6 +277,11 @@ object MultiRuntimeHostTest {
             check(claudeConnected.getJSONObject("subscription").getBoolean("connected"))
             check(claudeConnected.getJSONObject("subscription").getString("plan") == "Max")
 
+            val stale = migrated.accountStatus("claude")
+            check(!stale.getBoolean("configured"))
+            check(stale.getJSONObject("subscription").getString("phase") == "reauth_required")
+            check(migrated.updateSubscriptionState("claude", "connected", "Max").getBoolean("configured"))
+            check(!registry.accountStatus("claude").getBoolean("configured"))
             // DSH does not offer subscription login -> must reject with UNSUPPORTED_RUNTIME_CAPABILITY
             var dshSubRejected = false
             try {

@@ -13,6 +13,7 @@ import org.json.JSONObject
 internal class RuntimeRegistry(
     private val runtimeRoot: File = TaskBroker.ROOT,
     private val secretRoot: File = File("/data/local/agentos/private/runtimes"),
+    private val hosted: Boolean = RuntimeHostClient.enabled,
 ) {
     private val configFile = File(runtimeRoot, "agent-runtime.json")
     private val threadsDir = File(runtimeRoot, "threads")
@@ -290,7 +291,12 @@ internal class RuntimeRegistry(
             legacyAuthMode == "acp_oauth" || legacyAuthMode == "subscription" -> "subscription"
             else -> "none"
         }
-        val subPhase = meta.optString("subscriptionPhase", if (authKind == "subscription") "connected" else "idle")
+        // A CLI login is bound to its Unix home. Never import the broker's private
+        // credentials into the downloaded runtime or advertise a stale login.
+        val staleLogin = id == CLAUDE_ID && authKind == "subscription" &&
+            meta.optBoolean("hostedLogin", false) != hosted
+        val subPhase = if (staleLogin) "reauth_required" else
+            meta.optString("subscriptionPhase", if (authKind == "subscription") "connected" else "idle")
         val subConnected = authKind == "subscription" && subPhase == "connected"
         val configured = when (connectionMode) {
             "magpie" -> true
@@ -321,9 +327,9 @@ internal class RuntimeRegistry(
                     .put("supported", subSupported)
                     .put("connected", subConnected)
                     .put("phase", subPhase)
-                    .put("plan", meta.optString("subscriptionPlan"))
-                    .put("code", meta.optString("subscriptionCode"))
-                    .put("url", meta.optString("subscriptionUrl")),
+                    .put("plan", if (staleLogin) "" else meta.optString("subscriptionPlan"))
+                    .put("code", if (staleLogin) "" else meta.optString("subscriptionCode"))
+                    .put("url", if (staleLogin) "" else meta.optString("subscriptionUrl")),
             )
             .put("updatedAt", meta.optLong("updatedAt", 0L))
     }
@@ -399,6 +405,7 @@ internal class RuntimeRegistry(
             .put("magpieModel", cleanModel)
             .put("keyMasked", if (resolvedAuthKind == "api_key") masked else existingMeta.optString("keyMasked"))
             .put("baseUrl", cleanBase)
+            .put("hostedLogin", existingMeta.optBoolean("hostedLogin", false))
             .put("subscriptionPhase", subPhase)
             .put("subscriptionPlan", existingMeta.optString("subscriptionPlan"))
             .put("updatedAt", System.currentTimeMillis())
@@ -429,6 +436,7 @@ internal class RuntimeRegistry(
             .put("connectionMode", "direct")
             .put("authKind", if (phase == "idle") meta.optString("authKind", "none") else "subscription")
             .put("authMode", if (phase == "connected") "subscription" else "none")
+            .put("hostedLogin", hosted)
             .put("subscriptionPhase", phase)
             .put("subscriptionPlan", plan)
             .put("subscriptionCode", code)

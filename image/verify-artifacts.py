@@ -200,10 +200,11 @@ with zipfile.ZipFile(packages[0]) as archive:
     # key is the one in this build tree; release keys are bound per product line
     # by image/core/signing_keys.py after signing.
     if run_input.get('acpPreinstall') is False:
-        pins = 'SYSTEM_EXT/etc/taku-acp/downloads.txt'
-        staged = REPOSITORY / 'adapters/multi-runtime/downloads/rom/downloads.txt'
-        if pins not in archive.namelist() or not staged.is_file() or archive.read(pins) != staged.read_bytes():
-            raise SystemExit('On-demand ACP pins differ from the frozen build input')
+        for name in ('downloads.txt', 'modules.tree'):
+            pins = 'SYSTEM_EXT/etc/taku-acp/' + name
+            staged = REPOSITORY / 'adapters/multi-runtime/downloads/rom' / name
+            if pins not in archive.namelist() or not staged.is_file() or archive.read(pins) != staged.read_bytes():
+                raise SystemExit('On-demand ACP pins differ from the frozen build input: ' + name)
     platform_certificate=pathlib.Path.cwd()/'build/make/target/product/security/platform.x509.pem'
     expected_platform=None
     if platform_certificate.is_file():
