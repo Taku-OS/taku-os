@@ -565,7 +565,8 @@ the same writer. Closing a panel only navigates away. Removal is reversible.
 `feed/write` accepts a taku-web-1 file with title, html, css, size (large, medium
 or small, see `CardSize`; older cards have a fixed height in dp instead),
 initial state, needs, actions, optional regions and unmet. All data and action
-names are document-local. Bind named inputs, and outputs with a data-field pointer. A
+names are document-local. Bind named inputs, and outputs with a data-field pointer. An
+output named like a state value shows it from the first paint. A
 need names a directory source, its args and optionally snapshot:true. A sized card may draw a design library component with
 `<taku-component type="ID">` and its `data` property; feed/describe lists them in webComponents, empty when the renderer ships none. Use a presentation
 module exporting a default (observations,root) function for formatting or lists. A script

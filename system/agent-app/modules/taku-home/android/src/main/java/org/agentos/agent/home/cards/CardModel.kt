@@ -166,7 +166,9 @@ internal class OpenRouterCardModel(
     private val HOSTS = listOf("Cerebras", "Groq")
     private val JSON = "application/json".toMediaType()
     private val CLIENT by lazy {
-      OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
+      // All calls share one HTTP/2 connection. When the network goes away it stays open and swallows every later request,
+      // because a call given up by its author says nothing about the connection. An unanswered ping closes it.
+      OkHttpClient.Builder().pingInterval(2, TimeUnit.SECONDS).connectTimeout(5, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
     }
 
     fun refusal(code: Int, body: String): String {

@@ -191,6 +191,20 @@ class WebAdmissionTest {
     }
   }
 
+  @Test fun anOutputShowsItsValueBeforeAnythingChanges() {
+    val card = doc("<output name=sum></output><output name=fuel>7.69 L</output><output name=score>0</output><output name=none>—</output><output name=list>…</output><output name=other></output><input name=n>")
+      .put("size","large").put("initial",JSONObject("""{"sum":15.12,"fuel":7.69,"score":0,"none":null,"list":[1],"n":2}"""))
+    fun shown(card: JSONObject) = RendererPage(card).use { page ->
+      page.hear("ready")
+      page.eval("[...document.querySelectorAll('main output,main input')].map(e=>e.value).join('|')")
+    }
+    // The author's own words for a start value stay, an empty place gets it.
+    assertEquals("15.12|7.69 L|0|—|…||2",shown(card))
+    // A card that is opened again shows what was saved, not what it started with.
+    val state = JSONObject("""{"sum":15.12,"fuel":7.69,"score":5,"none":"x","list":[1],"n":3}""")
+    assertEquals("15.12|7.69 L|5|x|…||3",shown(JSONObject(card.toString()).put("state",state)))
+  }
+
   @Test fun aReplyIsReadByTheParserThatShowsIt() {
     fun read(reply: String) = RendererPage(JSONObject().put("read",reply)).use { it.hear("review") }
     val rest = """{"format":"taku-web-1","title":"</main>","initial":{"n":0}}"""

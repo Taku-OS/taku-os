@@ -226,11 +226,18 @@
       }
       root.addEventListener('submit',event=>event.preventDefault(),true)
       root.append(content.content)
-      for (const el of root.querySelectorAll('input,select,textarea')) {
-        if (Object.hasOwn(doc.initial,el.name)) {
-          if (el.type === 'checkbox') el.checked = doc.initial[el.name]
-          else el.value = doc.initial[el.name]
-        }
+      const say = (el,value) => {
+        if (el.type === 'checkbox') el.checked = value
+        // A list or an object is for the behavior to draw.
+        else if (el.localName !== 'output') el.value = value
+        else if (value === null || typeof value !== 'object') el.value = value ?? ''
+      }
+      const saved = doc.state ?? doc.initial
+      for (const el of root.querySelectorAll('input,select,textarea,output')) {
+        if (el.type === 'button' || !Object.hasOwn(saved,el.name)) continue
+        // What the author wrote in an output is how the start value reads. It holds until the value is another one.
+        if (el.localName === 'output' && el.textContent.trim() && stringify(saved[el.name]) === stringify(doc.initial[el.name])) continue
+        say(el,saved[el.name])
       }
       root.addEventListener('input', e => {
         const el = e.target
@@ -595,8 +602,7 @@
             for (const el of root.querySelectorAll('input,textarea,select,output')) {
               if (el.type === 'button' || !Object.hasOwn(m.values,el.name)) continue
               if (el === document.activeElement && m.input) continue
-              if (el.type === 'checkbox') el.checked = m.values[el.name]
-              else el.value = m.values[el.name]
+              say(el,m.values[el.name])
             }
             changes.forEach(fn=>fn(m))
             return

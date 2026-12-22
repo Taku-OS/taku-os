@@ -569,7 +569,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
       }.onFailure { fail("网页响应无效") }
       true
     })
-    send(MOUNT,JSONObject(document.toString()).put("initial",store.get(card.id)?.getJSONObject("state")))
+    send(MOUNT,JSONObject(document.toString()).put("state",store.get(card.id)?.getJSONObject("state")))
   }
 
   private fun status(phase: String, label: String) {

@@ -847,8 +847,8 @@ Smaller: the draft is a `StateFlow` and the 50 ms loop is gone. The catalog is r
 | | Tuned (44) | Held-out (36) |
 |---|---:|---:|
 | Admitted | 44 | 33 |
-| Do what was asked, or say what is missing | 35 | 19 |
-| **Admitted but wrong** | **9** | **14** |
+| Do what was asked, or say what is missing | 34 | 19 |
+| **Admitted but wrong** | **10** | **14** |
 | Probe alone, before reading | 36 pass | 12 pass |
 | Request to ready p50 / p90 / slowest | 2.0 / 4.5 / 13.1 s | 2.5 / 6.0 / 7.9 s |
 | Cost | $0.20 | $0.18 |
@@ -858,12 +858,29 @@ The earlier "3 of 55 admitted but wrong" counted only requests whose layout had 
 - The layout leaves the interaction out and the card is complete for the gate: dice that show a fixed 4 + 3 = 7 without a button, a word count that never counts.
 - It claims what it cannot do and declares no gap: vibrating at north, dimming the screen. A stock price was dropped without a word.
 - It answers next to the question: the current temperature under 明早天气, volumes that are not sorted, a bare number for heat.
-- **A value that `initial` gives to an output is not painted until the state changes.** Two held-out cards show an empty place where the result belongs, and are admitted. This is a defect of ours in `bootstrap.js`, not of the model.
+- A value that `initial` gave to an output was not painted until the state changed, so two held-out cards had an empty place where the result belongs. That was a defect of ours in `bootstrap.js`, not of the model. Fixed since, see below.
 - The three that were not admitted failed all four layout rounds, mostly on an output whose name is not a declared source.
 
-Open, found by the drill: after the network was off and back, the first model call waits its full 6 s. Two of the three retries tried so worked (5.3 and 9.7 s), one gave up after 12.9 s. The cause is not known.
+No prompt or rule was changed after the held-out set was opened. It is used up as a held-out set: whoever fixes any of this needs new requests to prove it. There is no comparison with Helium or the race on these requests, so this does not show how much of it is the price of the fast model.
 
-Nothing was changed after the held-out set was opened. It is used up as a held-out set: whoever fixes any of this needs new requests to prove it. There is no comparison with Helium or the race on these requests, so this does not show how much of it is the price of the fast model.
+**The 14 wrong held-out cards by kind.** Classification only. No rule or prompt text was added for any of these; what to trade against speed is the owner's decision. Each card is counted once, under its main fault.
+
+| Kind | Cards | Could the gate detect it in general? |
+|---|---:|---|
+| Part of the request is dropped without a word (stock price, unread mail, the picture, the number of tiles) | 4 | No. The gate never sees the request. |
+| Shows the raw reading instead of the answer (enough light to read?, sort the volumes, too hot?) | 3 | No, for the same reason. A bare status code could be refused if the source directory said which fields are codes. It does not today. |
+| Claims an effect nothing provides (vibrate at north, dim the screen, call me when the noodles are done) | 3 | Two of three. Their code calls `navigator.vibrate` or `alert`, which do nothing on a card, and the exercise could refuse such calls. The third only writes a number to its own state. "A press changes nothing visible" would catch it, but would also refuse honest buttons, such as a calculator with empty fields. |
+| Wrong arithmetic or condition (1519 instead of 1517.65, 500 hPa instead of 5) | 2 | No. |
+| A label contradicts the source (the current temperature as tomorrow morning's) | 1 | No. Labels are free text and nothing compares them with the source's description. |
+| A control does not work as shown (a calculator reads fields whose shown start values are not in its state) | 1 | Yes. A `value` written on a named input that `initial` lacks can be seen in the layout. |
+
+So a mechanical gate could catch 3 of the 14 safely. Ten need something that reads the request, the label or the arithmetic, which means another model call for each card. Nobody has measured what one would catch or wrongly refuse. An interaction admitted with no control at all did not occur here, but did in the tuned set (the dice, the poll). It also needs the request to be seen.
+
+### After the fifth review
+
+- **Start values.** An output named in `initial` shows that value from the first paint. Text the author wrote in the output stays while the value is still the start value, because it can carry the unit. A card that is opened again now shows its saved value. Before, it showed the author's text until the next change. `WebAdmissionTest.anOutputShowsItsValueBeforeAnythingChanges` failed on the old renderer and passes on the new one. **The held-out set revealed this defect, and the fix has not been tested on unseen requests.** The two cards it concerns stay wrong for their other faults. An output is still matched by `name` only: one tuned countdown points at its value with `data-field` and stays empty, which is why the tuned count above was corrected from 9 to 10.
+- **Calls that stalled after an outage.** All calls share one HTTP/2 connection. When the network goes away the connection stays open and every later request is written into it: its send queue grew by one request at a time, from 27 to 134 kB, also after the network was back. OkHttp doubts a connection only after its own read timeout of 20 s, and our 6 s limit cancels the call before that. DNS and connecting are ruled out, because no new connection was tried. An unanswered ping (2 s) now closes the connection. It replaces no other rule. It costs a ping every 2 s for as long as the connection is kept, up to 5 minutes after the last call.
+- Measured with a refused key, which costs nothing: a request without network ended after 12.4 s before and after 1 to 2 s now. After eight outages no request gave up. The first call took 0.4 to 1.0 s seven times and 4.7 s once; that request had to reconnect twice and took 11.3 s, for a reason not known. Before the fix requests still failed at 12.4 s with the network back. Emulator only. A phone that changes from Wi-Fi to mobile data has not been tried.
 
 ### Stage C · report only
 
