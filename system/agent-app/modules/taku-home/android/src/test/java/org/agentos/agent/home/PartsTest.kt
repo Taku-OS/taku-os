@@ -29,7 +29,7 @@ class PartsTest {
 
   /** Everything named in [yes] is sure, every choice in [picks] certain. */
   private fun answers(vararg yes: String, picks: Map<String,String> = emptyMap(), sure: Double = .95) = Choices(JSONObject().also { all ->
-    yes.forEach { all.put(it,JSONObject().put("noul",sure)) }
+    yes.forEach { all.put(it,JSONObject().put("noul",sure)); all.put(it.replace("source_","wanted_"),JSONObject().put("noul",sure)) }
     (mapOf("fits" to "all")+picks).forEach { (key,value) -> all.put(key,JSONObject().put("choice",value).put("probabilities",JSONObject().put(value,1.0))) }
   })
   private fun card(asked: Said, chosen: Choices, words: String? = null): JSONObject = author().Plan(asked,chosen).document(words?.let(::JSONObject))
@@ -131,6 +131,24 @@ class PartsTest {
     refused("算一下",answers("part_calculation"),"""{"title":"x","calculation":{"inputs":[],"results":[{"label":"x","expr":"a+1","unit":""}]}}""")
   }
 
+  @Test fun aCalculationNeverStartsFromANumberNobodySaid() {
+    val chosen = answers("part_calculation")
+    fun words(expr: String) = """{"title":"x","calculation":{"inputs":[{"id":"rate","label":"耗电","unit":"","from":"typed","given":"8"}],"results":[{"label":"还能用","expr":"$expr","unit":""}]}}"""
+    for (bad in listOf("100 / rate","4000 * rate","rate * 7.2")) {
+      refused("每小时耗电 8%",chosen,words(bad))
+      assertNotNull(bad,author().Plan(Said("每小时耗电 8%"),chosen).left(JSONObject(words(bad))))
+    }
+    for (good in listOf("rate / 100 * 2","rate * (100 - 8)","rate * 1.8 + 32","rate * 60")) assertTrue(good,"result-0" in card("每小时耗电 8%",chosen,words(good)).getString("html"))
+  }
+
+  @Test fun aSourceAskedForInGeneralShowsItsMainValues() {
+    val weather = PartsAuthor({ _,_,_ -> JSONObject() },{ CardModel { _,_ -> "" } },listOf(source("w","""{"title":"天气","main":["/t","/c"],"fields":[
+      {"path":"/t","name":"气温","means":"t"},{"path":"/c","name":"状况","means":"c"},{"path":"/h","name":"最高","means":"h"}]}"""))) { "" }
+    fun shown(vararg yes: String) = weather.Plan(Said("天气"),answers("source_w",*yes)).document(null).getString("html").let { html -> listOf("气温","状况","最高").filter { it in html } }
+    assertEquals(listOf("气温","状况"),shown("field_w-c"))
+    assertEquals(listOf("最高"),shown("field_w-h","named_w-h"))
+  }
+
   @Test fun aNumberThatWasLeftOutIsAskedForByName() = runTest {
     val author = author("""{"title":"AA","calculation":{"inputs":[{"id":"n","label":"人数","unit":"","from":"typed","given":"4"}],"results":[]}}""")
     val plan = author.Plan(Said("四个人平分 368 元"),answers("part_calculation"))
@@ -193,6 +211,8 @@ class PartsTest {
     assertEquals(0,card("计数",unsure,words).getJSONObject("needs").length())
     val charge = card("手机电量",answers("source_device-battery","field_device-battery-percent","field_device-battery-charging",sure=.6)).getString("html")
     assertEquals("of several unsure values only the likeliest",1,Regex("part-reading ").findAll(charge.replace("part-reading\"","part-reading ")).count())
+    val helper = Choices(JSONObject("""{"source_usage-apps":{"noul":0.95},"wanted_usage-apps":{"noul":0.9},"source_device-storage":{"noul":0.95},"wanted_device-storage":{"noul":0.2},"fits":{"choice":"all"}}"""))
+    assertEquals("only what is wanted itself",setOf("usage_apps"),card("今天用了多久",helper).names("needs"))
     assertEquals(1,card("剩余空间",answers("source_device-storage",sure=.6)).getJSONObject("needs").length())
   }
 
@@ -210,6 +230,9 @@ class PartsTest {
     assertEquals("31.2,121.5",named.getJSONObject("needs").getJSONObject("weather_current").getJSONObject("args").getString("at"))
     assertTrue("上海 气温" in named.getString("html"))
     assertEquals(0,named.getJSONArray("unmet").length())
+    val blank = words("上海","")
+    assertTrue("a place that was named is never said to be missing",author().Plan(Said("上海天气怎么样"),chosen).left(JSONObject(blank))!!.contains("上海"))
+    refused("上海天气怎么样",chosen,blank)
     val later = card(Said(listOf("今天天气怎么样","是上海")),chosen,words("上海","31.2,121.5"))
     assertEquals("the place may come with a later request",1,later.getJSONObject("needs").length())
   }

@@ -39,13 +39,17 @@ internal class Readings(sources: Collection<JSONObject>) {
     .filter { it.required.all { arg -> arg == it.asks?.optString("arg") } }
 
   /** All it can show, so that a request for something else is not taken for one of these. */
-  val noun = "readings and lists the phone can get ("+this.sources.joinToString { it.title+(if (it.asks == null) "" else " of a place, which the card asks for when the request names none") }+")"
+  val noun = "readings and lists the phone can get ("+this.sources.joinToString { it.title+(if (it.rows == null) "" else ": "+it.means)+(if (it.asks == null) "" else " of a place, which the card asks for when the request names none") }+")"
 
   fun questions(): JSONObject = JSONObject().also { all ->
     for (source in sources) {
+      // The first alone also takes what is only needed on the way, a clock for a calendar. The second alone takes what is merely related.
       all.put("source_"+source.question,statement("The card must show, or calculate with, ${if (source.rows == null) "a reading" else "a list"} the phone has: ${source.title} (${source.means}). "+
-        "False if the user will type or press this in, did not ask for it, or it would only help to find something else. Words like now or today alone do not ask for it."))
+        "False if the user will type or press this in, or did not ask for it. Words like now or today alone do not ask for it."))
+      all.put("wanted_"+source.question,statement("The user names this and wants to see it on the card, or have it calculated with: ${source.title} (${source.means}). False for anything that is only needed to look up another thing."))
       if (source.fields.size > 1) for (field in source.fields) all.put("field_"+field.key,statement("The request asks for this value from the phone: ${field.means} (${field.name})."))
+      // Asked in general, a source shows its main values and not the one that sounds most like the request.
+      if (source.main.isNotEmpty()) for (field in source.fields) all.put("named_"+field.key,statement("The request names this value in particular, more than ${source.title} in general: ${field.means} (${field.name})."))
     }
     if (sources.any { it.rows != null }) {
       all.put("rows_order",JSONObject().put("type","choice").put("instructions","If the card shows a list from the phone, in which order?").put("criteria",JSONObject()
@@ -55,11 +59,17 @@ internal class Readings(sources: Collection<JSONObject>) {
     }
   }
 
-  /** What [chosen] binds. A reading nobody asked for would be read and shown, so more than one, or one [beside] other parts, has to be sure. */
-  inner class Bound(private val chosen: Choices, beside: Boolean) {
-    private val picked: List<Pair<Source,List<Field>>> = sources.filter { chosen.on("source_"+it.question) }.let { likely ->
-      chosen.surest(likely,!beside) { "source_"+it.question }
-    }.map { source -> source to if (source.fields.size <= 1) source.fields else chosen.surest(source.fields,source.main.isEmpty()) { "field_"+it.key }.ifEmpty { source.main } }
+  /** What [chosen] binds. A reading nobody asked for would be read and shown, so more than one, or one beside other [parts], has to be sure. */
+  inner class Bound(private val chosen: Choices, private val parts: List<Part>) {
+    private fun sure(source: Source): Double {
+      val used = chosen.sure("source_"+source.question)
+      val wanted = chosen.sure("wanted_"+source.question)
+      // A calculation needs numbers the user does not ask to see.
+      return if (Calculation in parts && wanted >= Choices.LIKELY && source.fields.any { it.number }) used else minOf(used,wanted)
+    }
+    private val picked: List<Pair<Source,List<Field>>> = sources.filter { sure(it) >= Choices.LIKELY }.let { likely ->
+      likely.filter { sure(it) >= SURE }.ifEmpty { if (parts.isNotEmpty()) emptyList() else listOfNotNull(likely.maxByOrNull(::sure)) }
+    }.map { source -> source to if (source.fields.size <= 1) source.fields else if (source.main.isNotEmpty() && source.fields.none { chosen.on("named_"+it.key) }) source.main else chosen.surest(source.fields,true) { "field_"+it.key } }
 
     val any get() = picked.isNotEmpty()
     val fields get() = picked.flatMap { it.second }
@@ -70,8 +80,14 @@ internal class Readings(sources: Collection<JSONObject>) {
     /** What the request has to say before these can be read, as properties of a JSON schema. */
     val words: List<Pair<String,JSONObject>> get() = asking.map { source ->
       source.alias to Part.fields("named" to Part.text("${source.asks!!.getString("means")}, only its name, spelled as in the request, empty if it names none"),
-        "value" to Part.text(source.form+" Empty when named is empty."))
+        "value" to Part.text(source.form+" Fill it in from what you know whenever named is not empty. This number is not in the request."))
     }
+
+    private fun named(source: Source, words: JSONObject, said: Said) = words.getJSONObject(source.alias).getString("named").trim().takeIf { name -> name.isNotEmpty() && said.asked.any { name in it } }
+
+    /** What was named without the value it stands for. */
+    fun left(words: JSONObject, said: Said): List<String> = asking.filter { named(it,words,said) != null && words.getJSONObject(it.alias).getString("value").isBlank() }
+      .map { "An earlier answer left value empty in ${it.alias}. ${named(it,words,said)} is well known: fill it in." }
 
     val needs = JSONObject()
     val items = JSONArray()
@@ -86,15 +102,16 @@ internal class Readings(sources: Collection<JSONObject>) {
       var count = 0
       for ((source,fields) in picked) {
         val asks = source.asks
-        val answer = asks?.let { words?.getJSONObject(source.alias) }
-        val named = answer?.getString("named")?.trim().orEmpty()
-        if (asks != null && words != null && (named.isEmpty() || said.asked.none { named in it } || answer!!.getString("value").isBlank())) {
+        val named = if (asks == null || words == null) "" else named(source,words,said).orEmpty()
+        val value = if (named.isEmpty()) "" else words!!.getJSONObject(source.alias).getString("value").trim()
+        if (named.isNotEmpty() && value.isEmpty()) throw Unfit("no ${asks!!.getString("arg")} for $named")
+        if (asks != null && words != null && named.isEmpty()) {
           val missing = asks.getString("missing")
           unmet.put(JSONObject().put("request",source.title).put("reason",missing))
           html.append("<section>${Part.head(source.title)}<p class=\"part-missing\">${Part.escape(missing)}</p></section>")
           continue
         }
-        needs.put(source.alias,JSONObject().put("source",source.id).put("args",JSONObject().apply { if (named.isNotEmpty()) put(asks!!.getString("arg"),answer!!.getString("value").trim()) }))
+        needs.put(source.alias,JSONObject().put("source",source.id).put("args",JSONObject().apply { if (named.isNotEmpty()) put(asks!!.getString("arg"),value) }))
         val rows = source.rows
         if (rows != null) {
           val id = "rows-"+source.question
@@ -123,6 +140,8 @@ internal class Readings(sources: Collection<JSONObject>) {
   }
 
   companion object {
+    /** How sure a reading is that is not the only thing on its card. */
+    const val SURE = .8
     private const val ROWS = 5
     private fun question(source: String) = source.replace('.','-')
     fun statement(text: String): JSONObject = JSONObject().put("type","noul").put("instructions",text)

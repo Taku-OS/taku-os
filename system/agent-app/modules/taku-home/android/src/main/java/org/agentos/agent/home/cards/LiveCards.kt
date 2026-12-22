@@ -469,7 +469,8 @@ internal class LiveCards(
       val words = routes.first { it.role == AuthorRoute.WORDS }
       parts?.takeIf { it.first == key && it.second == listOf(choice,words) }?.let { return it.third }
       val texts = HashMap<String,String>()
-      return PartsAuthor(OpenRouterDecisionModel(key,choice),{ schema -> OpenRouterCardModel(key,route=words,schema=schema) },FeedRepository.get(app).web.described) { name ->
+      return PartsAuthor(OpenRouterDecisionModel(key,choice),{ schema -> OpenRouterCardModel(key,route=words,schema=schema) },FeedRepository.get(app).web.described,
+        choice.patienceMs ?: AuthorRoute.PARTS_MS,words.patienceMs ?: AuthorRoute.PARTS_MS) { name ->
         synchronized(texts) { texts.getOrPut(name) { app.assets.open("parts/$name").bufferedReader().use { it.readText() } } }
       }.also { parts = Triple(key,listOf(choice,words),it) }
     }

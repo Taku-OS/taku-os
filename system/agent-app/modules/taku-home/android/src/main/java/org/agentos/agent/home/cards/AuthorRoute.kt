@@ -25,14 +25,16 @@ internal data class AuthorRoute(val role: String, val model: String, val provide
     const val WORDS = "words"
     /** 190 of 199 recorded answers of the fast model took under 4 s. The others stalled for up to 21 s (2026-12-22). */
     private const val PATIENCE_MS = 6_000L
+    /** A usual answer about parts takes well under a second. One that does not come by then is asked for again, once. */
+    const val PARTS_MS = 1_800L
 
     /**
      * In the order they are asked. The first of a role writes and repairs its own files. The second is asked once, when
      * the first has run out of rounds.
      */
     val defaults = listOf(
-      AuthorRoute(CHOICE,"google/gemini-decision-2",null,"low","decision",3_000L),
-      AuthorRoute(WORDS,OpenRouterCardModel.MODEL,"cerebras","low","schema",3_000L),
+      AuthorRoute(CHOICE,"google/gemini-decision-2",null,"low","decision",PARTS_MS),
+      AuthorRoute(WORDS,OpenRouterCardModel.MODEL,"cerebras","low","schema",PARTS_MS),
       AuthorRoute(LAYOUT,OpenRouterCardModel.MODEL,"cerebras","low","html",PATIENCE_MS),
       AuthorRoute(LAYOUT,OpenRouterCardModel.HELIUM,null,"low","html",null),
       AuthorRoute(BEHAVIOR,OpenRouterCardModel.MODEL,"cerebras","low","json",PATIENCE_MS),

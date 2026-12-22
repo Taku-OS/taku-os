@@ -13,7 +13,8 @@ internal class Choices(private val answers: JSONObject) {
     .ifEmpty { if (one) listOfNotNull(all.maxByOrNull { sure(key(it)) }) else emptyList() }
   fun on(key: String, least: Double = LIKELY) = sure(key) >= least
   fun pick(key: String): String = of(key)?.optString("choice").orEmpty()
-  fun sureOf(key: String): Double = of(key)?.optJSONObject("probabilities")?.optDouble(pick(key),0.0) ?: 0.0
+  fun sureOf(key: String, value: String = pick(key)): Double =
+    of(key)?.let { it.optJSONObject("probabilities")?.optDouble(value,0.0) ?: if (it.optString("choice") == value) 1.0 else 0.0 } ?: 0.0
 
   companion object {
     const val LIKELY = .5

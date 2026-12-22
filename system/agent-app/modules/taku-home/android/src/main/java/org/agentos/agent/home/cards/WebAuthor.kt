@@ -191,7 +191,7 @@ internal class WebAuthor(
       var stats = JSONObject()
       try {
         lateinit var chosen: Choices
-        timed("choice",stats) { chosen = author.choose(said,stats) }
+        timed("choice",stats,author.choiceMs) { chosen = author.choose(said,stats) }
         val plan = author.Plan(said,chosen,made?.optJSONObject("words"))
         stats.put("chosen",plan.summary)
         draft?.assemble(written(plan.document(null)))
@@ -199,11 +199,11 @@ internal class WebAuthor(
         stats = JSONObject()
         var words: JSONObject? = null
         if (plan.wordy) {
-          timed("words",stats) { words = plan.words(stats) }
+          timed("words",stats,author.wordsMs) { words = plan.words(stats) }
           plan.left(checkNotNull(words))?.let { left ->
             stats.put("rejectionReason",left)
             stats = JSONObject()
-            timed("words",stats) { words = plan.words(stats,left) }
+            timed("words",stats,author.wordsMs) { words = plan.words(stats,left) }
             plan.left(checkNotNull(words))?.let { throw Unfit(it) }
           }
         }
@@ -229,12 +229,12 @@ internal class WebAuthor(
     }
 
     /** One call of the parts' author, with its own patience and an entry in the receipt. */
-    private suspend fun timed(stage: String, stats: JSONObject, call: suspend () -> Unit) {
+    private suspend fun timed(stage: String, stats: JSONObject, patience: Long, call: suspend () -> Unit) {
       val start = android.os.SystemClock.elapsedRealtime()
       try {
         // A usual answer takes well under a second. One that does not come is a stall, and asking again is quicker than waiting.
         for (turn in 1..2) {
-          if (withTimeoutOrNull(PARTS_MS) { call(); true } == true) return
+          if (withTimeoutOrNull(patience) { call(); true } == true) return
           stats.put("stalled",turn)
         }
         throw java.io.IOException("no answer in time")
@@ -476,8 +476,6 @@ internal class WebAuthor(
     const val REPAIRS = 3
     const val UNREACHABLE_MS = 5_000L
     const val UNREACHABLE = "MODEL_UNAVAILABLE"
-    /** For one try at each of the two calls of the parts' author. */
-    const val PARTS_MS = 1_800L
     /** The gate looked at a file and did not take it. */
     val REFUSED = setOf("INVALID_CARD","CARD_OVERFLOW")
     /** Waits longer than [UNREACHABLE_MS] in one step before it is given up. */

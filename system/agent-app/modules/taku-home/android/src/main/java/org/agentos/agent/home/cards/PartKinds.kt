@@ -3,7 +3,7 @@ package org.agentos.agent.home.cards
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal object Tally : Part("tally","counters with buttons",
+internal object Tally : Part("tally","counters with buttons that add, subtract or start again",
   "The user will press buttons on the card to count things, keep scores, collect votes or add up amounts.") {
   override val options = listOf(
     Option("many","If things are counted by pressing, how many separate numbers are kept?",mapOf(
@@ -68,7 +68,7 @@ internal object Tally : Part("tally","counters with buttons",
     .put("buttons",JSONObject().also { all -> buttons.forEach { (name,changes) -> all.put(name,JSONObject().also { o -> changes.forEach { (key,add) -> o.put(key,add ?: JSONObject.NULL) } }) } })
 }
 
-internal object Clock : Part("timer","a countdown or a stopwatch","The card needs running time that the user starts and stops: a countdown or a stopwatch. False when a length of time is only calculated or read.") {
+internal object Clock : Part("timer","a countdown or a stopwatch with start, pause, restart and a button that adds time","The card needs running time that the user starts and stops: a countdown or a stopwatch. False when a length of time is only calculated or read.") {
   override val options = listOf(
     Option("way","If there is running time, does it count down or up?",mapOf("down" to "down from a set time","up" to "up from zero, a stopwatch")),
     Option("more","There should be a button that adds more time to the timer."),
@@ -102,8 +102,8 @@ internal object Clock : Part("timer","a countdown or a stopwatch","The card need
   private fun written(s: Long) = (if (s >= 3600) "${s/3600}:" else "")+"%02d:%02d".format(java.util.Locale.ROOT,s%3600/60,s%60)
 }
 
-internal object Checklist : Part("checklist","checklists","The user wants a list of things to tick off.") {
-  override val options = listOf(Option("edit","The user wants to add or remove items of the checklist on the card themselves."))
+internal object Checklist : Part("checklist","checklists, also ones the user adds to and clears","The user wants a list of things to tick off.") {
+  override val options = listOf(Option("edit","The user wants to add or remove items of the checklist by hand on the card. False when the request itself says which items to add, replace or remove."))
   /** Rows for what a person adds. They are there from the start, so what is saved finds its place again. */
   private const val ROOM = 20
 
@@ -167,6 +167,19 @@ internal object Calculation : Part("calculation","calculations with numbers that
     ?.let { all -> "Numbers the card fills in by itself. List each one the calculation needs as an input, with this in from:\n"+all.joinToString("\n") { (id,means) -> "$id: $means" } }
 
   private fun JSONObject.expressions() = objects("results").map { it.getString("expr").trim() }.filter(String::isNotEmpty)
+  private val LITERAL = Regex("(?<![A-Za-z_0-9.])\\d+(?:\\.\\d+)?")
+  /** Numbers that are the same everywhere: of time, of units and of shares. A price, a rate or a full battery is none. */
+  private val FIXED = setOf(0.0,1.0,2.0,7.0,10.0,12.0,24.0,30.0,52.0,60.0,365.0,500.0,1000.0,1024.0,1440.0,3600.0,10000.0,86400.0,
+    1.8,32.0,273.15,3.6,2.54,30.48,.3048,.9144,1.609,1.6093,1.60934,1.609344,.6214,.621371,28.35,.4536,.45359237,2.2046,2.20462,3.785,3.14,3.1416,3.14159)
+  /** The numbers in the expressions that neither the request gives nor everybody knows. */
+  fun invented(words: JSONObject, said: Said): List<String> = words.expressions().flatMap { expression ->
+    LITERAL.findAll(expression).filter { found ->
+      val number = found.value.toDouble()
+      val divided = expression.substring(found.range.last+1).trimStart().startsWith("/")
+      !said.has(number) && number !in FIXED && !(number == 100.0 && !divided)
+    }.map { it.value }
+  }.distinct()
+
   /** A number by itself is not calculated. */
   private fun plain(expression: String) = WORD.matches(expression)
   override fun idle(words: JSONObject) = words.expressions().let { all -> all.isNotEmpty() && all.all(::plain) }
@@ -176,6 +189,7 @@ internal object Calculation : Part("calculation","calculations with numbers that
     val words = brief.words ?: return Piece("<section>${head(brief.title)}<div class=\"part-result\"><span></span><output>–</output></div></section>")
     val results = words.objects("results").filter { it.getString("expr").trim().let { expr -> expr.isNotEmpty() && !plain(expr) } }
     if (results.isEmpty() || results.size > 6) throw Unfit("no calculation given")
+    invented(words,brief.said).firstOrNull()?.let { throw Unfit("$it is in the calculation and not in the request") }
     val used = results.flatMap { WORD.findAll(it.getString("expr")).map(MatchResult::value) }.toSet()-FUNCTIONS
     val listed = words.objects("inputs").filter { it.getString("id") in used }.distinctBy { it.getString("id") }
     // A number the card fills in may also be used by its own name.

@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.agentos.agent.home.cards.AuthorRoute
 import org.agentos.agent.home.cards.CardModel
+import org.agentos.agent.home.cards.PartsAuthor
 import org.agentos.agent.home.cards.WebAuthor
 import org.agentos.agent.home.feed.*
 import org.agentos.agent.home.ui.cards.*
@@ -718,6 +719,54 @@ class WebCardsTest {
       assertEquals(1+WebAuthor.REPAIRS,model.inputs.size)
       assertTrue(model.inputs[1].contains("Expected: Return the HTML in <main"))
     }
+  }
+
+  /** The parts author with recorded answers: a counter whenever [fits], and [words] for its text. */
+  private fun counters(fits: () -> String, stall: Int = 0, words: () -> String): PartsAuthor {
+    var asked = 0
+    return PartsAuthor({ _,_,_ ->
+      if (asked++ < stall) kotlinx.coroutines.awaitCancellation()
+      JSONObject("""{"part_tally":{"noul":0.95},"tally_many":{"choice":"one"},"tally_reset":{"noul":0.9},"fits":{"choice":"${fits()}"}}""")
+    },{ CardModel { _,_ -> words() } },emptyList()) { "" }
+  }
+
+  @Test fun aCardOfPartsIsChangedOfPartsAndOtherwiseByTheAuthorOfHtml() = runTest {
+    var fits = "all"
+    var step = 1
+    val html = mutableListOf<String>()
+    val parts = counters({ fits },stall=1) { """{"title":"水","tally":{"names":["水"],"steps":[{"label":"加","amount":$step}]}}""" }
+    val author = WebAuthor(web,{ CardModel { _,input -> html += input; doc } },{ listOf(CardModel { _,_ -> logic }) },backgroundScope,parts={ parts }) { _,_ -> }
+    val id = author.request("数喝水",null,CardPlacement.FEED).getString("id")
+    testScheduler.advanceTimeBy(AuthorRoute.PARTS_MS+1)
+    testScheduler.runCurrent()
+    fun card() = feed(id).getJSONObject("card")
+    assertEquals("a stalled choice is asked for again","parts",feed(id).getJSONObject("request").getString("winner"))
+    assertTrue(html.isEmpty())
+    web.call("feed/input",JSONObject().put("id",id).put("values",JSONObject().put("tally0",7)))
+    step = 250
+    author.request("每次加 250",id,null)
+    testScheduler.runCurrent()
+    assertEquals(listOf("数喝水","每次加 250"),card().getJSONObject("parts").getJSONArray("asked").let { all -> List(all.length()) { all.getString(it) } })
+    assertEquals("what was counted stays",7,feed(id).getJSONObject("state").getInt("tally0"))
+    assertTrue("no author of HTML was needed",html.isEmpty())
+    fits = "other"
+    author.request("背景画一只猫",id,null)
+    testScheduler.runCurrent()
+    assertTrue(html.single().contains("背景画一只猫") && !html.single().contains("\"asked\""))
+    assertFalse("it is not made of parts any more",card().has("parts"))
+    fits = "all"
+    author.request("每次加 250",id,null)
+    testScheduler.runCurrent()
+    assertTrue("and is changed as HTML from then on",html.size > 1 && !card().has("parts"))
+  }
+
+  @Test fun aStartValueThatAnEditChangesIsNotUndoneByTheSavedOne() {
+    fun start(price: Int, count: Int) = JSONObject(doc).put("title","t$price").put("html","<p>price</p>").put("actions",JSONObject()).put("initial",JSONObject().put("price",price).put("n",count))
+    val id = web.call("feed/write",JSONObject().put("card",start(8,0)),create=true).getString("id")
+    web.call("feed/input",JSONObject().put("id",id).put("values",JSONObject().put("n",3).put("price",9)))
+    web.call("feed/write",JSONObject().put("id",id).put("base",web.get(id)!!.getString("revision")).put("card",start(12,0).put("css","b{}")))
+    val state = web.call("feed/state",JSONObject().put("id",id)).getJSONObject("state")
+    assertEquals(listOf(12,3),listOf(state.getInt("price"),state.getInt("n")))
   }
 
   @Test fun oneSettingNamesTheAuthorsOfBothRoles() {

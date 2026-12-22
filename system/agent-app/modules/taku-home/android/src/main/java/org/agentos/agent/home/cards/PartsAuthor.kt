@@ -20,6 +20,9 @@ internal class PartsAuthor(
   /** The author of words for one JSON schema. */
   private val writer: (JSONObject) -> CardModel,
   sources: Collection<JSONObject>,
+  /** How long an answer of each model is waited for before it is asked for again. */
+  val choiceMs: Long = AuthorRoute.PARTS_MS,
+  val wordsMs: Long = AuthorRoute.PARTS_MS,
   /** The text of a file in assets/parts. */
   private val module: (String) -> String,
 ) {
@@ -48,11 +51,12 @@ internal class PartsAuthor(
   /** A document of the chosen parts. Without words it is what can be shown while they are being written. */
   inner class Plan(private val said: Said, private val chosen: Choices, private val before: JSONObject? = null) {
     private val parts = chosen.surest(Part.ALL.filter { chosen.on("part_"+it.id) },true) { "part_"+it.id }
-    private fun bound() = readings.Bound(chosen,parts.isNotEmpty())
+    private fun bound() = readings.Bound(chosen,parts)
     private val read = bound()
 
     init {
-      if (chosen.pick("fits") != "all") throw Unfit("the parts do not cover it (${chosen.pick("fits")} ${"%.2f".format(java.util.Locale.ROOT,chosen.sureOf("fits"))})")
+      val fit = chosen.sureOf("fits","all")
+      if (fit < COVERED) throw Unfit("the parts do not cover it (${chosen.pick("fits")}, all ${"%.2f".format(java.util.Locale.ROOT,fit)})")
       if (parts.isEmpty() && !read.any) throw Unfit("nothing was chosen")
     }
 
@@ -81,10 +85,12 @@ internal class PartsAuthor(
     fun left(words: JSONObject): String? {
       val numbers = said.unused(words,Clock in parts)
       val empty = parts.filter { certain(it) && !it.idle(words.getJSONObject(it.id)) && !it.given(chosen,words.getJSONObject(it.id)) }
+      val invented = if (Calculation in parts) Calculation.invented(words.getJSONObject(Calculation.id),said) else emptyList()
       return listOfNotNull(
+        if (invented.isEmpty()) null else "An earlier answer calculated with ${invented.joinToString()}, which nobody said. Such a number is an input: one the card fills in, or typed with given empty.",
         if (numbers.isEmpty()) null else "An earlier answer left out these numbers of the request: ${numbers.joinToString { Part.write(it) }}. Each belongs in one of the fields.",
         if (empty.isEmpty()) null else "An earlier answer left this empty: ${empty.joinToString { it.id }}. The request asks for it.",
-      ).ifEmpty { null }?.joinToString("\n")
+      ).plus(read.left(words,said)).ifEmpty { null }?.joinToString("\n")
     }
 
     fun document(words: JSONObject?): JSONObject {
@@ -121,6 +127,8 @@ internal class PartsAuthor(
   }
 
   companion object {
+    /** How likely the parts have to be all that is asked for. */
+    private const val COVERED = .4
     /** Of a document made of parts: the requests that made it and the words they got. */
     const val MADE = "parts"
     private const val WORDS = "Fill in the words and numbers of a card on a phone. The user message is what the person asked for. Reply with one JSON object of the given schema. "+
