@@ -366,16 +366,29 @@ internal class WebCards(
   }
 
   /**
-   * Whether [after] looks different from [before], by every pixel of both with the same readings and the values that are
-   * [saved]. Null when one of them could not be drawn, which is no evidence of a change.
+   * The values a card has once [doc] takes the place of [before]. What a person did to the card, in [saved], stays. A value that
+   * now starts as something else was asked for anew.
    */
-  private fun looksDifferent(before: JSONObject, after: JSONObject, saved: JSONObject?): Boolean? {
+  private fun valuesAfter(before: JSONObject?, doc: JSONObject, saved: JSONObject?): JSONObject {
+    val values = JSONObject(doc.getJSONObject("initial").toString())
+    val began = before?.optJSONObject("initial")
+    saved?.keys()?.forEach { key ->
+      if (began == null || !began.has(key) || !values.has(key) || same(began.get(key),values.get(key))) values.put(key,saved.get(key))
+    }
+    return values
+  }
+
+  /**
+   * Whether [after] looks different from the card [old] is, by every pixel of both with the same readings, each with the values
+   * the card has with it. Null when one of them could not be drawn, which is no evidence of a change.
+   */
+  private fun looksDifferent(old: JSONObject, after: JSONObject): Boolean? {
+    val before = old.getJSONObject("card")
+    val saved = old.optJSONObject("state")
     if (CardSize.of(before) != CardSize.of(after)) return true
     fun picture(doc: JSONObject) = java.util.concurrent.CompletableFuture.supplyAsync {
       runCatching {
-        val initial = JSONObject(doc.getJSONObject("initial").toString())
-        saved?.keys()?.forEach { if (initial.has(it)) initial.put(it,saved.get(it)) }
-        val input = drawable(doc).put("initial",initial).put("look",true)
+        val input = drawable(doc).put("initial",valuesAfter(before,doc,saved)).put("look",true)
         // A large card is as tall as its content, so the picture is as tall as such a card can be.
         input.optJSONObject("viewport")?.takeUnless { CardSize.of(doc).square }?.put("height",720)
         reviewDocument(input).getString("picture")
@@ -428,7 +441,7 @@ internal class WebCards(
     if (old != null) {
       val shown = JSONObject(doc.toString())
       if (report.optBoolean("reused")) shown.put("script",input.get("script"))
-      report.put("look",looksDifferent(old.getJSONObject("card"),shown,old.optJSONObject("state")))
+      report.put("look",looksDifferent(old,shown))
     }
     return report
   }
@@ -626,7 +639,7 @@ internal class WebCards(
         val report = admitted ?: preview(doc)
         // The layout was written before its behavior, so what the edit changed is known only now. A first version is all new.
         val before = row.optJSONObject("previous")
-        report.put("look",if (before == null) true else looksDifferent(before.getJSONObject("card"),doc,row.optJSONObject("state")))
+        report.put("look",if (before == null) true else looksDifferent(before,doc))
       }
       else -> null
     }
@@ -726,9 +739,7 @@ internal class WebCards(
               throw FeedException("NO_CHANGE","预览没有可见变化，保留了原版")
             row.put("review",review)
             doc.put("unmet",checkNotNull(review).getJSONArray("unmet"))
-            val values = JSONObject(doc.getJSONObject("initial").toString())
-            old?.optJSONObject("state")?.let { state -> state.keys().forEach { values.put(it,state.get(it)) } }
-            row.put("card",doc).put("state",values)
+            row.put("card",doc).put("state",valuesAfter(previous,doc,old?.optJSONObject("state")))
             // What was asked for, so behavior can be written later without asking again.
             if (author != null) row.put("asked",p.optString("asked"))
           }
@@ -774,7 +785,7 @@ internal class WebCards(
     const val CONNECTING = "connecting"
     const val UNATTACHED = "操作还没有连接，请重试"
     /** What a card can do, apart from how it looks. */
-    private val FUNCTION = listOf("needs","actions","presentation","regions","script")
+    private val FUNCTION = listOf("needs","actions","presentation","regions","script","initial")
     val RUNTIME = listOf("pending","deadlines","completed","lastEvent","shareDecision")
     private fun missing(): Nothing = throw FeedException("NOT_FOUND","找不到卡片")
     fun needsLogic(doc: JSONObject) = !doc.isNull("script") && doc.optString("script").isNotBlank() || doc.getJSONObject("actions").let { actions ->
