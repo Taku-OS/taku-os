@@ -33,10 +33,15 @@ public final class CallTryOnService extends Context {
     final Request request=new Request();final AtomicBoolean terminating=new AtomicBoolean();
     ShoppingPreviewWindow window;LocalShoppingFrameBridge bridge;Object transport;Resource reference;
     boolean released,destroyed,resultShown;long began,revision,admissionGeneration,inputs,outputs;
-    String state="starting",detail="",code="none";int publications,stops,foregroundStops,videoStarts;
-    void publish(){publications++;}void stopSelf(){stops++;}void stopForeground(int value){foregroundStops++;}
+    String state="starting",detail="",code="none";int stops,foregroundStops,videoStarts;
+    static Snapshot last = new Snapshot("stopped","","none",false,60,0,0,"closed");
+    boolean cleanupNeedsRetry,foregroundStarted;String notifiedDetail;
+    static class NotificationManager {void notify(int id,Object notification){}}
+    NotificationManager getSystemService(Class<?> type){return null;}
+    Object cameraNotification(){return null;}
+    void stopSelf(){stops++;}void stopForeground(int value){foregroundStops++;}
     void startVideo(){videoStarts++;}
-''' + '\n'.join(method(service, n) for n in ['showCamera', 'presentationFailed', 'finish', 'releaseIfClosed', 'releaseAdmission']) + r'''
+''' + block(service, r'^    public static final class Snapshot\s*\{') + '\n'.join(method(service, n) for n in ['publish', 'showCamera', 'presentationFailed', 'finish', 'releaseIfClosed', 'releaseAdmission']) + r'''
     static int checks;
     static void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
     static CallTryOnService fresh(){TryOnResultWindow.shows=0;TryOnResultWindow.last=null;return new CallTryOnService();}
@@ -67,7 +72,19 @@ public final class CallTryOnService extends Context {
             check("preview_host_failed".equals(s.code)&&"preview_host_failed".equals(s.journal.failure),"unknown host data is normalized before state/diagnostic publication");
             check(!s.detail.contains("private.example"),"raw factory response never reaches product text");s.window.camera.complete();
         }
-        CallTryOnService s=fresh();s.showCamera();s.window.actions.close();s.window.host.fail("system_island_timeout");s.window.camera.complete();
+        CallTryOnService s=fresh();s.showCamera();s.window.actions.resultReady();
+        int before=s.window.renders;
+        for (int i=1; i<=99; i++) {
+            s.outputs=i;s.publish();s.window.actions.resultReady();
+        }
+        check(last.active && last.returnedFrames==99 && "running".equals(last.state),"frame counts remain current");
+        check(s.window.renders==before,"extra frames do not redraw a stable toolbar");
+        s.window.mode="fullscreen";s.publish();
+        check(s.window.renders==before+1 && "fullscreen".equals(last.presentation),"presentation changes update toolbar");
+        s.window.actions.close();
+        check(!last.active && "closed".equals(last.presentation),"hide stale presentation before camera release");
+        s.window.host.fail("system_island_timeout");s.window.camera.complete();
+        check(!last.active && "closed".equals(last.presentation) && last.returnedFrames==99,"cleanup keeps final counters and closed state");
         check("stopped".equals(s.state)&&"user_stop".equals(s.code)&&TryOnResultWindow.shows==0,"real user close remains a normal stop with no failure card");
         s=fresh();s.showCamera();s.window.actions.failed("camera detail");s.window.camera.complete();
         check("failed".equals(s.state)&&"camera_stopped".equals(s.code)&&TryOnResultWindow.shows==1,"existing camera-failure mapping and card remain intact");
@@ -76,6 +93,9 @@ public final class CallTryOnService extends Context {
 }
 final class ShoppingPreviewWindow {
 ''' + block(window, r'^    interface Actions\s*\{') + r'''
+    int renders;String mode="preview";
+    String presentation(){return mode;}
+    void render(CallTryOnService.Snapshot value){renders++;}
     final Host host=new Host();final Camera camera=new Camera();final Resource decoder=new Resource();Resource directRenderer=new Resource();
     final Params params=new Params();final Root root=new Root();final Handler main=new Handler();
     final ShoppingPreviewReveal firstReveal=new ShoppingPreviewReveal();final Runnable refreshGeometry=()->{};
@@ -95,7 +115,9 @@ class Host {
 }
 class Camera {int starts;Runnable pending;void start(){starts++;}void close(Runnable r){pending=r;}void dispose(){}void complete(){Runnable r=pending;pending=null;if(r!=null)r.run();}}
 class Owner {boolean closing,cameraClosed;int closeCalls;void cameraOpening(){cameraClosed=false;}void close(){closeCalls++;closing=true;}void cameraClosed(){cameraClosed=true;}boolean closed(){return closing&&cameraClosed;}}
-class Journal {int finishes;String failure;void finish(String phase,String state,String code,long input,long output,int recovery){finishes++;failure=CallTryOnFailures.safeCode(code);}void restored(boolean restored){if(!restored)throw new AssertionError();}}
+class Journal {
+    void progress(String phase,String state,long input,long output,int recovery){}
+    int finishes;String failure;void finish(String phase,String state,String code,long input,long output,int recovery){finishes++;failure=CallTryOnFailures.safeCode(code);}void restored(boolean restored){if(!restored)throw new AssertionError();}}
 class TryOnResultWindow {static int shows;static CallTryOnService last;static void dismissCurrent(){}static void show(Context c,String detail){CallTryOnService s=(CallTryOnService)c;if(!s.owner.cameraClosed)throw new AssertionError("card before camera closed");shows++;last=s;}}
 class LocalShoppingFrameBridge {void stop(){}}
 class Request {String mode="outfit";final Config configuration=new Config();}class Config {String cosplayModelLabel(){return "fixture";}}
