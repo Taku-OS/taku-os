@@ -14,7 +14,6 @@ import java.util.concurrent.TimeUnit
 
 /** Both content providers enter here after caller checks. No card-supplied URI is resolved. */
 internal object CardSources {
-    private const val SHORTCUT = "shortcut.result"
     private val names = SourceDescription.all.keys
     private val sensors = SourceDescription.all.filterValues { it.sensor != null }.keys
     private fun prefs(c: Context) = c.getSharedPreferences("source-consent", 0)
@@ -181,7 +180,7 @@ internal object CardSources {
 
     @Synchronized private fun remember(c: Context,name: String,o: JSONObject): JSONObject {
         if (!allowed(c,name)) return observation(name,null,"denied")
-        if (name == SHORTCUT && o.getJSONObject("source").optString("scope") != prefs(c).getString("shortcut.scope",null))
+        if (SourceDescription.all.getValue(name).scoped && o.getJSONObject("source").optString("scope") != prefs(c).getString("shortcut.scope",null))
             return observation(name,null,"denied")
         if (o.optString("status") == "ok") prefs(c).edit().putString("last.$name",o.toString()).apply()
         return o
@@ -189,7 +188,8 @@ internal object CardSources {
 
     private fun read(c: Context,name: String,args: JSONObject): JSONObject {
         val data = runCatching { SourceAdapters(c).resolve(name).read(args) }.getOrNull()
-        if (data == null && name == SHORTCUT && allowed(c,name)) {
+        val spec = SourceDescription.all.getValue(name)
+        if (data == null && spec.scoped && allowed(c,name)) {
             val prior = prefs(c).getString("last.$name",null)?.let(::JSONObject)
             if (prior != null && prior.getJSONObject("source").optString("scope") == args.toString())
                 return prior.put("status","stale")
@@ -197,11 +197,11 @@ internal object CardSources {
         if (data == null || data.toString().toByteArray().size > 120000) return observation(name,null)
         val o = observation(name,data)
         o.getJSONObject("source").put("scope",args.toString())
-        if (name == SHORTCUT) {
-            o.getJSONObject("source").put("provider",data.getString("appId")).put("receipt",data.getString("receipt"))
+        spec.receiptProvider?.let { provider ->
+            o.getJSONObject("source").put("provider",provider(data)).put("receipt",data.getString("receipt"))
         }
         if (data.has("observedAt")) o.put("observedAt",data.getLong("observedAt"))
-        if (name == "location.current" && System.currentTimeMillis()-data.getLong("observedAt") > 300_000) o.put("status","stale")
+        if (spec.staleAfterMs != null && System.currentTimeMillis()-data.getLong("observedAt") > spec.staleAfterMs) o.put("status","stale")
         return remember(c,name,o)
     }
 }

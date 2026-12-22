@@ -23,6 +23,19 @@ public final class SourceExamplesTest {
             var examples = source.json().getJSONArray("examples");
             compare(source.getId(), examples.get(0), examples.get(1));
         }
+        var usage = sources.get("usage.apps");
+        var field = usage.getArgs().getJSONObject("package");
+        field.put("enum", new JSONArray().put("a"));
+        try {
+            usage.json();
+            throw new AssertionError("published unsupported keyword");
+        } catch (IllegalArgumentException expected) {
+            // The directory must also reject the same constraint at read time.
+            try {
+                usage.validateArgs(new JSONObject().put("package","b"));
+                throw new AssertionError("ignored unsupported keyword");
+            } catch (IllegalArgumentException ok) { }
+        } finally { field.remove("enum"); }
         System.out.println("Checked paired examples for " + sources.size() + " sources");
     }
 }
