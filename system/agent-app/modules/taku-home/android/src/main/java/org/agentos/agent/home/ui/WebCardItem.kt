@@ -15,7 +15,7 @@ import android.widget.LinearLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
@@ -161,6 +161,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     connection = store.mount(card.id,revision) { event ->
       post {
         if (visible && connection != null) when (event.optString("event")) {
+          "consent" -> consent = if (sources.length()==1) sources.keys().next() else ""
           "drain" -> drain()
           "reschedule" -> if (attached) schedule()
           "refreshRegions" -> { regions.clear(); send(MESSAGE,event) }
@@ -248,17 +249,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     }
     if (sources.length() > 0 && provenance.isNotEmpty()) {
       BasicText(provenance,style=TakuTheme.type.bodySm.copy(color=TakuTheme.colors.textTertiary),
-        modifier=Modifier.fillMaxWidth().combinedClickable(onClick={
-          consent = if (sources.length()==1) sources.keys().next() else ""
-        },onLongClick={
-          if (card.placement.wire == "feed") {
-            val selected = store.selectedFeed() != card.id
-            runCatching {
-              store.call("feed/select",JSONObject().put("id",card.id).put("base",revision).put("selected",selected))
-              controller.shaping.say(if (selected) "已选中这张卡片" else "已取消选择")
-            }
-          }
-        }).padding(vertical=TakuSpacing.md))
+        modifier=Modifier.fillMaxWidth().clickable { controller.shaping.manageSources(card.id) }.padding(vertical=TakuSpacing.md))
     }
     val key = consent ?: return
     val close = { consent = null }

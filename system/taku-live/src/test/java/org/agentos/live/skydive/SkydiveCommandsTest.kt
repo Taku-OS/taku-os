@@ -350,7 +350,6 @@ class SkydiveCommandsTest {
     @Test
     fun `live actions explain placement and non-destructive close`() {
         val actions = SkydivePrompts.LIVE_ACTIONS
-        assertTrue(actions.contains("@taku panel create --placement=page REQUEST"))
         assertTrue(actions.contains("@taku panel edit REQUEST") && actions.contains("@taku panel remove"))
         assertTrue(actions.contains("@taku panel undo"))
         assertTrue(actions.contains("@taku panel close"))

@@ -234,7 +234,11 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
       controller.feedCardTapped()
       if (live?.draft == true) org.agentos.agent.home.cards.LiveCards.get(context).settle(listOf(card.id), org.agentos.agent.home.feed.FeedOrigin.GUI)
     },
-    onLongPress = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); controller.openMenu(card.id) },
+    onLongPress = {
+      haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+      if (web) controller.shaping.toggleSelection(card.id)
+      controller.openMenu(card.id)
+    },
     live = live, attention = Attention.on(live, focused = controller.shaping.focus == card.id),
     content = if (web) ({ WebCardItem(card,controller,Modifier) }) else null)
 }

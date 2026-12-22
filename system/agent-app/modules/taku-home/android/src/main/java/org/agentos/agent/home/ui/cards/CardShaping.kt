@@ -2,6 +2,7 @@ package org.agentos.agent.home.ui.cards
 
 import android.content.Context
 import android.util.Log
+import org.json.JSONObject
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,18 @@ internal class CardShaping(private val context: Context, private val repo: FeedR
 
   /** There is something to undo for [id]. */
   fun canUndo(id: String): Boolean = repo.live(id)?.let { CardMenus.canUndo(it.writing, it.versions.size, it.ready != null) } == true
+
+  fun manageSources(id: String) {
+    attempt { repo.web.call("feed/manageSources",JSONObject().put("id",id),origin=FeedOrigin.GUI) }
+  }
+
+  fun toggleSelection(id: String) {
+    val selected = repo.web.selectedFeed() != id
+    attempt {
+      repo.web.call("feed/select",JSONObject().put("id",id).put("selected",selected),origin=FeedOrigin.GUI)
+      say(if (selected) "已选中这张卡片" else "已取消选择")
+    }
+  }
 
   fun change(id: String) {
     expanded = false

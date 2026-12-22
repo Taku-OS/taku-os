@@ -104,7 +104,7 @@ internal fun BoxScope.CardStatusCapsule(shaping: CardShaping, line: CardStatusLi
     val current = shown[0] ?: return@AnimatedVisibility
     val shape = RoundedCornerShape(TakuRadius.card)
     val said = current.line
-    val tappable = said != null && current.notice == null && (actions.isNotEmpty() || said.phase == CardPhase.Failed || said.busy)
+    val tappable = said != null && current.notice == null && (said.phase == CardPhase.Consent || actions.isNotEmpty() || said.phase == CardPhase.Failed || said.busy)
     Column(
       Modifier
         .shadow(TakuElevation.menu, shape, ambientColor = colors.shadowMenu, spotColor = colors.shadowMenu)
@@ -112,7 +112,10 @@ internal fun BoxScope.CardStatusCapsule(shaping: CardShaping, line: CardStatusLi
         .background(if (open) colors.islandSurface else colors.islandSolid)
         .animateContentSize(TakuMotion.morph())
         .then(if (open) Modifier.fillMaxWidth() else Modifier)
-        .clickable(remember { MutableInteractionSource() }, indication = null, enabled = tappable) { shaping.expanded = !shaping.expanded }
+        .clickable(remember { MutableInteractionSource() }, indication = null, enabled = tappable) {
+          if (said?.phase == CardPhase.Consent) shaping.manageSources(said.cardId)
+          else shaping.expanded = !shaping.expanded
+        }
         .semantics { liveRegion = LiveRegionMode.Polite },
     ) {
       Row(

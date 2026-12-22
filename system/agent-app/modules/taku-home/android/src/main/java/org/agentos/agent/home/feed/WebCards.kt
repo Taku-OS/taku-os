@@ -489,6 +489,14 @@ internal class WebCards(
             }
             return timer(id,(old ?: missing()).getString("revision"),p.getString("key"),at,origin)
           }
+          "feed/manageSources" -> {
+            val revision = (old ?: missing()).getString("revision")
+            if (mounted[id]?.first != revision) throw FeedException("NOT_VISIBLE","请先打开卡片")
+            if (row.getJSONObject("card").getJSONObject("needs").length() == 0)
+              throw FeedException("NO_SOURCES","卡片没有数据来源")
+            signal(id,revision,JSONObject().put("event","consent"))
+            return JSONObject().put("id",id).put("status","requested")
+          }
           "feed/select" -> {
             if (id !in visibleFeed()) throw FeedException("NOT_VISIBLE","请先打开信息流中的卡片")
             selected = if (p.optBoolean("selected",true)) id else selected?.takeUnless { it == id }
