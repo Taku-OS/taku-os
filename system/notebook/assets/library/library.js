@@ -169,7 +169,7 @@ function detail() {
   const entry = item();
   if (!entry) return missing();
   const list = entry.filingPending ? `<p role="status">Organizing…</p>`
-    : button(icon('folder', 14) + esc(entry.category), 'folder', entry.listId, 'button compact');
+    : button(`${icon('folder', 14)}<span>${esc(entry.category)}</span>`, 'folder', entry.listId, 'button compact');
   const capture = entry.hasImage === false ? ''
     : `<button type="button" class="photo capture" data-action="frame" data-value="${esc(entry.id)}" aria-label="View captured frame">${image(entry, 'cover')}</button>`;
   const footer = entry.sourceUrl
@@ -344,11 +344,22 @@ const input = (label, name, value, max, missing) => field(name, `<label for="${n
 const textarea = (label, name, value, max, placeholder = '') => field(name, `<label for="${name}">${label}</label>
   <textarea id="${name}" name="${name}" maxlength="${max}" placeholder="${placeholder}" aria-describedby="${name}-error">${esc(value)}</textarea>`);
 
+// In a short space the whole card scrolls, so an error can be out of view when it appears.
+function showError(error, message) {
+  error.textContent = message;
+  error.scrollIntoView({block: 'nearest'});
+}
+
 function showFieldError(form, name, message) {
   const control = form.querySelector(`[data-field="${name}"] [aria-describedby]`);
-  form.querySelector(`#${control.getAttribute('aria-describedby')}`).textContent = message;
+  const error = form.querySelector(`#${control.getAttribute('aria-describedby')}`);
   control.setAttribute('aria-invalid', String(Boolean(message)));
-  if (message) (control.matches('input, textarea') ? control : control.querySelector('input')).focus();
+  if (!message) {
+    error.textContent = '';
+    return;
+  }
+  (control.matches('input, textarea') ? control : control.querySelector('input')).focus();
+  showError(error, message);
 }
 
 function missingField(form) {
@@ -648,7 +659,7 @@ window.notebook = {
       const message = mutationErrors[error] || 'Couldn’t save this change. Try again.';
       const name = mutationErrorFields[error];
       if (form.querySelector(`[data-field="${name}"]`)) showFieldError(form, name, message);
-      else form.querySelector('#form-error').textContent = message;
+      else showError(form.querySelector('#form-error'), message);
       return;
     }
     dismissSheet();
@@ -662,6 +673,8 @@ window.notebook = {
     root.style.setProperty('--left-inset', left + 'px');
     root.style.setProperty('--right-inset', right + 'px');
     root.style.setProperty('--keyboard-inset', keyboard + 'px');
+    // The keyboard opens after the tap that focused the field and may leave the card too short to show it.
+    document.activeElement?.closest('#sheet .field')?.scrollIntoView({block: 'nearest'});
   },
   notice: message => announce(message, 'error'),
   theme,

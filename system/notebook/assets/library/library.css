@@ -83,7 +83,8 @@ body:has(#sheet[data-kind="sheet"]:not([hidden])) .footer { opacity: 0; }
 /* Names and titles are the user's words, so the title styles' capitalize transform is left out. */
 .page-title h1 { font: var(--taku-font-title-28); letter-spacing: var(--taku-letter-spacing-title-28); }
 .page-title p { color: var(--taku-labels-tertiary); font: var(--taku-font-body-14); letter-spacing: var(--taku-letter-spacing-body-14); }
-.page-title .button { margin-bottom: var(--taku-space-tight); }
+.page-title .button { max-width: 100%; margin-bottom: var(--taku-space-tight); }
+.page-title .button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .empty { display: flex; flex-direction: column; align-items: center; gap: var(--taku-space-small);
   padding: var(--taku-space-screen) var(--taku-space-standard); text-align: center; color: var(--taku-icons-tertiary); }
 .empty h2 { color: var(--taku-labels-primary); font: var(--taku-font-label-16-tall); letter-spacing: var(--taku-letter-spacing-label-16-tall); }
@@ -131,6 +132,8 @@ input:checked + .checkbox { color: var(--taku-icons-on-primary); background: var
 .picker > summary { list-style: none; cursor: pointer; }
 .picker > summary::-webkit-details-marker { display: none; }
 .picker > summary > .icon { transition: transform var(--motion); }
+/* The label keeps its width; a long chosen name is what gives way. */
+.picker > summary > .row-text { flex: 1 0 auto; }
 .picker[open] > summary > .icon { transform: rotate(180deg); }
 .picker .choices { padding-bottom: var(--taku-space-small); }
 .picker .choice { min-height: var(--taku-size-touch-target); padding: var(--taku-space-regular); }
@@ -208,13 +211,14 @@ input:checked + .checkbox { color: var(--taku-icons-on-primary); background: var
 .error { color: var(--taku-labels-destructive); font: var(--taku-font-caption-12-compact); letter-spacing: var(--taku-letter-spacing-caption-12-compact); }
 .error:empty { display: none; }
 
-/* Shared Bottom Sheet, Dialog and Menu Item over the scrim */
-#sheet { position: absolute; inset: 0 0 var(--keyboard-inset, 0px); z-index: 1; display: flex; align-items: flex-end; justify-content: center;
+/* Shared Bottom Sheet, Dialog and Menu Item over the scrim. #sheet is a size container: its content height is
+   what the screen, the system bars and the keyboard together leave for the card. */
+#sheet { container: sheet / size; position: absolute; inset: 0 0 var(--keyboard-inset, 0px); z-index: 1; display: flex; align-items: flex-end; justify-content: center;
   padding: calc(var(--status-inset, 0px) + var(--taku-space-standard)) var(--taku-space-standard)
     calc(max(var(--bottom-inset, 0px) - var(--keyboard-inset, 0px), 0px) + var(--taku-space-standard)); }
 #sheet[data-kind="dialog"] { align-items: center; }
-/* Fixed, so it also dims the page behind the keyboard, which shows while the keyboard moves. */
-.scrim { position: fixed; inset: 0; background: var(--taku-overlays-scrim);
+/* It reaches below #sheet to dim the page behind the keyboard too, which shows while the keyboard moves. */
+.scrim { position: absolute; inset: 0 0 calc(-1 * var(--keyboard-inset, 0px)); background: var(--taku-overlays-scrim);
   -webkit-backdrop-filter: blur(var(--taku-blur-sm)); backdrop-filter: blur(var(--taku-blur-sm)); }
 .scrim:active { opacity: 1; }
 .overlay-card { position: relative; display: flex; flex-direction: column; gap: var(--taku-space-standard);
@@ -232,6 +236,12 @@ input:checked + .checkbox { color: var(--taku-icons-on-primary); background: var
 .sheet-actions { flex: none; display: flex; gap: var(--taku-space-small); }
 .sheet-actions > .button { flex: 1; }
 .overlay-card > .button { width: 100%; }
+/* Padding, a two-line title, the form's error and the actions take 184px, and a field with its error 95px more.
+   With less than that the fixed parts would squeeze the body away, so the whole card scrolls instead. */
+@container sheet (max-height: 288px) {
+  .overlay-card { overflow: auto; scrollbar-width: none; scroll-padding: var(--taku-space-standard); }
+  .overlay-card > form, .sheet-body { flex: none; overflow: visible; }
+}
 .menu { gap: var(--taku-space-tight); }
 .menu-item { flex: none; display: flex; align-items: center; gap: var(--taku-space-small); min-height: var(--taku-size-menu-item-min-height);
   padding: var(--taku-space-regular) var(--taku-space-small); border-radius: var(--taku-radius-compact-cards); }

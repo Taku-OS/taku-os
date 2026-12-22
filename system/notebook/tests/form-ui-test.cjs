@@ -68,25 +68,46 @@ assert.equal(form.split(`id="${described}"`).length, 2, 'The list names one exis
 assert(scrollsAway('value="list-39"') && !scrollsAway(`<p id="${described}"`) && !scrollsAway('<button type="submit"'),
   'The lists scroll; their error and the Move button do not');
 
+// Where the screen, the system bars and the keyboard leave less than the fixed parts and one field need, the card scrolls as a whole.
+assert.match(css, /^#sheet \{ container: sheet \/ size; [^}]*inset: 0 0 var\(--keyboard-inset, 0px\)/m, 'The measured space ends at the keyboard');
+const short = css.match(/^@container sheet \(max-height: (\d+)px\) \{\n([\s\S]*?)\n\}/m);
+assert(Number(short[1]) >= 184 + 95, 'The body keeps room for a field and its error until the card takes over');
+assert.match(short[2], /^ {2}\.overlay-card \{ overflow: auto;/m);
+assert.match(short[2], /^ {2}\.overlay-card > form, \.sheet-body \{ flex: none; overflow: visible; \}/m);
+const revealed = [];
+context.document.activeElement = {closest: selector => selector === '#sheet .field' && {scrollIntoView: options => revealed.push(options.block)}};
+root.style.setProperty = () => {};
+context.window.notebook.insets({top: 24, bottom: 24, left: 0, right: 0, keyboard: 741});
+assert.deepEqual(revealed, ['nearest'], 'The focused field stays in view when the keyboard opens');
+context.document.activeElement = null;
+
+// A list name can be 100 characters: the button on the item page shortens what it shows, not what it is called.
+const longName = '收藏'.repeat(50);
+run(`entriesById.set('long', {id: 'long', title: 'Vase', category: '${longName}', listId: 'trips', hasImage: false, savedAt: 0}); page = {name: 'detail', value: 'long'}`);
+assert.match(run('detail()'), new RegExp(`<button type="button" class="button compact" data-action="folder"[^>]*><svg class="icon"[^>]*>.*?</svg><span>${longName}</span></button>`));
+assert.match(css, /^\.page-title \.button \{ max-width: 100%;/m);
+assert.match(css, /^\.page-title \.button > span \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; \}/m);
+
 // Submitting: an empty required field is named, marked and focused, and nothing reaches Notebook.
 function mutationForm(method, values, name, missing, describedBy = `${name}-error`) {
   const control = {attributes: {'aria-describedby': describedBy}, focused: 0, matches: selector => selector === 'input, textarea',
     getAttribute(key) { return this.attributes[key]; }, setAttribute(key, value) { this.attributes[key] = value; }, focus() { this.focused++; }};
-  const error = {textContent: ''};
+  const error = {textContent: '', revealed: [], scrollIntoView() { this.revealed.push(this.textContent); }};
   const field = {dataset: {field: name, missing}};
-  const formError = {textContent: ''};
+  const formError = {textContent: '', revealed: [], scrollIntoView() { this.revealed.push(this.textContent); }};
   const submit = {disabled: false};
   const form = {dataset: {method}, values, elements: {}, busy: {}, matches: selector => selector === '#mutation-form',
     setAttribute(key, value) { this.busy[key] = value; }, removeAttribute(key) { delete this.busy[key]; },
     querySelectorAll: () => [field],
     querySelector: selector => ({'[type="submit"]': submit, '#form-error': formError, [`#${describedBy}`]: error,
       [`[data-field="${name}"]`]: field, [`[data-field="${name}"] [aria-describedby]`]: control})[selector] ?? null};
-  return {form, control, error, submit, send: () => listeners.submit({target: form, preventDefault() {}})};
+  return {form, control, error, formError, submit, send: () => listeners.submit({target: form, preventDefault() {}})};
 }
 const list = mutationForm('createList', {name: '   ', rule: ''}, 'name', 'Enter a list name.');
 list.send();
 assert.equal(mutations.length, 0, 'An empty name is not sent');
 assert.deepEqual([list.error.textContent, list.control.attributes['aria-invalid'], list.control.focused], ['Enter a list name.', 'true', 1]);
+assert.deepEqual(list.error.revealed, ['Enter a list name.'], 'The error is scrolled to once it has its text');
 list.form.values.name = 'Ceramics';
 list.send();
 list.send();
@@ -96,6 +117,10 @@ placeholder.querySelector = () => list.form;
 context.window.notebook.mutationResult('LIST_NAME_EXISTS');
 assert.equal(list.error.textContent, 'A list already has that name. Choose a different name.', 'A rejected name is explained at the field');
 assert(!list.submit.disabled && !('aria-busy' in list.form.busy), 'The form opens for another try');
+list.send();
+context.window.notebook.mutationResult('UNKNOWN');
+assert.deepEqual(list.formError.revealed, ['Couldn’t save this change. Try again.'], 'An error of the whole form is scrolled to');
+mutations.pop();
 const move = mutationForm('editEntry', {id: 'a'}, 'listId', 'Choose a list.', described);
 move.send();
 assert.equal(mutations.length, 1, 'Moving without a list is not sent');
