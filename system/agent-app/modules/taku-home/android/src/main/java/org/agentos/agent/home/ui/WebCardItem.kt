@@ -139,6 +139,10 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
   private var attached = false
   private val actions = document.getJSONObject("actions")
   private val needsLogic = org.agentos.agent.home.feed.WebCards.needsLogic(document)
+  private val navigation = card.json.optJSONObject("navigation") ?: JSONObject()
+  private val blocked = navigation.keys().asSequence().mapNotNull { key ->
+    navigation.getJSONObject(key).optString("reason").takeIf { it.isNotEmpty() }?.let { key to it }
+  }.toMap()
   private val localActions = actions.keys().asSequence().filter {
     actions.getJSONObject(it).getString("capability") in setOf("script","set-state")
   }.toSet()
@@ -228,19 +232,19 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     for (key in actions.keys()) {
       if (key in localActions) continue
       val action = actions.getJSONObject(key)
-      val args = action.optJSONObject("args") ?: JSONObject()
+      val args = navigation.optJSONObject(key) ?: action.optJSONObject("args") ?: JSONObject()
       val target = when (action.getString("capability")) {
         "open-app" -> args.optString("package")
         "open-url" -> android.net.Uri.parse(args.optString("url")).host
         "assistant" -> "交给助理起草"
         else -> "需要系统确认"
       }
-      TakuButton(action.getString("label")+" · "+target, {
+      TakuButton(action.getString("label")+" · "+(blocked[key] ?: target), {
         scope.launch {
           runCatching { withContext(Dispatchers.IO) { store.action(card.id,JSONObject().put("actionId",key),revision) } }
             .onFailure { fail("操作未执行，请检查目标应用或权限") }
         }
-      },Modifier.fillMaxWidth().padding(vertical=TakuSpacing.xs),ButtonStyle.Primary)
+      },Modifier.fillMaxWidth().padding(vertical=TakuSpacing.xs),ButtonStyle.Primary,enabled=key !in blocked)
     }
     if (sources.length() > 0 && provenance.isNotEmpty()) {
       BasicText(provenance,style=TakuTheme.type.bodySm.copy(color=TakuTheme.colors.textTertiary),
@@ -404,7 +408,8 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
   private fun status(phase: String, label: String) {
     provenance = if (phase == "needsConsent" || phase == "unavailable") label else labels.values.joinToString("  ")
     if (mountMs == null) mountMs = SystemClock.elapsedRealtime() - started
-    val data = JSONObject().put("phase",phase).put("message",label).put("mountMs",mountMs)
+    val reason = blocked.values.firstOrNull()?.takeIf { phase == "ready" }
+    val data = JSONObject().put("phase",if (reason == null) phase else "blocked").put("message",reason ?: label).put("mountMs",mountMs)
     store.record(card.id,revision,"status",data)
   }
 

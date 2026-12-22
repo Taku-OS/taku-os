@@ -477,7 +477,7 @@ Read `feed/get` for status after acceptance. Use verb place with placement, remo
 Never treat "accepted" as a successful change. Use `feed/input {"id":"ID","values":{"note":"文字"}}` for a named web input.
 Use `feed/hydrate {"id":"ID","base":"REV","script":"export default async function attach(taku){...}"}` for a skeleton with declared script actions.
 `feed/action {"id":"ID","actionId":"up","requestId":"EVENT_ID"}` queues local script actions until attached. Offscreen state-only handlers run in a disposable renderer with no system access. Source-dependent or unsupported handlers stay pending until visible. Inspect pending and completed by requestId.
-Navigation targets and assistant drafts are fixed by the declared capability. Pay and send without a trusted confirmation flow return CONFIRMATION_REQUIRED.
+Use open-app args.label for a unique launchable app through the granted apps.installed source, or args.package for an explicit installed package. HTTPS targets need a host and browser handler, no credentials or fragment. Unresolved targets appear in unmet with actionId and reason, disable their button and report blocked. Edit to recheck. Navigation targets and assistant drafts are fixed by the declared capability. Pay and send without a trusted confirmation flow return CONFIRMATION_REQUIRED.
 
 `feed/review {"skeleton":DOCUMENT}` returns text and computed layout in an isolated fixture view without publishing.
 Do not provide personal data in the file. An invalid preview returns INVALID_CARD and a visually unchanged edit returns NO_CHANGE.

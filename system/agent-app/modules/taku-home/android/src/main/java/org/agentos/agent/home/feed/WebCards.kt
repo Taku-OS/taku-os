@@ -73,6 +73,7 @@ internal class WebCards(
       row.getLong("created").toDouble(),row.getLong("created"),null,false,title,
       Pin(title,null,null,PinIcon.Pixel("list"),null),emptyMap(),
       JSONObject().put("revision",row.getString("revision")).put("document",doc)
+        .put("navigation",row.optJSONObject("review")?.optJSONObject("navigation"))
         .put("nativeOnly",row.optJSONObject("review")?.optBoolean("nativeOnly") == true))
   }
 
@@ -116,7 +117,7 @@ internal class WebCards(
       if (phase == "unmounted") continue
       put(id,LiveStatus(false,true,phase == "skeleton",phase in setOf("attaching","reading","reconnecting"),
         status.optString("message").takeIf { phase == "failed" },null,
-        sourcePhase = phase.takeIf { it == "needsConsent" || it == "unavailable" }))
+        sourcePhase = phase.takeIf { it in setOf("needsConsent","unavailable","blocked") }))
     }
   }
 
@@ -144,7 +145,7 @@ internal class WebCards(
     if (receipt.optString("status") !in setOf("submitted","blocked")) return
     val result = when (status.optString("phase")) {
       "ready" -> "applied"
-      "needsConsent","unavailable" -> "blocked"
+      "needsConsent","unavailable","blocked" -> "blocked"
       "failed" -> "failed"
       else -> return
     }
@@ -233,6 +234,44 @@ internal class WebCards(
     else -> a == b
   }
 
+  // Only the host reads the directory. Send neither its results nor the
+  // resolved package back to the author or to the WebView.
+  private fun navigation(doc: JSONObject): JSONObject {
+    val resolved = JSONObject()
+    val actions = doc.getJSONObject("actions")
+    val apps by lazy {
+      runCatching {
+        org.agentos.agent.home.assistant.AgentGateway(context.contentResolver)
+          .call("sources/read",JSONObject().put("source","apps.installed"))
+          .optJSONObject("value")?.getJSONArray("apps")
+      }.getOrNull()
+    }
+    actions.keys().forEach { key ->
+      val action = actions.getJSONObject(key)
+      val capability = action.getString("capability")
+      if (capability !in setOf("open-app","open-url")) return@forEach
+      val target = JSONObject()
+      resolved.put(key,target)
+      try {
+        val args = action.optJSONObject("args") ?: JSONObject()
+        if (capability == "open-app") {
+          val label = args.optString("label").trim()
+          val pkg = if (label.isEmpty()) args.optString("package") else {
+            val list = apps ?: throw FeedException("UNAVAILABLE","请先授权读取已安装应用")
+            (0 until list.length()).map(list::getJSONObject).singleOrNull {
+              it.optBoolean("launchable") && label.equals(it.optString("label"),ignoreCase=true)
+            }?.getString("package") ?: throw FeedException("UNAVAILABLE","找不到唯一可打开的应用")
+          }
+          target.put("package",pkg)
+        } else target.put("url",args.optString("url"))
+        FeedActions.navigation(context,capability,target)
+      } catch (failure: FeedException) {
+        target.put("reason",failure.message)
+      }
+    }
+    return resolved
+  }
+
   private fun preview(doc: JSONObject): JSONObject {
     val needs = doc.getJSONObject("needs")
     val samples = JSONObject()
@@ -243,7 +282,15 @@ internal class WebCards(
         throw FeedException("INVALID_CARD","数据源不支持这种读取方式")
       samples.put(alias,source.optJSONArray("examples") ?: throw FeedException("UNAVAILABLE","请更新数据源服务"))
     }
+    val targets = navigation(doc)
+    val unmet = JSONArray(doc.getJSONArray("unmet").toString())
+    targets.keys().forEach { key ->
+      val reason = targets.getJSONObject(key).optString("reason")
+      if (reason.isNotBlank()) unmet.put(JSONObject().put("actionId",key)
+        .put("request",doc.getJSONObject("actions").getJSONObject(key).getString("label")).put("reason",reason))
+    }
     return reviewDocument(JSONObject(doc.toString()).put("samples",samples))
+      .put("navigation",targets).put("unmet",unmet)
   }
 
   fun reveal(id: String) = org.agentos.agent.home.assistant.TakuLivePanels.opener(context)(id)
@@ -337,7 +384,9 @@ internal class WebCards(
     val action = row.getJSONObject("card").getJSONObject("actions").optJSONObject(name)
       ?: throw FeedException("UNKNOWN_ACTION","此卡片没有该操作")
     val capability = action.getString("capability")
-    val args = action.optJSONObject("args") ?: JSONObject()
+    val target = row.optJSONObject("review")?.optJSONObject("navigation")?.optJSONObject(name)
+    if (target?.has("reason") == true) throw FeedException("UNAVAILABLE",target.getString("reason"))
+    val args = target ?: action.optJSONObject("args") ?: JSONObject()
     val eventId = p.optString("requestId").ifBlank { UUID.randomUUID().toString() }
     require(eventId.length in 1..100)
     if (capability == "set-state") {
@@ -492,7 +541,12 @@ internal class WebCards(
             if (!needsLogic(file) || !file.isNull("script") && file.optString("script").isNotBlank())
               throw FeedException("CONFLICT","卡片已连接或无需连接")
             file.put("script",script)
-            p.optJSONArray("unmet")?.let { file.put("unmet",it) }
+            p.optJSONArray("unmet")?.let { extra ->
+              val missing = file.getJSONArray("unmet")
+              repeat(extra.length()) { i ->
+                if ((0 until missing.length()).none { same(missing.get(it),extra.get(i)) }) missing.put(extra.get(i))
+              }
+            }
             repository.commitWeb(row,FeedOperation.FINALIZE,origin)
             resumeLocal(id)
             signal(id,rev,JSONObject().put("event","attach").put("script",script))
@@ -510,6 +564,7 @@ internal class WebCards(
               throw FeedException("NO_CHANGE","预览没有可见变化，保留了原版")
             }
             row.put("review",review)
+            doc.put("unmet",checkNotNull(review).getJSONArray("unmet"))
             val values = JSONObject(doc.getJSONObject("initial").toString())
             old?.optJSONObject("state")?.let { state -> state.keys().forEach { values.put(it,state.get(it)) } }
             row.put("card",doc).put("state",values)

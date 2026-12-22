@@ -3,7 +3,7 @@ package org.agentos.agent.home.ui.cards
 import org.agentos.agent.home.feed.LiveStatus
 
 /** What is happening to a card, as the status capsule names it. */
-internal enum class CardPhase { Writing, Draft, Finalising, Finalised, Failed, Consent, Unavailable }
+internal enum class CardPhase { Writing, Draft, Finalising, Finalised, Failed, Consent, Unavailable, Blocked }
 
 /** One line of status: the phase and the card's title, with the [reason] when something came to nothing. */
 internal data class CardStatusLine(val cardId: String, val phase: CardPhase, val title: String, val draft: Boolean, val reason: String? = null) {
@@ -48,6 +48,7 @@ internal object CardStatus {
   fun phase(id: String, status: LiveStatus?, memory: CardStatusMemory): CardPhase? = when {
     status == null -> null
     status.sourcePhase == "needsConsent" -> CardPhase.Consent
+    status.sourcePhase == "blocked" -> CardPhase.Blocked
     status.sourcePhase == "unavailable" -> CardPhase.Unavailable
     status.writing -> CardPhase.Writing
     status.finalizing -> CardPhase.Finalising

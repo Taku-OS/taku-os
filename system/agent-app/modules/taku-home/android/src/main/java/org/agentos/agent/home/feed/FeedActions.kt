@@ -80,20 +80,29 @@ object FeedActions {
   }
 
   internal fun web(context: Context, capability: String, args: JSONObject): JSONObject = when (capability) {
-    "open-app" -> openApp(context,Intent.OpenApp(args.getString("package"),null))
-    "open-url" -> {
-      val uri = Uri.parse(args.getString("url"))
-      require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null && uri.fragment == null)
-      start(context,AndroidIntent(AndroidIntent.ACTION_VIEW,uri).addCategory(AndroidIntent.CATEGORY_BROWSABLE),"open-url")
-    }
+    "open-app","open-url" -> start(context,navigation(context,capability,args),capability)
     "assistant" -> kotlinx.coroutines.runBlocking { askTaku(context,args.getString("prompt"),FeedCursor(UUID.randomUUID(),0)) }
     else -> throw FeedException("CONFIRMATION_REQUIRED","需在系统中确认，卡片未执行此操作")
   }
 
+  private fun launch(context: Context, name: String): AndroidIntent =
+    context.packageManager.getLaunchIntentForPackage(name)
+      ?: throw FeedException("APP_NOT_INSTALLED","应用未安装或无法打开")
+
+  internal fun navigation(context: Context, capability: String, args: JSONObject): AndroidIntent {
+    if (capability == "open-app") return launch(context,args.optString("package"))
+    val url = runCatching { java.net.URI(args.getString("url")) }.getOrNull()
+    if (url == null || url.scheme != "https" || url.host.isNullOrBlank() || url.userInfo != null ||
+        url.fragment != null || url.port > 65535 || url.port == 0)
+      throw FeedException("INVALID_URL","需要有效的 HTTPS 地址，不能包含身份信息或片段")
+    val intent = AndroidIntent(AndroidIntent.ACTION_VIEW,Uri.parse(url.toASCIIString())).addCategory(AndroidIntent.CATEGORY_BROWSABLE)
+    if (intent.resolveActivity(context.packageManager) == null) throw FeedException("UNAVAILABLE","没有应用可以打开此网址")
+    return intent
+  }
+
   private fun openApp(context: Context, target: Intent.OpenApp): JSONObject {
     val intent = if (target.uri != null) AndroidIntent(AndroidIntent.ACTION_VIEW, Uri.parse(target.uri)).setPackage(target.packageName)
-    else context.packageManager.getLaunchIntentForPackage(target.packageName)
-      ?: throw FeedException("APP_NOT_INSTALLED", "${target.packageName} is not installed")
+    else launch(context,target.packageName)
     return start(context, intent, "open-app").put("package", target.packageName)
   }
 

@@ -211,6 +211,31 @@ class WebCardsTest {
     assertEquals(8,JSONObject(store.state(id)!!.first).getInt("n"))
   }
 
+  @Test fun meituanInstalledAndAbsentAndInvalidUrl() {
+    val context = RuntimeEnvironment.getApplication()
+    val pm = org.robolectric.Shadows.shadowOf(context.packageManager)
+    val pkg = "com.sankuai.meituan"
+    val document = JSONObject(doc)
+    val action = document.getJSONObject("actions").getJSONObject("add").put("label","打开美团")
+      .put("capability","open-app").put("args",JSONObject().put("package",pkg))
+    fun checkTarget() = web.call("feed/review",JSONObject().put("skeleton",document)).getJSONArray("unmet")
+    assertEquals(1,checkTarget().length())
+    val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+      .addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+    pm.addResolveInfoForIntent(intent,android.content.pm.ResolveInfo().apply {
+      activityInfo = android.content.pm.ActivityInfo().apply {
+        name = "MainActivity"; packageName = pkg; exported = true
+        applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = pkg }
+      }
+    })
+    assertEquals(0,checkTarget().length())
+    action.put("capability","open-url")
+    for (url in listOf("http://example.org","https:///x","https://a@b.example","https://example.org/#x")) {
+      action.put("args",JSONObject().put("url",url))
+      assertEquals(1,checkTarget().length())
+    }
+  }
+
   @Test fun rejectedEffectsCanRetryTheSameRequest() {
     val denied = JSONObject(doc)
     denied.getJSONObject("actions").getJSONObject("add").put("capability","pay")
