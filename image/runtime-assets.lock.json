@@ -140,7 +140,7 @@
       "versionName": "0.5.71",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "cb94e733e05e5fa358aa5e42a7b69339ac67f62a",
+      "sourceCommit": "04d1bc8906bfee0594751f10fa721048acb26225",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
@@ -205,7 +205,7 @@
         "system/agent-app/modules/taku-home/android/src/androidTest/java/org/agentos/agent/home/rig/ScreenOperationsTest.kt": "ebd7b4bc658f5a0488adb6ab34ad9709b4df08c278e34b047785413739e64e6c",
         "system/agent-app/modules/taku-home/android/src/androidTest/java/org/agentos/agent/home/rig/TakuLiveRig.kt": "19bf9e4f429459c62067da2df18c78fcf16dd06aa5a409088a9111762b16ac72",
         "system/agent-app/modules/taku-home/android/src/androidTest/java/org/agentos/agent/home/rig/TerminalTest.kt": "06c56eaa65e249e029ad20070385b1a9fc8f8ce9a5272244569a536ce1406984",
-        "system/agent-app/modules/taku-home/android/src/androidTest/java/org/agentos/agent/home/rig/WebAdmissionTest.kt": "8766761093693664e4d429d38605d7c3e093d19bc5adafb62f202ba2b124f062",
+        "system/agent-app/modules/taku-home/android/src/androidTest/java/org/agentos/agent/home/rig/WebAdmissionTest.kt": "1a28c9e7a80df8be9475093d6d2389de3d5e836683edad143fb3e29f52ede2de",
         "system/agent-app/modules/taku-home/android/src/androidTest/res/xml/rig_network_security.xml": "71bcd9e8dd603d4c0d876955e11321296a52503746be2d2a5158ec54cfea0aa1",
         "system/agent-app/modules/taku-home/android/src/main/AndroidManifest.xml": "c461d416084248f7feb63c09c8d273317c1e84d4f94efe8f7d9a35b0a46a0a6e",
         "system/agent-app/modules/taku-home/android/src/main/assets/assistant/cancel-active.png": "35cc8034e66755b2e85c40f5171af3cd83411366ef5e4e677dacb399d69b266f",
