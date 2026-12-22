@@ -8,7 +8,7 @@
  * (`holdSecureScreen`) does not cover.
  */
 import React, {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import {BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent} from 'react-native';
+import {BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewProps} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {
   BottomSheet, Button, Header, ListGroup, ListRow, Scrim, SmoothSurface, TakuText, Toast, blur, overColor, radius, size, space,
@@ -158,8 +158,6 @@ export function OverlayHost({children}: {children: ReactNode}) {
  */
 export function Page({title, children, footer}: {title: string; children: ReactNode; footer?: ReactNode}) {
   const {back, t, depth, scrollMemory, preview} = useSettings();
-  const {colors} = useTakuTheme();
-  const insets = useSafeAreaInsets();
   const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
   // Where this page was when a page opened over it; restored once its content is tall enough again.
   const [target] = useState(() => scrollMemory.get(depth) ?? 0);
@@ -179,20 +177,31 @@ export function Page({title, children, footer}: {title: string; children: ReactN
       else scroller.current?.scrollTo({y: target, animated: false});
     });
   };
-  // The content scrolls under the title row, as on Plugins and Panels: below the row it is sharp, and
-  // from there to the top of the screen it blurs and fades progressively. The title and Back stay sharp above it.
+  return <PageFrame title={title} backLabel={t('back')} onBack={back} preview={preview} footer={footer} scroll={{
+    ref: scroller, scrollEventThrottle: 16, onScroll: saveScroll, onScrollEndDrag: saveScroll, onMomentumScrollEnd: saveScroll,
+    onScrollBeginDrag: () => { restoring.current = false; }, onLayout: restoreScroll, onContentSizeChange: restoreScroll,
+  }}>{children}</PageFrame>;
+}
+
+/**
+ * The frame of every Settings page, for screens outside Settings too (Proactivity): the content scrolls
+ * under the title row, as on Plugins and Panels. Below the row it is sharp, and from there to the top of the
+ * screen it blurs and fades progressively; the title and Back stay sharp above it. The page is clear over
+ * the window's backdrop blur (`useChatBackdrop`); the web catalog ([preview]) has no window, so it keeps the canvas.
+ */
+export function PageFrame({title, backLabel, onBack, preview = false, footer, scroll, children}: {
+  title: string; backLabel: string; onBack: () => void; preview?: boolean; footer?: ReactNode; children: ReactNode;
+  scroll?: Omit<ScrollViewProps, 'children' | 'contentContainerStyle'> & {ref?: React.Ref<React.ComponentRef<typeof ScrollView>>};
+}) {
+  const {colors} = useTakuTheme();
+  const insets = useSafeAreaInsets();
   const [headerHeight, setHeaderHeight] = useState<number>(size.header.height);
   const headerBottom = insets.top + headerHeight;
   return (
-    // Clear over the window's backdrop blur (SettingsApp); the web catalog has no window, so it keeps the canvas.
     <View style={{flex: 1, backgroundColor: preview ? colors.backgrounds.primary : 'transparent'}}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{flex: 1}}>
         <EdgeBlur style={{flex: 1}} topSharp={headerBottom + space.small} topFull={0} sigma={blur.md} fade>
-          <ScrollView ref={scroller} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
-            onScroll={saveScroll} onScrollEndDrag={saveScroll} onMomentumScrollEnd={saveScroll}
-            onScrollBeginDrag={() => { restoring.current = false; }}
-            onLayout={restoreScroll} onContentSizeChange={restoreScroll}
-            scrollIndicatorInsets={{top: headerBottom}}
+          <ScrollView keyboardShouldPersistTaps="handled" scrollIndicatorInsets={{top: headerBottom}} {...scroll}
             contentContainerStyle={{paddingHorizontal: space.standard, paddingTop: headerBottom + space.small,
               paddingBottom: insets.bottom + space.large, gap: space.section}}>
             {children}
@@ -202,7 +211,7 @@ export function Page({title, children, footer}: {title: string; children: ReactN
       </KeyboardAvoidingView>
       <View pointerEvents="box-none" style={{position: 'absolute', top: 0, left: 0, right: 0, paddingTop: insets.top}}
         onLayout={event => setHeaderHeight(event.nativeEvent.layout.height - insets.top)}>
-        <Header title={title} leading={{icon: 'chevronLeft', accessibilityLabel: t('back'), onPress: back}} />
+        <Header title={title} leading={{icon: 'chevronLeft', accessibilityLabel: backLabel, onPress: onBack}} />
       </View>
     </View>
   );
