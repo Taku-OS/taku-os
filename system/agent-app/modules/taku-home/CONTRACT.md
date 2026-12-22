@@ -589,6 +589,12 @@ Review screenshots as well as status and geometry.
 The committed card only moves forward. Work in progress is shown live and is unmistakably
 work in progress (owner's decision of 2026-12-22).
 
+- On `feat/decision-cards`, prepared parts are tried first: counter, timer, checklist, calculation, and readings and lists of
+  the phone. `choice` picks them and `words` fills them in. A request they do not cover goes to the layout author. They have no
+  result on unseen requests. `feed/authors` without `choice` and `words` switches them off. See "Cards made of parts" in
+  [the plan](docs/WEB-CARDS-PLAN.md).
+- `card.parts` (`{asked, words}`) says what such a card was made from. Only the parts author writes it. `feed/write` ignores one that
+  a caller sends and drops the one that was there, because the file is then the caller's own.
 - One author writes the layout, by default GPT-OSS on Cerebras. `feed/authors` is the setting for layout and behavior.
   The first route of a role writes and repairs. The second is asked once after it, if at least 5 s are left, and starts
   from the request. By default that is Gemini Helium for both roles.

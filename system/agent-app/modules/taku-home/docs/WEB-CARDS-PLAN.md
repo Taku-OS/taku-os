@@ -981,7 +981,7 @@ Neither new path was needed in those 20, so both were provoked. With components 
 
 | Source | Gap | Now |
 |---|---|---|
-| `weather.current` | Any text passed. The reader takes coordinates only | Pattern for latitude,longitude, and a description |
+| `weather.current` | Any text passed. The reader takes coordinates only | Pattern for latitude,longitude, and a description. Later replaced by a name, see "Cards made of parts" |
 | `memory.query` | Any text passed. Nine recorded cards made up an ID such as `blood_pressure` | Pattern for the four forms of a memory ID, and a description |
 | `shortcut.result` | Only the length of the ID and of the app was given | Patterns and descriptions |
 | `usage.apps` | None, its pattern existed | Description added |
@@ -994,6 +994,49 @@ Neither new path was needed in those 20, so both were provoked. With components 
 **Failed calls.** `modelCalls` keeps `httpStatus` when a server refused, also for an error inside a 200 reply, and `failure` in words. A rate limit (429) and an outage (5xx, or no status at all) can now be told apart. The tile still says the same for all of them, that the model could not be reached.
 
 **Another author, prepared and not switched.** Muse Ember is chosen with `feed/authors` alone. home.md has the list to paste. The owner stopped the paid runs before it was tried on the emulator, so how its layout fills in while it streams is not measured. The default is unchanged.
+
+### Cards made of parts
+
+Branch `feat/decision-cards`, 22 December 2026. **No result on unseen requests exists for this version.** An earlier prototype outside the repo was right on 12 of 36 requests it had not seen, 15 of 36 with HTML for those it sent back, against 19 of 36 for HTML alone. Those 36 have been looked at since, so they can no longer show whether the version here is better. That report advised keeping calculations on HTML. They are on here for the owner to try, not because a test supports it.
+
+**The route.** A decision model (`choice`) answers questions generated from the parts' declarations and the source directory: which parts, options and sources, and whether they cover the request. A text model (`words`) fills in names, numbers and formulas under a JSON schema. `PartsAuthor` puts the parts together as an ordinary `taku-web-1` file, which passes the same gate and store as any other. Whatever the parts cannot do goes to the HTML author by itself. Code: `H/cards/{Parts,PartKinds,Readings,PartsAuthor}.kt`, `assets/parts/`.
+
+**Rules that hold for every request**
+
+- Parts make a card only when "all wishes covered" is the likeliest of the three answers. If "one wish is not" is likelier, the whole request goes to HTML, so nothing is dropped without a word.
+- A number on the card was said in the request, comes from the phone or a count, or is a listed constant. Digits count wherever they stand. A Chinese numeral counts only where the words model marks it, and a mark that is not in the request letter for letter is void. The value is read from the marked text, not taken from the model. Limit: a Chinese numeral that the model neither marks nor uses is not noticed.
+- A place is found by the source, never by a model. See below.
+- A formula is checked to be arithmetic over known names and becomes a JavaScript function in the card's module. The gate runs it, so a malformed one is refused there.
+- The library's counter tile is not used. It shows three digits and no fractions, and a count has no upper limit.
+- `card.parts` records what a card was made from. Only the parts author's own write can set it. Any other write drops it, and the card is then edited as HTML.
+
+**Where the cut-offs come from.** They were all set by hand on 22 December, for `google/gemini-decision-2` alone. None was measured on a separate set, and they do not carry over to another model.
+
+| Value | Decides | Origin |
+|---|---|---|
+| .5 `LIKELY` | an option, a part that may be left empty, an order | The middle of a yes or no. Never compared with another value |
+| .7 `Choices.SURE` | each of several parts or values | First .9 in the prototype. .7 after a calculation nobody asked for appeared beside a water counter |
+| .8 `Readings.SURE` | a source beside something else | Chosen on 12 requests, together with the wording of the two source questions, and right on those same 12. This is tuning, not a result |
+| .85 `CERTAIN` | a part whose missing words are asked for again | A guess, set when a certain calculation had come back empty |
+| .4 (`COVERED`) | whether the parts cover the request | Removed. It was set so that "可以再延长 5 分钟" passed (.48 for a gap), which is how a likelier gap could get through |
+
+**The listed constants** (`Calculation.FIXED`) were written down from general knowledge, not collected from requests: time (7, 12, 24, 30, 52, 60, 365, 1440, 3600, 86400), powers and sizes (0, 1, 2, 10, 500, 1000, 1024, 10000), temperature (1.8, 32, 273.15), lengths, weights and volumes in their usual roundings, π, and 100 unless something is divided by it. Limit: a round number such as 30, 500 or 1000 can also be a price that a model made up, and is then not caught.
+
+**Weather by name.** `weather.current` takes `name`, as the request says it, and `place`, the same in English with region and country. The source looks `place` up with the geocoding the weather widget uses and takes a result only if its own name accounts for `name`. The first result will not do: for 东京 it is a village in Jiangsu, for "Suzhou" it is 宿州. The value carries the `place` that was found and the card shows that one. On the emulator 39 of 43 names were found and none was wrong. 昆山, 常熟, 吉林 and 北京朝阳区 show no data, because the geocoder has no result there that carries that name. The English names were written by hand, so how well the words model writes them is not measured. Authors can no longer give coordinates. Cards stored with them are still read.
+
+**Names and codes of values** are `title`, `description` and `oneOf` in each source's `valueSchema`. `display` keeps what JSON Schema cannot say: units, scale, how a time is written, order of rows. The HTML author reads the same schema, so its source directory grew from 17.7 to 24.2 thousand characters. The effect on its cards and time is not measured.
+
+**Switching it off** needs no build: `feed/authors` with a list that has no `choice` and no `words`. The command is in home.md.
+
+**Proposed, not built: a look that survives.** Today a wish about the look alone ("背景换成蓝色") is not covered by the parts, so the HTML author rewrites the card and `card.parts` goes for good. Later edits of the numbers are then HTML edits too. Proposal:
+
+1. `card.parts` gets one more field, `look`: CSS and nothing else. `PartsAuthor` writes the document's `css` as its own `parts.css`, then `@layer look { … }`. The order of the layers is declared once, so the look wins without `!important`.
+2. `fits` gets a fourth answer: only the look is to change. Then no part is chosen again. One call to the layout author's model gets the finished HTML and the current look, and returns CSS alone.
+3. The gate checks it as it checks any file. New is only that the look may not hide a control or an output: the gate compares the controls and texts that can be seen before and after. A refused look is repaired like a layout, and then reported as not met. The card stays.
+4. An edit of the content makes the parts again and puts the same `look` over them. Undo covers both, because they are one revision.
+5. A wish for a new element (a picture, another arrangement) still goes to HTML. The door then closes for a reason a person can see.
+
+Open before building: whether a look written for one set of parts still fits after a part is added, and how often requests ask for the look alone. The first needs a check at every size on each content edit. The second needs real requests. It adds no format, because the look is standard CSS in a cascade layer.
 
 ### Stage C · report only
 
