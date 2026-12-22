@@ -120,6 +120,7 @@ internal class WebAuthor(
           result.put("retry",true)
           race(routes.take(1),input+evidence) ?: throw last
         }
+        result.put("behaviorMs",winner.review.opt("behaviorMs"))
         result.put("winner",winner.name).put("layoutMs",winner.layoutMs).put("reviewMs",winner.reviewMs)
         android.util.Log.i("TakuLiveCards","web "+receipt+" winner="+winner.name+" layoutMs="+winner.layoutMs+" reviewMs="+winner.reviewMs)
         val doc = winner.file
@@ -156,8 +157,9 @@ internal class WebAuthor(
           report("attaching","已显示布局，正在连接操作")
           attach()
           ensureActive()
-          web.call("feed/write",JSONObject().put("id",id).put("base",published)
+          val attached = web.call("feed/write",JSONObject().put("id",id).put("base",published)
             .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")),author = receipt,origin = origin)
+          result.put("behaviorMs",attached.opt("behaviorMs"))
         }
         result.put("submittedMs",android.os.SystemClock.elapsedRealtime()-started)
         val unmet = web.get(id)!!.getJSONObject("card").getJSONArray("unmet")

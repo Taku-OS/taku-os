@@ -197,8 +197,9 @@
         let executing = false
         let version = action?.version ?? 0
         const snapshotState = () => ({values:structuredClone(fixtureState),version})
+        let scheduled = false
         const isolated = doc.preview ? {
-          time:{...api.time,schedule:async(key,at)=>({key,at}),cancel:async key=>({key,at:null})},
+          time:{...api.time,schedule:async(key,at)=>{ scheduled=true; return {key,at} },cancel:async key=>({key,at:null})},
           actions:{...api.actions,invoke:async()=>({status:'queued'})}
         } : {}
         await logic.default({...api,...isolated,state:{...api.state,
@@ -217,7 +218,25 @@
         }
         return async () => {
           executing = true
-          for (const name of local) await handlers.get(name)({name,values:snapshotState().values,at:Date.now()})
+          const initialText = root.innerText
+          for (const el of root.querySelectorAll('input[name],textarea[name],select[name]')) {
+            if (el.disabled || el.readOnly) continue
+            if (el.type === 'checkbox') el.checked = !el.checked
+            else if (el.tagName === 'SELECT') el.selectedIndex = 0
+            else if (el.type === 'number' || el.type === 'range') el.value = el.min || '12'
+            else if (el.type === 'text' || el.tagName === 'TEXTAREA') el.value = '6'
+            else if (el.type !== 'radio' || !el.checked) continue
+            fixtureState[el.name] = el.type === 'checkbox' ? el.checked : el.value
+          }
+          for (const fn of changes) await fn(snapshotState())
+          const initialState = stringify(fixtureState)
+          let changed = false
+          for (const name of local) {
+            await handlers.get(name)({name,values:snapshotState().values,at:Date.now()})
+            for (const fn of changes) await fn(snapshotState())
+            changed ||= initialState !== stringify(fixtureState) || initialText !== root.innerText
+          }
+          if (local.length && !changed && !scheduled && !Object.keys(doc.needs).length) throw Error('no change')
         }
       }
       if (doc.localAction) return await runIsolated(doc.localAction)
@@ -247,33 +266,38 @@
         const sample = (name,status,value=null) => observe(name,{
           status,value,observedAt:value ? 1700000000000 : null,source:{id:doc.needs[name].source}
         })
-        for (const [name] of needs) sample(name,'pending')
-        stage = '展示模块的数据绑定'
-        for (const [name] of needs) sample(name,'ok',doc.samples[name][0])
-        for (const [name] of needs) {
-          const [a,b] = doc.samples[name]
-          const outputs = bindings(name)
-          const first = text()
-          const readings = outputs.map(el => el.innerText)
-          if (outputs.some(el => !el.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
-            [a,b].every(value => pointed(el,value) == null || typeof pointed(el,value) === 'object')))
-            return report(name+' 没有可见的标量读数')
-          sample(name,'ok',b)
-          if (outputs.length ? outputs.some((el,i) => pointed(el,a) !== pointed(el,b) && readings[i] === el.innerText) : text() === first) return report(name+' 的测试数据改变后没有可见变化')
-          const second = outputs.map(el => el.innerText)
-          sample(name,'denied')
-          const denied = outputs.map(el => el.innerText)
-          if (denied.some((value,i) => value === readings[i] || value === second[i])) return report(name+' 没有清除读数')
-          const cleared = text()
-          sample(name,'ok',a)
-          if (cleared === text()) return report(name+' 在拒绝授权后仍显示读数')
-          sample(name,'denied')
-          if (text() !== cleared || outputs.some((el,i) => el.innerText !== denied[i])) return report(name+' 在拒绝授权后没有清除旧值')
-          sample(name,'ok',a)
+        async function checkBindings() {
+          for (const [name] of needs) await sample(name,'pending')
+          stage = '展示模块的数据绑定'
+          for (const [name] of needs) await sample(name,'ok',doc.samples[name][0])
+          for (const [name] of needs) {
+            const [a,b] = doc.samples[name]
+            const outputs = bindings(name)
+            const first = text()
+            const readings = outputs.map(el => el.innerText)
+            if (outputs.some(el => !el.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
+              [a,b].every(value => pointed(el,value) == null || typeof pointed(el,value) === 'object')))
+              throw Error(name+' 没有可见的标量读数')
+            await sample(name,'ok',b)
+            if (outputs.length ? outputs.some((el,i) => pointed(el,a) !== pointed(el,b) && readings[i] === el.innerText) : text() === first) throw Error(name+' 的测试数据改变后没有可见变化')
+            const second = outputs.map(el => el.innerText)
+            await sample(name,'denied')
+            const denied = outputs.map(el => el.innerText)
+            if (denied.some((value,i) => value === readings[i] || value === second[i])) throw Error(name+' 没有清除读数')
+            const cleared = text()
+            await sample(name,'ok',a)
+            if (cleared === text()) throw Error(name+' 在拒绝授权后仍显示读数')
+            await sample(name,'denied')
+            if (text() !== cleared || outputs.some((el,i) => el.innerText !== denied[i])) throw Error(name+' 在拒绝授权后没有清除旧值')
+            await sample(name,'ok',a)
+          }
         }
+        try { await checkBindings() }
+        catch (error) { return report(stage+'：'+String(error.message).slice(0,180)) }
         const reuse = Array.isArray(doc.reuseTargets)
         const discard = () => send({event:'review',ok:true,reused:false})
         if (reuse && stringify(targets) !== stringify(doc.reuseTargets)) return discard()
+        const probeStart = performance.now()
         let exercise
         if (doc.script) {
           const original = new Map(controls.map(el=>[el,el.textContent]))
@@ -295,11 +319,21 @@
         const nativeOnly = !before && buttons.length>0 && buttons.every(b=>b.hidden) &&
           !root.querySelector('input:not([type=button]),select,textarea,canvas,progress,taku-widget,taku-workspace') &&
           !Object.keys(doc.needs).length && !doc.script && !doc.presentation
-        if (reuse) {
-          if (!local.length) return discard()
-          try { await exercise() } catch { return discard() }
+        if (exercise) {
+          if (reuse && !local.length) return discard()
+          stage = '连接后的操作检查'
+          try {
+            await Promise.race([
+              (async () => { await exercise(); await checkBindings() })(),
+              new Promise((_,reject) => setTimeout(() => reject(Error('检查超时')),500))
+            ])
+          } catch (error) {
+            if (reuse) return discard()
+            return report('连接后检查失败：'+(error.message === 'no change' ? '操作未产生变化' : String(error.message).slice(0,160)))
+          }
         }
-        send({event:'review',ok:true,text:before.slice(0,800),layout,nativeOnly,targets,reused:reuse})
+        const behaviorMs = exercise ? performance.now()-probeStart : 0
+        send({event:'review',ok:true,behaviorMs,text:before.slice(0,800),layout,nativeOnly,targets,reused:reuse})
         return
       }
       const displayed = new Set()

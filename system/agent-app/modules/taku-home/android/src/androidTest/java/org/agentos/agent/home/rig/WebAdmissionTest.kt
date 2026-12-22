@@ -63,6 +63,10 @@ class WebAdmissionTest {
     reject(counter().put("script",attach+"document.querySelector('button').textContent='x'}"),"按钮文字")
     reject(counter().put("script",attach+"document.body.querySelector('main').append(document.createElement('p'))}"),"原有结构")
     reject(counter().put("script","throw Error()"),"行为模块")
+    reject(counter().put("script",attach+"}"),"未产生变化")
+    reject(counter().put("script","export default function attach(t){t.actions.on('go',()=>{throw Error()})}"),"连接后检查失败")
+    reject(data("","<output name=x data-field=/percent>…</output>").put("script",
+      "export default async function(t){await t.data.watch('x',()=>document.querySelector('output').textContent='stale')}"),"连接后检查失败")
     assertTrue(review(data("","<output name=x data-field=/percent>…</output><output name=x data-field=/charging>…</output>")).getBoolean("ok"))
   }
 
@@ -82,6 +86,6 @@ class WebAdmissionTest {
       } finally { call("remove",JSONObject().put("id",id)) }
     }
     probe("#total",true)
-    probe("#missing",false)
+    probe("button + output",false)
   }
 }

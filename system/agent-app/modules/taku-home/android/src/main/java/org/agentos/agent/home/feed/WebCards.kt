@@ -445,7 +445,7 @@ internal class WebCards(
         val report = admitted ?: preview(doc,existing)
         if (author != null && existing != null && method == "feed/review") {
           val before = existing.getJSONObject("card")
-          val comparable = JSONObject(report.toString()).apply { remove("reused") }
+          val comparable = JSONObject(report.toString()).apply { remove("reused"); remove("behaviorMs") }
           if (same(existing.optJSONObject("review"),comparable) &&
             listOf("needs","actions","presentation","regions").all { same(before.opt(it),doc.opt(it)) } &&
             (report.optBoolean("reused") || same(before.opt("script"),doc.opt("script"))))
@@ -538,6 +538,7 @@ internal class WebCards(
             resumeLocal(id)
             signal(id,rev,JSONObject().put("event","attach").put("script",script))
             return JSONObject().put("id",id).put("revision",rev).put("status","attaching")
+              .put("behaviorMs",review?.opt("behaviorMs"))
           }
           "feed/state" -> return JSONObject().put("state",(old ?: missing()).getJSONObject("state"))
           "feed/write" -> {
@@ -546,6 +547,7 @@ internal class WebCards(
             validate(doc)
             if (old?.optBoolean("removed") == true) throw FeedException("CARD_REMOVED","请先恢复卡片")
             review?.remove("reused")
+            review?.remove("behaviorMs")
             val previous = old?.optJSONObject("card")
             if (previous != null && same(old.optJSONObject("review"),review) &&
               listOf("needs","actions","script","presentation","regions").all { same(previous.opt(it),doc.opt(it)) }) {
