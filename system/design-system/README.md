@@ -64,7 +64,8 @@ and on configuration change, so they switch with the system appearance;
 `TakuTheme.setAppearance(view, DARK)` pins a subtree. Glass is `TakuGlassDrawable(host, preset,
 surface, colors, radiusDp)` as a background or a `TakuGlassView` container; `TakuShapes.fill`
 draws smoothed-corner fills. Dialogs and sheets use the window's dim and, where the device allows
-cross-window blur, real backdrop blur. XML layouts can use the generated
+cross-window blur, real backdrop blur. `TakuBottomSheet` stays above the keyboard, and its content
+scrolls when the room left is too short. XML layouts can use the generated
 resources: `@color/taku_ds_labels_primary` (with `values-night`), `@dimen/taku_ds_space_standard`,
 `@style/TextAppearance.Taku.Body.16`, `@drawable/taku_ic_chevron_right` (tint it).
 

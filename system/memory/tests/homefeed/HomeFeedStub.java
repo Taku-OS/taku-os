@@ -27,6 +27,7 @@ public final class HomeFeedStub extends ContentProvider {
  static final Pattern ID=Pattern.compile("^[A-Za-z0-9._:-]{1,96}$");
  /** The summary the description asks for, in either language (FeedCards.rules / feed_describe_rules). */
  static final Pattern SUMMARY=Pattern.compile("(?:summary 原样写这句：|Write summary exactly as: )(.*?)(?:。只用|\\. Use only)");
+ private volatile java.util.concurrent.CountDownLatch written,ack;
  @Override public boolean onCreate(){return true;}
  @Override public Bundle call(String method,String arg,Bundle extras){
   Bundle out=new Bundle();
@@ -107,12 +108,20 @@ public final class HomeFeedStub extends ContentProvider {
      op="action:"+actionId;detail=new JSONObject().put("values",p.optJSONObject("values")==null?new JSONObject():p.getJSONObject("values")).put("effect",effect);
      result=new JSONObject().put("effect",effect).put("cardId",id).put("actionId",actionId);break;}
     case "feed/ask-taku":{need(cards,id);op="action:ask-taku";detail=new JSONObject().put("effect","ask-taku");result=new JSONObject().put("effect","ask-taku").put("cardId",id);break;}
+    case "feed/pause-reply":{
+     written=new java.util.concurrent.CountDownLatch(1);ack=new java.util.concurrent.CountDownLatch(1);result=new JSONObject();break;}
+    case "feed/await-write":{
+     result=new JSONObject().put("written",written.await(8,java.util.concurrent.TimeUnit.SECONDS));break;}
+    case "feed/release-reply":{ack.countDown();result=new JSONObject();break;}
     case "feed/stub":{sp.edit().putString("mode",p.optString("generate","ok")).commit();result=new JSONObject().put("generate",p.optString("generate","ok"));break;}
     case "feed/stub-prompts":result=new JSONObject().put("prompts",new JSONArray(sp.getString("prompts","[]")));break;
     case "feed/reset":cards=new JSONObject();log=new JSONArray();removed.clear();pins.clear();sp.edit().remove("prompts").remove("mode").commit();origin="agent";op="reset";id="";result=new JSONObject().put("reset",true);break;
     default:throw new Fail("UNKNOWN_METHOD","unknown method "+method);
    }
    if(op!=null)save(sp,cards,removed,pins,entry(log,origin,op,id,detail,method,caller,uid));
+   if(("publish".equals(op)||"generate".equals(op)) && written!=null && written.getCount()>0){
+    written.countDown();ack.await(12,java.util.concurrent.TimeUnit.SECONDS);
+   }
    out.putString("result",new JSONObject().put("ok",true).put("result",result).toString());
   }catch(Fail f){out.putString("result",err(f.code,f.getMessage()));}
   catch(Exception e){out.putString("result",err("INVALID_ARGUMENT",String.valueOf(e.getMessage())));}

@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.agentos.notificationchecks">
+ <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36"/>
+ <application android:allowBackup="false"/>
+ <instrumentation android:name="org.agentos.memory.DeliveryChecks" android:targetPackage="org.agentos.memory"/>
+</manifest>
