@@ -47,6 +47,8 @@ internal class OpenRouterCardModel(
   private val client: OkHttpClient = CLIENT,
   private val url: String = URL,
   private val model: String = MODEL,
+  private val route: LayoutRoute? = null,
+  private val schema: JSONObject? = null,
 ) : CardModel {
   override suspend fun write(instructions: String, prompt: String) = request(instructions, prompt, null)
 
@@ -59,9 +61,18 @@ internal class OpenRouterCardModel(
 
   private suspend fun request(instructions: String, prompt: String, line: (suspend (String) -> Unit)?, stats: JSONObject? = null): String {
     val body = JSONObject().put("stream", line != null).put("model", model).put("temperature", 0.2).put("max_tokens", 6_000)
-      .apply { if (stats != null) put("response_format",JSONObject().put("type","json_object")) }
-      .put("reasoning", JSONObject().put("effort", "low"))
-      .apply { if (model == MODEL) put("provider", JSONObject().put("order", JSONArray(HOSTS))) }
+      .apply { if (stats != null) put("response_format", if (schema == null) JSONObject().put("type","json_object")
+        else JSONObject().put("type","json_schema").put("json_schema",JSONObject()
+          .put("name","Document").put("strict",true).put("schema",schema))) }
+      .put("reasoning", JSONObject().put("effort", route?.effort ?: "low"))
+      .apply {
+        val provider = JSONObject()
+        if (route != null) {
+          route.provider?.let { provider.put("only",JSONArray().put(it)) }
+          if (schema != null) provider.put("require_parameters",true)
+        } else if (model == MODEL) provider.put("order",JSONArray(HOSTS))
+        if (provider.length() > 0) put("provider",provider)
+      }
       .put("messages", JSONArray()
         .put(JSONObject().put("role", "system").put("content", instructions))
         .put(JSONObject().put("role", "user").put("content", prompt)))
@@ -102,7 +113,7 @@ internal class OpenRouterCardModel(
           if (!response.isSuccessful) throw IOException(refusal(response.code, text))
           val answer = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("the draft model answered something unreadable")
           answer.optJSONObject("error")?.let { error -> throw IOException("the draft model failed: " + error.optString("message").take(120)) }
-          stats?.put("model",model)?.put("provider",answer.opt("provider"))
+          stats?.put("model",model)?.put("provider",answer.opt("provider"))?.put("generationId",answer.opt("id"))
           answer.optJSONObject("usage")?.let { usage ->
             stats?.put("completionTokens",usage.opt("completion_tokens"))
               ?.put("reasoningTokens",usage.optJSONObject("completion_tokens_details")?.opt("reasoning_tokens"))

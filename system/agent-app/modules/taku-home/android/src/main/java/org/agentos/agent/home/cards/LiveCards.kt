@@ -32,12 +32,13 @@ internal class LiveCards(
   private val scope: CoroutineScope,
   private val worker: CoroutineDispatcher = Dispatchers.IO,
   private val settleMs: Long = SETTLE_MS,
+  private val webLayouts: () -> List<Pair<String,CardModel>> = { listOf("system" to layoutModel()) },
   private val replay: (String, String, JSONObject, FeedOrigin) -> Unit,
 ) {
   /** What became of a request, in words for whoever asked: the Live model relays them to the user. */
   @Volatile var listener: ((id: String, said: String) -> Unit)? = null
 
-  private val author by lazy { WebAuthor(repo.web,layoutModel,logicModels,scope) { id,text -> listener?.invoke(id,text) } }
+  private val author by lazy { WebAuthor(repo.web,layoutModel,logicModels,scope,webLayouts) { id,text -> listener?.invoke(id,text) } }
 
   fun panel(p: JSONObject,origin: FeedOrigin): JSONObject {
     val verb = p.getString("verb")
@@ -453,6 +454,18 @@ internal class LiveCards(
             kotlinx.coroutines.runBlocking { org.agentos.agent.home.feed.FeedActions.dispatch(app, id, action, values, origin, replaying = true) }
           },
           layoutModel = { org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)?.let(::OpenRouterCardModel) ?: system },
+          webLayouts = {
+            val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)
+            if (key == null) listOf("system" to system)
+            else {
+              val routes = org.agentos.agent.home.assistant.SystemTakuLive.layoutAuthors(app)
+              val schema by lazy { FeedRepository.get(app).web.layoutSchema() }
+              LayoutRoute.parse(routes).map { route ->
+                route.model to OpenRouterCardModel(key,model=route.model,route=route,
+                  schema=if (route.structured) schema else null)
+              }
+            }
+          },
           logicModels = {
             val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)
             listOfNotNull(key?.let { OpenRouterCardModel(it, model = OpenRouterCardModel.HELIUM) }, system)

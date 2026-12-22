@@ -636,3 +636,7 @@ The final rollback drill switched web mode off, verified the same native documen
 ### Authoring experiment after review 3
 
 [Held-out measurements and provider probes](WEB-CARDS-AUTHORING.md) cover structured output, retries, same-model and mixed races, simplified local buttons, attachment and fixture behavior. The independent two-model repeat reached 23/24 on first submission, 24/24 with retry and 23/24 on the behavior probe. This was a benchmark only. The production author and the Pixel are unchanged.
+
+### Candidate C · parallel authors
+
+Home had hard-coded card routes. The web list now lives with the draft credential in TakuLiveSettings. feed/layoutAuthors reads or replaces it, and feed/describe shows the same list. The first entry is the retry route. Cerebras GPT-OSS in JSON mode and Gemini Helium minimal with a directory-derived schema start together. Each must pass the isolated preview before it can win. The parent cancels losing jobs including their OkHttp calls. Only the winner writes a revision, using the preview it already passed. The final transaction rechecks the base and request ID. With no key, Home uses the existing system model. Behavior keeps Helium low with system fallback. Inspect feed/get request.winner, modelCalls, reviewMs and publishedMs. A cancelled response with no usage report has unknown cost. The catalog author retains its route. No button-derived actions ship. Reconsider them only when a coherent source declaration also removes the needs join and improves behavioral correctness.

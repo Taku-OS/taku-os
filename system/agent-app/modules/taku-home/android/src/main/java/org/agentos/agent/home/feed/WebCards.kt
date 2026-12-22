@@ -164,6 +164,8 @@ internal class WebCards(
     else modes.first { it != "read" }
   }
 
+  fun layoutSchema() = org.agentos.agent.home.cards.LayoutRoute.schema(directory.values)
+
   fun sources() = directory.values.joinToString("\n") { spec ->
     JSONObject().put("id",spec.getString("id")).put("title",spec.getString("title"))
       .put("argsSchema",spec.getJSONObject("argsSchema")).put("valueSchema",spec.getJSONObject("valueSchema"))
@@ -419,7 +421,8 @@ internal class WebCards(
     return queue.optJSONObject(0)
   }
 
-  fun call(route: String,p: JSONObject, create: Boolean = false, author: String? = null, origin: FeedOrigin = FeedOrigin.AGENT): JSONObject {
+  fun call(route: String,p: JSONObject, create: Boolean = false, author: String? = null, origin: FeedOrigin = FeedOrigin.AGENT,
+    admitted: JSONObject? = null): JSONObject {
     require(route.startsWith("feed/"))
     val method = if (route == "feed/write" && !p.has("card") && p.has("script")) "attach" else route
     if (!enabled && method != "feed/webMode") throw FeedException("WEB_DISABLED","网页卡片已关闭")
@@ -439,7 +442,15 @@ internal class WebCards(
         validate(doc)
         val existing = p.optString("id").takeIf { it.isNotEmpty() && !create }?.let { get(it) ?: missing() }
         if (existing != null && existing.getString("revision") != p.optString("base")) throw FeedException("CONFLICT","卡片已更改")
-        val report = preview(doc,existing)
+        val report = admitted ?: preview(doc,existing)
+        if (author != null && existing != null && method == "feed/review") {
+          val before = existing.getJSONObject("card")
+          val comparable = JSONObject(report.toString()).apply { remove("reused") }
+          if (same(existing.optJSONObject("review"),comparable) &&
+            listOf("needs","actions","presentation","regions").all { same(before.opt(it),doc.opt(it)) } &&
+            (report.optBoolean("reused") || same(before.opt("script"),doc.opt("script"))))
+            throw FeedException("NO_CHANGE","预览没有可见变化，保留了原版")
+        }
         if (method != "feed/review" && existing != null && needsLogic(doc) && doc.isNull("script")) {
           if (!report.optBoolean("reused")) throw FeedException("REQUIRES_SCRIPT","需要重新连接操作")
           doc.put("script",existing.getJSONObject("card").getString("script"))

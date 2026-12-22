@@ -462,6 +462,11 @@ These are lower bounds on resumed activity across displays. Missing apps may hav
 
 `content call --uri content://org.agentos.agent.home-feed --method feed/webMode --arg '{}'` returns enabled and the stored IDs.
 Use `{"enabled":true}` to show them. False hides web cards and restores the legacy paths without deleting rows.
+Read web layout routes with `feed/layoutAuthors {}` or feed/describe. Replace the entire list with
+`feed/layoutAuthors {"authors":[{"model":"openai/gpt-oss-120b","provider":"cerebras","effort":"low","structured":false},{"model":"google/gemini-helium","effort":"minimal","structured":true}]}`.
+Use `{"authors":null}` to restore defaults. One to three OpenRouter routes, optional provider slug, effort minimal/low/medium/high and a boolean structured flag. Malformed routes return INVALID_ARGUMENT. The next request uses the new list with Taku Live's saved draft credential. Without a key only the system text model is tried. This does not modify system AI routing.
+Check feed/get request.winner, layoutMs, reviewMs, publishedMs and modelCalls for a request in this Home session. A cancelled call missing costUsd has unknown cost. Never infer free cancellation. A rejected layout does not replace a prior card. After both authors fail the first route gets one retry with validation evidence.
+
 In web mode send `feed/write {"placement":"page","open":true,"card":{"format":"taku-web-1","title":"方向","html":"<output name=heading data-field=/degrees>等待读取</output>","css":"output{font-size:48px}","initial":{},"actions":{},"regions":{},"unmet":[],"needs":{"heading":{"source":"sensor.heading"}}}}`.
 Use `feed/get {"id":"ID"}` for revision, state, in-memory native source ledger (sources/last for the persisted observation) and mount timings. `feed/state` returns current values.
 For a mounted Feed card, long-press the card or call `feed/select {"id":"ID","base":"REV","selected":true}`.

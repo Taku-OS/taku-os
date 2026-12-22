@@ -42,6 +42,37 @@ class WebCardsTest {
   private fun mode(enabled: Boolean) = web.call("feed/webMode",JSONObject().put("enabled",enabled))
   @After fun end() { store.close() }
 
+  @Test fun firstAdmittedLayoutCancelsTheOtherAndPublishesOnce() = runTest {
+    val started = CompletableDeferred<Unit>()
+    val cancelled = CompletableDeferred<Unit>()
+    val slow = CardModel { _,_ ->
+      started.complete(Unit)
+      try { kotlinx.coroutines.awaitCancellation() } finally { cancelled.complete(Unit) }
+    }
+    val fast = CardModel { _,_ -> started.await(); doc }
+    val author = WebAuthor(web,{slow},{listOf(CardModel { _,_ -> logic })},backgroundScope,
+      { listOf("slow" to slow,"fast" to fast) }) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.PAGE).getString("id")
+    testScheduler.runCurrent()
+    assertTrue(cancelled.isCompleted)
+    val row = web.call("feed/get",JSONObject().put("id",id))
+    assertEquals("fast",row.getJSONObject("request").getString("winner"))
+    assertFalse(row.getBoolean("canUndo"))
+  }
+
+  @Test fun bothInvalidGetOneRetryAndNoPublication() = runTest {
+    val inputs = mutableListOf<String>()
+    val bad = CardModel { _,input -> inputs.add(input); JSONObject(doc).put("html","bad").toString() }
+    val author = WebAuthor(web,{bad},{emptyList()},backgroundScope,
+      { listOf("a" to bad,"b" to bad) }) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.PAGE).getString("id")
+    testScheduler.runCurrent()
+    assertEquals(3,inputs.size)
+    assertTrue(inputs.last().contains("内容超出卡片宽度"))
+    assertNull(web.get(id))
+    assertEquals("failed",web.call("feed/get",JSONObject().put("id",id)).getString("status"))
+  }
+
   @Test fun correctionAndAttachmentKeepPrivateStateOutOfThePrompt() = runTest {
     val gate = CompletableDeferred<Unit>()
     val prompts = mutableListOf<String>()

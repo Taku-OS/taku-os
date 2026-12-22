@@ -6,6 +6,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runInterruptible
 import org.agentos.agent.home.feed.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,9 +18,10 @@ import java.util.concurrent.ConcurrentHashMap
 /** Model inputs are author instructions and source schemas. Never include observations, runtime state or screenshots. */
 internal class WebAuthor(
   private val web: WebCards,
-  private val fast: () -> CardModel,
+  fast: () -> CardModel,
   private val heavy: () -> List<CardModel>,
   private val scope: CoroutineScope,
+  private val layouts: () -> List<Pair<String,CardModel>> = { listOf("system" to fast()) },
   private val notify: (String,String) -> Unit,
 ) {
   init { web.onReceipt = notify }
@@ -34,6 +38,7 @@ internal class WebAuthor(
     val result = JSONObject().put("id",id).put("requestId",receipt).put("status","accepted")
       .put("created",old == null).put("placement",place)
     web.progress(id,result)
+    val accepted = JSONObject(result.toString())
     jobs.remove(id)?.cancel()
     val job = scope.launch(start = CoroutineStart.LAZY) {
       var published: String? = null
@@ -51,27 +56,73 @@ internal class WebAuthor(
         }
         val input = if (previous == null) prompt else "$prompt\nEdit this author file. Preserve IDs and action names for existing behavior. Give a changed interaction a new action name.\n$previous"
         val instructions = instructions(web)
-        suspend fun generate(model: CardModel,system: String,request: String,stage: String): String {
-          val stats = JSONObject().put("stage",stage)
+        val calls = JSONArray()
+        result.put("modelCalls",calls)
+        suspend fun generate(model: CardModel,system: String,request: String,stage: String,stats: JSONObject = JSONObject()): String {
+          stats.put("stage",stage)
           val start = android.os.SystemClock.elapsedRealtime()
           try { return model.writeJson(system,request,stats) }
+          catch (cancel: CancellationException) { stats.put("cancelled",true); throw cancel }
           finally {
             stats.put("elapsedMs",android.os.SystemClock.elapsedRealtime()-start)
-            val calls = result.optJSONArray("modelCalls") ?: JSONArray()
-            result.put("modelCalls",calls.put(stats))
+            synchronized(calls) { calls.put(stats) }
           }
         }
-        suspend fun layout(request: String): JSONObject {
-          val text = generate(fast(),instructions,request,"layout")
-          ensureActive()
-          try {
-            return parse(text).also {
-              WebCards.validate(it)
-              require(it.isNull("script"))
+        val routes = layouts()
+        data class Candidate(val name: String, val file: JSONObject, val review: JSONObject, val layoutMs: Long, val reviewMs: Long)
+        var evidence = ""
+        var last = FeedException("INVALID_CARD","没有可用的布局模型")
+        fun mutation(doc: JSONObject) = JSONObject().put("id",id).put("placement",place).put("base",base).put("card",doc)
+        suspend fun race(authors: List<Pair<String,CardModel>>,request: String): Candidate? = coroutineScope {
+          val replies = Channel<Candidate?>(authors.size)
+          val runners = authors.map { (name,model) ->
+            launch {
+              var file: JSONObject? = null
+              val stats = JSONObject().put("model",name)
+              val candidate = try {
+                val raw = generate(model,instructions,request,"layout",stats)
+                val generated = android.os.SystemClock.elapsedRealtime()
+                val layout = parse(raw)
+                file = layout
+                if (!layout.isNull("script")) throw FeedException("INVALID_CARD","布局不能包含行为脚本")
+                val review = runInterruptible {
+                  web.call("feed/review",mutation(layout),create=old==null,author=receipt,origin=origin)
+                }
+                Candidate(name,layout,review,generated-started,android.os.SystemClock.elapsedRealtime()-generated)
+              } catch (cancel: CancellationException) { throw cancel }
+              catch (error: Exception) {
+                ensureActive()
+                val failure = error as? FeedException ?: FeedException("INVALID_CARD",
+                  if (error is java.io.IOException) "布局模型请求失败，请检查网络或模型设置" else "布局文件格式有误，请检查字段与控件")
+                if (failure.code !in setOf("INVALID_CARD","NO_CHANGE")) throw failure
+                synchronized(replies) {
+                  last = failure
+                  file?.let { rejected ->
+                    val fragment = rejected.optString("html").take(420)
+                    evidence = "\nReview: "+failure.message+"\n"+fragment+"\nCorrect this file: "+rejected
+                  }
+                }
+                null
+              }
+              replies.trySend(candidate)
             }
-          } catch (_: Exception) { throw FeedException("INVALID_CARD","请检查卡片格式、控件名称与操作类型") }
+          }
+          repeat(runners.size) {
+            val reply = replies.receive()
+            if (reply != null) {
+              runners.forEach { it.cancel() }
+              return@coroutineScope reply
+            }
+          }
+          null
         }
-        var doc = JSONObject()
+        val winner = race(routes,input) ?: run {
+          result.put("retry",true)
+          race(routes.take(1),input+evidence) ?: throw last
+        }
+        result.put("winner",winner.name).put("layoutMs",winner.layoutMs).put("reviewMs",winner.reviewMs)
+        android.util.Log.i("TakuLiveCards","web "+receipt+" winner="+winner.name+" layoutMs="+winner.layoutMs+" reviewMs="+winner.reviewMs)
+        val doc = winner.file
         suspend fun attach() {
           for (model in heavy()) {
             try {
@@ -89,25 +140,14 @@ internal class WebAuthor(
           }
           throw FeedException("ATTACH_FAILED","未能连接操作，请重试")
         }
-        suspend fun publish(request: String): JSONObject {
-          doc = layout(request)
-          result.put("layoutMs",android.os.SystemClock.elapsedRealtime()-started)
-          val mutation = JSONObject().put("id",id).put("placement",place).put("base",base).put("card",doc)
-          fun submit() = web.call("feed/write",mutation,create = old == null,author = receipt,origin = origin)
+        ensureActive()
+        val applied = try {
+          web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin,admitted=winner.review)
+        } catch (e: FeedException) {
+          if (e.code != "REQUIRES_SCRIPT") throw e
+          attach()
           ensureActive()
-          return try { submit() } catch (e: FeedException) {
-            if (e.code != "REQUIRES_SCRIPT") throw e
-            attach()
-            ensureActive()
-            submit()
-          }
-        }
-        val applied = try { publish(input) } catch (invalid: FeedException) {
-          if (invalid.code !in setOf("INVALID_CARD","NO_CHANGE")) throw invalid
-          ensureActive()
-          result.put("retry",true)
-          doc.remove("script")
-          publish("$input\nReview: ${invalid.message}. Correct this file: $doc")
+          web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin)
         }
         result.put("publishedMs",android.os.SystemClock.elapsedRealtime()-started).put("changed",applied.getJSONArray("changed"))
         published = applied.getString("revision")
@@ -132,7 +172,7 @@ internal class WebAuthor(
     jobs[id] = job
     job.invokeOnCompletion { jobs.remove(id,job) }
     job.start()
-    return result
+    return accepted
   }
 
   private fun parse(text: String) = JSONObject(text)
