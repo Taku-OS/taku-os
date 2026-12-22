@@ -294,6 +294,10 @@ class TakuAgentModule : Module() {
     val previous = backdrop
     val activity = if (next == null) null else conversationActivity()
     if (next != null && next === previous && next.activity === activity) return
+    if (next != null && activity != null && previous != null && previous.activity === activity && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      retintBackdrop(previous, next, activity)
+      return
+    }
     backdrop = null
     releaseBackdrop(previous)
     // JS can mount before ReactActivity resumes. Keep the request and attach on foreground;
@@ -335,6 +339,39 @@ class TakuAgentModule : Module() {
     next.listener = listener
     next.windowManager = activity.windowManager
     // Android dispatches the current blur state to a newly registered listener.
+    activity.windowManager.addCrossWindowBlurEnabledListener(listener)
+  }
+
+  /**
+   * A new appearance on the window that already has the backdrop (Light and Dark switched while it
+   * shows): only the blur radius, the tint and the Recents colour change. The blur and dim flags stay
+   * set. Clearing and setting them again in one frame starts the task's dim layer, which carries the
+   * blur, fading out, and the window then showed what lies behind it nearly unblurred under the new tint.
+   */
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun retintBackdrop(previous: Backdrop, next: Backdrop, activity: android.app.Activity) {
+    previous.listener?.let { listener -> previous.windowManager?.removeCrossWindowBlurEnabledListener(listener) }
+    next.originalFlags = previous.originalFlags
+    next.originalDim = previous.originalDim
+    next.activity = activity
+    previous.listener = null
+    previous.windowManager = null
+    previous.activity = null
+    backdrop = next
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      activity.setTaskDescription(
+        android.app.ActivityManager.TaskDescription.Builder().setBackgroundColor(next.fallback or 0xFF000000.toInt()).build(),
+      )
+    }
+    val window = activity.window
+    val radius = (next.sigmaDp * activity.resources.displayMetrics.density / 0.57735).toInt().coerceAtLeast(0)
+    window.attributes = window.attributes.apply { blurBehindRadius = radius }
+    val listener = Consumer<Boolean> { enabled ->
+      if (backdrop !== next || next.activity !== activity) return@Consumer
+      window.setBackgroundDrawable(ColorDrawable(if (enabled) next.tint else next.fallback))
+    }
+    next.listener = listener
+    next.windowManager = activity.windowManager
     activity.windowManager.addCrossWindowBlurEnabledListener(listener)
   }
 
