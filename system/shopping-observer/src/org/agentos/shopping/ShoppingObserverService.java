@@ -31,6 +31,7 @@ import org.json.*;
 public final class ShoppingObserverService extends AccessibilityService {
     private static volatile ShoppingObserverService instance;
     private static volatile String displayStatus = "Enable Live Try-On Observer in accessibility settings";
+    private static final String CHECKING_SELECTION = "live_frame_checking_selection";
     private static final AtomicBoolean MODEL_CALL_ACTIVE = new AtomicBoolean();
     public static boolean connected() { return instance != null && !instance.destroyed; }
     public static String status() { return displayStatus; }
@@ -969,6 +970,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         if (destroyed || liveFrame != session || !session.isActive(now())
                 || !Preferences.enabled(this) || !unlocked()) return;
         decisionBusy = true; phase = selected ? "live_frame_selected_analysis" : "live_frame_analyzing";
+        if (selected) displayStatus = "Matching the selected top…";
         final int x = frame.x, y = frame.y; final long choice = frame.selectionVersion;
         if (selected && frame.prepared != null) {
             decisionBusy = false;
@@ -1090,7 +1092,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         boolean canSelect = recovery == Recovery.PICK && selectable(session);
         boolean selected = capturedOutfit != null && capturedOutfit.selected();
         displayStatus = switch (wait) {
-            case ROOM -> "Checking the LIVE room…";
+            case ROOM -> LiveFrameProgress.ROOM_CHECK_TITLE + "…";
             case MODEL -> "Finishing the previous check…";
             case NONE -> lastLiveFrameFailure;
         };
@@ -1113,11 +1115,13 @@ public final class ShoppingObserverService extends AccessibilityService {
             && read.packageName().equals(session.source().packageName());
     }
     private void continuePickedOutfit(LiveFrameCapturePolicy session, CapturedOutfit frame, long choice, long until) {
-        if (capturedOutfit != frame || frame.selectionVersion != choice || !unlocked()
-                || (liveFrame != session && failedLiveFrame != session) || !selectable(session)) return;
-        if (liveFrame == session && !session.isActive(now()))
+        if (capturedOutfit != frame || frame.selectionVersion != choice
+                || (liveFrame != session && failedLiveFrame != session)) return;
+        if (!unlocked() || !selectable(session)) { cancelLiveFrame(session); return; }
+        LiveFrameContinuity.Result room = liveFrame == session ? observeLiveFrame(session) : LiveFrameContinuity.Result.CANCEL;
+        if (liveFrame == session && now() >= session.deadlineAt())
             failLiveFrame(session, "selection_confirmation_needed", liveFrameFailureText("selection_confirmation_needed"));
-        LiveFrameContinuity.Result room = liveFrame == session ? observeLiveFrame(session) : failedLiveRoom(session);
+        if (failedLiveFrame == session) room = failedLiveRoom(session);
         if (room == LiveFrameContinuity.Result.WAIT && now() < until) {
             main.postDelayed(() -> continuePickedOutfit(session, frame, choice, until), 100); return;
         }
@@ -1159,8 +1163,8 @@ public final class ShoppingObserverService extends AccessibilityService {
         frame.select(x, y); manualPicks++; closeOutfitPicker();
         if (confirmation != null) { confirmation.close(); confirmation = null; }
         if (!ensureLiveProgress(session)) return false;
-        phase = "live_frame_checking_selection"; displayStatus = "Checking the selected top…";
-        liveProgress.show(true);
+        phase = CHECKING_SELECTION; displayStatus = LiveFrameProgress.ROOM_CHECK_TITLE + "…";
+        liveProgress.showCheckingRoom();
         if (liveFrame != session && failedLiveFrame != session) return false;
         continuePickedOutfit(session, frame, frame.selectionVersion, now()+LiveFrameContinuity.MISSING_GRACE_MS);
         return true;
@@ -1263,12 +1267,18 @@ public final class ShoppingObserverService extends AccessibilityService {
         liveFailureExpiresAt = liveAcceptedAt + ObservationPolicy.ACCEPTED_RETRY_TTL_MS;
         if (capturedOutfit != null) liveFailureExpiresAt = Math.min(liveFailureExpiresAt, capturedOutfit.expiresAt);
         if (code.startsWith("source_") || "cancelled".equals(code)) clearCapturedOutfit();
-        phase = "live_frame_failed";
+        boolean checkingSelection = CHECKING_SELECTION.equals(phase) && "selection_confirmation_needed".equals(code);
         finishLiveDiagnostic(session, liveAnalysisStage, code);
         long failedAt = now();
         failureContinuity = new LiveFrameContinuity(session.source(), failedAt, failedAt + LiveFrameCapturePolicy.DEADLINE_MS);
-        displayStatus = lastLiveFrameFailure = message;
+        lastLiveFrameFailure = message;
         recovery = next;
+        if (checkingSelection) {
+            // The selection continuation owns the room check and will ask for consent if verified.
+            if (destroyed || !unlocked() || failedAt >= liveFailureExpiresAt) cancelLiveFrame(session);
+            return;
+        }
+        phase = "live_frame_failed"; displayStatus = message;
         if (destroyed || !unlocked() || failedAt >= liveFailureExpiresAt) { dismissLiveFrameFailure(); return; }
         // The explicit retry below immediately rechecks the page and either waits or starts.
         if (!"manual_retry".equals(code)) renderLiveFailure(session, LiveFrameContinuity.Result.VERIFIED);
@@ -1351,11 +1361,11 @@ public final class ShoppingObserverService extends AccessibilityService {
     }
     private void updateLiveFrameFailure() {
         LiveFrameCapturePolicy session = failedLiveFrame;
-        if (session == null) return;
+        if (session == null || CHECKING_SELECTION.equals(phase)) return;
         LiveFrameContinuity.Result room = failedLiveRoom(session);
         if (failedLiveFrame != session) return;
         if (now() >= liveFailureExpiresAt || room == LiveFrameContinuity.Result.CANCEL) { dismissLiveFrameFailure(); return; }
-        if (!"live_frame_checking_selection".equals(phase)) renderLiveFailure(session, room);
+        renderLiveFailure(session, room);
     }
     private void rejectRetry(String reason) {
         retryState = reason;

@@ -12,12 +12,14 @@ import org.taku.tryon.common.IslandPublisher;
 final class LiveFrameProgress implements AutoCloseable {
     private static final String ID = "live-observer";
     static final String CHANNEL = "live_outfit";
+    static final String ROOM_CHECK_TITLE = "Checking the LIVE room";
+    private static final String ROOM_CHECK_DETAIL = "Keep this LIVE open. You can continue once we verify the room.";
     private final Context context;
     private final IslandPublisher publisher;
     private final LiveFrameProgressHost host;
     private final Runnable cancel;
     private Runnable retry, select;
-    private String failure, callbackKey;
+    private String failure, callbackKey, attemptCancelKey;
     private boolean selected, closed, cancelled;
     private Wait waiting = Wait.NONE;
     private long callbackRevision;
@@ -37,15 +39,16 @@ final class LiveFrameProgress implements AutoCloseable {
             }
         });
     }
-    void showSampling() { working("Finding a clear frame", "Keep the presenter’s top in view."); }
+    void showSampling() { working("Matching…", "Finding a clear frame", "Keep the presenter’s top in view."); }
+    void showCheckingRoom() { working("Checking…", ROOM_CHECK_TITLE, ROOM_CHECK_DETAIL); }
     void show() { show(false); }
     void show(boolean selectedTop) {
-        working("Matching…", selectedTop ? "Finding the selected top." : "Checking the presenter’s top.");
+        working("Matching…", "Matching…", selectedTop ? "Finding the selected top." : "Checking the presenter’s top.");
     }
-    private void working(String title, String body) {
+    private void working(String compact, String title, String body) {
         if (closed || cancelled) return;
         failure = null; retry = select = null;
-        post("Matching…", title, body, true, null,
+        post(compact, title, body, true, null,
             Map.of("cancel", this::requestCancel), List.<String[]>of(new String[]{"cancel", "Cancel"}));
     }
     void showConfirmation(Runnable start) { showConfirmation(start, false); }
@@ -84,8 +87,8 @@ final class LiveFrameProgress implements AutoCloseable {
         boolean again = waiting == Wait.NONE && retry != null;
         String compact, title, body = failure;
         if (waiting == Wait.ROOM) {
-            compact = "Checking…"; title = "Checking the LIVE room";
-            body = "Keep this LIVE open. You can continue once we verify the room.";
+            compact = "Checking…"; title = ROOM_CHECK_TITLE;
+            body = ROOM_CHECK_DETAIL;
         } else if (waiting == Wait.MODEL) {
             compact = "Finishing…"; title = "Finishing the previous check";
             body = "Wait for the current check to end. Nothing will restart automatically.";
@@ -120,12 +123,19 @@ final class LiveFrameProgress implements AutoCloseable {
                 host.show(new LiveFrameProgressHost.Card(compact, title, body, working, hostActions));
                 return;
             }
+            // A button or swipe dispatched by the previous working notification still cancels this attempt.
+            if (working && attemptCancelKey == null)
+                attemptCancelKey = ObserverActions.register(Map.of("cancel", this::requestCancel));
             var guarded = new java.util.HashMap<String, Runnable>();
-            for (String id : callbacks.keySet()) guarded.put(id, () -> dispatch(id, revision));
-            callbackKey = ObserverActions.register(guarded);
+            for (String id : callbacks.keySet()) {
+                if (!working || !"cancel".equals(id)) guarded.put(id, () -> dispatch(id, revision));
+            }
+            if (!guarded.isEmpty()) callbackKey = ObserverActions.register(guarded);
             var actions = new ArrayList<IslandPublisher.Action>();
-            for (String[] label : labels)
-                actions.add(new IslandPublisher.Action(label[0], label[1], ObserverActions.pending(context, callbackKey, label[0])));
+            for (String[] label : labels) {
+                String key = working && "cancel".equals(label[0]) ? attemptCancelKey : callbackKey;
+                actions.add(new IslandPublisher.Action(label[0], label[1], ObserverActions.pending(context, key, label[0])));
+            }
             // Opening settings here would leave the verified LIVE room. Only explicit buttons act.
             // An explicit choice is still part of the bounded LIVE attempt, even when it isn't busy.
             boolean ongoing = working || callbacks.containsKey("try_on") || callbacks.containsKey("select")
@@ -147,14 +157,18 @@ final class LiveFrameProgress implements AutoCloseable {
     private void requestCancel() {
         if (closed || cancelled) return;
         cancelled = true; retry = select = null;
-        callbacks = Map.of(); ObserverActions.clear(callbackKey); callbackKey = null;
+        callbacks = Map.of(); clearCallbacks();
         if (cancel != null) cancel.run();
+    }
+    private void clearCallbacks() {
+        ObserverActions.clear(callbackKey); callbackKey = null;
+        ObserverActions.clear(attemptCancelKey); attemptCancelKey = null;
     }
     int accessibilityWindowId() { return -1; }
     @Override public void close() {
         if (closed) return;
         closed = true; retry = select = null; callbacks = Map.of();
-        ObserverActions.clear(callbackKey); publisher.dismiss(ID);
+        clearCallbacks(); publisher.dismiss(ID);
         if (host != null) host.close();
     }
 }
