@@ -19,3 +19,16 @@ android_library {
     sdk_version: "current",
     min_sdk_version: "33",
 }
+
+// For an app with a WebView: list these in the module's "assets". The page links tokens.css, and the
+// license texts of the fonts and icons land in assets/licenses.
+filegroup {
+    name: "taku-design-system-tokens-css",
+    srcs: ["generated/tokens.css"],
+    path: "generated",
+}
+
+filegroup {
+    name: "taku-design-system-licenses",
+    srcs: ["licenses/*.txt"],
+}

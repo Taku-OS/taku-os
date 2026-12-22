@@ -19,7 +19,6 @@ import android.os.ParcelFileDescriptor;
 import android.provider.Settings;
 import android.text.InputType;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
@@ -46,6 +45,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.agentos.ai.AiClient;
 import org.agentos.ai.NotebookSocialSource;
+import org.agentos.design.TakuTheme;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -132,7 +132,6 @@ public final class NotebookLibraryActivity extends Activity {
         }
 
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        getWindow().setNavigationBarContrastEnforced(false);
         web = new WebView(this);
         web.setSaveEnabled(false);
         web.setVerticalScrollBarEnabled(false);
@@ -240,13 +239,9 @@ public final class NotebookLibraryActivity extends Activity {
     }
 
     private void applyAppearance() {
-        String theme = NotebookAppearance.effectiveTheme(this);
-        boolean dark = "dark".equals(theme);
-        int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-        getWindow().getInsetsController().setSystemBarsAppearance(dark ? 0 : lightBars, lightBars);
-        web.setBackgroundColor(dark ? 0xff101114 : 0xffc6d9f0);
-        evaluate("theme(" + JSONObject.quote(theme) + ")", null);
+        NotebookAppearance.applyToWindow(this);
+        web.setBackgroundColor(TakuTheme.colors(NotebookAppearance.themed(this)).backgroundsCanvas);
+        evaluate("theme(" + JSONObject.quote(NotebookAppearance.effectiveTheme(this)) + ")", null);
         publishSettings();
     }
 
