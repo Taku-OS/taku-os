@@ -251,7 +251,13 @@ public final class CallTryOnService extends Service {
         try {
             window=new ShoppingPreviewWindow(this,new ShoppingPreviewWindow.Actions(){
                 public void cameraReady(){if(!terminating.get()&&bridge==null)startVideo();}
-                public void resultReady(){if(!terminating.get()){resultShown=true;state="running";detail="Live try-on";publish();}}
+                public void resultReady() {
+                    if (terminating.get() || resultShown) return;
+                    resultShown = true;
+                    state = "running";
+                    detail = "Live try-on";
+                    publish();
+                }
                 public void failed(String message){finish("failed","Camera preview is unavailable. Close other camera apps and try again.","camera_stopped");}
                 public void presentationFailed(String code){CallTryOnService.this.presentationFailed(code);}
                 public void close(){finish("stopped","Try-on stopped.","user_stop");}
@@ -283,7 +289,7 @@ public final class CallTryOnService extends Service {
                 String prompt = request.matteLiveReference() ? TikTokOutfitPrompt.LIVE_XMAX
                         : prompt(request.preparedTikTokOutfit() ? TryOnController.OUTFIT : request.mode, request.prompt);
                 CallTryOnRtc.Listener listener=new CallTryOnRtc.Listener(){
-                    public void onState(String value){main.post(()->{if(!terminating.get()&&run==revision){state=value;detail="Preparing try-on video…";publish();}});}
+                    public void onState(String value){main.post(()->{if(!terminating.get()&&!resultShown&&run==revision){state=value;detail="Preparing try-on video…";publish();}});}
                     public void onRemoteFrame(byte[] jpeg,int width,int height){
                         LocalShoppingFrameBridge b=bridge;CallTryOnBridge.Frame frame=identity;
                         if(terminating.get()||b==null||frame==null)return;
@@ -404,8 +410,12 @@ public final class CallTryOnService extends Service {
         String statusDetail=cleanupNeedsRetry&&!active
                 ? detail+"\nCloud cleanup is pending. Retrying automatically. Tap Stop to retry now."
                 : detail;
-        last=new Snapshot(state,statusDetail,code,active,remaining,inputs,outputs,window==null?"closed":window.presentation());
-        if(window!=null&&active)window.render(last);
+        String presentation = active && window != null ? window.presentation() : "closed";
+        Snapshot previous = last;
+        last = new Snapshot(state, statusDetail, code, active, remaining, inputs, outputs, presentation);
+        // Window chrome only consumes the countdown and state. Frame counters remain live in status.
+        if (window != null && active && (!previous.active || previous.remainingSeconds != remaining
+                || !previous.state.equals(state) || !previous.presentation.equals(presentation))) window.render(last);
         if(journal!=null&&active)journal.progress("preview",state,inputs,outputs,0);
         if(active&&foregroundStarted&&!detail.equals(notifiedDetail)) {
             NotificationManager manager=getSystemService(NotificationManager.class);

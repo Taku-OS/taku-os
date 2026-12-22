@@ -34,7 +34,7 @@ for source in (root/'app/src').rglob('*.java'):
         assert source.name=='DirectLiveTryOnActivity.java',source
     assert 'SystemIslandHost' not in text,source
 activity=(root/'app/src/org/taku/tryon/realtime/TryOnActivity.java').read_text()
-assert 'this instanceof TryOnRetryActivity&&"retry".equals' in activity
+assert 'this instanceof TryOnRetryActivity && "retry".equals' in activity
 assert 'DictationSettingsActivity' not in activity or 'SPEECH_SETTINGS_ACTIVITY' in activity
 assert 'saveVoiceSetting("enabled"' in activity and 'saveVoiceSetting("voiceOnly"' in activity
 gateway=(root/'app/src/org/taku/tryon/realtime/LegacyCosplayGateway.java').read_text()
