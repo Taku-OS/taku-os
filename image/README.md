@@ -96,7 +96,18 @@ The shared debug product builds the platform-signed `TakuSurf` APK and `TakuSurf
 For standalone emulator verification, run `bash system/taku-surf/build.sh` with Android SDK 37.0, JDK 17 or newer, and the Kotlin toolchain. The development APK is `system/taku-surf/out/TakuSurf.apk`. Installing websites into Home also requires the matching signed Home APK. See the [preinstalled Surf commands](../system/assistant/assets/skills/taku-open-access/SKILL.md#taku-surf) for device and Agent operations.
 
 
-Boot animation: `taku-core.mk` sets `TARGET_BOOTANIMATION` to the prebuilt [bootanimation/bootanimation.zip](bootanimation/bootanimation.zip). The pinned `vendor/lineage` passes it to the `lineage_bootanimation.prebuilt_file` Soong config, so `gen-bootanimation.zip` copies this file instead of rendering the Lineage animation. It installs at `/product/media/bootanimation.zip`, and `bootanimation-dark.zip` is a symlink to it. The animation shows the Logo Kit mark (cream flag, ember dot), small and centred on black (about 188 px wide). The whole mark fades in over 1.2 s, holds still until boot completes, then fades out over 1.0 s; both fades ease in and out. The fade-out is a final `c` part with rendered frames rather than the linear built-in `f` fade. [bootanimation/generate.py](bootanimation/generate.py) renders it reproducibly (Pillow); rerun it after changing the design and commit both files. Lineage's genrule copies the file by path and does not track its contents, so an incremental build keeps the old copy: delete `out/soong/.intermediates/vendor/lineage/bootanimation/` before rebuilding.
+For boot animation, `taku-core.mk` sets `TARGET_BOOTANIMATION` to [bootanimation/bootanimation.zip](bootanimation/bootanimation.zip).
+The pinned `vendor/lineage` passes the file to the `lineage_bootanimation.prebuilt_file` Soong config.
+It installs at `/product/media/bootanimation.zip`, with `bootanimation-dark.zip` symlinked to it.
+The eyes fade in over 1.2 seconds at 60 fps and hold the opening pose of Taku Setup on a dark background
+until Android dismisses the boot surface. The trimmed frames stay centred in a 400 × 400 pixel canvas.
+When checking this transition on an emulator, leave boot animation enabled.
+
+Regenerate with `python3 image/bootanimation/generate.py` and check the archive using
+`python3 -B image/bootanimation/test_bootanimation.py`. Both commands use the Python standard library.
+Commit the generator and archive together. Lineage's genrule copies by path and may reuse a stale
+`out/soong/.intermediates/vendor/lineage/bootanimation/` on incremental builds. Invalidate that
+intermediate before rebuilding a changed archive.
 
 Default navigation is gesture navigation (the single horizontal gesture bar in Figma 1-6): `taku-core.mk` sets `ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural`. OverlayManager enables it at boot only when the navigation-bar category has no enabled overlay. Fresh flashes and OTA devices without a manually selected mode therefore switch; three-button navigation selected in Settings is preserved. Development devices that previously selected three buttons can switch with `adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural`. [verify-artifacts.py](verify-artifacts.py) requires gesture navigation in product properties and both `NavigationBarModeGesturalOverlay` and `TakuGestureOverlay` in the image. This proves artifact contents only; actual navigation mode still needs device verification with the next complete build.
 

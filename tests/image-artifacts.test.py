@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Package contract tests, not simulated phone acceptance."""
-import hashlib,io,json,pathlib,struct,subprocess,sys,tempfile,unittest,warnings,zipfile
+import hashlib,io,json,pathlib,runpy,struct,subprocess,sys,tempfile,unittest,warnings,zipfile
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tests'))
 import apk_signing_fixture
 BUILD_NUMBER='20261020010000'
 BUILD_TIMESTAMP='1792458000'
+PLATFORM_APKS = ('TakuAssistant', 'TakuSetupWizard', 'TakuNotebook', 'TakuClock', 'TakuMusic', 'TakuGestureOverlay')
+WIZARD_APK = 'SYSTEM_EXT/priv-app/TakuSetupWizard/TakuSetupWizard.apk'
+WIZARD_POLICY = 'SYSTEM_EXT/etc/permissions/TakuSetupWizard.xml'
+BOOT_ANIMATION = 'PRODUCT/media/bootanimation.zip'
+BOOT_SOURCE = 'image/bootanimation/bootanimation.zip'
 # Pixel products retain a stock fingerprint independently of our build number.
 BUILD_FINGERPRINT='google/tokay/tokay:17/CP2A.260805.005/stock-id:user/release-keys'
 # Public AOSP test certificate, not a private key. Its DER fingerprint is fixed.
@@ -63,7 +68,7 @@ class ArtifactBoundary(unittest.TestCase):
             z.writestr('VENDOR/build.prop','ro.product.vendor.device='+(vendor_device or device)+'\n')
             z.writestr('META/misc_info.txt','ab_update=true\ndefault_system_dev_certificate=build/make/target/product/security/testkey\navb_enable=true\navb_vbmeta_algorithm=SHA256_RSA4096\n'+misc_info_extra)
             z.writestr('META/ab_partitions.txt','boot\nsystem\nsystem_ext\nproduct\nvendor\n')
-            z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in ('TakuAssistant','TakuNotebook','TakuClock','TakuMusic','TakuGestureOverlay')))
+            z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in PLATFORM_APKS))
             if certificate is not None:
                 memory=io.BytesIO()
                 with zipfile.ZipFile(memory,'w') as nested:nested.writestr('testkey.x509.pem',certificate)
@@ -107,6 +112,12 @@ class ArtifactBoundary(unittest.TestCase):
                 z.writestr('SYSTEM_EXT/'+name, b'2'*64 if name == 'etc/taku-acp/modules.sha256' else b'contract fixture only')
             for entry_path,entry_data in (extra_entries or {}).items():
                 z.writestr(entry_path,entry_data)
+            if omit != WIZARD_APK:
+                z.writestr(WIZARD_APK, b'wizard fixture')
+            if omit != WIZARD_POLICY:
+                z.writestr(WIZARD_POLICY, b'<permissions/>')
+            if omit != BOOT_ANIMATION:
+                z.writestr(BOOT_ANIMATION, (ROOT / BOOT_SOURCE).read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
             if omit!=assistant_permissions:
                 z.writestr(assistant_permissions,(ROOT/'system/assistant/default-permissions.xml').read_bytes())
@@ -120,7 +131,7 @@ class ArtifactBoundary(unittest.TestCase):
                 z.writestr('SYSTEM_EXT/etc/resolv.conf','nameserver 127.0.0.1\n')
             if google:z.writestr('PRODUCT/priv-app/NexusLauncher/NexusLauncher.apk',b'forbidden package fixture')
         # Core platform modules share the image platform key (image/core/core-artifacts.json).
-        platform_signers={name:AOSP_TEST_CERTIFICATE for name in ('TakuAssistant','TakuNotebook','TakuClock','TakuMusic','TakuGestureOverlay')}
+        platform_signers={name:AOSP_TEST_CERTIFICATE for name in PLATFORM_APKS}
         platform_signers.update(signers or {})
         apk_signing_fixture.sign_archive_apks(folder/'target.zip',platform_signers)
         with zipfile.ZipFile(product/'test-ota.zip','w') as z:
@@ -248,6 +259,62 @@ class ArtifactBoundary(unittest.TestCase):
                 self.assertNotEqual(result.returncode,0)
                 self.assertIn('Missing Taku integration: '+entry,result.stderr)
                 self.assertFalse((results/'baseline-receipt.json').exists())
+
+    def test_boot_animation_must_match_the_build_input(self):
+        raw = (ROOT / BOOT_SOURCE).read_bytes()
+        for entries, message in [
+            ({'PRODUCT/media/bootanimation-dark.zip': raw}, 'Missing Taku integration: '),
+            ({BOOT_ANIMATION: raw[:-1] + bytes([raw[-1] ^ 1])}, 'Boot animation differs from build input: '),
+        ]:
+            with self.subTest(message=message):
+                result, results = self.invoke(omit=BOOT_ANIMATION, extra_entries=entries)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message + BOOT_ANIMATION, result.stderr)
+                self.assertFalse((results / 'baseline-receipt.json').exists())
+
+    def test_boot_animation_uses_the_frozen_snapshot_and_product_layout(self):
+        core = runpy.run_path(str(ROOT / 'image/core/verify-core-artifacts.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            manifest = root / 'input-manifest.json'
+            manifest.write_text(json.dumps({'files': []}))
+            tree = core['ProductTree'](root)
+            core['verify_bootanimation'](tree, set(tree.namelist()), root)
+            payload = b'previous snapshot animation'
+            manifest.write_text(json.dumps({'files': [
+                {'path': BOOT_SOURCE, 'sha256': hashlib.sha256(payload).hexdigest()}]}))
+            for layout in ('product', 'system/product'):
+                with self.subTest(layout=layout):
+                    product = root / layout.replace('/', '-')
+                    animation = product / layout / 'media/bootanimation.zip'
+                    animation.parent.mkdir(parents=True)
+                    animation.write_bytes(payload)
+                    tree = core['ProductTree'](product, merged_system=layout.startswith('system/'))
+                    core['verify_bootanimation'](tree, set(tree.namelist()), root)
+                    animation.write_bytes(b'stale')
+                    with self.assertRaisesRegex(core['CoreViolation'], 'Boot animation differs'):
+                        core['verify_bootanimation'](tree, set(tree.namelist()), root)
+
+    def test_setup_wizard_requires_platform_signature_and_policy(self):
+        for entry in (WIZARD_APK, WIZARD_POLICY):
+            with self.subTest(entry=entry):
+                result, _ = self.invoke(omit=entry)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Missing Taku integration: ' + entry, result.stderr)
+        result, _ = self.invoke(signers={'TakuSetupWizard': apk_signing_fixture.OTHER_CERTIFICATE})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Core platform modules are signed by different keys', result.stderr)
+
+    def test_setup_wizard_replaces_lineage_and_provision_but_allows_google_frp(self):
+        for entry in ('SYSTEM_EXT/priv-app/LineageSetupWizard/LineageSetupWizard.apk',
+                      'SYSTEM_EXT/priv-app/SdkSetup/SdkSetup.apk',
+                      'SYSTEM/priv-app/Provision/Provision.apk'):
+            with self.subTest(entry=entry):
+                result, _ = self.invoke(extra_entries={entry: b'old wizard'})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Overridden APK still installed: ' + entry.rsplit('/', 1)[-1], result.stderr)
+        result, _ = self.invoke(extra_entries={'SYSTEM_EXT/priv-app/SetupWizard/SetupWizard.apk': b'google'})
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_declared_new_home_cannot_be_omitted_from_the_rom(self):
         product,results=self.fixture()
