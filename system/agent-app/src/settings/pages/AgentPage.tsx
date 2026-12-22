@@ -17,10 +17,10 @@ type Sheet = {kind: 'runtime'} | {kind: 'assistant'} | {kind: 'assistantModel'; 
 type Catalog = {models: {model: string; displayName?: string}[]};
 
 /**
- * Models: which agent runtime runs the assistant and which model it uses, the model group of each
- * feature, and which Taku features may use AI. Group editing and routing are in Developer.
+ * Agent: the runtime (harness) that runs the assistant and the model it uses, the model group each
+ * feature uses, and which Taku features may use AI. Group editing and routing are in Developer.
  */
-export function ModelsPage() {
+export function AgentPage() {
   const {t, call, push, toast, system, refreshSystem, preview} = useSettings();
   // Photos in cards (`taku_card_image_fetch`): whether Interactive cards may fetch a public photo from its page.
   const [cardPhotos, setCardPhotos] = useState(() => preview || readCardImageFetch());
@@ -135,15 +135,15 @@ export function ModelsPage() {
     onSelect: () => void run(() => withUndo('bindSystemAi', {scene, group: group.id})),
   }));
 
-  return <Page title={t('models')}>
-    <NotedGroup title={t('groupAgent')} note={t('mainAssistantNote')}>
+  return <Page title={t('agent')}>
+    <NotedGroup note={t('agentSwitchNote')}>
       {runtimes.value ? <ListRow label={t('agentRuntime')} note={t('agentRuntimeNote')} value={active?.name} disabled={busy}
         onPress={() => setSheet({kind: 'runtime'})} /> : <SkeletonRow note />}
-      <ListRow label={t('mainAssistant')} value={magpieMissing ? undefined : assistantValue ?? t('notSet')} disabled={busy}
+      <ListRow label={t('agentModel')} value={magpieMissing ? undefined : assistantValue ?? t('notSet')} disabled={busy}
         status={magpieMissing ? {tone: 'error', label: t('groupUnavailable')} : undefined}
         onPress={() => setSheet({kind: 'assistant'})} />
     </NotedGroup>
-    <ListGroup title={t('groupFeatures')}>
+    <ListGroup title={t('groupFeatureModels')}>
       {featureScenes.map(scene => {
         const view = bindingView(system, scene, t);
         return <ListRow key={scene} label={sceneName(scene, t) ?? scene} value={view.unavailable ? undefined : view.value}
@@ -171,12 +171,12 @@ export function ModelsPage() {
     <ListGroup>
       <ListRow label={t('advancedRouting')} onPress={() => push({name: 'routing'})} />
     </ListGroup>
-    <SelectSheet visible={sheet?.kind === 'runtime'} title={t('agentRuntime')} note={t('mainAssistantNote')} options={runtimeOptions}
+    <SelectSheet visible={sheet?.kind === 'runtime'} title={t('agentRuntime')} note={t('agentSwitchNote')} options={runtimeOptions}
       onClose={() => setSheet(null)} />
     <SelectSheet visible={sheet?.kind === 'assistant'} title={t('assistantConnection')}
       note={magpieMissing ? t('selectedUnavailable') : t('assistantConnectionNote')} options={assistantOptions} onClose={() => setSheet(null)} />
     <SelectSheet visible={sheet?.kind === 'assistantModel'} title={sheet?.kind === 'assistantModel' ? t('assistantModelTitle', {connection: viaName(sheet.via)}) : ''}
-      note={t('mainAssistantNote')} options={sheet?.kind === 'assistantModel' ? modelOptions(sheet.via) : []}
+      note={t('agentSwitchNote')} options={sheet?.kind === 'assistantModel' ? modelOptions(sheet.via) : []}
       empty={sheet?.kind === 'assistantModel' && sheet.via === 'magpie' ? t('noMagpieModels') : t('noModelsYet')} onClose={() => setSheet(null)} />
     <SelectSheet visible={sheet?.kind === 'scene'} title={sheet?.kind === 'scene' ? sceneName(sheet.scene, t) ?? sheet.scene : ''}
       options={sheet?.kind === 'scene' ? sceneOptions(sheet.scene) : []} empty={t('noCompatibleGroups')} onClose={() => setSheet(null)} />

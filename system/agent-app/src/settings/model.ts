@@ -346,7 +346,7 @@ export function settingsScrollPosition(y: number, height: number, viewport: numb
 
 /** Deep-link sections (`/system-ai?section=…`, kept for native callers) and the page each opens. */
 const sectionPages: Record<string, PageRef> = {
-  taku: {name: 'account'}, account: {name: 'account'}, connection: {name: 'models'}, usage: {name: 'usage'}, jev: {name: 'developer'},
+  taku: {name: 'account'}, account: {name: 'account'}, connection: {name: 'agent'}, usage: {name: 'usage'}, jev: {name: 'developer'},
   routing: {name: 'routing'}, voice: {name: 'voice'}, 'voice-input': {name: 'voiceInput'}, reading: {name: 'reading'},
   'video-translation': {name: 'translation', params: {page: 'video'}}, 'call-translation': {name: 'translation', params: {page: 'call'}},
   'audio-status': {name: 'audioStatus'}, keyboard: {name: 'keyboard'}, 'app-access': {name: 'appAccess'}, workspaces: {name: 'workspaces'},

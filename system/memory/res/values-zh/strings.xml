@@ -294,8 +294,8 @@
  <string name="organize_model_recommended">推荐：图谱和用户卡用较强的模型，看板用较快的模型</string>
  <string name="organize_model_system">与「设置 › 模型」一致（记忆）</string>
  <string name="organize_model_recommended_detail">推荐（%1$s / %2$s）</string>
- <string name="organize_model_system_detail">与「模型」一致（%1$s）</string>
- <string name="organize_model_system_unavailable">与「模型」一致（%1$s · 需要 Magpie 连接）</string>
+ <string name="organize_model_system_detail">与「功能模型」一致（%1$s）</string>
+ <string name="organize_model_system_unavailable">与「功能模型」一致（%1$s · 需要 Magpie 连接）</string>
  <string name="organize_model_system_needs_magpie">需要先在「设置 › 模型」中配置 Magpie 连接和记忆模型组</string>
  <string name="last_organize">最近一次：%1$s · %2$s · %3$s</string>
  <string name="token_count">约 %1$s 万 token</string>

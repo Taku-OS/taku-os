@@ -1,7 +1,7 @@
 /**
  * Settings › Keyboard writes, kept apart from the page so each failure order can be tested. The keyboard's
  * settings owner is `content://org.agentos.inputmethod.ai-replies`; the keyboard's AI access is
- * Models › AI access › Keyboard (`manageSystemAi setApp ime`).
+ * Agent › AI access › Keyboard (`manageSystemAi setApp ime`).
  */
 export type KeyboardOwners<T> = {
   keyboard: (request: Record<string, unknown>) => Promise<T>;

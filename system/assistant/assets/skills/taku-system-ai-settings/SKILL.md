@@ -7,7 +7,7 @@ description: Inspect and update Taku AI model routing and Taku Audio voice setti
 
 Settings in Taku Agent (`/system-ai`, the sidebar gear; the only settings screen) and Android content
 calls use the same backend settings owners. Settings home has the Taku account card, then **Taku**
-(`setSystemAi` master switch), **Intelligence** (Models; Voice and Keyboard are Settings pages over Taku
+(`setSystemAi` master switch), **Intelligence** (Agent: the runtime that runs the assistant, its model and the feature models; Voice and Keyboard are Settings pages over Taku
 Audio's and the keyboard's own settings owners, see `voice.md`; Memory opens the Memory app), **Access** (App access `/app-permissions`, assistant screenshots
 `setAssistScreenshots`, Proactivity), **Activity** (Usage = `readLimits` and
 `readAccount`, Workspaces `/workspaces`, Recent calls = `readSystemAi.usage`), **Appearance** (Theme =
@@ -15,14 +15,14 @@ Audio's and the keyboard's own settings owners, see `voice.md`; Memory opens the
 providers, gateway status, model groups and scenes, Jev, runtime bridges, Codex plugins, MCP, skills).
 Open Connector and Plugins directly from the Taku Agent sidebar.
 Turning Taku off greys the rows that depend on it; their values are kept.
-Direct sections are `/system-ai?section=connection` (Models), `account`, `usage`, `jev` (Developer),
+Direct sections are `/system-ai?section=connection` (Agent), `account`, `usage`, `jev` (Developer),
 `routing` (hand-edited model groups and scene bindings), `voice`, `voice-input`, `reading`,
 `video-translation`, `call-translation`, `audio-status`, `keyboard`, `app-access` and `workspaces`. A link
-to a Settings that is already open replaces its pages with the link's. Models › AI access lists `apps`
+to a Settings that is already open replaces its pages with the link's. Agent › AI access lists `apps`
 (`setApp`), with Photos in cards under Interactive cards (`settings --user 0 get|put secure
 taku_card_image_fetch`, `0` off, `1` or unset on).
 
-Models › Main assistant is chosen in two steps, the connection and then its model. With Codex:
+Agent › Runtime picks the runtime (`runtime/select`). Agent › Model is chosen in two steps, the connection and then its model. With Codex:
 ChatGPT (`selectConnection` `mode:"openai"`, then `setAssistantModel` for the model new conversations
 use; `composer/options/read` `{"threadId":""}` lists ChatGPT's catalog while ChatGPT is the connection),
 Gemini (`accounts/agyUse` `{"model":"<id>"}`) or a Magpie model (`selectConnection` `mode:"magpie"`).
@@ -279,7 +279,7 @@ content call --uri content://org.agentos.inputmethod.ai-replies --method setting
 content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"setApp","package":"com.whatsapp","allowed":false}'
 ```
 
-`read` returns `enabled`, `model` (`""` follows Models › Keyboard replies, the `ime.vision` scene),
+`read` returns `enabled`, `model` (`""` follows Agent › Feature models › Keyboard replies, the `ime.vision` scene),
 `apps` (allowed packages; none by default), `candidates` (launchable apps), `models` (image models
 from Taku's reply service) and `sceneGroup`. `configure` takes any of `enabled`, `model` and `apps`
 (installed packages only, `APP_NOT_FOUND` otherwise; `apps` replaces the whole list) and replies with a

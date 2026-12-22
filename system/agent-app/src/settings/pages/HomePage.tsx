@@ -108,7 +108,7 @@ export function HomePage() {
         disabled={busy} onValueChange={value => mutate('setSystemAi', {enabled: value})} />
     </ListGroup>
     <ListGroup title={t('groupIntelligence')}>
-      <ListRow label={t('models')} value={activeRuntime?.name} disabled={!enabled} onPress={() => push({name: 'models'})} />
+      <ListRow label={t('agent')} value={activeRuntime?.name} disabled={!enabled} onPress={() => push({name: 'agent'})} />
       <ListRow type="external" label={t('memory')} value={memoryApp ? (memoryApp.enabled ? t('on') : t('off')) : undefined}
         disabled={!enabled} onPress={() => openFeature('memory')} />
       <ListRow label={t('voice')} disabled={!enabled || !system.audioAvailable} onPress={() => push({name: 'voice'})} />

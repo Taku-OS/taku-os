@@ -14,7 +14,7 @@ const signInHosts = ['claude.ai', 'console.anthropic.com', 'platform.claude.com'
 /**
  * One agent runtime's sign-in: Codex signs in with ChatGPT; Claude Code, DSH and other runtimes
  * with their own subscription or an API key. Whether the runtime uses this or a Magpie model is
- * chosen in Models › Main assistant.
+ * chosen in Agent › Model.
  */
 export function RuntimePage({params}: {params: Record<string, string>}) {
   const id = params.id ?? CODEX;
@@ -138,7 +138,7 @@ function RuntimeAccountGroups({runtime, onChanged}: {runtime: AgentRuntime; onCh
     {account.configured || subscription.connected || account.keyMasked ? <ListGroup>
       <ListRow type="destructive" label={t('signOut')} disabled={busy} onPress={signOut} />
     </ListGroup> : null}
-    <Note>{t('runtimeChooseInModels')}</Note>
+    <Note>{t('runtimeChooseInAgent')}</Note>
   </>;
 }
 

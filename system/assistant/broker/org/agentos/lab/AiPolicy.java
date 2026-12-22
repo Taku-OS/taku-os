@@ -37,6 +37,6 @@ final class AiPolicy {
   if(id.isBlank()||id.length()>512)throw new IllegalArgumentException("Select an available model");
   for(int i=0;i<catalog.length();i++){JSONObject m=catalog.getJSONObject(i);if(m.getString("id").equals(id)){
    if((m.optString("kind").equals("decision")&&!decision)||!(image?m.optBoolean("imageInput"):m.optBoolean("textInput")))throw new IllegalArgumentException("The model does not support the required input capability");return m;
-  }}throw new IllegalArgumentException("This model is no longer available. Select another in Settings › Models");
+  }}throw new IllegalArgumentException("This model is no longer available. Select another in Settings › Agent");
  }
 }

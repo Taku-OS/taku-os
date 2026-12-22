@@ -287,7 +287,7 @@ internal object ComposerOptions {
     }
 
     /**
-     * Sets the ChatGPT model new conversations use (Settings › Models › Main assistant), the
+     * Sets the ChatGPT model new conversations use (Settings › Agent › Model), the
      * composer's default that a conversation's own choice overrides; null follows the runtime
      * default. ChatGPT must be the connection. Returns the connection with its `defaultModel`.
      */

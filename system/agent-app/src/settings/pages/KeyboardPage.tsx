@@ -7,7 +7,7 @@ import {NotedGroup, Page, SelectSheet, useOperation, useSettings} from '../kit';
 /** The Taku keyboard's reply-suggestion settings (`content://org.agentos.inputmethod.ai-replies` `settings`). */
 export type KeyboardState = {
   enabled: boolean;
-  /** An image model id, or "" for the Models › Keyboard replies group. */
+  /** An image model id, or "" for the Agent › Feature models › Keyboard replies group. */
   model: string;
   apps: string[];
   candidates: {package: string; label: string}[];
@@ -66,7 +66,7 @@ export function KeyboardPage() {
     }
   });
   const configure = (fields: Partial<Pick<KeyboardState, 'model'>>) => write(() => owners.keyboard({action: 'configure', ...fields}));
-  // One switch: turning suggestions on also lets the keyboard use AI (Models › AI access › Keyboard).
+  // One switch: turning suggestions on also lets the keyboard use AI (Agent › AI access › Keyboard).
   const imeBlocked = system?.apps.some(app => app.id === 'ime' && !app.enabled) ?? false;
   const allowed = new Set(state.apps);
   const search = query.trim().toLowerCase();

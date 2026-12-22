@@ -25,7 +25,7 @@ import type {Language} from '../i18n';
 import type {SettingsText, SettingsTextKey} from '../i18n/settings';
 import {settingsScrollPosition, type SystemAiState} from './model';
 
-export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'models' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge'
+export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'agent' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge'
   | 'voice' | 'voiceInput' | 'translation' | 'reading' | 'audioStatus' | 'keyboard' | 'appAccess' | 'appDetail' | 'workspaces' | 'workspace';
 export type PageRef = {name: PageName; params?: Record<string, string>};
 export type Gateway = <T = Record<string, unknown>>(action: AgentAction, params?: Record<string, unknown>) => Promise<T>;

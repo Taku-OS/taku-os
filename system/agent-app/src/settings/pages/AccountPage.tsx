@@ -9,7 +9,7 @@ import {runtimeStatus, type RuntimeList} from '../model';
 
 /**
  * Account: the Taku account first, then how each agent runtime and model service signs in, then
- * saved API keys. Which runtime and model the assistant uses is chosen in Models.
+ * saved API keys. Which runtime and model the assistant uses is chosen in Agent.
  */
 export function AccountPage({params}: {params: Record<string, string>}) {
   const {t, accountText, call, push, back, refreshSystem} = useSettings();
@@ -25,7 +25,7 @@ export function AccountPage({params}: {params: Record<string, string>}) {
     {voiceFirst ? <AudioKeys /> : null}
     <TakuCreditsAccount fromConnectors={fromConnectors} onChanged={refreshSystem} onSignedIn={() => { if (fromConnectors) back(); }} />
     <ProfileName />
-    <NotedGroup title={t('groupRuntimes')} note={t('runtimeChooseInModels')}>
+    <NotedGroup title={t('groupRuntimes')} note={t('runtimeChooseInAgent')}>
       {runtimes.value ? runtimes.value.runtimes.filter(runtime => runtime.builtIn !== false || runtime.id === 'codex').map(runtime => {
         const status = runtimeStatus(runtime, t);
         return <ListRow key={runtime.id} label={runtime.name || runtime.id} status={{tone: status.tone, label: status.label}}
