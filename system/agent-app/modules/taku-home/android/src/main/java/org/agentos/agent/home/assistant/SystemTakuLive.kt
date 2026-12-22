@@ -96,6 +96,8 @@ internal object SystemTakuLive {
   /** A read must not create the host: it owns the account store. */
   private fun settings(context: Context): TakuLiveSettings = TakuLiveHost.current?.settings ?: TakuLiveSettings(context)
 
+  fun saveDraftKey(context: Context, key: String?) = settings(context).setDraftKey(key)
+
   fun layoutAuthors(context: Context, change: JSONObject? = null): JSONArray {
     val settings = settings(context)
     if (change != null && change.has("authors")) {

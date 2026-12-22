@@ -25,9 +25,17 @@ public final class CardService extends Service {
     private final Map<IBinder,Page> pages = new HashMap<>();
     private final Messenger service = new Messenger(new Handler(Looper.getMainLooper(), this::receive));
 
+    // This instance has never loaded authored code. Discard it when the request goes away.
+    private WebView spare;
+    private Context window(int id) {
+        Display display = getSystemService(DisplayManager.class).getDisplay(id);
+        return createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION,null);
+    }
+
     @Override public IBinder onBind(Intent intent) { return service.getBinder(); }
     @Override public void onDestroy() {
         for (Page page : new ArrayList<>(pages.values())) page.close();
+        if (spare != null) spare.destroy();
         super.onDestroy();
     }
     private boolean receive(Message m) {
@@ -37,6 +45,16 @@ public final class CardService extends Service {
         IBinder key = m.replyTo.getBinder();
         Page page = pages.get(key);
         try {
+            if (m.what == WARM) {
+                if (spare == null && pages.size() < 5) {
+                    WebView blank = new WebView(window(0));
+                    spare = blank;
+                    main.postDelayed(() -> {
+                        if (spare == blank) { spare = null; blank.destroy(); }
+                    }, 8000);
+                }
+                return true;
+            }
             if ((m.what == MOUNT || m.what == PREVIEW || m.what == LOCAL_ACTION) && page == null && pages.size() < 5) {
                 page = new Page(m.replyTo);
                 pages.put(key,page);
@@ -83,6 +101,8 @@ public final class CardService extends Service {
         WebView view;
         WebMessagePort port;
         volatile boolean closed;
+        final long created = SystemClock.elapsedRealtime();
+        long constructed, loaded;
         long rateWindow;
         int messages;
         volatile String behavior;
@@ -124,14 +144,17 @@ public final class CardService extends Service {
         void create(Message m) throws Exception {
             JSONObject doc = new JSONObject(m.getData().getString("json"));
             behavior = doc.isNull("script") ? null : doc.optString("script");
-            Display display = getSystemService(DisplayManager.class).getDisplay(m.getData().getInt("display"));
-            Context context = createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION,null);
+            Context context = window(m.getData().getInt("display"));
             doc.put("preview",m.what == PREVIEW);
             doc.remove("localAction");
             if (m.what == LOCAL_ACTION)
                 doc.put("localAction",new JSONObject(m.getData().getString("localAction")));
-            if (m.what == MOUNT) host = new SurfaceControlViewHost(context,display,m.getData().getBinder("token"));
-            view = new WebView(context);
+            if (m.what == MOUNT) host = new SurfaceControlViewHost(context,context.getDisplay(),m.getData().getBinder("token"));
+            if (m.what == PREVIEW && spare != null) {
+                view = spare;
+                spare = null;
+            } else view = new WebView(context);
+            constructed = SystemClock.elapsedRealtime();
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) throw new IOException("Mute unavailable");
             WebViewCompat.setAudioMuted(view,true);
             WebSettings s = view.getSettings();
@@ -179,6 +202,7 @@ public final class CardService extends Service {
                 }
                 @Override public void onPageFinished(WebView v,String url) {
                     if (closed || port != null || !url.equals(origin+"/index.html")) return;
+                    loaded = SystemClock.elapsedRealtime();
                     WebMessagePort[] channel = view.createWebMessageChannel();
                     port = channel[0];
                     port.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
@@ -197,6 +221,10 @@ public final class CardService extends Service {
                             String event;
                             try { event = new JSONObject(data).optString("event"); }
                             catch (org.json.JSONException malformed) { return; }
+                            if ("review".equals(event) || "ready".equals(event)) {
+                                android.util.Log.i("CardSurface",event+" createMs="+(constructed-created)+
+                                    " loadMs="+(loaded-constructed)+" bootstrapMs="+(now-loaded));
+                            }
                             if (host != null && ("ready".equals(event) || "frame".equals(event) || "attached".equals(event))) {
                                 view.postVisualStateCallback(now,new WebView.VisualStateCallback() {
                                     @Override public void onComplete(long ignored) {

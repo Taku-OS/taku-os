@@ -57,6 +57,11 @@ class HomeFeedProvider : ContentProvider() {
             .also { o -> repo.live(card.id)?.let { o.put("live", it.describe()) } }
         }
         "feed/layoutAuthors" -> JSONObject().put("authors",org.agentos.agent.home.assistant.SystemTakuLive.layoutAuthors(ctx,p))
+          .put("draftKeySaved",org.agentos.agent.home.assistant.SystemTakuLive.draftKey(ctx) != null)
+        "feed/clearDraftKey" -> {
+          org.agentos.agent.home.assistant.SystemTakuLive.saveDraftKey(ctx,null)
+          JSONObject().put("draftKeySaved",false)
+        }
         "feed/describe" -> JSONObject().put("catalog", "taku-feed-1").put("webEnabled",repo.web.enabled).put("webFormat","taku-web-1")
           .apply {
             if (repo.web.enabled) {
@@ -143,6 +148,21 @@ class HomeFeedProvider : ContentProvider() {
     }
     val identity = Binder.clearCallingIdentity()
     try {
+      // Credentials travel on the trusted caller's pipe, never in an Intent, URI or process arguments.
+      if (uri.path == "/draft-key" && mode in setOf("w","wt")) {
+        val (reader,writer) = ParcelFileDescriptor.createReliablePipe()
+        Thread {
+          try {
+            ParcelFileDescriptor.AutoCloseInputStream(reader).use { input ->
+              val bytes = input.readNBytes(515)
+              try {
+                if (bytes.size < 515) org.agentos.agent.home.assistant.SystemTakuLive.saveDraftKey(appCtx,bytes.toString(Charsets.UTF_8))
+              } finally { bytes.fill(0) }
+            }
+          } catch (_: Exception) { reader.close() }
+        }.start()
+        return writer
+      }
       if (mode != "r") throw FeedException("INVALID_ARGUMENT", "Feed events are read-only")
       val request = FeedEventRequest.parse(uri.toString())
       val ctx = context ?: throw FeedException("UNAVAILABLE", "provider not attached")

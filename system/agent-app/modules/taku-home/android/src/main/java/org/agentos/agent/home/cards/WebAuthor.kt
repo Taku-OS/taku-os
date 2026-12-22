@@ -116,9 +116,11 @@ internal class WebAuthor(
           }
           null
         }
-        val winner = race(routes,input) ?: run {
-          result.put("retry",true)
-          race(routes.take(1),input+evidence) ?: throw last
+        val winner = web.warmPreview().use {
+          race(routes,input) ?: run {
+            result.put("retry",true)
+            race(routes.take(1),input+evidence) ?: throw last
+          }
         }
         result.put("behaviorMs",winner.review.opt("behaviorMs"))
         result.put("winner",winner.name).put("layoutMs",winner.layoutMs).put("reviewMs",winner.reviewMs)

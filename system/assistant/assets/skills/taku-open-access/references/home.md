@@ -462,6 +462,10 @@ These are lower bounds on resumed activity across displays. Missing apps may hav
 
 `content call --uri content://org.agentos.agent.home-feed --method feed/webMode --arg '{}'` returns enabled and the stored IDs.
 Use `{"enabled":true}` to show them. False hides web cards and restores the legacy paths without deleting rows.
+Trusted callers can provision the same draft credential as the Taku Live settings screen through
+`content write --uri content://org.agentos.agent.home-feed/draft-key` with the raw key on stdin only.
+Use 8–512 printable ASCII characters. Invalid input leaves the prior credential unchanged. The write is asynchronous.
+Verify draftKeySaved with feed/layoutAuthors. feed/clearDraftKey removes it. There is no readback of the credential.
 Read web layout routes with `feed/layoutAuthors {}` or feed/describe. Replace the entire list with
 `feed/layoutAuthors {"authors":[{"model":"openai/gpt-oss-120b","provider":"cerebras","effort":"low","structured":false},{"model":"google/gemini-helium","effort":"minimal","structured":true}]}`.
 Use `{"authors":null}` to restore defaults. One to three OpenRouter routes, optional provider slug, effort minimal/low/medium/high and a boolean structured flag. Malformed routes return INVALID_ARGUMENT. The next request uses the new list with Taku Live's saved draft credential. Without a key only the system text model is tried. This does not modify system AI routing.

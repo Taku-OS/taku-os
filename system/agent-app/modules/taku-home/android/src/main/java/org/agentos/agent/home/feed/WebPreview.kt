@@ -21,9 +21,28 @@ internal object WebPreview {
       cert.chunked(2).map { it.toInt(16).toByte() }.toByteArray(),PackageManager.CERT_INPUT_SHA256)
   }
 
+  /** Only the cold blank view may be reused. Fixture realms never receive a real port. */
+  fun warm(context: Context): AutoCloseable? {
+    if (!trusted(context)) return null
+    val connection = object : ServiceConnection {
+      override fun onServiceConnected(name: ComponentName,binder: IBinder) {
+        val request = Message.obtain().apply {
+          what = WARM
+          replyTo = Messenger(Handler(Looper.getMainLooper()))
+        }
+        runCatching { Messenger(binder).send(request) }
+      }
+      override fun onServiceDisconnected(name: ComponentName) = Unit
+    }
+    val intent = Intent().setClassName(PACKAGE,"$PACKAGE.CardService")
+    return if (context.bindService(intent,connection,Context.BIND_AUTO_CREATE))
+      AutoCloseable { context.unbindService(connection) } else null
+  }
+
   fun review(context: Context, document: JSONObject, action: JSONObject? = null): JSONObject {
     if (Looper.myLooper() == Looper.getMainLooper()) throw FeedException("BUSY","请稍后重试")
     if (!trusted(context)) throw FeedException("UNAVAILABLE","无法验证渲染服务")
+    val started = SystemClock.elapsedRealtime()
     val uid = context.packageManager.getApplicationInfo(PACKAGE,0).uid
     val result = CompletableFuture<JSONObject>()
     val sink = Messenger(Handler(Looper.getMainLooper()) { message ->
@@ -34,16 +53,19 @@ internal object WebPreview {
       }
       true
     })
+    val encoded = document.toString()
     val connection = object : ServiceConnection {
-      var channel: Messenger? = null
+      @Volatile var connected = 0L
+      @Volatile var channel: Messenger? = null
       override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+        connected = SystemClock.elapsedRealtime()
         val messenger = Messenger(binder)
         channel = messenger
         val message = Message.obtain().apply {
           what = if (action == null) PREVIEW else LOCAL_ACTION
           if (action != null) data.putString("localAction",action.toString())
           replyTo = sink
-          data.putString("json",document.toString())
+          data.putString("json",encoded)
         }
         try { messenger.send(message) } catch (e: RemoteException) { result.completeExceptionally(e) }
       }
@@ -55,6 +77,8 @@ internal object WebPreview {
     if (!context.bindService(intent,connection,Context.BIND_AUTO_CREATE)) throw FeedException("UNAVAILABLE","无法启动预览")
     try {
       val report = result.get(4,TimeUnit.SECONDS)
+      android.util.Log.i("TakuLiveCards","preview bindMs="+(connection.connected-started)+
+        " renderMs="+(SystemClock.elapsedRealtime()-connection.connected)+" behaviorMs="+report.optDouble("behaviorMs",0.0))
       if (!report.getBoolean("ok")) throw FeedException("INVALID_CARD", report.getString("reason"))
       return report
     } catch (failure: FeedException) { throw failure }

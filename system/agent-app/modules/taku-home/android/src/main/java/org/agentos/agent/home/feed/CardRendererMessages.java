@@ -10,4 +10,5 @@ public final class CardRendererMessages {
     public static final int PREVIEW = 6;
     public static final int TOUCH = 7;
     public static final int LOCAL_ACTION = 8;
+    public static final int WARM = 9;
 }

@@ -164,6 +164,8 @@ internal class WebCards(
     else modes.first { it != "read" }
   }
 
+  fun warmPreview() = runCatching { WebPreview.warm(context) }.getOrNull()
+
   fun layoutSchema() = org.agentos.agent.home.cards.LayoutRoute.schema(directory.values)
 
   fun sources() = directory.values.joinToString("\n") { spec ->
