@@ -62,7 +62,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import org.agentos.agent.home.feed.CardSize
@@ -372,11 +371,7 @@ fun CardBody(card: FeedCard, pool: ReactCardPool, modifier: Modifier = Modifier)
     BasicText(card.summary, style = type.bodyMd, modifier = modifier.fillMaxWidth())
     return
   }
-  AndroidView(
-    factory = { pool.acquire(card.id) ?: android.widget.Space(it) },
-    onRelease = { pool.release(card.id) },
-    modifier = modifier.fillMaxSize(),
-  )
+  CardContent({ pool.acquire(card.id) ?: android.widget.Space(it) }, { pool.release(card.id) }, modifier.fillMaxSize())
 }
 
 private const val ESTIMATE = 180f

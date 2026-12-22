@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.*
 import org.agentos.agent.home.feed.CardDraft
 import org.agentos.agent.home.feed.CardSize
@@ -64,20 +63,17 @@ private fun CommittedCard(card: FeedCard, controller: HomeController, modifier: 
   var height by rememberSaveable(card.id, card.json.getString("revision"), size) {
     mutableIntStateOf(if (!doc.has("size")) doc.optInt("height",360).coerceIn(160,720) else fitting(card.json.optInt("contentHeight",240)))
   }
-  // A pressed card holds the focus. Removing it with the focus still inside leaves Compose placing a node that is gone,
-  // which ends Home, so the card that is replaced gives the focus up before the next one takes its place.
-  val shown = remember(card.id) { arrayOfNulls<View>(1) }
   key(card.id, card.json.getString("revision"), size, colors.canvas) {
     val context = LocalContext.current
-    val view = remember(context) { shown[0]?.clearFocus(); WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) { if (doc.has("size") && !size.square) height = fitting(it) }.also { shown[0] = it } }
+    val view = remember(context) { WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) { if (doc.has("size") && !size.square) height = fitting(it) } }
     Column(if (size.square) modifier.fillMaxSize() else modifier.fillMaxWidth()) {
       if (card.json.optBoolean("nativeOnly")) {
         Box {
-          AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = Modifier.matchParentSize())
+          CardContent({ view }, { view.stop() }, Modifier.matchParentSize())
           Column { view.Chrome() }
         }
       } else {
-        AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = if (size.square) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(height.dp))
+        CardContent({ view }, { view.stop() }, if (size.square) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(height.dp))
         if (view.ownsPadding) Column(Modifier.padding(start=CardSize.PADDING.dp,end=CardSize.PADDING.dp,bottom=if (view.chrome) CardSize.PADDING.dp else 0.dp)) { view.Chrome() }
         else view.Chrome()
       }
@@ -104,7 +100,7 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, live: LiveS
     if (draft != null) key(draft) {
       val context = LocalContext.current
       val view = remember(context) { WebDraftView(context,draft,{ controller.repo.web.sized(card.id,it) },{ drawn = true }) { height = fitting(it) } }
-      AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = Modifier.matchParentSize().layout { measurable, room ->
+      CardContent({ view }, { view.stop() }, Modifier.matchParentSize().layout { measurable, room ->
         val more = inset.roundToPx()*2
         val placed = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(room.maxWidth+more,room.maxHeight+more))
         // Beside the card, where the frame clips it, until there is a picture: the committed card stays visible and

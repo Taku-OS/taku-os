@@ -54,7 +54,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import kotlin.math.roundToInt
 
 /**
@@ -146,7 +145,7 @@ private fun PinnedCardPreview(card: FeedCard, controller: HomeController) {
       .padding(pad),
   ) {
     if (controller.pool.host != null) {
-      AndroidView(factory = { controller.pool.acquire(card.id) ?: android.widget.Space(it) }, onRelease = { controller.pool.release(card.id) }, modifier = Modifier.fillMaxSize())
+      CardContent({ controller.pool.acquire(card.id) ?: android.widget.Space(it) }, { controller.pool.release(card.id) }, Modifier.fillMaxSize())
     } else BasicText(card.summary, style = TakuTheme.type.bodyMd)
   }
 }
