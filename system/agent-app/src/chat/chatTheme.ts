@@ -115,10 +115,12 @@ export function applyChatAppearance(next: ChatAppearance): void {
   for (const listener of listeners) listener();
 }
 
-function subscribe(listener: () => void): () => void {
+/** Calls [listener] after every appearance change (for state outside React, such as the window backdrop). */
+export function subscribeChatAppearance(listener: () => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
+const subscribe = subscribeChatAppearance;
 
 /** The active appearance; re-renders the caller when it changes. */
 export const useChatAppearance = (): ChatAppearance => useSyncExternalStore(subscribe, getChatAppearance);
