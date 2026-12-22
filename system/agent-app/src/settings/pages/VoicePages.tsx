@@ -4,6 +4,7 @@ import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {hasSettingsText, type SettingsText, type SettingsTextKey} from '../../i18n/settings';
 import {Note, NotedGroup, Page, SelectSheet, useOperation, useSettings, type SelectOption} from '../kit';
 import {useGatewayRead} from '../hooks';
+import {createReadQueue, type ReadQueue} from '../readQueue';
 import {readingLanguages} from '../model';
 
 /** Taku Audio's settings snapshot (`settings {action:"read"}`), the fields Settings shows. */
@@ -36,26 +37,38 @@ export function label(t: SettingsText, key: string, fallback: string): string {
 }
 
 /** Taku Audio's settings for one page: read on open and on return, changed one request at a time. */
-export function useAudio() {
+export function useAudio(followWake = false) {
   const {device, t, toast} = useSettings();
   const [snapshot, setSnapshot] = useState<AudioSnapshot | null>(null);
   const [failed, setFailed] = useState(false);
   const mounted = useRef(true);
   const {busy, run} = useOperation();
-  const read = useCallback(() => {
-    void device.audio<AudioSnapshot>({action: 'read'}).then(next => { if (mounted.current) { setSnapshot(next); setFailed(false); } },
-      () => { if (mounted.current) setFailed(true); });
-  }, [device]);
+  const queue = useRef<ReadQueue | null>(null);
+  const read = useCallback(() => { void queue.current?.read(); }, []);
   useEffect(() => {
     mounted.current = true;
-    // Reads Taku Audio's settings owner (an external system) when the page opens and on return.
+    const reads = createReadQueue(() => device.audio<AudioSnapshot>({action: 'read'}), outcome => {
+      if ('value' in outcome) { setSnapshot(outcome.value); setFailed(false); }
+      else setFailed(true);
+    });
+    queue.current = reads;
     read();
     const subscription = AppState.addEventListener('change', state => { if (state === 'active') read(); });
-    return () => { mounted.current = false; subscription.remove(); };
-  }, [read]);
+    // The wake notification and Agent can change this page's controls without a foreground transition.
+    const timer = followWake ? setInterval(() => {
+      if (AppState.currentState === 'active') void reads.poll();
+    }, 3000) : undefined;
+    return () => {
+      mounted.current = false;
+      queue.current = null;
+      reads.invalidate();
+      subscription.remove();
+      if (timer !== undefined) clearInterval(timer);
+    };
+  }, [device, followWake, read]);
   const apply = (request: Record<string, unknown>, done?: string) => void run(async () => {
     const next = await device.audio<AudioSnapshot>(request);
-    if (mounted.current) setSnapshot(next);
+    if (mounted.current) { queue.current?.invalidate(); setSnapshot(next); setFailed(false); }
     if (done) toast(done);
   }, problem => audioFailure(problem, t));
   return {snapshot, failed, busy, apply, read, setSnapshot};
@@ -80,7 +93,7 @@ function liveKey(snapshot: AudioSnapshot, id: string): boolean {
  */
 export function VoicePage() {
   const {t, push, device, toast} = useSettings();
-  const {snapshot, failed, busy, apply, read} = useAudio();
+  const {snapshot, failed, busy, apply, read} = useAudio(true);
   const [sheet, setSheet] = useState<'live' | 'model' | null>(null);
   const [permissions, setPermissions] = useState(device.permissions);
   useEffect(() => {

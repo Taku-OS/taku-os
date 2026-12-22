@@ -29,7 +29,8 @@ index 1ca2f82..3ce375d 100644
 -import org.json.JSONObject
 +import android.os.Bundle
 +import android.widget.Toast
- 
+-
++
 +/**
 + * Reply suggestions are set in Taku Agent: Settings › Keyboard (TAKU-581). This entry keeps its
 + * name for links from the keyboard and other apps and forwards there; [AiRepliesSettingsProvider]
