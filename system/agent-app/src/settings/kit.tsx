@@ -17,7 +17,7 @@ import {
 import {EdgeBlur} from '../native/EdgeBlur';
 import type {AgentAction} from '../native/agent';
 import {holdSecureScreen} from '../native/agent';
-import {newSecretFieldId, SecretField, type SecretFieldHandle} from '../native/SecretField';
+import {newSecretFieldId, SavedKeyView, SecretField, type SecretFieldHandle} from '../native/SecretField';
 import type {DeviceGateway} from '../native/deviceSettings';
 import type {AppPermissionsRepository} from '../model/appPermissions';
 import type {AccountText} from '../i18n/accounts';
@@ -25,7 +25,7 @@ import type {Language} from '../i18n';
 import type {SettingsText, SettingsTextKey} from '../i18n/settings';
 import {settingsScrollPosition, type SystemAiState} from './model';
 
-export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'agent' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge'
+export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'agent' | 'model' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge'
   | 'voice' | 'voiceInput' | 'translation' | 'reading' | 'audioStatus' | 'keyboard' | 'appAccess' | 'appDetail' | 'workspaces' | 'workspace';
 export type PageRef = {name: PageName; params?: Record<string, string>};
 export type Gateway = <T = Record<string, unknown>>(action: AgentAction, params?: Record<string, unknown>) => Promise<T>;
@@ -295,15 +295,14 @@ export function confirm(overlay: Overlay, t: SettingsText, options: {title: stri
 /** How a saved key shows while hidden: dots only, never any of its characters. */
 export const HIDDEN_KEY = '••••••••';
 
-/**
- * A saved key (Settings rows show it only as [HIDDEN_KEY]): the one thing to do is delete it, and a new key
- * is added afterwards. The dialog shows the key as dots; the eye shows what its owner reads back, the
- * masked form ([masked], its last characters), since full keys never leave their settings owners.
- */
-export function SavedKeyDialog({title, message, masked, confirmLabel, onDelete}: {
-  title: string; message?: string; masked: string | null; confirmLabel: string; onDelete: () => void;
+type SavedKeySource = {provider: 'fal' | 'gemini' | 'moss'; masked: string | null}
+  | {provider: 'openrouter'; id: string; ref: string; masked: string};
+
+/** Hiding the key unmounts the protected native view and clears its buffer. */
+export function SavedKeyDialog({title, message, source, confirmLabel, onDelete}: {
+  title: string; message?: string; source: SavedKeySource; confirmLabel: string; onDelete: () => void;
 }) {
-  const {t} = useSettings();
+  const {t, toast, preview} = useSettings();
   const {colors} = useTakuTheme();
   const overlay = useOverlay();
   const [shown, setShown] = useState(false);
@@ -312,9 +311,14 @@ export function SavedKeyDialog({title, message, masked, confirmLabel, onDelete}:
     onCancel={overlay.dismiss} onConfirm={() => { overlay.dismiss(); onDelete(); }}>
     <View style={{height: size.field.height, borderRadius: radius.full, backgroundColor: colors.fills.controlBackground,
       paddingHorizontal: space.standard, flexDirection: 'row', alignItems: 'center', gap: space.small}}>
-      <TakuText variant="body/16-24" color={shown ? 'primary' : 'secondary'} numberOfLines={1} style={{flex: 1}}
-        accessibilityLabel={shown && masked ? masked : t('keyHidden')}>{shown && masked ? masked : HIDDEN_KEY}</TakuText>
-      {masked ? <Pressable onPress={() => setShown(!shown)} hitSlop={16} accessibilityRole="button"
+      {shown && SavedKeyView && !preview ? <SavedKeyView style={{flex: 1, height: size.field.height}}
+        source={JSON.stringify({op: 'displaySavedKey', ...source})} textColor={colors.labels.solid}
+        onConceal={({nativeEvent}) => {
+          setShown(false);
+          if (nativeEvent.failed) toast(t('keyDisplayFailed'), 'error');
+        }} /> : <TakuText variant="body/16-24" color="secondary" numberOfLines={1} style={{flex: 1}}
+          accessibilityLabel={t('keyHidden')}>{HIDDEN_KEY}</TakuText>}
+      {source.masked && SavedKeyView && !preview ? <Pressable onPress={() => setShown(value => !value)} hitSlop={16} accessibilityRole="button"
         accessibilityLabel={t(shown ? 'hideKey' : 'showKey')}>
         <TakuIcon name={shown ? 'eyeOn' : 'eyeOff'} size={size.field.icon} color={colors.icons.primary} />
       </Pressable> : null}

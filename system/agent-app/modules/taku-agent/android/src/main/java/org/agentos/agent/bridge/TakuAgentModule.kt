@@ -294,6 +294,10 @@ class TakuAgentModule : Module() {
     val previous = backdrop
     val activity = if (next == null) null else conversationActivity()
     if (next != null && next === previous && next.activity === activity) return
+    if (next != null && activity != null && previous != null && previous.activity === activity && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      retintBackdrop(previous, next, activity)
+      return
+    }
     backdrop = null
     releaseBackdrop(previous)
     // JS can mount before ReactActivity resumes. Keep the request and attach on foreground;
@@ -302,21 +306,12 @@ class TakuAgentModule : Module() {
     if (next == null || activity == null) return
     val window = activity.window
     next.activity = activity
-    // Recents draws this translucent window's snapshot over the task's background colour, which
-    // the theme leaves at the dark #121212 even in light mode. Use the appearance's opaque
-    // fallback instead: the stored card then looks like the chat without blur (#308).
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      activity.setTaskDescription(
-        android.app.ActivityManager.TaskDescription.Builder().setBackgroundColor(next.fallback or 0xFF000000.toInt()).build(),
-      )
-    }
+    showRecentsColor(next, activity)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
       window.setBackgroundDrawable(ColorDrawable(next.fallback))
       return
     }
-    // Figma blur R is a Gaussian of σ = R/2; SurfaceFlinger's blur radius r gives σ ≈ 0.57735 r.
-    val sigmaPx = next.sigmaDp * activity.resources.displayMetrics.density
-    val radius = (sigmaPx / 0.57735).toInt().coerceAtLeast(0)
+    val radius = blurRadius(next, activity)
     // The blur belongs behind the task. A window background blur samples black during
     // task-only capture and bakes opaque grey into the saved light snapshot (#308).
     window.attributes = window.attributes.apply {
@@ -327,6 +322,33 @@ class TakuAgentModule : Module() {
       dimAmount = 0.01f
       blurBehindRadius = radius
     }
+    followBlur(next, activity, radius)
+  }
+
+  /**
+   * Recents draws this translucent window's snapshot over the task's background colour, which the
+   * theme leaves at the dark #121212 even in light mode. Use the appearance's opaque fallback
+   * instead: the stored card then looks like the chat without blur (#308).
+   */
+  private fun showRecentsColor(next: Backdrop, activity: android.app.Activity) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    activity.setTaskDescription(
+      android.app.ActivityManager.TaskDescription.Builder().setBackgroundColor(next.fallback or 0xFF000000.toInt()).build(),
+    )
+  }
+
+  /** Figma blur R is a Gaussian of σ = R/2; SurfaceFlinger's blur radius r gives σ ≈ 0.57735 r. */
+  private fun blurRadius(next: Backdrop, activity: android.app.Activity): Int =
+    (next.sigmaDp * activity.resources.displayMetrics.density / 0.57735).toInt().coerceAtLeast(0)
+
+  /**
+   * Paints [next]'s tint while the system can blur and its opaque fallback while it cannot, for as
+   * long as [next] is the backdrop on [activity]. Android dispatches the current blur state to a
+   * newly registered listener.
+   */
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun followBlur(next: Backdrop, activity: android.app.Activity, radius: Int) {
+    val window = activity.window
     val listener = Consumer<Boolean> { enabled ->
       if (backdrop !== next || next.activity !== activity) return@Consumer
       window.setBackgroundDrawable(ColorDrawable(if (enabled) next.tint else next.fallback))
@@ -334,8 +356,29 @@ class TakuAgentModule : Module() {
     }
     next.listener = listener
     next.windowManager = activity.windowManager
-    // Android dispatches the current blur state to a newly registered listener.
     activity.windowManager.addCrossWindowBlurEnabledListener(listener)
+  }
+
+  /**
+   * A new appearance on the window that already has the backdrop (Light and Dark switched while it
+   * shows): only the blur radius, the tint and the Recents colour change. The blur and dim flags stay
+   * set. Clearing and setting them again in one frame starts the task's dim layer, which carries the
+   * blur, fading out, and the window then showed what lies behind it nearly unblurred under the new tint.
+   */
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun retintBackdrop(previous: Backdrop, next: Backdrop, activity: android.app.Activity) {
+    previous.listener?.let { listener -> previous.windowManager?.removeCrossWindowBlurEnabledListener(listener) }
+    next.originalFlags = previous.originalFlags
+    next.originalDim = previous.originalDim
+    next.activity = activity
+    previous.listener = null
+    previous.windowManager = null
+    previous.activity = null
+    backdrop = next
+    showRecentsColor(next, activity)
+    val radius = blurRadius(next, activity)
+    activity.window.attributes = activity.window.attributes.apply { blurBehindRadius = radius }
+    followBlur(next, activity, radius)
   }
 
   /**
@@ -800,6 +843,12 @@ class TakuAgentModule : Module() {
       android.util.Log.d("TakuBackdrop", "enabled=$enabled host=${appContext.currentActivity?.javaClass?.simpleName} chat=${chatActivity?.javaClass?.simpleName}")
       applyBackdrop(if (enabled) Backdrop(sigmaDp, Color.parseColor(tint), Color.parseColor(fallback)) else null)
     }.runOnQueue(Queues.MAIN)
+
+    View(SavedKeyView::class) {
+      Events("onConceal")
+      Prop("source") { view: SavedKeyView, value: String -> view.source = value }
+      Prop("textColor") { view: SavedKeyView, value: String -> view.textColor(value) }
+    }
 
     View(SecretFieldView::class) {
       Prop("fieldId") { view: SecretFieldView, value: String -> view.fieldId = value }
