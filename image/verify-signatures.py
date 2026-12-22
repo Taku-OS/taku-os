@@ -181,6 +181,9 @@ def extract_target(target, temporary, receipt):
         trusted = []
         for name in sorted(n for n in archive.namelist() if n.endswith("/etc/security/otacerts.zip")):
             with zipfile.ZipFile(io.BytesIO(archive.read(name))) as certificates:
+                # Recovery's libziparchive refuses a trust store with a repeated entry (kDuplicateEntry).
+                require(len(certificates.namelist()) == len(set(certificates.namelist())),
+                        "Duplicate OTA certificate entries in " + name)
                 for cert_name in sorted(n for n in certificates.namelist() if not n.endswith("/")):
                     der = ssl.PEM_cert_to_DER_cert(certificates.read(cert_name).decode("ascii"))
                     trusted.append({"archive": name, "certificate": cert_name,

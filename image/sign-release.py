@@ -8,11 +8,13 @@ signed with those keys is trusted as a platform component; this step replaces th
 
 The tool:
 1. reads META/apkcerts.txt, META/apexkeys.txt and META/misc_info.txt and checks that the key
-   directory covers every APK key, every APEX payload/container key and the AVB key;
+   directory covers every APK key, every APEX payload/container key and the AVB key; a target
+   that declares extra OTA or recovery trust keys is refused (only releasekey may be trusted);
 2. re-signs TakuAgent, which the build imports presigned with the development platform key, with
    the release platform key (its trust is a signature match with the platform);
 3. runs AOSP sign_target_files_apks, ota_from_target_files and img_from_target_files;
-4. verifies the result (release-keys fingerprint, no development keys left, OTA certificates) and
+4. verifies the result (release-keys fingerprint, no development keys left, every otacerts.zip,
+   including the copies inside the signed boot/vendor_boot/recovery image ramdisks) and
    writes public-only evidence. Private key material is never read beyond passing paths to the
    AOSP tools, and never printed or copied.
 """
@@ -45,16 +47,29 @@ CORE = json.loads((ROOT / "image/core/core-artifacts.json").read_text())
 INDEPENDENT_PRESIGNED = {module + ".apk": key for module, key in CORE["independentPresignedModules"].items()}
 AVB_KEY = "avb.pem"
 AVB_ALGORITHM = "SHA256_RSA4096"
+# AOSP host tools from `m otatools`, all resolved from out/host/linux-x86/bin. scripts/nightly_pipeline.py
+# REQUIRED_OTA_HOST_TOOLS lists the same tools (plus avbtool and aapt2, which a plan may need).
+SIGNING_TOOLS = ("sign_target_files_apks", "ota_from_target_files", "img_from_target_files")
+VERIFICATION_TOOLS = ("apksigner", "check_ota_package_signature", "unpack_bootimg", "lz4")
+# sign_target_files_apks maps each extra key onto releasekey and writes both into otacerts.zip;
+# recovery's libziparchive rejects the duplicate entry (kDuplicateEntry) and cannot load keys.
+EXTRA_TRUST_KEY_FIELDS = ("extra_recovery_keys", "extra_ota_keys")
+SYSTEM_OTACERTS = "SYSTEM/etc/security/otacerts.zip"
+RAMDISK_OTACERTS = "system/etc/security/otacerts.zip"
+# Images whose ramdisk recovery loads its OTA trust store from, with their target-files tree.
+RECOVERY_IMAGE_TREES = {"vendor_boot.img": "VENDOR_BOOT", "boot.img": "BOOT", "recovery.img": "RECOVERY"}
 
 
-def _load_ime_signer():
-    spec = importlib.util.spec_from_file_location("ime_signer", Path(__file__).with_name("ime_signer.py"))
+def _load_adjacent(name: str):
+    # make-release-keys.py loads this file by path, so its neighbours are loaded by path too.
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-IME_SIGNER = _load_ime_signer()
+IME_SIGNER = _load_adjacent("ime_signer")
+BOOT_RAMDISK = _load_adjacent("boot_ramdisk")
 DEVELOPMENT_IME_CERT_SHA256 = IME_SIGNER.DEVELOPMENT_IME_CERT_SHA256
 
 
@@ -142,9 +157,13 @@ def required_keys(apkcerts: list[dict[str, str]], apexkeys: list[dict[str, str]]
     if misc_info.get("avb_enable") == "true":
         avb_partitions = sorted(match.group(1) for key in misc_info
                                 if (match := re.fullmatch(r"avb_([a-z0-9_]+)_key_path", key)))
-    extra_recovery_keys = sorted(misc_info.get("extra_recovery_keys", "").split())
+    for field in EXTRA_TRUST_KEY_FIELDS:
+        extra = misc_info.get(field, "").split()
+        if extra:
+            problems.append(f"META/misc_info.txt {field} declares {' '.join(extra)}; release signing "
+                            "trusts only releasekey, so the build must not add OTA/recovery trust keys")
     return {"keys": sorted(names), "apex": sorted(apex), "avbPartitions": avb_partitions,
-            "extraRecoveryKeys": extra_recovery_keys, "presigned": sorted(presigned),
+            "presigned": sorted(presigned),
             "independentPresigned": dict(sorted(independent_presigned.items())), "problems": problems}
 
 
@@ -220,8 +239,6 @@ def stage_keys_for_aosp(keys: Path, staging: Path, plan: dict[str, object]) -> N
 
 def sign_arguments(keys: Path, plan: dict[str, object]) -> list[str]:
     arguments = ["-o", "-d", str(keys)]
-    for key_path in plan.get("extraRecoveryKeys", ()):
-        arguments += ["-k", f"{key_path}={keys}/releasekey"]
     for name in PLATFORM_PRESIGNED:
         arguments += ["--extra_apks", f"{name}={keys}/platform"]
     for name, key_name in sorted(plan.get("independentPresigned", {}).items()):
@@ -260,6 +277,96 @@ def development_certificates(source_root: Path) -> set[str]:
     return certs
 
 
+def otacerts_digests(data: bytes, label: str) -> list[str]:
+    """Certificate DER SHA-256s of an otacerts.zip in entry order, refusing what recovery would."""
+    with zipfile.ZipFile(io.BytesIO(data)) as otacerts:
+        entries = otacerts.infolist()
+        names = [entry.filename for entry in entries]
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        require(not duplicates, f"{label} has duplicate entries {duplicates}; recovery rejects it (kDuplicateEntry)")
+        require(entries, f"{label} holds no certificates")
+        digests = []
+        for entry in entries:
+            require(not entry.is_dir() and entry.filename.endswith(".x509.pem"),
+                    f"{label} holds a non-certificate entry: {entry.filename}")
+            try:
+                digests.append(certificate_sha256(otacerts.read(entry).decode("ascii")))
+            except (UnicodeDecodeError, ValueError) as error:
+                raise SigningError(f"{label} holds an invalid PEM certificate {entry.filename}: {error}") from error
+    return digests
+
+
+def require_release_only(digests: list[str], release: str, label: str) -> None:
+    # A list, not a set: the same certificate under two names is a duplicate trust entry too.
+    require(digests == [release], f"{label} must trust exactly the release key once; trusts {digests}")
+
+
+def verify_otacerts_stores(archive: zipfile.ZipFile, names: list[str], release: str) -> dict[str, list[str]]:
+    """Every otacerts.zip in a signed target-files package (system and each recovery ramdisk tree)."""
+    stores = sorted(name for name in names if name.endswith("/otacerts.zip"))
+    require(SYSTEM_OTACERTS in stores, "Missing OTA certificates")
+    if "IMAGES/vendor_boot.img" in names or any(name.startswith("VENDOR_BOOT/") for name in names):
+        require(any(store.startswith("VENDOR_BOOT/") for store in stores),
+                "vendor_boot carries no otacerts.zip; recovery could not load OTA keys")
+    evidence = {}
+    for store in stores:
+        digests = otacerts_digests(archive.read(store), store)
+        require_release_only(digests, release, store)
+        evidence[store] = digests
+    return evidence
+
+
+def ramdisk_store(tree: str, fragment: str | None) -> str:
+    """The target-files otacerts.zip a ramdisk is built from (named vendor_boot v4 fragments have their own tree)."""
+    root = f"{tree}/RAMDISK" if fragment is None else f"{tree}/RAMDISK_FRAGMENTS/{fragment}/RAMDISK"
+    return f"{root}/{RAMDISK_OTACERTS}"
+
+
+def verify_recovery_ramdisks(signed_target_files: Path, release: str, unpack_bootimg: Path, lz4: Path,
+                             scratch: Path, env: dict[str, str]) -> dict[str, object]:
+    """Unpack the signed recovery-bearing images and check the trust stores recovery really loads.
+
+    vendor_boot.img is always checked; boot.img and recovery.img when their target-files tree
+    holds an otacerts.zip. Each ramdisk copy must equal its target-files entry byte-for-byte.
+    """
+    scratch.mkdir(parents=True, exist_ok=True)
+    try:
+        with zipfile.ZipFile(signed_target_files) as archive:
+            names = set(archive.namelist())
+            stores = {name: archive.read(name) for name in names if name.endswith("/otacerts.zip")}
+            images = [image for image, tree in RECOVERY_IMAGE_TREES.items() if f"IMAGES/{image}" in names
+                      and (image == "vendor_boot.img" or any(s.startswith(tree + "/") for s in stores))]
+            for image in images:
+                with archive.open(f"IMAGES/{image}") as src, (scratch / image).open("wb") as dst:
+                    shutil.copyfileobj(src, dst, 8 * 1024 * 1024)
+        evidence = []
+        for image in images:
+            tree = RECOVERY_IMAGE_TREES[image]
+            expected = sorted(store for store in stores if store.startswith(tree + "/"))
+            found: dict[str, dict[str, object]] = {}
+            for ramdisk, fragment, path in BOOT_RAMDISK.unpack_ramdisks(
+                    scratch / image, scratch / f"{image}.unpacked", unpack_bootimg, env):
+                label = f"IMAGES/{image} {ramdisk}"
+                entries = BOOT_RAMDISK.parse_cpio(BOOT_RAMDISK.decompress(path, lz4, env), label)
+                data = BOOT_RAMDISK.regular_file(entries, RAMDISK_OTACERTS, label)
+                if data is None:
+                    continue
+                store = ramdisk_store(tree, fragment)
+                require(store in stores and store not in found,
+                        f"{label} trust store has no single target-files counterpart ({store})")
+                require(data == stores[store], f"{label} {RAMDISK_OTACERTS} differs from {store}")
+                require_release_only(otacerts_digests(data, label), release, label)
+                found[store] = {"ramdisk": ramdisk, "fragment": fragment, "sha256": hashlib.sha256(data).hexdigest()}
+            require(found, f"IMAGES/{image} ramdisks carry no {RAMDISK_OTACERTS}; recovery could not load OTA keys")
+            require(sorted(found) == expected,
+                    f"IMAGES/{image} ramdisks lack target-files trust stores: {sorted(set(expected) - set(found))}")
+            evidence.append(file_record(scratch / image) | {"otacerts": [found[store] | {"targetFiles": store}
+                                                                          for store in expected]})
+        return {"images": evidence}
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def verify_signed_target_files(path: Path, certificates: dict[str, str], development: set[str],
                                apksigner: Path, scratch: Path, env: dict[str, str],
                                presigned: set[str] | None = None,
@@ -276,14 +383,7 @@ def verify_signed_target_files(path: Path, certificates: dict[str, str], develop
         require(len(names) == len(set(names)), "Duplicate target-files entries")
         build = parse_properties(zip_text(archive, "SYSTEM/build.prop"))
         require(build.get("ro.build.tags") == "release-keys", "Signed system does not report release-keys")
-        require("SYSTEM/etc/security/otacerts.zip" in names, "Missing OTA certificates")
-        with zipfile.ZipFile(io.BytesIO(archive.read("SYSTEM/etc/security/otacerts.zip"))) as otacerts:
-            trusted = sorted({
-                certificate_sha256(otacerts.read(n).decode("ascii"))
-                for n in otacerts.namelist()
-                if not n.endswith("/")
-            })
-        require(trusted == [certificates["releasekey"]], "Signed system trusts OTA certificates other than the release key")
+        ota_stores = verify_otacerts_stores(archive, names, certificates["releasekey"])
         platform_apks = {name: None for name in ("framework-res.apk", *PLATFORM_PRESIGNED)}
         independent_apks = {name: None for name in independent_map}
         assistant_ime_signers: list[str] | None = None
@@ -339,7 +439,8 @@ def verify_signed_target_files(path: Path, certificates: dict[str, str], develop
                     "TakuAssistant.apk ime_reply_signers does not match the release ime signing key; rebuild with TAKU_IME_SIGNER_SHA256")
     return {
         "buildTags": "release-keys",
-        "trustedOtaCertificates": trusted,
+        "trustedOtaCertificates": ota_stores[SYSTEM_OTACERTS],
+        "otaCertificateStores": ota_stores,
         "apksChecked": checked,
         "presignedV2Stripped": v2_stripped_presigned,
         "independentPresigned": independent_map,
@@ -612,10 +713,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"ok": True, "plan": plan, "certificates": certificates}, indent=2))
             return 0
         host = args.source_root / "out/host/linux-x86"
-        needed = ["apksigner", "check_ota_package_signature"] if args.verify_only else [
-            "sign_target_files_apks", "ota_from_target_files", "img_from_target_files",
-            "apksigner", "check_ota_package_signature",
-        ]
+        needed = [*VERIFICATION_TOOLS] if args.verify_only else [*SIGNING_TOOLS, *VERIFICATION_TOOLS]
         if plan["avbPartitions"]:
             needed.append("avbtool")
         if "TakuInputMethod.apk" in plan.get("independentPresigned", {}):
@@ -672,6 +770,8 @@ def main(argv: list[str] | None = None) -> int:
                                                       presigned=set(plan["presigned"]),
                                                       independent_presigned=plan.get("independentPresigned", {}),
                                                       aapt2=tools.get("aapt2")),
+            "recoveryRamdisks": verify_recovery_ramdisks(signed, certificates["releasekey"], tools["unpack_bootimg"],
+                                                         tools["lz4"], args.output / "ramdisk-scratch", env),
             "ota": verify_ota(ota, certificates, args.keys / "releasekey.x509.pem",
                               tools["check_ota_package_signature"], env),
             "avb": avb_evidence,

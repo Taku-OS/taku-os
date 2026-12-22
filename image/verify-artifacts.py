@@ -175,6 +175,9 @@ with zipfile.ZipFile(packages[0]) as archive:
     for entry in sorted(n for n in names if n.endswith('/etc/security/otacerts.zip')):
         try:
             with zipfile.ZipFile(io.BytesIO(archive.read(entry))) as certificates:
+                # Recovery's libziparchive refuses a trust store with a repeated entry (kDuplicateEntry).
+                if len(certificates.namelist())!=len(set(certificates.namelist())):
+                    raise SystemExit('Duplicate OTA certificate entries in '+entry)
                 for certificate in sorted(n for n in certificates.namelist() if not n.endswith('/')):
                     der=ssl.PEM_cert_to_DER_cert(certificates.read(certificate).decode('ascii'))
                     signing_evidence['trustedOtaCertificates'].append({
