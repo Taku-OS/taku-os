@@ -905,6 +905,41 @@ The three refused are the three meant: vibrate at north, call me when the noodle
 
 Not caught: an effect claimed only in text (the card that says it dims the screen), one started later by `setTimeout` or `setInterval`, and one behind a condition the test data does not meet.
 
+### Why a simple counter is refused
+
+A counter asked for on the Pixel came to nothing after four refused layouts. The phone kept no reasons. The same request on the emulator gave one plain HTML card, one component card after six refusals and one failure. Diagnosed from recordings only. Nothing in the gate, the prompt or the catalog was changed.
+
+**Offering the component makes these requests worse.** In five recorded requests the fast author tried the counter (toasts, drinks, knitting rows, swimming laps and a meeting timer). Its first reply to them:
+
+| | Requests run | First reply admitted | Ended with a card | Median to the first card |
+|---|---:|---:|---:|---:|
+| Components not offered | 12 | 12 | 12 | 0.9 s |
+| Offered, two authors | 14 | 3 | 14, thirteen of them HTML | 3.5 s |
+| Offered, one author with repairs, as now | 5 | 2 | 3 | 1.5 s |
+
+Later single runs of the present design agree: a toast counter needed three repairs, and the three emulator runs above gave two cards. Other prompt changes were made between these runs, and the five were picked because the counter was tried in them, which makes the difference look larger than it is for counting requests in general. The toast request alone, admitted at once in 3 of 3 runs without components and in 0 of 7 with them (5 of the 7 refusals name the component), does not depend on that choice of runs. Over all recorded requests with components offered (196), 13 first replies were refused for a component and 4 cards that use one were accepted. The 80 requests of the fifth review used none.
+
+**Cause.** The component does not follow the rules of the rest of the card, and the catalog does not say so.
+
+1. **One question, two places.** The data has a text field called `action`, which is only the writing on the button. The action itself goes into the element's `name`. The author puts the action's ID into `action`, and reads `name` as the title, so it writes `name="Running Counter Card"`. This is the most frequent refusal.
+2. **Its start value is not taken from the state.** Inputs and outputs show the value `initial` has under their name. The author does the same for a component, and is refused with "no data".
+3. **A limit nobody states.** The counter holds three digits. The catalog says `number`, and the refusal only says that the text "9" does not fit.
+4. **The refusal names one fault at a time.** Of 5 files corrected after "no data", none was admitted: each met the next fault. After the refusal about `name`, 3 of 6 were. Four rounds are not enough for four faults.
+
+**An accepted counter is often wrong as well.** In three of the four that were looked at, the button reads `inc` or `increment` and a running figure stands beside a count of toasts. The fourth, by the slower author, is right.
+
+**Tried on the 16 recorded component replies, in a scratch copy of the page:** none passes today. If the `action` field names the action, 5 pass. If the start value also comes from the state, 8 do. These are admissions, not good cards: all eight carry a second button for the same action. So widening helps, but does not reach the 12 of 12 of plain HTML.
+
+**A second cause, not about components.** `state conflict` refused 25 of 270 recorded behavior replies, on 8 cards, and once it appears it usually comes back every round. It means that the module wrote state while attaching. The refusal says neither that nor where writing is allowed.
+
+**Proposed, for the owner to decide.**
+
+- Freeze: stop offering the components to the author and keep drawing them, so stored cards stay as they are. This is the recommendation before the demo.
+- Or widen: `action` names a declared action and its label is written on the button, start data comes from the state by name, limits stand in the catalog, and a refusal lists every fault of the element.
+- In both cases let the `state conflict` refusal say that state is written in handlers only.
+
+At the measured average of $0.005 a request, confirming the freeze costs about $0.10 (these five requests and the counter, three times each) and about $0.30 with one more run of the 44 tuned requests. Widening needs the same runs and a new held-out set, about $0.50.
+
 ### Stage C · report only
 
 - Rail and pinning: Home has no rail. Ten components that pass are pills and would become usable with one. Pinning needs every card to name its pill, which HTML cards cannot do.
