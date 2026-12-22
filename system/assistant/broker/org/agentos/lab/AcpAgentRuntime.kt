@@ -82,32 +82,29 @@ internal class AcpAgentRuntime(
         var messageStarted: Boolean = false,
         var reasoningStarted: Boolean = false,
         val textBuffer: StringBuilder = StringBuilder(),
-        /** Tool calls this turn announced or updated first. */
-        val toolCalls: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+        /** Identity of this turn in [toolCallOwners]; a turn id alone may repeat within a thread. */
+        val owner: Any = Any(),
     )
 
     private val activeTurns = ConcurrentHashMap<String, ActiveTurnContext>()
 
     /**
-     * Tool calls of each session's settled turns, most recent [RETIRED_TOOL_CALLS] kept.
-     * ACP updates name their session but not their turn: one prompt per session and the settle
-     * barrier (the next prompt waits for the reply, or the transport is closed) keep text in
-     * order, and a tool update or permission request that still names an earlier turn's tool call
-     * is dropped or refused instead of landing in the current one.
+     * Owner of every tool call this connection has seen, per ACP session.
+     * ACP updates and permission requests name their session but not their prompt. One prompt per
+     * session and the settle barrier (the next prompt waits for the reply, or the transport is
+     * closed) keep text in order. Tool calls carry an id that ACP requires to be unique within the
+     * session, so the turn that first names an id owns it for good, and an id first named while no
+     * turn is active belongs to none. Entries are never evicted while this transport can still
+     * deliver events: an earlier turn's id can never look new again and be adopted by a later turn.
+     * [initialize] clears them only with a new transport, since a closed one delivers nothing more.
      */
-    private val retiredToolCalls = ConcurrentHashMap<String, MutableSet<String>>()
+    private val toolCallOwners = ConcurrentHashMap<String, ConcurrentHashMap<String, Any>>()
 
-    private fun retired(session: String, toolCallId: String): Boolean =
-        toolCallId.isNotEmpty() && retiredToolCalls[session]?.let { synchronized(it) { toolCallId in it } } == true
-
-    private fun retire(ctx: ActiveTurnContext) {
-        if (ctx.toolCalls.isEmpty()) return
-        val ids = retiredToolCalls.computeIfAbsent(ctx.remoteSessionId) {
-            java.util.Collections.newSetFromMap(object : LinkedHashMap<String, Boolean>() {
-                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>) = size > RETIRED_TOOL_CALLS
-            })
-        }
-        synchronized(ids) { ids.addAll(ctx.toolCalls) }
+    /** Records the owner of [toolCallId] if it is new; true only when that owner is [ctx]. */
+    private fun claim(session: String, ctx: ActiveTurnContext?, toolCallId: String): Boolean {
+        val owner = ctx?.owner ?: NO_TURN
+        val first = toolCallOwners.computeIfAbsent(session) { ConcurrentHashMap() }.putIfAbsent(toolCallId, owner) ?: owner
+        return ctx != null && first === owner
     }
 
     @Synchronized
@@ -115,6 +112,7 @@ internal class AcpAgentRuntime(
     override fun initialize() {
         if (ready && isTransportAlive()) return
         attached.clear()
+        toolCallOwners.clear()
         closed = false
         connectTransport()
 
@@ -240,8 +238,6 @@ internal class AcpAgentRuntime(
             if (failure.cause is java.util.concurrent.TimeoutException) close()
             throw failure
         } finally {
-            // Retire first: an update for one of its tool calls is never taken for the next turn's.
-            retire(ctx)
             activeTurns.remove(remoteSessionId, ctx)
         }
     }
@@ -466,9 +462,14 @@ internal class AcpAgentRuntime(
 
     private fun handleSessionUpdate(params: JSONObject) {
         val sessionId = params.optString("sessionId")
-        val ctx = activeTurns[sessionId] ?: return
         val update = params.optJSONObject("update") ?: return
-        when (update.optString("sessionUpdate")) {
+        val kind = update.optString("sessionUpdate")
+        if (kind == "tool_call" || kind == "tool_call_update") {
+            handleToolUpdate(sessionId, activeTurns[sessionId], update)
+            return
+        }
+        val ctx = activeTurns[sessionId] ?: return
+        when (kind) {
             "agent_message_chunk" -> {
                 val delta = extractChunkText(update)
                 if (delta.isEmpty()) return
@@ -527,28 +528,29 @@ internal class AcpAgentRuntime(
                         .put("delta", delta),
                 )
             }
-            "tool_call", "tool_call_update" -> {
-                val toolCallId = update.optString("toolCallId", "tool-${UUID.randomUUID()}")
-                // A late update from an earlier turn (a cancelled task's tool finishing) is not this turn's.
-                if (toolCallId !in ctx.toolCalls && retired(sessionId, toolCallId)) return
-                ctx.toolCalls += toolCallId
-                val title = update.optString("title", update.optString("kind", "tool"))
-                val status = update.optString("status", "in_progress")
-                val item = JSONObject()
-                    .put("id", toolCallId)
-                    .put("type", "dynamicToolCall")
-                    .put("tool", title)
-                    .put("status", if (status == "completed") "completed" else if (status == "failed") "failed" else "inProgress")
-                val eventMethod = if (status == "completed" || status == "failed") "item/completed" else "item/started"
-                emitEvent(
-                    eventMethod,
-                    JSONObject()
-                        .put("threadId", ctx.threadId)
-                        .put("turnId", ctx.turnId)
-                        .put("item", item),
-                )
-            }
         }
+    }
+
+    private fun handleToolUpdate(sessionId: String, ctx: ActiveTurnContext?, update: JSONObject) {
+        val toolCallId = update.optString("toolCallId").ifEmpty { "tool-${UUID.randomUUID()}" }
+        // An update for an earlier turn's tool call (a cancelled task's tool finishing late), or one
+        // arriving after this turn's reply, is not this turn's.
+        if (!claim(sessionId, ctx, toolCallId) || ctx == null || ctx.promptReply.isDone) return
+        val title = update.optString("title", update.optString("kind", "tool"))
+        val status = update.optString("status", "in_progress")
+        val item = JSONObject()
+            .put("id", toolCallId)
+            .put("type", "dynamicToolCall")
+            .put("tool", title)
+            .put("status", if (status == "completed") "completed" else if (status == "failed") "failed" else "inProgress")
+        val eventMethod = if (status == "completed" || status == "failed") "item/completed" else "item/started"
+        emitEvent(
+            eventMethod,
+            JSONObject()
+                .put("threadId", ctx.threadId)
+                .put("turnId", ctx.turnId)
+                .put("item", item),
+        )
     }
 
     private fun handleServerRequest(id: Any, method: String, params: JSONObject) {
@@ -556,8 +558,8 @@ internal class AcpAgentRuntime(
             val sessionId = params.optString("sessionId")
             val toolCallId = params.optJSONObject("toolCall")?.optString("toolCallId").orEmpty()
             // A request for an earlier turn's tool call is refused, never shown or approved under the current turn.
-            val ctx = activeTurns[sessionId]?.takeIf { toolCallId in it.toolCalls || !retired(sessionId, toolCallId) }
-            if (toolCallId.isNotEmpty()) ctx?.toolCalls?.add(toolCallId)
+            val turn = activeTurns[sessionId]
+            val ctx = if (toolCallId.isEmpty() || claim(sessionId, turn, toolCallId)) turn else null
             val options = params.optJSONArray("options") ?: JSONArray()
             val once = (0 until options.length()).mapNotNull { options.optJSONObject(it) }
                 .firstOrNull { it.optString("kind") == "allow_once" }?.optString("optionId").orEmpty()
@@ -721,6 +723,7 @@ internal class AcpAgentRuntime(
         private const val SESSION_TIMEOUT_MS = 20_000L
         private const val PROMPT_TIMEOUT_MS = 15 * 60 * 1000L
         private const val MAX_LINE_CHARS = 8 * 1024 * 1024
-        private const val RETIRED_TOOL_CALLS = 1024
+        /** Owner of tool calls first named while no turn of their session was active. */
+        private val NO_TURN = Any()
     }
 }

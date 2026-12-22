@@ -284,6 +284,7 @@ object MultiRuntimeHostTest {
                 val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
                 val writer = BufferedWriter(OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8))
                 var delayedId: Any? = null
+                var checks = 0
                 var mcpUrl = ""
                 var mcpAuth = ""
                 fun send(obj: JSONObject) {
@@ -338,6 +339,16 @@ object MultiRuntimeHostTest {
                                 send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "cancelled")))
                                 continue
                             }
+                            if (text.startsWith("flood:")) {
+                                // Many later tool calls, each with its own id, started and finished in their own turn.
+                                val (_, tag, count) = text.split(":")
+                                for (i in 0 until count.toInt()) {
+                                    tool("tool_call", "fl-$tag-$i", "in_progress")
+                                    tool("tool_call_update", "fl-$tag-$i", "completed")
+                                }
+                                send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "end_turn")))
+                                continue
+                            }
                             if (text == "late-b") {
                                 // Task B, same session: A's tool update and permission request arrive first, with no turn id.
                                 tool("tool_call_update", "tc-late", "completed")
@@ -374,13 +385,14 @@ object MultiRuntimeHostTest {
                                     ),
                                 ),
                             )
-                            // Emit tool call & invoke TakuMcpBridge over HTTP
+                            // Emit tool call & invoke TakuMcpBridge over HTTP. Tool call ids are unique within the session.
+                            val callId = "tc-check-${++checks}"
                             send(
                                 JSONObject().put("jsonrpc", "2.0").put("method", "session/update").put(
                                     "params",
                                     JSONObject().put("sessionId", sid).put(
                                         "update",
-                                        JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "tc-1").put("title", "device_info").put("status", "in_progress"),
+                                        JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", callId).put("title", "device_info").put("status", "in_progress"),
                                     ),
                                 ),
                             )
@@ -396,7 +408,7 @@ object MultiRuntimeHostTest {
                                     "params",
                                     JSONObject().put("sessionId", sid).put(
                                         "update",
-                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "tc-1").put("title", "device_info").put("status", "completed"),
+                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", callId).put("title", "device_info").put("status", "completed"),
                                     ),
                                 ),
                             )
@@ -471,6 +483,13 @@ object MultiRuntimeHostTest {
             check(reply.outcome == TurnOutcome.DONE && reply.text == "Phone says: android-17-ok") { "unexpected reply: $reply" }
 
             check(callbackTurns.remove() == "turn-acp")
+            // Each tool event, as (method, turnId).
+            fun toolEvents(toolCallId: String) = events.filter { it.getJSONObject("params").optJSONObject("item")?.optString("id") == toolCallId }
+                .map { it.getString("method") to it.getJSONObject("params").getString("turnId") }
+            fun lifecycle(turnId: String) = listOf("item/started" to turnId, "item/completed" to turnId)
+            // Both normal prompts keep their own tool call: started and completed under their own turn.
+            check(toolEvents("tc-check-1") == lifecycle("first")) { "first prompt's tool: ${toolEvents("tc-check-1")}" }
+            check(toolEvents("tc-check-2") == lifecycle("turn-acp")) { "second prompt's tool: ${toolEvents("tc-check-2")}" }
             val methods = events.map { it.getString("method") }
             check("turn/started" in methods)
             check("item/reasoning/summaryTextDelta" in methods)
@@ -486,13 +505,19 @@ object MultiRuntimeHostTest {
             // Cancel task A, start task B in the same session: A's late tool update and permission request stay out of B.
             val lateA = ComposerInput.text("late-a")
             check(runtime.runPrompt("thread-acp", sessionId, "turn-a", AcpPrompt(lateA, lateA, emptyList()), "full").outcome == TurnOutcome.STOPPED)
+            // Well over 1,024 later tool calls settle in between: A's ownership of its tool call does not age out.
+            for (tag in 1..3) {
+                val flood = ComposerInput.text("flood:$tag:400")
+                check(runtime.runPrompt("thread-acp", sessionId, "turn-flood-$tag", AcpPrompt(flood, flood, emptyList()), "full").outcome == TurnOutcome.DONE)
+            }
+            for (tag in 1..3) for (i in listOf(0, 399)) {
+                check(toolEvents("fl-$tag-$i") == lifecycle("turn-flood-$tag")) { "flood tool: ${toolEvents("fl-$tag-$i")}" }
+            }
             val lateB = ComposerInput.text("late-b")
             val replyB = runtime.runPrompt("thread-acp", sessionId, "turn-b", AcpPrompt(lateB, lateB, emptyList()), "full")
             check(replyB.text == "cancelled/once") { "A's permission request is refused, B's own is answered: ${replyB.text}" }
-            fun toolEvents(toolCallId: String) = events.map { it.getJSONObject("params") }
-                .filter { it.optJSONObject("item")?.optString("id") == toolCallId }
-            check(toolEvents("tc-late").map { it.getString("turnId") } == listOf("turn-a")) { "late update attributed: ${toolEvents("tc-late")}" }
-            check(toolEvents("tc-b").map { it.getString("turnId") } == listOf("turn-b", "turn-b"))
+            check(toolEvents("tc-late") == listOf("item/started" to "turn-a")) { "late update attributed: ${toolEvents("tc-late")}" }
+            check(toolEvents("tc-b") == lifecycle("turn-b")) { "B's tool: ${toolEvents("tc-b")}" }
             check(run("mode-full").text == "once")
             check(run("mode-read","readOnly").text == "denied")
             check(run("mode-ask","ask").text == "once")
