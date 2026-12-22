@@ -255,6 +255,11 @@ internal class WebCards(
         .put("request",doc.getJSONObject("actions").getJSONObject(key).getString("label")).put("reason",reason))
     }
     val input = JSONObject(doc.toString()).put("samples",samples)
+    CardSize.of(doc.optString("size"))?.let { size ->
+      val room = size.width - 2*CardSize.PADDING
+      val chrome = (if (needs.length() > 0) CardSize.SOURCE_LINE else 0) + (if (hostActions(doc).isEmpty()) 0 else CardSize.ACTION)
+      input.put("viewport",JSONObject().put("width",room).put("height",if (size.square) room-chrome else 400))
+    }
     input.remove("reuseTargets")
     if (old != null && canReuseBehavior(old,doc)) {
       input.put("script",old.getJSONObject("card").getString("script"))
@@ -603,7 +608,16 @@ internal class WebCards(
     fun needsLogic(doc: JSONObject) = !doc.isNull("script") && doc.optString("script").isNotBlank() || doc.getJSONObject("actions").let { actions ->
       actions.keys().asSequence().any { actions.getJSONObject(it).getString("capability") == "script" }
     }
+    /** Actions Home draws and performs itself, below the document. */
+    fun hostActions(doc: JSONObject): List<String> = doc.getJSONObject("actions").let { actions ->
+      actions.keys().asSequence().filter { actions.getJSONObject(it).getString("capability") !in setOf("script","set-state") }.toList()
+    }
     fun validate(doc: JSONObject) {
+      if (doc.has("size")) {
+        val size = CardSize.of(doc.optString("size")) ?: throw FeedException("INVALID_CARD","size 只能是 large、medium 或 small")
+        val most = when (size) { CardSize.LARGE -> 32; CardSize.MEDIUM -> 1; CardSize.SMALL -> 0 }
+        if (hostActions(doc).size > most) throw FeedException("INVALID_CARD","${size.wire} 卡片放不下这些系统操作，请改用更大的尺寸")
+      }
       doc.optJSONObject("regions")?.let { regions ->
         require(regions.length() <= 2)
         regions.keys().forEach { key ->

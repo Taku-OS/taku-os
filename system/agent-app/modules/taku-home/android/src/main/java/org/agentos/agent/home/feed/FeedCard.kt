@@ -6,7 +6,8 @@ import org.json.JSONObject
 /** Thrown for any contract violation; [code] is returned verbatim to Agent callers. */
 class FeedException(val code: String, message: String) : Exception(message)
 
-enum class CardSpan { FULL, HALF }
+/** Columns of the six in a feed row. */
+enum class CardSpan(val columns: Int) { FULL(6), HALF(3), THIRD(2) }
 /** card: glass Surface/900, radius 24, padding 12; control: Surface/600 track; media: no glass, no padding (the body draws a photo). */
 enum class CardSurface { CARD, CONTROL, MEDIA }
 /** feed: a card in the stream; page: its own page of the home pager. */

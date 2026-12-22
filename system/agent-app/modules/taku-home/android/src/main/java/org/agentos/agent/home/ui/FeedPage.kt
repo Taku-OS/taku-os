@@ -83,23 +83,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** A feed row: one full card, or up to two half cards side by side. */
-private data class FeedRow(val key: String, val cards: List<FeedCard>)
+/** A feed row: neighbouring cards of one span, up to the six columns. */
+internal data class FeedRow(val key: String, val cards: List<FeedCard>) {
+  val places get() = 6 / cards[0].span.columns
+}
 
-private fun rows(cards: List<FeedCard>): List<FeedRow> {
-  val out = ArrayList<FeedRow>()
-  var pending: FeedCard? = null
+internal fun rows(cards: List<FeedCard>): List<FeedRow> {
+  val out = ArrayList<MutableList<FeedCard>>()
   for (card in cards) {
-    if (card.span == CardSpan.HALF) {
-      val first = pending
-      if (first == null) pending = card else { out += FeedRow("${first.id}|${card.id}", listOf(first, card)); pending = null }
-    } else {
-      pending?.let { out += FeedRow(it.id, listOf(it)) }; pending = null
-      out += FeedRow(card.id, listOf(card))
-    }
+    val row = out.lastOrNull()
+    if (row != null && row[0].span == card.span && row.size < 6 / card.span.columns) row += card else out += mutableListOf(card)
   }
-  pending?.let { out += FeedRow(it.id, listOf(it)) }
-  return out
+  return out.map { row -> FeedRow(row.joinToString("|") { it.id }, row) }
 }
 
 /** The feed list index of [cardId]'s row (after the header and the pinned row), or null when not loaded. */
@@ -146,7 +141,7 @@ fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, 
       if (paired) item(key = "my-projects", contentType = "my-projects") {
         org.agentos.agent.home.steward.MyProjectsFeedCard(controller.pool, backdrop, Modifier.padding(horizontal = TakuSpacing.gutter))
       }
-      items(feedRows, key = { it.key }, contentType = { if (it.cards.size == 2) "pair" else it.cards[0].surface.name }) { row ->
+      items(feedRows, key = { it.key }, contentType = { if (it.cards.size > 1) it.cards[0].span.name else it.cards[0].surface.name }) { row ->
         Row(
           horizontalArrangement = Arrangement.spacedBy(TakuSpacing.lg),
           modifier = Modifier
@@ -155,7 +150,7 @@ fun FeedPage(state: FeedState, controller: HomeController, backdrop: Backdrop?, 
             .animateItem(fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow), placementSpec = spring(dampingRatio = 0.82f, stiffness = 380f)),
         ) {
           for (card in row.cards) FeedCardItem(card, controller, backdrop, leaving = card.id in state.leaving, reported = state.heights[card.id], modifier = Modifier.weight(1f), live = state.live[card.id])
-          if (row.cards.size == 1 && row.cards[0].span == CardSpan.HALF) Spacer(Modifier.weight(1f))
+          repeat(row.places - row.cards.size) { Spacer(Modifier.weight(1f)) }
         }
       }
       if (state.emptyState != null) item(key = "welcome", contentType = "welcome") {
@@ -227,7 +222,7 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
   }
   val context = LocalContext.current
   val sizing = cardSizing(card, reported, squareHalf = true)
-  CardFrame(card, controller.pool, backdrop, if (status == null && !web) sizing else Modifier.fillMaxWidth(), modifier, layer, leaving,
+  CardFrame(card, controller.pool, backdrop, if (status == null && !web || web && card.span != CardSpan.FULL) sizing else Modifier.fillMaxWidth(), modifier, layer, leaving,
     status = status, bodyHeight = (reported ?: ESTIMATE).dp,
     onPlaced = { controller.place(card.id, it) },
     onTap = {
@@ -248,7 +243,7 @@ fun cardSizing(card: FeedCard, reported: Float?, squareHalf: Boolean): Modifier 
   val padding = cardPadding(card.surface)
   return when {
     card.surface == CardSurface.CONTROL -> Modifier.fillMaxWidth().height(64.dp)
-    card.span == CardSpan.HALF && squareHalf -> Modifier.fillMaxWidth().aspectRatio(1f)
+    card.span != CardSpan.FULL && squareHalf -> Modifier.fillMaxWidth().aspectRatio(1f)
     else -> Modifier.fillMaxWidth().height(((reported ?: ESTIMATE) + 2 * padding.value).dp)
   }
 }

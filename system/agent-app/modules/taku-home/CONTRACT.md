@@ -561,7 +561,8 @@ edits, placement feed/page to move and actionId to invoke a declared action.
 Agent callers read feed/get by id after acceptance. Live receives the status through
 the same writer. Closing a panel only navigates away. Removal is reversible.
 
-`feed/skeleton` accepts a taku-web-1 file with title, html, css, height in dp,
+`feed/skeleton` accepts a taku-web-1 file with title, html, css, size (large, medium
+or small, see `CardSize`; older cards have a fixed height in dp instead),
 initial state, needs, actions, optional regions and unmet. All data and action
 names are document-local. Bind named inputs and outputs. A need names a directory
 source, args, mode and optional scalar field path. Use a presentation module

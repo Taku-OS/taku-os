@@ -81,11 +81,12 @@ internal data class LiveCard(
       val doc = row.getJSONObject("card")
       val title = doc.getString("title")
       val place = CardPlacement.entries.single { it.wire == row.getString("placement") }
-      return FeedCard(row.getString("id"),"web","Taku",null,CardSpan.FULL,CardSurface.CARD,place,
+      return FeedCard(row.getString("id"),"web","Taku",null,CardSize.of(doc.optString("size"))?.span ?: CardSpan.FULL,CardSurface.CARD,place,
         row.getLong("created").toDouble(),row.getLong("created"),null,false,title,
         Pin(title,null,null,PinIcon.Pixel("list"),null),emptyMap(),
         JSONObject().put("revision",row.getString("revision")).put("document",doc)
           .put("navigation",row.optJSONObject("review")?.optJSONObject("navigation"))
+          .put("contentHeight",row.optJSONObject("review")?.optInt("height")?.takeIf { it > 0 })
           .put("nativeOnly",row.optJSONObject("review")?.optBoolean("nativeOnly") == true))
     }
 

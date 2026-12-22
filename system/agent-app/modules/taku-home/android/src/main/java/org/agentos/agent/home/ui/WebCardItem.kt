@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
@@ -26,12 +27,14 @@ import org.agentos.agent.home.design.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.*
+import org.agentos.agent.home.feed.CardSize
 import org.agentos.agent.home.feed.WebPreview
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.feed.FeedCard
@@ -41,29 +44,36 @@ import org.json.JSONObject
 internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: Modifier) {
   val colors = TakuTheme.colors
   val doc = card.json.getJSONObject("document")
-  val height = if (card.json.optBoolean("nativeOnly")) (64+72*doc.getJSONObject("actions").length())
-    else doc.optInt("height",360).coerceIn(160,720)
+  val size = CardSize.of(doc.optString("size"))
+  // A large card follows its content, starting from the height admission measured. Cards without a size keep their own.
+  var height by rememberSaveable(card.id, card.json.getString("revision")) {
+    mutableIntStateOf(if (size == null) doc.optInt("height",360).coerceIn(160,720) else fitting(card.json.optInt("contentHeight",240)))
+  }
   key(card.id, card.json.getString("revision"), colors.canvas) {
     val context = LocalContext.current
-    val view = remember(context) { WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) }
-    Column(modifier.fillMaxWidth()) {
+    val view = remember(context) { WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) { if (size == CardSize.LARGE) height = fitting(it) } }
+    Column(if (size?.square == true) modifier.fillMaxSize() else modifier.fillMaxWidth()) {
       if (card.json.optBoolean("nativeOnly")) {
         Box {
           AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = Modifier.matchParentSize())
           Column { view.Chrome() }
         }
       } else {
-        AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = Modifier.fillMaxWidth().height(height.dp))
+        AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = if (size?.square == true) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(height.dp))
         view.Chrome()
       }
     }
   }
 }
 
+private fun fitting(content: Int) = content.coerceIn(40,720)
+
 /** Native chrome and permissions remain outside the permissionless surface. */
-private class WebCardView(context: Context, val card: FeedCard, private val controller: HomeController, canvas: Int, ink: Int) :
+private class WebCardView(context: Context, val card: FeedCard, private val controller: HomeController, canvas: Int, ink: Int,
+    private val onContentHeight: (Int) -> Unit) :
     LinearLayout(context), SurfaceHolder.Callback, ServiceConnection {
   private val store = controller.repo.web
+  private val tile = CardSize.of(card.json.getJSONObject("document").optString("size"))?.square == true
   private val nativeOnly = card.json.optBoolean("nativeOnly")
   private val pkg = "org.taku.cardrenderer"
   private val revision = card.json.getString("revision")
@@ -249,7 +259,9 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     }
     if (sources.length() > 0 && provenance.isNotEmpty()) {
       BasicText(provenance,style=TakuTheme.type.bodySm.copy(color=TakuTheme.colors.textTertiary),
-        modifier=Modifier.fillMaxWidth().clickable { controller.shaping.manageSources(card.id) }.padding(vertical=TakuSpacing.md))
+        maxLines=if (tile) 1 else Int.MAX_VALUE,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        modifier=Modifier.fillMaxWidth().then(if (tile) Modifier.height(CardSize.SOURCE_LINE.dp) else Modifier)
+          .clickable { controller.shaping.manageSources(card.id) }.padding(vertical=if (tile) TakuSpacing.xs else TakuSpacing.md))
     }
     val key = consent ?: return
     val close = { consent = null }
@@ -421,6 +433,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     when (message.getString("event")) {
       "region" -> regions.layout(message)
       "refreshRegions" -> send(MESSAGE,message)
+      "size" -> onContentHeight(message.getInt("height"))
       "ready" -> ready()
       "press" -> {
         if (message.getString("name") in localActions) {

@@ -61,6 +61,31 @@ class WebCardsTest {
     assertFalse(row.getBoolean("canUndo"))
   }
 
+  @Test fun sizeDecidesTheRowTheRoomAndWhatHomeMayAdd() {
+    fun sized(size: String) = JSONObject(doc).put("size",size)
+    fun write(size: String) = web.call("feed/write",JSONObject().put("card",sized(size)),create=true).getString("id")
+    val spans = listOf("large","medium","small").map { size ->
+      LiveCard.web(web.get(write(size))!!).ready!!.card.span
+    }
+    assertEquals(listOf(CardSpan.FULL,CardSpan.HALF,CardSpan.THIRD),spans)
+    assertEquals("large",CardSize.of("large")?.wire)
+    assertNull(CardSize.of(""))
+    assertThrows(FeedException::class.java) { WebCards.validate(sized("full")) }
+    val open = JSONObject().put("capability","open-url").put("label","Open").put("args",JSONObject().put("url","https://example.com"))
+    WebCards.validate(sized("medium").put("actions",JSONObject().put("a",open)))
+    assertThrows(FeedException::class.java) { WebCards.validate(sized("small").put("actions",JSONObject().put("a",open))) }
+    assertThrows(FeedException::class.java) { WebCards.validate(sized("medium").put("actions",JSONObject().put("a",open).put("b",open))) }
+  }
+
+  @Test fun rowsHoldNeighboursOfOneSizeInOrder() {
+    fun cards(vararg sizes: String) = sizes.mapIndexed { i,size ->
+      val row = web.call("feed/write",JSONObject().put("card",JSONObject(doc).put("title","$i").put("size",size)),create=true)
+      LiveCard.web(web.get(row.getString("id"))!!).ready!!.card
+    }
+    val sizes = org.agentos.agent.home.ui.rows(cards("small","small","small","small","medium","medium","medium","large")).map { it.cards.size to it.places }
+    assertEquals(listOf(3 to 3,1 to 3,2 to 2,1 to 2,1 to 1),sizes)
+  }
+
   @Test fun rejectedCandidateKeepsDiagnosticWhenAnotherWins() = runTest {
     val rejected = CardModel { _,_ -> JSONObject(doc).put("html","bad").toString() }
     val valid = CardModel { _,_ -> kotlinx.coroutines.delay(1); doc }

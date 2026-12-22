@@ -1,5 +1,8 @@
 package org.agentos.agent.home.panels
 
+import org.agentos.agent.home.feed.CardSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -36,7 +39,8 @@ fun CardPage(card: FeedCard, state: FeedState, controller: HomeController, backd
       style = TakuTheme.type.headingXl,
       modifier = Modifier.padding(horizontal = TakuSpacing.gutter, vertical = TakuSpacing.md).semantics { heading() },
     )
-    if (mounted) FeedCardItem(card, controller, backdrop, leaving = false, reported = state.heights[card.id], modifier = Modifier.padding(horizontal = TakuSpacing.gutter),
+    if (mounted) FeedCardItem(card, controller, backdrop, leaving = false, reported = state.heights[card.id], modifier = Modifier.padding(horizontal = TakuSpacing.gutter).then(
+      CardSize.of(card.json.optJSONObject("document")?.optString("size"))?.takeIf { it.square }?.let { Modifier.width(it.width.dp) } ?: Modifier),
       live = state.live[card.id])
   }
 }

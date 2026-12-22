@@ -30,9 +30,9 @@ internal data class LayoutRoute(val model: String, val provider: String?, val ef
     fun schema(sources: Collection<JSONObject>): JSONObject {
       val schema = JSONObject("""{
         "type":"object","additionalProperties":false,
-        "required":["format","title","height","html","css","initial","actions","needs","regions","presentation","unmet"],
+        "required":["format","title","size","html","css","initial","actions","needs","regions","presentation","unmet"],
         "properties":{
-          "format":{"type":"string","enum":["taku-web-1"]},"title":{"type":"string"},"height":{"type":"integer"},
+          "format":{"type":"string","enum":["taku-web-1"]},"title":{"type":"string"},"size":{"type":"string","enum":["large","medium","small"]},
           "html":{"type":"string"},"css":{"type":"string"},"initial":{"type":"object"},
           "actions":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,
             "required":["capability","label"],"properties":{"label":{"type":"string"},
