@@ -7,6 +7,9 @@ tmp=$(mktemp -d out/build.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp"/{classes,dex,assets}
 cp ../design-system/generated/tokens.css "$tmp/assets/"
+python3 fonts.py "$tmp/assets"
+# The component library is third-party source and stays out of the repo; where a copy is present its tokens must agree.
+if test -f out/library/src/tokens/tokens.css; then python3 library_tokens.py out/library/src/tokens/tokens.css >/dev/null; fi
 cp assets/*.js assets/*.css "$tmp/assets/"
 if ! test -f out/webkit.aar; then
   curl -fsSL https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/1.14.0/webkit-1.14.0.aar -o "$tmp/webkit.aar"
