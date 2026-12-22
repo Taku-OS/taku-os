@@ -62,6 +62,20 @@ class WebCardsTest {
     assertFalse(row.getBoolean("canUndo"))
   }
 
+  @Test fun aPartialLayoutWaitsForACompleteOneAndStandsWhenThereIsNone() = runTest {
+    val partial = JSONObject(doc).put("actions",JSONObject()).put("title","Partial")
+      .put("unmet",JSONArray().put(JSONObject().put("request","x").put("reason","y"))).toString()
+    val whole = JSONObject(doc).put("actions",JSONObject()).put("title","Whole").toString()
+    for ((second,expected) in listOf(whole to "Whole","{" to "Partial")) {
+      val author = WebAuthor(web,{ CardModel { _,_ -> partial } },{ emptyList() },backgroundScope,
+        { listOf("a" to CardModel { _,_ -> partial },"b" to CardModel { _,_ -> kotlinx.coroutines.delay(500); second }) }) { _,_ -> }
+      val id = author.request("list",null,CardPlacement.FEED).getString("id")
+      testScheduler.advanceTimeBy(1000)
+      testScheduler.runCurrent()
+      assertEquals(expected,web.get(id)!!.getJSONObject("card").getString("title"))
+    }
+  }
+
   @Test fun aTileTooSmallForItsContentIsPublishedLargeWithoutAnotherModelCall() = runTest {
     var calls = 0
     val layout = JSONObject(doc).put("html","tall").put("size","medium").put("actions",JSONObject()).apply { remove("unmet") }
@@ -357,11 +371,14 @@ class WebCardsTest {
 
   @Test fun rejectedEffectsCanRetryTheSameRequest() {
     val denied = JSONObject(doc)
-    denied.getJSONObject("actions").getJSONObject("add").put("capability","pay")
+    assertThrows(IllegalArgumentException::class.java) {
+      web.call("feed/write",JSONObject().put("card",JSONObject(doc).apply { getJSONObject("actions").getJSONObject("add").put("capability","pay") }))
+    }
+    denied.getJSONObject("actions").getJSONObject("add").put("capability","open-url").put("args",JSONObject().put("url","http://example.org"))
     val id = web.call("feed/write",JSONObject().put("card",denied)).getString("id")
     repeat(2) {
       val request = JSONObject().put("actionId","add").put("requestId","same")
-      assertEquals("CONFIRMATION_REQUIRED",assertThrows(FeedException::class.java) { web.action(id,request) }.code)
+      assertEquals("UNAVAILABLE",assertThrows(FeedException::class.java) { web.action(id,request) }.code)
     }
   }
 }

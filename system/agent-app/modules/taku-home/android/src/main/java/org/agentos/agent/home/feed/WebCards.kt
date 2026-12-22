@@ -634,7 +634,7 @@ internal class WebCards(
         require(actions.length() <= 32)
         actions.keys().forEach { key ->
           val action = actions.getJSONObject(key)
-          require(action.getString("capability") in setOf("script","open-app","open-url","assistant","pay","send"))
+          require(action.getString("capability") in setOf("script","open-app","open-url","assistant","send"))
           require(action.getString("label").length in 1..80)
           if (action.getString("capability") == "assistant" &&
             action.optJSONObject("args")?.optString("prompt").isNullOrBlank())

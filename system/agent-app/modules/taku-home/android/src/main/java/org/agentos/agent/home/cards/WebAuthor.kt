@@ -114,14 +114,17 @@ internal class WebAuthor(
               replies.trySend(candidate)
             }
           }
+          // A layout that leaves part of the request unmet waits for the others and is used only if none does better.
+          var partial: Candidate? = null
           repeat(runners.size) {
-            val reply = replies.receive()
-            if (reply != null) {
+            val reply = replies.receive() ?: return@repeat
+            if ((reply.review.optJSONArray("unmet")?.length() ?: 0) == 0) {
               runners.forEach { it.cancel() }
               return@coroutineScope reply
             }
+            if (partial == null) partial = reply
           }
-          null
+          partial
         }
         val winner = web.warmPreview().use {
           race(routes,input) ?: run {

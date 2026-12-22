@@ -561,18 +561,18 @@ edits, placement feed/page to move and actionId to invoke a declared action.
 Agent callers read feed/get by id after acceptance. Live receives the status through
 the same writer. Closing a panel only navigates away. Removal is reversible.
 
-`feed/skeleton` accepts a taku-web-1 file with title, html, css, size (large, medium
+`feed/write` accepts a taku-web-1 file with title, html, css, size (large, medium
 or small, see `CardSize`; older cards have a fixed height in dp instead),
 initial state, needs, actions, optional regions and unmet. All data and action
-names are document-local. Bind named inputs and outputs. A need names a directory
-source, args, mode and optional scalar field path. Use a presentation module
-calling present(fn) for formatting or lists. A script action or behavior=true
-requests a module with a default attach(taku) export. `feed/hydrate` requires id,
-base and script. The same file can carry the script on first publication.
+names are document-local. Bind named inputs, and outputs with a data-field pointer. A
+need names a directory source, its args and optionally snapshot:true. Use a presentation
+module exporting a default (observations,root) function for formatting or lists. A script
+action requests a module with a default attach(taku) export. `feed/write` with id, base
+and script attaches one; the same file can carry the script on first publication.
 The review gate reads fixture observations, never user data. Neither browser text
 nor script return values are receipts for system effects. The host keeps the
-document, state, bounded pending events, deadlines and observation ledger in
-web_cards in FeedStore. The Agent can read them with feed/get.
+document in live_cards and its state, bounded pending events and deadlines in
+card_states in FeedStore. The Agent can read them with feed/get.
 
 The preinstalled **taku-open-access** home reference lists source permissions,
 arguments, errors, control operations and limitations. Exercise the renderer

@@ -36,7 +36,7 @@ internal data class LayoutRoute(val model: String, val provider: String?, val ef
           "html":{"type":"string"},"css":{"type":"string"},"initial":{"type":"object"},
           "actions":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,
             "required":["capability","label"],"properties":{"label":{"type":"string"},
-              "capability":{"type":"string","enum":["script","open-app","open-url","assistant","pay","send"]},"args":{"type":"object"}}}},
+              "capability":{"type":"string","enum":["script","open-app","open-url","assistant","send"]},"args":{"type":"object"}}}},
           "needs":{"type":"object"},"regions":{"type":"object","additionalProperties":{"type":"object"}},
           "presentation":{"type":"string"},"unmet":{"type":"array","items":{"type":"object","additionalProperties":false,
             "properties":{"request":{"type":"string"},"reason":{"type":"string"}},"required":["request","reason"]}}
