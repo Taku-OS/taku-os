@@ -1,5 +1,5 @@
 import {Pressable, View, type StyleProp, type ViewStyle} from 'react-native';
-import {FrostedSurface, GlassSurface} from './Glass';
+import {FloatingControlGlass, FrostedSurface, smoothShapeHost} from './Glass';
 import {TakuIcon, type IconName} from './Icon';
 import {TakuText} from './Text';
 import {colors as schemes, opacity, radius, size, space, useTakuTheme, type TakuColors} from './theme';
@@ -124,8 +124,10 @@ export function FloatingControl({icon, accessibilityLabel, onPress, variant = 'g
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={accessibilityLabel} hitSlop={hitSlopFor(extent)}
       style={({pressed}) => [{width: extent, height: extent, opacity: pressed ? opacity.pressed : 1}, style]}>
       {variant === 'glass' ? (
-        <GlassSurface preset="soft" surface={colors.fills.controlBackground} radius={extent / 2}
-          style={{flex: 1, alignItems: 'center', justifyContent: 'center'}}><View>{glyph}</View></GlassSurface>
+        <View style={[smoothShapeHost, {flex: 1, alignItems: 'center', justifyContent: 'center'}]}>
+          <FloatingControlGlass diameter={extent} />
+          {glyph}
+        </View>
       ) : (
         <FrostedSurface blur={blur.lg} fill={solid.backgrounds.translucent.primary} radius={extent / 2}
           style={{flex: 1, alignItems: 'center', justifyContent: 'center'}}><View>{glyph}</View></FrostedSurface>

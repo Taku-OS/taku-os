@@ -55,7 +55,7 @@ class HomeAssistantProvider : ContentProvider() {
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.
-      val awaitsEngine = method == "assistant/live-text"
+      val awaitsLive = method == "assistant/live-text" || method == "assistant/live-open"
       val characterRequest = method == "assistant/character-request"
       val result = if (method == LiveWake.METHOD) {
         // Checked on the Binder thread; the call starts on the main thread, which owns the session.
@@ -67,7 +67,7 @@ class HomeAssistantProvider : ContentProvider() {
           throw AssistantException("TIMEOUT", "home did not respond")
         }
         JSONObject().put("sessionId", started.sessionId).put("lockScreenMode", started.lockScreenMode)
-      } else if (writesDraft || awaitsEngine || characterRequest || (method == "assistant/get" && !onUiThread)) {
+      } else if (writesDraft || awaitsLive || characterRequest || (method == "assistant/get" && !onUiThread)) {
         if (onUiThread) throw AssistantException("BUSY", "This command must be called off the UI thread")
         runBlocking {
           withContext(Dispatchers.Main.immediate) {
@@ -87,6 +87,7 @@ class HomeAssistantProvider : ContentProvider() {
               when (method) {
                 "assistant/draft" -> session.commitDraft(p.requiredString("text"))
                 "assistant/release" -> session.releaseSubmission()
+                "assistant/live-open" -> session.openLiveConversation(p.requiredString("sessionId"))
                 "assistant/live-text" -> session.sendLiveText(p.requiredString("sessionId"), p.requiredString("text"))
                 else -> try { session.readDraftProjection() } catch (_: GatewayException) { }
               }

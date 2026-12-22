@@ -144,7 +144,8 @@ off in Taku AI, a toast says so and nothing records.
 Settings → **Proactivity** ([route](src/app/proactive-events.tsx), `taku-agent://proactive-events`, optional
 `?source=<source>`) is the user's page over the task service's
 [proactive event bus](../../docs/proactive-event-bus.md): what can wake Taku without a message, and
-what is waiting for the user's word. The app keeps none of these settings. It reads and writes the
+what is waiting for the user's word. It is laid out as a Settings page (the same frame, Back and
+design-system rows), and each source opens a page of its own. The app keeps none of these settings. It reads and writes the
 bus through the gateway's `events {operation, args}` action, the same `proactiveEvents` control an
 Agent reaches as `events/<operation>`; the mapping of each control is in
 [the bus document](../../docs/proactive-event-bus.md#user-surface-in-taku-agent).
@@ -390,6 +391,7 @@ Use the installed CLI's `install --fix` to align the dependencies and commit bot
   ESLint's own minimatch 3 is not affected and is not overridden. Remove the
   overrides once upstream depends on the fixed majors.
 - **SVG selector parser.** `react-native-svg` keeps its SDK-aligned native version; only its `css-select` dependency's `css-what` is overridden to 8.1.0 for GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff. The host regressions cover the selector engine's CommonJS interop, SVG matching, escaped rule delimiters and deeply nested parse/stringify. Remove this scoped override once upstream requests a fixed version.
+- **Expo plist parser.** Only `simple-plist`'s `plist` dependency is overridden to 5.0.1 for [GHSA-rwwr-mcmf-whxp](https://github.com/advisories/GHSA-rwwr-mcmf-whxp). On the CI Node version, the CommonJS wrapper can load the updated parser and round-trip XML. Remove the override once upstream requests a fixed version.
 - **Navigation peers.** `react-native-reanimated`, `react-native-worklets` and
   `react-native-gesture-handler` are declared at the SDK-aligned versions,
   because `expo-router`'s drawer requires them as peers. Left undeclared, npm

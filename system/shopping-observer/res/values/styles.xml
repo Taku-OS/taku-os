@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="ShoppingThemeBase" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowBackground">@color/taku_ds_backgrounds_primary</item>
+        <item name="android:colorBackground">@color/taku_ds_backgrounds_primary</item>
+        <item name="android:colorAccent">@color/taku_ds_accents_brand</item>
+        <item name="android:fontFamily">@font/hanken_grotesk_regular</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+    <style name="ShoppingTheme" parent="ShoppingThemeBase">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

@@ -2,7 +2,7 @@ import React, {useMemo} from 'react';
 import {PanResponder, Pressable, StyleSheet, View} from 'react-native';
 import {GlassRim} from './ChatSurfaces';
 import {ChromeIcon} from './ChromeIcon';
-import {chatMetrics} from './chatTheme';
+import {chatMetrics, useChatAppearance} from './chatTheme';
 import {LiveCallButton, SELECTED_INK} from './LiveCallButton';
 import {VoiceEffect} from '../native/VoiceEffect';
 import {chatText} from './chatText';
@@ -38,6 +38,7 @@ export function LiveFloatingCard({
   onHangup,
 }: LiveFloatingCardProps) {
   const ct = chatText(language);
+  const light = useChatAppearance() === 'light';
 
   const panResponder = useMemo(
     () =>
@@ -63,9 +64,11 @@ export function LiveFloatingCard({
         accessibilityRole="button"
         accessibilityLabel={ct('liveExpand')}
         onPress={onExpand}
-        style={styles.card}>
+        style={[styles.card, light && styles.onLight]}>
         <GlassRim radius={FLOATING_CARD_HEIGHT / 2} />
-        <TakuBotAvatar state={speaking || voice.speech ? 'working' : 'idle'} size={AVATAR} badge={false} />
+        <View style={styles.avatar}>
+          <TakuBotAvatar state={speaking || voice.speech ? 'working' : 'idle'} size={AVATAR} badge={false} />
+        </View>
         <VoiceEffect kind="wave" target="live" level={liveLevel} flat={muted && !speaking} style={styles.wave} />
         <View style={styles.actions}>
           <LiveCallButton
@@ -106,7 +109,7 @@ export function LiveFloatingCard({
  * draws the frosted backdrop of this same rect under it ([floatingCardGlass]).
  */
 export const FLOATING_CARD_HEIGHT = 72;
-const AVATAR = 44;
+const AVATAR = 32;
 const BUTTON = 44;
 const ICON = 18;
 
@@ -123,18 +126,20 @@ const styles = StyleSheet.create({
     right: chatMetrics.side,
     zIndex: 30,
   },
-  // Translucent frosted glass over the chat (the chat's composer glass), its content on one centred row.
+  // Let the blurred conversation show through while keeping white controls legible.
   card: {
     height: FLOATING_CARD_HEIGHT,
     borderRadius: FLOATING_CARD_HEIGHT / 2,
     overflow: 'hidden',
-    backgroundColor: 'rgba(32,32,32,0.64)',
+    backgroundColor: 'rgba(36,36,38,0.48)',
     flexDirection: 'row',
     alignItems: 'center',
     paddingLeft: (FLOATING_CARD_HEIGHT - AVATAR) / 2,
     paddingRight: (FLOATING_CARD_HEIGHT - BUTTON) / 2,
-    gap: 12,
+    gap: 10,
   },
+  onLight: {backgroundColor: 'rgba(28,28,30,0.68)'},
+  avatar: {borderRadius: AVATAR / 2, overflow: 'hidden'},
   wave: {
     flex: 1,
     height: 28,

@@ -1,9 +1,7 @@
-import React, {useState} from 'react';
-import {AppPermissionsScreen} from '../components/AppPermissionsScreen';
-import {createNativeAppPermissionsRepository} from '../model/appPermissionsRepository';
-import {callAgent} from '../native/agent';
+import React from 'react';
+import {SettingsRoute} from '../settings/SettingsRoute';
 
+/** App access (TAKU-581), opened directly: the Settings page alone, Back leaves. */
 export default function AppPermissionsRoute() {
-  const [repository] = useState(() => createNativeAppPermissionsRepository((action, params) => callAgent(action, params)));
-  return <AppPermissionsScreen repository={repository}/>;
+  return <SettingsRoute initial={[{name: 'appAccess'}]} />;
 }

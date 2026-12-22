@@ -66,6 +66,24 @@ class GenerateTest(unittest.TestCase):
         self.assertIn('0xFF0066FF.toInt()', files['android/src/org/agentos/design/TakuTokens.kt'])
         self.assertIn('0x0A000000,', files['android/src/org/agentos/design/TakuTokens.kt'], 'small ARGB values need no conversion')
 
+    def test_floating_glass_uses_the_same_colors_and_geometry_on_both_platforms(self):
+        control = self.document['glass']['floating-control']
+        control['rim-width']['$value']['value'] = 0.725
+        control['rim-fade']['$value'] = 0.31
+        control['rim-start']['$extensions']['ai.taku.modes']['dark']['alpha'] = 0.37
+        files = generate.outputs(self.document)
+        kotlin = files['android/src/org/agentos/design/TakuTokens.kt']
+        self.assertIn('FLOATING_CONTROL_RIM_WIDTH: Float = 0.725f', kotlin)
+        self.assertIn('FLOATING_CONTROL_RIM_FADE: Float = 0.31f', kotlin)
+        self.assertIn('glassFloatingControlRimStart: Int', kotlin)
+        self.assertIn('0x5EFFFFFF,', kotlin.split('val DARK = TakuColors(')[1])
+        self.assertIn('taku_ds_glass_floating_control_rim_start">#5EFFFFFF', files['android/res/values-night/taku_ds_colors.xml'])
+        for mode in ('light', 'dark'):
+            block = files['tokens.ts'].split('const ' + mode + 'Glass = {')[1].split('floatingControl: {')[1].split('}')[0]
+            self.assertIn('rimWidth: 0.725,', block)
+            self.assertIn('rimFade: 0.31,', block)
+            self.assertIn('rimStart: "#FFFFFF"' if mode == 'light' else 'rimStart: "rgba(255, 255, 255, 0.37)"', block)
+
     def test_dark_values_come_from_the_mode_extension(self):
         tokens = generate.Tokens(self.document)
         self.assertEqual(generate.css_color(tokens.get('color.backgrounds.canvas')), '#E3E3E3')

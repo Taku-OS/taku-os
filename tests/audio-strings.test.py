@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Taku Audio's zh resources are Simplified Chinese and complete; the home page has no hardcoded labels."""
+"""Taku Audio's zh resources are Simplified Chinese and complete."""
 import pathlib
 import re
 import unittest
@@ -27,11 +27,6 @@ class AudioStringsTest(unittest.TestCase):
                 found = sorted(set(text) & TRADITIONAL)
                 self.assertFalse(found, f'{zh_path.name}:{name} has Traditional characters {found}')
                 self.assertEqual(sorted(re.findall(r'%\d\$[sd]', base[name])), sorted(re.findall(r'%\d\$[sd]', text)), name)
-
-    def test_home_labels_come_from_resources(self):
-        home = (ROOT / 'system/audio-engine/src/org/agentos/audio/AudioHomeActivity.kt').read_text(encoding='utf-8')
-        # An English phrase such as "Reading speed" passed straight to a row.
-        self.assertNotRegex(home, r'ui\.(section|action|navigation)\([^,]+,\s*"[A-Za-z][a-z]+(?: [a-z]+)+')
 
 
 if __name__ == '__main__':

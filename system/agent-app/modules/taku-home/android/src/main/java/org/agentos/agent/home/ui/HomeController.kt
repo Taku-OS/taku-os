@@ -611,19 +611,6 @@ class HomeController(val context: Context, val repo: FeedRepository, val pool: R
   fun appInfo(key: String) { drag.menu = null; catalog.openAppInfo(key) }
   fun uninstall(key: String) { drag.menu = null; catalog.app(key)?.let { catalog.uninstall(it.packageName) } }
 
-  /** The feed avatar: standalone Taku AI app, else legacy AI settings, else system settings. */
-  fun openProfile() {
-    val standalone = android.content.Intent("org.agentos.action.AI_SETTINGS").setPackage("org.taku.ai")
-    val ai = if (standalone.resolveActivity(context.packageManager) != null) standalone
-      else android.content.Intent("org.agentos.action.AI_SETTINGS")
-    if (ai.resolveActivity(context.packageManager) != null) startSafely(ai, "Settings could not be opened")
-    else startSafely(android.content.Intent(android.provider.Settings.ACTION_SETTINGS), "Settings could not be opened")
-  }
-
-  private fun startSafely(intent: android.content.Intent, failure: String) {
-    try { context.startActivity(intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: RuntimeException) { Log.w(TAG, "no activity for $intent"); notice(failure) }
-  }
-
   private fun notice(text: String) = android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
 
   /** The widget block on page 0 (root coordinates): its long-press is not the layout menu (issue #32 H4). */

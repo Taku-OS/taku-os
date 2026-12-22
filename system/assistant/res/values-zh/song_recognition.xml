@@ -1,0 +1,13 @@
+<resources>
+    <string name="song_title">听歌识曲</string>
+    <string name="song_ambient">听取周围 %1$d 秒的声音来识别歌曲？</string>
+    <string name="song_file">请选择音频文件。仅发送开头最多 %1$d 秒的音频。无法随机读取的文件可能需要先在本机临时读取完整内容。</string>
+    <string name="song_attachment">识别当前消息的附件「%2$s」（%3$d 字节）？为核对附件，本机会临时读取完整文件，仅发送开头最多 %1$d 秒的音频。</string>
+    <string name="song_disclosure">Taku 会通过 RapidAPI 把这段音频发送给 Shazam Core，音频中可能包含对话。每次识别消耗 3 积分，未匹配到歌曲也会扣费。</string>
+    <string name="song_listen">开始听歌</string>
+    <string name="song_pick">选择文件</string>
+    <string name="song_match">识别附件</string>
+    <string name="song_checking">正在检查 Taku 登录状态…</string>
+    <string name="song_listening">正在听取 %1$d 秒音频，随后识别歌曲…</string>
+    <string name="song_identifying">正在识别歌曲…</string>
+</resources>

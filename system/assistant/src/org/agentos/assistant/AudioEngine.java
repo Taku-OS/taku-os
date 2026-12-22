@@ -30,12 +30,6 @@ final class AudioEngine {
 
     private AudioEngine() {}
 
-    static Intent homeIntent() {
-        return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                .setClassName(PACKAGE, "org.agentos.audio.AudioHomeActivity")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-    }
-
     /** Installed, enabled and its engine service resolves. Cached; no IPC after the first call. */
     static boolean available(Context context) {
         Boolean value = cached;

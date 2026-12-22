@@ -121,7 +121,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean agent = caller == 0 || caller == android.os.Process.SYSTEM_UID || caller == android.os.Process.SHELL_UID;
         boolean composer = method.startsWith("composer/") && !AgentGatewayProtocol.COMPOSER_IMPORT.equals(method);
         Context context = getContext();
-        if (composer || AgentGatewayProtocol.FIGURINE_ACTIONS.contains(method) || method.equals("nativeFigurineReady") ||
+        if (composer || method.startsWith("song/") || AgentGatewayProtocol.FIGURINE_ACTIONS.contains(method) || method.equals("nativeFigurineReady") ||
                 method.equals("nativeFigurineDelivery") || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
                 method.startsWith("runtime/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
@@ -168,6 +168,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 };
                 return transport(out, new JSONObject().put("ok", true).put("result", result), caller);
             }
+            if (method.startsWith("song/")) return transport(out, SongRecognition.call(context, caller, method, arg), caller);
             if (composer) {
                 JSONObject input = AgentGatewayProtocol.request(method, arg);
                 JSONObject result;

@@ -152,16 +152,31 @@ class TakuFloatingControl @JvmOverloads constructor(context: Context, attrs: Att
         set(value) { field = value; refresh() }
     var icon: TakuIcon = TakuIcon.PLUS
         set(value) { field = value; refresh() }
+    private var finish: FloatingControlFinish? = null
 
     init { refresh() }
 
     fun refresh() {
         val colors = if (solid) TakuColors.LIGHT else TakuTheme.colors(this)
         background = if (solid) TakuShapes.fill(context, colors.backgroundsTranslucentPrimary, TakuRadius.FULL)
-        else TakuGlassDrawable(this, TakuGlassPreset.SOFT, colors.fillsControlBackground, colors, TakuRadius.FULL)
+        else TakuGlassDrawable(this, TakuGlassPreset.SOFT, colors.glassFloatingControlSurface, colors, TakuRadius.FULL).apply {
+            // Keep the lens. The circular finish supplies the two reflections instead of panel lighting.
+            glass.rim = 0
+            glass.highlight = 0
+            glass.rimWidth = 0f
+        }
+        finish = if (solid) null else FloatingControlFinish(context, colors)
         TakuIcons.apply(this, icon, colors.labelsSolid, size.icon)
-        setPadding(0, 0, 0, 0)
+        // ImageView.CENTER would reset the bounds to the vector's intrinsic 24 dp.
+        val padding = TakuTheme.dpInt(context, (size.extent - size.icon) / 2f)
+        setPadding(padding, padding, padding, padding)
+        scaleType = ScaleType.FIT_CENTER
         requestLayout()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        finish?.draw(canvas, width, height)
+        super.onDraw(canvas)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

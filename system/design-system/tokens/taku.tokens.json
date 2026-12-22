@@ -3628,6 +3628,142 @@
       "$type": "number",
       "$value": -45,
       "$description": "Direction the glass light comes from, in degrees: -45 lights the top-left edge (Figma Angle; the same in every preset)."
+    },
+    "floating-control": {
+      "$type": "color",
+      "$description": "Floating Control / Glass (4137:855, 4137:864). Calibrated over Glass/Soft. Start faces glass.light-angle, end is the opposite reflection. The clear middle of the rim has no glow.",
+      "surface": {
+        "$value": "{palette.white.a15}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": "{palette.gray.600}"
+          }
+        }
+      },
+      "tint-start": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0,
+            0,
+            0
+          ],
+          "alpha": 0.05,
+          "hex": "#000000"
+        },
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": {
+              "colorSpace": "srgb",
+              "components": [
+                1,
+                1,
+                1
+              ],
+              "alpha": 0.012,
+              "hex": "#FFFFFF"
+            }
+          }
+        }
+      },
+      "tint-end": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            0,
+            0,
+            0
+          ],
+          "alpha": 0.012,
+          "hex": "#000000"
+        },
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": {
+              "colorSpace": "srgb",
+              "components": [
+                1,
+                1,
+                1
+              ],
+              "alpha": 0.055,
+              "hex": "#FFFFFF"
+            }
+          }
+        }
+      },
+      "rim-start": {
+        "$value": "{palette.neutral.0}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": {
+              "colorSpace": "srgb",
+              "components": [
+                1,
+                1,
+                1
+              ],
+              "alpha": 0.32,
+              "hex": "#FFFFFF"
+            }
+          }
+        }
+      },
+      "rim-end": {
+        "$value": {
+          "colorSpace": "srgb",
+          "components": [
+            1,
+            1,
+            1
+          ],
+          "alpha": 0.9,
+          "hex": "#FFFFFF"
+        },
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": {
+              "colorSpace": "srgb",
+              "components": [
+                1,
+                1,
+                1
+              ],
+              "alpha": 0.21,
+              "hex": "#FFFFFF"
+            }
+          }
+        }
+      },
+      "inner-edge": {
+        "$value": "{palette.black.a06}",
+        "$extensions": {
+          "ai.taku.modes": {
+            "dark": {
+              "colorSpace": "srgb",
+              "components": [
+                0,
+                0,
+                0
+              ],
+              "alpha": 0,
+              "hex": "#000000"
+            }
+          }
+        }
+      },
+      "rim-width": {
+        "$type": "dimension",
+        "$value": {
+          "value": 0.6,
+          "unit": "px"
+        }
+      },
+      "rim-fade": {
+        "$type": "number",
+        "$value": 0.28,
+        "$description": "Fraction of the diameter until the light at either end fades to transparent."
+      }
     }
   },
   "opacity": {
