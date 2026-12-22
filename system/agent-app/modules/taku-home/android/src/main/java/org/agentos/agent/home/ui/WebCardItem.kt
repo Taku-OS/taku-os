@@ -65,9 +65,12 @@ private fun CommittedCard(card: FeedCard, controller: HomeController, modifier: 
   var height by rememberSaveable(card.id, card.json.getString("revision"), size) {
     mutableIntStateOf(if (!doc.has("size")) doc.optInt("height",360).coerceIn(160,720) else fitting(card.json.optInt("contentHeight",240)))
   }
+  // A pressed card holds the focus. Removing it with the focus still inside leaves Compose placing a node that is gone,
+  // which ends Home, so the card that is replaced gives the focus up before the next one takes its place.
+  val shown = remember(card.id) { arrayOfNulls<View>(1) }
   key(card.id, card.json.getString("revision"), size, colors.canvas) {
     val context = LocalContext.current
-    val view = remember(context) { WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) { if (doc.has("size") && !size.square) height = fitting(it) } }
+    val view = remember(context) { shown[0]?.clearFocus(); WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) { if (doc.has("size") && !size.square) height = fitting(it) }.also { shown[0] = it } }
     Column(if (size.square) modifier.fillMaxSize() else modifier.fillMaxWidth()) {
       if (card.json.optBoolean("nativeOnly")) {
         Box {
