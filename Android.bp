@@ -117,6 +117,13 @@ filegroup {
     ],
 }
 
+// For Java modules that link Kotlin code: the texts land in assets/licenses.
+filegroup {
+    name: "taku-kotlin-licenses",
+    srcs: ["system/assistant/assets/licenses/Kotlin-*.txt"],
+    path: "system/assistant/assets",
+}
+
 java_library {
     name: "agentos-task-broker",
     srcs: [
