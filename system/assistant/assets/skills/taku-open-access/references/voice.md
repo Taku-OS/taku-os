@@ -32,8 +32,8 @@ platform-signed): an app gets `PERMISSION_DENIED` for them whatever it is grante
 | `selectLiveProvider` | `profileId` (`moss-live`, `fal-grok` or `gemini-live`), effective on next open |
 | `selectFalModel` | `model` from `fal.models`; needs a readable key |
 | `setAudioEnabled` | boolean `enabled`; disabling revokes managed sessions |
-| `configureReading`, `resetReading` | `language` (`zh-CN` or `en-US`); configure also needs `voiceId` (shipped choices, `LANG-local-N`) and `speed` (0.5–2.0) |
-| `configureDictation`, `resetDictation` | `scope:"assistant-entry"`; configure also requires `primaryProfileId`, `fallbackProfileId`, `language` |
+| `configureReading`, `resetReading` | `language` (`zh-CN` or `en-US`); configure also takes `voiceId` (shipped choices, `LANG-local-N`), `speed` (0.5–2.0), or both; omitted fields keep their saved values |
+| `configureDictation`, `resetDictation` | `scope:"assistant-entry"`; configure takes any of `primaryProfileId`, `fallbackProfileId`, `language`; omitted fields keep their saved values |
 
 Live Talk's locked-reads switch (`configureLiveTalk`, reported as `live.allowLockedReads`) is documented with the other audio settings in the `taku-system-ai-settings` skill.
 

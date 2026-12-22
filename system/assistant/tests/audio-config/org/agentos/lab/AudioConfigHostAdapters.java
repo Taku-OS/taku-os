@@ -5,7 +5,10 @@ import java.io.File;
 import java.nio.file.Files;
 import org.json.JSONObject;
 
-/** Minimal host doubles for AudioConfigBridge subscription tests. */
+/**
+ * Minimal host doubles for AudioConfigBridge host tests. They also compile against android.jar alone,
+ * where org.json exceptions are checked, so the script can type-check the bridge as the ROM build does.
+ */
 final class SystemAi {
   static final File ROOT;
   static { try { ROOT = Files.createTempDirectory("audio-config-host-").toFile(); }
@@ -13,7 +16,7 @@ final class SystemAi {
   static int configReads;
   /** Settings.Global as an external `settings put` leaves it. */
   static boolean audioEnabled = true;
-  static JSONObject config() { configReads++; return new JSONObject().put("enabled", true).put("audioEnabled", audioEnabled)
+  static JSONObject config() throws Exception { configReads++; return new JSONObject().put("enabled", true).put("audioEnabled", audioEnabled)
     .put("revision", 1).put("apps", new JSONObject()); }
   static void save(File file, JSONObject value) throws Exception { Files.writeString(file.toPath(), value.toString()); }
   static void control(JSONObject request) { throw new AssertionError("unrelated policy write"); }
@@ -26,10 +29,10 @@ final class ByokProviders {
   static final String MOSS_FILE = "moss.json";
   final java.util.Set<String> keys = new java.util.HashSet<>();
   boolean hasKeyFile(String name) { return keys.contains(name); }
-  JSONObject falSettings() { return configured("fal.json"); }
-  JSONObject geminiSettings() { return configured(GEMINI_FILE); }
-  JSONObject mossSettings() { return configured(MOSS_FILE); }
-  private JSONObject configured(String name) { return new JSONObject().put("configured", keys.contains(name)); }
+  JSONObject falSettings() throws Exception { return configured("fal.json"); }
+  JSONObject geminiSettings() throws Exception { return configured(GEMINI_FILE); }
+  JSONObject mossSettings() throws Exception { return configured(MOSS_FILE); }
+  private JSONObject configured(String name) throws Exception { return new JSONObject().put("configured", keys.contains(name)); }
   JSONObject falControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   void liveControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }
   void mossControl(JSONObject request) { throw new AssertionError("unrelated credential write"); }

@@ -116,7 +116,7 @@ class AudioSettingsActivity : Activity() {
         AlertDialog.Builder(this).setTitle(ui.s("audio_reading_choose_voice"))
             .setSingleChoiceItems(choices.map { voiceLabel(it) }.toTypedArray(), choices.indexOfFirst { it.id == selected?.id }) { dialog, index ->
                 dialog.dismiss()
-                request(AudioSettingsCommand.ConfigureReading(language, choices[index].id, settings?.speed ?: 1.0))
+                request(AudioSettingsCommand.ConfigureReading(language, voiceId = choices[index].id))
             }.setNegativeButton(ui.s("audio_reading_cancel"), null).show()
     }
 
@@ -124,12 +124,11 @@ class AudioSettingsActivity : Activity() {
         val current = snapshot ?: return
         if (busy) return
         val settings = current.reading[language]
-        val voiceId = settings?.voiceId?.takeIf { it.isNotEmpty() } ?: VoiceCatalog.select(language, "").id
         val speeds = listOf(.75, 1.0, 1.25, 1.5)
         AlertDialog.Builder(this).setTitle(ui.s("audio_reading_choose_speed"))
             .setSingleChoiceItems(speeds.map { ui.s("audio_reading_speed_option", it) }.toTypedArray(), speeds.indexOf(settings?.speed ?: 1.0)) { dialog, index ->
                 dialog.dismiss()
-                request(AudioSettingsCommand.ConfigureReading(language, voiceId, speeds[index]))
+                request(AudioSettingsCommand.ConfigureReading(language, speed = speeds[index]))
             }.setNegativeButton(ui.s("audio_reading_cancel"), null).show()
     }
 
