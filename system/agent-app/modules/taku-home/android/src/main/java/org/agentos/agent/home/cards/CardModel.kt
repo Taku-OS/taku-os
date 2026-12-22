@@ -125,6 +125,7 @@ internal class OpenRouterCardModel(
               val payload = event.substringAfter(':').trim()
               if (payload == "[DONE]") break
               val frame = JSONObject(payload)
+              frame.optJSONObject("error")?.let { throw refused(stats,it) }
               if (frame.has("error")) throw IOException("stream error")
               if (stats != null) account(stats,frame)
               val text = frame.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")?.opt("content") as? String
@@ -138,9 +139,12 @@ internal class OpenRouterCardModel(
             return@withContext whole.toString()
           }
           val text = response.body?.string().orEmpty()
-          if (!response.isSuccessful) throw IOException(refusal(response.code, text))
+          if (!response.isSuccessful) {
+            stats?.put("httpStatus",response.code)
+            throw IOException(refusal(response.code, text))
+          }
           val answer = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("the draft model answered something unreadable")
-          answer.optJSONObject("error")?.let { error -> throw IOException("the draft model failed: " + error.optString("message").take(120)) }
+          answer.optJSONObject("error")?.let { throw refused(stats,it) }
           if (stats != null) account(stats,answer)
           val content = answer.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
           if (content.isBlank()) throw IOException("the model did not answer")
@@ -152,6 +156,12 @@ internal class OpenRouterCardModel(
         }
       }
     }
+  }
+
+  /** A failure told inside a reply that began well. Its code is the HTTP status it would have had. */
+  private fun refused(stats: JSONObject?, error: JSONObject): IOException {
+    stats?.put("httpStatus",error.opt("code"))
+    return IOException("the draft model failed: " + error.optString("message").take(120))
   }
 
   /** Which model answered, and what it used. A stream says the usage in its last event. */

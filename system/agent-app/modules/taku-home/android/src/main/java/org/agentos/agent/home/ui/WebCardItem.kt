@@ -45,6 +45,7 @@ import org.agentos.agent.home.feed.CardDraft
 import org.agentos.agent.home.feed.CardSize
 import org.agentos.agent.home.feed.WebPreview
 import org.agentos.agent.home.assistant.AgentGateway
+import org.agentos.agent.home.assistant.GatewayException
 import org.agentos.agent.home.feed.FeedCard
 import org.agentos.agent.home.feed.LiveStatus
 import org.agentos.agent.home.feed.WebCards
@@ -702,8 +703,12 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
                 }
               } } finally { closing.cancel(); liveLeases.remove(closing) }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) {
-              withContext(Dispatchers.Main) { fail("数据源暂不可用") }
+            catch (error: Exception) {
+              // A card from before arguments were checked asks for something the source does not have. The rest of it works.
+              if ((error as? GatewayException)?.code == "INVALID_ARGUMENT") {
+                val source = JSONObject().put("id",request.getString("source")).put("provider",store.source(request.getString("source")).getString("provider"))
+                withContext(Dispatchers.Main) { deliver(name,JSONObject().put("status","unavailable").put("value",JSONObject.NULL).put("observedAt",JSONObject.NULL).put("source",source)) }
+              } else withContext(Dispatchers.Main) { fail("数据源暂不可用") }
               break
             } finally {
               lease?.let { runCatching { gateway.call("sources/close",JSONObject().put("lease",it)) } }

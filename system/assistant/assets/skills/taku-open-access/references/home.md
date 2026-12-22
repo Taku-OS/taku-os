@@ -469,6 +469,8 @@ Verify draftKeySaved with feed/authors. feed/clearDraftKey removes it. There is 
 Read the models that write web cards with `feed/authors {}` or feed/describe. Replace the entire list with
 `feed/authors {"authors":[{"role":"layout","model":"openai/gpt-oss-120b","provider":"cerebras","effort":"low","reply":"html","patienceMs":6000,"components":false},{"role":"layout","model":"google/gemini-helium","effort":"low","reply":"html"},{"role":"behavior","model":"openai/gpt-oss-120b","provider":"cerebras","effort":"low","reply":"json","patienceMs":6000},{"role":"behavior","model":"google/gemini-helium","effort":"low","reply":"json"}]}`.
 Use `{"authors":null}` to restore defaults. One or two routes for each role, in the order they are asked. The first of a role writes and repairs. The second is asked once, after the repairs, when at least 5 s of the job are left. components (layout only, default false) offers that author the design library's components. provider is optional, effort is minimal/low/medium/high, reply is html (streamed and shown while written), json or schema for layout and json for behavior. An answer slower than patienceMs (1000 to 20000, optional) is asked for again. Malformed routes return INVALID_ARGUMENT. The next request uses the new list with Taku Live's saved draft credential. Without a key only the system text model is tried. This does not modify system AI routing.
+A prepared alternative, not the default: Muse Ember writes layout, behavior and repairs. In a comparison of 36 requests it got more cards right than GPT-OSS and took longer.
+`feed/authors {"authors":[{"role":"layout","model":"meta/muse-ember-1.1","provider":"google-vertex","effort":"low","reply":"html","patienceMs":10000},{"role":"layout","model":"google/gemini-helium","effort":"low","reply":"html"},{"role":"behavior","model":"meta/muse-ember-1.1","provider":"google-vertex","effort":"low","reply":"json","patienceMs":10000},{"role":"behavior","model":"google/gemini-helium","effort":"low","reply":"json"}]}`.
 Check feed/get request.winner, layoutMs, reviewMs, publishedMs, behaviorMs, behaviorRetry and modelCalls for a request in this Home session. Rejected layouts retain rejectionCode and rejectionReason even if another author wins. A cancelled call missing costUsd has unknown cost. Never infer free cancellation. A rejected layout does not replace a prior card. By default one author writes the layout and gets up to three rounds of repair with every refusal so far (`rounds`, and `round` per call). A correction may not drop a control, source or action without an unmet entry (`dropped`). After two rejections in a row over the same thing the next layout is written anew and need not keep anything. Then the second layout route is asked once (`layoutResort`). A rejected behavior module gets up to three repairs the same way (`behaviorRounds`), then the second behavior route once (`behaviorResort`). rejectionCode MODEL_UNAVAILABLE means that no answer came.
 
 In web mode send `feed/write {"placement":"page","open":true,"card":{"format":"taku-web-1","title":"方向","size":"large","html":"<output name=heading data-field=/degrees>等待读取</output>","css":"output{font-size:48px}","initial":{},"actions":{},"regions":{},"unmet":[],"needs":{"heading":{"source":"sensor.heading"}}}}`.
@@ -513,9 +515,9 @@ For example, `sources/read {"source":"device.battery","args":{}}` returns percen
 | device.storage, device.system | Internal data volume available/total bytes, memory, uptime, display metrics, locale, model and OS |
 | location.current | Newest available last-known fix with accuracy and real observation time. Stale after five minutes |
 | calendar.events | Next 24 hours, up to 12 instances |
-| weather.current | args.resourceId is an explicit latitude,longitude pair. No implicit device coordinates |
+| weather.current | args.resourceId is an explicit latitude,longitude pair in decimal degrees, such as 48.86,2.35. `current`, `default`, `device` and place names are refused. No implicit device coordinates |
 | media.nowPlaying, music.library | Active media sessions, or 20 newest visible local audio metadata records |
-| memory.query, notebook.entries | args.resourceId is a specific memory ID for memory.query. Notebook returns up to ten recent entries |
+| memory.query, notebook.entries | args.resourceId is a specific memory ID for memory.query: a UUID, m- and a UUID, n and digits, or e and digits. Notebook returns up to ten recent entries |
 | journal.segments, photos.recent | Up to ten recording metadata records without transcripts, or 20 newest visible photo metadata records |
 | apps.installed | Visible package names, labels and launchability, subject to Android package visibility |
 
@@ -586,7 +588,14 @@ mountedMs is the first status. firstContentMs is visual readiness for the first 
 readyMs requires all declared observations and any required attachment. Missing fields mean no corresponding receipt.
 These are WebView drawing readiness estimates, not measurements of display scanout or factual accuracy. Native-only actions report mount.
 
+A card's args are checked against the source's argsSchema when it is written, reviewed or drafted. A wrong, missing or unknown
+argument returns INVALID_CARD `数据源 <id> 的参数不对：<argument>`, with the schema in `expected`. Every text argument publishes a
+pattern and a description. A card stored before this check stays, and shows that source as unavailable.
+
 With web mode enabled, feed/describe also returns webInstructions and webBehavior.
 feed/get request.modelCalls lists each author attempt with stage and elapsedMs.
 OpenRouter replies can include model, provider, completionTokens, reasoningTokens and costUsd.
+A failed call has `failure`, the reason in words, and `httpStatus` when a server answered: 401 or 403 key refused, 402 no credit,
+429 rate limited, 5xx provider outage. The status can also come from an error inside a 200 reply. A failure without httpStatus had no
+answer that says one: no network, no answer in time, or something unreadable. Calls that succeeded have neither.
 Missing fields indicate unknown values. These intervals include transport and provider queueing.

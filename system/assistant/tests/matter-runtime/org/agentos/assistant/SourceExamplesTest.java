@@ -17,6 +17,14 @@ public final class SourceExamplesTest {
         } else if (a.equals(b) != CONSTANTS.contains(path)) throw new AssertionError(path);
     }
 
+    static void accepts(SourceDescription source, String name, boolean expected, String... values) {
+        for (String value : values) {
+            boolean accepted = true;
+            try { source.validateArgs(new JSONObject().put(name,value)); } catch (IllegalArgumentException refused) { accepted = false; }
+            if (accepted != expected) throw new AssertionError(source.getId() + " " + value);
+        }
+    }
+
     public static void main(String[] args) {
         var sources = SourceDescription.Companion.getAll();
         for (var source : sources.values()) {
@@ -36,6 +44,28 @@ public final class SourceExamplesTest {
                 throw new AssertionError("ignored unsupported keyword");
             } catch (IllegalArgumentException ok) { }
         } finally { field.remove("enum"); }
+        accepts(sources.get("weather.current"), "resourceId", true, "48.86,2.35", "-33.87,151.21", "25.03, 121.56", "0,0", "90,-180");
+        accepts(sources.get("weather.current"), "resourceId", false, "current", "default", "device", "", "Taipei", "91,0", "10,181", "10", "{{loc.latitude}},{{loc.longitude}}");
+        accepts(sources.get("memory.query"), "resourceId", true, "e12", "n3", "0b0e8a52-3d6c-4f0e-9d3a-6a1c2b3d4e5f", "m-0b0e8a52-3d6c-4f0e-9d3a-6a1c2b3d4e5f");
+        accepts(sources.get("memory.query"), "resourceId", false, "blood_pressure", "rps-game", "latest");
+        var shortcut = new JSONObject().put("shortcutId","0b0e8a52-3d6c-4f0e-9d3a-6a1c2b3d4e5f").put("appId","example.a/.Main").put("output","order").put("revision",1);
+        sources.get("shortcut.result").validateArgs(shortcut);
+        for (var bad : new String[][] {{"appId","example.a"},{"shortcutId","my-shortcut-that-is-36-letters-long!"}}) {
+            try {
+                sources.get("shortcut.result").validateArgs(new JSONObject(shortcut.toString()).put(bad[0],bad[1]));
+            } catch (IllegalArgumentException ok) { continue; }
+            throw new AssertionError(bad[1]);
+        }
+        // No source may take a text and keep to itself which ones it accepts.
+        for (var hidden : new String[] {"description","pattern"}) {
+            var weather = sources.get("weather.current");
+            var place = weather.getArgs().getJSONObject("resourceId");
+            var said = place.remove(hidden);
+            try {
+                weather.json();
+            } catch (IllegalArgumentException ok) { continue; } finally { place.put(hidden,said); }
+            throw new AssertionError("published an argument without its " + hidden);
+        }
         System.out.println("Checked paired examples for " + sources.size() + " sources");
     }
 }

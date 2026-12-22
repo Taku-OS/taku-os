@@ -163,6 +163,8 @@ internal class WebAuthor(
       catch (error: java.io.IOException) {
         // One that failed at once may come back. One that was waited for may be a stall, and a second one is an outage.
         if (android.os.SystemClock.elapsedRealtime()-start > UNREACHABLE_MS) synchronized(calls) { waits++ }
+        // With httpStatus a model refused. Without it nothing answered: no network, or no answer in time.
+        stats.put("failure",error.message)
         throw error
       }
       finally {

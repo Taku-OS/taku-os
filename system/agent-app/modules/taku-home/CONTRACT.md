@@ -602,6 +602,8 @@ work in progress (owner's decision of 2026-12-22).
   that drops a control, source or action without an `unmet` entry is refused too. In the last round
   it is admitted and Home adds the `unmet` entry. When two files in a row are refused over the same thing, the next one
   is written anew from the request, without the refused file and without having to keep what it had.
+- Sample data answers any argument, so admission checks each need's `args` against the `argsSchema` its source publishes.
+  A source cannot be published with a text argument that lacks a pattern or a description.
 - The place of a card that was not admitted never shows the request. While a job runs it says so, with the aurora
   around it. Afterwards it says that the panel was not written and why, with Retry and Remove (`feed/retry`,
   `feed/remove`), until one of them is used. The gate's own words are in `modelCalls` of the receipt.

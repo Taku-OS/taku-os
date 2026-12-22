@@ -975,6 +975,26 @@ Neither new path was needed in those 20, so both were provoked. With components 
 
 **Seen and not changed.** Free HTML follows the design system unevenly: of six counters looked at, two have blue rectangular buttons of the author's own.
 
+### After the model evaluation
+
+**Arguments of sources.** Five evaluated cards asked `weather.current` for `current` or `default`. They passed on sample data and would show no weather on a phone.
+
+| Source | Gap | Now |
+|---|---|---|
+| `weather.current` | Any text passed. The reader takes coordinates only | Pattern for latitude,longitude, and a description |
+| `memory.query` | Any text passed. Nine recorded cards made up an ID such as `blood_pressure` | Pattern for the four forms of a memory ID, and a description |
+| `shortcut.result` | Only the length of the ID and of the app was given | Patterns and descriptions |
+| `usage.apps` | None, its pattern existed | Description added |
+| The other 23 | Take no arguments | An argument is refused |
+
+- The evaluation says that weather also accepts `device`. For cards it does not, on purpose: the coordinates go to Open-Meteo, and sending the phone's own position is the owner's decision. A request for the weather here therefore belongs in `unmet`.
+- Admission checks `args` against the published schema. This replaces finding out on the phone. It adds no round, constant or flag. The contract of a source now refuses a text argument without a pattern or a description, so a new source cannot reopen the gap.
+- A stored card with such an argument stays and shows the source as unavailable, as before.
+
+**Failed calls.** `modelCalls` keeps `httpStatus` when a server refused, also for an error inside a 200 reply, and `failure` in words. A rate limit (429) and an outage (5xx, or no status at all) can now be told apart. The tile still says the same for all of them, that the model could not be reached.
+
+**Another author, prepared and not switched.** Muse Ember is chosen with `feed/authors` alone. home.md has the list to paste. The owner stopped the paid runs before it was tried on the emulator, so how its layout fills in while it streams is not measured. The default is unchanged.
+
 ### Stage C · report only
 
 - Rail and pinning: Home has no rail. Ten components that pass are pills and would become usable with one. Pinning needs every card to name its pill, which HTML cards cannot do.
