@@ -15,7 +15,9 @@ import org.json.JSONObject
 /** Android delivery and reconciliation for brokers that do not broadcast proposal settlement. */
 internal object TaskNotifications {
     const val RECONCILE = "org.agentos.assistant.RECONCILE_TASK_NOTIFICATIONS"
+    const val SNOOZE_PROPOSAL = "org.agentos.assistant.SNOOZE_TASK_PROPOSAL"
     const val RETRY_ATTEMPT = "taku_notification_retry"
+    const val DEFAULT_SNOOZE_MINUTES = 30
     private const val PROPOSAL = "taku_event_proposal"
     private const val THREAD_ID = "threadId"
     private var alarmAt = 0L
@@ -126,11 +128,12 @@ internal object TaskNotifications {
                         if (proposals == null) continue
                         TaskNotificationPolicy.reconcileProposal(state, proposals[id])
                     } else state
-                    val decision = TaskNotificationPolicy.decide(id, current, System.currentTimeMillis())
+                    val zh = isChinese(context)
+                    val decision = TaskNotificationPolicy.decide(id, current, System.currentTimeMillis(), zh)
                     // A periodic check must not repost an unchanged proposal the user may have dismissed.
                     if (id != changedTask && decision is TaskNotificationPolicy.Post &&
                         current.optBoolean("eventProposal") && current.optString("state") == "needs_user") continue
-                    apply(context, manager, id, current, decision)
+                    apply(context, manager, id, current, decision, zh)
                     if (decision is TaskNotificationPolicy.Post) posted = true
                 }
             } finally { schedule(context, manager, posted) }
@@ -157,11 +160,24 @@ internal object TaskNotifications {
         alarmAt = next
     }
 
+    private fun isChinese(context: Context): Boolean {
+        val locales = context.resources.configuration.locales
+        return !locales.isEmpty && "zh".equals(locales[0].language, ignoreCase = true)
+    }
+
+    private fun categoryFor(kind: TaskNotificationPolicy.Kind): String = when (kind) {
+        TaskNotificationPolicy.Kind.RUNNING -> Notification.CATEGORY_PROGRESS
+        TaskNotificationPolicy.Kind.PROPOSAL, TaskNotificationPolicy.Kind.NEEDS_USER -> Notification.CATEGORY_REMINDER
+        TaskNotificationPolicy.Kind.FAILED -> Notification.CATEGORY_ERROR
+        TaskNotificationPolicy.Kind.COMPLETED, TaskNotificationPolicy.Kind.CANCELLED -> Notification.CATEGORY_STATUS
+    }
+
     private fun apply(context: Context, manager: NotificationManager, id: String, state: JSONObject,
-                      decision: TaskNotificationPolicy.Decision) {
+                      decision: TaskNotificationPolicy.Decision, zh: Boolean) {
         when (decision) {
             is TaskNotificationPolicy.Cancel -> manager.cancel(decision.tag(), decision.id())
             is TaskNotificationPolicy.Post -> {
+                val accent = context.getColor(R.color.taku_brand)
                 val open = Intent(context, PanelActivity::class.java)
                     .setData(Uri.fromParts("taku-task", id, null))
                     .putExtra(TaskNotificationReceiver.EXTRA_TASK_ID, id)
@@ -173,12 +189,46 @@ internal object TaskNotifications {
                     putString(THREAD_ID, state.optString("threadId"))
                     putBoolean(PROPOSAL, state.optBoolean("eventProposal") && state.optString("state") == "needs_user")
                 }
-                manager.notify(decision.tag(), decision.id(), Notification.Builder(context, "codex_tasks")
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
-                    .setContentTitle(decision.title()).setContentText(decision.body())
+                val publicVersion = Notification.Builder(context, "codex_tasks")
+                    .setSmallIcon(R.drawable.ic_stat_taku)
+                    .setColor(accent)
+                    .setCategory(categoryFor(decision.kind()))
+                    .setContentTitle(decision.title())
+                    .setSubText(decision.subText())
+                    .setContentText(if (zh) "打开 Taku 查看详情" else "Open Taku to view details")
+                    .build()
+                val builder = Notification.Builder(context, "codex_tasks")
+                    .setSmallIcon(R.drawable.ic_stat_taku)
+                    .setColor(accent)
+                    .setCategory(categoryFor(decision.kind()))
+                    .setVisibility(Notification.VISIBILITY_PRIVATE)
+                    .setPublicVersion(publicVersion)
+                    .setContentTitle(decision.title())
+                    .setSubText(decision.subText())
+                    .setContentText(decision.body())
                     .setStyle(Notification.BigTextStyle().bigText(decision.body()))
-                    .setContentIntent(link).setOnlyAlertOnce(true).setGroup(decision.groupKey())
-                    .setOngoing(decision.ongoing()).setAutoCancel(decision.autoCancel()).addExtras(extras).build())
+                    .setContentIntent(link)
+                    .setOnlyAlertOnce(true)
+                    .setGroup(decision.groupKey())
+                    .setOngoing(decision.ongoing())
+                    .setAutoCancel(decision.autoCancel())
+                    .addExtras(extras)
+                if (decision.ongoing()) {
+                    builder.setProgress(0, 0, true)
+                }
+                if (decision.proposalActions()) {
+                    val snoozeIntent = Intent(context, TaskNotificationReceiver::class.java)
+                        .setAction(SNOOZE_PROPOSAL)
+                        .setData(Uri.fromParts("taku-proposal-snooze", id, null))
+                        .putExtra(TaskNotificationReceiver.EXTRA_TASK_ID, id)
+                    val snooze = PendingIntent.getBroadcast(context, 0, snoozeIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                    builder.addAction(Notification.Action.Builder(
+                        null, if (zh) "30 分钟后提醒" else "Snooze 30m", snooze).build())
+                    builder.addAction(Notification.Action.Builder(
+                        null, if (zh) "去确认" else "Review", link).build())
+                }
+                manager.notify(decision.tag(), decision.id(), builder.build())
             }
         }
     }

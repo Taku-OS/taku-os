@@ -11,6 +11,7 @@ public class Notification {
     public static class Builder {
         public Builder(Context context, String id) {}
         public Builder setSmallIcon(int icon) { return this; }
+        public Builder setColor(int argb) { return this; }
         public Builder setContentText(CharSequence text) { return this; }
         public Builder setContentTitle(CharSequence title) { return this; }
         public Builder setForegroundServiceBehavior(int behavior) { return this; }
