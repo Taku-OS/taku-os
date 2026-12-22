@@ -39,6 +39,7 @@ section > * + * { margin: 0 }
 .part-bar > i { display: block; inline-size: 0; height: 100%; border-radius: inherit; background: var(--taku-accents-green) }
 .part-missing { color: var(--taku-labels-secondary) }
 .part-readings { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: var(--taku-space-regular) }
+.part-about { grid-column: 1 / -1; margin: 0; font: var(--taku-font-label-14); color: var(--taku-labels-secondary) }
 .part-reading { display: grid; gap: var(--taku-space-extra-tight); align-content: start; min-width: 0 }
 .part-reading > * { margin: 0 }
 .part-reading > span { font: var(--taku-font-body-14); color: var(--taku-labels-tertiary) }

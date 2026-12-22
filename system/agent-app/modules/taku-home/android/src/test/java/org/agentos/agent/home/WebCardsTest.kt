@@ -760,6 +760,37 @@ class WebCardsTest {
     assertTrue("and is changed as HTML from then on",html.size > 1 && !card().has("parts"))
   }
 
+  @Test fun onlyThePartsAuthorSaysWhatACardWasMadeFrom() = runTest {
+    val html = mutableListOf<String>()
+    val parts = counters({ "all" }) { """{"title":"水","tally":{"names":["水"],"steps":[{"label":"加","amount":1}]}}""" }
+    val author = WebAuthor(web,{ CardModel { _,input -> html += input; JSONObject(doc).put("parts",JSONObject().put("asked",JSONArray(listOf("冒充")))).toString() } },
+      { listOf(CardModel { _,_ -> logic }) },backgroundScope,parts={ parts }) { _,_ -> }
+    fun made() = author.request("数喝水",null,CardPlacement.FEED).getString("id").also { testScheduler.runCurrent() }
+    fun edit(id: String, change: JSONObject.() -> Unit) = web.call("feed/write",JSONObject().put("id",id).put("base",feed(id).getString("revision"))
+      .put("card",feed(id).getJSONObject("card").apply(change)))
+    val id = made()
+    assertTrue(feed(id).getJSONObject("card").has("parts"))
+    edit(id) { put("html",getString("html")+"<p>自己写的一行</p>").put("css","p{}") }
+    assertFalse("an Agent's file is its own",feed(id).getJSONObject("card").has("parts"))
+    author.request("每次加 1",id,null)
+    testScheduler.runCurrent()
+    assertTrue("the next edit starts from it","自己写的一行" in html.first())
+    assertFalse("nor can an author of HTML claim it",feed(id).getJSONObject("card").has("parts"))
+  }
+
+  @Test fun aBrokenRecordOfPartsLeavesTheEditToTheAuthorOfHtml() = runTest {
+    for (broken in listOf("""{}""","""{"asked":"x"}""","""{"asked":[{"a":1}],"words":7}""","""{"asked":["数喝水"],"words":{"numbers":7}}""")) {
+      val html = mutableListOf<String>()
+      val parts = counters({ "all" }) { """{"title":"水","tally":{"names":["水"],"steps":[{"label":"加","amount":1}]}}""" }
+      val author = WebAuthor(web,{ CardModel { _,input -> html += input; doc } },{ listOf(CardModel { _,_ -> logic }) },backgroundScope,parts={ parts }) { _,_ -> }
+      val id = web.call("feed/write",JSONObject().put("card",JSONObject(doc).put("title","旧").put("html","<p>旧</p>").put("actions",JSONObject())),create=true,made=JSONObject(broken)).getString("id")
+      author.request("换个样子",id,null)
+      testScheduler.runCurrent()
+      if (broken != """{"asked":[{"a":1}],"words":7}""") assertTrue(broken,html.isNotEmpty())
+      assertTrue(broken,feed(id).getJSONObject("request").getString("status") in setOf("submitted","applied"))
+    }
+  }
+
   @Test fun aStartValueThatAnEditChangesIsNotUndoneByTheSavedOne() {
     fun start(price: Int, count: Int) = JSONObject(doc).put("title","t$price").put("html","<p>price</p>").put("actions",JSONObject()).put("initial",JSONObject().put("price",price).put("n",count))
     val id = web.call("feed/write",JSONObject().put("card",start(8,0)),create=true).getString("id")

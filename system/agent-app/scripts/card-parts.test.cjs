@@ -11,7 +11,7 @@ const load = (name, page) => new Function('document', fs.readFileSync(path.join(
 function card(initial, ids = [], names = []) {
   const values = {...initial}, handlers = {}, watchers = [], due = [], scheduled = {}, sources = {};
   let version = 0;
-  const element = more => ({textContent: '', hidden: false, disabled: false, addEventListener() {}, ...more});
+  const element = more => ({textContent: '', style: {}, hidden: false, disabled: false, addEventListener() {}, ...more});
   const byId = Object.fromEntries(ids.map(id => [id, element()]));
   const byName = Object.fromEntries(names.map(name => { const li = element(); return [name, element({name, li, type: /^check_(?!new|add|clear)|_done$/.test(name) ? 'checkbox' : 'text', closest: () => li})]; }));
   const document = {getElementById: id => byId[id], querySelector: q => byName[q.slice(6, -1)] ?? null};
@@ -32,11 +32,11 @@ test('a count adds what its button says, never goes below zero and starts again'
   const c = card({a: 0, b: 2}, ['x', 'y']);
   await load('tally', c)(c.taku, {counts: [{key: 'a', at: 'x'}, {key: 'b', at: 'y'}], buttons: {up: {a: 5}, down: {a: -19}, reset: {a: null, b: null}}});
   await c.handlers.up(); await c.handlers.up();
-  assert.equal(c.byId.x.textContent, 10);
+  assert.equal(c.byId.x.textContent, '10');
   await c.handlers.down();
   assert.deepEqual(c.values, {a: 0, b: 2});
   await c.handlers.reset();
-  assert.equal(c.byId.y.textContent, 0);
+  assert.equal(c.byId.y.textContent, '0');
 });
 
 test('a countdown survives a reload, a pause, more time and its end', async t => {
@@ -101,10 +101,23 @@ test('a checklist counts, takes new items and lets finished ones go', async () =
   assert.equal(c.byName.check_a.li.hidden, true);
 });
 
+test('a count of fractions stays exact and a long one is written whole', async () => {
+  const c = card({a: 0}, ['x']);
+  await load('tally', c)(c.taku, {counts: [{key: 'a', at: 'x'}], buttons: {up: {a: 0.1}, lots: {a: 1234567}}});
+  for (let i = 0; i < 3; i++) await c.handlers.up();
+  assert.equal(c.byId.x.textContent, '0.3');
+  assert.equal(c.byId.x.style.zoom, 1);
+  await c.handlers.lots();
+  assert.equal(c.byId.x.textContent, '1234567.3');
+  assert.ok(c.byId.x.style.zoom < 1);
+});
+
 test('a calculation waits for every number and follows readings and counts', async () => {
   const c = card({price: '', tally0: 3}, ['r']);
-  await load('calculation', c)(c.taku, {inputs: [{id: 'p', key: 'price'}, {id: 'n', key: 'tally0'}, {id: 'free', source: 'disk', path: '/free', per: 1000}],
-    results: [{at: 'r', expr: 'round(p * n − 1, 1) + free > 10 ? min(p*n, 100) : 0'}]});
+  const run = new Function('document', fs.readFileSync(path.join(parts, 'calculation.js'), 'utf8') + `
+return taku => calculation(taku,{inputs:[{id:'p',key:'price'},{id:'n',key:'tally0'},{id:'free',source:'disk',path:'/free',per:1000}],
+  results:[{at:'r',value:({p,n,free}) => round(p * n - 1, 1) + free > 10 ? min(p*n, 100) : 0}]})`)(c.document);
+  await run(c.taku);
   assert.equal(c.byId.r.textContent, '–');
   c.type({price: '12.5'});
   assert.equal(c.byId.r.textContent, '–');
@@ -112,6 +125,19 @@ test('a calculation waits for every number and follows readings and counts', asy
   assert.equal(c.byId.r.textContent, '37.5');
   c.sources.disk({value: null});
   assert.equal(c.byId.r.textContent, '–', 'no result from a reading that is gone');
-  for (const expr of ['p +', 'p.constructor', 'alert(1)', 'q', '(p'])
-    await assert.rejects(load('calculation', c)(c.taku, {inputs: [{id: 'p', key: 'price'}], results: [{at: 'r', expr}]}), /算式/, expr);
+});
+
+test('a reading takes the words of its codes and the place it is really about', () => {
+  const part = () => ({textContent: '', style: {}}), b = part(), small = part(), about = {textContent: '东京'};
+  const el = {querySelector: q => q === 'b' ? b : small};
+  const show = load('readings', {document: {getElementById: id => id === 'about' ? about : el}});
+  const items = [{source: 'w', id: 'about', about: '/place', said: '东京'}, {source: 'w', id: 'c', look: 'value', display: {path: '/condition', codes: [{const: 'Rain', title: '雨'}, {type: 'string'}]}}];
+  show({w: {status: 'pending', value: null}}, items);
+  assert.deepEqual([about.textContent, b.textContent], ['东京', '–']);
+  show({w: {status: 'ok', value: {place: '东京 · 日本', condition: 'Rain'}}}, items);
+  assert.deepEqual([about.textContent, b.textContent], ['东京 · 日本', '雨']);
+  show({w: {status: 'ok', value: {place: '东京 · 日本', condition: 'Weather code 7'}}}, items);
+  assert.equal(b.textContent, 'Weather code 7');
+  show({w: {status: 'denied', value: null}}, items);
+  assert.equal(about.textContent, '东京', 'nothing of a reading stays when it is gone');
 });

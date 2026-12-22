@@ -5,38 +5,48 @@ import org.json.JSONObject
 
 /** The phone's sources that a request asks for. Which there are, and how their values read, comes from the directory. */
 internal class Readings(sources: Collection<JSONObject>) {
-  /** One value of a source. */
-  class Field(source: String, val display: JSONObject) {
+  /** One value of a source: its place in the source's JSON Schema, and [how] it is written. */
+  class Field(source: String, how: JSONObject, schema: JSONObject) {
+    val display = coded(how,schema)
     val alias = source.replace('.','_')
-    val path: String = display.getString("path")
+    val path: String = how.getString("path")
+    private val about = at(schema,path)
     val key = question(source)+"-"+path.trim('/').replace(Regex("[^A-Za-z0-9]"),"-")
     val variable = key.replace('-','_')
-    val name: String = display.getString("name")
-    val means: String = display.getString("means")
+    val name: String = about.getString("title")
+    val means: String = about.getString("description")
     val per = display.optDouble("per",1.0)
     val percent = display.optString("unit") == "%"
     /** Something to calculate with. */
-    val number = !display.has("words") && display.optString("as").let { it.isEmpty() || it == "duration" } && (display.has("unit") || display.has("unitAt") || display.has("of") || display.has("as"))
+    val number = !display.has("codes") && display.optString("as").let { it.isEmpty() || it == "duration" } && (display.has("unit") || display.has("unitAt") || display.has("of") || display.has("as"))
   }
 
   private class Source(val id: String, val display: JSONObject, spec: JSONObject) {
-    val title: String = display.getString("title")
-    val fields = display.optJSONArray("fields")?.let { all -> List(all.length()) { Field(id,all.getJSONObject(it)) } }.orEmpty()
+    private val values = spec.getJSONObject("valueSchema")
+    val title: String = values.getString("title")
+    val fields = display.optJSONArray("fields")?.let { all -> List(all.length()) { Field(id,all.getJSONObject(it),values) } }.orEmpty()
     /** What a request for the source in general means. */
     val main = display.optJSONArray("main")?.let { all -> List(all.length()) { i -> fields.first { it.path == all.getString(i) } } }.orEmpty()
-    val rows: JSONObject? = display.optJSONObject("rows")
-    /** What only the request can say, such as a place: arg, means and missing. */
+    val rows: JSONObject? = display.optJSONObject("rows")?.let { rows ->
+      val row = at(values,rows.getString("path")).getJSONObject("items")
+      JSONObject(rows.toString()).put("name",coded(rows.getJSONObject("name"),row))
+        .put("detail",JSONArray(rows.getJSONArray("detail").let { all -> List(all.length()) { coded(all.getJSONObject(it),row) } }))
+    }
+    /** Path of what the values turned out to be about. */
+    val about = display.optString("about")
+    /** What only the request can say, such as a place: arg and missing. */
     val asks: JSONObject? = display.optJSONObject("asks")
-    val required = spec.getJSONArray("required").let { all -> List(all.length()) { all.getString(it) } }
-    val form: String = asks?.let { spec.getJSONObject("properties").getJSONObject(it.getString("arg")).optString("description") }.orEmpty()
+    private val args = spec.getJSONObject("argsSchema")
+    val required = args.getJSONArray("required").let { all -> List(all.length()) { all.getString(it) } }
+    fun wants(arg: String): String = args.getJSONObject("properties").getJSONObject(arg).optString("description")
     val question = question(id)
     val alias = id.replace('.','_')
-    val means get() = if (rows != null) display.getString("means") else fields.joinToString { it.means }
+    val means get() = if (rows != null) values.getString("description") else fields.joinToString { it.means }
   }
 
   /** A source that wants an argument nobody can be asked for cannot be bound. */
-  private val sources = sources.mapNotNull { spec -> spec.optJSONObject("display")?.let { Source(spec.getString("id"),it,spec.getJSONObject("argsSchema")) } }
-    .filter { it.required.all { arg -> arg == it.asks?.optString("arg") } }
+  private val sources = sources.mapNotNull { spec -> spec.optJSONObject("display")?.let { Source(spec.getString("id"),it,spec) } }
+    .filter { it.asks != null || it.required.isEmpty() }
 
   /** All it can show, so that a request for something else is not taken for one of these. */
   val noun = "readings and lists the phone can get ("+this.sources.joinToString { it.title+(if (it.rows == null) "" else ": "+it.means)+(if (it.asks == null) "" else " of a place, which the card asks for when the request names none") }+")"
@@ -72,6 +82,7 @@ internal class Readings(sources: Collection<JSONObject>) {
     }.map { source -> source to if (source.fields.size <= 1) source.fields else if (source.main.isNotEmpty() && source.fields.none { chosen.on("named_"+it.key) }) source.main else chosen.surest(source.fields,true) { "field_"+it.key } }
 
     val any get() = picked.isNotEmpty()
+    val lists get() = picked.any { it.first.rows != null }
     val fields get() = picked.flatMap { it.second }
     val aliases get() = picked.map { it.first.alias }
     val title get() = picked.singleOrNull()?.let { (source,fields) -> fields.singleOrNull()?.name ?: source.title } ?: picked.joinToString("和") { it.first.title }
@@ -79,22 +90,23 @@ internal class Readings(sources: Collection<JSONObject>) {
 
     /** What the request has to say before these can be read, as properties of a JSON schema. */
     val words: List<Pair<String,JSONObject>> get() = asking.map { source ->
-      source.alias to Part.fields("named" to Part.text("${source.asks!!.getString("means")}, only its name, spelled as in the request, empty if it names none"),
-        "value" to Part.text(source.form+" Fill it in from what you know whenever named is not empty. This number is not in the request."))
+      source.alias to Part.fields(*source.required.map { it to Part.text(source.wants(it)+" Empty if the request names none.") }.toTypedArray())
     }
 
-    private fun named(source: Source, words: JSONObject, said: Said) = words.getJSONObject(source.alias).getString("named").trim().takeIf { name -> name.isNotEmpty() && said.asked.any { name in it } }
+    /** What the request itself says, letter for letter. */
+    private fun named(source: Source, words: JSONObject, said: Said) = words.getJSONObject(source.alias).getString(source.asks!!.getString("arg")).trim().takeIf { name -> name.isNotEmpty() && said.asked.any { name in it } }
+    private fun blank(source: Source, words: JSONObject) = source.required.firstOrNull { words.getJSONObject(source.alias).getString(it).isBlank() }
 
-    /** What was named without the value it stands for. */
-    fun left(words: JSONObject, said: Said): List<String> = asking.filter { named(it,words,said) != null && words.getJSONObject(it.alias).getString("value").isBlank() }
-      .map { "An earlier answer left value empty in ${it.alias}. ${named(it,words,said)} is well known: fill it in." }
+    /** What was named without all that the source needs to find it. */
+    fun left(words: JSONObject, said: Said): List<String> = asking.filter { named(it,words,said) != null }
+      .mapNotNull { source -> blank(source,words)?.let { "An earlier answer left $it empty in ${source.alias}, although the request names ${named(source,words,said)}." } }
 
     val needs = JSONObject()
     val items = JSONArray()
     val unmet = JSONArray()
     private val html = StringBuilder()
     /** By itself it can be a square card. */
-    val compact get() = picked.size == 1 && picked[0].first.rows == null && fields.size <= 2 && unmet.length() == 0
+    val compact get() = picked.size == 1 && picked[0].first.rows == null && picked[0].first.about.isEmpty() && fields.size <= 2 && unmet.length() == 0
 
     /** [words] is null until they are written. */
     fun build(words: JSONObject?, said: Said, alone: Boolean): String {
@@ -103,15 +115,22 @@ internal class Readings(sources: Collection<JSONObject>) {
       for ((source,fields) in picked) {
         val asks = source.asks
         val named = if (asks == null || words == null) "" else named(source,words,said).orEmpty()
-        val value = if (named.isEmpty()) "" else words!!.getJSONObject(source.alias).getString("value").trim()
-        if (named.isNotEmpty() && value.isEmpty()) throw Unfit("no ${asks!!.getString("arg")} for $named")
+        if (named.isNotEmpty()) blank(source,words!!)?.let { throw Unfit("no $it for $named") }
         if (asks != null && words != null && named.isEmpty()) {
           val missing = asks.getString("missing")
           unmet.put(JSONObject().put("request",source.title).put("reason",missing))
           html.append("<section>${Part.head(source.title)}<p class=\"part-missing\">${Part.escape(missing)}</p></section>")
           continue
         }
-        needs.put(source.alias,JSONObject().put("source",source.id).put("args",JSONObject().apply { if (named.isNotEmpty()) put(asks!!.getString("arg"),value) }))
+        needs.put(source.alias,JSONObject().put("source",source.id).put("args",JSONObject().apply {
+          if (named.isNotEmpty()) for (arg in source.required) put(arg,words!!.getJSONObject(source.alias).getString(arg).trim())
+        }))
+        if (source.about.isNotEmpty()) {
+          // The name that was said, until the source has said what it found for it.
+          val id = "about-"+source.question
+          items.put(JSONObject().put("source",source.alias).put("id",id).put("about",source.about).put("said",named))
+          values.append("<h3 id=\"$id\" class=\"part-about\">${Part.escape(named)}</h3>")
+        }
         val rows = source.rows
         if (rows != null) {
           val id = "rows-"+source.question
@@ -124,7 +143,7 @@ internal class Readings(sources: Collection<JSONObject>) {
           val look = when { !field.percent -> "value"; alone && picked.size == 1 && fields.size == 1 -> "ring"; else -> "bar" }
           val id = "reading-"+field.key
           items.put(JSONObject().put("source",source.alias).put("id",id).put("display",field.display).put("look",look))
-          val name = "<span>${Part.escape(listOf(named,field.name).filter(String::isNotEmpty).joinToString(" "))}</span>"
+          val name = "<span>${Part.escape(field.name)}</span>"
           val value = "<p><b>–</b><small></small></p>"
           values.append(when (look) {
             "ring" -> "<div id=\"$id\" class=\"part-reading part-ring\"><svg viewBox=\"0 0 122 122\" aria-hidden=\"true\"><circle cx=\"61\" cy=\"61\" r=\"56\"></circle><circle cx=\"61\" cy=\"61\" r=\"56\" pathLength=\"100\"></circle></svg>$value$name<i class=\"part-bar\"><i></i></i></div>"
@@ -143,6 +162,12 @@ internal class Readings(sources: Collection<JSONObject>) {
     /** How sure a reading is that is not the only thing on its card. */
     const val SURE = .8
     private const val ROWS = 5
+    /** The schema of the value at a JSON Pointer, by the schema of the whole. */
+    private fun at(schema: JSONObject, path: String): JSONObject = path.trim('/').split('/').fold(schema) { here,key ->
+      key.toIntOrNull()?.let { here.getJSONArray("prefixItems").getJSONObject(it) } ?: here.getJSONObject("properties").getJSONObject(key)
+    }
+    /** [how] a value is written, with the words its schema has for codes. */
+    private fun coded(how: JSONObject, schema: JSONObject) = JSONObject(how.toString()).apply { at(schema,getString("path")).optJSONArray("oneOf")?.let { put("codes",it) } }
     private fun question(source: String) = source.replace('.','-')
     fun statement(text: String): JSONObject = JSONObject().put("type","noul").put("instructions",text)
   }

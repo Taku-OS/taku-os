@@ -14,15 +14,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], manifest = Config.NONE)
 class PartsTest {
-  private fun source(id: String, display: String, args: String = """{"properties":{},"required":[]}""") =
-    JSONObject().put("id",id).put("argsSchema",JSONObject(args)).put("display",JSONObject(display))
+  /** [values] is the schema of the source's value, [display] what the standard has no word for. */
+  private fun source(id: String, values: String, display: String, args: String = """{"properties":{},"required":[]}""") =
+    JSONObject().put("id",id).put("argsSchema",JSONObject(args)).put("valueSchema",JSONObject(values)).put("display",JSONObject(display))
   private val sources = listOf(
-    source("device.battery","""{"title":"电池","fields":[{"path":"/percent","name":"电量","means":"battery level","unit":"%"},{"path":"/charging","name":"充电","means":"whether it is charging","words":{"true":"充电中"}}]}"""),
-    source("device.storage","""{"title":"存储空间","fields":[{"path":"/free","name":"剩余存储","means":"free storage","unit":"GB","per":1000000000}]}"""),
-    source("usage.apps","""{"title":"今天使用时长","means":"screen time per app","rows":{"path":"/apps","name":{"path":"/label"},"detail":[],"join":"","order":"/ms","size":"/ms"}}"""),
-    source("weather.current","""{"title":"天气","asks":{"arg":"at","means":"the place","missing":"没有说地点"},"fields":[{"path":"/temperature","name":"气温","means":"temperature","unitAt":"/unit"}]}""",
-      """{"properties":{"at":{"type":"string","description":"coordinates"}},"required":["at"]}"""),
-    source("memory.query","""{"title":"记忆","fields":[{"path":"/title","name":"标题","means":"title"}]}""","""{"properties":{"id":{}},"required":["id"]}"""))
+    source("device.battery","""{"title":"电池","properties":{"percent":{"title":"电量","description":"battery level"},"charging":{"title":"充电","description":"whether it is charging","oneOf":[{"const":true,"title":"充电中"}]}}}""",
+      """{"fields":[{"path":"/percent","unit":"%"},{"path":"/charging"}]}"""),
+    source("device.storage","""{"title":"存储空间","properties":{"free":{"title":"剩余存储","description":"free storage"}}}""","""{"fields":[{"path":"/free","unit":"GB","per":1000000000}]}"""),
+    source("usage.apps","""{"title":"今天使用时长","description":"screen time per app","properties":{"apps":{"items":{"properties":{"label":{}}}}}}""","""{"rows":{"path":"/apps","name":{"path":"/label"},"detail":[],"join":"","order":"/ms","size":"/ms"}}"""),
+    source("weather.current","""{"title":"天气","properties":{"temperature":{"title":"气温","description":"temperature"}}}""",
+      """{"asks":{"arg":"name","missing":"没有说地点"},"about":"/place","fields":[{"path":"/temperature","unitAt":"/unit"}]}""",
+      """{"properties":{"name":{"type":"string","description":"as said"},"place":{"type":"string","description":"in English"}},"required":["name","place"]}"""),
+    source("memory.query","""{"title":"记忆","properties":{"title":{"title":"标题","description":"title"}}}""","""{"fields":[{"path":"/title"}]}""","""{"properties":{"id":{}},"required":["id"]}"""))
 
   private val inputs = mutableListOf<String>()
   private fun author(vararg replies: String) = PartsAuthor({ _,_,_ -> JSONObject() },{ CardModel { _,input -> inputs += input; replies[minOf(inputs.size,replies.size)-1] } },sources) { "/* $it */" }
@@ -37,21 +40,51 @@ class PartsTest {
   private fun refused(asked: String, chosen: Choices, words: String) = assertThrows(asked,Unfit::class.java) { card(asked,chosen,words) }
   private fun JSONObject.names(key: String) = getJSONObject(key).keys().asSequence().toSet()
 
-  @Test fun numbersOfARequestAreReadInDigitsAndInChinese() {
-    val said = Said("跑步 12.5 公里，两组，每组二十五个，一共三百零六，泡面三分半")
+  @Test fun digitsAreNumbersAndChineseNumeralsWhereTheyAreMarked() {
+    val said = Said("跑步 12.5 公里，两组，每组二十五个，一共三百零六，泡面三分半","两组","二十五个","三百零六","三分半")
     for (n in listOf(12.5,2.0,25.0,306.0,3.5)) assertTrue("$n",said.has(n))
     for (n in listOf(4.0,7.0,300.0)) assertFalse("$n",said.has(n))
     assertTrue(Said("倒计时 1 小时 30 分").lasts(5400.0))
-    assertTrue(Said("泡面三分半").lasts(210.0))
-    assertTrue(Said("一小时二十分十秒").lasts(4810.0))
-    assertTrue(Said("一个半小时").lasts(5400.0) && Said("半小时").lasts(1800.0) && Said("一刻钟").lasts(900.0))
-    assertFalse(Said("泡面三分钟").lasts(300.0))
-    assertFalse("the half is part of it",Said("泡面三分半").lasts(180.0))
-    for ((text,share) in mapOf("打八五折" to .85,"打八折" to .8,"涨 15%" to .15,"付两成" to .2)) assertTrue(text,Said(text).has(share))
+    assertTrue(Said("泡面三分半","三分半").lasts(210.0))
+    assertTrue(Said("一小时二十分十秒","一小时二十分十秒").lasts(4810.0))
+    assertTrue(Said("一个半小时","一个半小时").lasts(5400.0) && Said("半小时","半小时").lasts(1800.0) && Said("一刻钟","一刻钟").lasts(900.0))
+    assertFalse(Said("泡面三分钟","三分钟").lasts(300.0))
+    assertFalse("the half is part of it",Said("泡面三分半","三分半").lasts(180.0))
+    for ((text,share) in mapOf("打八五折" to .85,"打八折" to .8,"涨 15%" to .15,"付两成" to .2)) assertTrue(text,Said(text,text.drop(1).trim()).has(share))
+    assertTrue("the sign after the mark still counts",Said("打八五折","八五").has(.85))
     assertFalse("85 元 is no share",Said("85 元").has(.85))
-    assertTrue(Said("二零二六").has(2026.0))
-    assertEquals(3,Said("今天用得最多的三个应用").rows)
-    assertNull("一个 is grammar",Said("给我一个应用列表").rows)
+    assertTrue(Said("二零二六","二零二六").has(2026.0))
+    assertEquals(3,Said("今天用得最多的三个应用","三个").rows)
+    assertEquals(2,Said("今天用得最多的两个应用","两个").rows)
+    assertNull("一个 is grammar",Said("给我一个应用列表","一个").rows)
+  }
+
+  @Test fun ordinaryWordsAreNotNumbers() {
+    for ((text,number) in mapOf("做一个十分简洁的计数器" to 10.0,"以防万一的清单" to 10001.0,"千万别忘了带伞" to 10_000_000.0,"三心二意清单" to 3.0)) {
+      assertFalse(text,Said(text).has(number))
+      assertEquals(text,emptyList<Double>(),Said(text).unused(JSONObject(),false))
+      assertNull(text,Said(text).rows)
+    }
+    assertFalse("a mark that is not in the request is void",Said("计时","三分钟").lasts(180.0))
+    val mixed = Said("十分简洁的十分钟倒计时","十分钟")
+    assertTrue(mixed.lasts(600.0))
+    val said = Said("四个人平分","四个人")
+    assertEquals("marked and passed over",listOf(4.0),said.unused(JSONObject("""{"numbers":["四个人"]}"""),false))
+    assertEquals(emptyList<Double>(),said.unused(JSONObject("""{"numbers":["四个人"],"n":"4"}"""),false))
+  }
+
+  @Test fun theMarksOfTheWordsReachTheChecksAndLaterEdits() {
+    val down = answers("part_timer",picks=mapOf("timer_way" to "down"))
+    val words = """{"title":"泡面","numbers":["三分半"],"timer":{"seconds":210}}"""
+    assertTrue("03:30" in card("泡面三分半",down,words).getString("html"))
+    refused("泡面三分半",down,"""{"title":"泡面","timer":{"seconds":210}}""")
+    refused("泡面三分半",down,"""{"title":"泡面","numbers":["三分半"],"timer":{"seconds":180}}""")
+    val later = author().Plan(Said(listOf("泡面三分半","标题改成午饭")),down,JSONObject(words))
+    assertTrue("03:30" in later.document(JSONObject("""{"title":"午饭","numbers":[],"timer":{"seconds":210}}""")).getString("html"))
+    val list = answers("source_usage-apps",picks=mapOf("rows_order" to "largest"))
+    assertFalse(author().Plan(Said("今天用得最多的 3 个应用"),list).wordy)
+    assertTrue("only the author of the words can tell what 三 is here",author().Plan(Said("今天用得最多的三个应用"),list).wordy)
+    assertTrue("\"most\":3" in card("今天用得最多的三个应用",list,"""{"numbers":["三个应用"]}""").getString("presentation"))
   }
 
   @Test fun theQuestionsComeFromThePartsAndTheDirectory() {
@@ -66,17 +99,17 @@ class PartsTest {
     assertFalse("nobody can be asked for its argument",asked.has("source_memory-query"))
   }
 
-  @Test fun aCountIsTheLibrarysTileOnlyWhenThatCanDoAllOfIt() {
+  @Test fun aCountIsWrittenOutSoThatNoValueIsCutOff() {
     val words = """{"title":"俯卧撑","tally":{"names":["俯卧撑"],"steps":[{"label":"+1","amount":1}]}}"""
     val one = mapOf("tally_many" to "one")
-    val tile = card("数俯卧撑",answers("part_tally",picks=one),words)
-    assertEquals("medium",tile.getString("size"))
-    assertTrue("flip-counter" in tile.getString("html"))
-    assertEquals("no picture is asked for, so none takes room","",JSONObject(tile.getString("html").substringAfter("data='").substringBefore("'").replace("&quot;","\"")).getString("icon"))
+    val single = card("数俯卧撑",answers("part_tally",picks=one),words)
+    assertEquals("medium",single.getString("size"))
+    assertFalse("the library's tile has three digits and no fractions","taku-component" in single.getString("html"))
     val both = card("数俯卧撑，按错了能减",answers("part_tally","tally_minus",picks=one),words)
-    assertFalse("taku-component" in both.getString("html"))
     assertEquals(setOf("tally_0_0","tally_0_1"),both.names("actions"))
-    assertEquals("the same count under either look",tile.names("initial"),both.names("initial"))
+    assertEquals("the same count with either set of buttons",single.names("initial"),both.names("initial"))
+    val half = card("每按一次加 0.5 杯",answers("part_tally",picks=one),words.replace("\"amount\":1","\"amount\":0.5"))
+    assertTrue("0.5" in half.getString("script"))
   }
 
   @Test fun aStepIsOneOrANumberOfTheRequest() {
@@ -95,7 +128,7 @@ class PartsTest {
 
   @Test fun aCountdownRunsTheTimeThatWasSaid() {
     val down = answers("part_timer",picks=mapOf("timer_way" to "down"))
-    val card = card("泡面三分半",down,"""{"title":"泡面","timer":{"seconds":210}}""")
+    val card = card("泡面三分半",down,"""{"title":"泡面","numbers":["三分半"],"timer":{"seconds":210}}""")
     assertTrue("03:30" in card.getString("html"))
     assertEquals("medium",card.getString("size"))
     assertEquals("the saved state says nothing of the length, so a change of it is not undone by it",mapOf("timer_used" to 0,"timer_since" to 0,"timer_more" to 0),
@@ -142,15 +175,15 @@ class PartsTest {
   }
 
   @Test fun aSourceAskedForInGeneralShowsItsMainValues() {
-    val weather = PartsAuthor({ _,_,_ -> JSONObject() },{ CardModel { _,_ -> "" } },listOf(source("w","""{"title":"天气","main":["/t","/c"],"fields":[
-      {"path":"/t","name":"气温","means":"t"},{"path":"/c","name":"状况","means":"c"},{"path":"/h","name":"最高","means":"h"}]}"""))) { "" }
+    val weather = PartsAuthor({ _,_,_ -> JSONObject() },{ CardModel { _,_ -> "" } },listOf(source("w","""{"title":"天气","properties":{
+      "t":{"title":"气温","description":"t"},"c":{"title":"状况","description":"c"},"h":{"title":"最高","description":"h"}}}""","""{"main":["/t","/c"],"fields":[{"path":"/t"},{"path":"/c"},{"path":"/h"}]}"""))) { "" }
     fun shown(vararg yes: String) = weather.Plan(Said("天气"),answers("source_w",*yes)).document(null).getString("html").let { html -> listOf("气温","状况","最高").filter { it in html } }
     assertEquals(listOf("气温","状况"),shown("field_w-c"))
     assertEquals(listOf("最高"),shown("field_w-h","named_w-h"))
   }
 
   @Test fun aNumberThatWasLeftOutIsAskedForByName() = runTest {
-    val author = author("""{"title":"AA","calculation":{"inputs":[{"id":"n","label":"人数","unit":"","from":"typed","given":"4"}],"results":[]}}""")
+    val author = author("""{"title":"AA","numbers":["四个人"],"calculation":{"inputs":[{"id":"n","label":"人数","unit":"","from":"typed","given":"4"}],"results":[]}}""")
     val plan = author.Plan(Said("四个人平分 368 元"),answers("part_calculation"))
     val left = plan.left(checkNotNull(plan.words(JSONObject())))
     assertTrue(left,left!!.contains("368") && !left.contains("4"))
@@ -172,7 +205,7 @@ class PartsTest {
     fun words(expr: String) = """{"title":"水","tally":{"names":["水"],"steps":[{"label":"+250","amount":250}]},"calculation":{"inputs":[{"id":"n","label":"","unit":"","from":"count","given":""}],"results":[{"label":"总量","expr":"$expr","unit":"毫升"}]}}"""
     val card = card("每按一次加 250 毫升",chosen,words("n"))
     assertFalse("result-0" in card.getString("html"))
-    assertTrue("the count is all there is then","taku-component" in card.getString("html"))
+    assertEquals("the count is all there is then","medium",card.getString("size"))
     assertTrue("result-0" in card("每按一次加 250 毫升",chosen,words("n / 1000")).getString("html"))
   }
 
@@ -181,7 +214,7 @@ class PartsTest {
     val card = card("30 元能喝几杯 8 元的咖啡",both,"""{"title":"咖啡","timer":{"seconds":0,"more":0},"calculation":{"inputs":[
       {"id":"money","label":"钱","unit":"元","from":"typed","given":"30"},{"id":"cup","label":"一杯","unit":"元","from":"typed","given":"8"}],"results":[{"label":"能喝","expr":"floor(money/cup)","unit":"杯"}]}}""")
     assertFalse("timer" in card.getString("html"))
-    assertFalse("a button nobody gave a time for","timer_more\"" in card("泡面三分半",answers("part_timer","timer_more",picks=mapOf("timer_way" to "down")),"""{"title":"泡面","timer":{"seconds":210,"more":0}}""").getString("html"))
+    assertFalse("a button nobody gave a time for","timer_more\"" in card("泡面三分半",answers("part_timer","timer_more",picks=mapOf("timer_way" to "down")),"""{"title":"泡面","numbers":["三分半"],"timer":{"seconds":210,"more":0}}""").getString("html"))
   }
 
   @Test fun aReadingAloneIsASquareAndSeveralAreNot() {
@@ -218,23 +251,44 @@ class PartsTest {
 
   @Test fun weatherWithoutAPlaceSaysSoAndBindsNothing() {
     val chosen = answers("source_weather-current")
-    fun words(named: String, value: String) = """{"title":"天气","weather_current":{"named":"$named","value":"$value"}}"""
-    for (guess in listOf(words("",""),words("上海","31.2,121.5"),words("",  "31.2,121.5"))) {
+    fun words(name: String, place: String) = """{"title":"天气","weather_current":{"name":"$name","place":"$place"}}"""
+    for (guess in listOf(words("",""),words("上海","Shanghai, China"),words("","Shanghai, China"))) {
       val card = card("今天天气怎么样",chosen,guess)
       assertEquals(guess,0,card.getJSONObject("needs").length())
       assertEquals("没有说地点",card.getJSONArray("unmet").getJSONObject(0).getString("reason"))
       assertTrue("没有说地点" in card.getString("html"))
       assertFalse("上海" in card.getString("html"))
     }
-    val named = card("上海天气怎么样",chosen,words("上海","31.2,121.5"))
-    assertEquals("31.2,121.5",named.getJSONObject("needs").getJSONObject("weather_current").getJSONObject("args").getString("at"))
-    assertTrue("上海 气温" in named.getString("html"))
+    val named = card("上海天气怎么样",chosen,words("上海","Shanghai, China"))
+    val args = named.getJSONObject("needs").getJSONObject("weather_current").getJSONObject("args")
+    assertEquals("the source finds the place, no model says where it is",listOf("上海","Shanghai, China"),listOf(args.getString("name"),args.getString("place")))
+    assertEquals(2,args.length())
+    assertTrue("the name is what the source says it found","\"about\":\"/place\"" in named.getString("presentation").replace("\\/","/"))
     assertEquals(0,named.getJSONArray("unmet").length())
     val blank = words("上海","")
     assertTrue("a place that was named is never said to be missing",author().Plan(Said("上海天气怎么样"),chosen).left(JSONObject(blank))!!.contains("上海"))
     refused("上海天气怎么样",chosen,blank)
-    val later = card(Said(listOf("今天天气怎么样","是上海")),chosen,words("上海","31.2,121.5"))
+    val later = card(Said(listOf("今天天气怎么样","是上海")),chosen,words("上海","Shanghai, China"))
     assertEquals("the place may come with a later request",1,later.getJSONObject("needs").length())
+  }
+
+  @Test fun aWishThePartsCannotMeetSendsTheWholeRequestOn() {
+    fun fits(all: Double, gap: Double) = Choices(JSONObject("""{"part_tally":{"noul":0.95},"tally_many":{"choice":"one"},"fits":{"choice":"${if (all > gap) "all" else "gap"}","probabilities":{"all":$all,"gap":$gap,"other":${1-all-gap}}}}"""))
+    assertThrows("likely enough for all, likelier for a gap",Unfit::class.java) { author().Plan(Said("计数，背景放星空"),fits(.45,.5)) }
+    author().Plan(Said("计数"),fits(.5,.45))
+    author().Plan(Said("计数"),fits(.38,.32))
+  }
+
+  @Test fun aFormulaIsArithmeticAndNothingElse() {
+    assertEquals("a*b/(1-c)",Calculation.formula("a×b÷（1−c）"))
+    assertEquals("max(a, 0) >= 10.5 ? a : b % 7",Calculation.formula(" max(a, 0) >= 10.5 ? a : b % 7 "))
+    for (bad in listOf("a.b","a = 1","a => 1","'a'","`a`","a // b","a /* b */","a; b","[a]","{a}","a++","1e5","0x10","\\u0061","a && b"))
+      assertThrows(bad,Unfit::class.java) { Calculation.formula(bad) }
+    assertThrows(Unfit::class.java) { Calculation.formula("a".repeat(5000)+"!!!") }
+    val chosen = answers("part_calculation")
+    fun words(expr: String) = """{"title":"x","calculation":{"inputs":[{"id":"n","label":"数","unit":"","from":"typed","given":""}],"results":[{"label":"x","expr":"$expr","unit":""}]}}"""
+    assertTrue("value:({n}) => floor(n*2)}" in card("算一下",chosen,words("floor(n*2)")).getString("script"))
+    for (bad in listOf("alert(n)","n + window","n(constructor)")) refused("算一下",chosen,words(bad))
   }
 
   @Test fun whatThePartsDoNotCoverIsRefused() {
@@ -250,7 +304,8 @@ class PartsTest {
     val plan = author.Plan(said,answers("part_tally",picks=mapOf("tally_many" to "one")),before)
     val doc = plan.document(plan.words(JSONObject()))
     assertTrue(inputs.single().let { "再加一个 500" in it && "\"amount\":250" in it })
-    assertEquals(said.asked,doc.getJSONObject(PartsAuthor.MADE).getJSONArray("asked").let { all -> List(all.length()) { all.getString(it) } })
+    assertFalse("the record goes beside the document",doc.has(PartsAuthor.MADE))
+    assertEquals(said.asked,plan.made(null).getJSONArray("asked").let { all -> List(all.length()) { all.getString(it) } })
     assertEquals(setOf(Tally.ONLY),doc.names("initial"))
   }
 }

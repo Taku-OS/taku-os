@@ -5,8 +5,8 @@ function readings(observations,items) {
   const two = value => String(value).padStart(2,'0')
   const clock = value => { const d = new Date(value); return two(d.getHours())+':'+two(d.getMinutes()) }
   /** [text, unit] of one value. */
-  const written = (value,all,{unit = '',per = 1,words,as,of,unitAt}) => {
-    if (words) return [words[value] ?? String(value),'']
+  const written = (value,all,{unit = '',per = 1,codes,as,of,unitAt}) => {
+    if (codes) return [codes.find(code => code.const === value)?.title ?? String(value),'']
     if (as === 'clock') return [clock(value),'']
     if (as === 'moment') { const d = new Date(value); return [(d.getMonth()+1)+'月'+d.getDate()+'日 '+clock(value),''] }
     if (as === 'duration') { const m = Math.floor(value/60000), h = Math.floor(m/60); return [h ? h+' 小时 '+m%60+' 分' : m ? m+' 分钟' : Math.round(value/1000)+' 秒',''] }
@@ -18,8 +18,10 @@ function readings(observations,items) {
     const own = at(value,part.path)
     return own == null ? '' : written(own,value,part).join(' ').trim()
   }).filter(Boolean).join(join)]
-  for (const {source,id,look,display,rows,order,most} of items) {
+  for (const {source,id,look,display,rows,order,most,about,said} of items) {
     const el = document.getElementById(id), {status,value:all} = observations[source], waiting = status === 'pending'
+    // What the values are really about, such as the place a source found for the name that was said.
+    if (about) { el.textContent = at(all,about) ?? said; continue }
     if (rows) {
       const list = at(all,rows.path), by = {newest:rows.order,oldest:rows.order,largest:rows.size,smallest:rows.size}[order]
       const sorted = [...(list ?? [])], sign = order === 'newest' || order === 'largest' ? -1 : 1

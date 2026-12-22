@@ -55,13 +55,15 @@ internal class PartsAuthor(
     private val read = bound()
 
     init {
-      val fit = chosen.sureOf("fits","all")
-      if (fit < COVERED) throw Unfit("the parts do not cover it (${chosen.pick("fits")}, all ${"%.2f".format(java.util.Locale.ROOT,fit)})")
+      // A wish the parts cannot meet would be left out without a word.
+      val fit = chosen.top("fits")
+      if (fit != "all") throw Unfit("the parts do not cover it ($fit ${"%.2f".format(java.util.Locale.ROOT,chosen.sureOf("fits",fit))})")
       if (parts.isEmpty() && !read.any) throw Unfit("nothing was chosen")
     }
 
     /** What is left to say in words, or null when the parts say everything themselves. */
-    private val schema: JSONObject? = if (parts.isEmpty() && read.words.isEmpty()) null else Part.fields(
+    private val schema: JSONObject? = if (parts.isEmpty() && read.words.isEmpty()) (if (read.lists && said.unsure) Part.fields(MARKED) else null) else Part.fields(
+      MARKED,
       "title" to Part.text("a short name for the card, a few characters, in the language of the request"),
       *parts.map { it.id to it.words(chosen,read.fields,parts).let { own -> Part.fields(*own.keys().asSequence().map { key -> key to own.getJSONObject(key) }.toList().toTypedArray()) } }.toTypedArray(),
       *read.words.toTypedArray())
@@ -83,17 +85,22 @@ internal class PartsAuthor(
 
     /** What [words] pass over: a number the person gave, or a whole part. Null when nothing. */
     fun left(words: JSONObject): String? {
+      val said = heard(words)
       val numbers = said.unused(words,Clock in parts)
       val empty = parts.filter { certain(it) && !it.idle(words.getJSONObject(it.id)) && !it.given(chosen,words.getJSONObject(it.id)) }
       val invented = if (Calculation in parts) Calculation.invented(words.getJSONObject(Calculation.id),said) else emptyList()
       return listOfNotNull(
-        if (invented.isEmpty()) null else "An earlier answer calculated with ${invented.joinToString()}, which nobody said. Such a number is an input: one the card fills in, or typed with given empty.",
+        if (invented.isEmpty()) null else "An earlier answer calculated with ${invented.joinToString()}, which nobody said, or which is not marked in numbers. Such a number is an input: one the card fills in, or typed with given empty.",
         if (numbers.isEmpty()) null else "An earlier answer left out these numbers of the request: ${numbers.joinToString { Part.write(it) }}. Each belongs in one of the fields.",
         if (empty.isEmpty()) null else "An earlier answer left this empty: ${empty.joinToString { it.id }}. The request asks for it.",
       ).plus(read.left(words,said)).ifEmpty { null }?.joinToString("\n")
     }
 
+    /** The request with the numbers marked that [words] found in it, and those that were found before. */
+    private fun heard(words: JSONObject?) = said.marked(listOfNotNull(before,words).flatMap { with(Part) { if (it.has(Said.MARKS)) it.texts(Said.MARKS) else emptyList() } })
+
     fun document(words: JSONObject?): JSONObject {
+      val said = heard(words)
       val read = bound()
       // One that the words leave empty was not asked for, unless it was certain or is all there is.
       val given = parts.filter { words == null || words.getJSONObject(it.id).let { own -> !it.idle(own) && (certain(it) || it.given(chosen,own)) } }
@@ -105,7 +112,6 @@ internal class PartsAuthor(
       }
       val values = read.build(words,said,alone)
       val pieces = built.map { it.second }
-      val tile = pieces.singleOrNull()?.tile == true && alone
       val compact = alone && (pieces.singleOrNull()?.compact ?: read.compact)
       val html = (if (alone) "" else "<h2>${Part.escape(title.orEmpty())}</h2>")+values+pieces.joinToString("") { it.html }
       val initial = JSONObject()
@@ -116,20 +122,25 @@ internal class PartsAuthor(
       }
       val behaving = built.filter { it.second.config != null }
       val doc = JSONObject().put("format","taku-web-1").put("title",title ?: read.title.ifEmpty { said.latest.take(24) })
-        .put("size",(if (tile || compact) CardSize.MEDIUM else CardSize.LARGE).wire).put("html",html).put("css",if (tile) "" else css)
+        .put("size",(if (compact) CardSize.MEDIUM else CardSize.LARGE).wire).put("html",html).put("css",css)
         .put("initial",initial).put("actions",actions).put("needs",read.needs).put("regions",JSONObject()).put("unmet",read.unmet)
       if (behaving.isNotEmpty()) doc.put("script",behaving.joinToString("\n") { (part) -> module("${part.id}.js") }+
         "\nexport default async function attach(taku) {\n"+behaving.joinToString("") { (part,piece) -> "  await ${part.id}(taku,${piece.config})\n" }+"}\n")
       if (read.items.length() > 0) doc.put("presentation",module("readings.js")+"\nexport default observations => readings(observations,${read.items})\n")
-      // What it was made from, so that a change of it is made here again. An author of HTML neither sees nor keeps it.
-      return if (words == null && wordy) doc else doc.put(MADE,JSONObject().put("asked",JSONArray(said.asked)).putOpt("words",words))
+      return doc
     }
+
+    /** What it was made from, so that a change of it is made here again. */
+    fun made(words: JSONObject?): JSONObject = JSONObject().put("asked",JSONArray(said.asked)).putOpt("words",words)
   }
 
   companion object {
-    /** How likely the parts have to be all that is asked for. */
-    private const val COVERED = .4
-    /** Of a document made of parts: the requests that made it and the words they got. */
+    private val MARKED = Said.MARKS to Part.list(Part.text("one number, copied exactly as the request writes it, with its unit"),
+      "where the requests state a number, such as 250 毫升, 三分半, 八五折 or 四个人. Not where the character is part of an ordinary word, such as 十分简洁, 万一 or 一下")
+    /**
+     * Of a stored card made of parts: the requests that made it and the words they got. Only this author has it written,
+     * see `made` of WebCards.call. Any other write drops it, because the document is then no longer what the parts would make.
+     */
     const val MADE = "parts"
     private const val WORDS = "Fill in the words and numbers of a card on a phone. The user message is what the person asked for. Reply with one JSON object of the given schema. "+
       "Write in the language of the request, briefly. Take every number from the request, use every number it gives, and invent none."

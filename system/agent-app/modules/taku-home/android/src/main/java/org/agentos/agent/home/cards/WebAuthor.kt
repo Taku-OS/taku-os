@@ -185,11 +185,11 @@ internal class WebAuthor(
       val card = old?.getJSONObject("card")
       // A card that somebody wrote as HTML is changed as HTML.
       val made = card?.let { it.optJSONObject(PartsAuthor.MADE) ?: return null }
-      val said = Said(made?.getJSONArray("asked")?.let { all -> List(all.length()) { all.getString(it) } }.orEmpty()+prompt)
-      if (!said.readable) return null
       val author = parts() ?: return null
       var stats = JSONObject()
       try {
+        val said = Said(made?.getJSONArray("asked")?.let { all -> List(all.length()) { all.getString(it) } }.orEmpty()+prompt)
+        if (!said.readable) return null
         lateinit var chosen: Choices
         timed("choice",stats,author.choiceMs) { chosen = author.choose(said,stats) }
         val plan = author.Plan(said,chosen,made?.optJSONObject("words"))
@@ -218,7 +218,7 @@ internal class WebAuthor(
           draft?.assemble(written(doc))
           review()
         }
-        return Candidate("parts",doc,review,generated,elapsed()-generated)
+        return Candidate("parts",doc,review,generated,elapsed()-generated,plan.made(words))
       } catch (cancel: CancellationException) { throw cancel }
       catch (error: Exception) {
         currentCoroutineContext().ensureActive()
@@ -320,7 +320,7 @@ internal class WebAuthor(
       currentCoroutineContext().ensureActive()
       var applied: JSONObject? = null
       try {
-        applied = web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin,admitted=winner.review)
+        applied = web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin,admitted=winner.review,made=winner.made)
       } catch (e: FeedException) {
         if (e.code != "REQUIRES_SCRIPT") throw e
         attach(doc) {
@@ -394,7 +394,9 @@ internal class WebAuthor(
 
   private fun CardDraft.show(doc: JSONObject) { restart(); append(written(doc)) }
 
-  private class Candidate(val name: String, val file: JSONObject, val review: JSONObject, val layoutMs: Long, val reviewMs: Long)
+  private class Candidate(val name: String, val file: JSONObject, val review: JSONObject, val layoutMs: Long, val reviewMs: Long,
+    /** Of a card made of parts, see [PartsAuthor.MADE]. */
+    val made: JSONObject? = null)
 
   /** An author's file, and what a person could use in it, as the renderer read both. */
   internal class Reading(val doc: JSONObject, page: JSONObject) {

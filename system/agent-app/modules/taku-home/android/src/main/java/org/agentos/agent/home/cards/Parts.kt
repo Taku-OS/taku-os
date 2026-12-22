@@ -13,6 +13,8 @@ internal class Choices(private val answers: JSONObject) {
     .ifEmpty { if (one) listOfNotNull(all.maxByOrNull { sure(key(it)) }) else emptyList() }
   fun on(key: String, least: Double = LIKELY) = sure(key) >= least
   fun pick(key: String): String = of(key)?.optString("choice").orEmpty()
+  /** The likeliest value of a question. */
+  fun top(key: String): String = of(key)?.optJSONObject("probabilities")?.let { all -> all.keys().asSequence().maxByOrNull(all::getDouble) } ?: pick(key)
   fun sureOf(key: String, value: String = pick(key)): Double =
     of(key)?.let { it.optJSONObject("probabilities")?.optDouble(value,0.0) ?: if (it.optString("choice") == value) 1.0 else 0.0 } ?: 0.0
 
@@ -28,23 +30,46 @@ internal class Choices(private val answers: JSONObject) {
 /**
  * What a person asked for: the request, and for a card that is there the ones that made it, oldest first. It is the only
  * place a number on the card can come from. One that is not in it is a model's invention.
+ *
+ * Digits are numbers wherever they stand. Whether 十 or 万 is one depends on the sentence (十分钟, 十分简洁), so those are
+ * read only inside [marks], the places the author of the words says a number stands. A mark that is not in a request is void.
  */
-internal class Said(val asked: List<String>) {
-  constructor(text: String) : this(listOf(text))
+internal class Said(val asked: List<String>, marks: Collection<String> = emptyList()) {
+  constructor(text: String, vararg marks: String) : this(listOf(text),marks.asList())
 
   val latest get() = asked.last()
   /** What the models read. */
   val text: String = if (asked.size == 1) asked[0] else
     asked.dropLast(1).joinToString("\n") { "Earlier request: $it" }+"\nChange to the card that came of it: $latest"
 
+  private val marks = marks.filter { mark -> mark.isNotBlank() && asked.any { mark in it } }.distinct()
+  fun marked(more: Collection<String>) = Said(asked,marks+more)
+
   /** The parts have their words in Chinese only. A card in another language is written by an author of HTML. */
   val readable get() = asked.any { text -> text.any { it in '\u4e00'..'\u9fff' } }
+  /** Whether the latest request may have a number that only the author of the words can tell from an ordinary word. */
+  val unsure get() = latest.any { it in NUMERALS }
 
   /** [part] is what one of it is of a whole: 85% and 八五折 are .85, 八折 is .8. */
-  private class Number(val value: Double, val digits: Boolean, val time: Boolean, val part: Double?)
-  private val numbers: List<Number> by lazy { read(asked.joinToString("\n")) }
+  private class Number(val written: String, val value: Double, val digits: Boolean, val time: Boolean, val part: Double?)
+
+  /** What [pattern] finds in [text] that is written in digits or stands inside a mark. */
+  private fun stated(pattern: Regex, text: String): List<MatchResult> {
+    val places = marks.flatMap { mark -> generateSequence(text.indexOf(mark)) { text.indexOf(mark,it+1) }.takeWhile { it >= 0 }.map { it until it+mark.length } }
+    return pattern.findAll(text).filter { found -> found.value.any { it in '0'..'9' } || places.any { found.range.first in it } }.toList()
+  }
+
+  private fun numbers(text: String) = stated(NUMBER,text).map { found ->
+    val digits = found.groupValues[1].isNotEmpty()
+    val value = number(found.value)
+    val after = text.substring(found.range.last+1).trimStart()
+    val part = when (after.firstOrNull()) { '%','％' -> value/100; '折','成' -> if (value < 10) value/10 else value/100; else -> null }
+    Number(found.value,value,digits,TIME.containsMatchIn(after),part)
+  }
+
   private val values: Set<Double> by lazy {
-    numbers.flatMap { listOfNotNull(it.value,it.part) }.toMutableSet().also { all -> if (asked.any { '半' in it }) all += all.map { it+.5 }+listOf(.5,30.0) }
+    asked.flatMap(::numbers).flatMap { listOfNotNull(it.value,it.part) }.toMutableSet()
+      .also { all -> if (asked.any { stated(HALF,it).isNotEmpty() }) all += all.map { it+.5 }+listOf(.5,30.0) }
   }
   /** Every length of time that is said, in seconds: 1 小时 30 分 is one, and so are its two halves. */
   private val spans: Set<Double> by lazy {
@@ -52,9 +77,9 @@ internal class Said(val asked: List<String>) {
     for (text in asked) {
       var end = -1
       var sum = 0.0
-      for (found in SPAN.findAll(text)) {
-        val (number,before,unit,after) = found.destructured
-        val seconds = ((if (number == "半") .5 else read(number).single().value)+(if (before.isEmpty() && after.isEmpty()) 0.0 else .5))*
+      for (found in stated(SPAN,text)) {
+        val (amount,before,unit,after) = found.destructured
+        val seconds = ((if (amount == "半") .5 else number(amount))+(if (before.isEmpty() && after.isEmpty()) 0.0 else .5))*
           when (unit[0]) { '小','钟','鐘' -> 3600; '分' -> 60; '刻' -> 900; else -> 1 }
         sum = if (found.range.first == end+1) sum+seconds else seconds
         end = found.range.last
@@ -71,52 +96,51 @@ internal class Said(val asked: List<String>) {
   /** Whether a time of that many seconds is said. */
   fun lasts(seconds: Double) = spans.any { near(it,seconds) }
 
-  /** Numbers that say how many or how much. 一个 and 两个 are mostly grammar. */
-  private fun meant(text: String) = read(text).filter { it.digits || it.value > 2 }
-
-  /** How many rows of a list are asked for, when that is the only thing a number can mean. */
-  val rows: Int? get() = meant(latest).singleOrNull()?.value?.takeIf { it % 1 == 0.0 && it in 1.0..20.0 }?.toInt()
+  /** How many rows of a list are asked for, when that is the only thing a number can mean. 一个 is mostly grammar. */
+  val rows: Int? get() = numbers(latest).filter { it.digits || it.value >= 2 }.singleOrNull()?.value?.takeIf { it % 1 == 0.0 && it in 1.0..20.0 }?.toInt()
 
   /** Numbers of the latest request that nothing in [words] takes up. A time that a timer runs is checked by [lasts]. */
   fun unused(words: JSONObject, timed: Boolean): List<Double> {
     val taken = mutableListOf<Double>()
+    val texts = mutableListOf<String>()
     fun walk(value: Any?) {
       when (value) {
-        is JSONObject -> value.keys().forEach { walk(value.get(it)) }
+        is JSONObject -> value.keys().forEach { if (it != MARKS) walk(value.get(it)) }
         is JSONArray -> repeat(value.length()) { walk(value.get(it)) }
         is kotlin.Number -> taken += value.toDouble()
-        is String -> taken += read(value).map { it.value }
+        is String -> { texts += value; taken += DIGITS.findAll(value).map { it.value.toDouble() } }
       }
     }
     walk(words)
-    return meant(latest).filter { said -> !(timed && said.time) && taken.none { near(it,said.value) || said.part != null && near(it,said.part) } }.map { it.value }.distinct()
+    // 一个 and 两个 are mostly grammar, also where they are marked.
+    return numbers(latest).filter { it.digits || it.value > 2 }
+      .filter { said -> !(timed && said.time) && taken.none { near(it,said.value) || said.part != null && near(it,said.part) } && (said.digits || texts.none { said.written in it }) }
+      .map { it.value }.distinct()
   }
 
   companion object {
-    private val DIGITS = "零一二三四五六七八九".withIndex().associate { (i,c) -> c to i } + mapOf('两' to 2,'兩' to 2,'俩' to 2)
+    /** Of the words of a card: the marks. */
+    const val MARKS = "numbers"
+    private val VALUES = "零一二三四五六七八九".withIndex().associate { (i,c) -> c to i } + mapOf('两' to 2,'兩' to 2,'俩' to 2)
     private val UNITS = mapOf('十' to 10,'百' to 100,'千' to 1000,'万' to 10_000,'萬' to 10_000)
+    private val NUMERALS = VALUES.keys+UNITS.keys+'半'
+    private val DIGITS = Regex("\\d+(?:\\.\\d+)?")
     private val NUMBER = Regex("(\\d+(?:\\.\\d+)?)|[零一二两兩俩三四五六七八九十百千万萬]+")
+    private val HALF = Regex("(?:\\d\\s*[^\\d\\s]{0,2})?半")
     private val TIME = Regex("^\\s*(个半|個半|个|個|半)?\\s*(小时|小時|钟头|分|秒|刻)")
-
     private val SPAN = Regex("(半|\\d+(?:\\.\\d+)?|[零一二两兩俩三四五六七八九十百]+)\\s*[个個]?\\s*(半)?\\s*(小时|小時|钟头|鐘頭|分钟|分鐘|分|刻钟|刻鐘|刻|秒)(半)?\\s*")
     private val CLOCK = Regex("(\\d{1,3}):(\\d{2})")
 
     private fun near(a: Double, b: Double) = (a-b).absoluteValue < 1e-9
 
-    private fun read(text: String) = NUMBER.findAll(text).map { found ->
-      val digits = found.groupValues[1].isNotEmpty()
-      val value = if (digits) found.value.toDouble() else chinese(found.value)
-      val after = text.substring(found.range.last+1).trimStart()
-      val part = when (after.firstOrNull()) { '%','％' -> value/100; '折','成' -> if (value < 10) value/10 else value/100; else -> null }
-      Number(value,digits,TIME.containsMatchIn(after),part)
-    }.toList()
-
-    private fun chinese(word: String): Double {
+    /** The value of a numeral. That it is one has been settled before. */
+    private fun number(word: String): Double {
+      if (word[0] in '0'..'9') return word.toDouble()
       var sum = 0.0
       var digit = 0
       for (c in word) when (val unit = UNITS[c]) {
         // 八五 and 二零二六 are read out digit by digit.
-        null -> digit = digit*10+DIGITS.getValue(c)
+        null -> digit = digit*10+VALUES.getValue(c)
         10_000 -> { sum = (sum+digit).coerceAtLeast(1.0)*unit; digit = 0 }
         else -> { sum += digit.coerceAtLeast(1).toDouble()*unit; digit = 0 }
       }
@@ -131,12 +155,10 @@ internal class Piece(
   val initial: Map<String,Any> = emptyMap(),
   /** The label of every action by its name. */
   val actions: Map<String,String> = emptyMap(),
-  /** What its module in assets/parts is told. A module is called by the part's id. */
-  val config: JSONObject? = null,
+  /** What its module in assets/parts is told, as JavaScript. A module is called by the part's id. */
+  val config: String? = null,
   /** By itself it can be a square card. One that turns out too small for it becomes a large one. */
   val compact: Boolean = false,
-  /** A design of the library that is a whole square card, with its own padding. */
-  val tile: Boolean = false,
 )
 
 /** No card can be made of parts from this. The reason is for the receipt. */
@@ -212,9 +234,5 @@ internal abstract class Part(
 
     /** A key of the saved state for a thing with a name. It stays the same when other things come and go around it. */
     fun key(part: String, name: String) = part+"_"+Integer.toHexString(name.hashCode())
-
-    /** An element drawn by a component of the design library. [data] is what it starts with. */
-    fun component(type: String, id: String, data: JSONObject, action: String) =
-      "<taku-component type=\"$type\" id=\"$id\" name=\"$action\" data='${escape(data.toString())}'></taku-component>"
   }
 }

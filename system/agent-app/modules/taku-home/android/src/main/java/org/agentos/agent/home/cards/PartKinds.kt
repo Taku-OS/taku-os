@@ -35,12 +35,6 @@ internal object Tally : Part("tally","counters with buttons that add, subtract o
     steps.firstOrNull { it.second != 1.0 && !said.has(it.second) }?.let { throw Unfit("step ${it.second} is not in the request") }
     val down = chosen.option("minus")
     val reset = chosen.option("reset")
-    if (brief.alone && names.size == 1 && steps.size == 1 && !down && !reset) {
-      val (label,amount) = steps.single()
-      val look = JSONObject().put("label",names[0]).put("icon","").put("action",label).put("digits",3)
-      return Piece(component("flip-counter/running-counter-card","tally-0",JSONObject(look.toString()).put("value",0),"tally_0_0"),mapOf(ONLY to 0),
-        mapOf("tally_0_0" to label.ifEmpty { "+1" }),config(listOf(JSONObject().put("key",ONLY).put("at","tally-0").put("look",look)),mapOf("tally_0_0" to mapOf(ONLY to amount))),tile=true)
-    }
     val moves = (if (down) listOf("−"+write(steps[0].second) to -steps[0].second) else emptyList())+steps
     val buttons = linkedMapOf<String,Map<String,Double?>>()
     val labels = linkedMapOf<String,String>()
@@ -65,7 +59,7 @@ internal object Tally : Part("tally","counters with buttons that add, subtract o
   }
 
   private fun config(counts: List<JSONObject>, buttons: Map<String,Map<String,Double?>>) = JSONObject().put("counts",JSONArray(counts))
-    .put("buttons",JSONObject().also { all -> buttons.forEach { (name,changes) -> all.put(name,JSONObject().also { o -> changes.forEach { (key,add) -> o.put(key,add ?: JSONObject.NULL) } }) } })
+    .put("buttons",JSONObject().also { all -> buttons.forEach { (name,changes) -> all.put(name,JSONObject().also { o -> changes.forEach { (key,add) -> o.put(key,add ?: JSONObject.NULL) } }) } }).toString()
 }
 
 internal object Clock : Part("timer","a countdown or a stopwatch with start, pause, restart and a button that adds time","The card needs running time that the user starts and stops: a countdown or a stopwatch. False when a length of time is only calculated or read.") {
@@ -96,7 +90,7 @@ internal object Clock : Part("timer","a countdown or a stopwatch with start, pau
       button("timer_reset","重置")+(if (add) button("timer_more","加 $span") else "")+button("timer_pause","暂停"," hidden")+button("timer_start","开始")+"</footer></section>"
     return Piece(html,mapOf("timer_used" to 0,"timer_since" to 0,"timer_more" to 0),
       listOfNotNull("timer_reset" to "重置",("timer_more" to "加 $span").takeIf { add },"timer_pause" to "暂停","timer_start" to "开始").toMap(),
-      JSONObject().put("seconds",seconds).put("more",more),compact=!add)
+      JSONObject().put("seconds",seconds).put("more",more).toString(),compact=!add)
   }
 
   private fun written(s: Long) = (if (s >= 3600) "${s/3600}:" else "")+"%02d:%02d".format(java.util.Locale.ROOT,s%3600/60,s%60)
@@ -133,7 +127,7 @@ internal object Checklist : Part("checklist","checklists, also ones the user add
     val html = "<section>${head(brief.title.ifEmpty { "清单" },"<output id=\"check-count\">0 / ${items.size}</output>")}<ul class=\"part-checks\">$given$own</ul>"+
       (if (!open) "" else "<div class=\"part-add\"><input name=\"check_new\" placeholder=\"添加一项\" autocomplete=\"off\">${button("check_add","添加")}</div><footer class=\"part-quiet\">${button("check_clear","移除已完成")}</footer>")+"</section>"
     return Piece(html,initial,if (open) mapOf("check_add" to "添加","check_clear" to "移除已完成") else emptyMap(),
-      JSONObject().put("given",JSONArray(keys)).put("room",if (open) ROOM else 0))
+      JSONObject().put("given",JSONArray(keys)).put("room",if (open) ROOM else 0).toString())
   }
 }
 
@@ -180,6 +174,14 @@ internal object Calculation : Part("calculation","calculations with numbers that
     }.map { it.value }
   }.distinct()
 
+  private val SIGNS = mapOf('×' to '*','÷' to '/','−' to '-','（' to '(','）' to ')','，' to ',')
+  /** Arithmetic and nothing else: no text, no assignment, no comment, no member of anything. */
+  private val ARITHMETIC = Regex("(?:[A-Za-z_][A-Za-z0-9_]*+|\\d++(?:\\.\\d++)?+(?![A-Za-z_.])|[<>]=?|[=!]==?|[-+*/%(),?:]|\\s)++")
+  /** [expression] as the JavaScript it becomes. Its names are checked against the inputs by [build]. Whether it is well formed is for the page that loads it to say. */
+  fun formula(expression: String): String = expression.map { SIGNS[it] ?: it }.joinToString("").trim().also {
+    if (!ARITHMETIC.matches(it) || "//" in it || "/*" in it || "++" in it || "--" in it) throw Unfit("$it is no arithmetic")
+  }
+
   /** A number by itself is not calculated. */
   private fun plain(expression: String) = WORD.matches(expression)
   override fun idle(words: JSONObject) = words.expressions().let { all -> all.isNotEmpty() && all.all(::plain) }
@@ -190,6 +192,7 @@ internal object Calculation : Part("calculation","calculations with numbers that
     val results = words.objects("results").filter { it.getString("expr").trim().let { expr -> expr.isNotEmpty() && !plain(expr) } }
     if (results.isEmpty() || results.size > 6) throw Unfit("no calculation given")
     invented(words,brief.said).firstOrNull()?.let { throw Unfit("$it is in the calculation and not in the request") }
+    val formulas = results.map { formula(it.getString("expr")) }
     val used = results.flatMap { WORD.findAll(it.getString("expr")).map(MatchResult::value) }.toSet()-FUNCTIONS
     val listed = words.objects("inputs").filter { it.getString("id") in used }.distinctBy { it.getString("id") }
     // A number the card fills in may also be used by its own name.
@@ -221,7 +224,7 @@ internal object Calculation : Part("calculation","calculations with numbers that
     val answers = results.withIndex().joinToString("") { (i,result) ->
       "<div class=\"part-result\"><span>${escape(result.getString("label"))}</span><output id=\"result-$i\">–</output><small>${escape(result.getString("unit"))}</small></div>"
     }
-    return Piece("<section>${head(brief.title)}$rows$answers</section>",initial,emptyMap(),JSONObject().put("inputs",sources)
-      .put("results",JSONArray(results.mapIndexed { i,it -> JSONObject().put("at","result-$i").put("expr",it.getString("expr")) })))
+    return Piece("<section>${head(brief.title)}$rows$answers</section>",initial,emptyMap(),
+      "{inputs:$sources,results:[${formulas.withIndex().joinToString(",") { (i,formula) -> "{at:'result-$i',value:({${used.joinToString(",")}}) => $formula}" }}]}")
   }
 }

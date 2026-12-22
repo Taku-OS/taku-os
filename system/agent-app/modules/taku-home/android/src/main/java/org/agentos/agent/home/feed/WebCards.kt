@@ -537,7 +537,8 @@ internal class WebCards(
   }
 
   fun call(route: String,p: JSONObject, create: Boolean = false, author: String? = null, origin: FeedOrigin = FeedOrigin.AGENT,
-    admitted: JSONObject? = null): JSONObject {
+    /** What the card was made from, from the parts author alone. A document that brings such a record of its own loses it. */
+    admitted: JSONObject? = null, made: JSONObject? = null): JSONObject {
     require(route.startsWith("feed/"))
     val method = if (route == "feed/write" && !p.has("card") && p.has("script")) "attach" else route
     if (!enabled && method != "feed/webMode") throw FeedException("WEB_DISABLED","网页卡片已关闭")
@@ -665,6 +666,8 @@ internal class WebCards(
           "feed/write" -> {
             if (!create && p.has("id") && old == null) missing()
             val doc = JSONObject(p.getJSONObject("card").toString())
+            doc.remove(org.agentos.agent.home.cards.PartsAuthor.MADE)
+            if (made != null) doc.put(org.agentos.agent.home.cards.PartsAuthor.MADE,made)
             validate(doc)
             if (old?.optBoolean("removed") == true) throw FeedException("CARD_REMOVED","请先恢复卡片")
             review?.remove("reused")
