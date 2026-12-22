@@ -8,7 +8,7 @@
   const root = document.querySelector('main')
   document.currentScript.remove()
   const PRESS = 'button,[role=button],[role=link]'
-  /** <taku-component type="ID">: one component of the library, drawn from its data property. Null data shows no reading. */
+  /** <taku-component type="ID">: one component of the library, drawn from its data property. A data attribute holds the first value as JSON. Null data shows no reading. */
   async function defineComponent() {
     const {entries,blank,mount} = await import('/components.js')
     const sheet = new CSSStyleSheet()
@@ -43,11 +43,11 @@
     }
     const leaves = value => value == null ? [] : typeof value === 'object' ? Object.values(value).flatMap(leaves) : [String(value)]
     customElements.define('taku-component',class extends HTMLElement {
-      #value; #view; #box
+      #value; #view; #box; #fault
       connectedCallback() {
         if (this.#box) return
         const entry = entries.find(e => e.id === this.getAttribute('type'))
-        if (!entry) throw Error('没有组件 '+this.getAttribute('type'))
+        if (!entry) { this.#fault = '没有这个组件'; return }
         this.style.setProperty('--component-width',entry.width+'px')
         if (entry.width > innerWidth-24) this.setAttribute('full','')
         const shadow = this.attachShadow({mode:'open'})
@@ -55,9 +55,11 @@
         this.#box = document.createElement('div')
         this.#box.dataset.theme = document.documentElement.dataset.theme
         shadow.append(this.#box)
+        if (this.hasAttribute('data')) try { this.data = parse(this.getAttribute('data')) } catch (error) { this.#fault = error.message }
       }
       get data() { return this.#value }
       set data(value) {
+        if (!this.#box) throw Error(this.#fault)
         const entry = entries.find(e => e.id === this.getAttribute('type'))
         const next = value == null ? null : fill(entry,value,blank(entry.id),'')
         this.#value = value == null ? null : structuredClone(value)
@@ -80,7 +82,7 @@
       get text() { return this.#value === null ? '暂无数据' : leaves(this.#value).join(' ') }
       /** Why this element cannot be admitted, from its box and its catalog entry alone. */
       problem(local) {
-        if (this.#value === undefined) return '没有设置 data'
+        if (this.#value === undefined) return this.#fault ?? '没有设置 data'
         const press = this.#box.querySelector(PRESS), name = this.getAttribute('name')
         if (press && !local.includes(name)) return '它的按钮需要 name 指向一个 script 操作'
         if (!press && name && this.#view) return '它没有按钮，不能有 name'
@@ -105,17 +107,18 @@
     // What a component shows is the data it was given, so that is its text here. Its drawing is its own.
     const components = () => [...root.querySelectorAll('taku-component')]
     const shown = () => [root.innerText,...components().map(el => el.text)].join('\n').trim()
-    const fail = () => send(doc.preview ? {event:'review',ok:false,reason:stage+'加载失败'} : {event:'error'})
+    // A preview holds only fixtures, so the author may hear what went wrong.
+    const fail = error => send(doc.preview ? {event:'review',ok:false,reason:stage+'加载失败'+(error?.message ? '：'+String(error.message).slice(0,180) : '')} : {event:'error'})
     try {
       const content = document.createElement('template')
       content.innerHTML = doc.html
       const inspect = fragment => { for (const el of fragment.querySelectorAll('*')) {
         if (el.tagName === 'TEMPLATE') inspect(el.content)
-        if (/^(script|iframe|frame|object|embed|base|link|meta|style|audio|video)$/i.test(el.localName)) throw Error()
+        if (/^(script|iframe|frame|object|embed|base|link|meta|style|audio|video)$/i.test(el.localName)) throw Error('不能使用 <'+el.localName+'>')
         for (const attr of el.attributes) {
-          if (/^(on|srcdoc|formaction|action|is$)/i.test(attr.name)) throw Error()
-          if (attr.localName === 'src' && !(el.localName === 'img' && /^data:image\//i.test(attr.value))) throw Error()
-          if (attr.localName === 'href' && !attr.value.startsWith('#')) throw Error()
+          if (/^(on|srcdoc|formaction|action|is$)/i.test(attr.name)) throw Error('不能使用属性 '+attr.name)
+          if (attr.localName === 'src' && !(el.localName === 'img' && /^data:image\//i.test(attr.value))) throw Error('src 只能是 data:image 图片')
+          if (attr.localName === 'href' && !attr.value.startsWith('#')) throw Error('href 只能指向卡片内部')
         }
       }
       }
@@ -146,7 +149,7 @@
         }
         const module = await import('/presentation.js')
         render = module.default ?? render
-        if (typeof render !== 'function') throw Error()
+        if (typeof render !== 'function') throw Error('需要 export default 函数')
       }
       stage = '控件'
       let sequence = 0
@@ -273,7 +276,7 @@
                 b.id !== labels[i][0] || b.name !== labels[i][1] || b.textContent !== labels[i][2])) throw Error('mismatch')
           for (const b of buttons) if (pending.has(b.name)) { b.ariaBusy = 'false'; b.style.opacity = '' }
           send({event:'attached',names:local})
-        } catch { fail() }
+        } catch (error) { fail(error) }
       }
       const numbers = new Intl.NumberFormat(undefined,{maximumFractionDigits:2})
       for (const [alias,need] of Object.entries(doc.needs)) {
@@ -507,10 +510,10 @@
             displayed.add(m.name)
             requestAnimationFrame(() => send({event:'frame',name:m.name}))
           }
-        } catch { fail() }
+        } catch (error) { fail(error) }
       })
       send({event:'ready'})
       if (doc.script) attach()
-    } catch { fail() }
+    } catch (error) { fail(error) }
   })
 })()

@@ -92,7 +92,7 @@ class WebAdmissionTest {
     val passed = review(card("used:x.value.percent,"))
     assertTrue(passed.toString(),passed.getBoolean("ok"))
     reject(card(""),"used 缺失")
-    reject(card("used:x.value.percent,","no/such"),"加载失败")
+    reject(card("used:x.value.percent,","no/such"),"没有这个组件")
     reject(doc("<taku-component type='segmented-bar/storage-card'></taku-component>").put("size","large"),"没有设置 data")
   }
 
