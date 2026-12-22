@@ -19,6 +19,13 @@ public final class ContentSignals {
                 || n.longValue() < min || n.longValue() > max) throw new IllegalArgumentException("CONTENT_FIELD_INVALID:" + key);
         return n.longValue();
     }
+    /** Only usage accounting accepts arbitrary app IDs. Post evidence stays Instagram-only. */
+    public static String usagePackage(JSONObject in) {
+        String value = text(in, "packageName", 120);
+        if (!value.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))
+            throw new IllegalArgumentException("INVALID_APP_PACKAGE");
+        return value;
+    }
     static String pkg(JSONObject in) {
         String value = text(in, "packageName", 120);
         if (!"com.instagram.android".equals(value)) throw new IllegalArgumentException("INVALID_APP_PACKAGE");
@@ -52,7 +59,7 @@ public final class ContentSignals {
         return new JSONObject().put("packageName", pkg).put("entities", out).put("actionsPerformed", false);
     }
     public static JSONObject budget(JSONObject in, long now) throws Exception {
-        String pkg = pkg(in); JSONObject usage = in.getJSONObject("usage"), policy = in.getJSONObject("policy");
+        String pkg = usagePackage(in); JSONObject usage = in.getJSONObject("usage"), policy = in.getJSONObject("policy");
         if (!pkg.equals(usage.optString("packageName"))) throw new IllegalArgumentException("CONTENT_USAGE_PACKAGE_MISMATCH");
         String policyRef = text(policy, "userRuleRef", 180);
         long from = number(usage, "from", 1, now), to = number(usage, "to", from + 1, now);

@@ -1,0 +1,13 @@
+<resources>
+    <string name="song_title">Identify a song</string>
+    <string name="song_ambient">Listen to %1$d seconds of nearby audio?</string>
+    <string name="song_file">Choose an audio file. Only the first %1$d seconds or less will be sent. For non-seekable files, Taku may temporarily read the entire file on this device.</string>
+    <string name="song_attachment">Identify the current attachment “%2$s” (%3$d bytes)? Taku temporarily reads the full file on this device to verify it. Only the first %1$d seconds or less will be sent.</string>
+    <string name="song_disclosure">Taku sends this audio clip, which may include conversations, to Shazam Core through RapidAPI. Each lookup costs 3 credits, even if there is no match.</string>
+    <string name="song_listen">Start listening</string>
+    <string name="song_pick">Choose file</string>
+    <string name="song_match">Identify</string>
+    <string name="song_checking">Checking Taku sign-in…</string>
+    <string name="song_listening">Listening for %1$d seconds, then identifying the song…</string>
+    <string name="song_identifying">Identifying the song…</string>
+</resources>

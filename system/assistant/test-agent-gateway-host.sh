@@ -12,6 +12,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/surfaces/contract/org/agentos/surfaces/SurfaceSpec.java \
  system/surfaces/wire/org/agentos/surfaces/SurfaceCodec.java \
  system/assistant/src/org/agentos/assistant/BackgroundQuestion.java \
+ system/assistant/src/org/agentos/assistant/AppBudgetApproval.kt \
+ system/assistant/broker/org/agentos/lab/ContentSignals.java \
  system/assistant/src/org/agentos/assistant/AssistantAccounts.kt \
  system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
  system/assistant/broker/org/agentos/lab/MailArgumentPrivacy.java \
@@ -19,6 +21,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/GatewayAdmission.kt \
  system/assistant/src/org/agentos/assistant/FigurinePackage.java \
  system/assistant/src/org/agentos/assistant/LegacyMenuFrame.kt \
+ system/assistant/src/org/agentos/assistant/SongFailure.java \
+ system/assistant/src/org/agentos/assistant/SongAttachment.java \
  system/assistant/src/org/agentos/assistant/ComposerDelivery.kt \
  system/assistant/src/org/agentos/assistant/PanelNativeServices.kt \
  system/assistant/src/org/agentos/assistant/ComposerState.kt \
@@ -30,6 +34,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/src/org/agentos/assistant/AgentGatewaySubmissions.kt \
  system/assistant/src/org/agentos/assistant/PanelProtocol.kt \
+ system/assistant/src/org/agentos/assistant/RuntimeUiBridge.kt \
  system/assistant/src/org/agentos/assistant/TaskPointers.kt \
  system/assistant/src/org/agentos/assistant/AssistantAccounts.kt \
  system/assistant/src/org/agentos/assistant/AssistantRequests.kt \
@@ -58,6 +63,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/tests/frontend-route/org/agentos/assistant/*.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.AgentGatewayProtocolTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.GatewayAdmissionTest
+"$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.RuntimeAccessContractTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.NativeAnswerTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerStateTest
 "$JDK/bin/java" -cp "$task_out/classes:$task_json:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.InvocationGrantTest

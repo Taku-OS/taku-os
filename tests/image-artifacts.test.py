@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Package contract tests, not simulated phone acceptance."""
-import hashlib,io,json,pathlib,struct,subprocess,sys,tempfile,unittest,zipfile
+import hashlib,io,json,pathlib,struct,subprocess,sys,tempfile,unittest,warnings,zipfile
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tests'))
 import apk_signing_fixture
@@ -39,7 +39,7 @@ sBbmg2OAUNLEMO6nwmocSdN2ClirfxqCzJOLSDE4QyS9BAH6EhY6UFcOaE0=
 -----END CERTIFICATE-----
 '''
 class ArtifactBoundary(unittest.TestCase):
-    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='user',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0,debuggable=None,adb_secure=None,extra_entries=None,init_rc_text=None,assistant_manifest=b'<manifest/>',signers=None):
+    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='user',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0,debuggable=None,adb_secure=None,extra_entries=None,init_rc_text=None,assistant_manifest=b'<manifest/>',signers=None,misc_info_extra=''):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         base=pathlib.Path(temp.name);product=base/'product';results=base/'results';results.mkdir()
         if run_input:
@@ -61,7 +61,7 @@ class ArtifactBoundary(unittest.TestCase):
             for overlay in ['PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk','SYSTEM_EXT/overlay/TakuGestureOverlay/TakuGestureOverlay.apk']:
                 if omit!=overlay.rsplit('/',1)[1]:z.writestr(overlay,b'overlay fixture')
             z.writestr('VENDOR/build.prop','ro.product.vendor.device='+(vendor_device or device)+'\n')
-            z.writestr('META/misc_info.txt','ab_update=true\ndefault_system_dev_certificate=build/make/target/product/security/testkey\navb_enable=true\navb_vbmeta_algorithm=SHA256_RSA4096\n')
+            z.writestr('META/misc_info.txt','ab_update=true\ndefault_system_dev_certificate=build/make/target/product/security/testkey\navb_enable=true\navb_vbmeta_algorithm=SHA256_RSA4096\n'+misc_info_extra)
             z.writestr('META/ab_partitions.txt','boot\nsystem\nsystem_ext\nproduct\nvendor\n')
             z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in ('TakuAssistant','TakuNotebook','TakuClock','TakuMusic','TakuGestureOverlay')))
             if certificate is not None:
@@ -102,7 +102,9 @@ class ArtifactBoundary(unittest.TestCase):
                          'bin/taku-node', 'bin/ld-musl', 'bin/taku-prepare-acp', 'etc/taku-acp/modules.tar.gz',
                          'etc/taku-acp/modules.sha256', 'etc/taku-acp/lib/libgcc_s.so.1',
                          'etc/taku-acp/lib/libstdc++.so.6'):
-                z.writestr('SYSTEM_EXT/'+name,b'contract fixture only')
+                if omit == 'preinstalled-acp' and name in ('bin/taku-node', 'bin/taku-claude', 'etc/taku-acp/modules.tar.gz'):
+                    continue
+                z.writestr('SYSTEM_EXT/'+name, b'2'*64 if name == 'etc/taku-acp/modules.sha256' else b'contract fixture only')
             for entry_path,entry_data in (extra_entries or {}).items():
                 z.writestr(entry_path,entry_data)
             assistant_permissions='SYSTEM_EXT/etc/default-permissions/taku-assistant.xml'
@@ -136,6 +138,25 @@ class ArtifactBoundary(unittest.TestCase):
         product,results=self.fixture(**kw)
         p=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
         return p,results
+    def test_on_demand_acp(self):
+        paths = json.loads((ROOT/'image/core/core-artifacts.json').read_text())['onDemandAcp']
+        entries = {path: b'fixture' for path in paths}
+        pins = 'SYSTEM_EXT/etc/taku-acp/downloads.txt'
+        entries[pins] = (f"node {'1'*64} 10 https://nightly.taku.ai/runtimes/sha256/{'1'*64}/node\n"
+                         f"modules.tar.gz {'2'*64} 20 https://nightly.taku.ai/runtimes/sha256/{'2'*64}/modules.tar.gz\n"
+                         f"claude {'3'*64} 30 https://downloads.claude.ai/fixture\n").encode()
+        options = dict(omit='preinstalled-acp', extra_entries=entries,
+                       signers={'TakuAcpHost': apk_signing_fixture.OTHER_CERTIFICATE})
+        p, _ = self.invoke(**options)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p, _ = self.invoke(extra_entries=entries)
+        self.assertIn('Duplicate preinstalled ACP', p.stderr)
+        p, _ = self.invoke(**{**options, 'signers': {'TakuAcpHost': AOSP_TEST_CERTIFICATE}})
+        self.assertIn('signed separately', p.stderr)
+        entries[pins] = entries[pins].replace(b'nightly.taku.ai', b'example.invalid')
+        p, _ = self.invoke(**options)
+        self.assertIn('Untrusted ACP', p.stderr)
+
     def test_declared_web_preview_requires_offline_host_cli_and_agent(self):
         apk = 'SYSTEM_EXT/app/TakuWebPreview/TakuWebPreview.apk'
         cli = 'SYSTEM_EXT/bin/taku-web'
@@ -386,6 +407,42 @@ class ArtifactBoundary(unittest.TestCase):
     def test_malformed_certificate_evidence_is_rejected(self):
         p,r=self.invoke(certificate='not a PEM certificate')
         self.assertNotEqual(p.returncode,0);self.assertIn('certificate evidence',p.stderr)
+    def test_duplicate_trust_store_entries_are_rejected(self):
+        # The vendor_boot recovery store that recovery refused with kDuplicateEntry.
+        memory=io.BytesIO()
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore',UserWarning)
+            with zipfile.ZipFile(memory,'w') as nested:
+                nested.writestr('releasekey.x509.pem',AOSP_TEST_CERTIFICATE);nested.writestr('releasekey.x509.pem',AOSP_TEST_CERTIFICATE)
+        store='VENDOR_BOOT/RAMDISK/system/etc/security/otacerts.zip'
+        p,r=self.invoke(certificate=AOSP_TEST_CERTIFICATE,extra_entries={store:memory.getvalue()})
+        self.assertNotEqual(p.returncode,0);self.assertIn('Duplicate OTA certificate entries in '+store,p.stderr)
+        self.assertFalse((r/'baseline-receipt.json').exists())
+    def test_repeated_trust_store_paths_are_rejected(self):
+        # A reader by name sees only the last copy; the first, broken one could still reach the image.
+        def store(*names):
+            memory=io.BytesIO()
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore',UserWarning)
+                with zipfile.ZipFile(memory,'w') as nested:
+                    for name in names:nested.writestr(name,AOSP_TEST_CERTIFICATE)
+            return memory.getvalue()
+        path='VENDOR_BOOT/RAMDISK/system/etc/security/otacerts.zip'
+        product,results=self.fixture(certificate=AOSP_TEST_CERTIFICATE,
+                                     extra_entries={path:store('releasekey.x509.pem','releasekey.x509.pem')})
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore',UserWarning)
+            with zipfile.ZipFile(product/'obj/PACKAGING/target_files_intermediates/target.zip','a') as target:
+                target.writestr(path,store('releasekey.x509.pem'))
+        p=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
+        self.assertNotEqual(p.returncode,0);self.assertIn('Duplicate OTA certificate stores in target-files: '+path,p.stderr)
+        self.assertFalse((results/'baseline-receipt.json').exists())
+    def test_declared_extra_trust_keys_are_rejected(self):
+        for field in ('extra_recovery_keys','extra_ota_keys'):
+            with self.subTest(field=field):
+                p,r=self.invoke(misc_info_extra=field+'=vendor/lineage/build/target/product/security/lineage\n')
+                self.assertNotEqual(p.returncode,0);self.assertIn('extra OTA/recovery trust keys: '+field,p.stderr)
+                self.assertFalse((r/'baseline-receipt.json').exists())
     def test_receipt_fingerprints_only_the_certificate_actually_in_the_image(self):
         p,r=self.invoke(certificate=AOSP_TEST_CERTIFICATE);self.assertEqual(p.returncode,0,p.stderr)
         signing=json.loads((r/'baseline-receipt.json').read_text())['signingEvidence']
@@ -412,6 +469,47 @@ class ArtifactBoundary(unittest.TestCase):
         p,r=self.invoke();self.assertEqual(p.returncode,0,p.stderr)
         d=json.loads((r/'status.json').read_text());self.assertFalse(d['physicalDeviceVerified']);self.assertFalse(d['coldBootVerified']);self.assertFalse(d['safeToFlashWithoutDeviceFirmwareAssessment'])
         self.assertEqual(d['identity']['androidRelease'],'17');self.assertEqual(d['identity']['androidSdk'],37)
+
+    def test_reserved_size_in_misc_info_is_rejected_and_dynamic_layout_recorded(self):
+        for bad_key in ('product_reserved_size', 'system_reserved_size', 'system_ext_reserved_size'):
+            with self.subTest(bad_key=bad_key):
+                product, results = self.fixture()
+                target = next((product / 'obj/PACKAGING/target_files_intermediates').glob('*.zip'))
+                with zipfile.ZipFile(target) as zf:
+                    contents = {name: zf.read(name) for name in zf.namelist()}
+                contents['META/misc_info.txt'] += f'{bad_key}=1188036608\n'.encode()
+                with zipfile.ZipFile(target, 'w') as zf:
+                    for name, data in contents.items():
+                        zf.writestr(name, data)
+                res = subprocess.run([sys.executable, str(ROOT / 'image/verify-artifacts.py'), str(product), str(results)],
+                                     capture_output=True, text=True)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn('Unexpected reserved size', res.stderr)
+                self.assertFalse((results / 'baseline-receipt.json').exists())
+
+        product, results = self.fixture(extra_entries={
+            'IMAGES/system_other.img': b'system other fixture',
+            'META/dynamic_partitions_info.txt': (
+                'use_dynamic_partitions=true\n'
+                'virtual_ab=true\n'
+                'super_partition_alignment=1048576\n'
+                'dynamic_partition_list=product system system_dlkm system_ext vendor vendor_dlkm\n'
+                'super_partition_groups=google_dynamic_partitions\n'
+                'super_google_dynamic_partitions_group_size=8527020032\n'
+                'super_google_dynamic_partitions_partition_list=product system system_dlkm system_ext vendor vendor_dlkm\n'
+                'super_partition_size=8531214336\n'
+                'super_partition_error_limit=8006926336\n'
+            ),
+        })
+        res = subprocess.run([sys.executable, str(ROOT / 'image/verify-artifacts.py'), str(product), str(results)],
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        receipt = json.loads((results / 'baseline-receipt.json').read_text())
+        self.assertTrue(receipt['partitionLayout']['withoutReservedSize'])
+        factory = receipt['partitionLayout']['factorySuper']
+        self.assertTrue(factory['includesSystemOther'])
+        self.assertIn('system_other', factory['partitions'])
+        self.assertEqual(factory['factorySuperUsedBytes'], 7 * 1048576)
 class KernelDistributionBoundary(unittest.TestCase):
     def invoke(self,missing=False):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)

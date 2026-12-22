@@ -21,13 +21,14 @@ public final class NativeTurnSkillsTest {
     private static final String FIGURINE = "taku-figurine-3d";
     private static final String PRINTER = "taku-3d-printer";
     private static final String SPOTIFY = "taku-spotify";
+    private static final String INSTAGRAM = "taku-instagram";
     private static final String V1 = "---\nname: taku-open-access\ndescription: Old device access.\n---\nVersion one.\n";
     private static final String V2 = V1.replace("Old device access.", "New device access.") + "New command.\n";
     private static final String V3 = V2 + "Another new command.\n";
     private static final String FIGMA_MOTION = "taku-figma-motion";
     private static final List<String> BUILTINS = List.of("taku-app-development", "taku-system-ai-settings", "taku-slack",
             NAME, "taku-plugin-creator", FIGMA_MOTION, LIBTV, "taku-capcut-editing", HIGGSFIELD, MUSIC_WIDGETS, "taku-calendar",
-            "taku-tiktok", HYPER3D, FIGURINE, PRINTER, CLAW, "taku-venmo", SPOTIFY, "taku-gmail", "taku-instagram");
+            "taku-tiktok", HYPER3D, FIGURINE, PRINTER, CLAW, "taku-venmo", SPOTIFY, "taku-gmail", INSTAGRAM);
     private static int checks;
 
     private static void check(boolean value, String message) {
@@ -64,7 +65,7 @@ public final class NativeTurnSkillsTest {
     private static String document(String name) throws IOException {
         if (!BUILTINS.contains(name) || name.equals(LIBTV) || name.equals(HIGGSFIELD) || name.equals(MUSIC_WIDGETS)
                 || name.equals("taku-calendar") || name.equals(HYPER3D) || name.equals(FIGURINE) || name.equals(PRINTER)
-                || name.equals(CLAW) || name.equals(SPOTIFY)) {
+                || name.equals(CLAW) || name.equals(SPOTIFY) || name.equals(INSTAGRAM)) {
             return Files.readString(Path.of("system/assistant/assets/skills", name, "SKILL.md"));
         }
         return "---\nname: " + name + "\ndescription: Fixture skill.\n---\n";
@@ -232,6 +233,21 @@ public final class NativeTurnSkillsTest {
             rig.start("turn/start");
             check(!rig.requests("skills/list").get(1).getJSONObject("params").getBoolean("forceReload"),
                     "unchanged " + name + " skill reuses native cache");
+        }
+    }
+    private static void reminderApproval() throws Exception {
+        Path source = Path.of("system/assistant/assets/skills", NAME);
+        try (Rig rig = new Rig(true, "", INSTAGRAM)) {
+            rig.bundle(Files.readString(source.resolve("SKILL.md")), null,
+                    Map.of("automation.md", Files.readString(source.resolve("references/automation.md"))));
+            rig.start("turn/start");
+            for (String file : List.of(INSTAGRAM + "/SKILL.md", NAME + "/SKILL.md", NAME + "/references/automation.md")) {
+                String text = TaskBroker.read(new File(rig.home, file)).replaceAll("\\s+", " ");
+                check(text.contains("`set_budget`") && text.contains("`clear_budget`")
+                                && text.contains("native approval")
+                                && text.contains("Never call `confirm_action` before or after"),
+                        "both reminder changes use only their built-in approval in " + file);
+            }
         }
     }
     private static void referenceChanges() throws Exception {
@@ -654,6 +670,7 @@ public final class NativeTurnSkillsTest {
         File original = AgentSkills.HOME;
         try {
             installsFigmaMotionFromBundle();
+            reminderApproval();
             referenceChanges();
             unsupportedExtra();
             for (String name : packagedSkills()) if (!BUILTINS.contains(name)) installBuiltinOnNativeTurn(name);

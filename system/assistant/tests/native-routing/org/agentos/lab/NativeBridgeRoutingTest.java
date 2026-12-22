@@ -569,25 +569,56 @@ public final class NativeBridgeRoutingTest {
     private static void contentBudgetPermissions(CodexAppServer server) throws Exception {
         String thread="content-budget-thread",turn="content-budget-turn";start(thread,turn);
         int id=15600,before=PhoneNativeTools.executions.get();
+        String pkg="com.google.android.youtube";
         NativeBridge.setPhonePermission(thread,"readOnly");
         for(String tool:new String[]{"content_wellbeing","app_usage","content_assess"}) {
-            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone."+tool,new JSONObject().put("action","evaluate")));
-            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Instagram observation allowed "+tool);
+            JSONObject args=switch(tool){
+                case "app_usage"->new JSONObject().put("packageName",pkg).put("from",1).put("to",2);
+                case "content_assess"->new JSONObject().put("action","entities").put("input",new JSONObject()
+                    .put("packageName","com.instagram.android").put("entities",new JSONArray()));
+                default->new JSONObject().put("action","evaluate").put("packageName",pkg);
+            };
+            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone."+tool,args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"observation allowed "+tool);
         }
         int fetch=id++;
         NativeBridge.request(server,call(fetch,thread,turn,"taku_phone.fetch_card_image",cardImage()));
         check(!server.replies.get(fetch).getBoolean("success"),"An app usage observation cannot be followed by a read-only fetch");
         for(String action:new String[]{"set_budget","clear_budget"}) {
-            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action",action).put("confirmed",true)));
-            check(!server.replies.get(request).getBoolean("success"),"readOnly budget mutation rejected "+action);
+            JSONObject args=new JSONObject().put("packageName",pkg).put("action",action).put("confirmed",true);
+            if(action.equals("set_budget"))args.put("dailyLimitMinutes",30);
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            int blocked=id++;
+            NativeBridge.request(server,call(blocked,thread,turn,"taku_phone.content_wellbeing",args));
+            check(!server.replies.get(blocked).getBoolean("success"),"readOnly budget mutation rejected "+action);
+            NativeBridge.setPhonePermission(thread,"full");
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",args));
+            check(!server.replies.containsKey(request),"model confirmed flag cannot bypass full-mode confirmation");
+            String reason=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getString("reason");
+            check(reason.contains(pkg)&&reason.contains(action.equals("set_budget")?"30 minutes":"Remove"),"approval describes this change");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));awaitReply(server,request);
+            check(!server.replies.get(request).getBoolean("success"),"declined budget change never executes");
         }
-        NativeBridge.setPhonePermission(thread,"full");
-        int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action","set_budget").put("confirmed",true)));
-        check(!server.replies.containsKey(request),"model confirmed flag cannot bypass full-mode confirmation");
-        check(NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getString("reason").contains("system app budget"),"approval describes the system budget rather than a screen tap");
-        NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));awaitReply(server,request);
-        check(!server.replies.get(request).getBoolean("success"),"declined budget change never executes");
-        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"only Instagram reads executed");
+        JSONObject switched=call(id,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action","clear_budget").put("packageName",pkg));
+        switched.getJSONObject("params").put("_budgetUser",10);
+        NativeBridge.request(server,switched);
+        try {
+            PhoneAppCatalog.user=10;
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,id);
+            check(!server.replies.get(id).getBoolean("success") && server.replies.get(id).getString("text").equals("ANDROID_USER_CHANGED"),
+                    "a pending approval cannot cross Android users");
+        } finally { PhoneAppCatalog.user=0; }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"only reads executed");
+        NativeBridge.setPhonePermission(thread,"ask");
+        int accepted=++id;
+        NativeBridge.request(server,call(accepted,thread,turn,"taku_phone.content_wellbeing",
+                new JSONObject().put("action","set_budget").put("dailyLimitMinutes",15).put("packageName",pkg)));
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,accepted);awaitCleanup();
+        check(server.replies.get(accepted).getBoolean("success")&&PhoneNativeTools.executions.get()==before+4,
+                "a confirmed change for the same user reaches the tool exactly once");
         NativeBridge.closed();server.replies.clear();PhoneNativeTools.executions.set(before);
     }
 
@@ -850,6 +881,61 @@ public final class NativeBridgeRoutingTest {
         awaitCleanup();
         check(server.replies.get(full).getBoolean("success") && PhoneNativeTools.executions.get() == before + 3,
                 "A full-access conversation runs the lookup directly");
+        complete(thread, turn);
+        PhoneNativeTools.executions.set(before);
+    }
+
+    private static void songPermissions(CodexAppServer server) throws Exception {
+        String thread = "song-thread", turn = "song-turn", tool = "taku_phone__identify_song";
+        int id = 19600, before = PhoneNativeTools.executions.get();
+        start(thread, turn);
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        NativeBridge.request(server, call(id, thread, turn, tool, new JSONObject().put("action", "capabilities")));
+        awaitReply(server, id);
+        awaitCleanup();
+        check(server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread),
+                "Song capabilities are local");
+        JSONObject identify = new JSONObject().put("action", "identify").put("source", "ambient");
+        NativeBridge.request(server, call(id, thread, turn, tool, identify));
+        check(!server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread)
+                && PhoneNativeTools.executions.get() == before + 1, "Read-only blocks audio access");
+
+        NativeBridge.setPhonePermission(thread, "ask");
+        NativeBridge.request(server, call(id, thread, turn, tool, new JSONObject(identify.toString()).put("confirmed", true)));
+        check(!server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread),
+                "Model cannot grant its own consent");
+        String attachment = "731dcda3-3480-4552-aebc-845da3341147";
+        JSONObject input = new JSONObject().put("action", "identify").put("source", "audio_file").put("attachmentId", attachment);
+        NativeBridge.request(server, call(id, thread, turn, "taku_phone.identify_song", input));
+        input.put("source", "ambient").put("duration_seconds", 5);
+        JSONObject card = NativeBridge.requests.get(key(thread));
+        JSONObject visible = card.getJSONObject("params");
+        check(!server.replies.containsKey(id) && card.getString("method").equals("phone/action/requestApproval")
+                && visible.getString("reason").contains("audio clip") && visible.getString("reason").contains("Shazam Core")
+                && visible.getString("reason").contains("RapidAPI") && visible.getString("reason").contains("3 credits")
+                && visible.getJSONArray("approvalDetails").toList().containsAll(List.of(
+                    "source: audio_file", "attachmentId: " + attachment, "duration_seconds: 8"))
+                && visible.getJSONObject("arguments").getString("source").equals("audio_file"),
+                "Ask mode freezes the exact attachment, duration, provider and billing disclosure");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+        check(!server.replies.get(id++).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                "Declined card does not open the system confirmation");
+
+        NativeBridge.request(server, call(id, thread, turn, tool, identify));
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+        check(!server.replies.get(id++).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                "A downgrade invalidates pending song approval");
+        for (String mode : List.of("ask", "full")) {
+            NativeBridge.setPhonePermission(thread, mode);
+            NativeBridge.request(server, call(id, thread, turn, tool, identify));
+            if (mode.equals("ask")) NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+            awaitReply(server, id);
+            awaitCleanup();
+            check(server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread),
+                    "Dispatch to the system confirmation in " + mode);
+        }
+        check(PhoneNativeTools.executions.get() == before + 3, "Exactly one dispatch per accepted identification");
         complete(thread, turn);
         PhoneNativeTools.executions.set(before);
     }
@@ -1792,6 +1878,7 @@ public final class NativeBridgeRoutingTest {
             contentBudgetPermissions(server);
             notebookPhonePermissions(server);
             offDevicePermissions(server);
+            songPermissions(server);
             slackPhonePermissions(server);
             localPaymentDoesNotWaitForUi(server);
             redditPhonePermissions(server);

@@ -129,6 +129,48 @@ class Derived(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "Invalid repair overlay"):
             IMAGE.repair_snapshot(self.base, ["image/check-incremental.py"])
 
+    def test_verifier_repair_carries_board_config_and_compatible_mixed_build_onto_old_snapshot(self):
+        for rel in ("image/verify-artifacts.py", *IMAGE.LAYERED_VERIFIER):
+            dst = self.work / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / rel, dst)
+        # Base snapshot predates board_config.py and carries an incompatible older mixed_build.py.
+        old_files = {
+            **self.files,
+            "image/mixed_build.py": b"def dynamic_layout(*a): return {}, 0, 0\n",
+        }
+        records = [{"path": n, "sha256": hashlib.sha256(v).hexdigest()} for n, v in sorted(old_files.items())]
+        old_base = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+        parent = self.out / "snapshots" / old_base
+        for n, v in old_files.items():
+            p = parent / n
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(v)
+        (parent / "input-manifest.json").write_text(json.dumps({"digest": old_base, "files": records}))
+
+        repaired, _ = IMAGE.repair_snapshot(old_base, ["image/verify-artifacts.py"])
+        for rel in ("image/verify-artifacts.py", *IMAGE.LAYERED_VERIFIER):
+            self.assertEqual((repaired / rel).read_bytes(), (ROOT / rel).read_bytes(), rel)
+
+        # Confirm repaired snapshot's board_config + mixed_build import cleanly without missing deps.
+        probe = subprocess.run(
+            [
+                sys.executable, "-B", "-c",
+                "import importlib.util, pathlib, sys; "
+                f"root = pathlib.Path({str(repaired)!r}); "
+                "sys.path.insert(0, str(root / 'image')); "
+                "import mixed_build; "
+                "pack = mixed_build.load_device('tokay'); "
+                "assert pack['productLine'] == 'tokay'; "
+                "assert hasattr(mixed_build, 'super_capacity_summary'); "
+                "spec = importlib.util.spec_from_file_location('bc', root / 'image/devices/tokay/board_config.py'); "
+                "bc = importlib.util.module_from_spec(spec); spec.loader.exec_module(bc); "
+                "bc.verify_target_files_misc_info({'super_partition_size': str(bc.EXPECTED_SUPER_SIZE)})",
+            ],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+
     def test_memory_privapp_repair_is_exact_and_excludes_other_runtime_work(self):
         files = {**self.files, 'system/memory/Android.bp':
                  (ROOT/'system/memory/Android.bp').read_bytes().replace(b'    privapp_allowlist: "org.agentos.memory.xml",\n', b''),

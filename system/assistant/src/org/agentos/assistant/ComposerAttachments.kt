@@ -160,6 +160,7 @@ internal object ComposerAttachments {
         var saved = false
         try {
             var size = 0L
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
                 val access = Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_GETFL, 0) and OsConstants.O_ACCMODE
                 if (access != OsConstants.O_RDONLY) throw IOException("ATTACHMENT_ACCESS_DENIED")
@@ -173,6 +174,7 @@ internal object ComposerAttachments {
                         if (count < 0) break
                         size += count
                         if (size > LIMIT) throw IOException("ATTACHMENT_TOO_LARGE")
+                        digest.update(bytes, 0, count)
                         output.write(bytes, 0, count)
                     }
                     output.fd.sync()
@@ -181,6 +183,7 @@ internal object ComposerAttachments {
             if (size == 0L) throw IOException("ATTACHMENT_UNAVAILABLE")
             val item = JSONObject().put("path", file.path).put("name", input.getString("name"))
                 .put("mime", input.getString("mime")).put("size", size)
+                .put("songDigest", java.util.Base64.getEncoder().encodeToString(digest.digest()))
             input.optJSONObject("menuContext")?.let { item.put("menuContext", it) }
             val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
             val updated = ComposerState.addAttachment(prefs, input.getString("threadId"), input.getString("expectedRevision"), item)

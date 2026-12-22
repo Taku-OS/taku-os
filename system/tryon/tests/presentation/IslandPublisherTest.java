@@ -30,6 +30,7 @@ public final class IslandPublisherTest {
         return root;
     }
     private static JSONObject posted(Notification n, List<Action> actions) {
+        check(n.icon == 19, "the observer publishes the Taku small icon");
         check(n.ongoing && n.timeout == 120000 && n.actions.size() == actions.size(), "bounded notification");
         JSONObject root = parse("org.agentos.shopping", (String)n.extras.get("taku.island.v2"), 120);
         JSONObject card = root.getJSONObject("expanded");
@@ -54,13 +55,18 @@ public final class IslandPublisherTest {
         Action select = new Action("select", "Select outfit", new PendingIntent(pkg, context.uid));
         Action retry = new Action("retry", "Retry", new PendingIntent(pkg, context.uid));
         check(publisher.post("live", "Matching…", "Matching…", "Checking the top", true, List.of(cancel),
-                "cancel", open, false), "publish matching");
+                null, null, false, "cancel"), "publish matching");
         JSONObject matching = posted(context.manager.posted, List.of(cancel));
+        check(context.manager.posted.open == null && context.manager.posted.delete == cancel.intent()
+                && !matching.getJSONObject("expanded").has("primaryAction"), "cancel only on explicit action or dismissal");
         check(!matching.getBoolean("alert") && matching.getJSONObject("expanded").has("progress"),
                 "quiet progress is indeterminate");
         List<Action> choices = List.of(select, retry, close);
         check(publisher.post("live", "Select outfit", "Select outfit", "Choose a top", true, choices,
-                "select", open, true), "publish choice");
+                "select", null, true, "close"), "publish choice");
+        check(context.manager.posted.delete == close.intent(), "swipe closes a choice");
+        rejected(() -> publisher.post("live", "x", "x", "x", true, choices, "select", null, true, "retry"));
+        rejected(() -> publisher.post("live", "x", "x", "x", true, choices, "select", null, true, "cancel"));
         JSONObject prompt = posted(context.manager.posted, choices);
         check(prompt.getBoolean("alert") && "select".equals(prompt.getJSONObject("expanded").getString("primaryAction")),
                 "action required");
@@ -76,7 +82,7 @@ public final class IslandPublisherTest {
         check(publisher.postCard("result", "Try-on stopped", "Camera is off", List.of(close, retry), open,
                 pkg + "/ResultService", "local-test", 160), "terminal notification");
         Notification result = context.manager.posted;
-        check(!result.ongoing && result.extras.isEmpty() && result.open == open && result.actions.size() == 2
+        check(!result.ongoing && result.extras.isEmpty() && result.open == open && result.delete == null && result.actions.size() == 2
                 && result.actions.get(0).intent() == close.intent() && result.actions.get(1).intent() == retry.intent(),
                 "terminal failure keeps native controls without an island or private content token");
         rejected(() -> publisher.post("live", "x", "x", "x", true, List.of(close, close), null, open, true));

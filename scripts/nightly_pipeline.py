@@ -9,7 +9,9 @@ Ubuntu 22.04 build hosts and Ubuntu 24.04 GitHub Actions runners).
 from __future__ import annotations
 
 import argparse
+import codecs
 import collections
+import collections.abc
 from contextlib import contextmanager
 import datetime
 import fcntl
@@ -24,6 +26,7 @@ import re
 import runpy
 import shutil
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -72,12 +75,15 @@ BUILD_ID_RE = re.compile(r"^\d{14}-[0-9a-f]{7}$")
 BUILD_NUMBER_RE = re.compile(r"^\d{14}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 KEY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+# Every host tool image/sign-release.py may run (its SIGNING_TOOLS, VERIFICATION_TOOLS, avbtool, aapt2).
 REQUIRED_OTA_HOST_TOOLS = (
     "sign_target_files_apks",
     "ota_from_target_files",
     "img_from_target_files",
     "apksigner",
     "check_ota_package_signature",
+    "unpack_bootimg",
+    "lz4",
     "avbtool",
     "aapt2",
 )
@@ -99,10 +105,14 @@ PATCHED_AOSP_REPOS_WITH_AV = (*PATCHED_AOSP_REPOS_COMMON, "frameworks/av")
 class NightlyError(RuntimeError):
     """Raised when an invariant or external pipeline operation fails."""
 
+    def __init__(self, message: str, *, public_message: str | None = None) -> None:
+        super().__init__(message)
+        self.public_message = public_message
 
-def require(condition: object, message: str) -> None:
+
+def require(condition: object, message: str, *, public_message: str | None = None) -> None:
     if not condition:
-        raise NightlyError(message)
+        raise NightlyError(message, public_message=public_message)
 
 
 def utc_now() -> datetime.datetime:
@@ -141,6 +151,411 @@ SECRET_ENV_VARS = (
     "LARK_WEBHOOK_URL",
     "GOOGLE_ACCESS_TOKEN",
 )
+
+_PEM_BEGIN_RE = re.compile(
+    r"-----BEGIN (?:[^\r\n-]*PRIVATE KEY[^\r\n-]*|(?:RSA|DSA|EC|OPENSSH|ENCRYPTED|PGP) [^\r\n-]*KEY[^\r\n-]*)-----"
+)
+_PEM_END_RE = re.compile(r"-----END [^\r\n-]*KEY[^\r\n-]*-----")
+_INLINE_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"(?i)(Authorization\s*:\s*)(?:AWS4-HMAC-SHA256\s+[^\r\n]+|Bearer\s+\S+|Basic\s+\S+|Token\s+\S+|\S+)"
+        ),
+        r"\1[REDACTED]",
+    ),
+    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(Credential=)[^,\s&\"']+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(Signature=)[0-9a-f]{16,}"), r"\1[REDACTED]"),
+    (
+        re.compile(r"(?i)(X-Amz-(?:Signature|Credential|Security-Token)=)[^&\s\"'<>]+"),
+        r"\1[REDACTED]",
+    ),
+    (re.compile(r"(https?://)([^/\s:@]+):([^/\s@]+)@"), r"\1[REDACTED]@"),
+    (
+        re.compile(
+            r"(?i)([?&](?:token|access_token|id_token|api_key|apikey|key|secret|sig|signature|auth|password|passwd|x-amz-signature|x-amz-credential|x-amz-security-token)=)([^&\s\"'<>]+)"
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(r"https://open\.(?:larksuite\.com|feishu\.cn)/open-apis/bot/v2/hook/[A-Za-z0-9_-]+"),
+        "https://[REDACTED_WEBHOOK]",
+    ),
+    (re.compile(r"\bya29\.[A-Za-z0-9._-]{16,}"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "[REDACTED_TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "[REDACTED_TOKEN]"),
+    (
+        re.compile(
+            r"(?i)\b((?:TAKU_NIGHTLY_R2_ACCESS_KEY_ID|TAKU_NIGHTLY_R2_SECRET_ACCESS_KEY|"
+            r"LARK_WEBHOOK_URL|GOOGLE_ACCESS_TOKEN|GITHUB_TOKEN|GH_TOKEN|"
+            r"AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN)\s*[=:]\s*)([^\s\"'`]+)"
+        ),
+        r"\1[REDACTED]",
+    ),
+)
+_MAX_PENDING_LINE_CHARS = 65536
+_PENDING_OVERLAP_CHARS = 512
+_AOSP_ERROR_LOG_MAX_BYTES = 64 * 1024
+_AOSP_ERROR_LOG_STREAM_CAP_BYTES = 16 * 1024 * 1024
+_BUILD_LOG_STREAM_CAP_BYTES = 128 * 1024 * 1024
+
+
+def _collect_secret_values(extra: collections.abc.Iterable[str] = ()) -> tuple[str, ...]:
+    raw: list[str] = []
+    for key in SECRET_ENV_VARS:
+        val = os.environ.get(key, "")
+        if val:
+            raw.append(val)
+    for val in extra:
+        if val:
+            raw.append(str(val))
+    expanded: set[str] = set()
+    for item in raw:
+        stripped = item.strip()
+        if len(stripped) >= 4:
+            expanded.add(stripped)
+            quoted = urllib.parse.quote(stripped, safe="")
+            if len(quoted) >= 4 and quoted != stripped:
+                expanded.add(quoted)
+    return tuple(sorted(expanded, key=len, reverse=True))
+
+
+class PublicLogRedactor:
+    """Stateful cross-chunk and multi-line redactor for public R2 build logs."""
+
+    def __init__(self, *, secret_values: collections.abc.Iterable[str] = ()) -> None:
+        self._secrets = _collect_secret_values(secret_values)
+        self._overlap = max([_PENDING_OVERLAP_CHARS, *(len(s) + 64 for s in self._secrets)])
+        self._pending = ""
+        self._in_pem = False
+        self._suppress_until_newline = False
+
+    def _redact_inline(self, text: str) -> str:
+        out = text
+        for secret in self._secrets:
+            if secret in out:
+                out = out.replace(secret, "[REDACTED]")
+        for pattern, repl in _INLINE_REDACT_PATTERNS:
+            out = pattern.sub(repl, out)
+        return out
+
+    def _process_segment(self, segment: str) -> str:
+        if not segment:
+            return ""
+        has_nl = segment.endswith("\n")
+        if self._suppress_until_newline:
+            if has_nl:
+                self._suppress_until_newline = False
+                return "\n"
+            return ""
+        body = segment[:-1] if has_nl else segment
+        out_parts: list[str] = []
+        cursor = body
+        while cursor or self._in_pem:
+            if self._in_pem:
+                end_match = _PEM_END_RE.search(cursor)
+                if end_match is None:
+                    return "".join(out_parts)
+                self._in_pem = False
+                cursor = cursor[end_match.end():]
+                if not cursor:
+                    return "".join(out_parts)
+                continue
+            begin_match = _PEM_BEGIN_RE.search(cursor)
+            if begin_match is None:
+                out_parts.append(self._redact_inline(cursor))
+                break
+            if begin_match.start() > 0:
+                out_parts.append(self._redact_inline(cursor[:begin_match.start()]))
+            out_parts.append("[REDACTED_PEM_BLOCK]")
+            after_begin = cursor[begin_match.end():]
+            end_match = _PEM_END_RE.search(after_begin)
+            if end_match is None:
+                self._in_pem = True
+                if has_nl:
+                    out_parts.append("\n")
+                return "".join(out_parts)
+            cursor = after_begin[end_match.end():]
+        if has_nl:
+            out_parts.append("\n")
+        return "".join(out_parts)
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        self._pending += chunk
+        emitted: list[str] = []
+        while "\n" in self._pending:
+            line, self._pending = self._pending.split("\n", 1)
+            emitted.append(self._process_segment(line + "\n"))
+        max_buf = max(_MAX_PENDING_LINE_CHARS, self._overlap * 2)
+        if len(self._pending) > max_buf:
+            if self._suppress_until_newline:
+                self._pending = ""
+            elif self._in_pem:
+                end_match = _PEM_END_RE.search(self._pending)
+                if end_match is None:
+                    self._pending = self._pending[-self._overlap:]
+                else:
+                    self._in_pem = False
+                    self._pending = self._pending[end_match.end():]
+            else:
+                begin_match = _PEM_BEGIN_RE.search(self._pending)
+                if begin_match is not None:
+                    emitted.append(self._process_segment(self._pending))
+                    self._pending = ""
+                else:
+                    # Redact the full buffered segment BEFORE slicing so secrets
+                    # spanning the flush cut cannot escape either side.
+                    redacted = self._redact_inline(self._pending)
+                    if redacted != self._pending:
+                        prefix = redacted[:-self._overlap] if len(redacted) > self._overlap else ""
+                        emitted.append(prefix + "[REDACTED_LONG_LINE]")
+                        self._suppress_until_newline = True
+                        self._pending = ""
+                    else:
+                        cut = len(redacted) - self._overlap
+                        emitted.append(redacted[:cut])
+                        self._pending = redacted[cut:]
+        return "".join(emitted)
+
+    def finalize(self) -> str:
+        if self._suppress_until_newline:
+            self._suppress_until_newline = False
+            self._pending = ""
+            return ""
+        if not self._pending:
+            return ""
+        pending = self._pending
+        self._pending = ""
+        return self._process_segment(pending)
+
+
+def redact_public_text(text: str, *, secret_values: collections.abc.Iterable[str] = ()) -> str:
+    redactor = PublicLogRedactor(secret_values=secret_values)
+    return redactor.feed(text) + redactor.finalize()
+
+
+def public_error_summary(exc: BaseException, *, secret_values: collections.abc.Iterable[str] = ()) -> str:
+    if isinstance(exc, NightlyError):
+        raw = exc.public_message if exc.public_message is not None else str(exc)
+        clean = redact_public_text(raw, secret_values=secret_values).strip()
+        return f"{type(exc).__name__}: {clean}" if clean else type(exc).__name__
+    return f"Internal pipeline error ({type(exc).__name__}); inspect VM journald for details"
+
+
+def _regular_file_signature(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _read_redacted_error_log(
+    path: Path,
+    *,
+    max_stream_bytes: int = _AOSP_ERROR_LOG_STREAM_CAP_BYTES,
+    max_output_chars: int = _AOSP_ERROR_LOG_MAX_BYTES,
+    secret_values: collections.abc.Iterable[str] = (),
+) -> str | None:
+    """Stream-redact a regular non-symlink AOSP error.log from byte 0 before bounding size."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+            return None
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        redactor = PublicLogRedactor(secret_values=secret_values)
+        half = max(1024, max_output_chars // 2)
+        head_parts: list[str] = []
+        head_len = 0
+        tail_buf = ""
+        truncated_output = False
+        stream_capped = False
+        bytes_read = 0
+
+        def _ingest(clean: str) -> None:
+            nonlocal head_len, tail_buf, truncated_output
+            if not clean:
+                return
+            if not truncated_output:
+                if head_len + len(clean) <= max_output_chars:
+                    head_parts.append(clean)
+                    head_len += len(clean)
+                    return
+                combined = "".join(head_parts) + clean
+                head_parts[:] = [combined[:half]]
+                head_len = len(head_parts[0])
+                tail_buf = combined[-half:]
+                truncated_output = True
+                return
+            tail_buf = (tail_buf + clean)[-half:]
+
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            while bytes_read < max_stream_bytes:
+                raw = stream.read(min(65536, max_stream_bytes - bytes_read))
+                if not raw:
+                    break
+                bytes_read += len(raw)
+                _ingest(redactor.feed(decoder.decode(raw, final=False)))
+            if bytes_read >= max_stream_bytes and stream.read(1):
+                stream_capped = True
+        _ingest(redactor.feed(decoder.decode(b"", final=True)))
+        _ingest(redactor.finalize())
+        if stream_capped:
+            return "".join(head_parts) + "\n...[truncated after scan limit; inspect local VM error.log]..."
+        if truncated_output:
+            return "".join(head_parts) + "\n...[truncated]...\n" + tail_buf
+        return "".join(head_parts)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _extract_failure_headline(text: str) -> str | None:
+    if not text:
+        return None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    # Prioritize AOSP super / dynamic partition overflow diagnostics.
+    for idx, line in enumerate(lines):
+        if "sum of sizes of" in line and (
+            "BOARD_SUPER_PARTITION_SIZE" in line
+            or "super_partition" in line
+            or "error_limit" in line.lower()
+            or "group_size" in line
+        ):
+            detail = line
+            if idx + 1 < len(lines) and (">" in lines[idx + 1] or "==" in lines[idx + 1]):
+                detail = f"{line} {lines[idx + 1]}"
+            return detail[:400]
+    failed_line = next((line for line in lines if line.startswith("FAILED:")), None)
+    reason_line = next(
+        (
+            line
+            for line in lines
+            if line.startswith(("RuntimeError:", "ValueError:", "AssertionError:", "SystemExit:", "error:", "ERROR:"))
+            or ": error:" in line
+        ),
+        None,
+    )
+    if failed_line and reason_line and reason_line != failed_line:
+        return f"{failed_line} | {reason_line}"[:400]
+    if reason_line:
+        return reason_line[:400]
+    if failed_line:
+        return failed_line[:400]
+    return None
+
+
+def _scan_redacted_build_log(
+    log_path: Path,
+    start_offset: int,
+    *,
+    max_stream_bytes: int = _BUILD_LOG_STREAM_CAP_BYTES,
+    max_output_chars: int = 3000,
+    max_tail_chars: int = 4000,
+    secret_values: collections.abc.Iterable[str] = (),
+) -> tuple[str, str]:
+    """Stream-redact log_path from start_offset and return sanitized (failed_context, tail)."""
+    sig = _regular_file_signature(log_path)
+    if sig is None:
+        return "", ""
+    size = sig[2]
+    offset = max(0, min(start_offset, size))
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(log_path, flags)
+    except OSError:
+        return "", ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return "", ""
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        redactor = PublicLogRedactor(secret_values=secret_values)
+        tail_buf = ""
+        line_carry = ""
+        blocks: list[str] = []
+        current_block: list[str] | None = None
+        remaining_ctx_lines = 0
+        total_block_chars = 0
+        stream_capped = False
+        bytes_read = 0
+
+        def _flush_block() -> None:
+            nonlocal current_block, total_block_chars
+            if not current_block:
+                current_block = None
+                return
+            snippet = "\n".join(current_block)
+            if total_block_chars < max_output_chars:
+                blocks.append(snippet)
+                total_block_chars += len(snippet) + 5
+            current_block = None
+
+        def _ingest_clean(clean: str, *, final: bool = False) -> None:
+            nonlocal tail_buf, line_carry, current_block, remaining_ctx_lines
+            if clean:
+                tail_buf = (tail_buf + clean)[-max_tail_chars:]
+                line_carry += clean
+            while "\n" in line_carry:
+                line, line_carry = line_carry.split("\n", 1)
+                _inspect_line(line)
+            if final and line_carry:
+                _inspect_line(line_carry)
+                line_carry = ""
+            if final:
+                _flush_block()
+
+        def _inspect_line(line: str) -> None:
+            nonlocal current_block, remaining_ctx_lines
+            if current_block is not None:
+                if remaining_ctx_lines > 0:
+                    current_block.append(line)
+                    remaining_ctx_lines -= 1
+                    if remaining_ctx_lines == 0:
+                        _flush_block()
+                    return
+                _flush_block()
+            if total_block_chars < max_output_chars and line.lstrip().startswith("FAILED:"):
+                current_block = [line]
+                remaining_ctx_lines = 7
+
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            stream.seek(offset)
+            while bytes_read < max_stream_bytes:
+                raw = stream.read(min(65536, max_stream_bytes - bytes_read))
+                if not raw:
+                    break
+                bytes_read += len(raw)
+                _ingest_clean(redactor.feed(decoder.decode(raw, final=False)))
+            if bytes_read >= max_stream_bytes and stream.read(1):
+                stream_capped = True
+        _ingest_clean(redactor.feed(decoder.decode(b"", final=True)))
+        _ingest_clean(redactor.finalize(), final=True)
+        if stream_capped:
+            tail_buf = (tail_buf + "\n...[log scan limit reached; inspect local VM log]...")[-max_tail_chars:]
+        return "\n---\n".join(blocks)[:max_output_chars], tail_buf
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 @contextmanager
@@ -373,7 +788,9 @@ class R2Client:
                         conn.close()
                     except OSError:
                         pass
-        raise NightlyError(f"R2 request failed after retries: {last_err}")
+        raise NightlyError(
+            f"R2 request failed after retries: {type(last_err).__name__ if last_err else 'unknown'}"
+        )
 
     def get_bytes(self, key: str) -> bytes | None:
         status, _hdrs, body = self._request("GET", key)
@@ -381,6 +798,49 @@ class R2Client:
             return None
         require(status == 200, f"R2 GET {key} returned HTTP {status}")
         return body
+
+    def object_sha256(self, key: str, max_attempts: int = 3) -> tuple[int, str] | None:
+        """Stream the stored object and return its (size, SHA-256), or None when it does not exist."""
+        canonical_uri = self._canonical_uri(key)
+        last_err: Exception | None = None
+        for attempt in range(1, max_attempts + 1):
+            headers = self._signed_headers(method="GET", canonical_uri=canonical_uri, canonical_qs="",
+                                           payload_sha256=sha256_bytes(b""))
+            conn: http.client.HTTPConnection | None = None
+            try:
+                if self.use_tls:
+                    conn = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout,
+                                                       context=ssl.create_default_context())
+                else:
+                    conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+                conn.request("GET", canonical_uri, headers=headers)
+                resp = conn.getresponse()
+                if resp.status >= 500 and attempt < max_attempts:
+                    resp.read()
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
+                if resp.status == 404:
+                    return None
+                require(resp.status == 200, f"R2 GET {key} returned HTTP {resp.status}")
+                digest = hashlib.sha256()
+                size = 0
+                while chunk := resp.read(1024 * 1024):
+                    digest.update(chunk)
+                    size += len(chunk)
+                return size, digest.hexdigest()
+            except (OSError, http.client.HTTPException) as exc:
+                last_err = exc
+                if attempt < max_attempts:
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
+                raise NightlyError(f"R2 GET {key} failed: {type(exc).__name__}") from None
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+        raise NightlyError(f"R2 request failed after retries: {last_err}")
 
     def head_object(self, key: str) -> dict[str, str] | None:
         status, hdrs, _body = self._request("HEAD", key)
@@ -395,7 +855,11 @@ class R2Client:
         if cache_control:
             extra["Cache-Control"] = cache_control
         status, _hdrs, body = self._request("PUT", key, body=data, extra_headers=extra)
-        require(status in (200, 204), f"R2 PUT {key} returned HTTP {status}: {body[:200].decode('utf-8', 'replace')}")
+        require(
+            status in (200, 204),
+            f"R2 PUT {key} returned HTTP {status}: {body[:200].decode('utf-8', 'replace')}",
+            public_message=f"R2 PUT {key} returned HTTP {status}",
+        )
 
     def put_file(self, key: str, path: Path, *, content_type: str = "application/octet-stream",
                  cache_control: str | None = None) -> None:
@@ -432,6 +896,7 @@ class R2Client:
                         p_status == 200 and "etag" in p_hdrs,
                         f"R2 UploadPart {key}#{part_no} returned HTTP {p_status}: "
                         f"{p_body[:160].decode('utf-8', 'replace')}",
+                        public_message=f"R2 UploadPart {key}#{part_no} returned HTTP {p_status}",
                     )
                     parts.append((part_no, p_hdrs["etag"]))
                     part_no += 1
@@ -678,7 +1143,7 @@ def trigger_build(
             try:
                 r2.put_bytes(
                     "control/status.json",
-                    (json.dumps({**status_doc, "phase": "trigger-failed", "error": str(exc),
+                    (json.dumps({**status_doc, "phase": "trigger-failed", "error": public_error_summary(exc)[:800],
                                  "updatedAt": utc_now().isoformat()}, indent=2) + "\n").encode("utf-8"),
                     content_type="application/json",
                     cache_control="no-store",
@@ -836,7 +1301,8 @@ def _cleanup_pending_job_if_owned(r2: R2Client, run_id: str) -> bool:
 
 def _run_host_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     print(f"[nightly] $ {' '.join(cmd)}", flush=True)
-    tail: collections.deque[str] = collections.deque(maxlen=30)
+    safe_tail: collections.deque[str] = collections.deque(maxlen=30)
+    redactor = PublicLogRedactor()
     with subprocess.Popen(
         cmd,
         cwd=cwd,
@@ -849,13 +1315,20 @@ def _run_host_cmd(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str
         assert proc.stdout is not None
         for line in proc.stdout:
             sys.stdout.write(line)
-            tail.append(line)
+            clean = redactor.feed(line)
+            if clean:
+                safe_tail.append(clean)
+        final_clean = redactor.finalize()
+        if final_clean:
+            safe_tail.append(final_clean)
         sys.stdout.flush()
         returncode = proc.wait()
     if returncode != 0:
-        snippet = "".join(tail).strip()[-1200:]
-        suffix = f"\n{snippet}" if snippet else ""
-        raise NightlyError(f"Command failed ({returncode}): {' '.join(cmd)}{suffix}")
+        safe_cmd = redact_public_text(" ".join(cmd))
+        safe_snippet = "".join(safe_tail).strip()[-1200:]
+        safe_suffix = f"\n{safe_snippet}" if safe_snippet else ""
+        public_msg = f"Command failed ({returncode}): {safe_cmd}{safe_suffix}"
+        raise NightlyError(public_msg, public_message=public_msg)
 
 
 def _git_commit_file(repo: Path, rel_path: str, message: str, env: dict[str, str]) -> None:
@@ -1127,6 +1600,41 @@ def overlay_mount(base_dir: Path, name: str):
                 subprocess.run(["umount", "-l", str(merged)], check=False)
 
 
+def _inspect_tokay_super_capacity(target_files_zip: Path, repo: Path) -> dict[str, object]:
+    """Read 7-partition VAB super capacity metrics from a tokay target-files ZIP."""
+    mb_path = repo / "image/mixed_build.py"
+    spec = importlib.util.spec_from_file_location("taku_mixed_build_inspect", mb_path)
+    assert spec and spec.loader
+    mb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mb)
+    pack = mb.load_device("tokay")
+    with zipfile.ZipFile(target_files_zip) as archive:
+        misc = mb.properties(archive, "misc_info.txt")
+        layout = mb.properties(archive, "dynamic_partitions_info.txt")
+        summary = dict(mb.super_capacity_summary(archive, layout, misc, pack))
+    summary["disableSparse"] = {
+        part: misc.get(f"{part}_disable_sparse")
+        for part in ("system", "system_ext", "product", "system_other")
+        if f"{part}_disable_sparse" in misc
+    }
+    return summary
+
+
+def _format_super_capacity_line(label: str, cap: dict[str, object]) -> str:
+    mib = 1024.0 * 1024.0
+    parts = cap.get("partitions") or []
+    aligned = cap.get("alignedBytes") or {}
+    assert isinstance(parts, list) and isinstance(aligned, dict)
+    breakdown = " ".join(f"{p}={int(aligned[p]) / mib:.1f}" for p in parts if p in aligned)
+    return (
+        f"[nightly] tokay super capacity ({label}): "
+        f"{len(parts)} parts={int(cap['factorySuperUsedBytes']) / mib:.1f}/{int(cap['superSizeBytes']) / mib:.1f} MiB super "
+        f"(+{int(cap['headroomToSuperBytes']) / mib:.1f} MiB free), "
+        f"error_limit={int(cap['factorySuperUsedBytes']) / mib:.1f}/{int(cap['errorLimitBytes']) / mib:.1f} MiB "
+        f"(+{int(cap['headroomToErrorLimitBytes']) / mib:.1f} MiB free) [{breakdown}]"
+    )
+
+
 def docker_run_checked(
     *,
     container_name: str,
@@ -1139,6 +1647,8 @@ def docker_run_checked(
     cpus: int = 56,
     memory_gib: int = 210,
     swap_gib: int = 230,
+    aosp_error_log: Path | None = None,
+    sensitive_stage: str | None = None,
 ) -> None:
     subprocess.run(["docker", "rm", "-f", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     docker_cmd = [
@@ -1161,14 +1671,73 @@ def docker_run_checked(
     docker_cmd.extend(cmd)
 
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_sig_before = _regular_file_signature(log_path)
+    log_start_offset = log_sig_before[2] if log_sig_before is not None else 0
+    err_sig_before = _regular_file_signature(aosp_error_log) if (aosp_error_log and not sensitive_stage) else None
     try:
         with log_path.open("ab") as log_file:
             proc = subprocess.run(docker_cmd, stdout=log_file, stderr=subprocess.STDOUT)
         if proc.returncode != 0:
-            tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+            if sensitive_stage:
+                safe_msg = (
+                    f"Sensitive stage {sensitive_stage} ({container_name}) failed "
+                    f"(exit {proc.returncode}); inspect local VM log"
+                )
+                print(f"[nightly] {safe_msg}", file=sys.stderr)
+                raise NightlyError(safe_msg, public_message=safe_msg)
+
+            aosp_err_text: str | None = None
+            failed_ctx = ""
+            tail = ""
+            headline: str | None = None
+            try:
+                if aosp_error_log is not None:
+                    err_sig_after = _regular_file_signature(aosp_error_log)
+                    if err_sig_after is not None and err_sig_after != err_sig_before and err_sig_after[2] > 0:
+                        aosp_err_text = _read_redacted_error_log(aosp_error_log)
+                failed_ctx, tail = _scan_redacted_build_log(log_path, log_start_offset)
+                headline = (
+                    _extract_failure_headline(aosp_err_text or "")
+                    or _extract_failure_headline(failed_ctx)
+                    or _extract_failure_headline(tail)
+                )
+            except Exception as diag_exc:
+                print(
+                    f"[nightly] Warning: diagnostic extraction failed for {container_name} ({type(diag_exc).__name__})",
+                    file=sys.stderr,
+                )
+
+            if aosp_err_text and aosp_err_text.strip():
+                print(
+                    f"[nightly] Container {container_name} AOSP error.log:\n{aosp_err_text.strip()[:4000]}",
+                    file=sys.stderr,
+                )
+            if failed_ctx.strip() and failed_ctx.strip() not in tail:
+                print(
+                    f"[nightly] Container {container_name} FAILED context:\n{failed_ctx.strip()[:3000]}",
+                    file=sys.stderr,
+                )
             if tail.strip():
                 print(f"[nightly] Container {container_name} error tail:\n{tail.strip()}", file=sys.stderr)
-            raise NightlyError(f"Container {container_name} failed ({proc.returncode}):\n{tail[-3000:]}")
+
+            summary_parts: list[str] = []
+            if headline:
+                summary_parts.append(headline)
+            if aosp_err_text and aosp_err_text.strip():
+                summary_parts.append(aosp_err_text.strip()[:1200])
+            elif failed_ctx.strip():
+                summary_parts.append(failed_ctx.strip()[:1200])
+            elif tail.strip():
+                summary_parts.append(tail.strip()[-3000:])
+            detail = "\n".join(summary_parts)
+            local_msg = f"Container {container_name} failed ({proc.returncode}):" + (f"\n{detail}" if detail else "")
+            if headline:
+                public_msg = redact_public_text(f"Container {container_name} failed ({proc.returncode}): {headline}")
+            else:
+                # All components of `detail` were stream-redacted from byte 0 / log_start_offset
+                # before truncation, so slicing tail here cannot expose a detached PEM body.
+                public_msg = redact_public_text(local_msg[:1200])
+            raise NightlyError(local_msg, public_message=public_msg)
     finally:
         subprocess.run(["docker", "rm", "-f", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -1308,6 +1877,43 @@ def _prepare_x86_64_agent_build(repo: Path, work_dir: Path, base_dir: Path,
     return agent_dir
 
 
+def publish_acp_downloads(r2: R2Client, stage: Path) -> None:
+    """Publish the exact sealed inputs before exposing any image that pins them."""
+    pins = (stage / "downloads.txt").read_text().splitlines()
+    require(len(pins) == 3, "Missing ACP download pins")
+    for name, row in zip(("node", "modules.tar.gz"), pins):
+        path = stage / name
+        digest = sha256_file(path)
+        size = path.stat().st_size
+        key = f"runtimes/sha256/{digest}/{name}"
+        require(row == f"{name} {digest} {size} {DEFAULT_PUBLIC_URL}/{key}", f"Bad ACP pin for {name}")
+        # Devices check the pinned SHA-256: hash what the store serves, reused or just uploaded.
+        # A wrong object stops publication; its immutable key must be deleted before a rerun.
+        stored = r2.object_sha256(key)
+        if stored is None:
+            r2.put_file(key, path, cache_control="public, max-age=31536000, immutable")
+            stored = r2.object_sha256(key)
+        require(stored is not None, f"Missing ACP object: {name}")
+        require(stored == (size, digest),
+                f"ACP object {key} does not match its pin (stored {stored[0]} bytes, SHA-256 {stored[1]}); delete it and rerun")
+
+
+def verify_delivered_recovery_images(recovery_images: list[dict[str, object]], signing_evidence: Path) -> None:
+    """Bind the recovery images delivered from the OTA payload to the signed images whose ramdisk
+    trust stores image/sign-release.py unpacked and verified (release-signing.json)."""
+    require(signing_evidence.is_file(), f"Missing release signing evidence: {signing_evidence}")
+    evidence = json.loads(signing_evidence.read_text(encoding="utf-8"))
+    verified = {str(record["file"]): str(record["sha256"])
+                for record in (evidence.get("recoveryRamdisks") or {}).get("images", [])}
+    delivered = {str(record["file"]): str(record["sha256"]) for record in recovery_images}
+    require("vendor_boot.img" in verified,
+            "Release signing evidence lacks the verified vendor_boot.img recovery trust store")
+    require("vendor_boot.img" in delivered, "Packaged recovery images lack vendor_boot.img")
+    for name in sorted(set(verified) & set(delivered)):
+        require(delivered[name] == verified[name],
+                f"Delivered {name} differs from the signed image whose recovery trust store was verified")
+
+
 def build_tokay_target(
     *,
     repo: Path,
@@ -1391,6 +1997,7 @@ def build_tokay_target(
         "buildNumber": build_number,
         "buildVariant": "userdebug",
         "releaseHardened": False,
+        "acpPreinstall": False,
         "imeSignerSha256": ime_sha,
         "googleServices": gms_binding,
     }
@@ -1419,6 +2026,7 @@ def build_tokay_target(
     empty_ref.mkdir(parents=True, exist_ok=True)
     kernel_cache.mkdir(parents=True, exist_ok=True)
 
+    unsigned_capacity: dict[str, object] | None = None
     with overlay_mount(base_dir, "tokay") as merged:
         incremental = False
         if all((checkpoint_dir / name).is_file() for name in checkpoint_files):
@@ -1488,6 +2096,7 @@ def build_tokay_target(
             cmd=build_cmd,
             log_path=results_dir / "build.log",
             network=net_mode,
+            aosp_error_log=merged / "out/error.log",
         )
 
         # Save resolved manifests/kernel proof as checkpoint for future incremental runs.
@@ -1496,10 +2105,12 @@ def build_tokay_target(
             for name in checkpoint_files:
                 shutil.copy2(results_dir / name, checkpoint_dir / name)
 
-        # Locate produced target-files package.
+        # Locate produced target-files package and collect unsigned super capacity before overlay unmount.
         tf_dir = merged / "out/target/product/tokay/obj/PACKAGING/target_files_intermediates"
         tf_zips = sorted(p for p in tf_dir.glob("*.zip") if p.is_file())
         require(len(tf_zips) == 1, f"Expected 1 tokay target-files ZIP in {tf_dir}, found {len(tf_zips)}")
+        unsigned_capacity = _inspect_tokay_super_capacity(tf_zips[0], repo)
+        print(_format_super_capacity_line("unsigned", unsigned_capacity), flush=True)
         container_tf = f"/src/out/target/product/tokay/obj/PACKAGING/target_files_intermediates/{tf_zips[0].name}"
 
         # Ensure otatools are present in /src/out/host/linux-x86/bin before signing.
@@ -1520,9 +2131,12 @@ def build_tokay_target(
                 cmd=["bash", "-c", otatools_script],
                 log_path=results_dir / "otatools.log",
                 network="none",
+                aosp_error_log=merged / "out/error.log",
             )
+            still_missing = [tool for tool in REQUIRED_OTA_HOST_TOOLS if not os.access(host_bin / tool, os.X_OK)]
+            require(not still_missing, "m otatools did not provide host tools: " + ", ".join(still_missing))
 
-        # Ensure nightly-keys covers any newly introduced APEX modules.
+        # Ensure nightly-keys covers any newly introduced APEX modules without leaking key diagnostics.
         check_cmd = [
             "docker", "run", "--rm", "--platform", "linux/amd64", "--network=none",
             "--mount", f"type=bind,source={keys_dir},target=/keys,readonly",
@@ -1536,9 +2150,12 @@ def build_tokay_target(
         ]
         check_res = subprocess.run(check_cmd, capture_output=True, text=True)
         if check_res.returncode != 0:
+            check_out = (check_res.stderr or "") + ("\n" + check_res.stdout if check_res.stdout else "")
+            atomic_write_bytes(results_dir / "sign-check.log", check_out.encode("utf-8", errors="replace"), mode=0o600)
             require(
                 "Missing release keys:" in (check_res.stderr or ""),
-                f"sign-release --check failed ({check_res.returncode}): {(check_res.stderr or check_res.stdout).strip()}",
+                f"sign-release --check failed ({check_res.returncode}); see {results_dir / 'sign-check.log'}",
+                public_message=f"Sensitive stage sign-release-check failed (exit {check_res.returncode}); inspect local VM log",
             )
             docker_run_checked(
                 container_name=f"taku-nightly-tokay-keys-{build_number}",
@@ -1559,11 +2176,20 @@ def build_tokay_target(
                 cpus=8,
                 memory_gib=16,
                 swap_gib=16,
+                sensitive_stage="keys-add-missing",
             )
             recheck = subprocess.run(check_cmd, capture_output=True, text=True)
+            if recheck.returncode != 0:
+                recheck_out = (recheck.stderr or "") + ("\n" + recheck.stdout if recheck.stdout else "")
+                atomic_write_bytes(
+                    results_dir / "sign-recheck.log",
+                    recheck_out.encode("utf-8", errors="replace"),
+                    mode=0o600,
+                )
             require(
                 recheck.returncode == 0,
-                f"sign-release --check failed after adding missing keys: {(recheck.stderr or recheck.stdout).strip()}",
+                f"sign-release --check failed after adding missing keys ({recheck.returncode}); see {results_dir / 'sign-recheck.log'}",
+                public_message=f"Sensitive stage sign-release-recheck failed (exit {recheck.returncode}); inspect local VM log",
             )
 
         status_cb("signing:tokay")
@@ -1586,6 +2212,7 @@ def build_tokay_target(
             ],
             log_path=results_dir / "sign.log",
             network="none",
+            sensitive_stage="sign-release",
         )
 
     signed_ota = signed_dir / "signed-full-ota.zip"
@@ -1615,6 +2242,8 @@ def build_tokay_target(
         verify_full_sha256=True,
         include_full_ota=False,
     )
+    verify_delivered_recovery_images(packaged["manifest"]["recoveryImages"],  # type: ignore[index]
+                                     signed_dir / "release-signing.json")
     src_recovery = Path(packaged["recoveryZipPath"])  # type: ignore[arg-type]
     recovery_out = target_work / recovery_filename
     src_recovery.replace(recovery_out)
@@ -1624,11 +2253,23 @@ def build_tokay_target(
     require(meta.get("post-build", "").endswith("/release-keys"), "Signed tokay OTA is not release-keys")
     post_timestamp = int(meta["post-timestamp"])
 
+    signed_capacity: dict[str, object] | None = None
+    signed_tf = signed_dir / "signed-target_files.zip"
+    if signed_tf.is_file():
+        signed_capacity = _inspect_tokay_super_capacity(signed_tf, repo)
+        print(_format_super_capacity_line("signed", signed_capacity), flush=True)
+
     # Move signed OTA to final name and remove giant intermediate target_files/img zips immediately.
     full_out = target_work / full_filename
     signed_ota.replace(full_out)
     for extra in ("signed-target_files.zip", "signed-img.zip"):
         (signed_dir / extra).unlink(missing_ok=True)
+
+    partition_capacity: dict[str, object] = {}
+    if unsigned_capacity is not None:
+        partition_capacity["unsigned"] = unsigned_capacity
+    if signed_capacity is not None:
+        partition_capacity["signed"] = signed_capacity
 
     return {
         "target": "tokay",
@@ -1638,6 +2279,7 @@ def build_tokay_target(
         "buildFingerprint": meta.get("post-build", ""),
         "securityPatch": meta.get("post-security-patch-level", ""),
         "incremental": incremental,
+        "partitionCapacity": partition_capacity,
         "files": {
             "fullOta": {
                 "filename": full_filename,
@@ -1762,6 +2404,7 @@ def build_emulator_target(
             cmd=["bash", "/taku/image/devices/emu64a/build.sh"],
             log_path=results_dir / "build.log",
             network="none",
+            aosp_error_log=merged / "out/error.log",
         )
 
     tar_path = results_dir / "images.tar.gz"
@@ -1845,6 +2488,7 @@ def build_gsi_target(
                 cmd=["bash", "/taku/image/gsi/build.sh"],
                 log_path=results_dir / "build.log",
                 network="none",
+                aosp_error_log=merged / "out/error.log",
             )
     finally:
         # gsi_arm64 runs on-demand; clear persistent overlay dirs to avoid exhausting 1 TB NVMe.
@@ -2115,21 +2759,43 @@ def run_build_job(*, job_file: Path) -> int:
         log_stream = log_file.open("a", encoding="utf-8")
 
         class _Tee:
-            def __init__(self, primary, mirror) -> None:
-                self._p, self._m = primary, mirror
+            def __init__(self, primary, mirror, log_redactor: PublicLogRedactor) -> None:
+                self._p, self._m, self._redactor = primary, mirror, log_redactor
 
             def write(self, data: str) -> int:
                 self._p.write(data)
-                self._m.write(data)
-                self._m.flush()
+                redacted = self._redactor.feed(data)
+                if redacted:
+                    self._m.write(redacted)
+                    self._m.flush()
                 return len(data)
+
+            def write_mirror_only(self, data: str) -> None:
+                redacted = self._redactor.feed(data)
+                if redacted:
+                    self._m.write(redacted)
+                    self._m.flush()
 
             def flush(self) -> None:
                 self._p.flush()
                 self._m.flush()
 
-        sys.stdout = _Tee(orig_stdout, log_stream)  # type: ignore[assignment]
-        sys.stderr = _Tee(orig_stderr, log_stream)  # type: ignore[assignment]
+            def finalize(self) -> None:
+                tail = self._redactor.finalize()
+                if tail:
+                    self._m.write(tail)
+                self._m.flush()
+
+        stdout_tee = _Tee(orig_stdout, log_stream, PublicLogRedactor())
+        stderr_tee = _Tee(orig_stderr, log_stream, PublicLogRedactor())
+
+        def _flush_public_log() -> None:
+            stdout_tee.finalize()
+            stderr_tee.finalize()
+            log_stream.flush()
+
+        sys.stdout = stdout_tee  # type: ignore[assignment]
+        sys.stderr = stderr_tee  # type: ignore[assignment]
         try:
             with python310_subprocess_env() as sub_env:
                 status_cb("preparing")
@@ -2201,6 +2867,9 @@ def run_build_job(*, job_file: Path) -> int:
                         )
 
             status_cb("uploading")
+            if "tokay" in built:
+                require(public_url == DEFAULT_PUBLIC_URL, "ACP pins require the production Nightly bucket")
+                publish_acp_downloads(r2, work_dir / "tokay/input/adapters/multi-runtime/downloads/rom")
             published_targets: dict[str, dict[str, object]] = {}
             checksum_lines: list[str] = []
             uploaded_checks: list[tuple[str, int]] = []
@@ -2292,15 +2961,30 @@ def run_build_job(*, job_file: Path) -> int:
                 )
 
             duration_min = round((time.monotonic() - started_mon) / 60.0, 1)
-            status_cb(
-                "succeeded",
-                durationMinutes=duration_min,
-                latestUrl=f"{public_url}/latest.json",
-                logUrl=f"{public_url}/logs/{build_id}.log",
-            )
             print(f"[nightly] Completed {build_id} in {duration_min} min; published {public_url}/latest.json")
-            log_stream.flush()
-            r2.put_file(f"logs/{build_id}.log", log_file, content_type="text/plain; charset=utf-8")
+            _flush_public_log()
+            log_uploaded = False
+            try:
+                r2.put_file(f"logs/{build_id}.log", log_file, content_type="text/plain; charset=utf-8")
+                log_uploaded = True
+            except Exception as log_exc:
+                orig_stderr.write(f"[nightly] Warning: failed to upload success log ({type(log_exc).__name__})\n")
+                orig_stderr.flush()
+            success_extra: dict[str, object] = {
+                "durationMinutes": duration_min,
+                "latestUrl": f"{public_url}/latest.json",
+            }
+            if log_uploaded:
+                success_extra["logUrl"] = f"{public_url}/logs/{build_id}.log"
+            else:
+                success_extra["logUploadError"] = True
+            try:
+                status_cb("succeeded", **success_extra)
+            except Exception as status_exc:
+                orig_stderr.write(
+                    f"[nightly] Warning: failed to update succeeded status.json ({type(status_exc).__name__})\n"
+                )
+                orig_stderr.flush()
 
             send_lark_notification(
                 webhook_url,
@@ -2315,23 +2999,38 @@ def run_build_job(*, job_file: Path) -> int:
             return 0
 
         except Exception as exc:
-            err_msg = f"{type(exc).__name__}: {exc}"
-            print(f"[nightly] FAILED {build_id}: {err_msg}", file=sys.stderr)
+            raw_err = f"{type(exc).__name__}: {exc}"
+            public_err = public_error_summary(exc)
+            orig_stderr.write(f"[nightly] FAILED {build_id}: {raw_err}\n")
+            orig_stderr.flush()
+            stderr_tee.write_mirror_only(f"[nightly] FAILED {build_id}: {public_err}\n")
+            _flush_public_log()
+            log_uploaded = False
             try:
-                log_stream.flush()
                 if log_file.is_file():
                     r2.put_file(f"logs/{build_id}.log", log_file, content_type="text/plain; charset=utf-8")
-                status_cb("failed", error=err_msg[:800], logUrl=f"{public_url}/logs/{build_id}.log")
-            except Exception:
-                pass
+                    log_uploaded = True
+            except Exception as log_exc:
+                orig_stderr.write(f"[nightly] Warning: failed to upload failure log ({type(log_exc).__name__})\n")
+                orig_stderr.flush()
+            try:
+                status_extra: dict[str, object] = {"error": public_err[:800]}
+                if log_uploaded:
+                    status_extra["logUrl"] = f"{public_url}/logs/{build_id}.log"
+                else:
+                    status_extra["logUploadError"] = True
+                status_cb("failed", **status_extra)
+            except Exception as status_exc:
+                orig_stderr.write(f"[nightly] Warning: failed to update failed status.json ({type(status_exc).__name__})\n")
+                orig_stderr.flush()
             send_lark_notification(
                 webhook_url,
                 title=f"[Taku OS Nightly] Build FAILED: {build_id}",
                 lines=[
                     f"Commit: {commit[:12]}",
                     f"Targets: {', '.join(targets)}",
-                    f"Error: {err_msg[:300]}",
-                    f"Log: {public_url}/logs/{build_id}.log",
+                    f"Error: {public_err[:300]}",
+                    f"Log: {public_url}/logs/{build_id}.log" if log_uploaded else "Log: upload failed (inspect VM journald)",
                 ],
             )
             return 1

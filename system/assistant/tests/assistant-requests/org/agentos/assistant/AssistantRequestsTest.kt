@@ -1,6 +1,7 @@
 package org.agentos.assistant
 
 import java.io.IOException
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -175,8 +176,60 @@ object AssistantRequestsTest {
         check(card.uiOnly && card.trustedOnly, "a $marker card is answered only in the trusted UI")
     }
 
+    private fun budgetApprovals() {
+        val method = "phone/action/requestApproval"
+        val args = JSONObject().put("action", "set_budget").put("packageName", "com.instagram.android")
+            .put("dailyLimitMinutes", 1).put("appLabel", "Not trusted")
+        val params = JSONObject().put("threadId", THREAD).put("tool", "taku_phone.content_wellbeing")
+            .put("reason", "Confirm set_budget. Strict mode offers pause_app.").put("arguments", args)
+        fun reason(locale: Locale, label: String? = "Instagram") =
+            AppBudgetApproval.reason(method, params, locale) { label }
+        val before = params.toString()
+        val en = reason(Locale.US)!!
+        check(en.contains("Instagram") && en.contains("1 minute?") && en.contains("once each day") &&
+            en.contains("total time") && en.contains("won't pause or restrict") && !en.contains("pause_app"),
+            "old broker reason replaced with a singular daily reminder")
+        check(before == params.toString(), "presentation must not change the pending command")
+        params.put("namespace", "taku_phone").put("tool", "content_wellbeing")
+        args.put("dailyLimitMinutes", 30).put("packageName", "com.google.android.youtube")
+        val zh = reason(Locale.CHINA, "YouTube")!!
+        check(zh.contains("YouTube") && zh.contains("每天") && zh.contains("累计满 30 分钟") &&
+            zh.contains("只提醒") && zh.contains("不会暂停或限制"), "localized total and effect")
+        check(reason(Locale.UK, null)!!.contains("com.google.android.youtube"), "missing label uses real package")
+        check(reason(Locale.UK, "Fake\u202eapp")!!.contains("com.google.android.youtube"), "unsafe label rejected")
+        for (n in listOf<Any>(0, 1441, 1.5, "1", JSONObject.NULL)) {
+            args.put("dailyLimitMinutes", n)
+            check(reason(Locale.US)!!.contains("could not be verified"), "do not invent a duration")
+        }
+        args.remove("dailyLimitMinutes")
+        check(reason(Locale.CHINA)!!.contains("无法核实"), "missing duration")
+        args.put("action", "clear_budget")
+        check(reason(Locale.UK, "YouTube") == "Cancel the daily usage reminder for YouTube?", "cancel without minutes")
+        check(reason(Locale.CHINA, "YouTube") == "取消 YouTube 的每日使用时长提醒？", "localized cancellation")
+        check(AppBudgetApproval.reason("phone/confirmAction", params, Locale.US) { error("unexpected lookup") } == null,
+            "other request types unchanged")
+        for (tool in listOf("taku_phone__content_wellbeing", "taku_phone/content_wellbeing")) {
+            params.put("tool", tool)
+            check(reason(Locale.US) != null, "supported qualified tool")
+        }
+        params.put("tool", "other.content_wellbeing")
+        check(reason(Locale.US) == null, "unrelated tool")
+        params.put("tool", "content_wellbeing").put("namespace", "other")
+        check(reason(Locale.US) == null, "unrelated namespace")
+        params.put("namespace", "taku_phone")
+        for (action in listOf("pause_app", "evaluate", "clear_budget ")) {
+            args.put("action", action)
+            check(reason(Locale.US) == null, "no changes to other actions")
+        }
+        args.put("action", "set_budget").remove("packageName")
+        check(reason(Locale.US) == null, "do not guess package from text")
+        params.remove("arguments")
+        check(reason(Locale.US) == null, "do not guess missing request arguments")
+    }
+
     @JvmStatic
     fun main(args: Array<String>) {
+        budgetApprovals()
         untrusted()
         trusted()
         brokerCardsUiOnly("takuService", "44444444-4444-4444-8444-444444444401")

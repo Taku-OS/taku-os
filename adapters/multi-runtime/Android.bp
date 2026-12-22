@@ -108,12 +108,73 @@ sh_binary {
 phony {
     name: "taku-acp-runtimes",
     required: [
+        "taku-acp-common",
         "taku-acp-node",
         "taku-acp-claude-bin",
+        "taku-acp-modules",
+    ],
+}
+
+cc_binary {
+    name: "taku-acp-verify-tree",
+    srcs: ["verify-tree.c"],
+    shared_libs: ["libcrypto"],
+    system_ext_specific: true,
+    compile_multilib: "64",
+}
+
+prebuilt_etc {
+    name: "taku-acp-tree-pin",
+    src: "downloads/rom/modules.tree",
+    filename_from_src: true,
+    sub_dir: "taku-acp",
+    system_ext_specific: true,
+}
+
+cc_binary {
+    name: "taku-acp-run",
+    srcs: ["verified-run.c"],
+    shared_libs: ["libcrypto"],
+    system_ext_specific: true,
+    compile_multilib: "64",
+}
+
+prebuilt_etc {
+    name: "taku-acp-downloads",
+    src: "downloads/rom/downloads.txt",
+    filename_from_src: true,
+    sub_dir: "taku-acp",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "taku-acp-exec-path",
+    src: "exec-path.cjs",
+    filename_from_src: true,
+    sub_dir: "taku-acp",
+    system_ext_specific: true,
+}
+
+phony {
+    name: "taku-acp-on-demand",
+    required: [
+        "taku-acp-common",
+        "taku-acp-downloads",
+        "TakuAcpHost",
+        "libtaku_acp_compat",
+        "taku-acp-run",
+        "taku-acp-verify-tree",
+        "taku-acp-tree-pin",
+        "taku-acp-exec-path",
+    ],
+}
+
+phony {
+    name: "taku-acp-common",
+    required: [
         "taku-acp-loader",
         "taku-acp-libgcc",
         "taku-acp-libstdcxx",
-        "taku-acp-modules",
         "taku-acp-module-version",
         "taku-acp-node-license",
         "taku-acp-prepare",
@@ -123,4 +184,31 @@ phony {
         "taku-acp-dsh-acp-launcher",
         "taku-acp-native-addons",
     ],
+}
+
+// Separate UID, no platform signature or privileged permissions. The stock
+// priv_app domain can receive broker Binder calls and map its private libraries.
+android_app {
+    name: "TakuAcpHost",
+    manifest: "host/AndroidManifest.xml",
+    srcs: ["host/*.kt"],
+    sdk_version: "current",
+    static_kotlin_stdlib: true,
+    privileged: true,
+    // Avoid duplicate system_other and system_ext dexpreopt entries on tokay.
+    dex_preopt: { enabled: false },
+    system_ext_specific: true,
+}
+
+// Loaded by musl, so dlsym and __errno_location resolve from musl, never bionic.
+cc_library_shared {
+    name: "libtaku_acp_compat",
+    srcs: ["android-compat.c"],
+    compile_multilib: "64",
+    system_ext_specific: true,
+    system_shared_libs: [],
+    stl: "none",
+    nocrt: true,
+    allow_undefined_symbols: true,
+    cflags: ["-fno-stack-protector", "-fvisibility=default"],
 }

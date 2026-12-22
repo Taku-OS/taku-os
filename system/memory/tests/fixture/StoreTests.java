@@ -16,9 +16,10 @@ public final class StoreTests extends Instrumentation {
  void check(boolean b,String name){checks++;if(!b)throw new AssertionError(name);}
  interface Failure{void run()throws Exception;}
  void fails(Failure f,String name)throws Exception{boolean failed=false;try{f.run();}catch(Exception expected){failed=true;}check(failed,name);}
- private boolean intentsOnly, hybridOnly, explicitOnly, recallOnly;
+ private boolean validityOnly, intentsOnly, hybridOnly, explicitOnly, recallOnly;
  @Override public void onCreate(Bundle b){
   super.onCreate(b);
+  validityOnly = b != null && "validity".equals(b.getString("suite"));
   recallOnly = b != null && "immediate".equals(b.getString("suite"));
   explicitOnly = b != null && "explicit".equals(b.getString("suite"));
   hybridOnly = b != null && "hybrid".equals(b.getString("suite"));
@@ -65,6 +66,8 @@ public final class StoreTests extends Instrumentation {
   List<JSONObject> batch=new ArrayList<>();for(JSONObject r:new JSONObject[]{r1,r2,r3})batch.add(new JSONObject().put("ref",r.getString("ref")).put("id",r.getString("id")));
   JSONArray ups=new JSONArray().put(new JSONObject().put("id","new:a").put("type","event").put("title","老周婚礼").put("summary","12月12日成都，要报人数").put("when","12-12").put("amount","").put("status","active").put("people",new JSONArray().put("老周")).put("related",new JSONArray()).put("evidence",new JSONArray().put(r1.getString("ref")).put(r2.getString("ref"))))
    .put(new JSONObject().put("id","new:b").put("type","event").put("title","表哥婚礼").put("summary","12月6日成都").put("when","12-06").put("amount","").put("status","active").put("people",new JSONArray().put("表哥")).put("related",new JSONArray()).put("evidence",new JSONArray().put(r3.getString("ref"))));
+  // Both wedding messages support the current fact; either may be reorganized independently.
+  ups.getJSONObject(0).put("currentEvidence",ups.getJSONObject(0).getJSONArray("evidence"));
   s.applyGraph(ups,batch,System.currentTimeMillis(),s.derivedGen());
   String nidB;try(android.database.Cursor c=s.getReadableDatabase().rawQuery("SELECT nid FROM nodes WHERE data LIKE '%表哥婚礼%'",null)){c.moveToFirst();nidB=c.getString(0);}
   s.forget(r1.getString("id"));
@@ -606,7 +609,9 @@ public final class StoreTests extends Instrumentation {
           .put("applies","选餐厅"))).put("people",new JSONArray()));
   JSONObject dedup=context(s,prompt);
   check(dedup.getJSONArray("items").length()==1 && !dedup.optString("profile").contains(quiet),"card duplicate removed");
-  s.explicitAction("explicitManage",dup.put("action","forget"),true);
+  // Revoking only this grant preserves the independent source. Forgetting covers
+  // automatic copies too (MemoryValidityTests.copies).
+  s.explicitAction("explicitManage",dup.put("action","use").put("allowUse",false),true);
   check(context(s,prompt).getJSONObject("profile").getString("text").contains(quiet),"relevant profile facts retained");
   check(!context(s,unrelated).toString().contains(quiet),"irrelevant profile facts withheld");
   s.configure(new JSONObject().put("agentProfile",false));
@@ -991,6 +996,12 @@ public final class StoreTests extends Instrumentation {
   MemoryStore s=new MemoryStore(getTargetContext(),()->{});String source="org.agentos.memorytests";
   check(!s.config().getBoolean("enabled"),"disabled by default");check(!s.config().getBoolean("queryEnabled"),"agent query off by default");
   JSONObject c=s.configure(new JSONObject().put("enabled",true).put("analysisEnabled",true).put("queryEnabled",true).put("model","real-catalog-model").put("sources",new JSONArray().put(source)));long generation=c.getLong("generation");
+  if (validityOnly) {
+   new MemoryValidityTests(this,s,source).run();
+   out.putString("result",new JSONObject().put("suite","validity").put("checks",checks).put("passed",true).toString());
+   finish(-1,out);
+   return;
+  }
   if (recallOnly) {
    reminderLockOrder(s);
    immediateRecall(s);
