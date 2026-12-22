@@ -68,7 +68,8 @@ internal class PartsAuthor(
       val said = Said(request)
       val built = parts.map { it to it.build(chosen,words?.getJSONObject(it.id),said) }
       val pieces = built.map { it.second } + listOfNotNull(bound?.piece)
-      val alone = pieces.singleOrNull()?.tile == true
+      // Home writes where a reading comes from under the card, and a tile the design fills has no room for that.
+      val alone = pieces.singleOrNull()?.tile == true && bound == null
       val (tiles,rest) = pieces.partition { it.tile }
       val html = if (alone) pieces.single().html else
         (if (tiles.isEmpty()) "" else "<div class=\"part-tiles\">${tiles.joinToString("") { it.html }}</div>")+rest.joinToString("") { it.html }

@@ -51,6 +51,18 @@ class WebAdmissionTest {
     put("presentation","export default function render({x},root){$code}")
   }
 
+  /** The sources of this phone, by the schema each one publishes. */
+  @Test fun argumentsOfRealSources() {
+    fun need(source: String, args: JSONObject) = doc("<output data-field=/temperature>等待读取</output>").apply { getJSONObject("needs").put("x",JSONObject().put("source",source).put("args",args)) }
+    fun one(source: String, value: String) = need(source,JSONObject().put("resourceId",value))
+    val weather = review(one("weather.current","48.86,2.35"))
+    assertTrue(weather.toString(),weather.getBoolean("ok"))
+    for (value in listOf("current","default","device","Paris")) reject(one("weather.current",value),"weather.current 的参数不对：resourceId")
+    reject(need("weather.current",JSONObject()),"参数不对")
+    reject(one("memory.query","blood_pressure"),"memory.query 的参数不对：resourceId")
+    reject(one("device.battery","x"),"device.battery 的参数不对")
+  }
+
   @Test fun gate() {
     assertTrue(review(doc("<h2>OK</h2>")).getBoolean("ok"))
     reject(doc("<script>bad()</script>"),"布局")

@@ -28,6 +28,7 @@ class WebCardsTest {
   private lateinit var store: FeedStore
   private lateinit var repo: FeedRepository
   private lateinit var web: WebCards
+  private var sources = JSONArray()
   private val doc = """{"format":"taku-web-1","title":"Count","initial":{"n":0},
     "actions":{"add":{"label":"Add","capability":"script"}},"needs":{},"unmet":[],
     "html":"<button name=add>Add</button>","css":"button{height:50px}"}"""
@@ -43,7 +44,7 @@ class WebCardsTest {
       if (it.optString("html").startsWith("bad")) throw FeedException("INVALID_CARD","内容超出卡片宽度")
       if (it.optString("html") == "tall" && it.optString("size") == "medium") throw FeedException("CARD_OVERFLOW","内容超出 medium 卡片高度")
       JSONObject().put("layout",it.getString("css")).put("targets",JSONArray()).put("reused",it.has("reuseTargets"))
-    },loadSources = { JSONArray() })
+    },loadSources = { sources })
     web = repo.web
     mode(true)
   }
@@ -59,6 +60,28 @@ class WebCardsTest {
 
   private fun mode(enabled: Boolean) = web.call("feed/webMode",JSONObject().put("enabled",enabled))
   @After fun end() { store.close() }
+
+  /** Sample data answers any argument. The source on the phone does not, so its schema decides here, for every kind of field it can publish. */
+  @Test fun argumentsTheSourceWouldRefuseAreRefusedWithWhatItAccepts() {
+    fun source(id: String, fields: String, vararg required: String) = JSONObject().put("id",id).put("modes",JSONArray(listOf("snapshot","live")))
+      .put("examples",JSONArray("[1]")).put("argsSchema",JSONObject().put("type","object").put("properties",JSONObject(fields)).put("required",JSONArray(required.toList())).put("additionalProperties",false))
+    sources = JSONArray().put(source("none","{}"))
+      .put(source("place","""{"at":{"type":"string","minLength":1,"maxLength":9,"pattern":"^[0-9]+,[0-9]+$","description":"latitude,longitude"},"window":{"const":"today"},"n":{"type":"integer","minimum":1,"description":"N"}}""","at"))
+    fun refusal(id: String, args: Any?): FeedException? = runCatching<Unit> {
+      web.call("feed/review",JSONObject().put("card",JSONObject(doc).put("needs",JSONObject().put("x",JSONObject().put("source",id).put("args",args)))))
+    }.exceptionOrNull()?.let { it as? FeedException ?: throw it }
+    for (args in listOf("""{"at":"25,121"}""","""{"at":"25,121","window":"today","n":1}""")) assertNull(args,refusal("place",JSONObject(args)))
+    assertNull(refusal("none",null))
+    for ((args,field) in listOf("{}" to "at","""{"at":"current"}""" to "at","""{"at":25}""" to "at","""{"at":"12345,67890"}""" to "at",
+      """{"at":"25,121","window":"week"}""" to "window","""{"at":"25,121","n":0}""" to "n","""{"at":"25,121","city":"Paris"}""" to "city")) {
+      val error = refusal("place",JSONObject(args))
+      assertEquals(args,"INVALID_CARD",error?.code)
+      assertEquals("数据源 place 的参数不对：$field",error?.message)
+      assertTrue(error!!.expected!!.contains("latitude,longitude"))
+    }
+    assertEquals("数据源 place 的参数不对：args",refusal("place","25,121")?.message)
+    assertTrue(refusal("none",JSONObject().put("at","x"))!!.expected!!.contains("no arguments"))
+  }
 
   /** The two roles have the same last resort. */
   @Test fun anotherLayoutAuthorIsAskedOnceAfterTheFirstRanOutOfRounds() = runTest {
@@ -540,7 +563,7 @@ class WebCardsTest {
     testScheduler.runCurrent()
     val revision = web.get(id)!!.getString("revision")
     // A new process has the store and nothing else.
-    val again = FeedRepository(RuntimeEnvironment.getApplication(),emptyList(),reviewDocument = { JSONObject().put("targets",JSONArray()) },loadSources = { JSONArray() })
+    val again = FeedRepository(RuntimeEnvironment.getApplication(),emptyList(),reviewDocument = { JSONObject().put("targets",JSONArray()) },loadSources = { sources })
     val status = again.web.status(again.web.get(id)!!)!!
     assertFalse(status.finalizing || status.writing)
     assertTrue(status.unattached && status.retry)

@@ -23,11 +23,14 @@ internal class SourceDescription(
         args.keys().forEach { key ->
             val field = args.getJSONObject(key)
             val allowed = when (field.optString("type")) {
-                "string" -> setOf("type","minLength","maxLength","pattern")
-                "integer" -> setOf("type","minimum")
+                "string" -> setOf("type","minLength","maxLength","pattern","description")
+                "integer" -> setOf("type","minimum","description")
                 else -> setOf("const")
             }
             require(field.length() > 0 && field.keys().asSequence().all { it in allowed })
+            // A caller cannot guess a format. Whatever is not one constant says what it accepts, a text also as a pattern.
+            if (!field.has("const")) require(field.optString("description").isNotBlank())
+            if (field.optString("type") == "string") require(field.has("pattern"))
         }
     }
 
@@ -43,7 +46,7 @@ internal class SourceDescription(
                 field.getString("type") == "integer" -> require(value is Int && value >= field.optInt("minimum",0))
                 else -> {
                     require(value is String && value.length in field.getInt("minLength")..field.getInt("maxLength"))
-                    if (field.has("pattern")) require(Regex(field.getString("pattern")).matches(value))
+                    require(Regex(field.getString("pattern")).matches(value))
                 }
             }
         }
@@ -85,9 +88,9 @@ internal class SourceDescription(
     }
 
     companion object {
-        private fun strings(vararg keys: String) = JSONObject().apply {
-            for (key in keys) put(key,JSONObject().put("type","string").put("minLength",1).put("maxLength",256))
-        }
+        private fun text(pattern: String, description: String, maxLength: Int = 256) = JSONObject().put("type","string")
+            .put("minLength",1).put("maxLength",maxLength).put("pattern",pattern).put("description",description)
+        private const val UUID = "[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"
         private const val VECTOR = """[{"x":1,"y":2,"z":3,"timestampNs":1200000000,"accuracy":2},{"x":4,"y":5,"z":6,"timestampNs":2300000000,"accuracy":3}]"""
         private const val MEDIA = """[{"items":[{"id":1,"name":"A","addedAt":1700000000000}]},{"items":[{"id":2,"name":"B","addedAt":1710000000000}]}]"""
         private const val SENSOR = "Android SensorManager"
@@ -127,7 +130,9 @@ internal class SourceDescription(
                 """[{"instances":[{"title":"A","start":1700000000000,"end":1700003600000}],"total":1,"nextOffset":1},{"instances":[{"title":"B","start":1710000000000,"end":1710003600000},{"title":"C","start":1710007200000,"end":1710010800000}],"total":2,"nextOffset":2}]""",
                 valueSchema="""{"type":"object","properties":{"instances":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"start":{"type":"number"},"end":{"type":"number"}},"required":["start","end"]}},"total":{"type":"number"},"nextOffset":{"type":"number"}},"required":["instances","total"]}"""),
             SourceDescription("weather.current","指定坐标的天气","Open-Meteo",
-                """[{"temperature":21,"unit":"°C","condition":"Clear","zone":"UTC","observedAt":1700000000000,"forecast":{"time":[1700000000],"temperature_2m_max":[25],"temperature_2m_min":[15]}},{"temperature":48,"unit":"°F","condition":"Rain","zone":"Asia/Shanghai","observedAt":1710000000000,"forecast":{"time":[1710000000],"temperature_2m_max":[54],"temperature_2m_min":[45]}}]""",600000,disclosure="查询时会把指定坐标发送给 Open-Meteo。",args=strings("resourceId")),
+                """[{"temperature":21,"unit":"°C","condition":"Clear","zone":"UTC","observedAt":1700000000000,"forecast":{"time":[1700000000],"temperature_2m_max":[25],"temperature_2m_min":[15]}},{"temperature":48,"unit":"°F","condition":"Rain","zone":"Asia/Shanghai","observedAt":1710000000000,"forecast":{"time":[1710000000],"temperature_2m_max":[54],"temperature_2m_min":[45]}}]""",600000,disclosure="查询时会把指定坐标发送给 Open-Meteo。",
+                args=JSONObject().put("resourceId",text("^-?(90(\\.0+)?|[0-8]?[0-9](\\.[0-9]+)?), ?-?(180(\\.0+)?|(1[0-7][0-9]|[0-9]{1,2})(\\.[0-9]+)?)$",
+                    "latitude,longitude in decimal degrees of the place the request names, as in 48.86,2.35. No other value works, neither a place name nor a word for the phone's own position, which this source cannot use. If the request names no place, leave this source out and say so in unmet."))),
             SourceDescription("media.nowPlaying","正在播放的媒体","Android MediaSession",
                 """[{"sessions":[{"package":"example.a","state":3,"title":"A","artist":"X"}]},{"sessions":[{"package":"example.b","state":2,"title":"B","artist":"Y"}]}]""",3000,
                 valueSchema="""{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object","properties":{"package":{"type":"string"},"state":{"type":"number"},"title":{"type":"string"},"artist":{"type":"string"}},"required":["package"]}}},"required":["sessions"]}"""),
@@ -140,22 +145,23 @@ internal class SourceDescription(
             SourceDescription("journal.segments","随记录音的时间和摘要信息","随记",
                 """[{"segments":[{"segmentId":"a","startedAt":1700000000000,"endedAt":1700000060000,"durationMs":60000,"sizeBytes":200000}]},{"segments":[{"segmentId":"b","startedAt":1710000000000,"endedAt":1710000120000,"durationMs":120000,"sizeBytes":400000}]}]"""),
             SourceDescription("memory.query","指定记忆","Taku Memory",
-                """[{"title":"A","text":"X","updatedAt":1700000000000},{"title":"B","text":"Y","updatedAt":1710000000000}]""",args=strings("resourceId")),
+                """[{"title":"A","text":"X","updatedAt":1700000000000},{"title":"B","text":"Y","updatedAt":1710000000000}]""",
+                args=JSONObject().put("resourceId",text("^((m-)?$UUID|n[0-9]{1,7}|e[0-9]{1,9})$",
+                    "ID of one stored memory, copied from the request. An ID cannot be made up, and nothing can be stored here. Without one in the request leave this source out."))),
             SourceDescription("usage.apps","今天各应用的使用时长","Android UsageStatsManager",
                 """[{"apps":[{"package":"example.a","label":"A","foregroundMs":43000,"coverage":"lower_bound"}],"from":1700000000000,"to":1700001000000,"coverage":"lower_bound"},{"apps":[{"package":"example.b","label":"B","foregroundMs":7300000,"coverage":"lower_bound"},{"package":"example.c","label":"C","foregroundMs":20000,"coverage":"lower_bound"}],"from":1710000000000,"to":1710010000000,"coverage":"lower_bound"}]""",
                 valueSchema="""{"type":"object","properties":{"apps":{"type":"array","items":{"type":"object","properties":{"package":{"type":"string"},"label":{"type":"string"},"foregroundMs":{"type":"number"},"coverage":{"type":"string"}},"required":["package","label","foregroundMs","coverage"]}},"from":{"type":"number"},"to":{"type":"number"},"coverage":{"type":"string"},"foregroundMs":{"type":"number"},"foregroundMinutes":{"type":"number"}},"required":["apps","from","to","coverage"]}""",
                 label="系统使用记录 · 仅含观测时段",requiredArgs=emptySet(),
-                args=strings("package").apply { getJSONObject("package").put("pattern","^[a-zA-Z0-9_.]{1,255}$") }
+                args=JSONObject().put("package",text("^[a-zA-Z0-9_.]{1,255}$","Package name of the one app to report. Leave it out for all apps."))
                     .put("window",JSONObject().put("const","today"))),
             SourceDescription("shortcut.result","快捷指令的结果","Taku Shortcuts",
                 """[{"appId":"example.a","result":"A","receipt":"x","revision":1,"observedAt":1700000000000},{"appId":"example.b","result":"B","receipt":"y","revision":2,"observedAt":1710000000000}]""",
                 valueSchema="""{"type":"object","properties":{"appId":{"type":"string"},"result":{"type":["string","number","boolean"]},"receipt":{"type":"string"},"revision":{"type":"number"},"observedAt":{"type":"number"}},"required":["appId","result","receipt","revision","observedAt"]}""",
                 receiptProvider={ it.getString("appId") },scoped=true,disclosure="仅读取以下范围内已有的快捷指令结果。不会启动自动操作或发给模型。",
-                args=strings("shortcutId","appId","output").apply {
-                    getJSONObject("shortcutId").put("minLength",36).put("maxLength",36)
-                    getJSONObject("appId").put("maxLength",400)
-                    getJSONObject("output").put("pattern","^[a-z][a-z0-9_]{0,31}$")
-                }.put("revision",JSONObject().put("type","integer").put("minimum",1)))
+                args=JSONObject().put("shortcutId",text("^$UUID$","ID of an existing shortcut, copied from the request. Without one leave this source out."))
+                    .put("appId",text("^[A-Za-z0-9_.\$]+/[A-Za-z0-9_.\$]+$","The shortcut's app as PACKAGE/ACTIVITY, copied from the request.",400))
+                    .put("output",text("^[a-z][a-z0-9_]{0,31}$","Name of one output the shortcut declares."))
+                    .put("revision",JSONObject().put("type","integer").put("minimum",1).put("description","The shortcut's revision number.")))
         ).associateBy { it.id }
     }
 }

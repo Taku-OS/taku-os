@@ -53,7 +53,7 @@
         if (!entry) { this.#fault = '没有这个组件'; return }
         this.style.setProperty('--component-width',entry.width+'px')
         this.style.setProperty('--component-height',entry.height+'px')
-        if (entry.width > innerWidth-24) this.setAttribute('full','')
+        this.fit()
         const shadow = this.attachShadow({mode:'open'})
         shadow.adoptedStyleSheets = [sheet]
         this.#box = document.createElement('div')
@@ -61,6 +61,8 @@
         shadow.append(this.#box)
         if (this.hasAttribute('data')) try { this.data = parse(this.getAttribute('data')) } catch (error) { this.#fault = error.message }
       }
+      /** As wide as the card, it goes to the card's edges. */
+      fit() { this.toggleAttribute('full',entries.find(e => e.id === this.getAttribute('type')).width > innerWidth-24) }
       get data() { return this.#value }
       set data(value) {
         if (!this.#box) throw Error(this.#fault)
@@ -146,6 +148,8 @@
     let source, page = root, styles = [], round = 0, height = 0, size, drawn = false
     root.inert = true
     defineComponent().catch(() => {})
+    // The place of a draft is known only once its size is, after it was painted.
+    addEventListener('resize',() => page.querySelectorAll('taku-component').forEach(el => el.fit?.()))
     const observer = new ResizeObserver(() => {
       const now = Math.ceil(page.getBoundingClientRect().height)
       if (now !== height && drawn) send({event:'size',height:height = now})

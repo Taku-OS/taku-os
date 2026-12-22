@@ -33,6 +33,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/MatterRuntime.kt \
  system/assistant/src/org/agentos/assistant/MatterProjection.kt \
  system/assistant/src/org/agentos/assistant/SourceDescription.kt \
+ system/assistant/src/org/agentos/assistant/SourceDisplay.kt \
  system/assistant/src/org/agentos/assistant/SourceAdapter.kt \
  system/assistant/src/org/agentos/assistant/WatchNotifications.kt \
  system/assistant/tests/agent-gateway/org/agentos/assistant/GatewayTestDoubles.java \

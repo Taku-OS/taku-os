@@ -333,6 +333,23 @@ internal class WebCards(
     return resolved
   }
 
+  /** Sample data answers whatever is asked, so arguments the source will refuse on the phone are refused here, by the schema it publishes. */
+  private fun checkArgs(alias: String, need: JSONObject, source: JSONObject) {
+    val schema = source.optJSONObject("argsSchema") ?: return
+    val fields = schema.getJSONObject("properties")
+    val given = if (need.isNull("args")) JSONObject() else need.optJSONObject("args")
+    fun accepted(field: JSONObject, value: Any): Boolean = when {
+      field.has("const") -> value == field.get("const")
+      field.getString("type") == "integer" -> value is Int && value >= field.optInt("minimum",0)
+      else -> value is String && value.length in field.optInt("minLength",0)..field.optInt("maxLength",Int.MAX_VALUE) &&
+        (!field.has("pattern") || Regex(field.getString("pattern")).matches(value))
+    }
+    val wrong = if (given == null) "args" else schema.getJSONArray("required").strings().firstOrNull { !given.has(it) }
+      ?: given.keys().asSequence().firstOrNull { !fields.has(it) || !accepted(fields.getJSONObject(it),given.get(it)) } ?: return
+    throw FeedException("INVALID_CARD","数据源 ${source.getString("id")} 的参数不对：$wrong",
+      if (fields.length() == 0) "This source takes no arguments: \"args\":{}." else "args matches this schema: $schema",JSONObject().put(alias,need).toString())
+  }
+
   private fun preview(doc: JSONObject, old: JSONObject? = null): JSONObject {
     val needs = doc.getJSONObject("needs")
     val samples = JSONObject()
@@ -341,6 +358,7 @@ internal class WebCards(
       val source = source(need.getString("source"))
       if (sourceMode(need) !in source.getJSONArray("modes").strings())
         throw FeedException("INVALID_CARD","数据源不支持这种读取方式")
+      checkArgs(alias,need,source)
       samples.put(alias,source.optJSONArray("examples") ?: throw FeedException("UNAVAILABLE","请更新数据源服务"))
     }
     val targets = navigation(doc)

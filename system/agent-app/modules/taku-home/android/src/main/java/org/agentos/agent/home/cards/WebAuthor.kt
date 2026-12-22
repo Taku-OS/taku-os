@@ -165,6 +165,8 @@ internal class WebAuthor(
       catch (error: java.io.IOException) {
         // One that failed at once may come back. One that was waited for may be a stall, and a second one is an outage.
         if (android.os.SystemClock.elapsedRealtime()-start > UNREACHABLE_MS) synchronized(calls) { waits++ }
+        // With httpStatus a model refused. Without it nothing answered: no network, or no answer in time.
+        stats.put("failure",error.message)
         throw error
       }
       finally {
@@ -211,7 +213,14 @@ internal class WebAuthor(
     /** One call of the parts' author, with its own patience and an entry in the receipt. */
     private suspend fun timed(stage: String, stats: JSONObject, call: suspend () -> Unit) {
       val start = android.os.SystemClock.elapsedRealtime()
-      try { withTimeoutOrNull(PARTS_MS) { call(); true } ?: throw java.io.IOException("no answer in time") }
+      try {
+        // A usual answer takes well under a second. One that does not come is a stall, and asking again is quicker than waiting.
+        for (turn in 1..2) {
+          if (withTimeoutOrNull(PARTS_MS) { call(); true } == true) return
+          stats.put("stalled",turn)
+        }
+        throw java.io.IOException("no answer in time")
+      }
       finally {
         stats.put("stage",stage).put("elapsedMs",android.os.SystemClock.elapsedRealtime()-start)
         synchronized(calls) { calls.put(stats) }
@@ -448,8 +457,8 @@ internal class WebAuthor(
     const val REPAIRS = 3
     const val UNREACHABLE_MS = 5_000L
     const val UNREACHABLE = "MODEL_UNAVAILABLE"
-    /** For each of the two calls of the parts' author. Slower ones took 1.5 s, and the HTML author still needs its time. */
-    const val PARTS_MS = 3_000L
+    /** For one try at each of the two calls of the parts' author. */
+    const val PARTS_MS = 1_800L
     /** The gate looked at a file and did not take it. */
     val REFUSED = setOf("INVALID_CARD","CARD_OVERFLOW")
     /** Waits longer than [UNREACHABLE_MS] in one step before it is given up. */
