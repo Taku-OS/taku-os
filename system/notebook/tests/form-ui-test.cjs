@@ -48,18 +48,39 @@ assert.deepEqual(values(run('settingsContent()')), ['system', 'light', 'dark*'],
 listeners.change({target: {name: 'theme', value: 'light', closest: () => null}});
 assert.deepEqual(themes, ['light']);
 
+// With many lists the body scrolls; whatever explains a refused move stays outside it.
+run(`groupSavedItems([{id: 'inbox', name: 'Temporary'}, ...Array.from({length: 40}, (_, i) => ({id: 'list-' + i, name: 'List ' + i}))])`);
+form = sheet(`moveEntries('b')`).markup;
+assert.equal(values(form).length, 41);
+const css = fs.readFileSync('system/notebook/assets/library/library.css', 'utf8');
+const scrollers = [...css.matchAll(/^\.([\w-]+) \{[^}]*overflow: auto/gm)].map(([, name]) => name);
+assert(scrollers.includes('sheet-body'), 'The sheet body is what scrolls');
+const scrollsAway = target => {
+  const open = [];
+  for (const [tag, close, name, attributes] of form.slice(0, form.indexOf(target)).matchAll(/<(\/?)(\w+)([^>]*)>/g)) {
+    if (close) assert.equal(open.pop().name, name, `${tag} closes its element`);
+    else if (name !== 'input') open.push({name, classes: attributes.match(/class="([^"]*)"/)?.[1].split(' ') || []});
+  }
+  return open.some(({classes}) => classes.some(name => scrollers.includes(name)));
+};
+const described = form.match(/role="radiogroup"[^>]*aria-describedby="([^"]+)"/)[1];
+assert.equal(form.split(`id="${described}"`).length, 2, 'The list names one existing error');
+assert(scrollsAway('value="list-39"') && !scrollsAway(`<p id="${described}"`) && !scrollsAway('<button type="submit"'),
+  'The lists scroll; their error and the Move button do not');
+
 // Submitting: an empty required field is named, marked and focused, and nothing reaches Notebook.
-function mutationForm(method, values, name, missing) {
-  const control = {attributes: {}, focused: 0, matches: selector => selector === 'input, textarea',
-    setAttribute(key, value) { this.attributes[key] = value; }, focus() { this.focused++; }};
+function mutationForm(method, values, name, missing, describedBy = `${name}-error`) {
+  const control = {attributes: {'aria-describedby': describedBy}, focused: 0, matches: selector => selector === 'input, textarea',
+    getAttribute(key) { return this.attributes[key]; }, setAttribute(key, value) { this.attributes[key] = value; }, focus() { this.focused++; }};
   const error = {textContent: ''};
-  const field = {dataset: {field: name, missing}, querySelector: selector => selector === '.error' ? error : control};
+  const field = {dataset: {field: name, missing}};
+  const formError = {textContent: ''};
   const submit = {disabled: false};
   const form = {dataset: {method}, values, elements: {}, busy: {}, matches: selector => selector === '#mutation-form',
     setAttribute(key, value) { this.busy[key] = value; }, removeAttribute(key) { delete this.busy[key]; },
     querySelectorAll: () => [field],
-    querySelector: selector => selector === '[type="submit"]' ? submit : selector === `[data-field="${name}"]` ? field
-      : selector.startsWith('[data-field') ? null : {textContent: ''}};
+    querySelector: selector => ({'[type="submit"]': submit, '#form-error': formError, [`#${describedBy}`]: error,
+      [`[data-field="${name}"]`]: field, [`[data-field="${name}"] [aria-describedby]`]: control})[selector] ?? null};
   return {form, control, error, submit, send: () => listeners.submit({target: form, preventDefault() {}})};
 }
 const list = mutationForm('createList', {name: '   ', rule: ''}, 'name', 'Enter a list name.');
@@ -75,10 +96,14 @@ placeholder.querySelector = () => list.form;
 context.window.notebook.mutationResult('LIST_NAME_EXISTS');
 assert.equal(list.error.textContent, 'A list already has that name. Choose a different name.', 'A rejected name is explained at the field');
 assert(!list.submit.disabled && !('aria-busy' in list.form.busy), 'The form opens for another try');
-const move = mutationForm('editEntry', {id: 'a'}, 'listId', 'Choose a list.');
+const move = mutationForm('editEntry', {id: 'a'}, 'listId', 'Choose a list.', described);
 move.send();
 assert.equal(mutations.length, 1, 'Moving without a list is not sent');
-assert.equal(move.error.textContent, 'Choose a list.');
+assert.deepEqual([move.error.textContent, move.control.attributes['aria-invalid'], move.control.focused], ['Choose a list.', 'true', 1]);
+move.form.values.listId = 'trips';
+move.send();
+assert.deepEqual(mutations.at(-1), ['editEntry', {id: 'a', listId: 'trips'}]);
+assert.equal(move.error.textContent, '', 'A sent move no longer shows the refusal');
 run(`mutationForm('createList', input('List name', 'name', '', 100, 'Enter a list name.'), 'Create')`).match(/aria-describedby="name-error"[^>]* required/) || assert.fail('A field names its error');
 
 context.window.notebook.theme('dark');

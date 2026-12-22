@@ -509,19 +509,7 @@ public final class NotebookLibraryActivity extends Activity {
         var saveRow = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         saveRow.topMargin = TakuTheme.dpInt(themed, TakuSpace.STANDARD);
         form.addView(save, saveRow);
-        save.setOnClickListener(view -> {
-            save.setEnabled(false);
-            attachSource(entry.id, link.editText.getText().toString(), error -> {
-                if (isDestroyed() || !sheet.isShowing()) return;
-                if (error == null) {
-                    sheet.dismiss();
-                    return;
-                }
-                link.setError(error);
-                save.setEnabled(true);
-                link.editText.requestFocus();
-            });
-        });
+        new NotebookSourceForm(sheet, link, save, (url, done) -> attachSource(entry.id, url, done));
         sheet.setContent("Add source link", form, "Cancel");
         // Resizing lifts the sheet above the keyboard, which opens with it.
         sheet.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
@@ -544,7 +532,9 @@ public final class NotebookLibraryActivity extends Activity {
                 };
             }
             String result = error;
-            runOnUiThread(() -> done.accept(result));
+            runOnUiThread(() -> {
+                if (!isDestroyed()) done.accept(result);
+            });
         });
     }
 

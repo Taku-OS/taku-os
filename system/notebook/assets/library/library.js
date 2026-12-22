@@ -327,9 +327,10 @@ function listOptions(id) {
     ...(list.entries.length ? [menuItem('check', 'Select saved items', 'start-select')] : [])]);
 }
 
+// The form's own error stays outside the scrolling body, so it shows however long the content is.
 function mutationForm(method, markup, verb, {destructive = false, disabled = false} = {}) {
-  return `<form id="mutation-form" data-method="${method}" novalidate><div class="sheet-body">${markup}
-    <p class="error" role="alert"></p></div><div class="sheet-actions">${cancelButton}
+  return `<form id="mutation-form" data-method="${method}" novalidate><div class="sheet-body">${markup}</div>
+    <p id="form-error" class="error" role="alert"></p><div class="sheet-actions">${cancelButton}
       <button type="submit" class="button ${destructive ? 'destructive' : 'primary'}"${disabled ? ' disabled' : ''}>${verb}</button>
     </div></form>`;
 }
@@ -344,9 +345,8 @@ const textarea = (label, name, value, max, placeholder = '') => field(name, `<la
   <textarea id="${name}" name="${name}" maxlength="${max}" placeholder="${placeholder}" aria-describedby="${name}-error">${esc(value)}</textarea>`);
 
 function showFieldError(form, name, message) {
-  const field = form.querySelector(`[data-field="${name}"]`);
-  const control = field.querySelector('[aria-describedby]');
-  field.querySelector('.error').textContent = message;
+  const control = form.querySelector(`[data-field="${name}"] [aria-describedby]`);
+  form.querySelector(`#${control.getAttribute('aria-describedby')}`).textContent = message;
   control.setAttribute('aria-invalid', String(Boolean(message)));
   if (message) (control.matches('input, textarea') ? control : control.querySelector('input')).focus();
 }
@@ -401,8 +401,8 @@ function moveEntries(id) {
   showSheet('Move to list', mutationForm(id ? 'editEntry' : 'batchEntries',
     (id ? hidden('id', id) : hidden('operation', 'move') + batchIds(ids))
     + `<p class="sheet-context">${entry ? esc(entry.title) : count(ids.length, 'saved item')}</p>`
-    + field('listId', `<div class="group">${choices('Destination', 'listId', options, null,
-      'aria-required="true" aria-describedby="listId-error"')}</div>`, 'Choose a list.'), 'Move'));
+    + `<div class="field" data-field="listId" data-missing="Choose a list."><div class="group">${choices('Destination', 'listId',
+      options, null, 'aria-required="true" aria-describedby="form-error"')}</div></div>`, 'Move'));
 }
 
 function deleteEntries(id) {
@@ -648,7 +648,7 @@ window.notebook = {
       const message = mutationErrors[error] || 'Couldn’t save this change. Try again.';
       const name = mutationErrorFields[error];
       if (form.querySelector(`[data-field="${name}"]`)) showFieldError(form, name, message);
-      else form.querySelector('.sheet-body > .error').textContent = message;
+      else form.querySelector('#form-error').textContent = message;
       return;
     }
     dismissSheet();
@@ -779,7 +779,7 @@ document.addEventListener('submit', event => {
     pendingMutation = data.operation || (data.listId ? 'move' : method);
     form.setAttribute('aria-busy', 'true');
     form.querySelector('[type="submit"]').disabled = true;
-    form.querySelector('.sheet-body > .error').textContent = '';
+    form.querySelector('#form-error').textContent = '';
     Notebook.mutate(method, JSON.stringify(data));
   }
 });

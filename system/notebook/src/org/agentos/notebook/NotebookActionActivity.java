@@ -60,14 +60,21 @@ public final class NotebookActionActivity extends Activity {
             try {
                 var bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), uri),
                         (decoder, info, src) -> decoder.setTargetSampleSize(2));
-                runOnUiThread(() -> image.setImageBitmap(bitmap));
+                showResult(() -> image.setImageBitmap(bitmap));
             } catch (Exception unavailable) {
-                runOnUiThread(() -> {
+                showResult(() -> {
                     title.setText("Screenshot unavailable");
                     source.setVisibility(View.GONE);
                 });
             }
         }, "notebook-preview").start();
+    }
+
+    /** Decoding can outlast the screen; its result is then dropped. */
+    private void showResult(Runnable update) {
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) update.run();
+        });
     }
 
     private static TextView line(Context context, String text, TakuTextStyle style, int color) {
