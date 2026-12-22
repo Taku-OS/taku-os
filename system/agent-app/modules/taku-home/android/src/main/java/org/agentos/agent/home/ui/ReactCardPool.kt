@@ -75,7 +75,7 @@ class ReactCardPool(private val activity: Activity, private val limit: Int = 14)
     return try {
       val surface = surfaces.getOrPut(key) { reactHost.createSurface(activity, component, props).also { it.start() } }
       attached[key] = (attached[key] ?: 0) + 1
-      surface.view?.also { (it.parent as? ViewGroup)?.removeView(it) }
+      surface.view?.also { it.giveUpFocus(); (it.parent as? ViewGroup)?.removeView(it) }
     } catch (e: RuntimeException) {
       Log.e(TAG, "cannot start surface $key", e)
       null
