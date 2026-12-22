@@ -113,6 +113,14 @@ Figma's GLASS effect (frost, refraction, depth, dispersion, light) is reproduced
    rim brightens toward the light.
 5. **Shape.** Everything is clipped to the smoothed outline (below).
 
+**Circular glass controls** (Figma `4137:855` and `4137:864`) use the soft lens with its panel
+glow and continuous rim disabled. `FloatingControlGlass` and `TakuFloatingControl` both use
+`glass.floating-control` for the surface, tint gradient, inner edge, rim colors, width and fade.
+The gradient follows `glass.light-angle` across the circle's diameter. Only the two ends catch
+light. Light mode uses `shadow.base` for contrast against white. Chat reuses its header blur.
+Change the shared tokens and regenerate to adjust all three sizes. Solid controls keep their
+separate light fill in either appearance.
+
 What it cannot do: read another window. Glass in a dialog or sheet window gets its frost from the
 window (`TakuWindows.glass`, `WindowBackdrop`, `<Scrim window />`) and refracts only its own
 window's content. `TakuPopupMenu.show` places the menu in the anchor's own window, over its

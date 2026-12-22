@@ -1,10 +1,10 @@
-import {useState, type ReactNode} from 'react';
+import {useId, useState, type ReactNode} from 'react';
 import {Platform, StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewProps, type ViewStyle} from 'react-native';
 import {requireNativeView} from 'expo';
-import Svg, {Defs, LinearGradient, Path, Stop} from 'react-native-svg';
-import {overColor} from './color';
+import Svg, {Circle, Defs, LinearGradient, Path, Stop} from 'react-native-svg';
+import {overColor, parseColor} from './color';
 import {smoothRectPath} from './smoothCorners';
-import {shape, useTakuTheme, type TakuTheme} from './theme';
+import {shadow, shape, useTakuTheme, type TakuTheme} from './theme';
 
 export {overColor};
 
@@ -139,6 +139,54 @@ function GlassLayer({optics, surface, radius, rim}: GlassLayerProps) {
  * outline, so the glass shows whole and children stay inside.
  */
 const clipRadius = (radius: number) => Math.min(radius, 9999);
+
+// react-native-svg replaces a stop color's alpha with stopOpacity on Android.
+function gradientStop(color: string) {
+  const [red, green, blue, stopOpacity] = parseColor(color);
+  return {stopColor: `rgb(${red}, ${green}, ${blue})`, stopOpacity};
+}
+
+/**
+ * Floating Control / Glass (4137:855, 4137:864). Keep the soft lens, but confine
+ * its light to two fine arcs. The gradient spans the diagonal diameter of the
+ * circle, so both highlights reach their peaks even on the 32 dp control.
+ */
+export function FloatingControlGlass({diameter, backdropBlurred = false}: {diameter: number; backdropBlurred?: boolean}) {
+  const {glass, scheme} = useTakuTheme();
+  const id = useId();
+  const r = diameter / 2;
+  const angle = glass.lightAngle * Math.PI / 180;
+  const x = r * Math.cos(angle), y = r * Math.sin(angle);
+  const axis = {x1: r - x, y1: r + y, x2: r + x, y2: r - y, gradientUnits: 'userSpaceOnUse'} as const;
+  const {surface, tintStart, tintEnd, rimStart, rimEnd, innerEdge, rimWidth: width, rimFade} = glass.floatingControl;
+  const optics = [glass.blur.soft, glass.refraction.soft, glass.depth.soft, glass.dispersion.soft, glass.lightAngle, 0];
+  const near = gradientStop(rimStart), far = gradientStop(rimEnd);
+  return (
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, webBehind, {borderRadius: r}, scheme === 'light' && {boxShadow: shadow.base}]}>
+      {/* Chat's EdgeBlur already frosts the whole header. Avoid recording the list again per button. */}
+      {backdropBlurred ? <View style={[StyleSheet.absoluteFill, {borderRadius: r, backgroundColor: surface}]} />
+        : <GlassLayer optics={optics} surface={surface} radius={r} rim={false} />}
+      <Svg width={diameter} height={diameter}>
+        <Defs>
+          <LinearGradient id={id + '-tint'} {...axis}>
+            <Stop offset="0" {...gradientStop(tintStart)} />
+            <Stop offset="1" {...gradientStop(tintEnd)} />
+          </LinearGradient>
+          <LinearGradient id={id + '-rim'} {...axis}>
+            <Stop offset="0" {...near} />
+            <Stop offset={rimFade} stopColor={near.stopColor} stopOpacity={0} />
+            <Stop offset={1 - rimFade} stopColor={far.stopColor} stopOpacity={0} />
+            <Stop offset="1" {...far} />
+          </LinearGradient>
+        </Defs>
+        {/* On white, a narrow refracted edge separates the highlight from the canvas. */}
+        <Circle cx={r} cy={r} r={r - width} fill="none" stroke={innerEdge} strokeWidth={width} />
+        <Circle cx={r} cy={r} r={r - width / 2} fill={`url(#${id}-tint)`}
+          stroke={`url(#${id}-rim)`} strokeWidth={width} />
+      </Svg>
+    </View>
+  );
+}
 
 export interface GlassSurfaceProps {
   /** Figma glass preset: frost, refraction, depth, dispersion and light. */

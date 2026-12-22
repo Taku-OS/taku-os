@@ -2,7 +2,7 @@
 export * from './theme';
 export {TakuText, type TakuTextProps, type LabelColor} from './Text';
 export {TakuIcon, type TakuIconProps, type IconName} from './Icon';
-export {GlassSurface, FrostedSurface, SmoothSurface, SmoothShape, WindowBlur, overColor, smoothShapeHost, type GlassSurfaceProps, type FrostedSurfaceProps,
+export {FloatingControlGlass, GlassSurface, FrostedSurface, SmoothSurface, SmoothShape, WindowBlur, overColor, smoothShapeHost, type GlassSurfaceProps, type FrostedSurfaceProps,
   type SmoothSurfaceProps, type SmoothShapeProps, type GlassPreset} from './Glass';
 export {smoothCorner, smoothRectPath, type SmoothCorner} from './smoothCorners';
 export {Button, IconButton, FloatingControl, buttonPaint, hitSlopFor, type ButtonProps, type IconButtonProps,

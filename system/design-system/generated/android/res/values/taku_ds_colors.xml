@@ -82,6 +82,12 @@
     <color name="taku_ds_glass_surface">#26FFFFFF</color>
     <color name="taku_ds_glass_rim">#66FFFFFF</color>
     <color name="taku_ds_glass_highlight">#A3FFFFFF</color>
+    <color name="taku_ds_glass_floating_control_surface">#26FFFFFF</color>
+    <color name="taku_ds_glass_floating_control_tint_start">#0D000000</color>
+    <color name="taku_ds_glass_floating_control_tint_end">#03000000</color>
+    <color name="taku_ds_glass_floating_control_rim_start">#FFFFFFFF</color>
+    <color name="taku_ds_glass_floating_control_rim_end">#E6FFFFFF</color>
+    <color name="taku_ds_glass_floating_control_inner_edge">#0F000000</color>
     <color name="taku_ds_palette_neutral_0">#FFFFFFFF</color>
     <color name="taku_ds_palette_neutral_25">#FFFDFDFD</color>
     <color name="taku_ds_palette_neutral_50">#FFF1F1F3</color>
