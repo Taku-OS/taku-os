@@ -369,6 +369,13 @@
         } else button.hidden = true
       }
       const pending = new Set(local)
+      const fill = m => {
+        for (const el of root.querySelectorAll('input,textarea,select,output')) {
+          if (el.type === 'button' || !Object.hasOwn(m.values,el.name)) continue
+          if (el === document.activeElement && m.input) continue
+          say(el,m.values[el.name])
+        }
+      }
       // A component has at most one press of its own; the element's name says which action it is.
       const pressed = e => e.target.localName === 'taku-component' && e.composedPath().some(n => n.matches?.(PRESS)) &&
         e.target.hasAttribute('name') ? {name:e.target.getAttribute('name')} : null
@@ -435,7 +442,6 @@
         const logic = await import('/behavior.js')
         // A suspended local action gets only an isolated state snapshot. Native
         // checks the revision and event ID before committing the result.
-        let executing = false
         let version = action?.version ?? 0
         const snapshotState = () => ({values:structuredClone(fixtureState),version})
         const waiting = new Map()
@@ -447,19 +453,22 @@
         await logic.default(Object.freeze({...api,...isolated,state:{...api.state,
           get:async()=>snapshotState(),
           set:async(values,base)=>{
-            if (!executing || base !== version) throw Error('state conflict')
+            if (base !== version) throw Error('state conflict')
             Object.assign(fixtureState,structuredClone(values))
             version++
             return snapshotState()
           }
         }}))
+        // As on the card, what was saved while attaching reaches the controls and whoever watches the state.
+        if (version !== (action?.version ?? 0)) {
+          fill(snapshotState())
+          for (const fn of changes) await fn(snapshotState())
+        }
         if (action) {
-          executing = true
           await handlers.get(action.event.name)(action.event)
           send({event:'actionResult',ok:true,values:fixtureState})
         }
         return async () => {
-          executing = true
           // Every press reaches its handler and none throws. What a press is worth is not this check's to judge.
           // The second round meets the state the first one left, with the buttons that are enabled in it.
           const off = name => { const all = buttons.filter(b => b.name === name); return all.length && all.every(b => b.matches(':disabled')) }
@@ -640,11 +649,7 @@
           }
           if (m.event === 'due') { deadlines.forEach(fn=>fn(m)); return }
           if (m.event === 'state') {
-            for (const el of root.querySelectorAll('input,textarea,select,output')) {
-              if (el.type === 'button' || !Object.hasOwn(m.values,el.name)) continue
-              if (el === document.activeElement && m.input) continue
-              say(el,m.values[el.name])
-            }
+            fill(m)
             changes.forEach(fn=>fn(m))
             return
           }

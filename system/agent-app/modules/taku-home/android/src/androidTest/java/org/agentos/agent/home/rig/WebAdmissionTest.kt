@@ -181,6 +181,29 @@ class WebAdmissionTest {
     assertTrue(review(data("","<output name=x data-field=/percent>…</output><output name=x data-field=/charging>…</output>")).getBoolean("ok"))
   }
 
+  /** A script may save while it attaches, as on the card. What it saves is shown, and is there for the press that woke it. */
+  @Test fun aSaveWhileAttachingIsKept() {
+    fun saving(attach: String, press: String = "s=await t.state.get();await t.state.set({n:s.values.n+1},s.version)") =
+      counter("$button<output name=n></output><p id=seen>0</p>").put("initial",JSONObject().put("n",0).put("opened",0)).put("script",
+        "export default async function attach(t){let s=await t.state.get();const seen=document.querySelector('#seen');" +
+          "t.state.watch(({values})=>{seen.textContent=values.opened});t.actions.on('go',async()=>{$press});$attach}")
+    val once = "s=await t.state.set({opened:s.values.opened+1},s.version)"
+    assertTrue(review(saving(once)).getBoolean("ok"))
+    assertTrue(review(saving("$once;$once")).getBoolean("ok"))
+    reject(saving("const old=s.version;$once;await t.state.set({opened:9},old)"),"state conflict")
+    reject(saving("await t.state.set({opened:1})"),"state conflict")
+    reject(saving(once,"throw Error('press')"),"连接后检查失败")
+    reject(saving("t.state.watch(({values})=>{if(values.opened)throw Error('watch')});$once"),"行为模块")
+    reject(saving("t.state.watch(()=>document.querySelector('main').append(document.createElement('p')));$once"),"原有结构")
+    // A press of a card that is not on screen runs here, and Home stores the values that come back.
+    val event = JSONObject().put("event","action").put("name","go").put("eventId","e").put("values",JSONObject()).put("at",1)
+    RendererPage(saving(once).put("initial",JSONObject().put("n",3).put("opened",5)).put("localAction",JSONObject().put("event",event).put("version",7))).use { page ->
+      val values = page.hear("actionResult").getJSONObject("values")
+      assertEquals(listOf(4,6),listOf(values.getInt("n"),values.getInt("opened")))
+      assertEquals("6",page.eval("document.querySelector('#seen').textContent"))
+    }
+  }
+
   /**
    * The installed renderer's own page, policy, stylesheets and bootstrap in a WebView of this test, because a draft and
    * a reading of a reply are asked for by Home's jobs alone.
@@ -209,6 +232,7 @@ class WebAdmissionTest {
               request.url.host != "card.invalid" -> null
               path == "index.html" -> own("page",doc,"n").byteInputStream()
               path == "card.css" -> "".byteInputStream()
+              path == "behavior.js" -> doc.optString("script").byteInputStream()
               else -> runCatching { renderer.assets.open(path) }.getOrNull()
             }
             if (bytes == null) asked += request.url.toString()
