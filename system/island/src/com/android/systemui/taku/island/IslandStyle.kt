@@ -51,8 +51,9 @@ internal object IslandStyle {
     /** The publisher's validated `#RRGGBB` card background, or null for the Taku card. */
     fun background(activity: IslandActivity): Int? = activity.backgroundColor
 
-    /** The card fill drawn over the backdrop blur: the background at 92 % (content/900's alpha). */
-    fun cardFill(activity: IslandActivity): Int = background(activity)?.let { (it and 0xffffff) or 0xeb000000.toInt() } ?: CARD
+    /** The call pill lets more of the blurred wallpaper through. Other cards keep content/900. */
+    fun cardFill(activity: IslandActivity): Int = if (activity.nativeLiveCall) 0x99202022.toInt()
+        else background(activity)?.let { (it and 0xffffff) or 0xeb000000.toInt() } ?: CARD
 
     fun opaqueFill(activity: IslandActivity): Int = background(activity) ?: CARD_OPAQUE
 

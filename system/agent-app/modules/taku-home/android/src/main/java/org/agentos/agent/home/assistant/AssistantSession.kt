@@ -780,6 +780,15 @@ class AssistantSession private constructor(private val context: Context, private
     return live.snapshot ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
   }
 
+  internal fun canOpenLiveConversation(sessionId: String) = live.canOpenConversation(sessionId)
+
+  internal suspend fun openLiveConversation(sessionId: String) {
+    val id = live.conversationForOpen(sessionId)
+    context.startActivity(Intent().setClassName(context.packageName, CHAT_ACTIVITY)
+      .putExtra("threadId", id).putExtra("openLive", true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+  }
+
   /** The wake card of [sessionId] folded (or could not be shown): the overlay goes with it. */
   internal fun liveWakeFolded(sessionId: String) {
     if (liveWakeFlow.value != sessionId) return
