@@ -731,3 +731,55 @@ The general contract now lets an unnamed output with a data-field pointer select
 The deployment archive is ~/Repo/live-cards-backup/web-spikes/release-384df349. The replacement backup and local screenshot evidence are in ~/Repo/live-cards-backup/web-spikes/pixel79. Home, Assistant and renderer must be advanced together to use the subsequent binding contract. The phone remains on the verified contrast build.
 
 Verified the rebuilt trio on emulator-5586. feed/describe returned the exact instructions used in the final probe. All ten files passed again, and one mounted example showed 359.66° and native magnetic-source provenance. Home tests had 961 passes and one environmental skip. Both instrumented admission tests passed, including single-source pointers and ambiguous or invalid names. Assistant host checks covered 27 source descriptions.
+
+## Design hand-off, 22 December 2026
+
+### Stage A · visual base, on the Pixel as 191a8eaa
+
+Sized cards (380, 182, 116) use the design system's fonts, tokens and Surface defaults. Large cards follow their content, tiles are square and overflow into large without another model call. Cards saved before sizes keep their stylesheet and are pixel-identical on the Pixel in both modes. Light tokens agree with the library. Three dark ones differ, are listed in `card-renderer/library-tokens.conflicts.json` and wait for a decision. Any new difference fails the build.
+
+### Stage B · library components, release cf04fe2f
+
+`<taku-component type="ID">` draws one library component in a shadow root from one `data` property, set by presentation or behavior, or from a `data` attribute as starting value. Missing or mistyped fields, unknown components, text that does not fit, a reading that never changes and a button without a script action are refused with the reason. Null data shows 暂无数据 in the design's own space. The page pads itself when it holds a component, so a component as wide as the card reaches its edges.
+
+The renderer APK carries the runtime and the catalog (`components.json`), and Home reads the catalog from the installed renderer. A renderer without them leaves cards as HTML and the author prompt unchanged. `feed/describe` returns the catalog as `webComponents`.
+
+A component is offered if `card-renderer/library/check.mjs` finds that everything it shows comes from its data, it needs no picture we cannot supply, it asks for no pixel geometry, and its presses can reach the host. 15 of 81 pass. Ten of these are pills, a size web cards do not have, so five are offered: running counter, activity gauge, gate alert, storage card, storage tile. The catalog lists only fields the component reads.
+
+| Held-out half, 24 requests | Valid | Fast author wins | First true content, median / p90 | Within 2 s | Output tokens per reply |
+|---|---:|---:|---:|---:|---:|
+| ed8e9e41, before the hand-off | 23 | 16 | 1.32 s / – | – | – |
+| 3e0232c3, stage A | 22 | 13 | 1.53 s / 5.4 s | 12 | 471 |
+| cf04fe2f, stage B | 24 | 17 | 1.16 s / 4.9 s | 16 | 420 |
+
+One run each, so a difference of one or two cards is noise. Input tokens are not in the receipts. In that stage B run all 24 cards were free HTML. The author tried the running counter three times, was refused each time (twice for a button without its action, once for missing data) and the other author's HTML was used. In five tuning runs of 24, one accepted card used a component. No request was an update of an existing card, so of the hand-off's four choices only "reuse a component" and "generate" were exercised. Reuse is rare because five components fit few requests, and the author is told not to fill a field just to use one.
+
+The larger gain came from naming the cause of a load failure. Before, the retry only heard that loading failed.
+
+### Building the runtime
+
+The library is third-party source and stays outside the repo. `card-renderer/library/` holds our tools and `runtime.lock.json`: the source hash, the hashes of the three shipped files, and what was left out. `build.sh` ships `out/library/runtime` only if it matches the lock. From a copy installed with `npm ci --ignore-scripts`: `types.cjs`, two `build.mjs` runs (blank and `SAMPLE=1`), `check.mjs`, `catalog.mjs`, `build.mjs` with `OFFER=components.json`, then `verify.py --record`.
+
+Open for the owner: whether CI may fetch the archive from a private release by hash, as runtime assets are. Until then only a machine with the copy builds a renderer with components.
+
+### Fourth review
+
+1. Row grouping: left as is until the owner decides the rule conflict. See stage C.
+2. Race: a layout with `unmet` now waits for the other author.
+3. `pay` is gone from the schema, the prompt and validation.
+4. Prompt changes are measured above. Prompt text was tuned on the tuning half only.
+5. `base-unsized.css` stays. Stamping old rows would change how the owner's cards look, which he ruled out.
+6. The token gate runs only where the library copy exists, because that copy is not in the repo. The shipped CSS is now covered everywhere by the hash lock. `typography.css` is compiled into that CSS and not compared with our text tokens.
+7. Exerciser: no heuristics were added. Components answer through `text` and `problem`, with no case for any of them.
+8. `CONTRACT.md` is updated.
+
+Minor: the capability list still stands in three places, and the `skeleton` status names and the `.65` opacity remain. Stage B cautions: the element's text is its data, so the gate sees it and a changed value changes the review. The element is defined in bootstrap.js, library defaults are only a blanked fallback for artwork, and sources and system actions are still drawn once, by Home. The catalog comes from our own generator, because the library's lists fields a component never reads.
+
+### Stage C · report only
+
+- Rail and pinning: Home has no rail. Ten components that pass are pills and would become usable with one. Pinning needs every card to name its pill, which HTML cards cannot do.
+- Row composition: `rows()` groups neighbours of one size and leaves gaps. The hand-off's `mobileRows` completes rows by moving cards and re-rendering at another size. A component can do that where its family has the size. An HTML card would need a second layout from the author.
+- BotLoading and GlassSweep instead of the capsule's states: BotLoading is a React view, so using it natively means either a renderer page while waiting or a native port, and the second is a re-implementation the hand-off rules out.
+- Press and number motion: components bring their own. HTML cards keep the pressed opacity.
+- Native boundary: Home keeps the frame, sources, consent and system actions. The library draws only inside the card.
+- Hand-off blockers: the switch's Off state and the slider's end state are inferred and unsigned, several figures in fixtures contradict each other, and glass refraction cannot be reproduced in a browser. None affects the five offered components. The counter's resting value is one of its recorded interpretations.
