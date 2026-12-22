@@ -30,8 +30,13 @@ const codeWaitLimit = 120;
  * asks it to act and shows the state it reports. The password is typed into a native field and
  * goes straight to the system gateway. [onSignedIn] runs when this view sees a sign-in complete.
  */
-export function TakuCreditsAccount({onChanged, onSignedIn, fromConnectors = false}: {
+/** Sign out of the Taku account, which the Account page shows in its own group at the bottom. */
+export type TakuSignOutAction = {disabled: boolean; onPress: () => void};
+
+export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnectors = false}: {
   onChanged?: () => void; onSignedIn?: () => void; fromConnectors?: boolean;
+  /** Receives Sign out while signed in (null otherwise); the card then leaves the row to the page. */
+  onSignOut?: (action: TakuSignOutAction | null) => void;
 }) {
   const {accountText: t, t: settingsText, call, toast, system, loadingCredits} = useSettings();
   const overlay = useOverlay();
@@ -188,6 +193,15 @@ export function TakuCreditsAccount({onChanged, onSignedIn, fromConnectors = fals
   });
 
   const signedIn = account?.authState === 'signed_in' || account?.authState === 'refreshing';
+  const signOutNow = useRef(signOut);
+  useEffect(() => { signOutNow.current = signOut; });
+  const reportSignOut = useRef(onSignOut);
+  useEffect(() => { reportSignOut.current = onSignOut; }, [onSignOut]);
+  const signOutDisabled = busy || loadingCredits;
+  useEffect(() => {
+    reportSignOut.current?.(signedIn ? {disabled: signOutDisabled, onPress: () => signOutNow.current()} : null);
+  }, [signedIn, signOutDisabled]);
+  useEffect(() => () => reportSignOut.current?.(null), []);
   const credits = account && latestCredits(account, system?.takuAccount);
   const balance = typeof credits?.creditsBalance === 'number'
     ? t('takuBalance', {balance: credits.creditsBalance.toFixed(2)}) : t(loadingCredits ? 'takuBalanceLoading' : 'takuBalanceUnknown');
@@ -208,7 +222,7 @@ export function TakuCreditsAccount({onChanged, onSignedIn, fromConnectors = fals
         <ListRow type="info" label={t('takuTitle')} value={balance} note={availability}
           noteTone={credits?.transientOffline ? 'destructive' : 'secondary'} />
         <ListRow type="action" label={t('takuRefresh')} disabled={busy || loadingCredits} onPress={() => command('takuAccountRefresh', 'takuRefreshed')} />
-        <ListRow type="destructive" label={t('takuSignOut')} disabled={busy || loadingCredits} onPress={signOut} />
+        {onSignOut ? null : <ListRow type="destructive" label={t('takuSignOut')} disabled={signOutDisabled} onPress={signOut} />}
       </ListGroup>
       {groupNote ?? <Note>{t('takuIntro')}</Note>}
     </View>;

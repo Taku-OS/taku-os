@@ -1,10 +1,10 @@
-import React from 'react';
+import React, {useState} from 'react';
 import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {agyView, type AgyStatus} from '../../model/agyGemini';
 import {AudioKeys, OpenRouterKeys, ProfileName} from '../AccountSettings';
 import {failureText, NotedGroup, Page, useOperation, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {TakuCreditsAccount} from '../TakuCreditsAccount';
+import {TakuCreditsAccount, type TakuSignOutAction} from '../TakuCreditsAccount';
 import {runtimeStatus, type RuntimeList} from '../model';
 
 /**
@@ -20,10 +20,16 @@ export function AccountPage({params}: {params: Record<string, string>}) {
     follow: list => list.runtimes.some(runtime => runtimeStatus(runtime, t).signingIn)});
   const agy = useGatewayRead<AgyStatus>('accounts/agyRead');
   const agySummary = agy.value ? agyView(agy.value) : null;
+  const [signOut, setSignOut] = useState<TakuSignOutAction | null>(null);
 
-  return <Page title={t('accountName')}>
+  // Sign out sits alone at the bottom of the page, away from the account's other rows.
+  const footer = signOut ? <ListGroup>
+    <ListRow type="destructive" label={accountText('takuSignOut')} disabled={signOut.disabled} onPress={signOut.onPress} />
+  </ListGroup> : null;
+  return <Page title={t('accountName')} footer={footer}>
     {voiceFirst ? <AudioKeys /> : null}
-    <TakuCreditsAccount fromConnectors={fromConnectors} onChanged={refreshSystem} onSignedIn={() => { if (fromConnectors) back(); }} />
+    <TakuCreditsAccount fromConnectors={fromConnectors} onChanged={refreshSystem} onSignedIn={() => { if (fromConnectors) back(); }}
+      onSignOut={setSignOut} />
     <ProfileName />
     <NotedGroup title={t('groupRuntimes')} note={t('runtimeChooseInAgent')}>
       {runtimes.value ? runtimes.value.runtimes.filter(runtime => runtime.builtIn !== false || runtime.id === 'codex').map(runtime => {
