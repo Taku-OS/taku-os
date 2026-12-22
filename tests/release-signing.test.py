@@ -506,24 +506,30 @@ class ReleaseSigningTests(unittest.TestCase):
                 ]), 1)
             self.assertIn("differs from " + vendor_store, stderr.getvalue())
 
-            # A release certificate with an invalid Base64 character fails --verify-only; recovery's
-            # BoringSSL cannot load it although a lenient decoder still yields the release digest.
+            # A release certificate with an invalid Base64 character or an indented BEGIN marker fails
+            # --verify-only: recovery's BoringSSL cannot load it, although a lenient parser still yields
+            # the release digest.
             corrupted = release_pem.replace("\n", "\n!", 1)
             self.assertEqual(hashlib.sha256(ssl.PEM_cert_to_DER_cert(corrupted)).hexdigest(), certs["releasekey"])
-            corrupted_store = _otacerts(("releasekey.x509.pem", corrupted))
-            corrupted_boot = _boot_image(("vendor_ramdisk00", "", _ramdisk(corrupted_store)))
-            write_signed(corrupted_boot, corrupted_store)
-            with zipfile.ZipFile(images, "w") as archive:
-                archive.writestr("vbmeta.img", vbmeta_img)
-                archive.writestr("boot.img", boot_img)
-                archive.writestr("vendor_boot.img", corrupted_boot)
-            stderr = io.StringIO()
-            with mock.patch.dict(os.environ, env_patch), mock.patch.object(sys, "stderr", stderr):
-                self.assertEqual(SIGN.main([
-                    "--verify-only", "--target-files", str(unsigned), "--keys", str(keys),
-                    "--source-root", str(source), "--output", str(out_dir),
-                ]), 1)
-            self.assertIn("not strict Base64", stderr.getvalue())
+            for certificate, message in (
+                (corrupted, "not strict Base64"),
+                (" " + release_pem, "each marker alone on its line"),
+            ):
+                invalid_store = _otacerts(("releasekey.x509.pem", certificate))
+                invalid_boot = _boot_image(("vendor_ramdisk00", "", _ramdisk(invalid_store)))
+                write_signed(invalid_boot, invalid_store)
+                with zipfile.ZipFile(images, "w") as archive:
+                    archive.writestr("vbmeta.img", vbmeta_img)
+                    archive.writestr("boot.img", boot_img)
+                    archive.writestr("vendor_boot.img", invalid_boot)
+                stderr = io.StringIO()
+                with self.subTest(message=message), mock.patch.dict(os.environ, env_patch), \
+                        mock.patch.object(sys, "stderr", stderr):
+                    self.assertEqual(SIGN.main([
+                        "--verify-only", "--target-files", str(unsigned), "--keys", str(keys),
+                        "--source-root", str(source), "--output", str(out_dir),
+                    ]), 1)
+                    self.assertIn(message, stderr.getvalue())
             write_signed()
             with zipfile.ZipFile(images, "w") as archive:
                 archive.writestr("vbmeta.img", vbmeta_img)
@@ -840,7 +846,36 @@ class RecoveryTrustStoreTests(unittest.TestCase):
                 with self.assertRaisesRegex(SIGN.SigningError, "invalid PEM certificate releasekey.x509.pem"):
                     self.stores(self.target({SIGN.SYSTEM_OTACERTS: self.good,
                                              VENDOR_STORE: _otacerts(("releasekey.x509.pem", certificate))}))
-        self.assertEqual(SIGN.certificate_sha256(RELEASE_PEM.replace("\n", "\r\n")), RELEASE_SHA)
+
+    def test_certificate_markers_must_be_alone_on_their_lines(self) -> None:
+        begin, end = SIGN.PEM_CERTIFICATE_BEGIN, SIGN.PEM_CERTIFICATE_END
+        for blank in (" ", "\t"):
+            for certificate in (
+                RELEASE_PEM.replace(begin, blank + begin),
+                RELEASE_PEM.replace(begin, begin + blank),
+                RELEASE_PEM.replace(end, blank + end),
+                RELEASE_PEM.replace(end, end + blank),
+                blank + "\n" + RELEASE_PEM,
+                RELEASE_PEM + blank + "\n",
+                RELEASE_PEM + blank,
+            ):
+                for text in (certificate, certificate.replace("\n", "\r\n")):
+                    with self.subTest(certificate=text):
+                        with self.assertRaisesRegex(SIGN.SigningError, "exactly one CERTIFICATE block"):
+                            SIGN.certificate_der(text)
+        with self.assertRaisesRegex(SIGN.SigningError, "exactly one CERTIFICATE block"):
+            SIGN.certificate_der("\r" + RELEASE_PEM)
+        for text in (RELEASE_PEM, RELEASE_PEM.rstrip("\n"), "\n" + RELEASE_PEM + "\n"):
+            for certificate in (text, text.replace("\n", "\r\n")):
+                with self.subTest(certificate=certificate):
+                    self.assertEqual(SIGN.certificate_sha256(certificate), RELEASE_SHA)
+
+    def test_certificate_base64_must_be_canonical(self) -> None:
+        # RELEASE_PEM ends in "aDg=": one padding character, two unused bits that must be zero.
+        for tail in ("aDg==", "aDg===", "aDh="):
+            with self.subTest(tail=tail):
+                with self.assertRaisesRegex(SIGN.SigningError, "not strict Base64"):
+                    SIGN.certificate_der(RELEASE_PEM.replace("aDg=\n", tail + "\n"))
 
     def test_vendor_boot_without_a_trust_store_is_refused(self) -> None:
         for extra in ({"VENDOR_BOOT/RAMDISK/init": b"init"}, {"IMAGES/vendor_boot.img": b"image"}):

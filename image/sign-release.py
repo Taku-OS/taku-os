@@ -258,16 +258,22 @@ def certificate_der(pem: str) -> bytes:
     and non-certificate DER. ssl.PEM_cert_to_DER_cert skips invalid Base64 characters and never
     parses the DER, so a store recovery cannot load would still yield a matching digest.
     """
-    lines = [line.removesuffix("\r") for line in pem.strip().split("\n")]
-    require(pem.count(PEM_CERTIFICATE_BEGIN) == 1 and pem.count(PEM_CERTIFICATE_END) == 1 and len(lines) >= 3
-            and lines[0] == PEM_CERTIFICATE_BEGIN and lines[-1] == PEM_CERTIFICATE_END,
-            "PEM must be exactly one CERTIFICATE block with only whitespace around it")
-    body = lines[1:-1]
-    require(all(body), "PEM certificate body has an empty line")
+    # OpenSSL and BoringSSL only recognise a marker that starts its line, so no line may be stripped of blanks.
+    lines = [line.removesuffix("\r") for line in pem.split("\n")]
+    require(lines.count(PEM_CERTIFICATE_BEGIN) == 1 and lines.count(PEM_CERTIFICATE_END) == 1,
+            "PEM must be exactly one CERTIFICATE block with each marker alone on its line")
+    begin, end = lines.index(PEM_CERTIFICATE_BEGIN), lines.index(PEM_CERTIFICATE_END)
+    require(not any(lines[:begin] + lines[end + 1:]),
+            "PEM must be exactly one CERTIFICATE block with only empty lines around it")
+    body = lines[begin + 1:end]
+    require(body and all(body), "PEM certificate body is empty or has an empty line")
+    encoded = "".join(body)
     try:
-        der = base64.b64decode("".join(body), validate=True)
+        der = base64.b64decode(encoded, validate=True)
     except (binascii.Error, ValueError) as error:
         raise SigningError(f"PEM certificate body is not strict Base64: {error}") from error
+    # validate=True accepts non-zero trailing bits, and on Python 3.9 also excess padding.
+    require(base64.b64encode(der).decode("ascii") == encoded, "PEM certificate body is not strict Base64: not canonical")
     try:
         check_x509_structure(der)
     except SigningError as error:
