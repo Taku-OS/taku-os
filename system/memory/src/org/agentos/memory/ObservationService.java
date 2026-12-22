@@ -24,10 +24,16 @@ public final class ObservationService extends AccessibilityService {
   try{surfaces.connect();}catch(Exception unavailable){connected=false;}
  }
  /** A proactive reminder as a system-display hint; false when the display is not connected (the caller posts a notification). */
- static boolean nudge(String id,String title,String body){
+ static boolean nudge(ProactiveNotice.Display display,String title,String body){
   ObservationService s=current;if(s==null||!s.connected)return false;
-  s.main.post(()->{try{s.surfaces.publish(SurfaceSpec.hint(id,1,title,body,new SurfaceSpec.Action("open",s.getString(R.string.nudge_open),true)).withTtlMs(600000));}catch(Exception ignored){}});
-  return true;
+  return s.main.post(()->{
+   var open=new SurfaceSpec.Action("open",display.context().getString(R.string.nudge_open),true);
+   var hint=SurfaceSpec.hint("nudge-"+display.id(),1,title,body,open).withTtlMs(600000);
+   display.publish(s.main::post,()->{
+    if(current!=s || !s.connected)return;
+    try{s.surfaces.publish(hint);}catch(Exception unavailable){s.store.failed("Reminder hint",unavailable);}
+   });
+  });
  }
  void openSuggestions(){try{startActivity(new android.content.Intent(this,MemoryActivity.class).putExtra("tab","suggestions").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK|android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP));}catch(Exception ignored){}}
  static void policyChanged(){ObservationService s=current;if(s!=null)s.main.post(()->{if(s.pending!=null)s.main.removeCallbacks(s.pending);s.withdrawAll();});}
@@ -42,6 +48,9 @@ public final class ObservationService extends AccessibilityService {
  }
  /** Notifications from user-selected apps: title and text only, skipping ongoing, secret and one-time-code ones. */
  void notification(String pkg,AccessibilityEvent e){
+  // The accessibility mirror has no notification key. Let the listener own the
+  // capture for every observed app so removal and replacement stay attributable.
+  if(NotificationTap.ownsNotifications())return;
   if(android.util.Log.isLoggable("TakuMemory",android.util.Log.DEBUG))android.util.Log.d("TakuMemory","Notification event "+pkg+" observing="+store.observing(pkg)+" data="+(e.getParcelableData()==null?"null":e.getParcelableData().getClass().getSimpleName())+" text="+e.getText().size());
   if(current!=this||!store.observing(pkg)||pkg.equals(getPackageName())||pkg.equals("org.agentos.assistant")||!getSystemService(UserManager.class).isUserUnlocked())return;
   if(!(e.getParcelableData() instanceof android.app.Notification))return;android.app.Notification n=(android.app.Notification)e.getParcelableData();

@@ -1006,6 +1006,7 @@ public final class StoreTests extends Instrumentation {
    reminderLockOrder(s);
    immediateRecall(s);
    schedules(s);
+   new NotificationCaptureTests(this,s).run();
    out.putString("result",new JSONObject().put("suite","immediate").put("checks",checks).put("passed",true).toString());
    finish(-1,out);
    return;

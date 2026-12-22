@@ -28,6 +28,12 @@ Consumers can observe decision changes and revalidate a stable decision ID and c
 
 On a disposable emulator with the default deny policy and an ungranted fixture app, install Memory, Assistant and the test APK and start the Broker. Run `python3 system/memory/tests/test-invitation-access.py --serial emulator-5594` with the actual serial. The test temporarily selects the stock messaging app, checks all four trusted invitation methods before and after granting ordinary Memory read/write access, then restores the fixture settings.
 
+### Message reminders from notifications
+
+Ordinary reminders track the Android notification version even for apps outside invitation comparison. Removal or replacement cancels queued work. A repeated receipt for the same version lets the original job resume once. A missing plan, a changed comparison model or expiry of a replay marker does not cancel an ordinary reminder. Revoking source access invalidates existing work permanently. System hints, Android notifications and Home writes recheck eligibility at publication and request withdrawal if cancellation races a write.
+
+On an isolated emulator without the full Home app, build with `bash system/memory/build.sh` and `bash system/memory/build-tests.sh`, install the matching Memory APK and run `bash system/memory/tests/notification-delivery/run.sh emulator-5594`. The fixture occupies the Home provider authority. It controls the timing of fixed and generated card writes to verify cancellation and late acknowledgements.
+
 ### Current facts, history and cross-source forgetting
 
 Search defaults to `view=current`. For previous values, cancellations or changes, the model can request `view=history` on `memory_search`. Date limits still refer to capture time. Neither view expands access. See the [on-device commands](../assistant/assets/skills/taku-open-access/references/assistant.md).

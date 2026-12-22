@@ -229,6 +229,12 @@ final class MemoryStore extends SQLiteOpenHelper {
    default:throw new IllegalArgumentException("Unknown memory query: "+method);
   }
  }
+ // Live prompts never survive a process restart. Dropping a source token
+ // makes revocation permanent even if the user immediately grants access again.
+ private final Map<String,Object> reminderGrants=new HashMap<>();
+ synchronized Object reminderGrant(String source){
+  return reminderGrants.computeIfAbsent(source,key->new Object());
+ }
  synchronized JSONObject configure(JSONObject input)throws Exception{
   SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn(),chatsWere=chatsOn();lastPrune=0;   // Retention may have changed: prune before the next search.
   for(String key:new String[]{"enabled","takuChats","analysisEnabled","queryEnabled","proactive","nudges","feedCards","feedDescribe"})if(input.has(key))e.putBoolean(key,input.getBoolean(key));
@@ -248,7 +254,10 @@ final class MemoryStore extends SQLiteOpenHelper {
   for(String key:List.of("queryEnabled","agentProfile","agentBoard"))
    if(input.has(key) && !input.getBoolean(key) && prefs.getBoolean(key,!key.equals("queryEnabled"))) withdrewRead=true;
   if(revoke)e.putLong("analysisGeneration",prefs.getLong("analysisGeneration",0)+1);
-  e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
+  e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));
+  if(!Proactive.enabled(this))reminderGrants.clear();
+  else reminderGrants.keySet().removeIf(source->!observing(source));
+  if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
   if(input.has("queryEnabled") && !input.getBoolean("queryEnabled")) explicit.revokeAll();
   if(withdrewRead)markRevoked();
   if(input.has("retentionDays"))decisions.signal();
@@ -314,7 +323,10 @@ final class MemoryStore extends SQLiteOpenHelper {
   return out;
  }
  Set<String> pairs(SQLiteDatabase d,String ck){Set<String> p=pairCache.get(ck);if(p!=null)return p;p=new HashSet<>();try(Cursor c=d.rawQuery("SELECT k FROM line_pairs WHERE ck=?",new String[]{ck})){while(c.moveToNext())p.add(c.getString(0));}pairCache.put(ck,p);return p;}
- synchronized JSONObject ingest(String source,String page,String title,String body,long generation)throws Exception{
+ JSONObject ingest(String source,String page,String title,String body,long generation)throws Exception{
+  return ingest(source,page,title,body,generation,null);
+ }
+ synchronized JSONObject ingest(String source,String page,String title,String body,long generation,InvitationConflicts.Ticket ticket)throws Exception{
   if(!observing(source)||generation!=prefs.getLong("generation",0))return null;
   boolean note=page.equals("notification");
   body=bounded(body.replaceAll("[ \\t]+"," ").trim(),8000);if(body.length()<(note?8:16))return null;
@@ -329,7 +341,14 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(body.length()<(note?8:16))return null;
   SQLiteDatabase d=getWritableDatabase();String hash=digest(source+"\n"+body);
   try(Cursor c=d.rawQuery("SELECT 1 FROM forgotten WHERE digest=?",new String[]{hash})){if(c.moveToFirst())return null;}
-  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE digest=?",new String[]{hash})){if(c.moveToFirst())return null;}
+  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE digest=?",new String[]{hash})){
+   if(c.moveToFirst()){
+    String existing=c.getString(0);
+    if(note && ticket!=null && ticket.attach(existing,false))
+     Proactive.captured(context,this,source,title,body,now(),existing,ticket);
+    return null;
+   }
+  }
   title=bounded(title,100);String[] lines=body.split("\n",-1);
   // Incremental storage: compare recent pages with the same title; save only new lines, excluding previously seen (previous,current) line pairs.
   ArrayDeque<String[]> recent=recent(d,source,title);String ck=Delta.key(source+"\n"+title+"\n"+lines[0]);Set<String> seen=pairs(d,ck);Set<String> before=new HashSet<>(seen);
@@ -349,8 +368,11 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(r.fresh.isEmpty())return null;   // Every page line is already stored.
   embedLater(id,Recall.evidenceText(title,r.head,r.show),now);changed();requestAnalysis();
   // Proactive speech defaults off and currently uses only notifications with one clear sender. Multi-person page captures caused replay false positives.
-  // Invitation checks only expose read-only decisions. This remains the one reminder producer.
-  if(note)Proactive.captured(context,this,source,title,body,now());
+  // A keyless accessibility observation may be stored but cannot track Android removal.
+  if(note && ticket!=null){
+   ticket.attach(id,true);
+   Proactive.captured(context,this,source,title,body,now(),id,ticket);
+  }
   return read(id,false);
  }
  /** Check hand-offs and classify short messages outside the SQLite monitor. */
@@ -760,6 +782,12 @@ final class MemoryStore extends SQLiteOpenHelper {
  synchronized long saveNudge(String kind,String title,String body,String anchor,long at){return saveNudge(kind,title,body,anchor,"",at);}
  synchronized long saveNudge(String kind,String title,String body,String anchor,String context,long at){ContentValues v=new ContentValues();v.put("at",at);v.put("kind",kind);v.put("title",bounded(title,120));v.put("body",bounded(body,1200));v.put("anchor",bounded(anchor,120));v.put("context",bounded(context==null?"":context,4000));long id=getWritableDatabase().insert("nudges",null,v);getWritableDatabase().execSQL("DELETE FROM nudges WHERE at<?",new Object[]{at-30L*86400000L});if(id!=-1)nudgeSaved(at,bounded(body,1200));changed();return id;}
  /** The home-feed card a reminder was published as; `nudge` returns it with the reminder. */
+ synchronized void discardNudge(long id){
+  if(getWritableDatabase().delete("nudges","id=?",new String[]{Long.toString(id)})!=0){
+   reminders.lines=null;
+   changed();
+  }
+ }
  synchronized void nudgeCard(long id,String card){getWritableDatabase().execSQL("UPDATE nudges SET card=? WHERE id=?",new Object[]{card,id});}
  synchronized JSONArray nudges(long since,int limit)throws Exception{JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT id,at,kind,title,body,anchor,task,card,feedback FROM nudges WHERE at>=? ORDER BY at DESC LIMIT ?",new String[]{""+since,""+limit})){while(c.moveToNext()){JSONArray f=FeedFeedback.parse(c.getString(8));a.put(new JSONObject().put("id",c.getLong(0)).put("at",c.getLong(1)).put("kind",c.getString(2)).put("title",c.getString(3)).put("body",c.getString(4)).put("anchor",c.getString(5)).put("task",c.getString(6)).put("card",c.getString(7)).put("feedback",f).put("reactions",new JSONArray(FeedFeedback.reactions(f))));}}return a;}
  /** Reminders since then that have a home feed card: {id, card, feedback}, for reading the user's reactions back. */
@@ -841,21 +869,74 @@ final class MemoryStore extends SQLiteOpenHelper {
  // Organization jobs: token plus readback; model requests go only through Assistant Broker.
  synchronized String kvGet(String k,String def){try(Cursor c=getReadableDatabase().rawQuery("SELECT v FROM kv WHERE k=?",new String[]{k})){return c.moveToFirst()?c.getString(0):def;}}
  synchronized void kvSet(String k,String v){getWritableDatabase().execSQL("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)",new Object[]{k,v});}
- JSONObject generate(String kind,String input)throws Exception{
-  String token=UUID.randomUUID().toString();
-  synchronized(this){getWritableDatabase().execSQL("DELETE FROM gen_jobs WHERE created<?",new Object[]{System.currentTimeMillis()-86400000L});ContentValues v=new ContentValues();v.put("token",token);v.put("kind",kind);v.put("input",input);v.put("created",System.currentTimeMillis());v.put("state","queued");getWritableDatabase().insertOrThrow("gen_jobs",null,v);}
-  BrokerClient.call("generate",new JSONObject().put("token",token).put("kind",kind));
-  long deadline=android.os.SystemClock.elapsedRealtime()+8*60000L;   // Simulated clocks can jump; use elapsed boot time for timeouts.
-  while(android.os.SystemClock.elapsedRealtime()<deadline){
-   Thread.sleep(800);String st,res;
-   synchronized(this){try(Cursor c=getReadableDatabase().rawQuery("SELECT state,result FROM gen_jobs WHERE token=?",new String[]{token})){if(!c.moveToFirst())throw new IllegalStateException(context.getString(R.string.error_organize_batch_lost));st=c.getString(0);res=c.getString(1);}}
-   if(st.equals("done")){synchronized(this){getWritableDatabase().execSQL("DELETE FROM gen_jobs WHERE token=?",new Object[]{token});}JSONObject r=new JSONObject(res);if(!r.optBoolean("ok"))throw new IllegalStateException(r.optString("message",context.getString(R.string.error_organize_failed)));return r;}
-  }
-  synchronized(this){getWritableDatabase().execSQL("DELETE FROM gen_jobs WHERE token=?",new Object[]{token});}
-  throw new IllegalStateException(context.getString(R.string.error_organize_timeout));
+ // A message prompt belongs to its live capture. Never persist it in the generic
+ // job queue or let a restarted process send it without the originating permission.
+ private record PendingPrompt(Proactive.Capture capture,String input){}
+ private final Map<String,PendingPrompt> livePrompts=new HashMap<>();
+ JSONObject generate(String kind,String input)throws Exception{return generate(kind,input,null);}
+ JSONObject generate(String kind,String input,Proactive.Capture capture)throws Exception{
+  String token=queueGeneration(kind,input,capture);
+  try{
+   BrokerClient.call("generate",new JSONObject().put("token",token).put("kind",kind));
+   long deadline=android.os.SystemClock.elapsedRealtime()+8*60000L;
+   while(android.os.SystemClock.elapsedRealtime()<deadline){
+    Thread.sleep(800);
+    synchronized(this){
+     if(capture!=null&&!capture.current(this))throw new java.util.concurrent.CancellationException();
+     try(Cursor c=getReadableDatabase().rawQuery("SELECT state,result FROM gen_jobs WHERE token=?",new String[]{token})){
+      if(!c.moveToFirst())throw new IllegalStateException(context.getString(R.string.error_organize_batch_lost));
+      if(!"done".equals(c.getString(0)))continue;
+      JSONObject r=new JSONObject(c.getString(1));
+      if(!r.optBoolean("ok"))throw new IllegalStateException(r.optString("message",context.getString(R.string.error_organize_failed)));
+      return r;
+     }
+    }
+   }
+   throw new IllegalStateException(context.getString(R.string.error_organize_timeout));
+  }finally{finishGeneration(token);}
  }
- synchronized JSONObject jobInput(String token)throws Exception{
-  try(Cursor c=getReadableDatabase().rawQuery("SELECT kind,input,state FROM gen_jobs WHERE token=?",new String[]{token})){if(!c.moveToFirst()||!(c.getString(2).equals("queued")||c.getString(2).equals("running")))throw new IllegalStateException(context.getString(R.string.error_organize_batch_expired));getWritableDatabase().execSQL("UPDATE gen_jobs SET state='running' WHERE token=?",new Object[]{token});return new JSONObject().put("kind",c.getString(0)).put("input",c.getString(1)).put("model",organizeModel());}
+ synchronized String queueGeneration(String kind,String input,Proactive.Capture capture){
+  if(capture!=null&&!capture.current(this))throw new java.util.concurrent.CancellationException();
+  String token=UUID.randomUUID().toString();
+  var db=getWritableDatabase();
+  db.execSQL("DELETE FROM gen_jobs WHERE created<?",new Object[]{System.currentTimeMillis()-86400000L});
+  ContentValues v=new ContentValues();
+  v.put("token",token);v.put("kind",kind);v.put("input",capture==null?input:"");
+  v.put("created",System.currentTimeMillis());v.put("state","queued");
+  db.insertOrThrow("gen_jobs",null,v);
+  if(capture!=null)livePrompts.put(token,new PendingPrompt(capture,input));
+  return token;
+ }
+ synchronized void finishGeneration(String token){
+  livePrompts.remove(token);
+  getWritableDatabase().delete("gen_jobs","token=?",new String[]{token});
+ }
+ JSONObject jobInput(String token)throws Exception{
+  // A receipt is resolved under the store lock. Never hold it while waiting.
+  while(true){
+   java.util.concurrent.CompletableFuture<InvitationConflicts.Route> receipt;
+   synchronized(this){
+    PendingPrompt prompt=livePrompts.get(token);
+    receipt=prompt==null?null:prompt.capture.pendingReceipt();
+    if(receipt==null)return readJobInput(token);
+   }
+   receipt.get();
+  }
+ }
+ private JSONObject readJobInput(String token)throws Exception{
+  try(Cursor c=getReadableDatabase().rawQuery("SELECT kind,input,state FROM gen_jobs WHERE token=?",new String[]{token})){
+   if(!c.moveToFirst()||!(c.getString(2).equals("queued")||c.getString(2).equals("running")))
+    throw new IllegalStateException(context.getString(R.string.error_organize_batch_expired));
+   String input=c.getString(1);
+   var pending=livePrompts.get(token);
+   if(pending!=null){
+    if(!pending.capture.current(this))throw new java.util.concurrent.CancellationException();
+    input=pending.input;
+   }else if(input.isEmpty() && ("nudge".equals(c.getString(0))||"check".equals(c.getString(0))))
+    throw new IllegalStateException(context.getString(R.string.error_organize_batch_expired));
+   getWritableDatabase().execSQL("UPDATE gen_jobs SET state='running' WHERE token=?",new Object[]{token});
+   return new JSONObject().put("kind",c.getString(0)).put("input",input).put("model",organizeModel());
+  }
  }
  synchronized void jobResult(String token,JSONObject result){getWritableDatabase().execSQL("UPDATE gen_jobs SET state='done',result=? WHERE token=? AND state IN ('queued','running')",new Object[]{result.toString(),token});}
  /** "" recommended models per task, "system" the Taku AI text model, or a model id. */
