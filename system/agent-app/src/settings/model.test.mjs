@@ -2,12 +2,49 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
-  bindingView, callReason, callSections, compatible, directCredential, groupName, initials, limitWindows, modelName, move,
+  bindingView, callReason, callSections, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
   officialPage, readingLanguages, runtimeDownload, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
 const zh = settingsTextFor('zh');
+
+test('Credits: a restored session with no balance loads once across page changes and polls', async () => {
+  const check = createCreditsRefresh();
+  const empty = {authState: 'signed_in', relayGeneration: 'one', creditsBalance: null, creditsUpdatedAt: 0};
+  let calls = 0;
+  const load = async () => { calls++; };
+  const request = check(empty, 1000, load);
+  check(empty, 70_000, load);
+  await request;
+  check(empty, 4000, load);
+  assert.equal(calls, 1);
+  const zero = {...empty, creditsBalance: 0, creditsUpdatedAt: 5000};
+  assert.equal(latestCredits(empty, zero).creditsBalance, 0);
+  assert.equal(latestCredits(zero, empty).creditsBalance, 0);
+  check(zero, 304_999, load);
+  assert.equal(calls, 1);
+  await check(zero, 305_000, load);
+  assert.equal(calls, 2);
+});
+
+test('Credits: an offline retry is throttled per session, with no balance carried to another sign-in', async () => {
+  const check = createCreditsRefresh();
+  const first = {authState: 'signed_in', relayGeneration: 'one', creditsBalance: 42, creditsUpdatedAt: 1};
+  const second = {authState: 'signed_in', relayGeneration: 'two', creditsBalance: null};
+  let calls = 0;
+  const load = async () => { calls++; };
+  for (const authState of ['signed_out', 'expired', 'locked_boot', 'refreshing', 'oauth_pending']) {
+    await check({...first, authState}, 500_000, load);
+  }
+  await assert.rejects(check(first, 500_000, async () => { throw new Error('offline'); }), /offline/);
+  await check(first, 503_000, load);
+  assert.equal(calls, 0);
+  await check(first, 560_000, load);
+  await check(second, 560_001, load);
+  assert.equal(calls, 2);
+  assert.equal(latestCredits(second, first).creditsBalance, null);
+});
 
 test('rate-limit windows are named by their length, never primary or secondary', () => {
   const windows = limitWindows([

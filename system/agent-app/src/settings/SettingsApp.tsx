@@ -11,7 +11,7 @@ import {settingsTextFor} from '../i18n/settings';
 import {useTakuFonts} from '../theme/useTakuFonts';
 import type {DeviceGateway} from '../native/deviceSettings';
 import {OverlayHost, SettingsContext, ToastHost, type Gateway, type PageRef, type SettingsContextValue, type ToastAction} from './kit';
-import type {SystemAiState} from './model';
+import {createCreditsRefresh, type SystemAiState} from './model';
 import {HomePage} from './pages/HomePage';
 import {AccountPage} from './pages/AccountPage';
 import {RuntimePage} from './pages/RuntimePage';
@@ -92,6 +92,8 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
   const [scrollMemory] = useState(() => new Map<number, number | 'end'>(offsets));
   const [system, setSystem] = useState<SystemAiState | null>(null);
   const [systemFailed, setSystemFailed] = useState(false);
+  const [refreshCredits] = useState(createCreditsRefresh);
+  const [loadingCredits, setLoadingCredits] = useState(false);
   const [toastState, setToastState] = useState<{message: string; tone: ToastTone; action?: ToastAction; id: number} | null>(null);
   const reading = useRef(false);
   const foreground = useRef(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
@@ -126,6 +128,25 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
   }, [toastState]);
 
   const top = stack[stack.length - 1];
+  useEffect(() => {
+    if (preview || !focused || !foreground.current || (top.name !== 'account' && top.name !== 'usage')) return;
+    // Re-read the current native account after the request, even on failure (offline indicator).
+    // Keep the last known balance visible and leave manual retries available.
+    void refreshCredits(system?.takuAccount, Date.now(), async () => {
+      setLoadingCredits(true);
+      try {
+        await call('takuAccountRefresh');
+      } catch {
+        // Automatic checks are silent. An explicit refresh reports its error on the account page.
+      } finally {
+        if (mounted.current) {
+          setLoadingCredits(false);
+          refreshSystem();
+        }
+      }
+    });
+  }, [call, focused, preview, refreshCredits, refreshSystem, system, top.name]);
+
   const back = useCallback(() => {
     if (stack.length > 1) { setStack(stack.slice(0, -1)); return; }
     onExit(top);
@@ -138,7 +159,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
   }, [back, focused]);
 
   const value = useMemo<SettingsContextValue>(() => ({
-    language, t, accountText, call, device, permissions, system, systemFailed, refreshSystem, preview, back,
+    language, t, accountText, call, device, permissions, system, systemFailed, refreshSystem, loadingCredits, preview, back,
     route: path => route(path, {stack, offsets: new Map(scrollMemory)}),
     depth: stack.length - 1, scrollMemory,
     push: page => setStack(current => {
@@ -147,7 +168,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
       return [...current, page];
     }),
     toast: (message, tone = 'success', action) => setToastState({message, tone, action, id: Date.now()}),
-  }), [accountText, back, call, device, language, permissions, preview, refreshSystem, route, scrollMemory, stack, system, systemFailed, t]);
+  }), [accountText, back, call, device, language, loadingCredits, permissions, preview, refreshSystem, route, scrollMemory, stack, system, systemFailed, t]);
 
   const Current = pages[top.name] ?? HomePage;
   const ready = (fonts || fontError) && (system || systemFailed);

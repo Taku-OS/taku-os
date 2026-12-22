@@ -5,16 +5,12 @@ import {holdSecureScreen} from '../native/agent';
 import type {SecretFieldHandle} from '../native/SecretField';
 import type {AccountTextKey} from '../i18n/accounts';
 import {accountFailure} from './accountErrors';
+import {latestCredits, type TakuAccountSummary} from './model';
 import {confirm, FormCard, Note, SecretInput, useOverlay, useSettings} from './kit';
 import {codeStillFresh, emailCodeWorking, resendSeconds as secondsUntil, type TakuEmailCode} from './takuEmailCode';
 
 /** `takuAccountRead`: the sanitized `taku_account_state` from TakuAuthManager. */
-export type TakuAccountState = {
-  authState: 'locked_boot' | 'signed_out' | 'oauth_pending' | 'signed_in' | 'refreshing' | 'expired' | string;
-  email?: string | null;
-  providerRegistered?: boolean;
-  transientOffline?: boolean;
-  creditsBalance?: number | null;
+export type TakuAccountState = TakuAccountSummary & {
   /** The emailed-code sign-in in progress, if any (not in the Settings projection). */
   emailCode?: TakuEmailCode | null;
 };
@@ -37,7 +33,7 @@ const codeWaitLimit = 120;
 export function TakuCreditsAccount({onChanged, onSignedIn, fromConnectors = false}: {
   onChanged?: () => void; onSignedIn?: () => void; fromConnectors?: boolean;
 }) {
-  const {accountText: t, t: settingsText, call, toast} = useSettings();
+  const {accountText: t, t: settingsText, call, toast, system, loadingCredits} = useSettings();
   const overlay = useOverlay();
   const [account, setAccount] = useState<TakuAccountState | null>(null);
   const [unavailable, setUnavailable] = useState(false);
@@ -129,6 +125,7 @@ export function TakuCreditsAccount({onChanged, onSignedIn, fromConnectors = fals
   const command = (action: 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountClearExpired', done?: AccountTextKey) =>
     void work(async () => {
       show(await call<TakuAccountState>(action, action === 'takuAccountGoogle' && fromConnectors ? {fromConnectors} : {}));
+      if (action === 'takuAccountRefresh') changed.current?.();
       if (done && mounted.current) toast(t(done));
     });
   const signIn = () => {
@@ -191,10 +188,11 @@ export function TakuCreditsAccount({onChanged, onSignedIn, fromConnectors = fals
   });
 
   const signedIn = account?.authState === 'signed_in' || account?.authState === 'refreshing';
-  const balance = typeof account?.creditsBalance === 'number'
-    ? t('takuBalance', {balance: account.creditsBalance.toFixed(2)}) : t('takuBalanceUnknown');
-  const availability = !account ? undefined : account.transientOffline ? t('takuOffline')
-    : account.providerRegistered ? t('takuAvailable') : t('takuConnecting');
+  const credits = account && latestCredits(account, system?.takuAccount);
+  const balance = typeof credits?.creditsBalance === 'number'
+    ? t('takuBalance', {balance: credits.creditsBalance.toFixed(2)}) : t(loadingCredits ? 'takuBalanceLoading' : 'takuBalanceUnknown');
+  const availability = !credits ? undefined : credits.transientOffline ? t('takuOffline')
+    : credits.providerRegistered ? t('takuAvailable') : t('takuConnecting');
   const errorLine = error ? <TakuText variant="caption/12-compact" color="destructive" accessibilityLiveRegion="polite">{error}</TakuText> : null;
   const groupNote = error ? <Note tone="destructive">{error}</Note> : null;
 
@@ -208,9 +206,9 @@ export function TakuCreditsAccount({onChanged, onSignedIn, fromConnectors = fals
       <ListGroup title={t('takuAccountTitle')}>
         <ListRow type="info" label={account.email || t('takuAccountTitle')} status={{tone: 'active', label: t('phaseConnected')}} />
         <ListRow type="info" label={t('takuTitle')} value={balance} note={availability}
-          noteTone={account.transientOffline ? 'destructive' : 'secondary'} />
-        <ListRow type="action" label={t('takuRefresh')} disabled={busy} onPress={() => command('takuAccountRefresh', 'takuRefreshed')} />
-        <ListRow type="destructive" label={t('takuSignOut')} disabled={busy} onPress={signOut} />
+          noteTone={credits?.transientOffline ? 'destructive' : 'secondary'} />
+        <ListRow type="action" label={t('takuRefresh')} disabled={busy || loadingCredits} onPress={() => command('takuAccountRefresh', 'takuRefreshed')} />
+        <ListRow type="destructive" label={t('takuSignOut')} disabled={busy || loadingCredits} onPress={signOut} />
       </ListGroup>
       {groupNote ?? <Note>{t('takuIntro')}</Note>}
     </View>;

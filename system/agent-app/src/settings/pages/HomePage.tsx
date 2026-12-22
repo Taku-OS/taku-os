@@ -16,7 +16,7 @@ import {callSections, initials, type RuntimeList, type TakuAccountSummary} from 
 
 type Receipt = {undo?: Record<string, unknown>};
 
-/** The account card: the Taku account (Taku Credits and app connections) or how to sign in. */
+/** Keep the email visible here even after the account page has loaded a balance. */
 export function accountSummary(account: TakuAccountSummary | undefined, enabled: boolean, t: SettingsText):
   {name: string; initial: string; status: {tone: StatusTone; label: string}} {
   const signedIn = account?.authState === 'signed_in' || account?.authState === 'refreshing';
@@ -27,9 +27,7 @@ export function accountSummary(account: TakuAccountSummary | undefined, enabled:
   switch (account?.authState) {
     case 'signed_in':
     case 'refreshing':
-      return {name, initial, status: typeof account.creditsBalance === 'number'
-        ? {tone: account.transientOffline ? 'idle' : 'active', label: t('accountCredits', {balance: account.creditsBalance.toFixed(2)})}
-        : {tone: 'active', label: email}};
+      return {name, initial, status: {tone: account.transientOffline ? 'idle' : 'active', label: email}};
     case 'oauth_pending': return {name, initial, status: {tone: 'idle', label: t('accountSigningIn')}};
     case 'expired': return {name, initial, status: {tone: 'error', label: t('accountExpired')}};
     case 'locked_boot': return {name, initial, status: {tone: 'idle', label: t('accountLocked')}};

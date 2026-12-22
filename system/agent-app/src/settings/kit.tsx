@@ -48,6 +48,7 @@ export interface SettingsContextValue {
   /** `readSystemAi`, shared by every page and read again while Settings is in front. */
   system: SystemAiState | null;
   systemFailed: boolean;
+  loadingCredits: boolean;
   refreshSystem(): void;
   /** True in the web catalog, where there is no gateway and no native credential field. */
   preview: boolean;

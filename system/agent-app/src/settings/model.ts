@@ -15,7 +15,33 @@ export type TakuAccountSummary = {
   providerRegistered?: boolean;
   transientOffline?: boolean;
   creditsBalance?: number | null;
+  creditsUpdatedAt?: number;
+  relayGeneration?: string | null;
 };
+
+/** The native balance is memory-only. Don't turn the three-second Settings poll into a network poll. */
+export function createCreditsRefresh() {
+  let last: {session: string; at: number} | undefined;
+  let pending = false;
+  return (account: TakuAccountSummary | undefined, now: number, refresh: () => Promise<void>) => {
+    if (pending || account?.authState !== 'signed_in') return;
+    const updated = account.creditsUpdatedAt ?? 0;
+    if (typeof account.creditsBalance === 'number' && updated > 0 && now >= updated && now - updated < 300_000) return;
+    const session = account.relayGeneration ?? account.email ?? '';
+    if (last?.session === session && now >= last.at && now - last.at < 60_000) return;
+    last = {session, at: now};
+    pending = true;
+    return refresh().finally(() => { pending = false; });
+  };
+}
+
+/** An account read may predate an automatic refresh. Never borrow a balance from another session. */
+export function latestCredits(account: TakuAccountSummary, shared?: TakuAccountSummary): TakuAccountSummary {
+  if (shared?.authState === 'signed_in' && account.authState === 'signed_in'
+    && shared.relayGeneration === account.relayGeneration && shared.email === account.email
+    && (shared.relayGeneration || shared.email) && (shared.creditsUpdatedAt ?? 0) > (account.creditsUpdatedAt ?? 0)) return shared;
+  return account;
+}
 
 /** `readSystemAi`. */
 export type SystemAiState = {
