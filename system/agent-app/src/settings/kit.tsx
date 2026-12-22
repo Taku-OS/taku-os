@@ -11,9 +11,10 @@ import React, {createContext, useCallback, useContext, useEffect, useMemo, useRe
 import {BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {
-  BottomSheet, Button, Header, ListGroup, ListRow, Scrim, SmoothSurface, TakuText, Toast, overColor, radius, size, space,
+  BottomSheet, Button, Header, ListGroup, ListRow, Scrim, SmoothSurface, TakuText, Toast, blur, overColor, radius, size, space,
   useTakuTheme, type ToastTone,
 } from '../design-system';
+import {EdgeBlur} from '../native/EdgeBlur';
 import type {AgentAction} from '../native/agent';
 import {holdSecureScreen} from '../native/agent';
 import {newSecretFieldId, SecretField, type SecretFieldHandle} from '../native/SecretField';
@@ -177,19 +178,30 @@ export function Page({title, children, footer}: {title: string; children: ReactN
       else scroller.current?.scrollTo({y: target, animated: false});
     });
   };
+  // The content scrolls under the title row, as on Plugins and Panels: below the row it is sharp, and
+  // from there to the top of the screen it blurs and fades progressively. The title and Back stay sharp above it.
+  const [headerHeight, setHeaderHeight] = useState<number>(size.header.height);
+  const headerBottom = insets.top + headerHeight;
   return (
-    <View style={{flex: 1, backgroundColor: colors.backgrounds.primary, paddingTop: insets.top}}>
-      <Header title={title} leading={{icon: 'chevronLeft', accessibilityLabel: t('back'), onPress: back}} />
+    <View style={{flex: 1, backgroundColor: colors.backgrounds.primary}}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{flex: 1}}>
-        <ScrollView ref={scroller} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
-          onScroll={saveScroll} onScrollEndDrag={saveScroll} onMomentumScrollEnd={saveScroll}
-          onScrollBeginDrag={() => { restoring.current = false; }}
-          onLayout={restoreScroll} onContentSizeChange={restoreScroll}
-          contentContainerStyle={{paddingHorizontal: space.standard, paddingTop: space.small, paddingBottom: insets.bottom + space.large, gap: space.section}}>
-          {children}
-          {footer}
-        </ScrollView>
+        <EdgeBlur style={{flex: 1}} topSharp={headerBottom + space.small} topFull={0} sigma={blur.md} fade>
+          <ScrollView ref={scroller} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
+            onScroll={saveScroll} onScrollEndDrag={saveScroll} onMomentumScrollEnd={saveScroll}
+            onScrollBeginDrag={() => { restoring.current = false; }}
+            onLayout={restoreScroll} onContentSizeChange={restoreScroll}
+            scrollIndicatorInsets={{top: headerBottom}}
+            contentContainerStyle={{paddingHorizontal: space.standard, paddingTop: headerBottom + space.small,
+              paddingBottom: insets.bottom + space.large, gap: space.section}}>
+            {children}
+            {footer}
+          </ScrollView>
+        </EdgeBlur>
       </KeyboardAvoidingView>
+      <View pointerEvents="box-none" style={{position: 'absolute', top: 0, left: 0, right: 0, paddingTop: insets.top}}
+        onLayout={event => setHeaderHeight(event.nativeEvent.layout.height - insets.top)}>
+        <Header title={title} leading={{icon: 'chevronLeft', accessibilityLabel: t('back'), onPress: back}} />
+      </View>
     </View>
   );
 }
