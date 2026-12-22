@@ -270,7 +270,7 @@ pixel shell content call --uri content://org.agentos.audio.open-access --method 
 ## Engine 8 speaker trial
 
 [Pixel benchmark, scoring and limits](tests/speakers/RESULTS.md) ·
-[Journal controls](../suiji/README.md#version-4-with-engine-8-staged-trial) ·
+[Journal controls](../suiji/README.md#version-4-with-engine-8-opt-in-trial) ·
 [Agent access](../assistant/assets/skills/taku-open-access/SKILL.md#隨記-v4-and-engine-v8-speaker-trial)
 
 The locked 1.13.8 SDK already supports speaker extraction and offline
