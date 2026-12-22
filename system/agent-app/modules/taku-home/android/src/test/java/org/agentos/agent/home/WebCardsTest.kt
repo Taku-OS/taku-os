@@ -44,7 +44,8 @@ class WebCardsTest {
       if (it.optString("html").startsWith("part ")) throw FeedException("INVALID_CARD","组件 a/b："+it.getString("html").split(" ")[1],fault="component")
       if (it.optString("html").startsWith("bad")) throw FeedException("INVALID_CARD","内容超出卡片宽度",fault="width")
       if (it.optString("html") == "tall" && it.optString("size") == "medium") throw FeedException("CARD_OVERFLOW","内容超出 medium 卡片高度")
-      if (it.optBoolean("look")) return@FeedRepository JSONObject().put("picture",it.optString("css")+it.getString("html").replace(Regex("<img[^>]*>"),"")+it.optString("script").contains("draws"))
+      if (it.optBoolean("look")) return@FeedRepository JSONObject().put("picture",it.optString("css")+it.getString("html").replace(Regex("<img[^>]*>"),"")+it.optString("script").contains("draws")+
+        if ("<output" in it.getString("html")) it.getJSONObject("initial").toString() else "")
       JSONObject().put("text",it.getString("html")).put("targets",JSONArray()).put("reused",it.has("reuseTargets"))
     },loadSources = { sources })
     web = repo.web
@@ -850,12 +851,38 @@ class WebCardsTest {
   }
 
   @Test fun aStartValueThatAnEditChangesIsNotUndoneByTheSavedOne() {
-    fun start(price: Int, count: Int) = JSONObject(doc).put("title","t$price").put("html","<p>price</p>").put("actions",JSONObject()).put("initial",JSONObject().put("price",price).put("n",count))
+    fun start(price: Int, count: Int) = JSONObject(doc).put("html","<output name=price></output>").put("actions",JSONObject()).put("initial",JSONObject().put("price",price).put("n",count))
     val id = web.call("feed/write",JSONObject().put("card",start(8,0)),create=true).getString("id")
     web.call("feed/input",JSONObject().put("id",id).put("values",JSONObject().put("n",3).put("price",9)))
-    web.call("feed/write",JSONObject().put("id",id).put("base",web.get(id)!!.getString("revision")).put("card",start(12,0).put("css","b{}")))
+    web.call("feed/write",JSONObject().put("id",id).put("base",web.get(id)!!.getString("revision")).put("card",start(12,0)))
     val state = web.call("feed/state",JSONObject().put("id",id)).getJSONObject("state")
     assertEquals(listOf(12,3),listOf(state.getInt("price"),state.getInt("n")))
+  }
+
+  /** The pictures that are compared show the values the card will have, not only the ones it had. */
+  @Test fun anEditOfAStartValueAloneIsSeen() = runTest {
+    fun card(html: String, start: Int, behavior: Boolean = true) = JSONObject(doc).put("html","<button name=add>Add</button>$html").put("initial",JSONObject().put("n",start)).put("css","")
+      .apply { if (behavior) put("script",JSONObject(logic).getString("script")) }
+    for (reused in listOf(true,false)) {
+      val shown = "<output name=n></output>"
+      val id = web.call("feed/write",JSONObject().put("card",card(shown,0))).getString("id")
+      web.state(id,web.get(id)!!.getString("revision"),JSONObject().put("n",3))
+      var calls = 0
+      // A new action has no behavior yet, so the change is judged a second time when it comes.
+      val file = card(shown,20,false).apply { if (!reused) getJSONObject("actions").getJSONObject("add").put("args",JSONObject().put("by",2)) }
+      WebAuthor(web,{ CardModel { _,_ -> calls++; file.toString() } },{ listOf(CardModel { _,_ -> logic }) },backgroundScope) { _,_ -> }.request("start at 20",id,null)
+      testScheduler.runCurrent()
+      web.record(id,web.get(id)!!.getString("revision"),"status",JSONObject().put("phase","ready").put("message","可用"))
+      val receipt = web.call("feed/get",JSONObject().put("id",id)).getJSONObject("request")
+      assertEquals(receipt.toString(),"applied",receipt.getString("status"))
+      assertTrue(receipt.getString("reason"),"没有变化" !in receipt.getString("reason"))
+      assertEquals(1,calls)
+      assertEquals(20,web.get(id)!!.getJSONObject("state").getInt("n"))
+    }
+    // One that is not on the card is a change of what the card does.
+    val hidden = web.call("feed/write",JSONObject().put("card",card("",1))).getString("id")
+    val changed = web.call("feed/write",JSONObject().put("id",hidden).put("base",web.get(hidden)!!.getString("revision")).put("card",card("",5))).getJSONArray("changed").toString()
+    assertTrue(changed,"initial" in changed && "look" !in changed)
   }
 
   @Test fun oneSettingNamesTheAuthorsOfBothRoles() {
