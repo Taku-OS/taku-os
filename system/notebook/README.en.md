@@ -17,7 +17,9 @@ On first install, both **Screenshot actions** and **Remind me on arrival** are o
 
 - [Android.bp](Android.bp) defines the platform-signed `system_ext` app `TakuNotebook` (`/system_ext/app/TakuNotebook`), preinstalled via [image/taku-core.mk](../../image/taku-core.mk).
 - [default-permissions.xml](default-permissions.xml) grants revocable photo and notification permissions; location permissions are owned by [TakuArrival](../environment-signals/arrival/README.md).
-- Build with Android SDK 36, Build Tools 36.0.0, and JDK 17+: `bash system/notebook/build.sh`. For platform-signed updates, set `TAKU_NOTEBOOK_SIGNING_DIR` and pass the base APK path.
+- The interface uses [system/design-system](../design-system/README.md) directly; Notebook keeps no copy. The WebView page loads `tokens.css` and the shared fonts from the APK, and the source sheet, screenshot overlay and captured-frame preview use the shared Kotlin components. [Android.bp](Android.bp) and [build.sh](build.sh) package the same files, with license texts in `assets/licenses/`. Styles the design system does not have stay in `library.css`, each with its reason.
+- `NotebookAppearance` decides the appearance: the page follows it through `data-taku-theme`, and native windows are built with the context from `NotebookAppearance.themed()`. The screenshot overlay is always dark, like the Dynamic Island.
+- Build with Android SDK 36, Build Tools 36.0.0, JDK 17+, and the Kotlin compiler ([kotlin-env.sh](../../scripts/kotlin-env.sh) finds it, or set `TAKU_KOTLINC`): `bash system/notebook/build.sh`. `bash system/notebook/test-host.sh` runs the host tests. For platform-signed updates, set `TAKU_NOTEBOOK_SIGNING_DIR` and pass the base APK path.
 - Source link recovery and agent tools also require current builds of `TakuAssistant` and `TaskBroker` (`bash system/assistant/build.sh`).
 
 ## Agent and ContentProvider interface

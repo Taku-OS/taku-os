@@ -37,3 +37,5 @@ done
 node --check system/notebook/assets/library/library.js
 
 node system/notebook/tests/note-ui-test.cjs
+node system/notebook/tests/form-ui-test.cjs
+node system/notebook/tests/design-system-test.cjs
