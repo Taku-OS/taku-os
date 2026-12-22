@@ -34,7 +34,7 @@ class WebCardsTest {
     store = FeedStore(context)
     web = FeedRepository(context,emptyList(),reviewDocument = {
       if (it.optString("html") == "bad") throw FeedException("INVALID_CARD","内容超出卡片宽度")
-      JSONObject().put("layout",it.getString("css"))
+      JSONObject().put("layout",it.getString("css")).put("targets",JSONArray()).put("reused",it.has("reuseTargets"))
     },loadSources = { JSONArray() }).web
     mode(true)
   }
@@ -80,7 +80,7 @@ class WebCardsTest {
     web.state(id,rev,JSONObject().put("n",7))
     val update = JSONObject(doc).put("css","button{height:80px}")
     var heavyCalls = 0
-    val author = WebAuthor(web,{ CardModel { _,_ -> update.toString() } },{ heavyCalls++; emptyList() },backgroundScope) { _,_ -> }
+    val author = WebAuthor(web,{ CardModel { _,input -> assertFalse(input.contains("export default")); update.toString() } },{ heavyCalls++; emptyList() },backgroundScope) { _,_ -> }
     author.request("larger",id,null)
     testScheduler.runCurrent()
     val row = web.get(id)!!

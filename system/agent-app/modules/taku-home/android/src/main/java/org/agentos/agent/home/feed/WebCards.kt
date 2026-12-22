@@ -172,12 +172,12 @@ internal class WebCards(
 
   fun canReuseBehavior(old: JSONObject, next: JSONObject): Boolean {
     val previous = old.getJSONObject("card")
-    if (previous.isNull("script") || previous.optString("script").isBlank()) return false
-    if (!same(previous.getJSONObject("needs"),next.getJSONObject("needs")) ||
-        !same(previous.getJSONObject("actions"),next.getJSONObject("actions"))) return false
-    if (previous.getString("html") == next.getString("html")) return true
-    val keys = old.optJSONObject("review")?.optJSONArray("controlKeys") ?: preview(previous).optJSONArray("controlKeys") ?: return false
-    return same(keys,preview(next).optJSONArray("controlKeys"))
+    if (previous.isNull("script") || previous.optString("script").isBlank() || !next.isNull("script")) return false
+    if (!same(previous.getJSONObject("needs"),next.getJSONObject("needs"))) return false
+    fun contract(doc: JSONObject) = JSONObject(doc.getJSONObject("actions").toString()).apply {
+      keys().forEach { getJSONObject(it).remove("label") }
+    }
+    return same(contract(previous),contract(next)) && old.optJSONObject("review")?.has("targets") == true
   }
 
   private fun same(a: Any?, b: Any?): Boolean = when {
@@ -226,7 +226,7 @@ internal class WebCards(
     return resolved
   }
 
-  private fun preview(doc: JSONObject): JSONObject {
+  private fun preview(doc: JSONObject, old: JSONObject? = null): JSONObject {
     val needs = doc.getJSONObject("needs")
     val samples = JSONObject()
     needs.keys().forEach { alias ->
@@ -243,8 +243,13 @@ internal class WebCards(
       if (reason.isNotBlank()) unmet.put(JSONObject().put("actionId",key)
         .put("request",doc.getJSONObject("actions").getJSONObject(key).getString("label")).put("reason",reason))
     }
-    return reviewDocument(JSONObject(doc.toString()).put("samples",samples))
-      .put("navigation",targets).put("unmet",unmet)
+    val input = JSONObject(doc.toString()).put("samples",samples)
+    input.remove("reuseTargets")
+    if (old != null && canReuseBehavior(old,doc)) {
+      input.put("script",old.getJSONObject("card").getString("script"))
+        .put("reuseTargets",old.getJSONObject("review").getJSONArray("targets"))
+    }
+    return reviewDocument(input).put("navigation",targets).put("unmet",unmet)
   }
 
   fun reveal(id: String) = org.agentos.agent.home.assistant.TakuLivePanels.opener(context)(id)
@@ -430,7 +435,14 @@ internal class WebCards(
       "feed/skeleton","feed/review" -> {
         val doc = p.getJSONObject("skeleton")
         validate(doc)
-        preview(doc)
+        val existing = p.optString("id").takeIf { it.isNotEmpty() && !create }?.let { get(it) ?: missing() }
+        if (existing != null && existing.getString("revision") != p.optString("base")) throw FeedException("CONFLICT","卡片已更改")
+        val report = preview(doc,existing)
+        if (method != "feed/review" && existing != null && needsLogic(doc) && doc.isNull("script")) {
+          if (!report.optBoolean("reused")) throw FeedException("REQUIRES_SCRIPT","需要重新连接操作")
+          doc.put("script",existing.getJSONObject("card").getString("script"))
+        }
+        report
       }
       "feed/hydrate" -> {
         val row = get(p.getString("id")) ?: missing()
@@ -512,9 +524,10 @@ internal class WebCards(
             val doc = JSONObject(p.getJSONObject("skeleton").toString())
             validate(doc)
             if (old?.optBoolean("removed") == true) throw FeedException("CARD_REMOVED","请先恢复卡片")
+            review?.remove("reused")
             val previous = old?.optJSONObject("card")
-            if (previous != null && old.optJSONObject("review")?.toString() == review.toString() &&
-              listOf("needs","actions","script","presentation","regions").all { previous.optString(it) == doc.optString(it) }) {
+            if (previous != null && same(old.optJSONObject("review"),review) &&
+              listOf("needs","actions","script","presentation","regions").all { same(previous.opt(it),doc.opt(it)) }) {
               throw FeedException("NO_CHANGE","预览没有可见变化，保留了原版")
             }
             row.put("review",review)
@@ -533,8 +546,7 @@ internal class WebCards(
         }
         val original = row(id)
         if (original == null || original.getJSONObject("card").optString("script") != row.getJSONObject("card").optString("script") ||
-            !same(original.getJSONObject("card").getJSONObject("actions"),row.getJSONObject("card").getJSONObject("actions")) ||
-            !same(original.getJSONObject("card").getJSONObject("needs"),row.getJSONObject("card").getJSONObject("needs"))) {
+            !canReuseBehavior(original,JSONObject(row.getJSONObject("card").toString()).apply { remove("script") })) {
           row.remove("pending")
           row.remove("deadlines")
         }

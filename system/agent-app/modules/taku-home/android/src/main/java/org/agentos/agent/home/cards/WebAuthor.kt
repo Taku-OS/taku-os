@@ -92,18 +92,21 @@ internal class WebAuthor(
         suspend fun publish(request: String): JSONObject {
           doc = layout(request)
           result.put("layoutMs",android.os.SystemClock.elapsedRealtime()-started)
-          if (old != null && WebCards.needsLogic(doc)) {
-            if (web.canReuseBehavior(old,doc)) doc.put("script",old.getJSONObject("card").getString("script"))
-            else attach()
-          }
-          ensureActive()
           val mutation = JSONObject().put("id",id).put("placement",place).put("base",base).put("skeleton",doc)
-          return web.call("feed/skeleton",mutation,create = old == null,author = receipt,origin = origin)
+          fun submit() = web.call("feed/skeleton",mutation,create = old == null,author = receipt,origin = origin)
+          ensureActive()
+          return try { submit() } catch (e: FeedException) {
+            if (e.code != "REQUIRES_SCRIPT") throw e
+            attach()
+            ensureActive()
+            submit()
+          }
         }
         val applied = try { publish(input) } catch (invalid: FeedException) {
           if (invalid.code !in setOf("INVALID_CARD","NO_CHANGE")) throw invalid
           ensureActive()
           result.put("retry",true)
+          doc.remove("script")
           publish("$input\nReview: ${invalid.message}. Correct this file: $doc")
         }
         result.put("publishedMs",android.os.SystemClock.elapsedRealtime()-started).put("changed",applied.getJSONArray("changed"))

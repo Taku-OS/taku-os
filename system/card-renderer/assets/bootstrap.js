@@ -197,7 +197,11 @@
         let executing = false
         let version = action?.version ?? 0
         const snapshotState = () => ({values:structuredClone(fixtureState),version})
-        await logic.default({...api,state:{...api.state,
+        const isolated = doc.preview ? {
+          time:{...api.time,schedule:async(key,at)=>({key,at}),cancel:async key=>({key,at:null})},
+          actions:{...api.actions,invoke:async()=>({status:'queued'})}
+        } : {}
+        await logic.default({...api,...isolated,state:{...api.state,
           get:async()=>snapshotState(),
           set:async(values,base)=>{
             if (!executing || base !== version) throw Error('state conflict')
@@ -211,6 +215,10 @@
           await handlers.get(action.event.name)(action.event)
           send({event:'actionResult',ok:true,values:fixtureState})
         }
+        return async () => {
+          executing = true
+          for (const name of local) await handlers.get(name)({name,values:snapshotState().values,at:Date.now()})
+        }
       }
       if (doc.localAction) return await runIsolated(doc.localAction)
       if (doc.preview) {
@@ -220,6 +228,10 @@
         for (const [slot,spec] of Object.entries(doc.regions || {})) {
           if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域')
         }
+        const targets = [...root.querySelectorAll('[id],[name]')].map(el => stringify([
+          el.tagName, el.type, el.id, el.getAttribute('name'),
+          el.options ? [...el.options].map(option => option.value).sort() : null
+        ])).sort()
         const before = text()
         const elements = () => [...root.querySelectorAll('*')]
         const controls = elements().filter(el => el.matches('button,input,textarea,select'))
@@ -255,11 +267,16 @@
           if (text() !== cleared || outputs.some((el,i) => el.innerText !== denied[i])) return report(name+' 在拒绝授权后没有清除旧值')
           sample(name,'ok',a)
         }
+        const reuse = Array.isArray(doc.reuseTargets)
+        const discard = () => send({event:'review',ok:true,reused:false})
+        if (reuse && stringify(targets) !== stringify(doc.reuseTargets)) return discard()
+        let exercise
         if (doc.script) {
           const original = new Map(controls.map(el=>[el,el.textContent]))
           const refs = elements()
           const snapshot = refs.map(el => [el.id,el.name,el.tagName])
-          await runIsolated()
+          try { exercise = await runIsolated() }
+          catch (error) { if (reuse) return discard(); throw error }
           if (local.some(name => !handlers.has(name))) return report('操作未连接')
           if (controls.some(el=>el.tagName==='BUTTON' && el.textContent !== original.get(el))) return report('连接前后按钮文字不一致')
           const next = elements()
@@ -274,9 +291,11 @@
         const nativeOnly = !before && buttons.length>0 && buttons.every(b=>b.hidden) &&
           !root.querySelector('input:not([type=button]),select,textarea,canvas,progress,taku-widget,taku-workspace') &&
           !Object.keys(doc.needs).length && !doc.script && !doc.presentation
-        const controlKeys = controls.map(el => [el.tagName,el.type,el.id,el.name,
-          el.options ? [...el.options].map(option => option.value) : null])
-        send({event:'review',ok:true,text:before.slice(0,800),layout,nativeOnly,controlKeys})
+        if (reuse) {
+          if (!local.length) return discard()
+          try { await exercise() } catch { return discard() }
+        }
+        send({event:'review',ok:true,text:before.slice(0,800),layout,nativeOnly,targets,reused:reuse})
         return
       }
       const displayed = new Set()
