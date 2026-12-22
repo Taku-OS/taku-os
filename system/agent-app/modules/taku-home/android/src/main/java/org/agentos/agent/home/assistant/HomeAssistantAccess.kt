@@ -30,6 +30,18 @@ internal object HomeAssistantAccess {
     else -> ROOT
   }
 
+  // Block new work by default, but keep state inspection and teardown available. Finishing a
+  // gesture may submit a recording, so only an explicit cancellation bypasses setup.
+  fun requiresReadyPhone(method: String, params: JSONObject?): Boolean = when (method) {
+    "assistant/get", "assistant/chat-voice-get", "assistant/live-get",
+    "assistant/voice-cancel", "assistant/chat-voice-cancel", "assistant/character-cancel",
+    "assistant/stop", "assistant/live-stop", "assistant/reply-stop", "assistant/collapse",
+    "assistant/dismiss", "assistant/close-input", "assistant/reset", "assistant/release",
+    "assistant/reclaim", "options/dismiss", "options/share/cancel" -> false
+    "gesture/event" -> params?.optString("action") != "cancel"
+    else -> true
+  }
+
   private val UI_FIELDS = listOf(
     "entry", "expansionRequest", "islandRequest", "islandHost", "listeningHeaderHost", "sending", "abandoned",
     "hintExpanded", "voiceContinuous", "voicePaused", "holdZone", "threadId", "activityId", "buildingApp",

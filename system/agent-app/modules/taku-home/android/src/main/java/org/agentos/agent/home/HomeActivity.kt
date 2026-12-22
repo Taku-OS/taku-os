@@ -38,6 +38,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.agentos.agent.home.apps.HomePanelAnchor
+import org.agentos.agent.home.assistant.EntryMode
+import org.agentos.agent.home.assistant.SystemAssistantEntry
 import org.agentos.agent.home.panels.PanelDirectory
 import org.agentos.agent.home.panels.PanelNavigation
 import org.agentos.agent.home.feed.FeedRepository
@@ -113,6 +115,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
     )
     super.onCreate(savedInstanceState)
+    if (rejectAssistantLaunch(intent)) return
     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
     pool = ReactCardPool(this)
     ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -266,6 +269,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
+    if (rejectAssistantLaunch(intent)) return
     setIntent(intent)
     if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)
       && intent.getBooleanExtra(RETURN_FROM_WORKSPACE, false)) {
@@ -278,25 +282,36 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
     if (!requestPanel(intent) && !assistantEntry && intent.hasCategory(Intent.CATEGORY_HOME)) { resetAfterScreenOff = false; homeSignal++ }
   }
 
+  // Never finish an ordinary HOME launch: Android would immediately start the launcher again.
+  private fun rejectAssistantLaunch(intent: Intent?): Boolean {
+    if (assistantMode(intent) == EntryMode.None || DeviceSetup.isReady(this)) return false
+    finish()
+    return true
+  }
+
+  private fun assistantMode(intent: Intent?): EntryMode = when {
+    intent == null -> EntryMode.None
+    intent.action == SystemAssistantEntry.ACTION_VOICE_ASSIST || intent.action == Intent.ACTION_VOICE_COMMAND -> EntryMode.Voice
+    intent.action == Intent.ACTION_ASSIST || intent.getBooleanExtra(SystemAssistantEntry.EXTRA_OPEN, false) -> EntryMode.Text
+    else -> EntryMode.None
+  }
+
   private fun requestAssistant(intent: Intent?): Boolean {
     if (intent == null) return false
+    val mode = assistantMode(intent)
+    if (mode == EntryMode.None) return false
     if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return false
     // While onboarding takes over Home there is no usable AI; the card stays the only surface.
     // "You’re all set" already has AI, and introduces the entry, so it lets the assistant open.
     if (org.agentos.agent.home.onboarding.OnboardingRules.takesOverHome(org.agentos.agent.home.onboarding.OnboardingRepository.get(this).state.value.step)) return false
-    val key = org.agentos.agent.home.assistant.SystemAssistantEntry.EXTRA_OPEN
-    val voice = intent.action == org.agentos.agent.home.assistant.SystemAssistantEntry.ACTION_VOICE_ASSIST || intent.action == Intent.ACTION_VOICE_COMMAND
-    if (intent.getBooleanExtra(key, false) || intent.action == Intent.ACTION_ASSIST || voice) {
-      resetOnResume = false
-      intent.removeExtra(key)
-      val session = org.agentos.agent.home.assistant.AssistantSession.get(this)
-      if (voice) {
-        session.beginDesktopHold()
-        session.keepTalking()
-      } else session.open(org.agentos.agent.home.assistant.EntryMode.Text)
-      return true
-    }
-    return false
+    resetOnResume = false
+    intent.removeExtra(SystemAssistantEntry.EXTRA_OPEN)
+    val session = org.agentos.agent.home.assistant.AssistantSession.get(this)
+    if (mode == EntryMode.Voice) {
+      session.beginDesktopHold()
+      session.keepTalking()
+    } else session.open(mode)
+    return true
   }
 
   private fun requestMyProjects(intent: Intent?): Boolean {
@@ -358,10 +373,12 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
    * Hey Taku off (the default) nothing is started.
    */
   private fun ensureWakeListening() {
+    if (!DeviceSetup.isReady(this)) return
     val wake = org.agentos.agent.home.assistant.LiveWake
     lifecycleScope.launch {
       val settings = withContext(Dispatchers.IO) { org.agentos.agent.home.assistant.LiveTalkSetup.readAudioSettings(applicationContext) }
-      if (!wake.ensureNeeded(settings) || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+      if (!wake.ensureNeeded(settings) || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+        !DeviceSetup.isReady(applicationContext)) return@launch
       try {
         val intent = Intent(wake.ACTION_ENSURE_WAKE).setClassName(wake.ENGINE_PACKAGE, wake.ENGINE_SERVICE)
         if (startForegroundService(intent) == null) Log.i("TakuWake", "Taku Audio is not installed")
@@ -378,6 +395,10 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
   }
 
   override fun onDestroy() {
+    if (!::pool.isInitialized) {
+      super.onDestroy()
+      return
+    }
     window.decorView.removeOnLayoutChangeListener(edgeExclusion)
     unregisterReceiver(screenOff)
     panelRequest = null

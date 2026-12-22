@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.agentos.agent.home.DeviceSetup
 import org.agentos.agent.home.ScreenState
 import org.agentos.agent.home.island.SystemIslandBridge
 import org.agentos.agent.home.island.characterIslandToken
@@ -660,6 +661,7 @@ class AssistantSession private constructor(private val context: Context, private
    * now, so the press only waits for the microphone. Never opens a session or the microphone.
    */
   fun prewarmVoice() {
+    if (!DeviceSetup.isReady(context)) return
     if (live.snapshot?.open == true || voiceDeviceUnavailable()) return
     voice.prewarm()
   }
@@ -668,6 +670,7 @@ class AssistantSession private constructor(private val context: Context, private
   fun releaseVoicePrewarm() = voice.releasePrewarm()
 
   fun beginDesktopHold() {
+    if (!DeviceSetup.isReady(context)) return
     if (gesture.held || gesture.phase == VoiceGesture.Phase.Listening || gesture.phase == VoiceGesture.Phase.Continuous) return
     val now = android.os.SystemClock.uptimeMillis()
     if (prepareHold(UUID.randomUUID().toString(), "desktop", now)) activateHold(gesture.id)
@@ -858,6 +861,7 @@ class AssistantSession private constructor(private val context: Context, private
     ChatVoiceSession.get(context).visibleThread == threadId.orEmpty()
 
   private fun requireLiveHost(threadId: String?) {
+    if (!DeviceSetup.isReady(context)) throw AssistantException("PHONE_NOT_READY", "Complete phone setup and unlock the user first")
     if (voiceDeviceUnavailable()) throw AssistantException("DEVICE_LOCKED", "Wake and unlock the device before opening Live Talk")
     if (!chatVisible(threadId)) throw AssistantException("HOST_REQUIRED", "Open the target chat first")
     if (!EngineVoiceInput.available(context)) throw AssistantException("VOICE_UNAVAILABLE", "The Taku Audio Engine is not installed")
@@ -947,6 +951,7 @@ class AssistantSession private constructor(private val context: Context, private
     chat.releaseForLive { released ->
       if (live.snapshot?.sessionId != current.sessionId || live.snapshot?.lifecycle != "connecting" ||
           voiceDeviceUnavailable() || !chatVisible(current.threadId)) return@releaseForLive
+      if (!DeviceSetup.isReady(context)) { endLiveTalk(); return@releaseForLive }
       if (released) live.connect(current.sessionId) else live.failHandoff("RESOURCE_BUSY")
     }
   }
@@ -1009,6 +1014,7 @@ class AssistantSession private constructor(private val context: Context, private
   fun open(mode: EntryMode) {
     if (mode == EntryMode.None) return closeEntry()
     if (mode == EntryMode.Voice) { beginDesktopHold(); return }
+    if (!DeviceSetup.isReady(context)) return
     if (mode == EntryMode.Text && !canOpenText) return
     discardPendingCharacterInputRequest()
     clearCharacterTextInput()
@@ -1367,6 +1373,7 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   private fun startVoice(target: VoiceTarget, destination: VoiceDestination) {
+    if (!DeviceSetup.isReady(context)) { cancelVoice(); return }
     if (live.snapshot?.open == true) throw AssistantException("VOICE_BUSY", "Live Talk is already active")
     if (voiceDeviceUnavailable())
       throw AssistantException("DEVICE_LOCKED", "Wake and unlock the device before starting voice input")
@@ -1390,6 +1397,7 @@ class AssistantSession private constructor(private val context: Context, private
     chat.afterSpeech {
       if (sequence != voiceStartSequence) return@afterSpeech
       voiceStartPending = false
+      if (!DeviceSetup.isReady(context)) { cancelVoice(); return@afterSpeech }
       if (voiceDeviceUnavailable()) { interruptVoiceForScreenOff(); return@afterSpeech }
       voice.start(target)
       val operation = voice.state.value.operationId ?: return@afterSpeech

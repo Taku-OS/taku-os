@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -21,6 +20,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.agentos.agent.home.DeviceSetup
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.assistant.GatewayException
 import org.json.JSONObject
@@ -95,7 +95,7 @@ class OnboardingRepository private constructor(context: Context) {
     for (uri in listOf(
       Settings.Secure.getUriFor(OnboardingRules.SETTING),
       Settings.Secure.getUriFor(OnboardingRules.TEST_SETTING),
-      Settings.Secure.getUriFor(USER_SETUP_COMPLETE),
+      Settings.Secure.getUriFor(DeviceSetup.USER_SETUP_COMPLETE),
       Settings.Global.getUriFor(Settings.Global.DEVICE_PROVISIONED),
     )) resolver.registerContentObserver(uri, false, observer)
     scope.launch { refresh() }
@@ -397,7 +397,7 @@ class OnboardingRepository private constructor(context: Context) {
     State(facts, OnboardingRules.decide(facts), userName.takeIf { OnboardingRules.isNameSet(it) }, services,
       signIn.takeIf { services.chatgpt == Connection.CONNECTING })
 
-  private fun facts() = OnboardingFacts(stored(), phoneReady(), ai, nameSet(),
+  private fun facts() = OnboardingFacts(stored(), DeviceSetup.isReady(app), ai, nameSet(),
     Settings.Secure.getString(resolver, OnboardingRules.TEST_SETTING) == "1")
 
   private fun nameSet(): Boolean? = if (nameKnown) OnboardingRules.isNameSet(userName) else null
@@ -412,19 +412,6 @@ class OnboardingRepository private constructor(context: Context) {
       false
     }
     if (!saved) throw OnboardingException("SETTINGS_WRITE_FAILED", "could not save ${OnboardingRules.SETTING}")
-  }
-
-  private fun phoneReady(): Boolean {
-    val provisioned = Settings.Global.getInt(resolver, Settings.Global.DEVICE_PROVISIONED, 0) == 1
-    // Unreadable means unconfirmed, and unconfirmed keeps the card hidden.
-    val setupComplete = try {
-      Settings.Secure.getInt(resolver, USER_SETUP_COMPLETE, 0) == 1
-    } catch (e: SecurityException) {
-      Log.w(TAG, "cannot read $USER_SETUP_COMPLETE", e)
-      false
-    }
-    val unlocked = app.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
-    return provisioned && setupComplete && unlocked
   }
 
   /**
@@ -559,8 +546,6 @@ class OnboardingRepository private constructor(context: Context) {
 
   companion object {
     private const val TAG = "TakuOnboarding"
-    /** `Settings.Secure.USER_SETUP_COMPLETE` (hidden constant; per user). */
-    private const val USER_SETUP_COMPLETE = "user_setup_complete"
     private const val POLL_MS = 3_000L
     private const val MAX_POLL_MS = 60_000L
     /** How long a settled account answer outlives failed or unsettled reads (a few polls). */

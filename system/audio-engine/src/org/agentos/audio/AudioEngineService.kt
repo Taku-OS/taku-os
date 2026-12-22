@@ -148,11 +148,7 @@ class AudioEngineService : Service(), LiveVideoHost {
         if(wake!=null) { satisfyForegroundStart(); return }
         val store=WakeRuntime.store(this)
         val setting=WakeSetting.from(config) ?: WakeSetting(store.enabled,store.allowWhenLocked,store.voiceEnabled)
-        // Off (the default) decides without reading permissions or model files.
-        if(!setting.enabled) { satisfyForegroundStart(); return }
-        val conditions=WakeConditions(setting.enabled,setting.allowWhenLocked,store.stopped,store.paused,WakeRuntime.permitted(this),
-            WakeRuntime.modelsReady(this),setting.voiceEnabled)
-        if(!WakePolicy.arm(conditions)) { satisfyForegroundStart(); return }
+        if(!WakePolicy.arm(WakeRuntime.initialConditions(this,setting,store))) { satisfyForegroundStart(); return }
         val controller=WakeController(this,wakeHost)
         wake=controller;WakeRuntime.controller=controller
         if(foreground==null && !showWakeForeground(WakeStatus(WakeStatus.LISTENING,null))) {

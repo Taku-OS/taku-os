@@ -16,6 +16,7 @@ import android.util.Log
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
+import org.agentos.agent.home.DeviceSetup
 import org.json.JSONObject
 
 /**
@@ -79,6 +80,12 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     handoffInFlight = false
     invocationToken = null
     setUiEnabled(false)
+    // No screenshot grant, gesture session or assist payload while Android setup owns the screen.
+    if (!DeviceSetup.isReady(ctx)) {
+      request = null
+      menuVoiceHold = false
+      return
+    }
     val route = SystemAssistantEntry.routeFor(args?.getString(SystemAssistantEntry.TRIGGER))
     menuVoiceHold = route == SystemAssistantEntry.Route.NavHold &&
       AssistantSession.get(ctx).hasMenuForHold(args?.getString(SystemAssistantEntry.GESTURE_ID))
@@ -102,7 +109,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
       val invocationId = UUID.randomUUID().toString()
       SystemInvocation.latest = invocationId
       IO.execute {
-        if (version != generation) return@execute
+        if (version != generation || !DeviceSetup.isReady(ctx)) return@execute
         try {
           val result = try { gateway("assistInvocation", begin(capturedAt, autoScreenshot, invocationId)) }
           catch (rejected: IllegalStateException) {
@@ -121,6 +128,12 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
 
   override fun onShow(args: Bundle?, flags: Int) {
     super.onShow(args, flags)
+    if (request == null || !DeviceSetup.isReady(ctx)) {
+      generation++
+      request = null
+      hide()
+      return
+    }
     shown = true
     val locked = ctx.getSystemService(KeyguardManager::class.java).isKeyguardLocked
     if (menuVoiceHold) {

@@ -2,6 +2,75 @@
 
 Use the [shell helpers and access rules](../SKILL.md) for these commands.
 
+## Device setup
+
+Taku Setup is a temporary HOME before the desktop cards. Run these commands from the authorized
+device shell. A missing completion value or 0 is incomplete. Both must be 1 for desktop onboarding.
+
+```sh
+settings get global device_provisioned
+settings --user current get secure user_setup_complete
+settings --user current get secure taku_setup_step
+am get-started-user-state $(am get-current-user)
+cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME
+dumpsys activity activities | grep topResumedActivity
+```
+
+The per-user step survives a restart and is cleared at handoff. While the user is
+`RUNNING_LOCKED`, the wizard waits before deciding whether a saved biometric step is still
+available. Check again at `RUNNING_UNLOCKED` after the first unlock of this boot.
+If a supported sensor is still starting, step 11 lets the owner retry or skip.
+An absent step before setup starts
+means Welcome. System screens such as credential entry keep their parent step. The foreground
+activity distinguishes them. The values below are the sources the wizard uses.
+
+| Step | Read from the device shell |
+| --- | --- |
+| 01 welcome, 01.1 device, 01.2 accessibility | `getprop ro.product.model`, `getprop ro.product.device`, `getprop ro.build.version.release`, `settings --user current get system font_scale` (default 1.0, larger 1.3) |
+| 02 language/region | `settings --user current get system system_locales`, `getprop persist.sys.locale`, `am get-config` for the effective default |
+| 03 network | `cmd wifi status`, `cmd wifi list-scan-results`, `dumpsys connectivity` for validated internet access |
+| 04 SIM if needed | `getprop gsm.sim.state`, `pm list features` for telephony/eUICC. Active SIM or no cellular radio skips this page |
+| 05 date and time | `date`, `getprop persist.sys.timezone`, `settings get global auto_time`, `settings get global auto_time_zone`, `settings --user current get system time_12_24` (12, 24 or locale default). Manual edits keep the other fields as of confirmation and require automatic control to remain off |
+| 06 apps and data | `pm path com.stevesoltys.seedvault`, `dumpsys backup`. Seedvault owns restore progress, with no public per-file success or key readout |
+| 07 location | `cmd location is-location-enabled`, `settings get global assisted_gps_enabled` (1 enabled, 0 disabled) |
+| 08 diagnostic preference | `settings --user current get secure taku_share_diagnostics` (1 opted in, 0 or absent off). Only a local preference in this build |
+| 09 lock, 11 biometrics | `dumpsys lock_settings`, `dumpsys fingerprint`, `dumpsys face` for supported sensors and enrollment state. A missing service can mean unsupported hardware. No credential, recovery code, token or biometric template is available to the wizard |
+| 12 theme | `cmd uimode night`, `content call --uri content://lineagesettings --method GET_secure --arg berry_black_theme` (1 pure black, default off) |
+| 13 navigation | `cmd overlay list --user 0 android` on the owner profile, `settings --user current get secure navigation_mode` (2 gestures, 0 buttons), `content call --uri content://lineagesettings --method GET_system --arg navigation_bar_hint` (0 hidden, default visible) |
+| 14 ready | Both completion values stay unchanged until the final tap or upward swipe. |
+
+For an authorized test, use `adb -s emulator-PORT shell` on an isolated emulator.
+Confirm `getprop ro.kernel.qemu` prints 1 and check `getprop ro.boot.qemu.avd_name` against the intended AVD.
+Run `uiautomator dump /data/local/tmp/setup-ui.xml && cat /data/local/tmp/setup-ui.xml` after each
+transition. Use `input tap X Y` at the center of the visible enabled row, toggle or button bounds
+(for example `[63,2193][1017,2319]` gives `input tap 540 2256`). Wait for the new hierarchy before
+tapping again. Use the same controls to change each choice, then read back its value. On 05 turn
+off the corresponding automatic switch before editing. On 12 and 13 previews apply on confirmation.
+Use `input keyevent BACK` or the visible back button to return. A failed write shows a retry message
+or a retry/skip prompt. Recheck the system value before proceeding.
+
+On 01 tap the opening (`setup_skip_intro`) to skip or use `input keyevent BACK` while it is
+playing. After it settles, tap `setup_replay` to replay. For example, use `input tap 540 900`
+on the 1080×2424 reference emulator with default font size. The intro lasts 2.74 s at normal
+speed. Returning from language does not restart it. Check `settings get global animator_duration_scale`.
+A value of 0 disables motion and replay. For emulator testing, save the previous value, use
+`settings put global animator_duration_scale 0`, then restore the original value (use 1 for the
+normal speed and `settings delete global animator_duration_scale` if originally unset).
+These are system-wide animation preferences. No page progress or credentials change on replay.
+
+For the shortest path, use `org.agentos.setupwizard:id/setup_primary` to proceed. Confirm offline if
+prompted, use `setup_secondary` to skip a missing SIM or set up as new on 06, and choose Later on
+09 if offered. Confirm the visible Skip dialog. A lock policy can require credentials. Stop for the
+owner at verification, credentials or biometrics. Never pass secrets through shell commands.
+On 14 tap `org.agentos.setupwizard:id/finish_setup` or use `input swipe 540 1800 540 900 300`
+on a 1080×2424 gesture-navigation emulator. Swipe up more than 44 dp with less sideways
+movement, or send `input keyevent KEYCODE_DPAD_UP`. Three-button mode ignores swipes, and a
+short or cancelled gesture leaves both flags untouched. There is no intent or settings flag for bypassing setup.
+Do not set provisioning flags or the step directly. Verify both flags and the resolved
+`org.agentos.agent/.home.HomeActivity`. Desktop onboarding has its own state.
+Read it with `taku_call content://org.agentos.agent.home-onboarding onboarding/get` as described below. A finished device setup alone
+does not guarantee a visible card.
+
 ## First-run onboarding
 
 Home shows a first-run onboarding card (Figma 1155:527, 1379:1785, 1379:2012, 1379:2239–1379:2907, 1341:782) only when **all**
