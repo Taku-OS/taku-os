@@ -33,6 +33,7 @@ class WebCardsTest {
     val context = RuntimeEnvironment.getApplication()
     store = FeedStore(context)
     web = FeedRepository(context,emptyList(),reviewDocument = {
+      if (it.optString("script") == "broken") throw FeedException("INVALID_CARD","操作没有连接")
       if (it.optString("html") == "bad") throw FeedException("INVALID_CARD","内容超出卡片宽度")
       JSONObject().put("layout",it.getString("css")).put("targets",JSONArray()).put("reused",it.has("reuseTargets"))
     },loadSources = { JSONArray() }).web
@@ -58,6 +59,28 @@ class WebCardsTest {
     val row = web.call("feed/get",JSONObject().put("id",id))
     assertEquals("fast",row.getJSONObject("request").getString("winner"))
     assertFalse(row.getBoolean("canUndo"))
+  }
+
+  @Test fun invalidBehaviorGetsOneCorrectionBeforeDelivery() = runTest {
+    var attempts = 0
+    val author = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,input ->
+      if (++attempts == 1) """{"script":"broken"}""" else {
+        assertTrue(input.contains("操作没有连接"))
+        logic
+      }
+    }) },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.PAGE).getString("id")
+    testScheduler.runCurrent()
+    assertEquals(2,attempts)
+    assertEquals(JSONObject(logic).getString("script"),web.get(id)!!.getJSONObject("card").getString("script"))
+  }
+
+  @Test fun unmetCannotBecomeReadyOnMount() {
+    val file = JSONObject(doc).put("unmet",JSONArray().put(JSONObject().put("reason","缺少来源")))
+    val card = web.call("feed/write",JSONObject().put("card",file))
+    val id = card.getString("id")
+    web.record(id,card.getString("revision"),"status",JSONObject().put("phase","ready"))
+    assertEquals("blocked",web.get(id)!!.getJSONObject("status").getString("phase"))
   }
 
   @Test fun bothInvalidGetOneRetryAndNoPublication() = runTest {

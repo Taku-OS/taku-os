@@ -126,41 +126,55 @@ internal class WebAuthor(
         result.put("winner",winner.name).put("layoutMs",winner.layoutMs).put("reviewMs",winner.reviewMs)
         android.util.Log.i("TakuLiveCards","web "+receipt+" winner="+winner.name+" layoutMs="+winner.layoutMs+" reviewMs="+winner.reviewMs)
         val doc = winner.file
-        suspend fun attach() {
-          for (model in heavy()) {
+        suspend fun attach(write: () -> JSONObject): JSONObject {
+          val originalUnmet = doc.getJSONArray("unmet").toString()
+          var diagnosis = ""
+          repeat(2) { attempt ->
+            val modelInput = "$prompt\n$doc$diagnosis"
+            var code: JSONObject? = null
+            for (model in heavy()) {
+              try {
+                val candidate = parse(generate(model,LOGIC,modelInput,"behavior"))
+                val script = candidate.getString("script")
+                require(script.isNotBlank() && script.length <= 48000)
+                code = candidate
+                break
+              } catch (cancel: CancellationException) { throw cancel }
+              catch (_: Exception) { ensureActive() }
+            }
+            val module = code ?: throw FeedException("ATTACH_FAILED","未能连接操作，请重试")
+            doc.put("script",module.getString("script"))
+            val unmet = JSONArray(originalUnmet)
+            module.optJSONArray("unmet")?.let { extra -> repeat(extra.length()) { unmet.put(extra.get(it)) } }
+            doc.put("unmet",unmet)
+            ensureActive()
             try {
-              val code = parse(generate(model,LOGIC,"$prompt\n$doc","behavior"))
+              return write()
+            } catch (error: FeedException) {
+              if (attempt != 0 || error.code != "INVALID_CARD") throw error
+              result.put("behaviorRetry",true)
+              diagnosis = "\nReview: "+error.message+"\nCorrect the behavior module in this file."
               ensureActive()
-              val script = code.getString("script")
-              require(script.isNotBlank() && script.length <= 48000)
-              doc.put("script",script)
-              code.optJSONArray("unmet")?.let { missing ->
-                repeat(missing.length()) { doc.getJSONArray("unmet").put(missing.get(it)) }
-              }
-              return
-            } catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { ensureActive() }
+            }
           }
-          throw FeedException("ATTACH_FAILED","未能连接操作，请重试")
+          throw FeedException("ATTACH_FAILED","操作未通过验证")
         }
         ensureActive()
         val applied = try {
           web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin,admitted=winner.review)
         } catch (e: FeedException) {
           if (e.code != "REQUIRES_SCRIPT") throw e
-          attach()
-          ensureActive()
-          web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin)
+          attach { web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin) }
         }
         result.put("publishedMs",android.os.SystemClock.elapsedRealtime()-started).put("changed",applied.getJSONArray("changed"))
         published = applied.getString("revision")
         if (old == null || old.getString("placement") != place) web.reveal(id)
         if (doc.isNull("script") && WebCards.needsLogic(doc)) {
           report("attaching","已显示布局，正在连接操作")
-          attach()
-          ensureActive()
-          val attached = web.call("feed/write",JSONObject().put("id",id).put("base",published)
-            .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")),author = receipt,origin = origin)
+          val attached = attach {
+            web.call("feed/write",JSONObject().put("id",id).put("base",published)
+              .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")),author=receipt,origin=origin)
+          }
           result.put("behaviorMs",attached.opt("behaviorMs"))
         }
         result.put("submittedMs",android.os.SystemClock.elapsedRealtime()-started)

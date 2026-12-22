@@ -223,7 +223,10 @@
             if (el.disabled || el.readOnly) continue
             if (el.type === 'checkbox') el.checked = !el.checked
             else if (el.tagName === 'SELECT') el.selectedIndex = 0
-            else if (el.type === 'number' || el.type === 'range') el.value = el.min || '12'
+            else if (el.type === 'number' || el.type === 'range') {
+              el.value = String(Math.min(Number(el.max || Infinity),Math.max(Number(el.min || -Infinity),12)))
+              if (el.validity.stepMismatch) el.stepUp()
+            }
             else if (el.type === 'text' || el.tagName === 'TEXTAREA') el.value = '6'
             else if (el.type !== 'radio' || !el.checked) continue
             fixtureState[el.name] = el.type === 'checkbox' ? el.checked : el.value

@@ -52,6 +52,13 @@ internal class WebCards(
   @Synchronized fun record(id: String, revision: String, field: String, value: JSONObject) {
     val row = (if (field == "ledger" || field == "status") row(id) else runtimeCopy(id)) ?: return
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision) return
+    if (field == "status" && value.optString("phase") == "ready") {
+      val unmet = row.getJSONObject("card").optJSONArray("unmet")
+      if (unmet != null && unmet.length() > 0) {
+        val reason = unmet.optJSONObject(0)?.optString("reason").orEmpty().ifBlank { unmet.optString(0) }
+        value.put("phase","blocked").put("message","未能满足："+reason.take(150))
+      }
+    }
     val previous = row.optJSONObject(field)
     if (field == "status" && (previous?.optString("phase") != value.optString("phase") ||
         value.optString("phase") == "failed" && previous?.optString("message") != value.optString("message")))

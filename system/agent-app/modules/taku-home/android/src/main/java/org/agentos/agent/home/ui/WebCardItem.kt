@@ -299,7 +299,11 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     stop()
     super.onDetachedFromWindow()
   }
-  override fun surfaceCreated(holder: SurfaceHolder) { made = true }
+  override fun surfaceCreated(holder: SurfaceHolder) {
+    made = true
+    removeCallbacks(watchVisibility)
+    post(watchVisibility)
+  }
   override fun surfaceDestroyed(holder: SurfaceHolder) { made = false; stop() }
   override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { send(RESIZE) }
 
