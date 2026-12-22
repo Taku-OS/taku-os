@@ -121,7 +121,7 @@ public final class CardService extends Service {
         WebResourceResponse resource(String path, JSONObject doc) {
             String csp = org.agentos.webpreview.WebSandbox.POLICY +
                 "; script-src 'nonce-"+nonce+"' 'strict-dynamic'; img-src data: blob:";
-            String html = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
+            String html = "<!doctype html><html data-taku-theme=light><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
                 "<link rel=stylesheet href=/tokens.css><link rel=stylesheet href=/base.css><link rel=stylesheet href=/card.css>"+
                 "<body><main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>";
             Map<String,String> headers = Map.of("Content-Security-Policy",csp,"Cache-Control","no-store",

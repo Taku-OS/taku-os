@@ -669,3 +669,49 @@ Eight calls each after rollback measured 12 ms median for adb shell true, 904 ms
 OpenRouter key usage increased $0.328584475 during the final set, including late settlement, versus $0.321273475 in completed response costs. The $0.007311 residual across 16 cancelled Helium calls would average $0.000457 if entirely attributable to them. No per-cancellation invoice was returned. The pilot and calibration increase matched their responses at $0.324803225. Round total $0.6533877. The test key was cleared and its absence confirmed again after rollback.
 
 Verified route changes, refusal of an empty list, both instrumented admission tests, consent grant and revoke, shared bindings, offscreen action deduplication, placement and undo, timer delivery and switching web mode off. Replaced Agent and Assistant on emulator-5586 with the compatibility pair, checked the native row, restored the candidate and checked native content and web input 988. All three APK hashes matched the archive at ~/Repo/live-cards-backup/web-spikes/release-ed8e9e41. No Pixel operation. Keep the owner's demonstration on 73210aee. Six examples and recovery instructions are in ~/Repo/live-cards-backup/demo-rehearsal.md.
+
+### Pixel deployment · December 22 · ed8e9e41
+
+All three archive hashes matched the installed APKs. The first renderer update caused old Home to change connection status in the prior usage test row. The byte check rolled back that renderer. The revision matched the prior test receipt. Repeated the installation in renderer, Assistant, Home order with content hashes excluding only status and read ledger. After each update and at cleanup the service was bound, the broker replied, the system recording was active and unsilenced, web mode was on, and 14 native rows and 25 web rows were intact. The migration retained the old web table and copied those documents into live_cards. Removed all 11 new test cards. No voice, third-party data, payment, sound or firmware test.
+
+#### Pixel on-device requests · five explicit scenarios outside split scoring
+
+Milliseconds from feed/panel acceptance. Cold means the renderer process was absent, with Home running. Four deliberate background renderer exits while unbound between pairs, no Home restart for timing. Warm means the process existed. Independent generations, one per cell. Layout and behavior are elapsed provider calls including network, with the winning layout only. Phone to content subtracts the winning layout time. Phone to ready subtracts layout and behavior. These residuals include scheduling, admission and display, and are not CPU times. Mount and behavior overlap. Content uses Home's first frame receipt, not an optical timestamp. Ready means the controls passed admission and attachment, not a timed human press.
+
+| Scenario | Author | Layout | Phone to content | Content | Behavior | Phone to ready | Ready | Output tokens layout / logic |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Usage cold | Cerebras |1196|752|1948|0|752|1948|535 / 0|
+| Usage warm | Cerebras |1035|543|1578|13976|564|15575|743 / 2081|
+| Compass cold | Helium |6938|847|7785|0|847|7785|795 / 0|
+| Compass warm | Helium |10121|713|10834|0|713|10834|1430 / 0|
+| Counter cold | Cerebras |819|619|1438|2341|361|3521|351 / 249|
+| Counter warm | Cerebras |2381|457|2838|2937|273|5591|262 / 265|
+| Bill split cold | Cerebras |983|765|1748|4847|546|6376|552 / 259|
+| Bill split warm | Cerebras |958|497|1455|3665|371|4994|486 / 256|
+| Checklist cold | Cerebras |1104|612|1716|5292|441|6837|739 / 442|
+| Checklist warm | Cerebras |1261|472|1733|9736|460|11457|726 / 1275|
+
+Seven of ten reached content in two seconds. Warm usage added a refresh action and required two behavior calls, as did the warm checklist. Local OCR matched two app labels and the coverage line 系统使用记录 · 仅含观测时段. The phone showed a real heading and 系统磁北传感器. A purple button edit took 3,542 ms including Helium layout 3,140 ms, no behavior call, identical script and count 1 retained through removal and undo. An absent package showed 操作不可用 and a disabled button with 应用未安装或无法打开. Observed key usage including edit was $0.142213 against $0.134881 of returned costs.
+
+#### Memory and movement
+
+Median of three smaps_rollup PSS samples per stop for Home, renderer and its associated WebView sandbox child. MiB throughout. Counts are additional realistic test cards on the pager or Feed. Existing owner cards remain stored throughout. Zero starts at Home with no renderer. Visibility gates mounts, so six pages do not imply six active WebViews. Rows are chronological. Cache history matters.
+
+| Test cards and surface | Total PSS | MemFree | MemAvailable |
+|---|---:|---:|---:|
+| 0 initial |127.1|1204.2|4401.6|
+| 1 compass |247.1|719.3|4080.9|
+| 6 pager |254.1|1314.4|4622.5|
+| 6 pager after swipes |274.5|1095.4|4456.2|
+| 6 Feed |261.2|1273.5|4605.9|
+| 6 Feed after scrolls |314.6|987.0|4363.6|
+| 3 Feed |285.1|1201.8|4539.8|
+| 3 pager |279.5|1197.6|4548.0|
+| 1 pager after removal |281.8|1185.1|4534.8|
+| 0 immediately after removal |270.6|1198.5|4560.7|
+
+Eight gestures each. Home gfxinfo delta was 8/451 janky frames in the pager and 27/540 in Feed. This misses compositor-only drops. Screenshots showed successful scroll and return without an inner page trapping the tested drags. No spontaneous Home or renderer kills, crashes, ANRs or low-memory kills observed in the available event log during measurements. No long-press text selection, keyboard focus or sound-producing interactions tested. This is a short run with substantial available memory.
+
+The dark rectangular inset and low contrast of both list layouts were visibly web-like. Home's TakuTheme is intentionally light-only while the Pixel had night mode on. The generated lists specified dark inline text with no background. A follow-up renderer change pins the documented light token palette and form controls and supplies an explicit primary background in preview and mount. The isolated emulator displayed the same file legibly in both modes but did not reproduce the original Pixel issue. This follow-up is off the Pixel. Revisit the pin when Home supports a dark shell.
+
+The Mac helper ~/Repo/live-cards-backup/back-cards accepts 73210aee or hydration. The older web reader sees the previous table, so newer edits do not follow it back. The hydration fallback disables web mode. Keep the APK archive and its checksums together. The current rehearsal sheet lives at ~/Repo/live-cards-backup/demo-rehearsal.md.

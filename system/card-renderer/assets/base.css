@@ -2,7 +2,9 @@
 @layer taku {
   *, *::before, *::after { box-sizing: border-box }
   :root {
-    color-scheme: light dark;
+    /* Match Home's light-only TakuTheme, including native form controls. */
+    color-scheme: only light;
+    background: var(--taku-backgrounds-primary);
     color: var(--taku-labels-primary);
     font: var(--taku-font-body-16), system-ui, sans-serif;
     accent-color: var(--taku-accents-brand);
