@@ -2,9 +2,11 @@ package org.agentos.agent.home.rig
 
 import android.os.Build
 import android.content.Context
+import android.graphics.Rect
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebMessage
 import android.webkit.WebMessagePort
 import android.webkit.WebResourceRequest
@@ -49,6 +51,49 @@ class WebAdmissionTest {
   private fun data(code: String, html: String = "<p>Read</p>") = doc(html).apply {
     getJSONObject("needs").put("x",JSONObject().put("source","device.battery"))
     put("presentation","export default function render({x},root){$code}")
+  }
+
+  private fun shell(command: String) =
+    ParcelFileDescriptor.AutoCloseInputStream(InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText() }.trim()
+
+  /** Where Home shows the card [title], once it is there. */
+  private fun shown(title: String): Rect {
+    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    fun find(node: AccessibilityNodeInfo?): Rect? {
+      if (node == null) return null
+      if (node.contentDescription?.endsWith(title) == true) return Rect().also { node.getBoundsInScreen(it) }
+      return (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
+    }
+    repeat(6) {
+      Thread.sleep(1000)
+      find(automation.rootInActiveWindow)?.let { return it }
+      shell("input keyevent KEYCODE_HOME")
+      Thread.sleep(1000)
+      shell("input swipe 200 1300 950 1300 200")
+    }
+    throw AssertionError("Home does not show the card")
+  }
+
+  /** The page of a pressed card holds the focus. Home used to end when such a card was replaced, pressed and replaced again. */
+  @Test fun homeOutlivesPressedCardsThatAreReplaced() {
+    fun card(n: Int) = doc("<label style='display:block;height:${if (n % 2 == 0) 240 else 300}px'><input type=checkbox name=a>$n</label>").put("title","Pressed").put("size","large")
+      .put("initial",JSONObject().put("a",false))
+    val id = call("write",args(card(0)).put("placement","feed")).getJSONObject("result").getString("id")
+    fun now() = call("get",JSONObject().put("id",id)).getJSONObject("result")
+    try {
+      val place = shown("Pressed")
+      val home = shell("pidof org.agentos.agent")
+      for (n in 1..4) {
+        val before = now().getJSONObject("state").toString()
+        shell("input tap ${place.centerX()} ${place.top+place.height()/3}")
+        Thread.sleep(500)
+        val pressed = now()
+        assertNotEquals("press $n did not arrive",before,pressed.getJSONObject("state").toString())
+        assertTrue(call("write",args(card(n)).put("id",id).put("base",pressed.getString("revision"))).getBoolean("ok"))
+        Thread.sleep(1000)
+        assertEquals("Home ended at change $n",home,shell("pidof org.agentos.agent"))
+      }
+    } finally { call("remove",JSONObject().put("id",id)) }
   }
 
   /** The sources of this phone, by the schema each one publishes. */

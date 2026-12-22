@@ -995,6 +995,10 @@ Neither new path was needed in those 20, so both were provoked. With components 
 
 **Another author, prepared and not switched.** Muse Ember is chosen with `feed/authors` alone. home.md has the list to paste. The owner stopped the paid runs before it was tried on the emulator, so how its layout fills in while it streams is not measured. The default is unchanged.
 
+### A pressed card that is replaced
+
+Home ended with `LayoutNode should be attached to an owner` when a card was pressed, changed, pressed again and changed again. The page of a pressed card holds the focus, and Compose went on placing its node after the card was gone. The card that is replaced now gives up the focus first (4cb857c2, found while building the parts route). `homeOutlivesPressedCardsThatAreReplaced` in WebAdmissionTest presses and replaces a card four times. After such a crash Android also forgets which app is Home, so the Home key asks when another launcher is installed.
+
 ### Stage C · report only
 
 - Rail and pinning: Home has no rail. Ten components that pass are pills and would become usable with one. Pinning needs every card to name its pill, which HTML cards cannot do.
