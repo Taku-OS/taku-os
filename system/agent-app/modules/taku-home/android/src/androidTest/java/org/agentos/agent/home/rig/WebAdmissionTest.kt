@@ -49,6 +49,7 @@ class WebAdmissionTest {
     reject(doc("<p>X</p>").put("regions",JSONObject("""{"a":{"kind":"workspace","workspaceId":"1"}}""")),"缺少原生区域")
     reject(doc("<input>"),"控件缺少")
     reject(counter(output),"操作与按钮")
+    reject(counter().apply { getJSONObject("actions").getJSONObject("go").put("capability","assistant") },"明确任务")
     reject(doc("<div style='width:900px'>Wide</div>"),"超出")
     reject(data("","<output name=x data-field=/bad>…</output>"),"标量读数")
     reject(data("root.textContent='static'"),"没有可见变化")

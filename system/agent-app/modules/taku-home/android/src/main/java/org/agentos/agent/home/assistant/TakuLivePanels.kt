@@ -39,9 +39,15 @@ internal class TakuLivePanels(
   /** A new card when [fresh] or when none is in view, else a change to the one that is. */
   fun write(request: String, fresh: Boolean): String = guarded {
     val current = if (fresh) null else current()
+    val destination = if (repo.usesWebAuthor(current)) null else LiveCards.placementFor(request)
+    if (current != null && destination != null && Regex("^(移到|移回|放到|放回|改成|换成|move to) *(feed|信息流|页面|单独一页|panel|面板)(卡片)?$", RegexOption.IGNORE_CASE).matches(request.trim())) {
+      cards.panel(JSONObject().put("verb","place").put("id",current).put("placement",destination.wire), FeedOrigin.GUI)
+      open(current)
+      return@guarded "Moved the card to ${destination.wire}."
+    }
     val id = cards.request(request, current, null, null, FeedOrigin.GUI).getString("id")
     shaped += id
-    if (current == null) open(id)
+    if (current == null || destination != null) open(id)
     "Making the card in ${repo.card(id)?.placement?.wire}. Inputs work on arrival. Presses wait for logic. Wait for the user."
   }
 

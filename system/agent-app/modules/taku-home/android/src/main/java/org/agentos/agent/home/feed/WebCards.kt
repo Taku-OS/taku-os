@@ -600,7 +600,9 @@ internal class WebCards(
           val action = actions.getJSONObject(key)
           require(action.getString("capability") in setOf("script","open-app","open-url","assistant","pay","send"))
           require(action.getString("label").length in 1..80)
-
+          if (action.getString("capability") == "assistant" &&
+            action.optJSONObject("args")?.optString("prompt").isNullOrBlank())
+            throw FeedException("INVALID_CARD","委托助理需要明确任务")
           if (action.getString("capability") == "send") {
             val args = action.getJSONObject("args")
             Intent.ShareText(args.getString("package"),args.getString("text"))
