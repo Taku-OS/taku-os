@@ -9,7 +9,7 @@
     "scripts/kotlin-env.sh": "91958a26f6ef40696d23c7723c8f51bb72c2b7678e6572f27636ac9b94ddf344",
     "system/ai/rom_formats.py": "ef0f895152a64614567721be67487f10d316e63cf37761d62c2018fb88482410",
     "system/audio-engine/Android.bp": "619789a5cb40893a8fed43f8996be16f60ee012d9e250bf336e461c204424b45",
-    "system/audio-engine/AndroidManifest.xml": "0ae63430fecf3a2782a949d638965a26f7ad61051a025777086a35e13b5bbe1e",
+    "system/audio-engine/AndroidManifest.xml": "d1d362bfe11b44791eb580772cd5162cf22f3007e01a3b5ff307bb6ff5ebcc51",
     "system/audio-engine/build.sh": "a1df7969eff18146a8acda9d6b8880b82a7aba5c8c4d7176c8a2a6a4cf3c7736",
     "system/audio-engine/client/org/agentos/audio/AudioClient.kt": "e6d73822ad7e5ca0a335cdf84c49de71b559dfac88b0857193f5fc253aceeb29",
     "system/audio-engine/client/org/agentos/audio/AudioConversation.kt": "220f2411542026ccbde258ae048e3bb39dc6559efb95416150895e3d4aced1a4",
@@ -58,7 +58,7 @@
     "system/audio-engine/src/org/agentos/audio/AudioEngineService.kt": "58befd633be4040ab13a1f780aedd405209ba37517151e9d4ab7c9bccbc9d55d",
     "system/audio-engine/src/org/agentos/audio/AudioHostActivity.kt": "66a0055b78c0186f739e290473b2032d281fdee0ba6cccb1df0f045fe33b2c93",
     "system/audio-engine/src/org/agentos/audio/AudioJson.kt": "9d0ce124dbb11bdad5d771257a2c6cd3c55d2b23207a7fb470b5b73d4763369b",
-    "system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt": "f8a7ab4f9e926728ddb6c0dadf1c1f4b82bd54a8274f1da54905087d58e12795",
+    "system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt": "462b337981df2f173b1a270cea82f5236799d2b0d4936fac8e5e083f639a2966",
     "system/audio-engine/src/org/agentos/audio/AudioParameters.kt": "1c9af142a92bb1132bea7a69d7f91b42f56a83ff55b02d16d3f50cde7827bd3e",
     "system/audio-engine/src/org/agentos/audio/AudioSettings.kt": "8366ba47bc6d18b730a058f1abd2cc5f801368fc05efff92649f937f50eb7e62",
     "system/audio-engine/src/org/agentos/audio/AudioSocket.kt": "083c061b76ff36e2c0638ba3b5697a8b2958947831a0e4cfbe5c8890bf139d57",
@@ -110,10 +110,11 @@
     "system/audio-engine/src/org/agentos/audio/StreamingRecognizer.kt": "ae7f223ca15caa8b0df75c5b566a2be9e2b0b8850646791d3609d35a334c9665",
     "system/audio-engine/src/org/agentos/audio/StreamingTranslation.kt": "a4549a0764c38acb97337ec24c614fb416aed83bd7148e44e0622c0a1bc83480",
     "system/audio-engine/src/org/agentos/audio/TakuSettingsLink.kt": "625a9f60d713cb3a7dba2f4fbe147719e9754d016531c1b834a74821c9d67bdb",
-    "system/audio-engine/src/org/agentos/audio/TranslationAccess.kt": "7d9e770208f2c3e85fd449cfd48e4cbacfbea865fc73d5b9746e566ac78058c2",
+    "system/audio-engine/src/org/agentos/audio/TranslationAccess.kt": "2c991e061851633d0200c47ec5125193888f43ef972cbb328b4dc14db0e6ae10",
     "system/audio-engine/src/org/agentos/audio/TranslationEntryOverlay.kt": "450942d8ed6fd186557184dbe36607494e29113adf2125e6b27adb084531b5dd",
     "system/audio-engine/src/org/agentos/audio/TranslationOverlayService.kt": "be85331248ba542d12e36f72a59041fd7ebce5651593838687d9524581409629",
-    "system/audio-engine/src/org/agentos/audio/TranslationSettings.kt": "bd929d302b6095151540015f20c5e3d65ff9373990c64de5b844fb9d30fdf2a6",
+    "system/audio-engine/src/org/agentos/audio/TranslationPages.kt": "9e97a958b8de10a5d766237660fe6500675ce8fc5b3199f0f08afc802373a8ee",
+    "system/audio-engine/src/org/agentos/audio/TranslationSettings.kt": "b8dfaf9e1af3aefc9bfd0df699f99d72e063ee360efef5b3f75ca64e307bc6fb",
     "system/audio-engine/src/org/agentos/audio/Uninterruptible.kt": "3ba34977f2456dced91e3d71598ea4cc95b4f6dcf67750eeb48bc69d8772b794",
     "system/audio-engine/src/org/agentos/audio/WakeKeywordSpotter.kt": "43edfb74ffdfb65b6be93118708d058e4eb22820ac562df28ec13ee22c5c1b4f",
     "system/audio-engine/src/org/agentos/audio/WakeListener.kt": "0a587bb1aa4d5a359470b07806df0f12496da8b05f978baee618de10132c6ae3",
@@ -130,7 +131,7 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "a0c9ccacd1391f9b122645ea05a0a2b93084bbb11ca1f363b2ab33cff6887e25",
+      "sha256": "0618042817bf9bf561c663e7516022b951079a7c1f141bde497d93f2a730501e",
       "bytes": 34945082
     },
     {
@@ -2105,7 +2106,7 @@
     }
   ],
   "apkEntries": {
-    "AndroidManifest.xml": "02ac470fbc8be35999d2356969e40356ff1c304ac148da51efca2990ebc1b217",
+    "AndroidManifest.xml": "98b8241e2026ecc21167d66878b817a77c67132c8dffa8c20aade4eb91114c96",
     "res/drawable/audio_dropdown.xml": "e264f67600326bfd7e95fbfd0f975fe9436d2aa00bf86391b59610b8e7ffcf9f",
     "res/drawable/taku_audio_icon.xml": "8b6ee68da0f5d66b3009eabb48b757ed6225f7722a047fb2a66fd55657786419",
     "res/drawable/taku_brand_mark.xml": "7c8f32d7719ad6076394e72df96cdd4e489c7dc83bd56f3197e4b8059f8896a8",
@@ -2124,7 +2125,7 @@
     "assets/licenses/onnxruntime-ThirdPartyNotices.txt": "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2",
     "assets/licenses/sherpa-onnx-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "assets/licenses/silero-vad-LICENSE": "2e63e9a38b6e8fc0c7bc37ce174caca1862870856c6daf5697cfb785e925520b",
-    "classes.dex": "2b1a0042bd1d85ecae3e78879f9d177254fff80045f12c114fc1fe46592c8bd2",
+    "classes.dex": "749ee45936ff44296863e01b0f02e35187c8f274a75567014a16665d45b6f7f6",
     "lib/arm64-v8a/libonnxruntime.so": "33847ad43bffe204699fd4a27f7f3603452a8cdaf2f9a44983a0bc31ffcf2da1",
     "lib/arm64-v8a/libsherpa-onnx-c-api.so": "c85e2382e2ca12b0513826be926eaccfea896b4cbf568182e287671ba526f80d",
     "lib/arm64-v8a/libsherpa-onnx-cxx-api.so": "5eabb2bcf5a8af66aeab37431c09fab4a9c65cdebf02bd7e50f8c589044bd70e",
