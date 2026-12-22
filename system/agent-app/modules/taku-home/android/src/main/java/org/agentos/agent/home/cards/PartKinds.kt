@@ -284,8 +284,9 @@ internal object Calculation : Part("calculation","calculations with numbers that
           initial[key] = if (misfit) "" else number?.let(::write).orEmpty()
           // A number nobody said is shown as what it is, until the person puts their own in its place.
           val assumed = number != null && given == null
-          sources.put(JSONObject().put("id",id).put("key",key).apply { if (assumed) put("assumed","assumed-$key").put("as",write(number!!)) })
-          rows.append("<label class=\"part-field\"><span>${escape(label)}${if (assumed) " <em id=\"assumed-$key\">假设，可改</em>" else ""}${if (misfit) " <em>你说的 ${escape(brief.said.spoken(number!!))} 单位对不上，请填</em>" else ""}</span><input name=\"$key\" type=\"number\" step=\"any\" inputmode=\"decimal\" placeholder=\"0\"><small>${escape(input.getString("unit"))}</small></label>")
+          sources.put(JSONObject().put("id",id).put("key",key).apply { if (assumed || misfit) put("assumed","assumed-$key").put("as",if (misfit) "" else write(number!!)) })
+          rows.append("<label class=\"part-field\"><span>${escape(label)}${if (assumed) " <em id=\"assumed-$key\">假设，可改</em>" else ""}</span><input name=\"$key\" type=\"number\" step=\"any\" inputmode=\"decimal\" placeholder=\"0\"><small>${escape(input.getString("unit"))}</small></label>")
+          if (misfit) rows.append("<small class=\"part-note\" id=\"assumed-$key\">你说的 ${escape(brief.said.spoken(number!!))} 和 ${escape(input.getString("unit").ifEmpty { "这里" })} 单位对不上，请填</small>")
         }
       }
     }

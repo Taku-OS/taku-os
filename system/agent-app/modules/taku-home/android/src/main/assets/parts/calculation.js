@@ -3,7 +3,7 @@ const fahrenheit = c => c*1.8+32, celsius = f => (f-32)/1.8
 
 /**
  * Results of numbers that are typed in or counted (`key` of the state) and of readings (`source`). One missing number
- * leaves them open. An input nobody gave a number for says so (`assumed`) while it still has the one it began with (`as`). `value` of a result is its formula as a function, written into this module by Calculation.formula.
+ * leaves them open. An input nobody gave a number for, or only one in another unit, says so (`assumed`) while it still has what it began with (`as`). `value` of a result is its formula as a function, written into this module by Calculation.formula.
  */
 async function calculation(taku,{inputs,results}) {
   let values = (await taku.state.get()).values

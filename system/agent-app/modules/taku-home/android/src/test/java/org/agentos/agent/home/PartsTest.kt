@@ -243,7 +243,8 @@ class PartsTest {
     assertNull("asked once, then the card asks",plan.left(words("元/公里"),last=true))
     val card = plan.document(words("元/公里"))
     assertEquals("",card.getJSONObject("initial").getString(Part.key("calculation","price")))
-    assertTrue("你说的 七块八 单位对不上，请填" in card.getString("html"))
+    assertTrue("你说的 七块八 和 元/公里 单位对不上，请填" in card.getString("html"))
+    assertTrue("the line goes once something is typed","\"as\":\"\"" in card.getString("script"))
     // Without the consumption the units show it, on a new card as on a change.
     assertTrue(plan.left(words("元/升"),last=true)!!.contains("did not come to"))
     assertThrows(Unfit::class.java) { plan.document(words("元/升")) }
