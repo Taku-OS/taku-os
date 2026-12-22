@@ -478,7 +478,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
         launch(Dispatchers.IO) {
           val request = JSONObject(needs.getJSONObject(name).toString())
 
-          val method = "sources/"+request.getString("mode")
+          val method = "sources/"+store.sourceMode(request)
           while (isActive) {
             var lease: String? = null
             try {

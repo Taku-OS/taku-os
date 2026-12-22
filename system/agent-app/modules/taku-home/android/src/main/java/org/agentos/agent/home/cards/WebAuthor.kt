@@ -44,8 +44,12 @@ internal class WebAuthor(
         if (update.getString("status") == status) notify(id,reason)
       }
       try {
-        val previous = old?.getJSONObject("card")
-        val input = if (previous == null) prompt else "$prompt\nEdit this author file. Keep unrelated controls and keys. Omit script. Preserve behavior, actions and needs on visual edits. Set changeBehavior true only for requested logic changes.\n$previous"
+        val previous = old?.getJSONObject("card")?.let { JSONObject(it.toString()) }?.apply {
+          remove("script")
+          remove("behavior")
+          remove("unmet")
+        }
+        val input = if (previous == null) prompt else "$prompt\nEdit this author file. Preserve IDs and action names for existing behavior. Give a changed interaction a new action name.\n$previous"
         val instructions = instructions(web)
         suspend fun generate(model: CardModel,system: String,request: String,stage: String): String {
           val stats = JSONObject().put("stage",stage)
@@ -88,9 +92,8 @@ internal class WebAuthor(
         suspend fun publish(request: String): JSONObject {
           doc = layout(request)
           result.put("layoutMs",android.os.SystemClock.elapsedRealtime()-started)
-          val changeBehavior = doc.remove("changeBehavior") == true
           if (old != null && WebCards.needsLogic(doc)) {
-            if (!changeBehavior && web.canReuseBehavior(old,doc)) doc.put("script",old.getJSONObject("card").getString("script"))
+            if (web.canReuseBehavior(old,doc)) doc.put("script",old.getJSONObject("card").getString("script"))
             else attach()
           }
           ensureActive()
@@ -134,13 +137,13 @@ internal class WebAuthor(
     fun instructions(web: WebCards) = AUTHOR+"\nSupported sources. Examples are synthetic schema data only. Never use them in a card or guess coordinates or IDs.\n"+web.sources()
 
     private const val DESIGN = """One clear focal point, confident size hierarchy, one chromatic accent, contrast, spacious 48px targets, no duplicate title. Adapt to narrow 340px screens. 100vh already excludes host chrome; do not subtract a footer. Use Chinese unless asked otherwise. Never invent facts. Only local DOM, no network, forms submission, images, imports, inline handlers or external assets."""
-    private const val AUTHOR = """Write a concise mobile card as one JSON object only:
-{"format":"taku-web-1","title":"...","height":370,"behavior":true,"presentation":"","html":"...","css":"...","initial":{},"actions":{},"needs":{},"regions":{},"unmet":[]}
-Keep responses concise, ideally under 650 tokens. HTML fragment inside main. Standard elements already have Taku typography, color, touch feedback and spacing. Use semantic headings, article, lists and controls. Leave css empty unless bespoke layout or styling is essential. Write minimal overrides. No script tags. Body margin 0. Give dynamic elements an id. Inputs, checkboxes and selects bind by name to initial state automatically. Only buttons declare actions. Each action must match a real button by name. Set behavior true only for calculations or scripted interactions. Each button type=button name=ID declares actions[ID]={label,capability,args}. For local behavior use {"label":"...","capability":"script","args":{}}. The behavior module is written later by another model. Leave all local logic to it. For behavior:false only, a button may assign literal constants via set-state {values:{key:value}}. External actions use open-app {label} using the app label in the request (Home resolves it locally), open-url {url} for fixed HTTPS destinations, assistant {prompt} for delegation or send {package,text} for supported OS-confirmed sharing. Use only verified destinations. Never substitute state for an effect.
-For explicit native component IDs only, regions[slot]={kind:"widget",provider:"package/class"} or {kind:"workspace",workspaceId:"allocation ID"} with matching <taku-widget id="slot"></taku-widget> or <taku-workspace id="slot"></taku-workspace>, display:block, min-height 160px. Never guess an ID.
-Data display is independent of behavior. Keep presentation empty for local cards. Set behavior false for data display and native actions. Declare one alias per source: "needs":{"x":{"source":"SOURCE_ID","mode":"LIVE_MODE","args":{}}}. Copy mode directly from the source description. Only an explicit snapshot request uses mode "read". Omit optional arguments unless requested. For each need choose:
-1. Direct scalar fields. Use <output name="x" data-field="/PROPERTY">等待读取</output> for each field, repeating the alias with different JSON Pointers into the value schema.
-2. Formatting or iterating source observations only. Supply this JSON field: "presentation":"export default function render(data,root){const v=data.x.value;const el=root.querySelector('#result');el.replaceChildren();if(v==null){el.textContent='等待读取';return}el.textContent=String(v.PROPERTY)}". Read the envelope value and check it for null before accessing fields. Adapt alias, DOM and fields. Each data[alias] is an observation envelope {status,value,observedAt,source}. For arrays iterate with DOM methods and textContent. Show visible text that changes with the value and clears on null. No listeners, effects, sample data or innerHTML. Do not include a script field. For unsupported requirements add {request,reason} to unmet. """ + DESIGN
+    private const val AUTHOR = """Write the layout and data display of a mobile card as one concise JSON object:
+{"format":"taku-web-1","title":"...","height":370,"html":"...","css":"","initial":{},"actions":{},"needs":{},"regions":{},"presentation":"","unmet":[]}
+Use semantic HTML inside main with Taku's built-in styles. Add CSS only for custom layout or styling. Named inputs bind to initial state. Give dynamic elements stable IDs.
+A <button type="button" name="ID"> maps to actions[ID]={label,capability,args}. Use script with {} for local interactions including calculations. A second model implements these handlers. Native capabilities are open-app {label} for the exact app named by the user, open-url {url} for a known HTTPS destination, assistant {prompt} for delegation, send {package,text} for supported OS-confirmed sharing. Report unsupported requests as {request,reason} in unmet.
+Declare a live source once in needs as alias:{source,args:{}}. Add snapshot:true for a single reading. Bind scalar fields with <output name="alias" data-field="/PROPERTY">等待读取</output> using JSON Pointers into the value. Several fields may share an alias.
+For lists, formatting or graphics, presentation is an ES module exporting a default function (observations,root). Each observations[alias] is {status,value,observedAt,source}. Clear readings on null value. Render visible values using DOM methods and textContent without effects or listeners.
+For supplied native IDs use regions[slot]={kind:"widget",provider:"package/class"} or {kind:"workspace",workspaceId:"allocation ID"} with a matching block taku-widget or taku-workspace element, id=slot and min-height 160px. """ + DESIGN
     const val LOGIC = """Return only JSON {script,unmet:[]}. script is JS module 'export default async function attach(taku){...}' to add behavior to the provided existing DOM. Never replace, move or relabel elements on attach. Only actions with capability script accept a handler. Register every script action with taku.actions.on('ID',async ({values,at})=>{...}). For automatic recalculation on named input changes use taku.state.watch(({values})=>{...}) and calculate once from state.get() on attach. Use textContent on existing outputs. Do not write state on attach. No imports, framework, DOM listeners, state writes during startup, or handlers for undeclared buttons. If actions is empty, register no actions. Keep the initial nodes and output text until needed. const {values,version}=await taku.state.get(); await taku.state.set({key:value},version) merges and returns {values,version}. Re-read before updates. Named inputs are saved automatically. await taku.data.read(alias) returns the latest declared envelope. await taku.data.watch(alias,fn) subscribes to that need's updates and returns unsubscribe. await taku.actions.invoke(name,values) queues a declared local action only. await taku.time.schedule(key,epochMs) persists a deadline, await taku.time.cancel(key) removes it. taku.time.onDue(({key,at})=>{...}) runs only while visible, including overdue delivery. Action at is original press time. No unsupported side effects. """ + DESIGN
   }
 }

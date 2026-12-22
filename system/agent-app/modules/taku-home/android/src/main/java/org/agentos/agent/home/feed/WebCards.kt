@@ -158,9 +158,14 @@ internal class WebCards(
 
   fun source(id: String) = directory[id] ?: throw FeedException("INVALID_CARD","此数据源尚不可用")
 
+  fun sourceMode(need: JSONObject): String {
+    val modes = source(need.getString("source")).getJSONArray("modes").strings()
+    return if (need.optBoolean("snapshot") || need.optString("mode") == "read") "read"
+    else modes.first { it != "read" }
+  }
+
   fun sources() = directory.values.joinToString("\n") { spec ->
     JSONObject().put("id",spec.getString("id")).put("title",spec.getString("title"))
-      .put("mode",spec.getJSONArray("modes").strings().first { it != "read" })
       .put("argsSchema",spec.getJSONObject("argsSchema")).put("valueSchema",spec.getJSONObject("valueSchema"))
       .put("examples",spec.getJSONArray("examples")).toString()
   }
@@ -227,7 +232,7 @@ internal class WebCards(
     needs.keys().forEach { alias ->
       val need = needs.getJSONObject(alias)
       val source = source(need.getString("source"))
-      if (need.getString("mode") !in source.getJSONArray("modes").strings())
+      if (sourceMode(need) !in source.getJSONArray("modes").strings())
         throw FeedException("INVALID_CARD","数据源不支持这种读取方式")
       samples.put(alias,source.optJSONArray("examples") ?: throw FeedException("UNAVAILABLE","请更新数据源服务"))
     }
@@ -551,7 +556,7 @@ internal class WebCards(
   companion object {
     val RUNTIME = listOf("pending","deadlines","completed","lastEvent","shareDecision")
     private fun missing(): Nothing = throw FeedException("NOT_FOUND","找不到卡片")
-    fun needsLogic(doc: JSONObject) = doc.optBoolean("behavior") || doc.getJSONObject("actions").let { actions ->
+    fun needsLogic(doc: JSONObject) = !doc.isNull("script") && doc.optString("script").isNotBlank() || doc.getJSONObject("actions").let { actions ->
       actions.keys().asSequence().any { actions.getJSONObject(it).getString("capability") == "script" }
     }
     fun validate(doc: JSONObject) {
@@ -593,7 +598,7 @@ internal class WebCards(
         val need = needs.getJSONObject(name)
         if (need.has("field")) require(Regex("(/([^~/]|~[01])*)*").matches(need.getString("field")))
         require(need.getString("source").matches(Regex("[a-zA-Z]+[.][a-zA-Z]+")))
-        require(need.getString("mode") in setOf("read","watch","stream"))
+        require(!need.has("snapshot") || need.opt("snapshot") is Boolean)
       }
     }
   }
