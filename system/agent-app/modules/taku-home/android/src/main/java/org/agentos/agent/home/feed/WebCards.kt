@@ -265,10 +265,25 @@ internal class WebCards(
 
   fun layoutSchema() = org.agentos.agent.home.cards.AuthorRoute.schema(directory.values)
 
-  fun sources() = directory.values.joinToString("\n") { spec ->
+  /** What an author needs of each source. That args takes nothing else is said once, in front of the list. */
+  fun sources() = "args takes the properties of argsSchema and no others.\n"+directory.values.joinToString("\n") { spec ->
     JSONObject().put("id",spec.getString("id")).put("title",spec.getString("title"))
-      .put("argsSchema",spec.getJSONObject("argsSchema")).put("valueSchema",spec.getJSONObject("valueSchema"))
+      .put("argsSchema",undecorated(spec.getJSONObject("argsSchema")).apply { remove("additionalProperties") })
+      .put("valueSchema",undecorated(spec.getJSONObject("valueSchema")))
       .put("examples",spec.getJSONArray("examples")).toString()
+  }
+
+  /** A schema without the names it gives fields and codes for display. A property may itself be called title. */
+  private fun undecorated(schema: JSONObject): JSONObject = JSONObject().also { copy ->
+    schema.keys().forEach { key ->
+      val part = schema.get(key)
+      when {
+        key == "title" || key == "oneOf" -> Unit
+        key == "properties" && part is JSONObject -> copy.put(key,JSONObject().also { all -> part.keys().forEach { all.put(it,undecorated(part.getJSONObject(it))) } })
+        key == "items" && part is JSONObject -> copy.put(key,undecorated(part))
+        else -> copy.put(key,part)
+      }
+    }
   }
 
   fun canReuseBehavior(old: JSONObject, next: JSONObject): Boolean {

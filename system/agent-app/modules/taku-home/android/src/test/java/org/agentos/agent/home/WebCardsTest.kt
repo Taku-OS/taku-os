@@ -84,6 +84,18 @@ class WebCardsTest {
     assertTrue(refusal("none",JSONObject().put("at","x"))!!.expected!!.contains("no arguments"))
   }
 
+  /** Names for display are Home's to use. They would only make every prompt longer. */
+  @Test fun anAuthorIsNotSentWhatIsOnlyForDisplay() {
+    sources = JSONArray().put(JSONObject("""{"id":"music","title":"Music","label":"Shown","provider":"P","examples":[1,2],
+      "argsSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},
+      "valueSchema":{"type":"object","title":"正在播放","properties":{"title":{"type":"string","title":"歌名","description":"As found"},
+        "list":{"type":"array","items":{"type":"object","properties":{"state":{"type":"number","title":"状态","oneOf":[{"const":3,"title":"播放中"}]}}}}},"required":["title"]}}"""))
+    val said = JSONObject(web.sources().lines().last())
+    assertEquals(setOf("id","title","argsSchema","valueSchema","examples"),said.keys().asSequence().toSet())
+    assertEquals("""{"type":"object","properties":{"title":{"type":"string","description":"As found"},"list":{"type":"array","items":{"type":"object","properties":{"state":{"type":"number"}}}}},"required":["title"]}""".let { JSONObject(it).toString() },said.getJSONObject("valueSchema").toString())
+    for (word in listOf("歌名","播放中","正在播放","Shown","additionalProperties")) assertFalse(word,web.sources().contains(word))
+  }
+
   /** The two roles have the same last resort. */
   @Test fun anotherLayoutAuthorIsAskedOnceAfterTheFirstRanOutOfRounds() = runTest {
     for ((spent,expected) in listOf(0L to 1,WebAuthor.JOB_MS-WebAuthor.RESORT_MS+1 to 0)) {
