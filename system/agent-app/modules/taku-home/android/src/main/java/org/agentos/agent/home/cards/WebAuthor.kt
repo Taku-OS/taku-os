@@ -7,6 +7,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runInterruptible
 import org.agentos.agent.home.feed.*
@@ -37,6 +38,7 @@ internal class WebAuthor(
     val receipt = UUID.randomUUID().toString()
     val result = JSONObject().put("id",id).put("requestId",receipt).put("status","accepted")
       .put("created",old == null).put("placement",place)
+    if (old == null) web.begin(id,prompt,place)
     web.progress(id,result)
     val accepted = JSONObject(result.toString())
     jobs.remove(id)?.cancel()
@@ -56,6 +58,7 @@ internal class WebAuthor(
         }
         val input = if (previous == null) prompt else "$prompt\nEdit this author file. Preserve IDs and action names for existing behavior. Give a changed interaction a new action name.\n$previous"
         val instructions = instructions(web)
+        var last = FeedException("INVALID_CARD","没有可用的布局模型")
         val calls = JSONArray()
         result.put("modelCalls",calls)
         suspend fun generate(model: CardModel,system: String,request: String,stage: String,stats: JSONObject = JSONObject()): String {
@@ -69,51 +72,58 @@ internal class WebAuthor(
           }
         }
         val routes = layouts()
-        data class Candidate(val name: String, val file: JSONObject, val review: JSONObject, val layoutMs: Long, val reviewMs: Long)
-        var evidence = ""
-        var last = FeedException("INVALID_CARD","没有可用的布局模型")
         fun mutation(doc: JSONObject) = JSONObject().put("id",id).put("placement",place).put("base",base).put("card",doc)
-        suspend fun race(authors: List<Pair<String,CardModel>>,request: String): Candidate? = coroutineScope {
-          val replies = Channel<Candidate?>(authors.size)
-          val runners = authors.map { (name,model) ->
-            launch {
-              var file: JSONObject? = null
-              val stats = JSONObject().put("model",name)
-              val candidate = try {
-                val raw = generate(model,instructions,request,"layout",stats)
-                val generated = android.os.SystemClock.elapsedRealtime()
-                val layout = document(raw)
-                file = layout
-                if (!layout.isNull("script")) throw FeedException("INVALID_CARD","布局不能包含行为脚本")
-                suspend fun review() = runInterruptible {
-                  web.call("feed/review",mutation(layout),create=old==null,author=receipt,origin=origin)
-                }
-                // A tile too small for its content becomes the size that follows it.
-                val review = try { review() } catch (error: FeedException) {
-                  if (error.code != "CARD_OVERFLOW") throw error
-                  layout.put("size",CardSize.LARGE.wire)
-                  review()
-                }
-                Candidate(name,layout,review,generated-started,android.os.SystemClock.elapsedRealtime()-generated)
-              } catch (cancel: CancellationException) { throw cancel }
-              catch (error: Exception) {
-                ensureActive()
-                val failure = error as? FeedException ?: FeedException("INVALID_CARD",
-                  if (error is java.io.IOException) "布局模型请求失败，请检查网络或模型设置" else "布局文件格式有误，请检查字段与控件")
-                if (failure.code !in setOf("INVALID_CARD","NO_CHANGE")) throw failure
-                stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
-                synchronized(replies) {
-                  last = failure
-                  file?.let { rejected ->
-                    val fragment = rejected.optString("html").take(420)
-                    evidence = "\nReview: "+failure.message+"\n"+fragment+"\nCorrect this file: "+rejected
-                  }
-                }
-                null
-              }
-              replies.trySend(candidate)
+        // Each author repairs only its own files, so the evidence it reads is about something it wrote.
+        val histories = routes.associate { it.first to History() }
+        suspend fun attempt(name: String, model: CardModel, round: Int): Candidate? {
+          val history = histories.getValue(name)
+          val stats = JSONObject().put("model",name).put("round",round)
+          var file: JSONObject? = null
+          try {
+            val raw = generate(model,instructions,input+history.evidence(),"layout",stats)
+            val generated = android.os.SystemClock.elapsedRealtime()
+            val layout = try { document(raw) } catch (error: org.json.JSONException) {
+              throw FeedException("INVALID_CARD","回复不是有效的 JSON 对象","Return exactly one complete JSON object and nothing else.",raw.takeLast(300))
             }
+            file = layout
+            if (!layout.isNull("script")) throw FeedException("INVALID_CARD","布局不能包含行为脚本",
+              "The layout has no script field. Behavior is written later: declare its actions with capability script.",layout.optString("script").take(600))
+            suspend fun review() = runInterruptible {
+              web.call("feed/review",mutation(layout),create=old==null,author=receipt,origin=origin)
+            }
+            // A tile too small for its content becomes the size that follows it.
+            val review = try { review() } catch (error: FeedException) {
+              if (error.code != "CARD_OVERFLOW") throw error
+              layout.put("size",CardSize.LARGE.wire)
+              review()
+            }
+            val lost = history.lost(layout,web)
+            if (lost.isNotEmpty()) {
+              stats.put("dropped",JSONArray(lost))
+              if (round < REPAIRS) throw FeedException("INVALID_CARD","修正时去掉了："+lost.joinToString("、"),
+                "A correction keeps every control, source and action of the file it corrects. Put it back, or add an unmet entry {request,reason} that says it is missing.",lost.joinToString())
+              // Out of rounds: the card is usable, so it is shown with what it lost said on it.
+              val said = JSONObject().put("request",lost.joinToString("、")).put("reason","修正卡片时去掉了："+lost.joinToString("、"))
+              layout.getJSONArray("unmet").put(said)
+              review.put("unmet",(review.optJSONArray("unmet") ?: JSONArray()).put(said))
+            }
+            return Candidate(name,layout,review,generated-started,android.os.SystemClock.elapsedRealtime()-generated)
+          } catch (cancel: CancellationException) { throw cancel }
+          catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            val failure = error as? FeedException ?: FeedException("INVALID_CARD",
+              if (error is java.io.IOException) "布局模型请求失败，请检查网络或模型设置" else "布局文件格式有误，请检查字段与控件")
+            if (failure.code !in setOf("INVALID_CARD","NO_CHANGE")) throw failure
+            stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
+            // A failed connection says nothing about the file.
+            if (error !is java.io.IOException) history.reject(failure,file,stats.has("dropped"))
+            synchronized(histories) { last = failure }
+            return null
           }
+        }
+        suspend fun race(): Candidate? = coroutineScope {
+          val replies = Channel<Candidate?>(routes.size)
+          val runners = routes.map { (name,model) -> launch { replies.trySend(attempt(name,model,0)) } }
           // A layout that leaves part of the request unmet waits for the others and is used only if none does better.
           var partial: Candidate? = null
           repeat(runners.size) {
@@ -127,10 +137,11 @@ internal class WebAuthor(
           partial
         }
         val winner = web.warmPreview().use {
-          race(routes,input) ?: run {
-            result.put("retry",true)
-            race(routes.take(1),input+evidence) ?: throw last
-          }
+          var candidate = race()
+          var round = 0
+          while (candidate == null && round < REPAIRS) candidate = attempt(routes[0].first,routes[0].second,++round)
+          result.put("rounds",round)
+          candidate ?: throw last
         }
         result.put("behaviorMs",winner.review.opt("behaviorMs"))
         result.put("winner",winner.name).put("layoutMs",winner.layoutMs).put("reviewMs",winner.reviewMs)
@@ -195,16 +206,71 @@ internal class WebAuthor(
         val reason = (failure as? FeedException)?.message ?: "生成内容无法验证，请重试"
         published?.let { web.signal(id,it,JSONObject().put("event","failure").put("reason",reason)) }
         report(if ((failure as? FeedException)?.code == "NO_CHANGE") "unchanged" else "failed",reason)
+        if (old == null && published == null) web.ended(id,reason)
       }
     }
     jobs[id] = job
-    job.invokeOnCompletion { jobs.remove(id,job) }
+    job.invokeOnCompletion { if (jobs.remove(id,job) && old == null && it is CancellationException) web.ended(id,null) }
     job.start()
     return accepted
   }
 
   private fun parse(text: String) = JSONObject(text)
+
+  private class Candidate(val name: String, val file: JSONObject, val review: JSONObject, val layoutMs: Long, val reviewMs: Long)
+
+  /** One author's rejected files for one request: the latest, and every problem found so far. */
+  internal class History {
+    private val problems = mutableListOf<String>()
+    private var file: JSONObject? = null
+    /** The latest file that still had everything its predecessors had. */
+    private var whole: JSONObject? = null
+
+    fun reject(failure: FeedException, rejected: JSONObject?, dropped: Boolean) {
+      problems += "Rejection ${problems.size+1}: ${failure.message}" +
+        failure.fragment?.ifBlank { null }?.let { "\nOffending part: $it" }.orEmpty() +
+        failure.expected?.ifBlank { null }?.let { "\nExpected: $it" }.orEmpty()
+      if (rejected == null) return
+      file = JSONObject(rejected.toString())
+      if (!dropped) whole = file
+    }
+
+    fun evidence(): String = if (problems.isEmpty()) "" else "\n\nThe admission check rejected the earlier files for this request.\n" +
+      problems.joinToString("\n") + "\n\n" + (file?.let {
+        "Correct the latest rejected file and return the complete JSON object. Do not reintroduce an earlier error, and keep every control, source and action. Latest rejected file: $it"
+      } ?: "Return the complete JSON object.")
+
+    /** What [next] no longer has although the file it corrects did, unless it says so in unmet. */
+    fun lost(next: JSONObject, web: WebCards): List<String> {
+      val before = whole ?: return emptyList()
+      fun unmet(doc: JSONObject) = doc.optJSONArray("unmet")?.length() ?: 0
+      if (unmet(next) > unmet(before)) return emptyList()
+      val left = features(next,web).toMutableList()
+      return features(before,web).filterNot(left::remove)
+    }
+
+    /** Controls by kind, real sources, and what its buttons can do. Names may change in a correction, so they do not count. */
+    private fun features(doc: JSONObject, web: WebCards): List<String> {
+      val html = doc.optString("html")
+      val controls = CONTROL.findAll(html).filterNot { HIDDEN.containsMatchIn(it.value) }.map { it.groupValues[1].lowercase() }
+        .map { if (it == "taku-component") "button" else it }.toList()
+      val actions = doc.optJSONObject("actions") ?: JSONObject()
+      val pressed = actions.keys().asSequence().filter { Regex("name\\s*=\\s*[\"']?"+Regex.escape(it)+"[\"'\\s>/]").containsMatchIn(html) }
+        .map { "action "+actions.optJSONObject(it)?.optString("capability") }.toList()
+      val needs = doc.optJSONObject("needs") ?: JSONObject()
+      val sources = needs.keys().asSequence().mapNotNull { needs.optJSONObject(it)?.optString("source") }.filter(web::knows).toList()
+      return controls + pressed + sources
+    }
+
+    private companion object {
+      val CONTROL = Regex("<(button|input|select|textarea|taku-component(?=[^>]*\\sname\\s*=))\\b[^>]*>",RegexOption.IGNORE_CASE)
+      val HIDDEN = Regex("type\\s*=\\s*[\"']?hidden|\\shidden",RegexOption.IGNORE_CASE)
+    }
+  }
+
   companion object {
+    /** Rounds of repair after a first layout is refused. */
+    const val REPAIRS = 3
     /** Reads a layout reply. Tolerates an envelope around the document and omitted empty fields, which carry no meaning. */
     fun document(text: String): JSONObject {
       val reply = JSONObject(text)
@@ -233,11 +299,11 @@ internal class WebAuthor(
 Pick the smallest size that keeps content readable. large is 380px wide and as tall as its content, for a complete task, list, chart or several controls. medium is a 182px square for one summary or compact task. small is a 116px square for one glanceable value or one direct action. Default to large. The card surface already has 12px padding and rounded corners, do not add another card shell. Avoid viewport height units.
 Write a script-free HTML fragment inside main. Standard elements have Taku styling, use minimal CSS. Named inputs bind to initial state. Stable IDs identify dynamic elements.
 Actions are the interactions requested by the user, empty for a display. Map each <button type="button" name="ID"> to actions[ID] and put a card's main buttons in <footer>. For local behavior including calculations use {"capability":"script","label":"...","args":{}} and display targets with IDs. Another model implements behavior.
-Native effects use the same action shape with capability and args paired as follows. {"capability":"open-app","label":"Open","args":{"label":"exact app name from request"}}, open-url {"url":"HTTPS destination"}, assistant {"prompt":"explicit task delegated to assistant"}, send {"package":"...","text":"..."} with OS confirmation. Report unsupported requests as {request,reason} in unmet.
-Declare a live external source once in needs as alias:{source,args:{}}. Bind scalar fields with <output data-field="/PROPERTY">等待读取</output> using JSON Pointers into the sole observation value. With multiple needs, add name="alias" to select the observation.
+Native effects use the same action shape with capability and args paired as follows. {"capability":"open-app","label":"Open","args":{"label":"exact app name from request"}}, open-url {"url":"HTTPS destination"}, assistant {"prompt":"explicit task delegated to assistant"}, send {"package":"${Intent.ShareText.PACKAGE}","text":"..."} with OS confirmation. Report unsupported requests as {request,reason} in unmet.
+Declare a live external source once in needs as alias:{source,args:{}}. Bind scalar fields with <output name="alias" data-field="/PROPERTY">等待读取</output>, a JSON Pointer into that observation's value.
 For source lists, formatting or graphics, presentation is an ES module exporting a default function (observations,root). Each observations[alias] is {status,value,observedAt,source}. When an observation's value is null, set each of its readings to 暂无数据 and return, never show an empty or zero result. Render visible values using DOM methods and textContent without effects or listeners.
 For supplied native IDs use regions[slot]={kind:"widget",provider:"package/class"} or {kind:"workspace",workspaceId:"allocation ID"} with a matching block taku-widget or taku-workspace element, id=slot and min-height 160px. """ + DESIGN
     private const val COMPONENTS = """Component library. <taku-component type="TYPE"></taku-component> draws a finished design at its fixed size, including its own surface, title and button. Use one when the request is what the design is for and every field can be filled truthfully from the request or an observation, otherwise write HTML. Never fill a field just to use a component. Data is one object with all listed fields. Without a source write its starting value in the HTML as data='{...}' in JSON, and behavior sets the element's data property again when local state changes. With a source, presentation sets root.querySelector('taku-component').data = {...} from the observation and to null when there is no reading. form shows how a text is written, 9 for any digit. An image field names the symbol already drawn. Omit the field to keep it, and avoid the design if that symbol would mislead, or give {"light":"data:image/svg+xml,..."}. A design with an action field has one button: put name="ACTION" on the element for a script action, and avoid the design when there is no such action."""
-    const val LOGIC = """Return only JSON {script,unmet:[]}. script is JS module 'export default async function attach(taku){...}' to add behavior to the provided existing DOM. Never replace, move or relabel elements on attach. Only actions with capability script accept a handler. Register every script action with taku.actions.on('ID',async ({values,at})=>{...}). For automatic recalculation on named input changes use taku.state.watch(({values})=>{...}) and calculate once from state.get() on attach. Use textContent on existing outputs. A taku-component is drawn by setting its data property to the same complete object shape as in the file. Do not write state on attach. No imports, framework, DOM listeners, state writes during startup, or handlers for undeclared buttons. If actions is empty, register no actions. Keep the initial nodes and output text until needed. const {values,version}=await taku.state.get(); await taku.state.set({key:value},version) merges and returns {values,version}. Re-read before updates. Named inputs are saved automatically. await taku.data.read(alias) returns the latest declared envelope. await taku.data.watch(alias,fn) subscribes to that need's updates and returns unsubscribe. await taku.actions.invoke(name,values) queues a declared local action only. await taku.time.schedule(key,epochMs) persists a deadline, await taku.time.cancel(key) removes it. taku.time.onDue(({key,at})=>{...}) runs only while visible, including overdue delivery. Action at is original press time. No unsupported side effects. """ + DESIGN
+    const val LOGIC = """Return only JSON {script,unmet:[]}. script is JS module 'export default async function attach(taku){...}' to add behavior to the provided existing DOM. Never replace, move or relabel elements on attach. Only actions with capability script accept a handler. Register every script action with taku.actions.on('ID',async ({values,at})=>{...}). For automatic recalculation on named input changes use taku.state.watch(({values})=>{...}) and calculate once from state.get() on attach. Use textContent on existing outputs. A taku-component is drawn by setting its data property to the same complete object shape as in the file. Do not write state on attach. No imports, framework, DOM listeners, state writes during startup, or handlers for undeclared buttons. If actions is empty, register no actions. Keep the initial nodes and output text until needed. const {values,version}=await taku.state.get(); await taku.state.set({key:value},version) merges and returns {values,version}. Re-read before updates. Named inputs are saved automatically. await taku.data.read(alias) returns the latest declared envelope. await taku.data.watch(alias,fn) subscribes to that need's updates and returns unsubscribe. await taku.actions.invoke(name,values) queues a declared local action only. await taku.time.schedule(key,epochMs) persists a deadline, await taku.time.cancel(key) removes it. taku.time.onDue(({key,at})=>{...}) runs only while visible, including overdue delivery. Action at is original press time. No unsupported side effects."""
   }
 }

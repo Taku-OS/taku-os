@@ -7,10 +7,8 @@ internal data class LayoutRoute(val model: String, val provider: String?, val ef
   fun json() = JSONObject().put("model",model).put("provider",provider).put("effort",effort).put("structured",structured)
 
   companion object {
-    val defaults = listOf(
-      LayoutRoute(OpenRouterCardModel.MODEL,"cerebras","low",false),
-      LayoutRoute(OpenRouterCardModel.HELIUM,null,"minimal",true),
-    )
+    /** One fast author that repairs its own files. A second route in the setting makes the first round a race. */
+    val defaults = listOf(LayoutRoute(OpenRouterCardModel.MODEL,"cerebras","low",false))
 
     fun parse(array: JSONArray): List<LayoutRoute> {
       require(array.length() in 1..3)
@@ -36,12 +34,14 @@ internal data class LayoutRoute(val model: String, val provider: String?, val ef
           "html":{"type":"string"},"css":{"type":"string"},"initial":{"type":"object"},
           "actions":{"type":"object","additionalProperties":{"type":"object","additionalProperties":false,
             "required":["capability","label"],"properties":{"label":{"type":"string"},
-              "capability":{"type":"string","enum":["script","open-app","open-url","assistant","send"]},"args":{"type":"object"}}}},
+              "capability":{"type":"string"},"args":{"type":"object"}}}},
           "needs":{"type":"object"},"regions":{"type":"object","additionalProperties":{"type":"object"}},
           "presentation":{"type":"string"},"unmet":{"type":"array","items":{"type":"object","additionalProperties":false,
             "properties":{"request":{"type":"string"},"reason":{"type":"string"}},"required":["request","reason"]}}
         }
       }""")
+      schema.getJSONObject("properties").getJSONObject("actions").getJSONObject("additionalProperties").getJSONObject("properties")
+        .getJSONObject("capability").put("enum",JSONArray(org.agentos.agent.home.feed.WebCards.CAPABILITIES))
       val variants = sources.map { source ->
         val args = source.getJSONObject("argsSchema")
         val required = JSONArray().put("source")

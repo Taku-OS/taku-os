@@ -4,7 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Thrown for any contract violation; [code] is returned verbatim to Agent callers. */
-class FeedException(val code: String, message: String) : Exception(message)
+/** [expected] is the form that would be accepted and [fragment] the part refused, for a writer to correct. */
+class FeedException(val code: String, message: String, val expected: String? = null, val fragment: String? = null) : Exception(message)
 
 /** Columns of the six in a feed row. */
 enum class CardSpan(val columns: Int) { FULL(6), HALF(3), THIRD(2) }
@@ -85,6 +86,17 @@ data class FeedCard(
   val actions: Map<String, CardAction>,
   val json: JSONObject,
 ) {
+  /**
+   * This card drawn at [size] to fill its row, or null when it has no such form: a native half card, or a document
+   * around a library component, whose design has one fixed size. What is stored keeps the author's size.
+   */
+  fun drawnAt(size: CardSize): FeedCard? {
+    val doc = json.optJSONObject("document") ?: return null
+    if (WebCards.ownsPadding(doc)) return null
+    val copy = JSONObject(doc.toString()).put("size",size.wire)
+    return copy(span=size.span,json=JSONObject(json.toString()).put("document",copy))
+  }
+
   fun expired(now: Long) = expiresAt != null && expiresAt <= now
 
   companion object {

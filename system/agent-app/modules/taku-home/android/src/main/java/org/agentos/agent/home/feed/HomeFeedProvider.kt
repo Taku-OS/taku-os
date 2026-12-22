@@ -112,7 +112,8 @@ class HomeFeedProvider : ContentProvider() {
       }
       out.putString("result", JSONObject().put("ok", true).put("result", result).toString())
     } catch (e: FeedException) {
-      out.putString("result", JSONObject().put("ok", false).put("code", e.code).put("message", e.message).toString())
+      out.putString("result", JSONObject().put("ok", false).put("code", e.code).put("message", e.message)
+        .put("expected", e.expected?.ifBlank { null }).put("fragment", e.fragment?.ifBlank { null }).toString())
     } catch (e: Exception) {
       out.putString("result", JSONObject().put("ok", false).put("code", "INVALID_ARGUMENT").put("message", e.message ?: e.javaClass.simpleName).toString())
     } finally {

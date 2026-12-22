@@ -72,7 +72,8 @@ internal class WebCards(
     val status = row.optJSONObject("status") ?: return null
     val phase = status.optString("phase")
     if (phase == "unmounted") return null
-    return LiveStatus(false,true,phase == "skeleton",phase in setOf("attaching","reading","reconnecting"),
+    val writing = phase == SUBMITTED || progress[row.getString("id")]?.optString("status") == "accepted"
+    return LiveStatus(false,true,writing,phase in setOf("attaching","reading","reconnecting"),
       status.optString("message").takeIf { phase == "failed" },null,
       sourcePhase = phase.takeIf { it in setOf("needsConsent","unavailable","blocked") })
   }
@@ -86,7 +87,7 @@ internal class WebCards(
     if (receipt.optString("revision") != row.optString("revision")) return
     val status = row.optJSONObject("status") ?: return
     val phase = status.optString("phase")
-    if (phase == "skeleton" || phase == "unmounted") return
+    if (phase == SUBMITTED || phase == "unmounted") return
     val elapsed = android.os.SystemClock.elapsedRealtime() - receipt.getLong("startedElapsedMs")
     if (!receipt.has("mountedMs")) receipt.put("mountedMs",elapsed)
     val needs = row.getJSONObject("card").getJSONObject("needs")
@@ -118,6 +119,13 @@ internal class WebCards(
     receipt.put("status",result).put("reason",reason)
     android.os.Handler(android.os.Looper.getMainLooper()).post { onReceipt?.invoke(id,reason) }
   }
+
+  /** A new card is on screen as being written from the moment it is asked for. */
+  fun begin(id: String, title: String, placement: String) {
+    if (enabled) repository.liveBegin(title,CardPlacement.entries.single { it.wire == placement },id)
+  }
+  /** Nothing came of a new card. It stays with its [failure] until dismissed, or goes when there is none. */
+  fun ended(id: String, failure: String?) { if (row(id) == null) repository.liveWriting(id,false,failure?.takeIf { enabled }) }
 
   @Synchronized fun progress(id: String, update: JSONObject) {
     if (update.optString("status") != "accepted" && progress[id]?.optString("requestId") != update.optString("requestId")) return
@@ -163,7 +171,10 @@ internal class WebCards(
     loadSources().let { items -> (0 until items.length()).map { items.getJSONObject(it) }.associateBy { it.getString("id") } }
   }
 
-  fun source(id: String) = directory[id] ?: throw FeedException("INVALID_CARD","此数据源尚不可用")
+  fun knows(source: String) = source in directory
+
+  fun source(id: String) = directory[id] ?: throw FeedException("INVALID_CARD","此数据源尚不可用：$id",
+    "Source IDs are exactly: "+directory.keys.joinToString()+". A card that uses only its own inputs, buttons, random numbers or a timer needs no source: \"needs\":{} and outputs with an id instead of data-field.",id)
 
   fun sourceMode(need: JSONObject): String {
     val modes = source(need.getString("source")).getJSONArray("modes").strings()
@@ -221,6 +232,12 @@ internal class WebCards(
     actions.keys().forEach { key ->
       val action = actions.getJSONObject(key)
       val capability = action.getString("capability")
+      if (capability == "send") {
+        val app = action.getJSONObject("args").getString("package")
+        if (runCatching { context.packageManager.getApplicationInfo(app,0) }.isFailure)
+          resolved.put(key,JSONObject().put("reason","未安装 $app，无法发送"))
+        return@forEach
+      }
       if (capability !in setOf("open-app","open-url")) return@forEach
       val target = JSONObject()
       resolved.put(key,target)
@@ -262,7 +279,9 @@ internal class WebCards(
         .put("request",doc.getJSONObject("actions").getJSONObject(key).getString("label")).put("reason",reason))
     }
     val input = JSONObject(doc.toString()).put("samples",samples)
-    CardSize.of(doc.optString("size"))?.let { size ->
+    // A document from before sizes is checked on the page it was made for.
+    val size = CardSize.of(doc)
+    if (doc.has("size")) {
       val room = size.width - (if (ownsPadding(doc)) 0 else 2*CardSize.PADDING)
       val chrome = (if (needs.length() > 0) CardSize.SOURCE_LINE else 0) + (if (hostActions(doc).isEmpty()) 0 else CardSize.ACTION)
       val under = if (chrome > 0 && ownsPadding(doc)) chrome+CardSize.PADDING else chrome
@@ -372,22 +391,6 @@ internal class WebCards(
     val args = target ?: action.optJSONObject("args") ?: JSONObject()
     val eventId = p.optString("requestId").ifBlank { UUID.randomUUID().toString() }
     require(eventId.length in 1..100)
-    if (capability == "set-state") {
-      synchronized(this) {
-        val latest = runtimeCopy(id) ?: missing()
-        if (!enabled || latest.getString("revision") != current) throw FeedException("CONFLICT","卡片已更改")
-        if (latest.optJSONArray("completed")?.strings()?.contains(eventId) == true)
-          return JSONObject().put("eventId",eventId).put("status","completed")
-        val values = latest.getJSONObject("state")
-        val changes = args.getJSONObject("values")
-        changes.keys().forEach { values.put(it,changes.get(it)) }
-        require(values.toString().toByteArray().size <= 65536)
-        val version = latest.optLong("stateRevision")+1
-        rememberEvent(id,latest.put("stateRevision",version),eventId,origin)
-        signal(id,current,JSONObject().put("event","state").put("values",values).put("version",version))
-        return JSONObject().put("eventId",eventId).put("status","completed").put("version",version)
-      }
-    }
     if (capability == "script") {
       synchronized(this) {
         val latest = runtimeCopy(id) ?: missing()
@@ -611,6 +614,8 @@ internal class WebCards(
   }
 
   companion object {
+    /** Saved, and waiting for its page to show. */
+    const val SUBMITTED = "submitted"
     val RUNTIME = listOf("pending","deadlines","completed","lastEvent","shareDecision")
     private fun missing(): Nothing = throw FeedException("NOT_FOUND","找不到卡片")
     fun needsLogic(doc: JSONObject) = !doc.isNull("script") && doc.optString("script").isNotBlank() || doc.getJSONObject("actions").let { actions ->
@@ -618,57 +623,73 @@ internal class WebCards(
     }
     /** Actions Home draws and performs itself, below the document. */
     fun hostActions(doc: JSONObject): List<String> = doc.getJSONObject("actions").let { actions ->
-      actions.keys().asSequence().filter { actions.getJSONObject(it).getString("capability") !in setOf("script","set-state") }.toList()
+      actions.keys().asSequence().filter { actions.getJSONObject(it).getString("capability") != "script" }.toList()
     }
     /** A sized document with a library component draws to the card's edge and pads itself. */
     fun ownsPadding(doc: JSONObject) = doc.has("size") && "<taku-component" in doc.optString("html")
+    /** What a button can do. The author's schema, this check and the refusal's wording all read this list. */
+    val CAPABILITIES = listOf("script","open-app","open-url","assistant","send")
+
+    private inline fun expect(ok: Boolean, message: String, form: String, part: () -> Any?) {
+      if (!ok) throw FeedException("INVALID_CARD",message,form,part()?.toString()?.take(1200))
+    }
+
     fun validate(doc: JSONObject) {
-      if (doc.has("size")) {
-        val size = CardSize.of(doc.optString("size")) ?: throw FeedException("INVALID_CARD","size 只能是 large、medium 或 small")
-        val most = when (size) { CardSize.LARGE -> 32; CardSize.MEDIUM -> 1; CardSize.SMALL -> 0 }
-        if (hostActions(doc).size > most) throw FeedException("CARD_OVERFLOW","${size.wire} 卡片放不下这些系统操作，请改用更大的尺寸")
+      fun map(name: String, form: String): JSONObject {
+        expect(doc.opt(name) is JSONObject,"$name 应为对象",form) { JSONObject().put(name,doc.opt(name)) }
+        return doc.getJSONObject(name)
       }
-      doc.optJSONObject("regions")?.let { regions ->
-        require(regions.length() <= 2)
+      fun JSONObject.text(name: String) = opt(name) as? String ?: ""
+      expect(doc.opt("format") == "taku-web-1","format 不正确","format is \"taku-web-1\".") { doc.opt("format") }
+      expect(doc.toString().toByteArray().size <= 128*1024,"卡片过大","The whole file is at most 128 KiB.") { null }
+      expect(doc.text("title").isNotBlank() && doc.text("title").length <= 80,"title 缺失或过长","title is a string of 1 to 80 characters.") { doc.opt("title") }
+      expect(doc.text("html").isNotBlank(),"html 缺失","html is a non-empty string.") { doc.opt("html") }
+      expect(doc.opt("unmet") is JSONArray,"unmet 应为数组","unmet is an array of {request,reason}, [] when everything is met.") { doc.opt("unmet") }
+      val initial = map("initial","initial is an object from input name to starting value, {} when there is none.")
+      val actions = map("actions","actions is an object from button name to {capability,label,args}, {} when there is none.")
+      val needs = map("needs","needs is an object from alias to {source,args}, {} when the card reads no source.")
+      expect(!doc.has("size") || CardSize.entries.any { it.wire == doc.opt("size") },"size 只能是 large、medium 或 small",
+        "size is \"large\", \"medium\" or \"small\".") { doc.opt("size") }
+      if (doc.has("regions") && !doc.isNull("regions")) {
+        val form = "regions maps an element id to {kind:\"widget\",provider:\"package/class\"} or {kind:\"workspace\",workspaceId:\"ID\"}, at most two. Use {} when the request supplies no native ID."
+        val regions = map("regions",form)
+        expect(regions.length() <= 2,"原生区域过多",form) { regions }
         regions.keys().forEach { key ->
-          require(key.matches(Regex("[a-zA-Z][a-zA-Z0-9_-]{0,39}")))
-          val spec = regions.getJSONObject(key)
-          when (spec.getString("kind")) {
-            "widget" -> require(spec.getString("provider").contains("/"))
-            "workspace" -> require(spec.getString("workspaceId").isNotBlank())
-            else -> throw FeedException("INVALID_CARD","无法识别原生区域")
-          }
+          val spec = regions.optJSONObject(key) ?: JSONObject()
+          expect(key.matches(Regex("[a-zA-Z][a-zA-Z0-9_-]{0,39}")) && when (spec.text("kind")) {
+            "widget" -> "/" in spec.text("provider")
+            "workspace" -> spec.text("workspaceId").isNotBlank()
+            else -> false
+          },"无法识别原生区域 $key",form) { JSONObject().put(key,regions.opt(key)) }
         }
       }
-      doc.getJSONObject("actions").let { actions ->
-        require(actions.length() <= 32)
-        actions.keys().forEach { key ->
-          val action = actions.getJSONObject(key)
-          require(action.getString("capability") in setOf("script","open-app","open-url","assistant","send"))
-          require(action.getString("label").length in 1..80)
-          if (action.getString("capability") == "assistant" &&
-            action.optJSONObject("args")?.optString("prompt").isNullOrBlank())
-            throw FeedException("INVALID_CARD","委托助理需要明确任务")
-          if (action.getString("capability") == "send") {
-            val args = action.getJSONObject("args")
-            Intent.ShareText(args.getString("package"),args.getString("text"))
-          }
-        }
+      expect(actions.length() <= 32,"操作过多","At most 32 actions.") { null }
+      actions.keys().forEach { key ->
+        val part = { JSONObject().put(key,actions.opt(key)) }
+        expect(actions.opt(key) is JSONObject,"操作 $key 应为对象","An action is {capability,label,args}.",part)
+        val action = actions.getJSONObject(key)
+        val capability = action.text("capability")
+        expect(capability in CAPABILITIES,"操作 $key 的 capability 不受支持","capability is one of ${CAPABILITIES.joinToString()}.",part)
+        expect(action.text("label").length in 1..80,"操作 $key 缺少 label","label is a string of 1 to 80 characters.",part)
+        val args = action.optJSONObject("args") ?: JSONObject()
+        if (capability == "assistant") expect(args.text("prompt").isNotBlank(),"委托助理需要明确任务","assistant takes args {\"prompt\":\"explicit task\"}.",part)
+        if (capability == "send") expect(runCatching { Intent.ShareText(args.getString("package"),args.getString("text")) }.isSuccess,
+          "发送操作缺少应用或文字","send takes args {\"package\":\"${Intent.ShareText.PACKAGE}\",\"text\":\"message\"}.",part)
       }
-      require(doc.getString("format") == "taku-web-1" && doc.toString().toByteArray().size <= 128*1024)
-      require(doc.getString("title").isNotBlank() && doc.getString("title").length <= 80)
-      require(doc.getString("html").isNotBlank())
-      doc.getJSONObject("initial")
-      doc.getJSONArray("unmet")
-      val needs = doc.getJSONObject("needs")
-      require(needs.length() <= 4)
+      val size = CardSize.of(doc)
+      val most = when (size) { CardSize.LARGE -> 32; CardSize.MEDIUM -> 1; CardSize.SMALL -> 0 }
+      if (hostActions(doc).size > most) throw FeedException("CARD_OVERFLOW","${size.wire} 卡片放不下这些系统操作，请改用更大的尺寸",
+        "A medium card holds one system action and a small card none. Use \"size\":\"large\".",hostActions(doc).toString())
+      expect(needs.length() <= 4,"数据源过多","At most four needs.") { needs }
       needs.keys().forEach { name ->
-        require(name.matches(Regex("[a-zA-Z][a-zA-Z0-9_]{0,39}")))
-        require(!doc.getJSONObject("initial").has(name))
+        val part = { JSONObject().put(name,needs.opt(name)) }
+        expect(name.matches(Regex("[a-zA-Z][a-zA-Z0-9_]{0,39}")),"数据源名称 $name 无效","An alias is letters, digits and _, starts with a letter and has at most 40 characters.",part)
+        expect(!initial.has(name),"$name 同时出现在 needs 和 initial","An alias of needs is not also a key of initial.",part)
+        expect(needs.opt(name) is JSONObject,"数据源 $name 应为对象","A need is {source,args}.",part)
         val need = needs.getJSONObject(name)
-        if (need.has("field")) require(Regex("(/([^~/]|~[01])*)*").matches(need.getString("field")))
-        require(need.getString("source").matches(Regex("[a-zA-Z]+[.][a-zA-Z]+")))
-        require(!need.has("snapshot") || need.opt("snapshot") is Boolean)
+        if (need.has("field")) expect(Regex("(/([^~/]|~[01])*)*").matches(need.text("field")),"field 不是有效的 JSON Pointer","field starts with /.",part)
+        expect(need.text("source").isNotBlank(),"数据源 $name 缺少 source","A need is {source,args} with a source ID from the directory.",part)
+        expect(!need.has("snapshot") || need.opt("snapshot") is Boolean,"snapshot 应为 true 或 false","snapshot is true or false.",part)
       }
     }
   }

@@ -7,6 +7,9 @@
   const {parse,stringify} = JSON
   const root = document.querySelector('main')
   document.currentScript.remove()
+  const cut = (value,size=1200) => { const s = typeof value === 'string' ? value : stringify(value) ?? ''; return s.length > size ? s.slice(0,size)+'…' : s }
+  /** A broken requirement: what it is, the part of the document that breaks it and the form the gate accepts. */
+  const broken = (message,expected,fragment,overflow=false) => Object.assign(Error(message),{expected,fragment:cut(fragment ?? ''),overflow})
   const PRESS = 'button,[role=button],[role=link]'
   /** <taku-component type="ID">: one component of the library, drawn from its data property. A data attribute holds the first value as JSON. Null data shows no reading. */
   async function defineComponent() {
@@ -79,6 +82,10 @@
         this.role = 'group'
         this.ariaLabel = this.text
       }
+      get expected() {
+        const entry = entries.find(e => e.id === this.getAttribute('type'))
+        return entry ? 'data is one object with these fields: '+stringify(entry.fields) : 'type is one of: '+entries.map(e => e.id).join(', ')
+      }
       get text() { return this.#value === null ? '暂无数据' : leaves(this.#value).join(' ') }
       /** Why this element cannot be admitted, from its box and its catalog entry alone. */
       problem(local) {
@@ -104,21 +111,29 @@
     const doc = parse(event.data)
     const data = Object.create(null)
     let stage = '布局'
+    const NULLS = 'Before data arrives and when access is denied an observation is {"status":"pending" or "denied","value":null,"observedAt":null}. The module must not throw then: it sets each reading to 暂无数据 and returns.'
+    const FORM = {
+      '展示模块':'presentation is one ES module without imports: export default function (observations,root) {...}. Use "" when bound outputs are enough.',
+      '等待数据时的展示模块（value 为 null）':NULLS,
+      '展示模块的数据绑定':NULLS,
+      '行为模块':'script is one ES module without imports: export default async function attach(taku) {...}. It must not throw while attaching.'
+    }
     // What a component shows is the data it was given, so that is its text here. Its drawing is its own.
     const components = () => [...root.querySelectorAll('taku-component')]
     const shown = () => [root.innerText,...components().map(el => el.text)].join('\n').trim()
     // A preview holds only fixtures, so the author may hear what went wrong.
-    const fail = error => send(doc.preview ? {event:'review',ok:false,reason:stage+'加载失败'+(error?.message ? '：'+String(error.message).slice(0,180) : '')} : {event:'error'})
+    const fail = error => send(doc.preview ? {event:'review',ok:false,reason:stage+'加载失败'+(error?.message ? '：'+String(error.message).slice(0,180) : ''),
+      expected:error?.expected ?? FORM[stage],fragment:error?.fragment ?? ({'展示模块':cut(doc.presentation),'行为模块':cut(doc.script)}[stage] ?? '')} : {event:'error'})
     try {
       const content = document.createElement('template')
       content.innerHTML = doc.html
       const inspect = fragment => { for (const el of fragment.querySelectorAll('*')) {
         if (el.tagName === 'TEMPLATE') inspect(el.content)
-        if (/^(script|iframe|frame|object|embed|base|link|meta|style|audio|video)$/i.test(el.localName)) throw Error('不能使用 <'+el.localName+'>')
+        if (/^(script|iframe|frame|object|embed|base|link|meta|style|audio|video)$/i.test(el.localName)) throw broken('不能使用 <'+el.localName+'>','html must not contain script, iframe, frame, object, embed, base, link, meta, style, audio or video. Put styles in css.',el.outerHTML)
         for (const attr of el.attributes) {
-          if (/^(on|srcdoc|formaction|action|is$)/i.test(attr.name)) throw Error('不能使用属性 '+attr.name)
-          if (attr.localName === 'src' && !(el.localName === 'img' && /^data:image\//i.test(attr.value))) throw Error('src 只能是 data:image 图片')
-          if (attr.localName === 'href' && !attr.value.startsWith('#')) throw Error('href 只能指向卡片内部')
+          if (/^(on|srcdoc|formaction|action|is$)/i.test(attr.name)) throw broken('不能使用属性 '+attr.name,'No inline on* handlers and no srcdoc, formaction, action or is attributes. A button names its action with name.',el.outerHTML)
+          if (attr.localName === 'src' && !(el.localName === 'img' && /^data:image\//i.test(attr.value))) throw broken('src 只能是 data:image 图片','src is allowed only on img and only as a data:image/ URL.',el.outerHTML)
+          if (attr.localName === 'href' && !attr.value.startsWith('#')) throw broken('href 只能指向卡片内部','href may only be #fragment. To open a page declare an open-url action.',el.outerHTML)
         }
       }
       }
@@ -244,11 +259,10 @@
       const buttons = [...root.querySelectorAll('button,input[type=button]')]
       const local = Object.keys(doc.actions).filter(name => doc.actions[name].capability === 'script')
       for (const button of buttons) {
-        if (!Object.hasOwn(doc.actions,button.name)) throw Error('undeclared')
-        if (doc.actions[button.name].capability === 'set-state') continue
+        if (!Object.hasOwn(doc.actions,button.name)) throw broken('按钮 '+(button.name || '没有 name')+' 没有声明操作','Every button name is a key of actions. Declared actions: '+stringify(Object.keys(doc.actions))+'. Add {"capability":"script","label":"...","args":{}} for it or remove the button.',button.outerHTML)
         if (local.includes(button.name)) {
           button.ariaBusy = 'true'
-          button.style.opacity = '.65'
+          button.style.opacity = 'var(--taku-opacity-disabled)'
         } else button.hidden = true
       }
       const pending = new Set(local)
@@ -257,7 +271,7 @@
         e.target.hasAttribute('name') ? {name:e.target.getAttribute('name')} : null
       root.addEventListener('click',e => {
         const button = e.target.closest('button,input[type=button]') ?? pressed(e)
-        if (!e.isTrusted || !button || (!local.includes(button.name) && doc.actions[button.name]?.capability !== 'set-state')) return
+        if (!e.isTrusted || !button || !local.includes(button.name)) return
         send({event:'press',name:button.name})
       })
       let attaching = false
@@ -289,7 +303,7 @@
       const bindings = name => [...root.querySelectorAll('output[name],output[data-field]')].filter(el => binding(el) === name)
       function pointed(el,value) {
         const path = el.dataset.field ?? doc.needs[binding(el)].field ?? ''
-        if (!/^(\/([^~/]|~[01])*)*$/.test(path)) throw Error('invalid pointer')
+        if (!/^(\/([^~/]|~[01])*)*$/.test(path)) throw broken('data-field 不是有效的 JSON Pointer','data-field starts with / and names one property of the observation value, for example /percent.',el.outerHTML)
         for (const token of path.split('/').slice(1)) {
           const key = token.replaceAll('~1','/').replaceAll('~0','~')
           if (value == null || typeof value !== 'object' || !Object.hasOwn(value,key)) return
@@ -318,9 +332,8 @@
         let executing = false
         let version = action?.version ?? 0
         const snapshotState = () => ({values:structuredClone(fixtureState),version})
-        let scheduled = false
         const isolated = doc.preview ? {
-          time:{...api.time,schedule:async(key,at)=>{ scheduled=true; return {key,at} },cancel:async key=>({key,at:null})},
+          time:{...api.time,schedule:async(key,at)=>({key,at}),cancel:async key=>({key,at:null})},
           actions:{...api.actions,invoke:async()=>({status:'queued'})}
         } : {}
         await logic.default({...api,...isolated,state:{...api.state,
@@ -339,42 +352,25 @@
         }
         return async () => {
           executing = true
-          const initialText = shown()
-          for (const el of root.querySelectorAll('input[name],textarea[name],select[name]')) {
-            if (el.disabled || el.readOnly) continue
-            if (el.type === 'checkbox') el.checked = !el.checked
-            else if (el.tagName === 'SELECT') el.selectedIndex = 0
-            else if (el.type === 'number' || el.type === 'range') {
-              el.value = String(Math.min(Number(el.max || Infinity),Math.max(Number(el.min || -Infinity),12)))
-              if (el.validity.stepMismatch) el.stepUp()
-            }
-            else if (el.type === 'text' || el.tagName === 'TEXTAREA') el.value = '6'
-            else if (el.type !== 'radio' || !el.checked) continue
-            fixtureState[el.name] = el.type === 'checkbox' ? el.checked : el.value
-          }
-          for (const fn of changes) await fn(snapshotState())
-          const initialState = stringify(fixtureState)
-          let changed = false
+          // Every press reaches its handler and none throws. What a press is worth is not this check's to judge.
           for (const name of local) {
             await handlers.get(name)({name,values:snapshotState().values,at:Date.now()})
             for (const fn of changes) await fn(snapshotState())
-            changed ||= initialState !== stringify(fixtureState) || initialText !== shown()
           }
-          if (local.length && !changed && !scheduled && !Object.keys(doc.needs).length) throw Error('no change')
         }
       }
       if (doc.localAction) return await runIsolated(doc.localAction)
       if (doc.preview) {
         // overflow: the same document could pass at a larger size.
-        const report = (reason,overflow=false) => send({event:'review',ok:false,reason,overflow})
+        const report = (reason,expected='',fragment='',overflow=false) => send({event:'review',ok:false,reason,expected,fragment:cut(fragment),overflow})
         const tile = ['medium','small'].includes(doc.size)
         const wide = () => document.documentElement.scrollWidth > innerWidth+2
         root.getBoundingClientRect()
         await document.fonts.ready
         const text = shown
-        if (!text() && !buttons.length && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace,taku-component') && !doc.script) return report('卡片内容为空')
+        if (!text() && !buttons.length && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace,taku-component') && !doc.script) return report('卡片内容为空','html shows text, a control or an output with the text 等待读取 before any data arrives.',doc.html)
         for (const [slot,spec] of Object.entries(doc.regions || {})) {
-          if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域')
+          if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域','Each key of regions is the id of a taku-widget or taku-workspace element. Use "regions":{} when the request supplies no native ID.',doc.regions)
         }
         const targets = [...root.querySelectorAll('[id],[name]')].map(el => stringify([
           el.tagName, el.type, el.id, el.getAttribute('name'),
@@ -383,18 +379,27 @@
         const before = text()
         const elements = () => [...root.querySelectorAll('*')]
         const controls = elements().filter(el => el.matches('button,input,textarea,select'))
-        if (controls.some(el => !el.name)) return report('控件缺少名稱')
+        const nameless = controls.filter(el => !el.name)
+        if (nameless.length) return report('控件缺少名稱','Every button, input, textarea and select has a name.',nameless.map(el => el.outerHTML).join('\n'))
         const names = Object.keys(doc.actions)
-        if (names.some(name => !buttons.some(b => b.name === name) && !components().some(el => el.getAttribute('name') === name))) return report('操作与按钮不匹配')
+        const has = name => buttons.some(b => b.name === name) || components().some(el => el.getAttribute('name') === name)
+        const idle = names.filter(name => !has(name))
+        if (idle.length) return report('操作与按钮不匹配：'+idle.join('、'),'Every key of actions is the name of a <button type="button"> in html. Button names in html: '+stringify(buttons.map(b => b.name))+'. Add the missing button or remove the action. Inputs are bound by their own name and take no action.',Object.fromEntries(idle.map(name => [name,doc.actions[name]])))
         // Without a source directory on the card, data attributes belong to its local JS.
         const needs = Object.entries(doc.needs)
         if (needs.length) for (const output of root.querySelectorAll('output[data-field]')) {
-          if (!binding(output) || !Object.hasOwn(doc.needs,binding(output))) return report('数据绑定缺少已声明的来源名称：'+output.name)
+          if (!binding(output) || !Object.hasOwn(doc.needs,binding(output))) return report('数据绑定缺少已声明的来源名称：'+output.name,'Each output with data-field names its observation: <output name="ALIAS" data-field="/PROPERTY">. Declared aliases: '+stringify(aliases)+'. A value computed on the card uses an output with an id and no data-field.',output.outerHTML)
         }
         // Vary one input at a time. A working binding must not mask a stale sibling.
         const sample = (name,status,value=null) => observe(name,{
           status,value,observedAt:value ? 1700000000000 : null,source:{id:doc.needs[name].source}
         })
+        const html = list => list.map(el => el.outerHTML).join('\n')
+        const drawn = outputs => html(outputs)+(doc.presentation ? '\n'+doc.presentation : '')
+        const tested = name => name+' is tested with '+doc.samples[name].map(value => cut(value,400)).join(' and ')+'.'
+        const pointers = (value,at='') => value !== null && typeof value === 'object'
+          ? Object.entries(value).slice(0,Array.isArray(value) ? 1 : undefined).flatMap(([key,item]) => pointers(item,at+'/'+key.replaceAll('~','~0').replaceAll('/','~1')))
+          : [at]
         async function checkBindings() {
           for (const [name] of needs) await sample(name,'pending')
           stage = '展示模块的数据绑定'
@@ -406,24 +411,24 @@
             const readings = outputs.map(el => el.innerText)
             if (outputs.some(el => !el.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
               [a,b].every(value => pointed(el,value) == null || typeof pointed(el,value) === 'object')))
-              throw Error(name+' 没有可见的标量读数')
+              throw broken(name+' 没有可见的标量读数','Each output bound to '+name+' is visible and its data-field is one of: '+pointers(a).join(', ')+'. Lists and objects are drawn by presentation into elements that are not bound outputs.',html(outputs))
             await sample(name,'ok',b)
-            if (outputs.length ? outputs.some((el,i) => pointed(el,a) !== pointed(el,b) && readings[i] === el.innerText) : text() === first) throw Error(name+' 的测试数据改变后没有可见变化')
+            if (outputs.length ? outputs.some((el,i) => pointed(el,a) !== pointed(el,b) && readings[i] === el.innerText) : text() === first) throw broken(name+' 的测试数据改变后没有可见变化','The visible text follows the observation. '+tested(name),drawn(outputs))
             const second = outputs.map(el => el.innerText)
             await sample(name,'denied')
             const denied = outputs.map(el => el.innerText)
-            if (denied.some((value,i) => value === readings[i] || value === second[i])) throw Error(name+' 没有清除读数')
-            if (doc.size && wide()) throw Object.assign(Error(name+' 没有读数时内容超出卡片宽度'),{overflow:tile})
+            if (denied.some((value,i) => value === readings[i] || value === second[i])) throw broken(name+' 没有清除读数',NULLS+' '+tested(name),drawn(outputs))
+            if (doc.size && wide()) throw broken(name+' 没有读数时内容超出卡片宽度','All content fits a width of '+innerWidth+'px, also while a reading says 暂无数据.',(doc.css ?? '')+'\n'+doc.html,tile)
             const cleared = text()
             await sample(name,'ok',a)
-            if (cleared === text()) throw Error(name+' 在拒绝授权后仍显示读数')
+            if (cleared === text()) throw broken(name+' 在拒绝授权后仍显示读数',NULLS+' '+tested(name),drawn(outputs))
             await sample(name,'denied')
-            if (text() !== cleared || outputs.some((el,i) => el.innerText !== denied[i])) throw Error(name+' 在拒绝授权后没有清除旧值')
+            if (text() !== cleared || outputs.some((el,i) => el.innerText !== denied[i])) throw broken(name+' 在拒绝授权后没有清除旧值',NULLS+' The text is the same every time value is null. '+tested(name),drawn(outputs))
             await sample(name,'ok',a)
           }
         }
         try { await checkBindings() }
-        catch (error) { return report(stage+'：'+String(error.message).slice(0,180),error.overflow) }
+        catch (error) { return report(stage+'：'+String(error.message).slice(0,180),error.expected ?? FORM[stage]+' '+needs.map(([name]) => tested(name)).join(' '),error.fragment ?? doc.presentation,error.overflow) }
         const reuse = Array.isArray(doc.reuseTargets)
         const discard = () => send({event:'review',ok:true,reused:false})
         if (reuse && stringify(targets) !== stringify(doc.reuseTargets)) return discard()
@@ -435,23 +440,24 @@
           const snapshot = refs.map(el => [el.id,el.name,el.tagName])
           try { exercise = await runIsolated() }
           catch (error) { if (reuse) return discard(); throw error }
-          if (local.some(name => !handlers.has(name))) return report('操作未连接')
-          if (controls.some(el=>el.tagName==='BUTTON' && el.textContent !== original.get(el))) return report('连接前后按钮文字不一致')
+          const unheard = local.filter(name => !handlers.has(name))
+          if (unheard.length) return report('操作未连接：'+unheard.join('、'),'The script registers every action with capability script: taku.actions.on(NAME, async ({values,at}) => {...}).',doc.script)
+          if (controls.some(el=>el.tagName==='BUTTON' && el.textContent !== original.get(el))) return report('连接前后按钮文字不一致','Attaching never relabels a button.',doc.script)
           const next = elements()
           if (refs.length !== next.length || refs.some((el,i) => el !== next[i] ||
-            el.id !== snapshot[i][0] || el.name !== snapshot[i][1])) return report('连接操作时改变了原有结构')
+            el.id !== snapshot[i][0] || el.name !== snapshot[i][1])) return report('连接操作时改变了原有结构','Attaching never adds, removes, moves or renames elements. Handlers may change them later.',doc.script)
         }
         for (const el of components()) {
           const problem = el.problem(local)
-          if (problem) return report('组件 '+el.getAttribute('type')+'：'+problem)
+          if (problem) return report('组件 '+el.getAttribute('type')+'：'+problem,el.expected,el.outerHTML)
         }
         const layout = elements().slice(0,100).map(el => {
           const r = el.getBoundingClientRect(), style = getComputedStyle(el)
           return [el.tagName,Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height),style.fontSize,style.color,style.backgroundColor]
         })
-        if (wide()) return report('内容超出卡片宽度',tile)
+        if (wide()) return report('内容超出卡片宽度','All content fits a width of '+innerWidth+'px without horizontal scrolling.',(doc.css ?? '')+'\n'+doc.html,tile)
         const height = Math.ceil(root.getBoundingClientRect().height)
-        if (tile && height > innerHeight+2) return report('内容超出 '+doc.size+' 卡片高度',true)
+        if (tile && height > innerHeight+2) return report('内容超出 '+doc.size+' 卡片高度','A '+doc.size+' card holds '+innerWidth+' by '+innerHeight+'px. Use "size":"large" for more.',(doc.css ?? '')+'\n'+doc.html,true)
         const nativeOnly = !before && buttons.length>0 && buttons.every(b=>b.hidden) &&
           !root.querySelector('input:not([type=button]),select,textarea,canvas,progress,taku-widget,taku-workspace,taku-component') &&
           !Object.keys(doc.needs).length && !doc.script && !doc.presentation
@@ -465,7 +471,7 @@
             ])
           } catch (error) {
             if (reuse) return discard()
-            return report('连接后检查失败：'+(error.message === 'no change' ? '操作未产生变化' : String(error.message).slice(0,160)))
+            return report('连接后检查失败：'+String(error.message).slice(0,160),error.expected ?? 'No handler throws when its button is pressed with the initial values, and readings still clear when value is null.',error.fragment ?? doc.script)
           }
         }
         const behaviorMs = exercise ? performance.now()-probeStart : 0

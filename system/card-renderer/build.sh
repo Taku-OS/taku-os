@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+# build.sh [--components]   with the component library, or cards drawn from HTML only.
+components=; case "${1:-}" in --components) components=1 ;; '') ;; *) echo "usage: build.sh [--components]" >&2; exit 2 ;; esac
 cd "$(dirname "$0")"
 source ../../scripts/android-env.sh
 mkdir -p out
@@ -8,15 +10,17 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp"/{classes,dex,assets}
 cp ../design-system/generated/tokens.css "$tmp/assets/"
 python3 fonts.py "$tmp/assets"
-# The component library is third-party source and stays out of the repo; where a copy is present its tokens must agree.
-if test -f out/library/src/tokens/tokens.css; then python3 library_tokens.py out/library/src/tokens/tokens.css >"$tmp/library-tokens.css"; fi
-# Its built components ship only as the exact files library/runtime.lock.json records. Without them cards are HTML only.
-if test -d out/library/runtime; then
-  python3 library/verify.py out/library/runtime
+# The component library is third-party source and stays out of the repo. A build that includes it needs the pinned copy
+# and the exact built files library/runtime.lock.json records, and its tokens must agree with ours.
+if test -n "$components"; then
+  python3 library/verify.py out/library/runtime out/library
+  python3 library_tokens.py out/library/src/tokens >"$tmp/library-tokens.css"
   cp out/library/runtime/runtime.js "$tmp/assets/components.js"
   # In a layer below ours: on the page only its token names matter, inside a component all of it applies.
   { echo "@layer library {"; cat "$tmp/library-tokens.css" library/reset.css out/library/runtime/runtime.css; echo "}"; } >"$tmp/assets/components.css"
   cp out/library/runtime/components.json "$tmp/assets/"
+else
+  echo "Without the component library: cards are HTML only." >&2
 fi
 cp assets/*.js assets/*.css "$tmp/assets/"
 if ! test -f out/webkit.aar; then

@@ -293,7 +293,7 @@ class FeedRepository internal constructor(
       val hidden = row.optBoolean("removed")
       prefs = if (hidden) preferences.removing(id) else preferences.copy(removed = preferences.removed - id)
       row.put("removed",hidden).put("revision",java.util.UUID.randomUUID().toString()).remove("ledger")
-      row.put("status",JSONObject().put("phase",if (operation == FeedOperation.DRAFT) "skeleton" else "unmounted"))
+      row.put("status",JSONObject().put("phase",if (operation == FeedOperation.DRAFT) WebCards.SUBMITTED else "unmounted"))
     }
     val documentWrite = if (row.remove("migrate") != true && runtimeOnly) null else {
       val document = JSONObject()
@@ -540,8 +540,7 @@ class FeedRepository internal constructor(
   internal fun live(id: String): LiveCard? = synchronized(lock) { live[id] }
 
   /** A new live card, on screen from the first word: [title] stands in until the first draft lands. Nothing is stored yet. */
-  internal fun liveBegin(title: String, placement: CardPlacement): String {
-    val id = LiveCard.PREFIX + java.util.UUID.randomUUID().toString().take(8)
+  internal fun liveBegin(title: String, placement: CardPlacement, id: String = LiveCard.PREFIX + java.util.UUID.randomUUID().toString().take(8)): String {
     synchronized(lock) {
       val pending = LiveCard.pending(id, title.trim().ifEmpty { "…" }.take(40), placement, topRank(), System.currentTimeMillis())
       live[id] = LiveCard(id, pending = pending, writing = true)

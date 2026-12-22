@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Rewrites the component library's token file with this repo's values.
+"""Rewrites the component library's token file with this repo's values, and compares its text styles with ours.
 
-  python3 library_tokens.py path/to/library/tokens.css > library-tokens.css
+  python3 library_tokens.py path/to/library/src/tokens > library-tokens.css
 
 system/design-system is the only source of a shared value. A token both sides name must agree, except for the
 differences listed in library-tokens.conflicts.json, which wait for a design decision and use the repo's value here.
 Exits 1 on any other difference, and on a listed one that no longer matches, so neither side can drift unnoticed.
+What has nothing to be compared with is listed on stderr with the reason.
 """
 import json
 import re
@@ -55,30 +56,60 @@ def repo_name(name):
     return '--taku-' + NAMES.get(key, key)
 
 
+def typography(text, scope):
+    """{class: (weight, size, line height, family)} of the library's text styles, line heights in px. The web font packages call a face "NAME Variable"."""
+    out = {}
+    for selector, body in re.findall(r'^\.([\w-]+)\s*\{([^}]*)\}', re.sub(r'/\*.*?\*/', '', text, flags=re.S), flags=re.M):
+        p = dict(re.findall(r'([\w-]+)\s*:\s*([^;]+?)\s*;', body))
+        size, line = float(p['font-size'][:-2]), p['line-height']
+        px = float(line[:-2]) if line.endswith('px') else float(line) * size
+        out[selector] = '%s %gpx/%gpx %s' % (p['font-weight'], size, round(px, 2), value(p['font-family'], scope).split(',')[0].strip('"\'').lower().removesuffix(' variable'))
+    return out
+
+
 def main(path):
+    path = Path(path)
     repo = {}
     for selector, body in blocks(REPO.read_text()):
         for mode in ('light', 'dark'):
             if selector in (':root', ':root[data-taku-theme="%s"]' % mode):
                 repo.setdefault(mode, {}).update(body)
     library, found, out = {'light': {}, 'dark': {}}, {}, []
-    parsed = blocks(Path(path).read_text())
+    parsed = blocks((path / 'tokens.css').read_text())
     for selector, body in parsed:
         for mode in ('light', 'dark'):
             if 'surface-source' not in selector and 'icon-context' not in selector and (selector == ':root' or "'%s'" % mode in selector):
                 library[mode].update(body)
+    ours_only, contexts = set(), set()
     for selector, body in parsed:
         mode = 'dark' if 'dark' in selector else 'light'
         lines = []
         for name, raw in body.items():
             shared = repo_name(name)
-            if shared in repo[mode] and 'surface-source' not in selector:
+            if 'surface-source' in selector:
+                contexts.add(name)
+            elif shared not in repo[mode]:
+                ours_only.add(name)
+            else:
                 ours, theirs = value(repo[mode][shared], repo[mode]), value(raw, library[mode])
                 if ours != theirs:
                     found[mode + ' ' + name] = {'library': theirs, 'repo': ours}
                 raw = ours
             lines.append('  %s: %s;' % (name, raw))
         out.append(selector + ' {\n' + '\n'.join(lines) + '\n}')
+    unmatched = []
+    for name, theirs in typography((path / 'typography.css').read_text(), library['light']).items():
+        style = re.sub(r'^(hanken|space)-grotesk-', '', name)
+        ours = repo['light'].get('--taku-font-' + style)
+        if ours is None:
+            unmatched.append(name)
+        elif ours.replace('"', '').lower() != theirs.lower():
+            found['type ' + name] = {'library': theirs, 'repo': ours}
+    for reason, names in (('this repo has no token of that name, the library\'s value is used', ours_only),
+                          ('re-points tokens for a surface drawn inside a component, not a value of its own', contexts),
+                          ('text style with no token here', unmatched),
+                          ('letter-spacing: our font tokens do not carry it', ['all text styles'])):
+        print('not compared, %s (%d): %s' % (reason, len(names), ' '.join(sorted(names))), file=sys.stderr)
     known = json.loads(KNOWN.read_text())
     wrong = sorted(k for k in set(found) | set(known) if found.get(k) != known.get(k))
     for key in wrong:

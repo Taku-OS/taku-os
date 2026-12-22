@@ -44,22 +44,22 @@ import org.json.JSONObject
 internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: Modifier) {
   val colors = TakuTheme.colors
   val doc = card.json.getJSONObject("document")
-  val size = CardSize.of(doc.optString("size"))
+  val size = CardSize.of(doc)
   // A large card follows its content, starting from the height admission measured. Cards without a size keep their own.
-  var height by rememberSaveable(card.id, card.json.getString("revision")) {
-    mutableIntStateOf(if (size == null) doc.optInt("height",360).coerceIn(160,720) else fitting(card.json.optInt("contentHeight",240)))
+  var height by rememberSaveable(card.id, card.json.getString("revision"), size) {
+    mutableIntStateOf(if (!doc.has("size")) doc.optInt("height",360).coerceIn(160,720) else fitting(card.json.optInt("contentHeight",240)))
   }
-  key(card.id, card.json.getString("revision"), colors.canvas) {
+  key(card.id, card.json.getString("revision"), size, colors.canvas) {
     val context = LocalContext.current
-    val view = remember(context) { WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) { if (size == CardSize.LARGE) height = fitting(it) } }
-    Column(if (size?.square == true) modifier.fillMaxSize() else modifier.fillMaxWidth()) {
+    val view = remember(context) { WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) { if (doc.has("size") && !size.square) height = fitting(it) } }
+    Column(if (size.square) modifier.fillMaxSize() else modifier.fillMaxWidth()) {
       if (card.json.optBoolean("nativeOnly")) {
         Box {
           AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = Modifier.matchParentSize())
           Column { view.Chrome() }
         }
       } else {
-        AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = if (size?.square == true) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(height.dp))
+        AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = if (size.square) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(height.dp))
         if (view.ownsPadding) Column(Modifier.padding(start=CardSize.PADDING.dp,end=CardSize.PADDING.dp,bottom=if (view.chrome) CardSize.PADDING.dp else 0.dp)) { view.Chrome() }
         else view.Chrome()
       }
@@ -74,7 +74,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     private val onContentHeight: (Int) -> Unit) :
     LinearLayout(context), SurfaceHolder.Callback, ServiceConnection {
   private val store = controller.repo.web
-  private val tile = CardSize.of(card.json.getJSONObject("document").optString("size"))?.square == true
+  private val tile = CardSize.of(card.json.getJSONObject("document")).square
   private val nativeOnly = card.json.optBoolean("nativeOnly")
   private val pkg = "org.taku.cardrenderer"
   private val revision = card.json.getString("revision")
@@ -155,7 +155,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     navigation.getJSONObject(key).optString("reason").takeIf { it.isNotEmpty() }?.let { key to it }
   }.toMap()
   private val localActions = actions.keys().asSequence().filter {
-    actions.getJSONObject(it).getString("capability") in setOf("script","set-state")
+    actions.getJSONObject(it).getString("capability") == "script"
   }.toSet()
   /** Whether Home adds anything under the document: a system action or the source line. */
   val chrome get() = localActions.size < actions.length() || sources.length() > 0

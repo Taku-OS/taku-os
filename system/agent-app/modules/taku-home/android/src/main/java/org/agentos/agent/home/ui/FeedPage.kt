@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import org.agentos.agent.home.feed.CardSize
 import org.agentos.agent.home.feed.CardSpan
 import org.agentos.agent.home.feed.CardSurface
 import org.agentos.agent.home.feed.FeedCard
@@ -83,18 +84,41 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** A feed row: neighbouring cards of one span, up to the six columns. */
+/** A feed row: one full card, two halves or three thirds. */
 internal data class FeedRow(val key: String, val cards: List<FeedCard>) {
   val places get() = 6 / cards[0].span.columns
 }
 
+/**
+ * The library's row rule (its composition/mobileRows.ts, which runs in a page and cannot lay out this native list): no
+ * row has a missing cell. The first card of a row keeps its place and its partners move up to it. Two smalls left over
+ * are drawn as mediums and a tile left alone as a large card. A card with no such form keeps its size.
+ */
 internal fun rows(cards: List<FeedCard>): List<FeedRow> {
-  val out = ArrayList<MutableList<FeedCard>>()
-  for (card in cards) {
-    val row = out.lastOrNull()
-    if (row != null && row[0].span == card.span && row.size < 6 / card.span.columns) row += card else out += mutableListOf(card)
+  val small = cards.filterTo(ArrayList()) { it.span == CardSpan.THIRD }
+  val half = cards.filterTo(ArrayList()) { it.span == CardSpan.HALF }
+  val groups = HashMap<String,List<FeedCard>>()
+  fun take(from: MutableList<FeedCard>, limit: Int, count: Int) = repeat(limit / count) {
+    val row = List(count) { from.removeAt(0) }
+    groups[row[0].id] = row
   }
-  return out.map { row -> FeedRow(row.joinToString("|") { it.id }, row) }
+  // The last trio is given up when keeping it would strand one tile: four tiles are two rows of two.
+  val trios = small.size / 3
+  val regroup = trios > 0 && (small.size % 3 + half.size) % 2 == 1
+  take(small, 3 * (if (regroup) trios - 1 else trios), 3)
+  take(half, half.size, 2)
+  val left = (small + half).mapTo(HashSet()) { it.id }
+  val rest = cards.filterTo(ArrayList()) { it.id in left }
+  take(rest, rest.size, 2)
+  return cards.mapNotNull { card ->
+    val row = groups[card.id]
+    when {
+      row != null -> if (row.size == 2) row.map { if (it.span == CardSpan.THIRD) it.drawnAt(CardSize.MEDIUM) ?: it else it } else row
+      card.span == CardSpan.FULL -> listOf(card)
+      rest.any { it.id == card.id } -> listOf(card.drawnAt(CardSize.LARGE) ?: card)
+      else -> null
+    }
+  }.map { row -> FeedRow(row.joinToString("|") { it.id }, row) }
 }
 
 /** The feed list index of [cardId]'s row (after the header and the pinned row), or null when not loaded. */

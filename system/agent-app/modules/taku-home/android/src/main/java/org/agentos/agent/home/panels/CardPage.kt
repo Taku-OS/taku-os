@@ -40,7 +40,7 @@ fun CardPage(card: FeedCard, state: FeedState, controller: HomeController, backd
       modifier = Modifier.padding(horizontal = TakuSpacing.gutter, vertical = TakuSpacing.md).semantics { heading() },
     )
     if (mounted) FeedCardItem(card, controller, backdrop, leaving = false, reported = state.heights[card.id], modifier = Modifier.padding(horizontal = TakuSpacing.gutter).then(
-      CardSize.of(card.json.optJSONObject("document")?.optString("size"))?.takeIf { it.square }?.let { Modifier.width(it.width.dp) } ?: Modifier),
+      card.json.optJSONObject("document")?.let(CardSize::of)?.takeIf { it.square }?.let { Modifier.width(it.width.dp) } ?: Modifier),
       live = state.live[card.id])
   }
 }

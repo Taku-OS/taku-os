@@ -5,7 +5,7 @@
  "files": {
   "runtime.js": "8814ba99f8c719d86150412e32c389138c3666427927269896592fbf8bff200c",
   "runtime.css": "b1d87d49a3899c3d81a7d279710b30952f6f2286cfb1a8cd64de90f2a925e6f6",
-  "components.json": "8e70489ed4cc2bf93ab30c1228bf8b51882e2adcd026e4baaf4b0e495f1b22fe"
+  "components.json": "5089e2e5204db71be5d1b0c957210d8ce63077c8b4413cea5635e26d6bc436be"
  },
  "components": [
   "flip-counter/running-counter-card",
@@ -58,5 +58,9 @@
   "assets/segmented-bar/hatch-tile-light.svg",
   "assets/segmented-bar/storage-ring-dark.svg",
   "assets/segmented-bar/storage-ring-light.svg"
- ]
+ ],
+ "sources": {
+  "src/tokens/tokens.css": "4cbea924819fa02bb338eb01334adc3361d7e5a2569e63c51a9daf891c2d2bcc",
+  "src/tokens/typography.css": "34abdc5cc09104f8f093eef24b541a5b7e8fd340bad38542adf78de8e0347981"
+ }
 }

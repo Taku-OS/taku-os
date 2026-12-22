@@ -79,7 +79,8 @@ internal object WebPreview {
       val report = result.get(4,TimeUnit.SECONDS)
       android.util.Log.i("TakuLiveCards","preview bindMs="+(connection.connected-started)+
         " renderMs="+(SystemClock.elapsedRealtime()-connection.connected)+" behaviorMs="+report.optDouble("behaviorMs",0.0))
-      if (!report.getBoolean("ok")) throw FeedException(if (report.optBoolean("overflow")) "CARD_OVERFLOW" else "INVALID_CARD", report.getString("reason"))
+      if (!report.getBoolean("ok")) throw FeedException(if (report.optBoolean("overflow")) "CARD_OVERFLOW" else "INVALID_CARD",report.getString("reason"),
+        report.optString("expected"),report.optString("fragment"))
       return report
     } catch (failure: FeedException) { throw failure }
     catch (_: Exception) { throw FeedException("INVALID_CARD","预览未通过，已保留之前的卡片") }
