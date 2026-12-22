@@ -16,6 +16,8 @@ internal class SourceDescription(
     val requiredArgs: Set<String> = args.keys().asSequence().toSet(),
     val scoped: Boolean = false,
     val sensorPermission: String? = null,
+    /** Arguments of an earlier contract. Cards stored with them are still read, new ones are refused by the published schema. */
+    private val former: JSONObject? = null,
 ) {
     // Only publish constraints the flat argument reader enforces.
     private fun checkContract() {
@@ -36,7 +38,12 @@ internal class SourceDescription(
 
     fun validateArgs(input: JSONObject) {
         checkContract()
+        if (former != null && input.keys().asSequence().toSet() == former.keys().asSequence().toSet()) return check(input,former)
         require(requiredArgs.all(input::has))
+        check(input,args)
+    }
+
+    private fun check(input: JSONObject, args: JSONObject) {
         input.keys().forEach { key ->
             require(args.has(key))
             val field = args.getJSONObject(key)
@@ -89,6 +96,8 @@ internal class SourceDescription(
     companion object {
         private fun text(pattern: String, description: String, maxLength: Int = 256) = JSONObject().put("type","string")
             .put("minLength",1).put("maxLength",maxLength).put("pattern",pattern).put("description",description)
+        /** Letters of any script. Without digits there are no coordinates in it. The words are the ones authors wrote for the phone's own position. */
+        private const val PLACE = "^(?!(current|default|device|auto|here)$)[^0-9{}<>]+$"
         private const val UUID = "[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"
         private const val VECTOR = """[{"x":1,"y":2,"z":3,"timestampNs":1200000000,"accuracy":2},{"x":4,"y":5,"z":6,"timestampNs":2300000000,"accuracy":3}]"""
         private const val MEDIA = """[{"items":[{"id":1,"name":"A","addedAt":1700000000000}]},{"items":[{"id":2,"name":"B","addedAt":1710000000000}]}]"""
@@ -128,10 +137,13 @@ internal class SourceDescription(
             SourceDescription("calendar.events","未来24小时的日程","Taku Calendar",
                 """[{"instances":[{"title":"A","start":1700000000000,"end":1700003600000}],"total":1,"nextOffset":1},{"instances":[{"title":"B","start":1710000000000,"end":1710003600000},{"title":"C","start":1710007200000,"end":1710010800000}],"total":2,"nextOffset":2}]""",
                 valueSchema="""{"type":"object","properties":{"instances":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"start":{"type":"number"},"end":{"type":"number"}},"required":["start","end"]}},"total":{"type":"number"},"nextOffset":{"type":"number"}},"required":["instances","total"]}"""),
-            SourceDescription("weather.current","指定坐标的天气","Open-Meteo",
-                """[{"temperature":21,"unit":"°C","condition":"Clear","zone":"UTC","observedAt":1700000000000,"forecast":{"time":[1700000000],"temperature_2m_max":[25],"temperature_2m_min":[15]}},{"temperature":48,"unit":"°F","condition":"Rain","zone":"Asia/Shanghai","observedAt":1710000000000,"forecast":{"time":[1710000000],"temperature_2m_max":[54],"temperature_2m_min":[45]}}]""",600000,disclosure="查询时会把指定坐标发送给 Open-Meteo。",
-                args=JSONObject().put("resourceId",text("^-?(90(\\.0+)?|[0-8]?[0-9](\\.[0-9]+)?), ?-?(180(\\.0+)?|(1[0-7][0-9]|[0-9]{1,2})(\\.[0-9]+)?)$",
-                    "latitude,longitude in decimal degrees of the place the request names, as in 48.86,2.35. No other value works, neither a place name nor a word for the phone's own position, which this source cannot use. If the request names no place, leave this source out and say so in unmet."))),
+            SourceDescription("weather.current","指定地点的天气","Open-Meteo",
+                """[{"place":"A · B","temperature":21,"unit":"°C","condition":"Clear","zone":"UTC","observedAt":1700000000000,"forecast":{"time":[1700000000],"temperature_2m_max":[25],"temperature_2m_min":[15]}},{"place":"C · D","temperature":48,"unit":"°F","condition":"Rain","zone":"Asia/Shanghai","observedAt":1710000000000,"forecast":{"time":[1710000000],"temperature_2m_max":[54],"temperature_2m_min":[45]}}]""",600000,disclosure="查询时会把地点名称发送给 Open-Meteo。",
+                valueSchema="""{"type":"object","properties":{"place":{"type":"string","description":"The place this weather is for, as found. Show this name and not the one that was asked for"},"temperature":{"type":"number"},"unit":{"type":"string"},"condition":{"type":"string"},"zone":{"type":"string"},"observedAt":{"type":"number"},"forecast":{"type":"object","properties":{"time":{"type":"array","items":{"type":"number"}},"temperature_2m_max":{"type":"array","items":{"type":"number"}},"temperature_2m_min":{"type":"array","items":{"type":"number"}}},"required":["time","temperature_2m_max","temperature_2m_min"]}},"required":["temperature","unit","condition","zone","observedAt","forecast"]}""",
+                args=JSONObject().put("name",text(PLACE,"The place exactly as the request spells it. Not a word for the phone's own position, which this source cannot use. If the request names no place, leave this source out and say so in unmet.",80))
+                    .put("place",text(PLACE,"The same place in English with its region and country, as in Suzhou, Jiangsu, China. It is what is searched for. Never coordinates.",80)),
+                former=JSONObject().put("resourceId",text("^-?(90(\\.0+)?|[0-8]?[0-9](\\.[0-9]+)?), ?-?(180(\\.0+)?|(1[0-7][0-9]|[0-9]{1,2})(\\.[0-9]+)?)$",
+                    "latitude,longitude in decimal degrees"))),
             SourceDescription("media.nowPlaying","正在播放的媒体","Android MediaSession",
                 """[{"sessions":[{"package":"example.a","state":3,"title":"A","artist":"X"}]},{"sessions":[{"package":"example.b","state":2,"title":"B","artist":"Y"}]}]""",3000,
                 valueSchema="""{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object","properties":{"package":{"type":"string"},"state":{"type":"number"},"title":{"type":"string"},"artist":{"type":"string"}},"required":["package"]}}},"required":["sessions"]}"""),

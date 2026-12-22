@@ -124,9 +124,11 @@ class WebAdmissionTest {
   @Test fun argumentsOfRealSources() {
     fun need(source: String, args: JSONObject) = doc("<output data-field=/temperature>等待读取</output>").apply { getJSONObject("needs").put("x",JSONObject().put("source",source).put("args",args)) }
     fun one(source: String, value: String) = need(source,JSONObject().put("resourceId",value))
-    val weather = review(one("weather.current","48.86,2.35"))
+    fun place(name: String, place: String) = need("weather.current",JSONObject().put("name",name).put("place",place))
+    val weather = review(place("巴黎","Paris, Île-de-France, France"))
     assertTrue(weather.toString(),weather.getBoolean("ok"))
-    for (value in listOf("current","default","device","Paris")) reject(one("weather.current",value),"weather.current 的参数不对：resourceId")
+    for (value in listOf("current","default","device","48.86,2.35")) reject(place("巴黎",value),"weather.current 的参数不对：place")
+    reject(one("weather.current","48.86,2.35"),"weather.current 的参数不对")
     reject(need("weather.current",JSONObject()),"参数不对")
     reject(one("memory.query","blood_pressure"),"memory.query 的参数不对：resourceId")
     reject(one("device.battery","x"),"device.battery 的参数不对")

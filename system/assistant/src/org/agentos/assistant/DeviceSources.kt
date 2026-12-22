@@ -127,7 +127,7 @@ internal class DeviceSources(private val c: Context, private val name: String) :
                 o.put("title",record.optString("title")).put("text",record.optString("text")).put("updatedAt",record.opt("sourceUpdatedAt"))
             }
             "weather.current" -> {
-                require(resource.getString("resourceId") != "device")
+                require(resource.optString("resourceId") != "device")
                 PublicSourceAdapter(c,"weather").weatherData(resource)
             }
             "usage.apps" -> {
