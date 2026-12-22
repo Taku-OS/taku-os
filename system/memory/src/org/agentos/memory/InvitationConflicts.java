@@ -80,6 +80,9 @@ final class InvitationConflicts {
     private final LinkedHashMap<String,Entry> active=new LinkedHashMap<>();
     // Bus receipts are asynchronous. A reservation has no right to displace an accepted event.
     private final Map<String,Ticket> reservations=new LinkedHashMap<>();
+    // A reminder belongs to a live Android post. Neither comparison eviction
+    // nor expiry of the short replay marker ends that notification's lifetime.
+    private final Map<String,Ticket> reminders=new HashMap<>();
     private record Removed(long postTime,long until) {}
     private final Map<String,Removed> removed=new HashMap<>();
     private final android.os.Handler timer=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -104,17 +107,67 @@ final class InvitationConflicts {
             version=candidate;
         }
     }
+    enum Route { MESSAGE, STALE }
+
+    // Capture and bus receipts run on different workers. Adjacent reservations of
+    // the same Android key share only the row ID, never the notification text.
+    private static final class CaptureLink { String row; }
     final class Ticket implements Runnable {
-        final String key,zone;
+        // The receipt identifies one notification version. Only the corresponding capture
+        // waits for this outcome. Other apps and unrelated messages are never serialized.
+        final java.util.concurrent.CompletableFuture<Route> outcome=new java.util.concurrent.CompletableFuture<>();
+        final String key,zone,pkg;
         final long observedAt,deadline;
-        Ticket(String key,long observedAt){
+        final boolean comparison;
+        private final CaptureLink capture;
+        private String version;
+        private long lastPost;
+        Ticket(String key,String pkg,long observedAt,boolean comparison,Ticket displaced){
+            capture=displaced==null?new CaptureLink():displaced.capture;
             this.key=key;
-            this.observedAt=observedAt;
+            this.pkg=pkg;
+            this.comparison=comparison;
+            this.observedAt=lastPost=observedAt;
             zone=ZoneId.systemDefault().getId();
             deadline=elapsed.getAsLong()+RECEIPT_TTL;
         }
+        // Serialized by MemoryStore.ingest. Only an identical capture may inherit
+        // the callback displaced before the first receipt arrived.
+        boolean attach(String row,boolean inserted){
+            synchronized(InvitationConflicts.this){
+                if(inserted)capture.row=row;
+                if(!comparison && reservations.get(key)==this){
+                    release(key);
+                    admit(this,row);
+                }
+                return row.equals(capture.row);
+            }
+        }
+        // A filtered or rejected ordinary-only post cannot authorize the old version.
+        void endCapture(){
+            synchronized(InvitationConflicts.this){
+                if(!comparison && reservations.get(key)==this)remove(key,observedAt);
+            }
+        }
+        void cancel(){
+            outcome.complete(Route.STALE);
+        }
+        boolean mayRemind(){
+            synchronized(InvitationConflicts.this){
+                return reminders.get(key)==this && access() && (!comparison || pkg.equals(source()));
+            }
+        }
+        // A replacement is provisional until its own receipt is resolved. The
+        // original owner can wait without holding either lock or starting over.
+        java.util.concurrent.CompletableFuture<Route> pendingReceipt(){
+            synchronized(InvitationConflicts.this){
+                expireReceipts();
+                Ticket next=reservations.get(key);
+                return next!=null && reminders.get(key)==this ? next.outcome : null;
+            }
+        }
         @Override public void run(){
-            if(elapsed.getAsLong()>=deadline)rejected(this);
+            if(elapsed.getAsLong()>=deadline)timeout(this);
         }
     }
     InvitationConflicts(MemoryStore store) {
@@ -144,7 +197,13 @@ final class InvitationConflicts {
             store.context.getPackageManager().getApplicationInfo(pkg,0);
         }
         if (!source().equals(pkg)) {
-            clear();
+            // Changing the comparison app must not cancel other observed apps.
+            for(Ticket pending:List.copyOf(reservations.values()))if(pending.comparison){
+                release(pending.key);
+                pending.cancel();
+            }
+            reminders.values().removeIf(t->t.comparison);
+            active.clear();
             store.prefs.edit().putString(SOURCE,pkg).apply();
             store.changed();
             store.decisions.signal();
@@ -156,7 +215,8 @@ final class InvitationConflicts {
     }
 
     private void clear(){
-        for(Ticket ticket:reservations.values())timer.removeCallbacks(ticket);
+        for(Ticket ticket:reservations.values()){timer.removeCallbacks(ticket);ticket.cancel();}
+        reminders.clear();
         reservations.clear();
         active.clear();
         removed.clear();
@@ -164,7 +224,10 @@ final class InvitationConflicts {
 
     private void retire(String key,long at){
         active.remove(key);
+        reminders.remove(key);
+        Ticket pending=reservations.get(key);
         release(key);
+        if(pending!=null)pending.cancel();
         // Keep only the key and ordering information for one pending-input lifetime.
         Removed marker=new Removed(at,elapsed.getAsLong()+INPUT_TTL);
         removed.put(key,marker);
@@ -176,8 +239,10 @@ final class InvitationConflicts {
     synchronized void remove(String key,long postedAt){
         Ticket waiting=reservations.get(key);
         Entry e=active.get(key);
-        if(waiting==null && e==null)return;
-        if(postedAt<(waiting!=null?waiting.observedAt:e.lastPost))return;
+        Ticket owner=reminders.get(key);
+        if(waiting==null && owner==null && e==null)return;
+        if((waiting!=null && postedAt<waiting.observedAt) || (owner!=null && postedAt<owner.lastPost)
+                || (e!=null && postedAt<e.lastPost))return;
         retire(key,postedAt);
         store.decisions.signal();
     }
@@ -189,6 +254,7 @@ final class InvitationConflicts {
         boolean changed = false;
         for (Entry entry : active.values()) {
             if (!entry.contentKeys.contains(contentKey)) continue;
+            reminders.remove(entry.key);
             entry.invitation = null;
             entry.contentKeys.clear();
             finish(entry,"withdrawn");
@@ -197,19 +263,47 @@ final class InvitationConflicts {
         if (changed) store.decisions.signal();
     }
 
-    synchronized Ticket posted(String key,String pkg,long at) {
-        if(key==null || key.isBlank() || at<=0 || !supported(pkg) || !source().equals(pkg))return null;
+    Ticket posted(String key,String pkg,long at) {
+        return posted(key,pkg,at,true);
+    }
+
+    // Non-comparison posts use the stored row ID as their version. No text or
+    // notification metadata is sent for comparison on that path.
+    synchronized Ticket posted(String key,String pkg,long at,boolean comparison) {
+        if(key==null || key.isBlank() || at<=0)return null;
+        if(comparison && (!supported(pkg) || !source().equals(pkg)))return null;
         expireReceipts();
         Removed marker=removed.get(key);
         if(marker!=null && elapsed.getAsLong()<marker.until && at<=marker.postTime)return null;
         Ticket waiting=reservations.get(key);
+        Ticket owner=reminders.get(key);
         Entry e=active.get(key);
-        if((waiting!=null && at<waiting.observedAt) || (e!=null && at<e.lastPost))return null;
+        if((waiting!=null && at<waiting.observedAt) || (e!=null && at<e.lastPost)
+                || (owner!=null && at<owner.lastPost))return null;
         if(waiting!=null)release(key);
-        Ticket ticket=new Ticket(key,at);
+        Ticket ticket=new Ticket(key,pkg,at,comparison,waiting);
         reservations.put(key,ticket);
+        if(waiting!=null)waiting.cancel();
+        if(!comparison && active.remove(key)!=null)store.decisions.signal();
         timer.postDelayed(ticket,RECEIPT_TTL);
         return ticket;
+    }
+
+    private void admit(Ticket ticket,String version){
+        Ticket old=reminders.get(ticket.key);
+        if(old!=null && old.comparison==ticket.comparison && version!=null && version.equals(old.version)){
+            old.lastPost=ticket.observedAt;
+            ticket.cancel();
+            return;
+        }
+        ticket.version=version;
+        reminders.put(ticket.key,ticket);
+        ticket.outcome.complete(Route.MESSAGE);
+    }
+
+    private synchronized void timeout(Ticket ticket){
+        if(ticket.comparison)rejected(ticket);
+        else ticket.endCapture();
     }
 
     // Handler callbacks use uptime. Enforce elapsed time too, including after sleep.
@@ -218,15 +312,16 @@ final class InvitationConflicts {
         while(!reservations.isEmpty()){
             Ticket first=reservations.values().iterator().next();
             if(elapsed.getAsLong()<first.deadline)break;
-            rejected(first);
+            timeout(first);
         }
     }
 
     synchronized void rejected(Ticket ticket){
-        if(reservations.get(ticket.key)==ticket){
-            retire(ticket.key,ticket.observedAt);
-            store.decisions.signal();
-        }
+        if(reservations.get(ticket.key)!=ticket)return;
+        release(ticket.key);
+        active.remove(ticket.key);
+        admit(ticket,null);
+        store.decisions.signal();
     }
 
     // Never discard an unexpired invite (even one with no overlap yet), an unresolved
@@ -243,7 +338,7 @@ final class InvitationConflicts {
             if(e.lastPost<oldest){victim=item.getKey();oldest=e.lastPost;}
         }
         if(victim==null)return false;
-        retire(victim,oldest);
+        active.remove(victim);
         return true;
     }
 
@@ -262,22 +357,36 @@ final class InvitationConflicts {
               // protection belongs to the notification lifecycle below.
               // A partially redacted invitation could change meaning. Invalidate it
               // rather than classifying a time stripped of its surrounding context.
-              boolean eligible=ScheduleMemory.hasActive(store) && !text.isBlank()
-                      && store.forgotten.capture(text,false).equals(text.strip());
+              boolean permitted=!text.isBlank() && store.forgotten.capture(text,false).equals(text.strip());
+              boolean compare=permitted && ScheduleMemory.hasActive(store);
               synchronized(this) {
                 if(reservations.get(ticket.key)!=ticket)return;
-                if(!eligible || !access() || elapsed.getAsLong()>=ticket.deadline){rejected(ticket);return;}
+                // A revoked or partially forgotten message must never be handed to
+                // the ordinary model. No schedule or a transport failure is different.
+                if(!permitted || !access()){
+                    retire(ticket.key,ticket.observedAt);
+                    store.decisions.signal();
+                    return;
+                }
+                if(!compare || elapsed.getAsLong()>=ticket.deadline){
+                    release(ticket.key);
+                    active.remove(ticket.key);
+                    admit(ticket,version);
+                    store.decisions.signal();
+                    return;
+                }
                 Entry e=active.get(ticket.key);
                 if(e==null){
-                    if(!makeRoom(store.now())){release(ticket.key);return;}
+                    if(!makeRoom(store.now())){rejected(ticket);return;}
                     e=new Entry(ticket.key);
                     active.put(ticket.key,e);
                 }
                 release(ticket.key);
                 released=true;
                 removed.remove(ticket.key);
-                if(e.replay(version,ticket.observedAt))return;
+                if(e.replay(version,ticket.observedAt)){ticket.cancel();return;}
                 e.lastPost=ticket.observedAt;
+                admit(ticket,version);
                 if(version.equals(e.version)){
                     // If the worker reached the handoff during a repost, replace its
                     // cancelled reservation without shifting relative dates or the revision.
@@ -346,7 +455,8 @@ final class InvitationConflicts {
             return new JSONObject();
         }
         String current=store.organizeModel();
-        if(!access() || !hasPlan || (model!=null && !current.equals(model))){
+        if(!access()){clear();store.decisions.signal();return new JSONObject();}
+        if(!hasPlan || (model!=null && !current.equals(model))){
             finish(e,"withdrawn");
             store.decisions.signal();
             return new JSONObject();
