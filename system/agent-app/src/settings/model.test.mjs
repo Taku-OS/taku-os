@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
-  acceptsRuntimeQuote, bindingView, callReason, callSections, chatGptChoices, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
+  acceptsRuntimeQuote, activeRuntime, bindingView, callReason, callSections, chatGptChoices, choicePressable, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
   officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeName, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
@@ -12,11 +12,32 @@ const zh = settingsTextFor('zh');
 test('ChatGPT shows only catalog models and checks the effective choice, including a non-first default', () => {
   const models = [{model: 'one'}, {model: 'two', displayName: 'Second', isDefault: true}];
   assert.deepEqual(chatGptChoices({models, effective: {model: 'two'}}), [
-    {key: 'one', label: 'one', selected: false, override: 'one'},
-    {key: 'two', label: 'Second', selected: true, override: ''},
+    {key: 'one', label: 'one', selected: false, override: 'one', reselect: false},
+    {key: 'two', label: 'Second', selected: true, override: '', reselect: false},
   ]);
   const manual = chatGptChoices({models, effective: {model: 'one'}});
   assert.deepEqual(manual.filter(row => row.selected).map(row => row.key), ['one']);
+});
+
+test('ChatGPT: the checked default clears a saved choice that pins it, and is inert without one', () => {
+  // The saved model became the default (or a stale one fell back to it): one model, already checked.
+  const pinned = chatGptChoices({options: {model: 'two'}, models: [{model: 'two', isDefault: true}], effective: {model: 'two'}});
+  assert.equal(pinned[0].selected, true);
+  assert.equal(choicePressable(pinned[0]), true);
+  assert.equal(pinned[0].override, '', 'the tap saves an empty model: follow the default again');
+  const following = chatGptChoices({options: {model: null}, models: [{model: 'two', isDefault: true}], effective: {model: 'two'}});
+  assert.equal(choicePressable(following[0]), false);
+  // A checked model that is not the default stays as chosen; other rows and sign-in rows always act.
+  const chosen = chatGptChoices({options: {model: 'one'}, models: [{model: 'one'}, {model: 'two', isDefault: true}], effective: {model: 'one'}});
+  assert.deepEqual(chosen.map(choicePressable), [false, true]);
+  assert.equal(choicePressable({selected: false, signIn: true}), true);
+});
+
+test('Model choices wait for runtime/list to name the active runtime', () => {
+  const codex = {id: 'codex', name: 'Codex'};
+  assert.equal(activeRuntime(null), null, 'loading or a failed read offers no Codex writes');
+  assert.equal(activeRuntime({active: 'claude', runtimes: [codex]}), null, 'an active runtime the list lacks');
+  assert.equal(activeRuntime({active: 'codex', runtimes: [codex]}), codex);
 });
 
 test('ChatGPT does not invent a selection while loading or when the catalog has no matching model', () => {

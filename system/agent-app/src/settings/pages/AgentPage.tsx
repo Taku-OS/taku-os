@@ -69,7 +69,7 @@ export function AgentPage() {
         onPress={() => { void runtimes.read(); setSheet({kind: 'runtime'}); }} /> : runtimes.failed
         ? <ListRow type="action" label={t('retry')} note={t('unavailableTitle')} onPress={() => void runtimes.read()} />
         : <SkeletonRow note />}
-      <ListRow label={t('agentModel')} value={model.magpieMissing ? undefined : model.value ?? t('notSet')} disabled={busy}
+      <ListRow label={t('agentModel')} value={model.magpieMissing || model.unresolved ? undefined : model.value ?? t('notSet')} disabled={busy}
         status={model.magpieMissing ? {tone: 'error', label: t('groupUnavailable')} : undefined}
         onPress={() => push({name: 'model'})} />
     </NotedGroup>

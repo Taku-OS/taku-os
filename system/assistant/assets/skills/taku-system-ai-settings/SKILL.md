@@ -27,7 +27,9 @@ With Codex, switch to ChatGPT if needed (`selectConnection` with `mode:"openai"`
 While ChatGPT is active, `composer/options/read` with `{"threadId":""}` returns the catalog and
 `effective.model`, the checked model for new conversations. Match it to `models[].model` for the display name.
 Selecting the row marked `isDefault` sends `setAssistantModel` with `model:""` to follow the runtime.
-Other rows send their model ID. For Gemini use `accounts/agyUse` with `{"model":"<id>"}`.
+That row stays tappable while checked if `options.model` is non-null (a saved choice that equals the
+default or fell back to it), so the saved choice can be cleared. Other rows send their model ID.
+Agent › Model offers no choices until `runtime/list` returns and lists its `active` runtime. For Gemini use `accounts/agyUse` with `{"model":"<id>"}`.
 For a Magpie model use `selectConnection` with `mode:"magpie"`.
 Other runtimes use their own account or a Magpie model (`runtime/account/save`).
 Account › Agent runtimes and Agent › Runtime open the same setup page for missing runtimes.

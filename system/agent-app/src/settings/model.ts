@@ -72,19 +72,42 @@ export type Connection = {mode: string; model: string; models: SystemAiModel[]; 
 
 /** composer/options/read for a new conversation, including the runtime's resolved fallback. */
 export type AssistantCatalog = {
+  /** The saved choices; `model` is the one `setAssistantModel` saved, null when following the default. */
+  options?: {model?: string | null};
   effective: {model: string | null};
   models: {model: string; displayName?: string; isDefault?: boolean}[];
 };
 
 export function chatGptChoices(catalog: AssistantCatalog | null) {
   if (!catalog) return [];
-  return catalog.models.map(item => ({
-    key: item.model,
-    label: item.displayName || item.model,
-    selected: item.model === catalog.effective.model,
-    // Selecting the default model again restores automatic selection.
-    override: item.isDefault ? '' : item.model,
-  }));
+  const saved = !!catalog.options?.model;
+  return catalog.models.map(item => {
+    const selected = item.model === catalog.effective.model;
+    return {
+      key: item.model,
+      label: item.displayName || item.model,
+      selected,
+      // Selecting the default model again restores automatic selection.
+      override: item.isDefault ? '' : item.model,
+      // The default is checked while a saved choice still pins it (the saved model became the default,
+      // or a stale one fell back to it): a tap on it clears that choice.
+      reselect: selected && !!item.isDefault && saved,
+    };
+  });
+}
+
+/** Whether a tap on a model row does anything: an unselected model, a sign-in, or clearing a pinned default. */
+export function choicePressable(choice: {selected: boolean; signIn?: boolean; reselect?: boolean}) {
+  return !!choice.signIn || !choice.selected || !!choice.reselect;
+}
+
+/**
+ * The active runtime, once `runtime/list` has been read and lists it; null while loading, after a
+ * failed read, or when the list names an active runtime it does not contain. Model choices are
+ * written for this runtime, so none are offered without it.
+ */
+export function activeRuntime(list: RuntimeList | null) {
+  return list?.runtimes.find(runtime => runtime.id === list.active) ?? null;
 }
 
 /** `runtime/list`, one runtime. */
