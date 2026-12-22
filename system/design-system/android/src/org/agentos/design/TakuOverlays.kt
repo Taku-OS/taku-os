@@ -9,9 +9,11 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.ScrollView
 import android.widget.TextView
 
 /** Window-level glass: the scrim dim and real backdrop blur that Android gives windows. */
@@ -204,16 +206,40 @@ class TakuDialog(context: Context) : Dialog(context) {
 }
 
 /**
+ * Decides when a floating window must be laid out again to clear the keyboard. Android fits such a window
+ * above the keyboard, but only during a window layout, and Android 16 lays windows out before it marks the
+ * keyboard visible: the window hears of the keyboard through its insets and stays behind it.
+ */
+internal class KeyboardFit {
+    private var visible = false
+    private var overlap = 0
+
+    /** Whether these insets need a new window layout: the keyboard came, went, or covers the window differently. */
+    fun needsLayout(visible: Boolean, overlap: Int): Boolean {
+        val needed = visible != this.visible || (overlap > 0 && overlap != this.overlap)
+        this.visible = visible
+        this.overlap = overlap
+        return needed
+    }
+}
+
+/**
  * A floating sheet near the bottom edge: title, content and a full-width Cancel (Figma Mobile / Bottom
  * Sheet). Selection sheets hold a [TakuListGroup] of select rows; action sheets hold [TakuMenuItem]s.
+ * The sheet stays above the keyboard; where it is taller than the room left, the content scrolls between
+ * the title and Cancel.
  */
 class TakuBottomSheet @JvmOverloads constructor(context: Context, private val actions: Boolean = false) : Dialog(context) {
     private val colors = TakuTheme.colors(context)
     private val card = overlayCard(context, colors, glass = if (actions) TakuGlassPreset.SOFT else null)
+    private val body = ScrollView(context)
+    private val keyboardFit = KeyboardFit()
     @JvmField val cancelButton = TakuButton(context)
 
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
+        body.isVerticalScrollBarEnabled = false
+        body.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         cancelButton.hierarchy = TakuButtonHierarchy.SECONDARY
         cancelButton.setOnClickListener { cancel() }
     }
@@ -221,7 +247,10 @@ class TakuBottomSheet @JvmOverloads constructor(context: Context, private val ac
     fun setContent(title: CharSequence, content: View, cancel: CharSequence) {
         card.removeAllViews()
         card.addView(title(context, title, colors))
-        card.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        body.removeAllViews()
+        body.addView(content, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // The only weight in the card: when the card is too tall for its window, the body alone gives way.
+        card.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         cancelButton.text = cancel
         card.addView(cancelButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
@@ -237,6 +266,14 @@ class TakuBottomSheet @JvmOverloads constructor(context: Context, private val ac
         window.attributes = window.attributes.apply { y = margin }
         TakuWindows.scrim(window, TakuBlur.SM)
         TakuWindows.glass(window, if (actions) TakuGlassPreset.SOFT.frost else TakuBlur.LG, TakuRadius.SHEETS)
+        window.decorView.setOnApplyWindowInsetsListener { decor, insets ->
+            val keyboard = WindowInsets.Type.ime()
+            // Resubmitting the attributes, even unchanged, makes Android lay this window out again.
+            if (keyboardFit.needsLayout(insets.isVisible(keyboard), insets.getInsets(keyboard).bottom)) {
+                onWindowAttributesChanged(window.attributes)
+            }
+            decor.onApplyWindowInsets(insets)
+        }
     }
 }
 
