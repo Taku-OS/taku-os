@@ -130,7 +130,7 @@ internal class TakuLivePanels(
     if (pointed.isNotEmpty()) return pointed.singleOrNull()
     val visible = repo.web.visibleFeed()
     if (visible.isNotEmpty()) return visible.singleOrNull()
-    return shaped.singleOrNull { repo.live(it) != null && repo.card(it)?.placement == CardPlacement.FEED && !repo.isRemoved(it) }
+    return shaped.singleOrNull { repo.live(it)?.format == "taku-feed-1" && repo.card(it)?.placement == CardPlacement.FEED && !repo.isRemoved(it) }
   }
 
 

@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** One version of a live card, with everything that was asked for up to it, oldest first. */
-internal class LiveRevision(val card: FeedCard, val requests: List<String>, val skeleton: JSONObject? = null) {
+internal class LiveRevision(val card: FeedCard, val requests: List<String>, val skeleton: JSONObject? = null, val webRow: JSONObject? = null) {
   fun json(): JSONObject = JSONObject().put("card", card.json).put("skeleton", skeleton).put("requests", JSONArray(requests))
 }
 
@@ -45,9 +45,11 @@ internal data class LiveCard(
   val selection: CardSelection? = null,
   val target: CardSelection? = null,
 ) {
+  val webRow get() = (versions.lastOrNull() ?: ready)?.webRow
+  val format get() = webRow?.getJSONObject("card")?.getString("format") ?: "taku-feed-1"
   val shown: FeedCard get() = versions.lastOrNull()?.card ?: ready?.card ?: checkNotNull(pending)
   val skeleton get() = (versions.lastOrNull() ?: ready)?.skeleton
-  val needsLogic get() = versions.isNotEmpty() || ready == null
+  val needsLogic get() = webRow == null && (versions.isNotEmpty() || ready == null)
   /** Worth keeping: something whole has been written. */
   val stored get() = ready != null || versions.isNotEmpty()
   val requests: List<String> get() = (versions.lastOrNull() ?: ready)?.requests.orEmpty()
@@ -69,6 +71,24 @@ internal data class LiveCard(
     .put("failure", failure ?: JSONObject.NULL)
 
   companion object {
+    fun web(row: JSONObject): LiveCard {
+      val versions = generateSequence(row) { it.optJSONObject("previous") }.take(3)
+        .map { LiveRevision(webCard(it),emptyList(),webRow=it) }.toList().asReversed()
+      return LiveCard(row.getString("id"),ready=versions.first(),versions=versions.drop(1))
+    }
+
+    private fun webCard(row: JSONObject): FeedCard {
+      val doc = row.getJSONObject("card")
+      val title = doc.getString("title")
+      val place = CardPlacement.entries.single { it.wire == row.getString("placement") }
+      return FeedCard(row.getString("id"),"web","Taku",null,CardSpan.FULL,CardSurface.CARD,place,
+        row.getLong("created").toDouble(),row.getLong("created"),null,false,title,
+        Pin(title,null,null,PinIcon.Pixel("list"),null),emptyMap(),
+        JSONObject().put("revision",row.getString("revision")).put("document",doc)
+          .put("navigation",row.optJSONObject("review")?.optJSONObject("navigation"))
+          .put("nativeOnly",row.optJSONObject("review")?.optBoolean("nativeOnly") == true))
+    }
+
     /** Skeleton versions retained for undo. */
     const val MOST = 20
     const val PREFIX = "live."

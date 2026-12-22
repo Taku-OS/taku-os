@@ -211,6 +211,19 @@ class WebCardsTest {
     assertEquals(8,JSONObject(store.state(id)!!.first).getInt("n"))
   }
 
+  @Test fun webRemovalUsesFeedLeaveAndUndo() {
+    val result = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)).put("placement","feed"))
+    val id = result.getString("id")
+    val repo = FeedRepository(RuntimeEnvironment.getApplication(),emptyList())
+    assertEquals("taku-web-1",repo.live(id)?.format)
+    repo.animator = { it == id }
+    assertTrue(repo.remove(id,FeedOrigin.GUI).getBoolean("animated"))
+    assertTrue(id in repo.state.value.leaving)
+    repo.liveUndo(id,FeedOrigin.AGENT)
+    assertFalse(id in repo.state.value.leaving)
+    assertTrue(repo.state.value.cards.any { it.id == id })
+  }
+
   @Test fun meituanInstalledAndAbsentAndInvalidUrl() {
     val context = RuntimeEnvironment.getApplication()
     val pm = org.robolectric.Shadows.shadowOf(context.packageManager)

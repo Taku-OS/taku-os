@@ -90,9 +90,28 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
     db.execSQL("CREATE TABLE IF NOT EXISTS web_cards (id TEXT PRIMARY KEY, json TEXT NOT NULL)")
     db.execSQL("CREATE TABLE IF NOT EXISTS live_cards (ordinal INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, json TEXT NOT NULL)")
     db.execSQL("CREATE TABLE IF NOT EXISTS card_states (id TEXT PRIMARY KEY, json TEXT NOT NULL, revision INTEGER NOT NULL, runtime TEXT)")
+    // 73210aee is already installed. Keep its source rows intact for downgrade.
+    db.execSQL("INSERT OR IGNORE INTO live_cards(id,json) SELECT id,json FROM web_cards WHERE id != '_enabled' ORDER BY rowid")
     db.rawQuery("SELECT * FROM card_states LIMIT 0",null).use {
       if (it.getColumnIndex("runtime") < 0) db.execSQL("ALTER TABLE card_states ADD COLUMN runtime TEXT")
     }
+  }
+
+  fun webEnabled() = readableDatabase.rawQuery("SELECT json FROM web_cards WHERE id='_enabled'",null).use {
+    it.moveToFirst() && JSONObject(it.getString(0)).optBoolean("enabled")
+  }
+
+  fun readLive(id: String, json: String): LiveCard {
+    val row = JSONObject(json)
+    if (row.optJSONObject("card")?.optString("format") != "taku-web-1") return LiveCard.parse(id,json)
+    require(row.getString("id") == id)
+    state(id)?.let { (data,version) -> row.put("state",JSONObject(data)).put("stateRevision",version) }
+    val runtime = runtime(id)
+    if (runtime != null) for (key in WebCards.RUNTIME) row.put(key,runtime.opt(key))
+    else row.put("migrate",true)
+    row.remove("status")
+    row.remove("ledger")
+    return LiveCard.web(row)
   }
 
   /** Stored live cards in the order they were first written: id to JSON. */
@@ -167,7 +186,6 @@ internal class FeedStore(context: Context) : SQLiteOpenHelper(
 
   private fun writeLive(card: FeedCardWrite.Live) {
     val db = writableDatabase
-    db.delete("web_cards","id=?",arrayOf(card.id))
     if (card.json == null) {
       db.delete("live_cards", "id = ?", arrayOf(card.id))
       db.delete("card_states", "id = ?", arrayOf(card.id))

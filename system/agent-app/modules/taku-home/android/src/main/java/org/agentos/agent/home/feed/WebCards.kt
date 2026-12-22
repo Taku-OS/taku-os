@@ -14,75 +14,26 @@ internal class WebCards(
   private val changed: () -> Unit,
 ) {
   @Volatile var onReceipt: ((String,String)->Unit)? = null
-  private val legacyRows = mutableSetOf<String>()
-  private val rows = LinkedHashMap<String,JSONObject>()
-  private val db get() = store.writableDatabase
-  @Volatile var enabled = false
+  @Volatile var enabled = store.webEnabled()
     private set
 
-  init {
-    // Import the earlier separate rows on first write. Current live rows always win.
-    db.rawQuery("SELECT id,json FROM web_cards WHERE id NOT IN (SELECT id FROM live_cards) ORDER BY rowid",null).use { cur ->
-      while (cur.moveToNext()) {
-        val id = cur.getString(0)
-        runCatching {
-          val row = JSONObject(cur.getString(1))
-          if (id == MODE) enabled = row.getBoolean("enabled") else { legacyRows += id; rows[id] = row }
-        }
-      }
-    }
-    for ((id,text) in store.liveCards()) {
-      val row = runCatching { JSONObject(text) }.getOrNull() ?: continue
-      if (row.optJSONObject("card")?.optString("format") != "taku-web-1") continue
-      store.state(id)?.let { (json,version) -> row.put("state",JSONObject(json)).put("stateRevision",version) }
-      val runtime = store.runtime(id)
-      if (runtime != null) {
-        for (key in RUNTIME) row.put(key,runtime.opt(key))
-      } else if (RUNTIME.any(row::has) || row.has("ledger")) legacyRows += id
-      rows[id] = row
-    }
-    for (row in rows.values) {
-      row.remove("status")
-      row.remove("ledger")
-    }
-  }
+  private fun row(id: String) = repository.live(id)?.webRow
 
   private fun update(row: JSONObject, origin: FeedOrigin = FeedOrigin.GUI, operation: FeedOperation = FeedOperation.STATE) {
     repository.commitWeb(row,operation,origin)
   }
 
-  fun needsMigration(id: String) = id in legacyRows
-
-  @Synchronized fun committed(id: String,obj: JSONObject) {
-    legacyRows.remove(id)
-    rows[id] = obj
-  }
-
   @Synchronized fun reset() {
-    rows.clear()
-    legacyRows.clear()
     progress.clear()
     selected = null
   }
 
-  @Synchronized fun projection(): List<FeedCard> = if (!enabled) emptyList() else rows.values.filterNot { it.optBoolean("removed") }.map { row ->
-    val doc = row.getJSONObject("card")
-    val title = doc.getString("title")
-    val place = CardPlacement.entries.single { it.wire == row.getString("placement") }
-    FeedCard(row.getString("id"),"web","Taku",null,CardSpan.FULL,CardSurface.CARD,place,
-      row.getLong("created").toDouble(),row.getLong("created"),null,false,title,
-      Pin(title,null,null,PinIcon.Pixel("list"),null),emptyMap(),
-      JSONObject().put("revision",row.getString("revision")).put("document",doc)
-        .put("navigation",row.optJSONObject("review")?.optJSONObject("navigation"))
-        .put("nativeOnly",row.optJSONObject("review")?.optBoolean("nativeOnly") == true))
-  }
-
-  @Synchronized operator fun contains(id: String) = id in rows || id in progress
-  @Synchronized fun get(id: String): JSONObject? = rows[id]?.let { JSONObject(it.toString()) }
+  @Synchronized operator fun contains(id: String) = row(id) != null || id in progress
+  @Synchronized fun get(id: String): JSONObject? = row(id)?.let { JSONObject(it.toString()) }
 
   // Document and history are immutable between revisions. Copy only mutable
   // runtime values before a transaction, so rollback leaves memory unchanged.
-  @Synchronized private fun runtimeCopy(id: String): JSONObject? = rows[id]?.let { row ->
+  @Synchronized private fun runtimeCopy(id: String): JSONObject? = row(id)?.let { row ->
     JSONObject().also { copy ->
       row.keys().forEach { key ->
         val value = row.get(key)
@@ -96,10 +47,10 @@ internal class WebCards(
   }
 
   @Synchronized fun deadlines(id: String, revision: String): JSONObject? =
-    rows[id]?.takeIf { it.optString("revision") == revision }?.optJSONObject("deadlines")?.let { JSONObject(it.toString()) }
+    row(id)?.takeIf { it.optString("revision") == revision }?.optJSONObject("deadlines")?.let { JSONObject(it.toString()) }
 
   @Synchronized fun record(id: String, revision: String, field: String, value: JSONObject) {
-    val row = (if (field == "ledger" || field == "status") rows[id] else runtimeCopy(id)) ?: return
+    val row = (if (field == "ledger" || field == "status") row(id) else runtimeCopy(id)) ?: return
     if (!enabled || row.optBoolean("removed") || row.optString("revision") != revision) return
     val previous = row.optJSONObject(field)
     if (field == "status" && (previous?.optString("phase") != value.optString("phase") ||
@@ -109,16 +60,14 @@ internal class WebCards(
     if (field == "status" || field == "ledger") acknowledge(id,row) else update(row)
   }
 
-  @Synchronized fun statuses(): Map<String,LiveStatus> = if (!enabled) emptyMap() else buildMap {
-    for ((id,row) in rows) {
-      if (row.optBoolean("removed")) continue
-      val status = row.optJSONObject("status") ?: continue
-      val phase = status.optString("phase")
-      if (phase == "unmounted") continue
-      put(id,LiveStatus(false,true,phase == "skeleton",phase in setOf("attaching","reading","reconnecting"),
-        status.optString("message").takeIf { phase == "failed" },null,
-        sourcePhase = phase.takeIf { it in setOf("needsConsent","unavailable","blocked") }))
-    }
+  fun status(row: JSONObject): LiveStatus? {
+    if (row.optBoolean("removed")) return null
+    val status = row.optJSONObject("status") ?: return null
+    val phase = status.optString("phase")
+    if (phase == "unmounted") return null
+    return LiveStatus(false,true,phase == "skeleton",phase in setOf("attaching","reading","reconnecting"),
+      status.optString("message").takeIf { phase == "failed" },null,
+      sourcePhase = phase.takeIf { it in setOf("needsConsent","unavailable","blocked") })
   }
 
   private val mounted = HashMap<String,Pair<String,(JSONObject)->Unit>>()
@@ -172,13 +121,13 @@ internal class WebCards(
       for (key in listOf("startedElapsedMs","mountedMs","firstContentMs","readyMs")) update.put(key,previous.opt(key))
     }
     progress[id] = JSONObject(update.toString())
-    rows[id]?.let { acknowledge(id,it) }
+    row(id)?.let { acknowledge(id,it) }
     update.put("status",progress[id]?.optString("status"))
   }
   private var selected: String? = null
 
   @Synchronized fun visibleFeed(): Set<String> = if (!enabled) emptySet() else mounted.keys.filterTo(linkedSetOf()) { id ->
-    val row = rows[id]
+    val row = row(id)
     row != null && !row.optBoolean("removed") && row.optString("placement") == "feed" &&
       row.optString("revision") == mounted[id]?.first
   }
@@ -193,14 +142,14 @@ internal class WebCards(
         if (mounted.remove(id,slot)) {
           if (selected == id) selected = null
           android.os.Handler(android.os.Looper.getMainLooper()).post { changed() }
-          rows[id]?.takeIf { it.optString("revision") == revision }
+          row(id)?.takeIf { it.optString("revision") == revision }
             ?.put("status",JSONObject().put("phase","unmounted").put("message","未在屏幕上显示"))
         }
       }
     }
   }
   @Synchronized fun signal(id: String, revision: String, event: JSONObject) {
-    if (!enabled || rows[id]?.optString("revision") != revision) return
+    if (!enabled || row(id)?.optString("revision") != revision) return
     mounted[id]?.takeIf { it.first == revision }?.second?.invoke(event)
   }
   private val directory by lazy {
@@ -296,7 +245,7 @@ internal class WebCards(
   fun reveal(id: String) = org.agentos.agent.home.assistant.TakuLivePanels.opener(context)(id)
 
   @Synchronized fun state(id: String, rev: String, values: JSONObject? = null, version: Long? = null, origin: FeedOrigin = FeedOrigin.GUI): JSONObject {
-    val row = rows[id] ?: missing()
+    val row = row(id) ?: missing()
     if (!enabled || row.optBoolean("removed") || row.getString("revision") != rev) throw FeedException("CONFLICT","卡片已更改")
     val data = JSONObject(row.getJSONObject("state").toString())
     if (values != null) {
@@ -307,7 +256,7 @@ internal class WebCards(
       val nextRow = JSONObject().also { copy -> row.keys().forEach { copy.put(it,row.get(it)) } }
       update(nextRow.put("state",data).put("stateRevision",next),origin)
     }
-    return JSONObject().put("values",data).put("version",rows.getValue(id).optLong("stateRevision"))
+    return JSONObject().put("values",data).put("version",checkNotNull(row(id)).optLong("stateRevision"))
   }
 
   @Synchronized fun timer(id: String, revision: String, key: String, at: Long?, origin: FeedOrigin = FeedOrigin.GUI): JSONObject {
@@ -340,7 +289,7 @@ internal class WebCards(
 
   /** Never open offscreen data leases. A concurrent mount defers to the same FIFO. */
   private fun resumeLocal(id: String) {
-    val row = rows[id] ?: return
+    val row = row(id) ?: return
     val doc = row.getJSONObject("card")
     if (!enabled || id in mounted || id in running || row.optBoolean("removed") ||
         doc.isNull("script") || doc.getJSONObject("needs").length() != 0) return
@@ -496,7 +445,7 @@ internal class WebCards(
           enabled = mode
           if (!enabled) { progress.clear(); selected = null }
         }
-        JSONObject().put("enabled",enabled).put("ids",JSONArray(rows.keys))
+        JSONObject().put("enabled",enabled).put("ids",JSONArray(repository.webIds()))
       } else {
         if (!enabled) throw FeedException("WEB_DISABLED","网页卡片已关闭")
         val id = p.optString("id").ifEmpty { "live."+UUID.randomUUID().toString().take(12) }
@@ -577,7 +526,7 @@ internal class WebCards(
           require(place == "page" || place == "feed")
           row.put("placement",place)
         }
-        val original = rows[id]
+        val original = row(id)
         if (original == null || original.getJSONObject("card").optString("script") != row.getJSONObject("card").optString("script") ||
             !same(original.getJSONObject("card").getJSONObject("actions"),row.getJSONObject("card").getJSONObject("actions")) ||
             !same(original.getJSONObject("card").getJSONObject("needs"),row.getJSONObject("card").getJSONObject("needs"))) {
@@ -601,7 +550,6 @@ internal class WebCards(
 
   companion object {
     val RUNTIME = listOf("pending","deadlines","completed","lastEvent","shareDecision")
-    private const val MODE = "_enabled"
     private fun missing(): Nothing = throw FeedException("NOT_FOUND","找不到卡片")
     fun needsLogic(doc: JSONObject) = doc.optBoolean("behavior") || doc.getJSONObject("actions").let { actions ->
       actions.keys().asSequence().any { actions.getJSONObject(it).getString("capability") == "script" }
