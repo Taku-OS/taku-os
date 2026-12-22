@@ -8,10 +8,10 @@
  * (`holdSecureScreen`) does not cover.
  */
 import React, {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import {BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewProps} from 'react-native';
+import {BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewProps} from 'react-native';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {
-  BottomSheet, Button, Header, ListGroup, ListRow, Scrim, SmoothSurface, TakuText, Toast, blur, overColor, radius, size, space,
+  BottomSheet, Button, Header, ListGroup, ListRow, Scrim, SmoothSurface, TakuIcon, TakuText, Toast, blur, overColor, radius, size, space,
   useTakuTheme, type ToastTone,
 } from '../design-system';
 import {EdgeBlur} from '../native/EdgeBlur';
@@ -289,6 +289,36 @@ export function InlineDialog({title, message, children, confirmLabel, cancelLabe
 export function confirm(overlay: Overlay, t: SettingsText, options: {title: string; message?: string; confirmLabel: string; destructive?: boolean; onConfirm: () => void}) {
   overlay.present(<InlineDialog title={options.title} message={options.message} confirmLabel={options.confirmLabel} cancelLabel={t('cancel')}
     destructive={options.destructive} onCancel={overlay.dismiss} onConfirm={() => { overlay.dismiss(); options.onConfirm(); }} />);
+}
+
+/** How a saved key shows while hidden: dots only, never any of its characters. */
+export const HIDDEN_KEY = '••••••••';
+
+/**
+ * A saved key (Settings rows show it only as [HIDDEN_KEY]): the one thing to do is delete it, and a new key
+ * is added afterwards. The dialog shows the key as dots; the eye shows what its owner reads back, the
+ * masked form ([masked], its last characters), since full keys never leave their settings owners.
+ */
+export function SavedKeyDialog({title, message, masked, confirmLabel, onDelete}: {
+  title: string; message?: string; masked: string | null; confirmLabel: string; onDelete: () => void;
+}) {
+  const {t} = useSettings();
+  const {colors} = useTakuTheme();
+  const overlay = useOverlay();
+  const [shown, setShown] = useState(false);
+  useEffect(() => holdSecureScreen(), []);
+  return <InlineDialog title={title} message={message} confirmLabel={confirmLabel} cancelLabel={t('cancel')} destructive
+    onCancel={overlay.dismiss} onConfirm={() => { overlay.dismiss(); onDelete(); }}>
+    <View style={{height: size.field.height, borderRadius: radius.full, backgroundColor: colors.fills.controlBackground,
+      paddingHorizontal: space.standard, flexDirection: 'row', alignItems: 'center', gap: space.small}}>
+      <TakuText variant="body/16-24" color={shown ? 'primary' : 'secondary'} numberOfLines={1} style={{flex: 1}}
+        accessibilityLabel={shown && masked ? masked : t('keyHidden')}>{shown && masked ? masked : HIDDEN_KEY}</TakuText>
+      {masked ? <Pressable onPress={() => setShown(!shown)} hitSlop={16} accessibilityRole="button"
+        accessibilityLabel={t(shown ? 'hideKey' : 'showKey')}>
+        <TakuIcon name={shown ? 'eyeOn' : 'eyeOff'} size={size.field.icon} color={colors.icons.primary} />
+      </Pressable> : null}
+    </View>
+  </InlineDialog>;
 }
 
 /** The pill input of the design system around the native credential field; in the web catalog a stand-in. */

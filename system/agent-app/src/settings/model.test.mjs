@@ -88,7 +88,7 @@ test('runtime status: sign-in first, then Magpie, subscription, key, and not con
   assert.equal(runtimeStatus({...runtime({}, {installed: false}), id: 'codex'}, t).label, 'Not connected');
   assert.equal(runtimeStatus(runtime({connectionMode: 'magpie'}), t).label, 'Via Magpie');
   assert.deepEqual(runtimeStatus(runtime({subscription: {connected: true, plan: 'max'}}), t),
-    {label: 'Signed in · Max', tone: 'active', signingIn: false, connected: true});
+    {label: 'Max', tone: 'active', signingIn: false, connected: true});
   assert.equal(runtimeStatus(runtime({authKind: 'api_key', configured: true}), t).label, 'API key');
   assert.equal(runtimeStatus(runtime({}), t).tone, 'idle');
 });

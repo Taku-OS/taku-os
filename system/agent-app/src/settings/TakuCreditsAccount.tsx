@@ -215,7 +215,7 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
   if (signedIn) {
     return <View style={{gap: space.small}}>
       <ListGroup title={t('takuAccountTitle')}>
-        <ListRow type="info" label={account.email || t('takuAccountTitle')} status={{tone: 'active', label: t('phaseConnected')}} />
+        <ListRow type="info" label={account.email || t('takuAccountTitle')} />
         <ListRow type="info" label={t('takuTitle')} value={balance} note={availability}
           noteTone={credits?.transientOffline ? 'destructive' : 'secondary'} />
         {onSignOut ? null : <ListRow type="destructive" label={t('takuSignOut')} disabled={signOutDisabled} onPress={signOut} />}

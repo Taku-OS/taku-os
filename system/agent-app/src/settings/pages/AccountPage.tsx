@@ -40,7 +40,8 @@ export function AccountPage({params}: {params: Record<string, string>}) {
     </NotedGroup>
     <ListGroup title={t('groupModelServices')}>
       <ListRow label={t('gemini')} status={agySummary ? {tone: agySummary.active || agySummary.canUse ? 'active' : 'idle',
-        label: accountText(agySummary.summary, {plan: agySummary.plan}).replace(/[.。].*$/, '')} : undefined}
+        label: agySummary.summary === 'agyMissing' ? t('runtimeNotInstalled')
+          : accountText(agySummary.summary, {plan: agySummary.plan}).replace(/[.。].*$/, '')} : undefined}
         onPress={() => push({name: 'gemini'})} />
       <ListRow type="external" label={t('magpieProviders')} note={t('magpieProvidersNote')}
         onPress={() => void run(async () => { await call('openMagpieManagement'); }, problem => failureText(problem, t))} />

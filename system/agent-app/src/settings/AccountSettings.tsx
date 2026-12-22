@@ -5,7 +5,7 @@ import {ListGroup, ListRow, SkeletonRow, SmoothSurface, TakuText, TextField, rad
 import {holdSecureScreen} from '../native/agent';
 import {agyView, type AgyStatus} from '../model/agyGemini';
 import {accountFailure} from './accountErrors';
-import {confirm, InlineDialog, Note, SecretDialog, useOverlay, useSettings} from './kit';
+import {HIDDEN_KEY, InlineDialog, Note, SavedKeyDialog, SecretDialog, useOverlay, useSettings} from './kit';
 import {officialPage, planName, preferredName} from './model';
 import {createReadQueue, type ReadQueue} from './readQueue';
 
@@ -145,30 +145,27 @@ export function OpenRouterKeys({onChanged}: {onChanged?: () => void}) {
     return () => { alive = false; };
   }, [call, show]);
 
-  // A saved key opens the same dialog to replace it, with Delete under the field.
-  const edit = (existing: SavedKey | null) => overlay.present(<SecretDialog
-    title={t(existing ? 'replaceKeyTitle' : 'addKeyTitle')} message={existing ? `${existing.name} · ${existing.masked}` : undefined}
+  const add = () => overlay.present(<SecretDialog title={t('addKeyTitle')}
     placeholder={t('keyField')} confirmLabel={settingsText('save')} errorText={problem => accountFailure(problem, t)}
-    footer={existing ? <ListRow type="destructive" label={settingsText('deleteKey')} onPress={() => { overlay.dismiss(); remove(existing); }} /> : undefined}
     onSubmit={async field => {
-      const view = await field.submit<SavedKeys>('accounts/saveKey', existing ? {id: existing.id, ref: existing.ref} : {});
+      const view = await field.submit<SavedKeys>('accounts/saveKey', {});
       if (view.keys) show(view); else await read();
       toast(t('keySaved'));
       onChanged?.();
     }} />);
-  const remove = (key: SavedKey) => confirm(overlay, settingsText, {
-    title: t('removeKeyTitle'), message: key.masked, confirmLabel: t('remove'), destructive: true,
-    onConfirm: () => void call<SavedKeys>('accounts/removeKey', {id: key.id, ref: key.ref}).then(async view => {
+  // A saved key can only be deleted; a new one is added with Add.
+  const remove = (key: SavedKey) => overlay.present(<SavedKeyDialog title={t('removeKeyTitle')} message={key.name} masked={key.masked}
+    confirmLabel={settingsText('deleteKey')}
+    onDelete={() => void call<SavedKeys>('accounts/removeKey', {id: key.id, ref: key.ref}).then(async view => {
       if (view.keys) show(view); else await read();
       toast(t('keyRemoved'));
       onChanged?.();
-    }, problem => toast(accountFailure(problem, t), 'error')),
-  });
+    }, problem => toast(accountFailure(problem, t), 'error'))} />);
 
   return <ListGroup title={t('keysTitle')}>
     {keys === null ? (unavailable ? <ListRow type="info" label={t('errorGeneric')} /> : <SkeletonRow />) : null}
-    {keys?.map(key => <ListRow key={`${key.id}:${key.ref}`} type="nav" label={key.name} value={key.masked} onPress={() => edit(key)} />)}
-    <ListRow type="action" label={t('addKey')} disabled={keys === null} onPress={() => edit(null)} />
+    {keys?.map(key => <ListRow key={`${key.id}:${key.ref}`} type="nav" label={key.name} value={HIDDEN_KEY} onPress={() => remove(key)} />)}
+    <ListRow type="action" label={t('addKey')} disabled={keys === null} onPress={add} />
   </ListGroup>;
 }
 
@@ -254,23 +251,23 @@ export function AudioKeys() {
     {id: 'gemini', name: t('geminiKey'), note: t('geminiKeyNote'), key: snapshot.live.gemini, save: 'saveLiveKey', remove: 'removeLiveKey'},
     {id: 'moss', name: t('mossKey'), note: t('mossKeyNote'), key: snapshot.live.moss, save: 'saveMossKey', remove: 'removeMossKey'},
   ] as const : [];
-  const remove = (entry: (typeof keys)[number]) => confirm(overlay, t, {
-    title: t('deleteKeyTitle'), message: t('deleteKeyBody', {name: entry.name}), confirmLabel: t('deleteKey'), destructive: true,
-    onConfirm: () => void device.audio<AudioKeysSnapshot>({action: entry.remove}).then(next => { setSnapshot(next); toast(t('keyDeleted')); },
-      () => toast(t('updateFailed'), 'error')),
-  });
-  const edit = (entry: (typeof keys)[number]) => overlay.present(<SecretDialog title={t('keyActions', {name: entry.name})}
-    message={entry.key.masked ?? undefined} placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
-    footer={entry.key.configured || entry.key.error ? <ListRow type="destructive" label={t('deleteKey')} onPress={() => { overlay.dismiss(); remove(entry); }} /> : undefined}
+  // A saved (or unreadable) key can only be deleted; an empty one opens the field to add it.
+  const remove = (entry: (typeof keys)[number]) => overlay.present(<SavedKeyDialog title={t('deleteNamedKeyTitle', {name: entry.name})}
+    message={t('deleteKeyBody', {name: entry.name})} masked={entry.key.masked} confirmLabel={t('deleteKey')}
+    onDelete={() => void device.audio<AudioKeysSnapshot>({action: entry.remove}).then(next => { setSnapshot(next); toast(t('keyDeleted')); },
+      () => toast(t('updateFailed'), 'error'))} />);
+  const add = (entry: (typeof keys)[number]) => overlay.present(<SecretDialog title={t('keyActions', {name: entry.name})}
+    placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
     onSubmit={async (_field, fieldId) => {
       setSnapshot(await device.audioKey<AudioKeysSnapshot>(fieldId, entry.save));
       toast(t('keySaved'));
     }} />);
+  const saved = (entry: (typeof keys)[number]) => entry.key.configured || !!entry.key.masked || !!entry.key.error;
   return <ListGroup title={t('voice')}>
     {!snapshot ? (unavailable ? <ListRow type="info" label={t('featureUnavailable')} /> : <SkeletonRow />) : null}
     {keys.map(entry => <ListRow key={entry.id} label={entry.name} note={entry.key.error ? t('keyUnreadable') : entry.note}
-      noteTone={entry.key.error ? 'destructive' : 'secondary'} value={entry.key.masked ?? (entry.key.configured ? '••••' : t('addKey'))}
-      onPress={() => edit(entry)} />)}
+      noteTone={entry.key.error ? 'destructive' : 'secondary'} value={saved(entry) ? HIDDEN_KEY : t('addKey')}
+      onPress={() => (saved(entry) ? remove : add)(entry)} />)}
   </ListGroup>;
 }
 

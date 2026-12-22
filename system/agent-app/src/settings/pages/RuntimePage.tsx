@@ -3,7 +3,7 @@ import {Linking, View} from 'react-native';
 import {ListGroup, ListRow, SkeletonRow, TextField} from '../../design-system';
 import {holdSecureScreen} from '../../native/agent';
 import {ChatGptAccount, SignInCode} from '../AccountSettings';
-import {confirm, failureText, Note, NotedGroup, Page, SecretDialog, useOperation, useOverlay, useSettings} from '../kit';
+import {confirm, failureText, HIDDEN_KEY, Note, NotedGroup, Page, SecretDialog, useOperation, useOverlay, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {CODEX, planName, runtimeDownload, runtimeStatus, type AgentRuntime, type RuntimeAccount, type RuntimeList} from '../model';
 
@@ -132,7 +132,7 @@ function RuntimeAccountGroups({runtime, onChanged}: {runtime: AgentRuntime; onCh
       {!status.signingIn && !subscription.connected ? <ListRow type="action" label={t('signIn')} disabled={busy} onPress={() => act('runtime/account/login')} /> : null}
     </NotedGroup> : null}
     <ListGroup title={t('apiKey')}>
-      <ListRow label={t('apiKey')} value={account.keyMasked || t('apiKeyNotSet')} disabled={busy} onPress={editKey} />
+      <ListRow label={t('apiKey')} value={account.keyMasked ? HIDDEN_KEY : t('apiKeyNotSet')} disabled={busy} onPress={editKey} />
       {account.baseUrl ? <ListRow type="info" label={t('baseUrl').replace(/ \(.*\)|（.*）/, '')} value={account.baseUrl} /> : null}
     </ListGroup>
     {account.configured || subscription.connected || account.keyMasked ? <ListGroup>
@@ -149,7 +149,7 @@ function ApiKeyDialog({runtime, onSaved}: {runtime: AgentRuntime; onSaved: (acco
   const name = runtime.name || runtime.id;
   const [baseUrl, setBaseUrl] = useState(account.baseUrl ?? '');
   return <SecretDialog title={t('apiKeyTitle', {name})} message={t('keySwitchesDirect', {name})}
-    placeholder={account.keyMasked || t('keyFieldPlaceholder')} confirmLabel={t('save')}
+    placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
     footer={<TextField value={baseUrl} onChangeText={setBaseUrl} label={t('baseUrl')} placeholder={t('baseUrlPlaceholder')}
       autoCapitalize="none" autoCorrect={false} keyboardType="url" />}
     onSubmit={async field => {
