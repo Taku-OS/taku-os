@@ -87,6 +87,12 @@ LIVE_HTTP_CP="system/audio-engine/out/network/okhttp-4.12.0.jar:system/audio-eng
 # MOSS-Live connection state machine (pure reducer).
 "$KOTLINC" system/audio-engine/src/org/agentos/audio/LiveLink.kt system/audio-engine/tests/LiveLinkTest.kt -include-runtime -jvm-target 17 -d $TESTS/live-link.jar
 "$JDK/bin/java" -cp $TESTS/live-link.jar org.agentos.audio.LiveLinkTestKt
+# Video and call translation pages: the fal model default on read/edit/start, overlapping edits and a start
+# racing an edit, and main-thread work that expires instead of running after a timeout.
+"$KOTLINC" system/audio-engine/tests/translation/*.kt system/audio-engine/src/org/agentos/audio/TranslationPages.kt \
+  system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/contract/org/agentos/audio/VoiceCatalog.kt \
+  -classpath "$JSON_JAR" -include-runtime -jvm-target 17 -nowarn -d $TESTS/translation.jar
+"$JDK/bin/java" -cp $TESTS/translation.jar:"$JSON_JAR" org.agentos.audio.TranslationPagesTestKt
 # Open-access provider gate and settings decode (configureWake, wakeControl and the wake gate) against Android/broker fakes.
 "$KOTLINC" system/audio-engine/tests/open-access/*.kt system/audio-engine/src/org/agentos/audio/WakePolicy.kt \
   system/audio-engine/contract/org/agentos/audio/AudioContract.kt system/audio-engine/contract/org/agentos/audio/VoiceCatalog.kt system/audio-engine/src/org/agentos/audio/AudioOpenAccessProvider.kt \

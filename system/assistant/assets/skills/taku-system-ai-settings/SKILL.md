@@ -247,8 +247,9 @@ are refused while a session runs (`SESSION_ACTIVE`). `startTranslation {page}` s
 with the saved page (errors `APP_NOT_SET`, `SAME_LANGUAGES`, `UNSUPPORTED_LANGUAGE` for on-phone
 translation outside Chinese and English, `OVERLAY_PERMISSION_REQUIRED`, `TRANSLATION_NOT_STARTED`);
 `stopTranslation {}` stops it; `setTranslationOverlay {enabled}` shows or hides the floating entry,
-whose tap opens Settings › Voice › Video translation. With a `taku.control` grant an ordinary app may
-read, configure, stop and hide; starting a session and showing the entry stay with trusted callers.
+whose tap opens Settings › Voice › Video translation. Translation has one shared session and every
+reply carries it with the saved pages, so all five actions are for trusted callers only (root, system,
+shell, platform-signed); an ordinary app gets `PERMISSION_DENIED` for them even with a `taku.control` grant.
 
 ```sh
 content call --uri content://org.agentos.audio.open-access --method settings --arg '{"action":"readTranslation"}'
@@ -273,13 +274,17 @@ system, shell and platform-signed callers (others get `PERMISSION_DENIED`):
 content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"read"}'
 content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"configure","enabled":true,"apps":["com.whatsapp"]}'
 content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"configure","model":""}'
+content call --uri content://org.agentos.inputmethod.ai-replies --method settings --arg '{"action":"setApp","package":"com.whatsapp","allowed":false}'
 ```
 
 `read` returns `enabled`, `model` (`""` follows Models › Keyboard replies, the `ime.vision` scene),
 `apps` (allowed packages; none by default), `candidates` (launchable apps), `models` (image models
 from Taku's reply service) and `sceneGroup`. `configure` takes any of `enabled`, `model` and `apps`
-(installed packages only, `APP_NOT_FOUND` otherwise) and replies with a read. Settings turns on the
-keyboard's AI access (`setApp ime`) when suggestions are turned on there.
+(installed packages only, `APP_NOT_FOUND` otherwise; `apps` replaces the whole list) and replies with a
+read. `setApp` takes `package` and `allowed` and turns that one app on or off against the latest saved
+list, so it never undoes another caller's change to other apps; Settings uses it for each app switch.
+Settings turns on the keyboard's AI access (`manageSystemAi setApp ime`) when suggestions are turned on
+there, and turns suggestions back off if that fails.
 
 Each `arg` is a JSON object with exactly the fields for its action.
 

@@ -10,38 +10,30 @@ import android.os.Looper
 import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * Video and call translation settings, the floating entry and the session itself, for Taku Agent's
  * Settings › Voice and for Agents (`content://org.agentos.audio.open-access` `settings` with these
- * actions). The session still lives in [MediaTranslationController]; this is its one settings owner.
+ * actions). The session still lives in [MediaTranslationController]; this is its one settings owner, and
+ * [TranslationPages] orders every page edit with session start.
  *
  * - `readTranslation {}`: both pages, the launchable apps, the floating entry and the session.
  * - `configureTranslation {page, …fields}`: changes some fields of `video` or `call`; the reply is a read.
  * - `startTranslation {page}`, `stopTranslation {}`, `setTranslationOverlay {enabled}`.
  */
 internal object TranslationSettings {
-    val LANGUAGES = listOf("en-US", "zh-CN", "ja-JP", "ko-KR")
-    val VIDEO_PROFILES = listOf("fal-kotoba", "fal-grok", "local-hybrid", "fal-whisper")
-    val CALL_PROFILES = listOf("fal-kotoba", "fal-grok", "local-hybrid")
+    private val LANGUAGES = TranslationPages.LANGUAGES
     private val LOCAL_LANGUAGES = setOf("en-US", "zh-CN")
     private const val FILE = "translation-settings"
-    private val FIELDS = mapOf(
-        "video" to setOf("target", "language", "targetLanguage", "profileId", "voiceId", "speech", "replace"),
-        "call" to setOf("target", "language", "targetLanguage", "profileId", "voiceId", "outgoingProfileId", "outgoingVoiceId"),
-    )
+    @Volatile private var owner: TranslationPages? = null
 
-    data class Page(
-        val target: String, val language: String, val targetLanguage: String, val profileId: String, val voiceId: String,
-        val speech: Boolean, val replace: Boolean, val outgoingProfileId: String, val outgoingVoiceId: String,
-    ) {
-        fun json(call: Boolean): JSONObject = JSONObject().put("target", target).put("language", language)
-            .put("targetLanguage", targetLanguage).put("profileId", profileId).put("voiceId", voiceId).apply {
-                if (call) put("outgoingProfileId", outgoingProfileId).put("outgoingVoiceId", outgoingVoiceId)
-                else put("speech", speech).put("replace", replace)
-            }
+    /** The one page owner for this process, over the `translation-settings` preferences. */
+    private fun pages(context: Context): TranslationPages = owner ?: synchronized(this) {
+        owner ?: TranslationPages(object : TranslationPages.Store {
+            override fun read(call: Boolean) = prefs(context).getString(key(call), null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+                ?: legacy(context, call)
+            override fun write(call: Boolean, page: JSONObject) = prefs(context).edit().putString(key(call), page.toString()).commit()
+        }).also { owner = it }
     }
 
     fun execute(context: Context, request: JSONObject): JSONObject {
@@ -50,7 +42,7 @@ internal object TranslationSettings {
             "readTranslation", "stopTranslation" -> setOf("action")
             "startTranslation" -> setOf("action", "page")
             "setTranslationOverlay" -> setOf("action", "enabled")
-            "configureTranslation" -> setOf("action", "page") + (FIELDS[request.optString("page")] ?: invalid())
+            "configureTranslation" -> setOf("action", "page") + (TranslationPages.FIELDS[request.optString("page")] ?: invalid())
             else -> throw AudioSettings.failure("UNSUPPORTED_OPERATION")
         }
         val keys = request.keys().asSequence().toSet()
@@ -67,9 +59,9 @@ internal object TranslationSettings {
     }
 
     fun read(context: Context): JSONObject {
-        val falModel = runCatching { EngineConfig.control(JSONObject().put("op", "read")).optJSONObject("fal")?.optString("model") }.getOrNull()
-        val video = load(context, false, falModel)
-        val call = load(context, true, falModel)
+        val falModel = falModel()
+        val video = pages(context).load(false, falModel)
+        val call = pages(context).load(true, falModel)
         val snapshot = MediaTranslationController.snapshot()
         val apps = JSONArray()
         for ((pkg, label) in apps(context)) apps.put(JSONObject().put("package", pkg).put("label", label))
@@ -78,7 +70,7 @@ internal object TranslationSettings {
             .put("call", call.json(true).put("voices", voices(call.profileId, call.targetLanguage))
                 .put("outgoingVoices", voices(call.outgoingProfileId, call.language)))
             .put("languages", JSONArray(LANGUAGES))
-            .put("profiles", JSONObject().put("video", JSONArray(VIDEO_PROFILES)).put("call", JSONArray(CALL_PROFILES)))
+            .put("profiles", JSONObject().put("video", JSONArray(TranslationPages.VIDEO_PROFILES)).put("call", JSONArray(TranslationPages.CALL_PROFILES)))
             .put("apps", apps)
             .put("overlay", JSONObject().put("enabled", OverlayPreference.enabled(context)).put("permitted", Settings.canDrawOverlays(context)))
             .put("session", JSONObject().put("active", snapshot.active).put("status", snapshot.status)
@@ -91,34 +83,27 @@ internal object TranslationSettings {
         else -> invalid()
     }
 
+    /** The fal model chosen in Settings › Voice: what an unsaved page's model follows on read, edit and start alike. */
+    private fun falModel(): String? =
+        runCatching { EngineConfig.control(JSONObject().put("op", "read")).optJSONObject("fal")?.optString("model") }.getOrNull()
+
     private fun configure(context: Context, request: JSONObject) {
-        if (MediaTranslationController.isActive()) throw AudioSettingsFailure("SESSION_ACTIVE", "Stop translation before changing its settings")
         val call = page(request)
-        val current = load(context, call, null)
-        fun text(key: String, fallback: String) = if (request.has(key)) request.opt(key) as? String ?: invalid() else fallback
-        fun flag(key: String, fallback: Boolean) = if (request.has(key)) request.opt(key) as? Boolean ?: invalid() else fallback
-        val profiles = if (call) CALL_PROFILES else VIDEO_PROFILES
-        val target = text("target", current.target)
-        if (target.isNotEmpty() && apps(context).none { it.first == target }) throw AudioSettingsFailure("APP_NOT_FOUND", "Choose an installed app")
-        val language = text("language", current.language).also { if (it !in LANGUAGES) invalid() }
-        val targetLanguage = text("targetLanguage", current.targetLanguage).also { if (it !in LANGUAGES) invalid() }
-        val profileId = text("profileId", current.profileId).also { if (it !in profiles) invalid() }
-        val outgoingProfileId = text("outgoingProfileId", current.outgoingProfileId).also { if (call && it !in CALL_PROFILES) invalid() }
-        // A voice belongs to a model and a language; one that no longer fits goes back to the default.
-        val voiceId = text("voiceId", current.voiceId).let { if (validVoice(profileId, targetLanguage, it)) it else if (request.has("voiceId")) invalid() else "" }
-        val outgoingVoiceId = text("outgoingVoiceId", current.outgoingVoiceId)
-            .let { if (!call || validVoice(outgoingProfileId, language, it)) it else if (request.has("outgoingVoiceId")) invalid() else "" }
-        // Whisper gives captions only; replacing the original audio needs translated speech.
-        val speech = !call && profileId != "fal-whisper" && flag("speech", current.speech)
-        val replace = !call && speech && flag("replace", current.replace)
-        save(context, call, Page(target, language, targetLanguage, profileId, voiceId, speech, replace, outgoingProfileId, outgoingVoiceId))
+        // Both lookups are IPC, so they happen before the page owner takes its lock.
+        val falModel = falModel()
+        val apps = if (request.optString("target").isNotEmpty()) apps(context).mapTo(HashSet()) { it.first } else emptySet()
+        pages(context).configure(call, request, falModel, apps) { MediaTranslationController.isActive() }
     }
 
     private fun start(context: Context, call: Boolean) {
-        if (MediaTranslationController.isActive()) return
-        val falModel = runCatching { EngineConfig.control(JSONObject().put("op", "read")).optJSONObject("fal")?.optString("model") }.getOrNull()
-        val page = load(context, call, falModel)
-        if (page.target.isEmpty() || apps(context).none { it.first == page.target })
+        val falModel = falModel()
+        val apps = apps(context).mapTo(HashSet()) { it.first }
+        pages(context).start(call, falModel, { MediaTranslationController.isActive() }) { page -> launch(context, call, page, apps) }
+    }
+
+    /** Opens the session from [page] while the page owner holds edits off. */
+    private fun launch(context: Context, call: Boolean, page: TranslationPages.Page, apps: Set<String>) {
+        if (page.target.isEmpty() || page.target !in apps)
             throw AudioSettingsFailure("APP_NOT_SET", "Choose the app to translate first")
         if (page.language == page.targetLanguage) throw AudioSettingsFailure("SAME_LANGUAGES", "Choose two different languages")
         val local = page.profileId == "local-hybrid" || call && page.outgoingProfileId == "local-hybrid"
@@ -141,8 +126,7 @@ internal object TranslationSettings {
             providerLabel = label,
             title = if (call) string(context, "media_call_session_title") else string(context, "media_video_session_title", languageLabel),
         )
-        var started = false
-        onMain { started = runCatching { MediaTranslationController.start(context, request) }.getOrDefault(false) }
+        val started = onMain { runCatching { MediaTranslationController.start(context, request) }.getOrDefault(false) }
         if (!started && !MediaTranslationController.isActive())
             throw AudioSettingsFailure("TRANSLATION_NOT_STARTED", MediaTranslationController.snapshot().status.ifBlank { "Translation could not start" })
     }
@@ -174,34 +158,9 @@ internal object TranslationSettings {
         }
     }
 
-    private fun validVoice(profileId: String, language: String, id: String): Boolean = when (profileId) {
-        "fal-grok" -> id in AudioProfiles.grokVoices
-        "local-hybrid" -> id.isEmpty() || VoiceCatalog.voices.any { it.id == id && it.language == language }
-        else -> id.isEmpty()
-    }
-
     private fun prefs(context: Context): SharedPreferences = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
-    private fun load(context: Context, call: Boolean, falModel: String?): Page {
-        val stored = prefs(context).getString(if (call) "call" else "video", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
-            ?: legacy(context, call)
-        val profiles = if (call) CALL_PROFILES else VIDEO_PROFILES
-        val fallbackProfile = AudioProfiles.defaultMedia(falModel, call).takeIf { it in profiles } ?: profiles[0]
-        val profileId = stored.optString("profileId").takeIf { it in profiles } ?: fallbackProfile
-        val language = stored.optString("language").takeIf { it in LANGUAGES } ?: "en-US"
-        val targetLanguage = stored.optString("targetLanguage").takeIf { it in LANGUAGES } ?: "zh-CN"
-        val outgoing = stored.optString("outgoingProfileId").takeIf { it in CALL_PROFILES } ?: CALL_PROFILES[0]
-        val voiceId = stored.optString("voiceId").takeIf { validVoice(profileId, targetLanguage, it) } ?: ""
-        val outgoingVoice = stored.optString("outgoingVoiceId").takeIf { validVoice(outgoing, language, it) } ?: ""
-        val speech = !call && profileId != "fal-whisper" && stored.optBoolean("speech", false)
-        return Page(stored.optString("target"), language, targetLanguage, profileId, voiceId, speech,
-            speech && stored.optBoolean("replace", false), outgoing, outgoingVoice)
-    }
-
-    private fun save(context: Context, call: Boolean, page: Page) {
-        if (!prefs(context).edit().putString(if (call) "call" else "video", page.json(call).toString()).commit())
-            throw AudioSettings.failure("SETTINGS_NOT_SAVED")
-    }
+    private fun key(call: Boolean) = if (call) "call" else "video"
 
     /** The choices the old Taku Audio pages saved by list position, read once until a page is saved here. */
     private fun legacy(context: Context, call: Boolean): JSONObject {
@@ -221,14 +180,14 @@ internal object TranslationSettings {
         return if (id == 0) name else context.getString(id, *args)
     }
 
-    /** The controller and its windows belong to the main thread; a provider call waits for it there. */
-    private fun onMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) { block(); return }
-        val done = CountDownLatch(1)
-        var failure: Throwable? = null
-        Handler(Looper.getMainLooper()).post { try { block() } catch (error: Throwable) { failure = error } finally { done.countDown() } }
-        if (!done.await(10, TimeUnit.SECONDS)) throw AudioSettings.failure("CONFIG_UNAVAILABLE")
-        failure?.let { throw it }
+    /**
+     * The controller and its windows belong to the main thread; a provider call waits for it there. Work the
+     * main thread has not reached in 10 s is cancelled before the caller hears `CONFIG_UNAVAILABLE` ([runQueued]).
+     */
+    private fun <T> onMain(block: () -> T): T {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        val main = Handler(Looper.getMainLooper())
+        return runQueued({ main.post(it) }, 10_000, block)
     }
 
     private fun invalid(): Nothing = throw AudioSettings.failure("INVALID_ARGUMENT")

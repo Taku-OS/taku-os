@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, View} from 'react-native';
 import {EmptyState, ListGroup, ListRow, SearchField, SkeletonRow, space} from '../../design-system';
+import {switchReplies, toggleApp} from '../keyboardWrites';
 import {NotedGroup, Page, SelectSheet, useOperation, useSettings} from '../kit';
 
 /** The Taku keyboard's reply-suggestion settings (`content://org.agentos.inputmethod.ai-replies` `settings`). */
@@ -45,10 +46,28 @@ export function KeyboardPage() {
       <ListRow type="external" label={t('inputMethods')} onPress={() => void device.openPage('inputMethods')} />
     </ListGroup>
   </Page>;
-  const configure = (fields: Partial<Pick<KeyboardState, 'enabled' | 'model' | 'apps'>>) => void run(async () => {
-    const next = await device.keyboard<KeyboardState>({action: 'configure', ...fields});
-    if (mounted.current) setState(next);
+  const owners = {
+    keyboard: (request: Record<string, unknown>) => device.keyboard<KeyboardState>(request),
+    setImeAccess: (enabled: boolean) => call('manageSystemAi', {operation: 'setApp', app: 'ime', enabled}),
+  };
+  /**
+   * A keyboard write. After a refusal the keyboard is read again, and AI access too when the write
+   * involved it ([touchesAccess]), so after a partial failure the page shows what each owner now holds.
+   */
+  const write = (operation: () => Promise<KeyboardState>, touchesAccess = false) => void run(async () => {
+    try {
+      const next = await operation();
+      if (mounted.current) setState(next);
+    } catch (problem) {
+      read();
+      throw problem;
+    } finally {
+      if (touchesAccess) refreshSystem();
+    }
   });
+  const configure = (fields: Partial<Pick<KeyboardState, 'model'>>) => write(() => owners.keyboard({action: 'configure', ...fields}));
+  // One switch: turning suggestions on also lets the keyboard use AI (Models › AI access › Keyboard).
+  const imeBlocked = system?.apps.some(app => app.id === 'ime' && !app.enabled) ?? false;
   const allowed = new Set(state.apps);
   const search = query.trim().toLowerCase();
   // Allowed apps first, so a long list still shows what is on.
@@ -58,12 +77,7 @@ export function KeyboardPage() {
   return <Page title={t('keyboard')}>
     <ListGroup title={t('groupReplySuggestions')}>
       <ListRow type="toggle" label={t('aiReplies')} note={t('aiRepliesNote')} selected={state.enabled} disabled={busy}
-        onValueChange={enabled => {
-          configure({enabled});
-          // One switch: turning suggestions on also lets the keyboard use AI (Models › AI access › Keyboard).
-          if (enabled && system?.apps.some(app => app.id === 'ime' && !app.enabled))
-            void call('manageSystemAi', {operation: 'setApp', app: 'ime', enabled: true}).then(refreshSystem, () => undefined);
-        }} />
+        onValueChange={enabled => write(() => switchReplies(owners, enabled, imeBlocked), true)} />
       <ListRow label={t('repliesModel')} value={modelName} disabled={busy || !state.enabled} onPress={() => setSheet(true)} />
     </ListGroup>
     <NotedGroup title={t('groupAllowedApps')} note={t('allowedCount', {n: allowed.size})}>
@@ -71,7 +85,7 @@ export function KeyboardPage() {
         <SearchField value={query} onChangeText={setQuery} placeholder={t('searchApps')} onClear={() => setQuery('')} />
       </View>
       {apps.length ? apps.map(app => <ListRow key={app.package} type="toggle" label={app.label} selected={allowed.has(app.package)}
-        disabled={busy || !state.enabled} onValueChange={on => configure({apps: on ? [...state.apps, app.package] : state.apps.filter(item => item !== app.package)})} />)
+        disabled={busy || !state.enabled} onValueChange={on => write(() => toggleApp(owners, app.package, on))} />)
         : <EmptyState message={t('noApps')} />}
     </NotedGroup>
     <ListGroup>

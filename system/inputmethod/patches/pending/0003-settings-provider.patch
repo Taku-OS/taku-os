@@ -116,10 +116,10 @@ index 1ca2f82..3ce375d 100644
  }
 diff --git a/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesSettingsProvider.kt b/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesSettingsProvider.kt
 new file mode 100644
-index 0000000..1a85006
+index 0000000..546fa08
 --- /dev/null
 +++ b/app/src/main/java/org/fcitx/fcitx5/android/input/ai/AiRepliesSettingsProvider.kt
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,135 @@
 +/* SPDX-License-Identifier: LGPL-2.1-or-later */
 +package org.fcitx.fcitx5.android.input.ai
 +import android.content.ContentProvider
@@ -141,7 +141,8 @@ index 0000000..1a85006
 + *
 + * - `read`: `enabled`, `model` ("" follows Models › Keyboard replies), `apps` (allowed packages),
 + *   `candidates` (launchable apps), `models` (image models) and `sceneGroup`.
-+ * - `configure`: any of `enabled`, `model`, `apps`; the reply is a read.
++ * - `configure`: any of `enabled`, `model`, `apps` (the whole list); the reply is a read.
++ * - `setApp`: `package` and `allowed`, one app on or off against the latest list; the reply is a read.
 + *
 + * Root, system, shell and platform-signed callers only: an allowed app has its screen sent to a model.
 + */
@@ -159,6 +160,7 @@ index 0000000..1a85006
 +            return envelope(when (request.optString("action")) {
 +                "read" -> if (request.length() == 1) ok(read(ctx)) else failure("INVALID_ARGUMENT", "read takes no fields")
 +                "configure" -> configure(ctx, request)
++                "setApp" -> setApp(ctx, request)
 +                else -> failure("UNSUPPORTED_OPERATION", "Unsupported keyboard settings action")
 +            })
 +        } catch (_: Exception) {
@@ -191,7 +193,22 @@ index 0000000..1a85006
 +            if (apps.any { it !in installed }) return failure("APP_NOT_FOUND", "Choose installed apps")
 +            edit.putStringSet("apps", apps.toSet())
 +        }
-+        if (!edit.commit()) return failure("SETTINGS_NOT_SAVED", "Could not save the settings")
++        if (!synchronized(LOCK) { edit.commit() }) return failure("SETTINGS_NOT_SAVED", "Could not save the settings")
++        return ok(read(ctx))
++    }
++
++    /** One app on or off, applied to the latest saved list under [LOCK], so concurrent toggles and Agents never undo each other. */
++    private fun setApp(ctx: Context, request: JSONObject): JSONObject {
++        if (request.keys().asSequence().toSet() != setOf("action", "package", "allowed")) return failure("INVALID_ARGUMENT", "setApp takes package and allowed")
++        val pkg = request.opt("package") as? String ?: return failure("INVALID_ARGUMENT", "package is a string")
++        val allowed = request.opt("allowed") as? Boolean ?: return failure("INVALID_ARGUMENT", "allowed is a boolean")
++        if (allowed && candidates(ctx).none { it.first == pkg }) return failure("APP_NOT_FOUND", "Choose an installed app")
++        val saved = synchronized(LOCK) {
++            val apps = prefs(ctx).getStringSet("apps", emptySet()).orEmpty().toMutableSet()
++            if (allowed) apps.add(pkg) else apps.remove(pkg)
++            prefs(ctx).edit().putStringSet("apps", apps).commit()
++        }
++        if (!saved) return failure("SETTINGS_NOT_SAVED", "Could not save the settings")
 +        return ok(read(ctx))
 +    }
 +
@@ -226,6 +243,11 @@ index 0000000..1a85006
 +    private fun ok(result: JSONObject) = JSONObject().put("ok", true).put("result", result)
 +    private fun failure(code: String, message: String) = JSONObject().put("ok", false).put("code", code).put("message", message)
 +    private fun envelope(value: JSONObject) = Bundle().apply { putString("result", value.toString()) }
++
++    private companion object {
++        /** Orders every write of the saved list in this process. */
++        val LOCK = Any()
++    }
 +
 +    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? = null
 +    override fun getType(uri: Uri): String? = null

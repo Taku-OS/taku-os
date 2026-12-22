@@ -4,7 +4,7 @@ Use the [shell helpers and access rules](../SKILL.md) for these commands.
 
 ## Taku Audio settings
 
-The GUI for these settings is Settings › Voice in Taku Agent (`/system-ai?section=voice`; keys in Settings › Account › Voice). Video and call translation use `readTranslation`, `configureTranslation`, `startTranslation`, `stopTranslation` and `setTranslationOverlay` (see the taku-system-ai-settings skill).
+The GUI for these settings is Settings › Voice in Taku Agent (`/system-ai?section=voice`; keys in Settings › Account › Voice). Video and call translation use `readTranslation`, `configureTranslation`, `startTranslation`, `stopTranslation` and `setTranslationOverlay` (see the taku-system-ai-settings skill); they are for trusted callers only, and an app gets `PERMISSION_DENIED` for them whatever it is granted.
 
 ```sh
 taku_call "$V" settings '{"action":"read"}'

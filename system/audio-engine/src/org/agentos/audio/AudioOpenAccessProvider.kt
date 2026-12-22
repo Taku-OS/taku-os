@@ -55,15 +55,12 @@ class AudioOpenAccessProvider : ContentProvider() {
                     return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
                 return envelope(JSONObject().put("ok", true).put("result", AudioCapabilities.json()))
             }
-            // Video and call translation (TranslationSettings): the same caller rules as the settings below.
+            // Video and call translation (TranslationSettings): one shared session and the user's choices, so
+            // trusted callers only (see TranslationAccess); a taku.control grant does not reach it.
             val translation = TranslationAccess.request(arg)
             if (translation != null) {
-                if (!isTrustedCaller(appContext, callerUid)) {
-                    if (!isControlGranted(appContext, callerUid))
-                        return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Voice access denied by App Permission Center"))
-                    if (TranslationAccess.isUserPrivacy(translation))
-                        return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Only Taku settings can change this"))
-                }
+                if (!isTrustedCaller(appContext, callerUid))
+                    return envelope(JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Only Taku settings can use translation"))
                 return envelope(JSONObject().put("ok", true).put("result", TranslationSettings.execute(appContext, translation)))
             }
             val command = AudioSettings.decode(arg)

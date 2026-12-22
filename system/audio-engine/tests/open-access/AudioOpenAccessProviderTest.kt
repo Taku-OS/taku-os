@@ -167,24 +167,32 @@ fun main() {
     // Without the grant, even switching it off is refused.
     permissions.allowed = false
     check(call(thirdParty, wakeControl("stop")).getString("code") == "PERMISSION_DENIED") { "ungranted app refused" }
-    // Video and call translation (TranslationSettings): reads and settings with the grant, starting a session
-    // or showing the floating entry only for trusted callers; nothing reaches the broker as an audio setting.
+    // Video and call translation (TranslationSettings): one shared session, so trusted callers only. A trusted
+    // caller (Settings) starts a session; an app, granted or not, can neither read it, change the page it was
+    // started from, nor stop or hide it, and nothing about it leaks in a refusal.
     fun translation(action: String, vararg fields: Pair<String, Any>) = JSONObject().put("action", action).apply { for ((k, v) in fields) put(k, v) }.toString()
     val brokerWrites = EngineConfig.requests.size
-    permissions.allowed = false
-    answer = call(thirdParty, translation("readTranslation"))
-    check(answer.getString("code") == "PERMISSION_DENIED" && TranslationSettings.requests.isEmpty()) { "ungranted translation read refused: $answer" }
-    permissions.allowed = true
-    answer = call(thirdParty, translation("configureTranslation", "page" to "video", "targetLanguage" to "zh-CN"))
-    check(answer.getBoolean("ok") && answer.getJSONObject("result").getString("translation") == "configureTranslation") { "granted settings change: $answer" }
-    for (arg in listOf(translation("startTranslation", "page" to "call"), translation("setTranslationOverlay", "enabled" to true))) {
-        val before = TranslationSettings.requests.size
-        answer = call(thirdParty, arg)
-        check(answer.getString("code") == "PERMISSION_DENIED" && TranslationSettings.requests.size == before) { "apps cannot start or show it: $arg $answer" }
+    answer = call(platform, translation("configureTranslation", "page" to "video", "target" to "com.example.video"))
+    check(answer.getBoolean("ok") && answer.getJSONObject("result").getJSONObject("video").getString("target") == "com.example.video") { "trusted caller configures: $answer" }
+    answer = call(2000, translation("startTranslation", "page" to "video"))
+    check(answer.getBoolean("ok") && answer.getJSONObject("result").getJSONObject("session").getString("page") == "video") { "trusted caller starts it: $answer" }
+    val appActions = listOf(translation("readTranslation"), translation("configureTranslation", "page" to "video", "target" to "com.example.app"),
+        translation("configureTranslation", "page" to "call", "targetLanguage" to "zh-CN"), translation("startTranslation", "page" to "call"),
+        translation("stopTranslation"), translation("setTranslationOverlay", "enabled" to true), translation("setTranslationOverlay", "enabled" to false))
+    for (granted in listOf(false, true)) {
+        permissions.allowed = granted
+        for (arg in appActions) {
+            val before = TranslationSettings.requests.size
+            answer = call(thirdParty, arg)
+            check(answer.getString("code") == "PERMISSION_DENIED" && !answer.has("result") && TranslationSettings.requests.size == before) {
+                "an app (granted=$granted) cannot reach translation: $arg $answer"
+            }
+        }
     }
-    for (arg in listOf(translation("stopTranslation"), translation("setTranslationOverlay", "enabled" to false)))
-        check(call(thirdParty, arg).getBoolean("ok")) { "an app may stop or hide it: $arg" }
-    check(call(platform, translation("startTranslation", "page" to "video")).getBoolean("ok")) { "trusted caller starts it" }
+    check(TranslationSettings.session == "video" && TranslationSettings.target == "com.example.video") { "the trusted session and page are untouched" }
+    answer = call(platform, translation("readTranslation"))
+    check(answer.getBoolean("ok") && answer.getJSONObject("result").getJSONObject("session").getBoolean("active")) { "trusted caller still reads its session: $answer" }
+    check(call(2000, translation("stopTranslation")).getBoolean("ok") && TranslationSettings.session == null) { "trusted caller stops it" }
     check(EngineConfig.requests.size == brokerWrites) { "translation never reaches the broker settings" }
-    println("PASS AudioOpenAccessProviderTest: configureWake/wakeControl validation, snapshot state, and the gate (apps may only switch off, tighten, pause or stop); translation gate")
+    println("PASS AudioOpenAccessProviderTest: configureWake/wakeControl validation, snapshot state, and the gate (apps may only switch off, tighten, pause or stop); translation trusted-only")
 }

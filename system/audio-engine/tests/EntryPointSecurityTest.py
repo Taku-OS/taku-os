@@ -50,7 +50,13 @@ class EntryPointSecurityTest(unittest.TestCase):
         self.assertIn('"org.agentos.action.AI_SETTINGS"', link)
         self.assertIn('setPackage("org.agentos.agent")', link)
         # The permission prompt Settings asks for runs only for signature callers.
-        self.assertEqual(self.component('activity', '.AudioPermissionActivity').get(ANDROID + 'permission'), PERMISSION)
+        prompt = self.component('activity', '.AudioPermissionActivity')
+        self.assertEqual(prompt.get(ANDROID + 'permission'), PERMISSION)
+        # requestPermissions needs the activity alive for its result (no noHistory); it stays out of
+        # Recents and finishes itself once the result is recorded.
+        self.assertIsNone(prompt.get(ANDROID + 'noHistory'))
+        self.assertEqual(prompt.get(ANDROID + 'excludeFromRecents'), 'true')
+        self.assertIn('edit.apply()\n        finish()', link)
 
     def test_shell_keeps_its_separate_protected_bootstrap(self):
         receiver = self.component('receiver', '.AudioBridgeReceiver')
