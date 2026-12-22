@@ -1,8 +1,10 @@
 import React, {useEffect, useState} from 'react';
-import {Linking, View} from 'react-native';
+import {Linking} from 'react-native';
 import {ListGroup, ListRow, SkeletonRow, TextField} from '../../design-system';
 import {holdSecureScreen} from '../../native/agent';
-import {ChatGptAccount, SignInCode} from '../AccountSettings';
+import * as Clipboard from 'expo-clipboard';
+import {ChatGptAccount} from '../AccountSettings';
+import {CodeTile, SignInStep, StepButton, StepLink, StepLinks} from '../signIn';
 import {confirm, failureText, HIDDEN_KEY, Note, NotedGroup, Page, SecretDialog, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {CODEX, acceptsRuntimeQuote, modelName, planName, runtimeName, runtimeDownload, runtimeStatus, type AgentRuntime, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
@@ -128,6 +130,13 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
       if (match && signInHosts.includes(match[1].toLowerCase())) void Linking.openURL(next.subscription.url).catch(() => undefined);
     }
   });
+  const openPage = () => {
+    if (!page) return;
+    // The code is on the clipboard when the page asks for it.
+    if (code) void Clipboard.setStringAsync(code).catch(() => undefined);
+    void Linking.openURL(page).catch(() => toast(t('openFailed'), 'error'));
+  };
+  const copy = (value: string, done: string) => void Clipboard.setStringAsync(value).then(() => toast(done), () => undefined);
   const enterCode = () => overlay.present(<SecretDialog title={t('enterCodeTitle', {name})} placeholder={t('codePlaceholder')} revealed
     confirmLabel={t('confirm')} onSubmit={async field => {
       // The code goes from the native field to the gateway as the credential of runtime/account/auth.
@@ -141,8 +150,10 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
 
   const models = connection.value?.models ?? [];
   const supportsLogin = account.supportsSubscription || subscription.supported;
+  const label = account.subscriptionLabel || t('subscription');
+  const cancel = <StepLink label={t('cancel')} icon="chevronLeft" disabled={busy} onPress={() => act('runtime/account/cancel')} />;
   return <>
-    {!status.connected && !status.signingIn ? <Note>{t(supportsLogin ? 'rtConnect' : models.length ? 'rtKeyOrMagpie' : 'rtKeyOnly', {name})}</Note> : null}
+    {!supportsLogin && !status.connected ? <Note>{t(models.length ? 'rtKeyOrMagpie' : 'rtKeyOnly', {name})}</Note> : null}
     {fromAgent && status.connected ? <ListGroup>
       <ListRow type="action" label={t('rtUse', {name})} disabled={busy} onPress={() => void run(async () => {
         await call('runtime/select', {id: runtime.id});
@@ -151,18 +162,23 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
         back();
       })} />
     </ListGroup> : null}
-    {subscription.phase === 'reauth_required' ? <Note>{t('rtReauth')}</Note> : null}
-    {supportsLogin ? <NotedGroup title={account.subscriptionLabel || t('subscription')}
-      note={status.signingIn && !code ? t('signInNote') : undefined}>
-      <ListRow type="info" label={name} status={subscription.connected
-        ? {tone: 'active', label: subscription.plan ? t('runtimeSignedInPlan', {plan: planName(subscription.plan)}) : t('runtimeSignedIn')}
-        : {tone: 'idle', label: status.signingIn ? t('runtimeSigningIn') : t('accountSignedOut')}} />
-      {code ? <View><SignInCode code={code} label={t('deviceCode')} /></View> : null}
-      {pending && page ? <ListRow type="external" label={t('openPage')} disabled={busy} onPress={() => void Linking.openURL(page).catch(() => toast(t('openFailed'), 'error'))} /> : null}
-      {pending && !code && page ? <ListRow type="action" label={t('enterCode')} disabled={busy} onPress={enterCode} /> : null}
-      {status.signingIn ? <ListRow type="destructive" label={t('cancelSignIn')} disabled={busy} onPress={() => act('runtime/account/cancel')} /> : null}
-      {!status.signingIn && !subscription.connected ? <ListRow type="action" label={t('signIn')} disabled={busy} onPress={() => act('runtime/account/login')} /> : null}
-    </NotedGroup> : null}
+    {supportsLogin ? subscription.connected ? <ListGroup title={label}>
+      <ListRow type="info" label={name} status={{tone: 'active',
+        label: subscription.plan ? t('runtimeSignedInPlan', {plan: planName(subscription.plan)}) : t('runtimeSignedIn')}} />
+    </ListGroup> : pending && code ? <SignInStep title={label} line={t('rtCodeLine')}>
+      <CodeTile code={code} hint={t('tapToCopy')} onCopy={() => copy(code, t('codeCopied'))} />
+      <StepButton label={t('openPage')} icon="arrowTopRight" iconPosition="right" hierarchy="primary" disabled={busy || !page} onPress={openPage} />
+      <StepLinks left={cancel} right={page ? <StepLink label={t('copyLink')} disabled={busy} onPress={() => copy(page, t('linkCopied'))} /> : null} />
+    </SignInStep> : pending ? <SignInStep title={label} line={t('rtBrowserLine')}>
+      <StepButton label={t('enterCode')} hierarchy="primary" disabled={busy} onPress={enterCode} />
+      <StepLinks left={cancel} right={page ? <StepLink label={t('openPage')} icon="arrowTopRight" iconPosition="right" disabled={busy} onPress={openPage} /> : null} />
+    </SignInStep> : status.signingIn ? <SignInStep title={label} line={t('runtimeSigningIn')}>
+      <StepLinks left={cancel} />
+    </SignInStep> : <SignInStep title={label}
+      line={subscription.phase === 'reauth_required' ? t('rtReauth') : t('rtConnect', {name})}>
+      <StepButton label={t('signIn')} icon="arrowTopRight" iconPosition="right" hierarchy="primary" disabled={busy}
+        onPress={() => act('runtime/account/login')} />
+    </SignInStep> : null}
     <ListGroup title={t('apiKey')}>
       <ListRow label={t('apiKey')} value={account.keyMasked ? HIDDEN_KEY : t('apiKeyNotSet')} disabled={busy} onPress={editKey} />
       {account.baseUrl ? <ListRow type="info" label={t('baseUrl').replace(/ \(.*\)|（.*）/, '')} value={account.baseUrl} /> : null}

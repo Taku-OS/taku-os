@@ -7,6 +7,7 @@ import {accountFailure} from './accountErrors';
 import {latestCredits, type TakuAccountSummary} from './model';
 import {confirm, FormCard, Note, SecretInput, useOverlay, useSettings} from './kit';
 import {GoogleMark, MailMark} from './SignInMarks';
+import {StepLinks} from './signIn';
 import {codeStillFresh, emailCodeWorking, resendSeconds as secondsUntil, type TakuEmailCode} from './takuEmailCode';
 
 /** `takuAccountRead`: the sanitized `taku_account_state` from TakuAuthManager. */
@@ -250,9 +251,7 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
     return <ListGroup title={t('takuAccountTitle')}><ListRow type="info" label={t('takuLocked')} /></ListGroup>;
   }
   const wide = {flexBasis: 'auto'} as const;
-  // Small text actions under a step's main button: going back on the left, the alternative on the right.
-  const links = (left: React.ReactNode, right: React.ReactNode) =>
-    <View style={{flexDirection: 'row', justifyContent: 'space-between'}}>{left}{right}</View>;
+  const links = (left: React.ReactNode, right: React.ReactNode) => <StepLinks left={left} right={right} />;
   const back = <Button label={settingsText('back')} icon="chevronLeft" hierarchy="tertiary" size="compact" disabled={busy}
     onPress={() => choose('choose')} />;
   const emailField = <TextField value={email} onChangeText={next => { setEmail(next); if (codeSentTo) otherEmail(); }}
@@ -262,7 +261,7 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
 
   if (method === 'choose') {
     return <FormCard title={t('takuAccountTitle')}>
-      <TakuText variant="body/16-24" color="secondary">{t('takuAccountIntro')}</TakuText>
+      <TakuText variant="body/16-24" color="secondary">{t('signInPrompt')}</TakuText>
       <Button label={t('takuGoogleContinue')} leading={<GoogleMark />} hierarchy="primary" fill disabled={busy}
         onPress={() => command('takuAccountGoogle')} style={wide} />
       <Button label={t('takuEmailContinue')} leading={<MailMark color={buttonPaint(colors, 'secondary', busy).icon} />}
