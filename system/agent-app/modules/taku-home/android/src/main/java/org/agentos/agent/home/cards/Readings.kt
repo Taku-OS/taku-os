@@ -17,6 +17,8 @@ internal class Readings(sources: Collection<JSONObject>) {
     val means: String = about.getString("description")
     val per = display.optDouble("per",1.0)
     val percent = display.optString("unit") == "%"
+    /** What a formula gets it in, or null when only the reading says so. */
+    val unit: String? = if (display.optString("as") == "duration") "ms" else if (display.has("unitAt")) null else display.optString("unit")
     /** Something to calculate with. */
     val number = !display.has("codes") && display.optString("as").let { it.isEmpty() || it == "duration" } && (display.has("unit") || display.has("unitAt") || display.has("of") || display.has("as"))
   }

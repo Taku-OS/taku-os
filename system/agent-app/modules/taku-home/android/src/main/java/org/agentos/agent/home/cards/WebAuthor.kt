@@ -204,7 +204,7 @@ internal class WebAuthor(
             stats.put("rejectionReason",left)
             stats = JSONObject()
             timed("words",stats,author.wordsMs) { words = plan.words(stats,left) }
-            plan.left(checkNotNull(words))?.let { throw Unfit(it) }
+            plan.left(checkNotNull(words),last=true)?.let { throw Unfit(it) }
           }
         }
         val doc = plan.document(words)

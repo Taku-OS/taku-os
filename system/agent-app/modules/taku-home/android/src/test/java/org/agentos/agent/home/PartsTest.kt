@@ -152,7 +152,7 @@ class PartsTest {
 
   @Test fun theNumbersOfTheRequestAndOfThePhoneReachTheCalculation() {
     val words = """{"title":"还能用多久","calculation":{"inputs":[
-      {"id":"left","label":"现在电量","unit":"%","from":"typed","given":""},{"id":"rate","label":"每小时耗电","unit":"%","from":"typed","given":"8"},
+      {"id":"left","label":"现在电量","unit":"%","from":"typed","given":""},{"id":"rate","label":"每小时耗电","unit":"%/小时","from":"typed","given":"8"},
       {"id":"unused","label":"无关","unit":"","from":"typed","given":""},{"id":"price","label":"价格","unit":"","from":"typed","given":"99"}],
       "results":[{"label":"还能用","expr":"left/rate+price*0","unit":"小时"}]}}"""
     val card = card("每小时耗电 8%，现在的电量还能用几小时",answers("part_calculation","source_device-battery","field_device-battery-percent"),words)
@@ -168,12 +168,13 @@ class PartsTest {
 
   @Test fun aCalculationNeverStartsFromANumberNobodySaid() {
     val chosen = answers("part_calculation")
-    fun words(expr: String) = """{"title":"x","calculation":{"inputs":[{"id":"rate","label":"耗电","unit":"","from":"typed","given":"8"}],"results":[{"label":"还能用","expr":"$expr","unit":""}]}}"""
+    fun words(expr: String, unit: String = "%") = """{"title":"x","calculation":{"inputs":[{"id":"rate","label":"耗电","unit":"%","from":"typed","given":"8"}],"results":[{"label":"还能用","expr":"$expr","unit":"$unit"}]}}"""
     for (bad in listOf("4000 * rate","rate * 7.2","rate * 30","rate * 500","rate * 60","rate * 1000","rate * 1.8 + 32","rate - 1","rate * 2","max(rate, 5)")) {
       refused("每小时耗电 8%",chosen,words(bad))
       assertNotNull(bad,author().Plan(Said("每小时耗电 8%"),chosen).left(JSONObject(words(bad))))
     }
-    for (good in listOf("rate / 100","rate * (1 - 8 / 100)","rate * minutes_per_hour","fahrenheit(rate)","round(rate / 8, 2)","rate > 0 ? rate : 0")) assertTrue(good,"result-0" in card("每小时耗电 8%",chosen,words(good)).getString("html"))
+    for ((good,unit) in listOf("rate / 100" to "","rate * (100 - 8) / 100" to "%","rate * (1 - 8 / 100)" to "%","round(rate / 100, 2)" to "","rate > 0 ? rate : 0" to "%"))
+      assertTrue(good,"result-0" in card("每小时耗电 8%",chosen,words(good,unit)).getString("html"))
   }
 
   @Test fun aConversionIsWrittenByItsValueAndAHundredNeedsAShare() {
@@ -182,6 +183,75 @@ class PartsTest {
     assertEquals(emptyList<String>(),Calculation.invented(words("100 - a","%"),Said("算")))
     assertEquals(listOf("100"),Calculation.invented(words("100 - a","元"),Said("算")))
     assertEquals(emptyList<String>(),Calculation.invented(words("100 - a","元"),Said("100 元")))
+  }
+
+  @Test fun unitsAreReadWithTheirScale() {
+    fun same(a: String, b: String) = assertTrue("$a = $b",Units.read(a)!!.same(Units.read(b)!!))
+    for ((a,b) in listOf("元/升" to "块/L","km/h" to "公里/小时","公里每小时" to "km/h","L/100km" to "升/100公里","kg/m²" to "公斤/平方米","kg/m^2" to "kg/m2","斤" to "500g","kWh" to "1000 W·h","杯/天" to "/天","元/kg" to "元/公斤","" to "人","mAh·V" to "0.001 Wh")) same(a,b)
+    for (unknown in listOf("分","度","格","元/格","m/","km·foo")) assertNull(unknown,Units.read(unknown))
+    for ((a,b) in listOf("元" to "$","°C" to "°F","km" to "km/h","天" to "月","分钟" to "小时")) assertFalse("$a $b",Units.read(a)!!.same(Units.read(b)!!))
+  }
+
+  @Test fun aFormulaIsRefusedWhenItsUnitsDoNotComeToTheResult() {
+    fun check(result: String, expr: String, vararg inputs: Pair<String,String>): Pair<String?,List<String>> {
+      val open = mutableListOf<String>()
+      val words = JSONObject().put("inputs",org.json.JSONArray(inputs.map { (id,unit) -> JSONObject().put("id",id).put("label",id).put("unit",unit).put("from","typed").put("given","") }))
+        .put("results",org.json.JSONArray().put(JSONObject().put("label","r").put("expr",expr).put("unit",result)))
+      return Calculation.mismatch(words,Said("算"),emptyList(),open) to open
+    }
+    fun good(result: String, expr: String, vararg inputs: Pair<String,String>) = assertEquals("$expr $result",null to emptyList<String>(),check(result,expr,*inputs))
+    fun bad(result: String, expr: String, vararg inputs: Pair<String,String>) = assertNotNull("$expr $result",check(result,expr,*inputs).first)
+    good("元","d/100*use*price","d" to "km","use" to "L/100km","price" to "元/L")
+    good("元","d*use*price","d" to "km","use" to "L/km","price" to "元/升")
+    bad("元","d*price","d" to "km","price" to "元/L")
+    bad("元","d*use*price","d" to "km","use" to "L/100km","price" to "元/L")
+    good("km","v*t/minutes_per_hour","v" to "km/h","t" to "分钟")
+    bad("km","v*t","v" to "km/h","t" to "分钟")
+    good("","w/(h/100*h/100)*0","w" to "kg","h" to "cm")
+    good("kg/m²","w/(h/100*h/100)","w" to "公斤","h" to "cm")
+    bad("kg/m²","w/(h*h)","w" to "kg","h" to "cm")
+    good("元","a*(1+t/100)/n","a" to "块","t" to "%","n" to "人")
+    good("元","a*(100-t)/100","a" to "块","t" to "%")
+    bad("元","a*(1+t)","a" to "块","t" to "%")
+    good("%","a/b*100","a" to "页","b" to "页")
+    good("°F","fahrenheit(c)","c" to "°C"); bad("°F","c*2","c" to "°C"); bad("°C","fahrenheit(c)","c" to "°C")
+    good("小时","max(a-b,0)","a" to "h","b" to "小时"); bad("h","a+b","a" to "h","b" to "分钟"); good("h","a>b ? a-b : 0","a" to "h","b" to "h")
+    good("元","a*yuan_per_wan","a" to "万元"); good("斤","a*jin_per_kilogram","a" to "公斤"); bad("元","a*r","a" to "美元","r" to ""); good("元","a*r","a" to "美元","r" to "元/美元")
+    good("m","sqrt(a*a+b*b)","a" to "m","b" to "米"); bad("m","sqrt(a)","a" to "m")
+    assertEquals("an unknown unit is said and not judged",null to listOf("r"),check("分","a*2","a" to "分"))
+    assertEquals(null to listOf("r"),check("元","a*b","a" to "格","b" to "元"))
+    for (broken in listOf("a+","(a","a b","a ? a","min(a","*a")) assertThrows(broken,Unfit::class.java) { check("","$broken","a" to "") }
+  }
+
+  @Test fun aNumberFitsOnlyTheUnitItWasSaidIn() {
+    fun fits(text: String, number: Double, unit: String) = Said(text,Part.write(number),"八五折").fits(number,unit)
+    for ((text,number,unit) in listOf(Triple("油价改成七块八",7.8,"元"),Triple("每升油七块八",7.8,"元/升"),Triple("7.8 元/升",7.8,"元/L"),Triple("跑步机每小时八公里",8.0,"km/h"),Triple("时速八十公里",80.0,"km/h"),
+      Triple("四十五分钟",45.0,"min"),Triple("两个小时",2.0,"h"),Triple("一个半小时",1.5,"小时"),Triple("三个人",3.0,""),Triple("3万公里",30000.0,"km"),Triple("3万块",3.0,"万元"),Triple("打八五折",.85,""),Triple("耗电 8%",8.0,"%"),
+      Triple("每小时耗电 8%",8.0,"%/小时"),Triple("时薪五十块",50.0,"元/h"),Triple("${'$'}20 一份",20.0,"美元/份"),Triple("8 公里每小时",8.0,"km/h"))) assertEquals(text,true,fits(text,number,unit))
+    for ((text,number,unit) in listOf(Triple("油价改成七块八",7.8,"元/公里"),Triple("油价改成七块八",7.8,"元/升"),Triple("四十五分钟",45.0,"小时"),Triple("开车 300 公里",300.0,"km/h"),Triple("20 美元",20.0,"元"))) assertEquals(text+unit,false,fits(text,number,unit))
+    for ((text,number,unit) in listOf(Triple("价格 99",99.0,"元"),Triple("8 格",8.0,"元"),Triple("8 块",8.0,"格"))) assertNull(text,fits(text,number,unit))
+  }
+
+  /** The live run of 22 December: a price per kilometre stood in for price and consumption, and 七块八 went into it. */
+  @Test fun aPriceIsNotPutInARateItWasNotSaidIn() {
+    val chosen = answers("part_calculation")
+    fun words(price: String) = JSONObject("""{"numbers":["300 公里","七块八"],"title":"油费","calculation":{"inputs":[{"id":"distance","label":"距离","unit":"公里","from":"typed","given":"300"},
+      {"id":"price","label":"单价","unit":"$price","from":"typed","given":"7.8"}],"results":[{"label":"油费","expr":"distance * price","unit":"元"}]}}""")
+    val plan = author().Plan(Said(listOf("开车三百公里，油费大概多少钱","油价改成七块八")),chosen)
+    val left = plan.left(words("元/公里"))!!
+    assertTrue(left,"七块八" in left && "元/公里" in left)
+    assertNull("asked once, then the card asks",plan.left(words("元/公里"),last=true))
+    val card = plan.document(words("元/公里"))
+    assertEquals("",card.getJSONObject("initial").getString(Part.key("calculation","price")))
+    assertTrue("你说的 七块八 单位对不上，请填" in card.getString("html"))
+    // Without the consumption the units show it, on a new card as on a change.
+    assertTrue(plan.left(words("元/升"),last=true)!!.contains("did not come to"))
+    assertThrows(Unfit::class.java) { plan.document(words("元/升")) }
+  }
+
+  @Test fun anUnknownUnitIsNamedOnTheCard() {
+    val card = card("一格 5 分，走了 3 格",answers("part_calculation"),"""{"title":"分","calculation":{"inputs":[{"id":"n","label":"格数","unit":"格","from":"typed","given":"3"},{"id":"p","label":"每格","unit":"分/格","from":"typed","given":"5"}],"results":[{"label":"得分","expr":"n*p","unit":"分"}]}}""")
+    assertTrue("单位未核对：得分" in card.getString("html"))
   }
 
   @Test fun aNumberInATextThatNobodySaidIsReported() {
@@ -246,7 +316,7 @@ class PartsTest {
 
   @Test fun aCalculationThatOnlyRepeatsTheCountIsLeftOut() {
     val chosen = answers("part_tally","part_calculation",picks=mapOf("tally_many" to "one"))
-    fun words(expr: String) = """{"title":"水","tally":{"names":["水"],"steps":[{"label":"+250","amount":250}]},"calculation":{"inputs":[{"id":"n","label":"","unit":"","from":"count","given":""}],"results":[{"label":"总量","expr":"$expr","unit":"毫升"}]}}"""
+    fun words(expr: String) = """{"title":"水","tally":{"names":["水"],"steps":[{"label":"+250","amount":250}]},"calculation":{"inputs":[{"id":"n","label":"","unit":"毫升","from":"count","given":""}],"results":[{"label":"总量","expr":"$expr","unit":"升"}]}}"""
     val card = card("每按一次加 250 毫升",chosen,words("n"))
     assertFalse("result-0" in card.getString("html"))
     assertEquals("the count is all there is then","medium",card.getString("size"))
@@ -278,7 +348,7 @@ class PartsTest {
     val plan = author().Plan(Said("每小时耗电 8%，还能撑几小时"),chosen)
     assertTrue(plan.left(JSONObject(empty))!!.contains("calculation"))
     refused("每小时耗电 8%，还能撑几小时",chosen,empty)
-    val direct = """{"title":"x","calculation":{"inputs":[{"id":"rate","label":"耗电","unit":"","from":"typed","given":"8"}],"results":[{"label":"还能用","expr":"device_battery_percent / rate","unit":"小时"}]}}"""
+    val direct = """{"title":"x","calculation":{"inputs":[{"id":"rate","label":"耗电","unit":"%/h","from":"typed","given":"8"}],"results":[{"label":"还能用","expr":"device_battery_percent / rate","unit":"小时"}]}}"""
     assertTrue("\"source\":\"device_battery\"" in card("每小时耗电 8%，还能撑几小时",chosen,direct).getString("script"))
   }
 
@@ -330,7 +400,7 @@ class PartsTest {
       assertThrows(bad,Unfit::class.java) { Calculation.formula(bad) }
     assertThrows(Unfit::class.java) { Calculation.formula("a".repeat(5000)+"!!!") }
     val chosen = answers("part_calculation")
-    fun words(expr: String) = """{"title":"x","calculation":{"inputs":[{"id":"n","label":"数","unit":"","from":"typed","given":""}],"results":[{"label":"x","expr":"$expr","unit":""}]}}"""
+    fun words(expr: String) = """{"title":"x","calculation":{"inputs":[{"id":"n","label":"数","unit":"小时","from":"typed","given":""}],"results":[{"label":"x","expr":"$expr","unit":"天"}]}}"""
     assertTrue("value:({n}) => floor(n/24)}" in card("算一下",chosen,words("floor(n/hours_per_day)")).getString("script"))
     for (bad in listOf("alert(n)","n + window","n(constructor)")) refused("算一下",chosen,words(bad))
   }

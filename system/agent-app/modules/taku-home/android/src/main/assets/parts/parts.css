@@ -60,3 +60,4 @@ section > * + * { margin: 0 }
   .part-one .part-bar { display: block; height: 12px }
   .part-ring svg { display: none }
 }
+.part-note { display: block; font: var(--taku-font-body-14); color: var(--taku-labels-tertiary) }

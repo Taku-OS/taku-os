@@ -85,14 +85,22 @@ internal class PartsAuthor(
 
     private fun certain(part: Part) = chosen.on("part_"+part.id,Choices.CERTAIN)
 
-    /** What [words] pass over: a number the person gave, or a whole part. Null when nothing. */
-    fun left(words: JSONObject): String? {
+    /**
+     * What [words] pass over: a number the person gave, or a whole part. Null when nothing. A number in a field of another unit is
+     * only worth asking about once: the [last] time the card leaves the field open and asks the person.
+     */
+    fun left(words: JSONObject, last: Boolean = false): String? {
       val said = heard(words)
       val claimed = said.claimed(words)
       val numbers = said.unused(words,Clock in parts)
       val empty = parts.filter { certain(it) && !it.idle(words.getJSONObject(it.id)) && !it.given(chosen,words.getJSONObject(it.id)) }
       val invented = if (Calculation in parts) Calculation.invented(words.getJSONObject(Calculation.id),said) else emptyList()
+      val sums = if (Calculation in parts) words.getJSONObject(Calculation.id) else null
+      val units = sums?.let { Calculation.mismatch(it,said,read.fields) }
+      val misfits = if (last || sums == null) emptyList() else Calculation.misfits(sums,said)
       return listOfNotNull(
+        units?.let { "In an earlier answer the units did not come to that of the result. $it. Either an input is missing or a unit or conversion is wrong. Add the input with nothing in given, and do not change a unit only to make them fit." },
+        if (misfits.isEmpty()) null else "An earlier answer put "+misfits.joinToString { "${said.spoken(it.getString("given").trim().toDouble())} in ${it.getString("label")} with the unit ${it.getString("unit").ifEmpty { "of a plain number" }}" }+". That is not what it was said in. Put it in an input of its own unit, with the other inputs that then are needed.",
         if (invented.isEmpty()) null else "An earlier answer calculated with ${invented.joinToString()}, which nobody said, or which is not marked in numbers. A conversion of units is written by its name. Any other such number is an input: one the card fills in, or typed, with a usual value or nothing in given.",
         if (claimed.isEmpty()) null else "An earlier answer wrote ${claimed.joinToString()} in a text, which nobody said. Leave it out.",
         if (numbers.isEmpty()) null else "An earlier answer left out these numbers of the request: ${numbers.joinToString { Part.write(it) }}. Each belongs in one of the fields.",

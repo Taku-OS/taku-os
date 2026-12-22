@@ -73,15 +73,24 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
     fun rest(of: String, from: Int) = of.substring(from).trimStart().removePrefix("个").removePrefix("個").trimStart()
     val unit = rest(mark,head.value.length)
     val value = number(head.value)
-    if (unit.isEmpty() && value < 2) return emptyList()
-    return NUMBER.findAll(text).filter { near(number(it.value),value) && rest(text,it.range.last+1).startsWith(unit) }.map { it.range }.toList()
+    if (unit.isEmpty() && value == 1.0) return emptyList()
+    // 一个半小时 is 1.5 小时.
+    return NUMBER.findAll(text).mapNotNull { found ->
+      val after = rest(text,found.range.last+1)
+      when {
+        near(number(found.value),value) && after.startsWith(unit) -> found.range
+        after.startsWith("半") && near(number(found.value)+.5,value) && after.drop(1).trimStart().startsWith(unit) -> found.range.first..text.length-after.length
+        else -> null
+      }
+    }.toList()
+
   }
 
   private fun numbers(text: String) = stated(NUMBER,text).map { found ->
     val digits = found.groupValues[1].isNotEmpty()
     val value = number(found.value)
     val after = text.substring(found.range.last+1).trimStart()
-    val part = when (after.firstOrNull()) { '%','％' -> value/100; '折','成' -> if (value < 10) value/10 else value/100; else -> null }
+    val part = if (found.value.last() in "万萬" && digits) value/10_000 else when (after.firstOrNull()) { '%','％' -> value/100; '折','成' -> if (value < 10) value/10 else value/100; else -> null }
     Number(found.value,value,digits,TIME.containsMatchIn(after),part)
   }
 
@@ -110,6 +119,48 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
   }
 
   fun has(number: Double) = number.absoluteValue.let { n -> values.any { near(it,n) } }
+
+  /** What stands right before a number that is said per something: 每小时八公里, 每升油七块八, 一公里 7.8. 时速 and 月薪 say it in one word. */
+  private fun per(before: String): String? {
+    PER.find(before)?.let { found ->
+      val rest = found.groupValues[1]
+      return Units.opens(rest)?.takeIf { rest.length-it.length <= 6 }
+    }
+    return Regex("([时時日月年])(?:速|薪|租|费|費)[^\\d，,。；;]{0,3}$").find(before)?.let { mapOf('时' to "h",'時' to "h",'日' to "天",'月' to "月",'年' to "年")[it.groupValues[1][0]] }
+  }
+
+  /** Every way [number] is written with its unit, and that unit, with the one it is said to be per, or null if none is known. */
+  private fun said(number: Double): List<Pair<String,List<Quantity>?>> = asked.flatMap { text ->
+    stated(NUMBER,text).mapNotNull { found ->
+      val value = number(found.value)
+      // 两个小时 is two hours, 三个人 three people.
+      val after = text.substring(found.range.last+1).trimStart().let { if (it.firstOrNull() in listOf('个','個') && Units.opens(it.drop(1).trimStart().removePrefix("半")) != null) it.drop(1).trimStart() else it }.let { if (it.startsWith("半")) it.drop(1) else it }
+      val inside = found.value.indexOfAny(charArrayOf('块','塊')).let { if (it >= 0) "元" else null }
+      val word = inside ?: Units.opens(after) ?: text.take(found.range.first).trimEnd().takeLast(1).takeIf { it in listOf("¥","￥","$","€","£") }
+      val whole = near(value,number)
+      val half = word != null && near(value+.5,number)
+      val tens = !whole && found.value.last() in "万萬" && near(value/10_000,number)
+      val part = !whole && !tens && when (word) { "%","％" -> near(value/100,number); "折","成" -> near(value/(if (value < 10) 10 else 100),number); else -> false }
+      if (!whole && !tens && !part && !half) return@mapNotNull null
+      val written = found.value+(if (inside == null && word != null && after.startsWith(word)) word else "")
+      if (word == null) return@mapNotNull written to null
+      val unit = (if (part) Units.ONE else Units.read(word) ?: return@mapNotNull written to null)*Quantity(if (tens) 10_000.0 else 1.0)
+      val rest = if (inside != null) after else after.removePrefix(word).trimStart()
+      val per = (if (rest.startsWith("/") || rest.startsWith("每")) Units.opens(rest.drop(1).trimStart()) else null) ?: per(text.take(found.range.first))
+      written to listOfNotNull(unit,per?.let(Units::read)?.let { unit/it })
+    }
+  }
+  /** Whether [number] was said in [unit]. Null when that cannot be told: no unit was said with it, or one of the two is unknown. */
+  fun fits(number: Double, unit: String): Boolean? {
+    val field = Units.read(unit) ?: return null
+    val all = said(number)
+    if (all.isEmpty() || all.any { it.second == null }) return null
+    return all.any { (_,units) -> units!!.any(field::same) }
+  }
+  /** The unit [number] was said in, without what it was per. */
+  fun unit(number: Double): Quantity? = said(number).firstNotNullOfOrNull { it.second?.first() }
+  /** [number] as it was said. */
+  fun spoken(number: Double): String = said(number).firstOrNull()?.first ?: Part.write(number)
 
   /** Whether a time of that many seconds is said. */
   fun lasts(seconds: Double) = spans.any { near(it,seconds) }
@@ -161,11 +212,13 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
     private val DIGITS = Regex("\\d+(?:\\.\\d+)?")
     /** 七块八 and 三点五 are one number. 三点五分 and 两块三个 are not. */
     private const val TAIL = "(?:[点點][零一二三四五六七八九\\d]+(?![十百千\\d分刻])|[块塊][一二三四五六七八九\\d](?![十百千\\d个個]))?"
-    private val NUMBER = Regex("(\\d+(?:\\.\\d+)?)$TAIL|[零一二两兩俩三四五六七八九十百千万萬]+$TAIL")
+    private val NUMBER = Regex("(\\d+(?:\\.\\d+)?)(?:[万萬]|$TAIL)|[零一二两兩俩三四五六七八九十百千万萬]+$TAIL")
     private val HALF = Regex("(?:\\d\\s*[^\\d\\s]{0,2})?半")
     private val TIME = Regex("^\\s*(个半|個半|个|個|半)?\\s*(小时|小時|钟头|分|秒|刻)")
     private val SPAN = Regex("(半|\\d+(?:\\.\\d+)?|[零一二两兩俩三四五六七八九十百]+)\\s*[个個]?\\s*(半)?\\s*(小时|小時|钟头|鐘頭|分钟|分鐘|分|刻钟|刻鐘|刻|秒)(半)?\\s*")
     private val CLOCK = Regex("(\\d{1,3}):(\\d{2})")
+
+    private val PER = Regex("[每一]([^\\d，,。；;、每]{1,12})$")
 
     private fun near(a: Double, b: Double) = (a-b).absoluteValue < 1e-9
 
@@ -173,7 +226,7 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
     private fun number(word: String): Double {
       val cut = word.indexOfAny(charArrayOf('点','點','块','塊'))
       if (cut >= 0) return number(word.take(cut))+("0."+word.drop(cut+1).map { VALUES[it]?.toString() ?: it }.joinToString("")).toDouble()
-      if (word[0] in '0'..'9') return word.toDouble()
+      if (word[0] in '0'..'9') return if (word.last() in "万萬") word.dropLast(1).toDouble()*10_000 else word.toDouble()
       // 一百五 is 150 and 一万二 is 12000. 一百零五 is 105.
       val open = word.takeLast(2).takeIf { it.length == 2 && it[1] in VALUES && it[1] != '零' }?.let { UNITS[it[0]] }?.takeIf { it >= 100 }
       if (open != null) return number(word.dropLast(1))+VALUES.getValue(word.last())*open/10

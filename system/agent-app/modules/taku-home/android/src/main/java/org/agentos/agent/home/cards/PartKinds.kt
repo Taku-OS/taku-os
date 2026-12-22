@@ -136,6 +136,7 @@ internal object Calculation : Part("calculation","calculations with numbers that
     "False for the total of what is counted, which the count itself shows, for the progress of counted things and for changes to a timer.") {
   private const val TYPED = "typed"
   private const val COUNT = "count"
+  private const val UNIT = "its whole unit, with per what, as in 元, 元/升, km/h, L/100km or %. Empty only for a plain number. The units of the inputs have to come to the unit of the result by themselves"
   private val WORD = Regex("[A-Za-z_][A-Za-z0-9_]*")
   private val FUNCTIONS = setOf("floor","ceil","round","min","max","abs","sqrt","fahrenheit","celsius")
 
@@ -144,17 +145,17 @@ internal object Calculation : Part("calculation","calculations with numbers that
   override fun words(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>): JSONObject {
     val known = known(chosen,readings,parts)
     return JSONObject().put("inputs",list(fields(
-        "id" to text("one English word"),"label" to text("what it is, in a few characters"),"unit" to text("its unit, empty if it has none"),
+        "id" to text("one English word"),"label" to text("what it is, in a few characters"),"unit" to text(UNIT),
         "from" to oneOf(known.map { it.first }+TYPED,(known.joinToString("") { (id,means) -> "$id: $means, filled in by the card itself. " })+"$TYPED: a number of the user. Choose it only for what the card does not fill in"),
         "given" to text("the number the request gives for it, in digits. If the request gives none but there is a usual value, that value: the card shows it as an assumption to change. Else empty")),
       "every number the calculation starts from, including those in the request, so that they can be changed. A rate, price, share or amount that the request does not give is an input too, never a number in expr"))
       .put("results",list(fields("label" to text("what it is, in a few characters"),
-        "expr" to text("one arithmetic expression of input ids with + - * / % ( ), ${FUNCTIONS.joinToString()} and a ? b : c. fahrenheit(x) converts from celsius, celsius(x) from fahrenheit. Conversions of units are written by name, never as a number: ${UNITS.keys.joinToString()}"),"unit" to text("its unit, empty if it has none")),
+        "expr" to text("one arithmetic expression of input ids with + - * / % ( ), ${FUNCTIONS.joinToString()} and a ? b : c. fahrenheit(x) converts from celsius, celsius(x) from fahrenheit. Conversions of units are written by name, never as a number: ${UNITS.keys.joinToString()}"),"unit" to text(UNIT)),
         "what is calculated, only what the request asks for. A result of two numbers is two entries"))
   }
 
   private fun known(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>) =
-    readings.filter { it.number }.map { it.variable to it.means } + if (counted(parts,chosen)) listOf(COUNT to "the number the count on the card shows, with the amounts of its buttons already added up") else emptyList()
+    readings.filter { it.number }.map { it.variable to it.means+it.unit.orEmpty().let { unit -> if (unit.isEmpty()) "" else ", in $unit" } } + if (counted(parts,chosen)) listOf(COUNT to "the number the count on the card shows, with the amounts of its buttons already added up") else emptyList()
 
   /** Tells the author of the words which numbers the card has without asking the person. */
   override fun note(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>) = known(chosen,readings,parts).ifEmpty { null }
@@ -166,11 +167,11 @@ internal object Calculation : Part("calculation","calculations with numbers that
    * What one unit is of another. Each is true by definition, so it is no assumption. They are used by name and not as
    * numbers, because a bare 60 or 500 can also be a price. A month of 30 days or a year of 365 is not true and not here.
    */
-  private val UNITS = mapOf("seconds_per_minute" to 60.0,"minutes_per_hour" to 60.0,"seconds_per_hour" to 3600.0,"hours_per_day" to 24.0,
-    "minutes_per_day" to 1440.0,"days_per_week" to 7.0,"months_per_year" to 12.0,"grams_per_kilogram" to 1000.0,"grams_per_jin" to 500.0,
-    "jin_per_kilogram" to 2.0,"grams_per_pound" to 453.59237,"grams_per_ounce" to 28.349523125,"milliliters_per_liter" to 1000.0,
-    "liters_per_gallon" to 3.785411784,"meters_per_kilometer" to 1000.0,"centimeters_per_meter" to 100.0,"centimeters_per_inch" to 2.54,
-    "centimeters_per_foot" to 30.48,"meters_per_mile" to 1609.344,"kmh_per_mps" to 3.6,"yuan_per_wan" to 10_000.0)
+  private val UNITS = listOf("milliseconds_per_second","milliseconds_per_minute","milliseconds_per_hour","seconds_per_minute","minutes_per_hour","seconds_per_hour","hours_per_day",
+    "minutes_per_day","days_per_week","months_per_year","grams_per_kilogram","grams_per_jin","jin_per_kilogram","grams_per_pound","grams_per_ounce","milliliters_per_liter",
+    "liters_per_gallon","meters_per_kilometer","centimeters_per_meter","centimeters_per_inch","centimeters_per_foot","meters_per_mile","kmh_per_mps","yuan_per_wan")
+    .associateWith { name -> name.split("_per_").map { checkNotNull(Units.read(it)) { name } } }
+  private fun worth(name: String): Double? = UNITS[name]?.let { (of,per) -> java.math.BigDecimal(per.scale/of.scale).round(java.math.MathContext(12)).toDouble() }
   /** Whether the number at [at] is only the form of the calculation: a zero, a share of a hundred, 1−x or 1+x, or how many digits to round to. */
   private fun formal(expression: String, at: IntRange, percent: Boolean): Boolean {
     val before = expression.substring(0,at.first).trimEnd()
@@ -199,13 +200,47 @@ internal object Calculation : Part("calculation","calculations with numbers that
     }.distinct()
   }
 
+  /** The unit of [input] as the source of its number says it, else as the author of the words does. Null when it is unknown. */
+  private fun unit(input: JSONObject, readings: List<Readings.Field>): Quantity? {
+    val reading = readings.firstOrNull { it.variable == input.getString("from") } ?: return Units.read(input.getString("unit"))
+    return reading.unit?.let(Units::read)
+  }
+  /**
+   * Whether the units of the inputs come to the unit of the result. Null when they do, else what does not. A formula that lacks
+   * an input fails here, as distance × price does for a cost. [unchecked] gets every result with a unit that is not known.
+   */
+  fun mismatch(words: JSONObject, said: Said, readings: List<Readings.Field>, unchecked: MutableCollection<String> = mutableListOf()): String? {
+    val units = readings.associate { it.variable to it.unit?.let(Units::read) }+words.objects("inputs").associate { it.getString("id") to unit(it,readings) }+
+      UNITS.mapValues { (_,pair) -> pair[0]/pair[1] }
+    for (result in words.objects("results")) {
+      val expression = plainSigns(result.getString("expr"))
+      if (expression.isEmpty() || plain(expression)) continue
+      val target = Units.read(result.getString("unit"))
+      // Dividing by 100 takes a percent, or a rate per 100, to one: its hundred is hundredths. A hundred that was said may be a plain number.
+      val tries = listOfNotNull(Quantity(.01),Units.ONE.takeIf { said.has(100.0) }).map { hundred ->
+        try {
+          val found = Reduction(expression,hundred,units,said::unit).result()
+          if (target == null || !found.any && found.quantity == null) { unchecked += result.getString("label"); null }
+          else if (found.any || found.quantity!!.same(target)) null
+          else "it comes to ${found.quantity} and not to ${result.getString("unit").ifEmpty { "a plain number" }}, which is $target"
+        } catch (error: Reduction.Mismatch) { error.message }
+      }
+      if (tries.all { it != null }) return "${result.getString("label")} = $expression: ${tries[0]}"
+    }
+    return null
+  }
+  /** The numbers of the request that were put in an input of another unit than they were said in. */
+  fun misfits(words: JSONObject, said: Said): List<JSONObject> = words.objects("inputs").filter { input ->
+    input.getString("from") == TYPED && input.getString("given").trim().toDoubleOrNull()?.let { said.has(it) && said.fits(it,input.getString("unit")) == false } == true
+  }
+
   private val SIGNS = mapOf('×' to '*','÷' to '/','−' to '-','（' to '(','）' to ')','，' to ',')
   /** Arithmetic and nothing else: no text, no assignment, no comment, no member of anything. */
   private val ARITHMETIC = Regex("(?:[A-Za-z_][A-Za-z0-9_]*+|\\d++(?:\\.\\d++)?+(?![A-Za-z_.])|[<>]=?|[=!]==?|[-+*/%(),?:]|\\s)++")
   /** [expression] as the JavaScript it becomes. Its names are checked against the inputs by [build]. Whether it is well formed is for the page that loads it to say. */
   fun formula(expression: String): String = plainSigns(expression).also {
     if (!ARITHMETIC.matches(it) || "//" in it || "/*" in it || "++" in it || "--" in it) throw Unfit("$it is no arithmetic")
-  }.let { WORD.replace(it) { word -> UNITS[word.value]?.let(::write) ?: word.value } }
+  }.let { WORD.replace(it) { word -> worth(word.value)?.let(::write) ?: word.value } }
   private fun plainSigns(expression: String) = expression.map { SIGNS[it] ?: it }.joinToString("").trim()
 
   /** A number by itself is not calculated. */
@@ -218,6 +253,9 @@ internal object Calculation : Part("calculation","calculations with numbers that
     val results = words.objects("results").filter { it.getString("expr").trim().let { expr -> expr.isNotEmpty() && !plain(expr) } }
     if (results.isEmpty() || results.size > 6) throw Unfit("no calculation given")
     invented(words,brief.said).firstOrNull()?.let { throw Unfit("$it is in the calculation and not in the request") }
+    val unchecked = mutableSetOf<String>()
+    mismatch(words,brief.said,brief.readings,unchecked)?.let { throw Unfit("the units do not fit: $it") }
+    val misfits = misfits(words,brief.said).map { it.getString("id") }
     val formulas = results.map { formula(it.getString("expr")) }
     val used = results.flatMap { WORD.findAll(it.getString("expr")).map(MatchResult::value) }.toSet()-FUNCTIONS-UNITS.keys
     val listed = words.objects("inputs").filter { it.getString("id") in used }.distinctBy { it.getString("id") }
@@ -242,18 +280,20 @@ internal object Calculation : Part("calculation","calculations with numbers that
         !typed -> sources.put(JSONObject().put("id",id).put("key",Tally.ONLY))
         else -> {
           val key = key("calculation",id)
-          initial[key] = number?.let(::write).orEmpty()
+          val misfit = id in misfits
+          initial[key] = if (misfit) "" else number?.let(::write).orEmpty()
           // A number nobody said is shown as what it is, until the person puts their own in its place.
           val assumed = number != null && given == null
           sources.put(JSONObject().put("id",id).put("key",key).apply { if (assumed) put("assumed","assumed-$key").put("as",write(number!!)) })
-          rows.append("<label class=\"part-field\"><span>${escape(label)}${if (assumed) " <em id=\"assumed-$key\">假设，可改</em>" else ""}</span><input name=\"$key\" type=\"number\" step=\"any\" inputmode=\"decimal\" placeholder=\"0\"><small>${escape(input.getString("unit"))}</small></label>")
+          rows.append("<label class=\"part-field\"><span>${escape(label)}${if (assumed) " <em id=\"assumed-$key\">假设，可改</em>" else ""}${if (misfit) " <em>你说的 ${escape(brief.said.spoken(number!!))} 单位对不上，请填</em>" else ""}</span><input name=\"$key\" type=\"number\" step=\"any\" inputmode=\"decimal\" placeholder=\"0\"><small>${escape(input.getString("unit"))}</small></label>")
         }
       }
     }
     val answers = results.withIndex().joinToString("") { (i,result) ->
       "<div class=\"part-result\"><span>${escape(result.getString("label"))}</span><output id=\"result-$i\">–</output><small>${escape(result.getString("unit"))}</small></div>"
     }
-    return Piece("<section>${head(brief.title)}$rows$answers</section>",initial,emptyMap(),
+    val note = if (unchecked.isEmpty()) "" else "<small class=\"part-note\">单位未核对：${escape(unchecked.joinToString("、"))}</small>"
+    return Piece("<section>${head(brief.title)}$rows$answers$note</section>",initial,emptyMap(),
       "{inputs:$sources,results:[${formulas.withIndex().joinToString(",") { (i,formula) -> "{at:'result-$i',value:({${used.joinToString(",")}}) => $formula}" }}]}")
   }
 }
