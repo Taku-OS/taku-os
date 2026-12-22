@@ -832,6 +832,39 @@ The slowest card inside the deadline took 15.6 s, so 15 s would have cut off a c
 
 On emulator-5586 with real models, four new cards could be used 1.7 to 2.9 s after the request. One of them needed a repair of its behavior.
 
+### Fifth review
+
+1. **Drafts.** Every component in a draft loses its `data` and keeps the room of its design, and every output with `data-field` is emptied in the copy instead of hidden by a color. The dimming is in a nameless first layer with `!important`, which no author stylesheet can outrank. `WebAdmissionTest` loads the installed renderer's page in a WebView of its own and gives it a refresh, a script, inline handlers, outside addresses, a component with data and five attempts to restore the opacity. A number written as plain text cannot be told from a label, so `CONTRACT.md` states that limit instead of claiming blank readings.
+2. **Held-out run.** See below.
+3. **One parser.** The renderer reads each reply and returns html, css, size, the data as text and the controls. `indexOf("<main")` and the control regexes are gone. A page for this takes about 50 ms on the emulator. Home still parses the JSON.
+4. **Routes.** `AuthorRoute` holds role, reply form and patience, and replaces `LayoutRoute`, the patience by model name and the hard-coded behavior authors. `feed/authors` replaces `feed/layoutAuthors`. A list saved under the old name is ignored. Cards of the old native format keep their own models.
+5. **Component catalog: open.** Whether the component path is widened or frozen is the owner's decision. Until then nothing is added to the catalog's schema keywords or to `fill()`. If it is widened, JSON Schema should replace both.
+
+Smaller: the draft is a `StateFlow` and the 50 ms loop is gone. The catalog is read again when the renderer was updated. No round, constant or status field was added. The new names replace the ones listed in 4.
+
+**Tuned and held-out, 22 December.** The configuration that ships: one author, HTML first, the fast model for layout, behavior and repairs, Helium last. Each request ran once on emulator-5586 through the real path, four at a time. *Tuned* is the 44 requests of the behavior experiment, from which the last two gate changes came. *Held-out* is the sealed set of 36, never run before. Its criteria were written and hashed before any of its cards existed (`bf627ba1`), but by the author of this code. A probe checked every card and then every admitted card was read by hand.
+
+| | Tuned (44) | Held-out (36) |
+|---|---:|---:|
+| Admitted | 44 | 33 |
+| Do what was asked, or say what is missing | 35 | 19 |
+| **Admitted but wrong** | **9** | **14** |
+| Probe alone, before reading | 36 pass | 12 pass |
+| Request to ready p50 / p90 / slowest | 2.0 / 4.5 / 13.1 s | 2.5 / 6.0 / 7.9 s |
+| Cost | $0.20 | $0.18 |
+
+The earlier "3 of 55 admitted but wrong" counted only requests whose layout had already declared a behavior. Most failures here are in the layout, before any behavior is written:
+
+- The layout leaves the interaction out and the card is complete for the gate: dice that show a fixed 4 + 3 = 7 without a button, a word count that never counts.
+- It claims what it cannot do and declares no gap: vibrating at north, dimming the screen. A stock price was dropped without a word.
+- It answers next to the question: the current temperature under 明早天气, volumes that are not sorted, a bare number for heat.
+- **A value that `initial` gives to an output is not painted until the state changes.** Two held-out cards show an empty place where the result belongs, and are admitted. This is a defect of ours in `bootstrap.js`, not of the model.
+- The three that were not admitted failed all four layout rounds, mostly on an output whose name is not a declared source.
+
+Open, found by the drill: after the network was off and back, the first model call waits its full 6 s. Two of the three retries tried so worked (5.3 and 9.7 s), one gave up after 12.9 s. The cause is not known.
+
+Nothing was changed after the held-out set was opened. It is used up as a held-out set: whoever fixes any of this needs new requests to prove it. There is no comparison with Helium or the race on these requests, so this does not show how much of it is the price of the fast model.
+
 ### Stage C · report only
 
 - Rail and pinning: Home has no rail. Ten components that pass are pills and would become usable with one. Pinning needs every card to name its pill, which HTML cards cannot do.

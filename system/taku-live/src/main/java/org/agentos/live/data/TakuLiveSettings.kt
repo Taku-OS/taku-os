@@ -185,10 +185,10 @@ class TakuLiveSettings(
         return true
     }
 
-    /** OpenRouter layout routes for web cards. The credential stays in SecretStore. */
-    var layoutAuthors: String?
-        get() = prefs.getString("web_layout_authors", null)
-        set(value) { prefs.edit { putString("web_layout_authors", value) } }
+    /** OpenRouter routes for the authors of web cards. The credential stays in SecretStore. */
+    var webAuthors: String?
+        get() = prefs.getString("web_authors", null)
+        set(value) { prefs.edit { putString("web_authors", value) } }
 
     fun draftKey(): String? = secrets.read(SECRET_DRAFT_KEY)
 

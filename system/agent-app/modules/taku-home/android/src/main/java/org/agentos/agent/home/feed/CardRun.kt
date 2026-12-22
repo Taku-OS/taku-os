@@ -1,6 +1,10 @@
 package org.agentos.agent.home.feed
 
 import android.os.SystemClock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Job
 import org.json.JSONObject
 
@@ -34,20 +38,21 @@ internal class CardRun(val id: String) {
  * it stays on screen until the page of [revision], the card it became, shows itself.
  */
 internal class CardDraft {
-  private val text = StringBuilder()
-  private var round = 0
+  data class Text(val round: Int, val text: String) {
+    /** What a page that has read [seen] still has to be told, or null. */
+    fun after(seen: Text?): JSONObject? {
+      val from = if (seen?.round == round) seen.text.length else 0
+      if (from >= text.length) return null
+      return JSONObject().put("event","draft").put("round",round).put("text",text.substring(from))
+    }
+  }
+
+  private val written = MutableStateFlow(Text(0,""))
+  val text: StateFlow<Text> = written.asStateFlow()
   @Volatile var revision: String? = null
   /** The size the author gave, as the page read it. */
   @Volatile var size: String? = null
 
-  @Synchronized fun restart() { text.setLength(0); round++ }
-  @Synchronized fun append(chunk: String) { text.append(chunk) }
-  @Synchronized fun whole() = text.toString()
-
-  /** What a page that has read [offset] characters of [seen] still has to be told, or null. */
-  @Synchronized fun after(seen: Int, offset: Int): JSONObject? {
-    val from = if (seen == round) offset else 0
-    if (from >= text.length) return null
-    return JSONObject().put("event","draft").put("round",round).put("from",from).put("text",text.substring(from))
-  }
+  fun restart() = written.update { Text(it.round+1,"") }
+  fun append(chunk: String) = written.update { it.copy(text=it.text+chunk) }
 }

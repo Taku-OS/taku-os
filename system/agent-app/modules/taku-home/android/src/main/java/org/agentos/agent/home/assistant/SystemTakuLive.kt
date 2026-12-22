@@ -98,16 +98,17 @@ internal object SystemTakuLive {
 
   fun saveDraftKey(context: Context, key: String?) = settings(context).setDraftKey(key)
 
-  fun layoutAuthors(context: Context, change: JSONObject? = null): JSONArray {
+  /** The models that write web cards, for layout and for behavior. */
+  fun webAuthors(context: Context, change: JSONObject? = null): JSONArray {
     val settings = settings(context)
     if (change != null && change.has("authors")) {
-      settings.layoutAuthors = if (change.isNull("authors")) null else
-        org.agentos.agent.home.cards.LayoutRoute.parse(change.getJSONArray("authors")).let { routes ->
+      settings.webAuthors = if (change.isNull("authors")) null else
+        org.agentos.agent.home.cards.AuthorRoute.parse(change.getJSONArray("authors")).let { routes ->
           JSONArray(routes.map { it.json() }).toString()
         }
     }
-    return settings.layoutAuthors?.let { JSONArray(it) }
-      ?: JSONArray(org.agentos.agent.home.cards.LayoutRoute.defaults.map { it.json() })
+    return settings.webAuthors?.let { JSONArray(it) }
+      ?: JSONArray(org.agentos.agent.home.cards.AuthorRoute.defaults.map { it.json() })
   }
 
   /** The user's key for the fast draft model, or null when none is saved. It stays inside this process. */

@@ -52,6 +52,7 @@
         const entry = entries.find(e => e.id === this.getAttribute('type'))
         if (!entry) { this.#fault = '没有这个组件'; return }
         this.style.setProperty('--component-width',entry.width+'px')
+        this.style.setProperty('--component-height',entry.height+'px')
         if (entry.width > innerWidth-24) this.setAttribute('full','')
         const shadow = this.attachShadow({mode:'open'})
         shadow.adoptedStyleSheets = [sheet]
@@ -110,9 +111,30 @@
     if (attr.localName === 'src' && !(el.localName === 'img' && /^data:image\//i.test(attr.value))) return ['src 只能是 data:image 图片','src is allowed only on img and only as a data:image/ URL.']
     if (attr.localName === 'href' && !attr.value.startsWith('#')) return ['href 只能指向卡片内部','href may only be #fragment. To open a page declare an open-url action.']
   }
+  /** The browser's own parser reads what an author writes, in a document that shows, loads and runs nothing. */
+  function unopened() {
+    const source = document.implementation.createHTMLDocument('')
+    source.write('<!doctype html><body>')
+    return source
+  }
+  const sheets = (source,main) => [...source.querySelectorAll('style')].filter(el => !main?.contains(el)).map(el => el.textContent)
+  /** The parts of a whole reply. The data stays text, and [whole] says that both parts are there and closed. */
+  function read(text) {
+    const source = unopened()
+    source.write(text)
+    source.close()
+    const main = source.querySelector('main'), rest = source.querySelector('script[type="application/json"]')
+    const offered = [...main?.querySelectorAll('button,input,select,textarea,taku-component[name]') ?? []].filter(el => el.type !== 'hidden' && !el.hidden)
+    return {
+      whole:!!main && !!rest && !main.contains(rest),
+      html:main?.innerHTML.trim() ?? '',css:sheets(source,main).join('\n'),size:main?.dataset.size ?? '',rest:rest?.textContent ?? '',
+      controls:offered.map(el => el.localName === 'taku-component' ? 'button' : el.localName),
+      names:[...new Set([...main?.querySelectorAll('[name]') ?? []].map(el => el.getAttribute('name')))]
+    }
+  }
   /**
-   * Paints what an author is writing. The browser's own parser reads the text as it arrives, in a document that shows,
-   * loads and runs nothing, and the page gets a cleaned copy of the author's <main>. The data after it is never copied.
+   * Paints what an author is writing as it arrives: the page gets a cleaned copy of the author's <main>, without the
+   * places of readings filled in. The data after it is never copied.
    */
   function draft(port) {
     const send = value => post(port,stringify(value))
@@ -128,8 +150,7 @@
       if (m.event !== 'draft') return
       if (m.round !== round) {
         round = m.round
-        source = document.implementation.createHTMLDocument('')
-        source.write('<!doctype html><body>')
+        source = unopened()
       }
       source.write(m.text)
       const main = source.querySelector('main')
@@ -141,13 +162,16 @@
       for (const el of copy.querySelectorAll('*')) {
         if (foreign(el) || el.localName === 'template') el.remove()
         else for (const attr of [...el.attributes]) if (barred(el,attr)) el.removeAttributeNode(attr)
+        // Nothing has been read yet, so whatever stands here is the author's.
+        if (el.localName === 'taku-component') el.removeAttribute('data')
+        else if (el.matches('output[data-field]')) el.textContent = ''
       }
       for (const attr of [...copy.attributes]) copy.removeAttributeNode(attr)
       copy.inert = true
       styles.forEach(el => el.remove())
-      styles = [...source.querySelectorAll('style')].filter(el => !main.contains(el)).map(el => {
+      styles = sheets(source,main).map(css => {
         const style = document.createElement('style')
-        style.textContent = el.textContent
+        style.textContent = css
         return style
       })
       document.head.append(...styles)
@@ -166,6 +190,7 @@
     const send = value => post(port,stringify(value))
     const doc = parse(event.data)
     if (doc.draft) return draft(port)
+    if (doc.read) return send({event:'review',ok:true,...read(doc.read)})
     const data = Object.create(null)
     let stage = '布局'
     const NULLS = 'Before data arrives and when access is denied an observation is {"status":"pending" or "denied","value":null,"observedAt":null}. The module must not throw then: it sets each reading to 暂无数据 and returns.'

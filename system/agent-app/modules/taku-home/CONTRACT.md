@@ -586,20 +586,25 @@ Review screenshots as well as status and geometry.
 The committed card only moves forward. Work in progress is shown live and is unmistakably
 work in progress (owner's decision of 2026-12-22).
 
-- One author writes the layout, by default GPT-OSS on Cerebras. `feed/layoutAuthors` is configuration.
-  With more than one route the first round is a race, and later rounds belong to the first route.
-- A route that is not `structured` streams `<style>`, `<main data-size>` and then one
-  `<script type="application/json">` with the rest. Structured routes and Agents use one JSON object.
+- One author writes the layout, by default GPT-OSS on Cerebras. `feed/authors` is the setting for layout and behavior.
+  With more than one layout route the first round is a race, and later rounds belong to the first route.
+- A route with reply `html` streams `<style>`, `<main data-size>` and then one
+  `<script type="application/json">` with the rest. Other routes and Agents use one JSON object.
+  The renderer reads the reply with the browser's parser and returns its parts and controls. Home reads no HTML.
 - A refused layout goes back to its author with every refusal so far, up to three rounds. A refusal
   has `message`, `expected` (the accepted form) and `fragment` (the offending part). A correction
   that drops a control, source or action without an `unmet` entry is refused too. In the last round
   it is admitted and Home adds the `unmet` entry.
 - The draft is painted by a renderer page with no way to act: it gets a cleaned copy of the HTML, no
-  scripts, no data and no touches. Readings are blank. It is held in memory and never stored.
+  scripts, no data and no touches. It is held in memory and never stored. It is dimmed by a rule that no
+  stylesheet of the author's can undo. Outputs with `data-field` and components are always blank in it.
+- Limit: a number the author writes as ordinary text, or as the value of a `progress`, is painted as written, in the
+  draft and in the card. The page cannot tell it from a label or a fact of the request, and the HTML arrives before
+  the sources are declared. Nothing guesses.
 - The same model writes behavior, with up to three repairs on the same kind of evidence. Gemini Helium is asked
   once after them if at least 5 s are left. Without a key the phone's own model is the only author.
-- The whole job has one deadline of 20 s: layout, behavior, checks and repairs. A fast answer that takes more than
-  6 s is asked for again. A job that runs out says what is missing and can be retried.
+- The whole job has one deadline of 20 s: layout, behavior, checks and repairs. An answer that takes longer than its
+  route's `patienceMs` (6 s for the fast model) is asked for again. A job that runs out says what is missing and can be retried.
 - Admission gives the module a frozen `taku` and presses every script action twice, the second time in the state
   the first round left and only where the button is enabled.
 - What is going on is asked of the running job (`CardRun`), never of a stored phase. When a job ends in

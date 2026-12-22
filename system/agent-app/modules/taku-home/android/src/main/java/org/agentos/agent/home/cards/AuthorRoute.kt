@@ -3,26 +3,51 @@ package org.agentos.agent.home.cards
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class LayoutRoute(val model: String, val provider: String?, val effort: String, val structured: Boolean) {
-  fun json() = JSONObject().put("model",model).put("provider",provider).put("effort",effort).put("structured",structured)
+/** One author of web cards and everything that is particular to asking it. Nothing else looks at a model's name. */
+internal data class AuthorRoute(val role: String, val model: String, val provider: String?, val effort: String,
+  /** html is streamed and shown while it is written, json and schema come whole. */
+  val reply: String,
+  /** An answer that takes longer counts as stalled and is asked for again. Null waits for the job's deadline. */
+  val patienceMs: Long?,
+) {
+  fun json(): JSONObject = JSONObject().put("role",role).put("model",model).put("provider",provider).put("effort",effort)
+    .put("reply",reply).put("patienceMs",patienceMs)
 
   companion object {
-    /** One fast author that repairs its own files. A second route in the setting makes the first round a race. */
-    val defaults = listOf(LayoutRoute(OpenRouterCardModel.MODEL,"cerebras","low",false))
+    const val LAYOUT = "layout"
+    const val BEHAVIOR = "behavior"
+    /** 190 of 199 recorded answers of the fast model took under 4 s. The others stalled for up to 21 s (2026-12-22). */
+    private const val PATIENCE_MS = 6_000L
 
-    fun parse(array: JSONArray): List<LayoutRoute> {
-      require(array.length() in 1..3)
-      return List(array.length()) { i ->
+    /**
+     * In the order they are asked. The first of a role writes and repairs its own files. More layout authors make the
+     * first round a race. A second behavior author is asked once, when the first has run out of rounds.
+     */
+    val defaults = listOf(
+      AuthorRoute(LAYOUT,OpenRouterCardModel.MODEL,"cerebras","low","html",PATIENCE_MS),
+      AuthorRoute(BEHAVIOR,OpenRouterCardModel.MODEL,"cerebras","low","json",PATIENCE_MS),
+      AuthorRoute(BEHAVIOR,OpenRouterCardModel.HELIUM,null,"low","json",null),
+    )
+
+    fun parse(array: JSONArray): List<AuthorRoute> {
+      val routes = List(array.length()) { i ->
         val item = array.getJSONObject(i)
-        require(item.keys().asSequence().all { it in setOf("model","provider","effort","structured") })
+        require(item.keys().asSequence().all { it in setOf("role","model","provider","effort","reply","patienceMs") })
+        val role = item.getString("role")
         val model = item.getString("model")
-        val provider = if (item.has("provider")) item.getString("provider") else null
+        val provider = if (item.isNull("provider")) null else item.getString("provider")
         val effort = item.getString("effort")
+        val reply = item.getString("reply")
+        val patience = if (item.isNull("patienceMs")) null else item.getLong("patienceMs")
+        require(role == LAYOUT && reply in setOf("html","json","schema") || role == BEHAVIOR && reply == "json")
         require(model.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.:-]+")) && model.length <= 120)
         require(provider == null || provider.matches(Regex("[A-Za-z0-9_.-]{1,64}")))
         require(effort in setOf("minimal","low","medium","high"))
-        LayoutRoute(model,provider,effort,item.get("structured") as? Boolean ?: throw IllegalArgumentException("structured must be boolean"))
+        require(patience == null || patience in 1_000..WebAuthor.JOB_MS)
+        AuthorRoute(role,model,provider,effort,reply,patience)
       }
+      require(routes.count { it.role == LAYOUT } in 1..3 && routes.count { it.role == BEHAVIOR } in 1..2)
+      return routes
     }
 
     fun schema(sources: Collection<JSONObject>): JSONObject {

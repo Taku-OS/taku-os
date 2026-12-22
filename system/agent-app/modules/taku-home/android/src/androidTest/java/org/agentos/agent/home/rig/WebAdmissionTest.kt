@@ -1,7 +1,16 @@
 package org.agentos.agent.home.rig
 
 import android.os.Build
+import android.content.Context
+import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.view.View
+import android.webkit.WebMessage
+import android.webkit.WebMessagePort
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
 import org.json.JSONObject
@@ -87,6 +96,116 @@ class WebAdmissionTest {
     reject(data("","<output name=x data-field=/percent>…</output>").put("script",
       "export default async function(t){await t.data.watch('x',()=>document.querySelector('output').textContent='stale')}"),"连接后检查失败")
     assertTrue(review(data("","<output name=x data-field=/percent>…</output><output name=x data-field=/charging>…</output>")).getBoolean("ok"))
+  }
+
+  /**
+   * The installed renderer's own page, policy, stylesheets and bootstrap in a WebView of this test, because a draft and
+   * a reading of a reply are asked for by Home's jobs alone.
+   */
+  private inner class RendererPage(doc: JSONObject) : AutoCloseable {
+    private val test = InstrumentationRegistry.getInstrumentation()
+    private val renderer = test.targetContext.createPackageContext("org.taku.cardrenderer",Context.CONTEXT_INCLUDE_CODE or Context.CONTEXT_IGNORE_SECURITY)
+    private val service = renderer.classLoader.loadClass("org.taku.cardrenderer.CardService")
+    private fun own(name: String, vararg args: Any): String = service.getDeclaredMethod(name,*args.map { it.javaClass }.toTypedArray())
+      .apply { isAccessible = true }.invoke(null,*args) as String
+    private val said = java.util.concurrent.LinkedBlockingQueue<JSONObject>()
+    private lateinit var view: WebView
+    private lateinit var port: WebMessagePort
+    /** Every address the page asked for that is not the renderer's. */
+    val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    init {
+      test.runOnMainSync {
+        view = WebView(test.targetContext)
+        view.settings.javaScriptEnabled = true
+        view.webViewClient = object : WebViewClient() {
+          override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse {
+            val path = request.url.path!!.drop(1)
+            val type = when (path.substringAfterLast('.')) { "css" -> "text/css"; "js" -> "text/javascript"; "ttf" -> "font/ttf"; else -> "text/html" }
+            val bytes = when {
+              request.url.host != "card.invalid" -> null
+              path == "index.html" -> own("page",doc,"n").byteInputStream()
+              path == "card.css" -> "".byteInputStream()
+              else -> runCatching { renderer.assets.open(path) }.getOrNull()
+            }
+            if (bytes == null) asked += request.url.toString()
+            return WebResourceResponse(type,"UTF-8",if (bytes == null) 403 else 200,"x",mapOf("Content-Security-Policy" to own("policy","n")),bytes ?: "".byteInputStream())
+          }
+          override fun onPageFinished(v: WebView, url: String) {
+            if (::port.isInitialized) return
+            val channel = v.createWebMessageChannel()
+            port = channel[0]
+            port.setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
+              override fun onMessage(p: WebMessagePort, message: WebMessage) { said += JSONObject(message.data) }
+            })
+            v.postWebMessage(WebMessage(doc.toString(),arrayOf(channel[1])),Uri.parse("https://card.invalid"))
+          }
+        }
+        view.measure(View.MeasureSpec.makeMeasureSpec(1000,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(1000,View.MeasureSpec.EXACTLY))
+        view.layout(0,0,1000,1000)
+        view.loadUrl("https://card.invalid/index.html")
+      }
+    }
+
+    fun hear(event: String): JSONObject {
+      while (true) {
+        val next = said.poll(10,java.util.concurrent.TimeUnit.SECONDS) ?: throw AssertionError("no $event")
+        if (next.getString("event") == event) return next
+      }
+    }
+    fun say(message: JSONObject) = test.runOnMainSync { port.postMessage(WebMessage(message.toString())) }
+    /** [js] is one expression. */
+    fun eval(js: String): String {
+      val answer = java.util.concurrent.ArrayBlockingQueue<String>(1)
+      test.runOnMainSync { view.evaluateJavascript("String($js)") { answer += it } }
+      return org.json.JSONTokener(answer.poll(5,java.util.concurrent.TimeUnit.SECONDS)).nextValue().toString()
+    }
+    override fun close() = test.runOnMainSync { view.destroy() }
+  }
+
+  @Test fun aDraftIsOnlyAPictureAndShowsNoReading() {
+    RendererPage(JSONObject().put("draft",true).put("size","large")).use { page ->
+      page.hear("ready")
+      page.say(JSONObject().put("event","draft").put("round",1).put("text",
+        "<style>main{opacity:1 !important;transition:opacity 9s;animation:up 9s}html body main{opacity:1 !important}@keyframes up{to{opacity:1}}"+
+        "@layer taku{[data-draft]>body>main#x.x{opacity:1 !important}}body::before{content:'73%'}output{color:red !important}</style>"+
+        "<main id=x class=x style='opacity:1 !important' data-size=large><h2>电量</h2><output name=a data-field=/percent style='color:red !important'>73%</output>"+
+        "<taku-component type='segmented-bar/storage-card' data='{\"title\":\"MADE UP\",\"when\":\"now\",\"used\":\"80\",\"total\":\"128 GB\",\"segments\":[]}'></taku-component>"+
+        "<meta http-equiv=refresh content='0;url=https://card.invalid/gone.html'><script>window.pwned=1</script><img src=x onerror='window.pwned=2'>"+
+        "<img src=https://example.com/a.png><svg onload='window.pwned=3'></svg><iframe src=https://example.com/></iframe><button name=go onclick='window.pwned=4'>开始</button></main>"))
+      page.hear("drawn")
+      page.eval("document.querySelector('button').click()")
+      Thread.sleep(500)
+      assertEquals("undefined",page.eval("window.pwned"))
+      assertEquals("/index.html",page.eval("location.pathname"))
+      assertEquals(emptyList<String>(),page.asked.toList())
+      assertEquals("0",page.eval("document.querySelectorAll('meta[http-equiv],main script,main iframe,main [onclick],main [onerror],main [src]').length"))
+      assertEquals("true",page.eval("document.querySelector('main').inert"))
+      // Marked as unfinished whatever the author's css says.
+      assertEquals("0.72",page.eval("getComputedStyle(document.querySelector('main')).opacity"))
+      assertEquals("none",page.eval("getComputedStyle(document.body,'::before').content"))
+      // What a source or a component is to say has no value yet, wherever the author wrote one.
+      assertEquals("电量 开始",page.eval("document.querySelector('main').innerText.trim().replace(/\\s+/g,' ')"))
+      assertEquals("null",page.eval("document.querySelector('taku-component').getAttribute('data')"))
+      assertEquals("",page.eval("document.querySelector('taku-component').shadowRoot?.querySelector('div').textContent ?? ''"))
+    }
+  }
+
+  @Test fun aReplyIsReadByTheParserThatShowsIt() {
+    fun read(reply: String) = RendererPage(JSONObject().put("read",reply)).use { it.hear("review") }
+    val rest = """{"format":"taku-web-1","title":"</main>","initial":{"n":0}}"""
+    val reply = "ok:\n<style>a{b:c}</style><main data-size=medium>\n<!-- <button name=no> --><button type=button name=add title='<input>'>Add</button><input type=hidden name=h>"+
+      "<input name=n><p hidden><select name=s></select></p><textarea hidden name=t></textarea><taku-component type=x name=go></taku-component><taku-component type=y></taku-component></main>"
+    val whole = read(reply+"<script type=\"application/json\">$rest</script>")
+    assertTrue(whole.toString(),whole.getBoolean("whole"))
+    assertEquals(rest,whole.getString("rest"))
+    assertEquals("a{b:c}",whole.getString("css"))
+    assertEquals("medium",whole.getString("size"))
+    assertTrue(whole.getString("html").startsWith("<!--"))
+    assertEquals("""["button","input","select","button"]""",whole.getJSONArray("controls").toString())
+    assertEquals("""["add","h","n","s","t","go"]""",whole.getJSONArray("names").toString())
+    assertFalse(read(reply).getBoolean("whole"))
+    assertFalse(read(reply.replace("</main>","")+"<script type=\"application/json\">$rest</script>").getBoolean("whole"))
   }
 
   @Test fun componentsShowOnlyWhatTheyAreGiven() {

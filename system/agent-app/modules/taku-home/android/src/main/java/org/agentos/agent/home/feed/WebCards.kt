@@ -247,15 +247,21 @@ internal class WebCards(
   }
 
   /** The renderer's component catalog. Read from the installed renderer, so it always matches the code that draws it. */
-  val components: JSONArray by lazy {
-    runCatching {
+  val components: JSONArray get() {
+    val installed = runCatching { context.packageManager.getPackageInfo(WebPreview.PACKAGE,0).lastUpdateTime }.getOrNull() ?: return JSONArray()
+    catalog?.takeIf { it.first == installed }?.let { return it.second }
+    return runCatching {
       context.createPackageContext(WebPreview.PACKAGE,0).assets.open("components.json").bufferedReader().use { JSONArray(it.readText()) }
-    }.getOrDefault(JSONArray())
+    }.getOrDefault(JSONArray()).also { catalog = installed to it }
   }
+  @Volatile private var catalog: Pair<Long,JSONArray>? = null
+
+  /** The parts of an author's reply, by the parser that will show it: whole, html, css, size, rest, controls and names. */
+  fun read(reply: String): JSONObject = reviewDocument(JSONObject().put("read",reply))
 
   fun warmPreview() = runCatching { WebPreview.warm(context) }.getOrNull()
 
-  fun layoutSchema() = org.agentos.agent.home.cards.LayoutRoute.schema(directory.values)
+  fun layoutSchema() = org.agentos.agent.home.cards.AuthorRoute.schema(directory.values)
 
   fun sources() = directory.values.joinToString("\n") { spec ->
     JSONObject().put("id",spec.getString("id")).put("title",spec.getString("title"))
@@ -573,7 +579,7 @@ internal class WebCards(
         if (method == "feed/get") return (old ?: progress[id]?.let { JSONObject(it.toString()) } ?: missing()).also {
           it.put("run",runs[id]?.json() ?: JSONObject.NULL)
           // Never the card: what an author has written so far, unchecked, without behavior and never recorded as state.
-          it.put("preview",drafts[id]?.let { draft -> JSONObject().put("committed",false).put("size",draft.size).put("text",draft.whole()) } ?: JSONObject.NULL)
+          it.put("preview",drafts[id]?.let { draft -> JSONObject().put("committed",false).put("size",draft.size).put("text",draft.text.value.text) } ?: JSONObject.NULL)
           val failure = if (id in runs) null else failures[id] ?: repository.live(id)?.failure ?: UNATTACHED.takeIf { _ -> old != null && unattached(old) }
           it.put("failure",failure ?: JSONObject.NULL).put("canRetry",failure != null)
           if (old != null) {

@@ -56,8 +56,8 @@ internal class OpenRouterCardModel(
   private val key: String,
   private val client: OkHttpClient = CLIENT,
   private val url: String = URL,
-  private val model: String = MODEL,
-  private val route: LayoutRoute? = null,
+  private val route: AuthorRoute? = null,
+  private val model: String = route?.model ?: MODEL,
   private val schema: JSONObject? = null,
 ) : CardModel {
   override suspend fun write(instructions: String, prompt: String) = request(instructions, prompt, null)
@@ -76,8 +76,8 @@ internal class OpenRouterCardModel(
     if (pending.isNotBlank()) line(pending.toString())
   }
 
-  override val streams get() = schema == null
-  override val patienceMs get() = PATIENCE_MS.takeIf { model == MODEL }
+  override val streams get() = route?.reply == "html"
+  override val patienceMs get() = route?.patienceMs
 
   override suspend fun stream(instructions: String, prompt: String, stats: JSONObject, piece: (String) -> Unit) =
     request(instructions,prompt,{ piece(it) },stats)
@@ -163,8 +163,6 @@ internal class OpenRouterCardModel(
     const val URL = "https://openrouter.ai/api/v1/chat/completions"
     const val HELIUM = "google/gemini-helium"
     const val MODEL = "openai/gpt-oss-120b"
-    /** 190 of 199 recorded answers of [MODEL] took under 4 s. The others stalled for up to 21 s (2026-12-22). */
-    const val PATIENCE_MS = 6_000L
     private val HOSTS = listOf("Cerebras", "Groq")
     private val JSON = "application/json".toMediaType()
     private val CLIENT by lazy {

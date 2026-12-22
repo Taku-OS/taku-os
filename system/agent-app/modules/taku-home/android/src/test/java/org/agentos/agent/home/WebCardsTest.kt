@@ -3,6 +3,7 @@ package org.agentos.agent.home
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
+import org.agentos.agent.home.cards.AuthorRoute
 import org.agentos.agent.home.cards.CardModel
 import org.agentos.agent.home.cards.WebAuthor
 import org.agentos.agent.home.feed.*
@@ -34,6 +35,7 @@ class WebCardsTest {
     val context = RuntimeEnvironment.getApplication()
     store = FeedStore(context)
     repo = FeedRepository(context,emptyList(),reviewDocument = {
+      if (it.has("read")) return@FeedRepository page(it.getString("read"))
       if (it.optString("script") == "broken") throw FeedException("INVALID_CARD","操作没有连接")
       if (it.optString("html").startsWith("bad")) throw FeedException("INVALID_CARD","内容超出卡片宽度")
       if (it.optString("html") == "tall" && it.optString("size") == "medium") throw FeedException("CARD_OVERFLOW","内容超出 medium 卡片高度")
@@ -41,6 +43,15 @@ class WebCardsTest {
     },loadSources = { JSONArray() })
     web = repo.web
     mode(true)
+  }
+
+  /** What the renderer answers for the plain files of this test. Its own reading is tested in WebAdmissionTest. */
+  private fun page(reply: String): JSONObject {
+    fun part(open: String, close: String) = reply.substringAfter(open,"").substringBefore(close,"")
+    val main = "<main"+part("<main","</main>")
+    fun all(what: String) = JSONArray(Regex(what).findAll(main).map { it.groupValues[1] }.toList())
+    return JSONObject().put("ok",true).put("whole","</main>" in reply && "json\">" in reply).put("html",main.substringAfter('>')).put("css",part("<style>","</style>"))
+      .put("size",part("data-size=\"","\"")).put("rest",part("json\">","</script>")).put("controls",all("<(button|input)")).put("names",all("name=\"?(\\w+)"))
   }
 
   private fun mode(enabled: Boolean) = web.call("feed/webMode",JSONObject().put("enabled",enabled))
@@ -601,8 +612,15 @@ class WebCardsTest {
     assertThrows(FeedException::class.java) { web.action(id,JSONObject().put("actionId","add")) }
     assertTrue(store.liveCards().none { it.first == id })
     val draft = web.draft(id)!!
-    assertEquals(streamed.take(70),draft.after(0,0)!!.getString("text"))
-    assertNull(draft.after(1,70))
+    val seen = draft.text.value
+    assertEquals(streamed.take(70),seen.after(null)!!.getString("text"))
+    assertNull(seen.after(seen))
+    draft.append("x")
+    assertEquals("x",draft.text.value.after(seen)!!.getString("text"))
+    draft.restart()
+    assertNull(draft.text.value.after(seen))
+    draft.append(streamed.take(70))
+    assertEquals(streamed.take(70),draft.text.value.after(seen)!!.getString("text"))
     gate.complete(Unit)
     testScheduler.runCurrent()
     // Admitted: the draft stays in front until the card's own page is there.
@@ -655,11 +673,23 @@ class WebCardsTest {
     assertNull("a removed card does not come back",web.get(id))
   }
 
-  @Test fun bothFormsOfALayoutReadTheSame() {
-    val file = WebAuthor.document(streamed)
-    val again = WebAuthor.document(WebAuthor.written(file))
-    for (key in listOf("html","css","size","title")) assertEquals(file.get(key),again.get(key))
-    for (broken in listOf(streamed.substringBefore("<script"),streamed.replace("</main>",""),streamed.replace("\"unmet\":[]}","\"unmet\":[")))
-      assertThrows(org.json.JSONException::class.java) { WebAuthor.document(broken) }
+  @Test fun aStreamedReplyWithoutItsEndIsSentBackInItsOwnForm() = runTest {
+    for (broken in listOf(streamed.substringBefore("<script"),streamed.replace("</main>",""),streamed.replace("\"unmet\":[]}","\"unmet\":["))) {
+      val model = Streaming(listOf(broken),CompletableDeferred(Unit))
+      WebAuthor(web,{ model },{ emptyList() },backgroundScope) { _,_ -> }.request("counter",null,CardPlacement.PAGE)
+      testScheduler.runCurrent()
+      assertEquals(1+WebAuthor.REPAIRS,model.inputs.size)
+      assertTrue(model.inputs[1].contains("Expected: Return the HTML in <main"))
+    }
+  }
+
+  @Test fun oneSettingNamesTheAuthorsOfBothRoles() {
+    val defaults = JSONArray(AuthorRoute.defaults.map { it.json() })
+    assertEquals(AuthorRoute.defaults,AuthorRoute.parse(JSONArray(defaults.toString())))
+    fun with(at: Int, key: String, value: Any?) = JSONArray(defaults.toString()).apply { getJSONObject(at).put(key,value ?: JSONObject.NULL) }
+    assertEquals("a/b",AuthorRoute.parse(with(1,"model","a/b"))[1].model)
+    assertNull(AuthorRoute.parse(with(0,"patienceMs",null))[0].patienceMs)
+    for (bad in listOf(with(1,"reply","html"),with(0,"reply","text"),with(0,"role","behavior"),with(0,"patienceMs",60_000),with(0,"structured",true),JSONArray()))
+      assertThrows(Exception::class.java) { AuthorRoute.parse(bad) }
   }
 }

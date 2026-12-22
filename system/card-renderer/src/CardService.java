@@ -92,6 +92,25 @@ public final class CardService extends Service {
         try { client.send(m); } catch (RemoteException ignored) { }
     }
 
+    /** What every page may do. WebAdmissionTest loads the same page under the same policy. */
+    static String policy(String nonce) {
+        return org.agentos.webpreview.WebSandbox.POLICY +
+            "; script-src 'nonce-"+nonce+"' 'strict-dynamic'; img-src data: blob:; font-src 'self'";
+    }
+
+    static String page(JSONObject doc, String nonce) {
+        String size = doc.optString("size");
+        // A card saved before sizes keeps the page it was made for: its own stylesheet and the system fonts.
+        boolean sized = size.matches("large|medium|small");
+        // Its stylesheet carries the library's token names; the element copies the rest into its shadow root.
+        // A draft may turn out to hold one, and always covers the whole card.
+        boolean draft = doc.optBoolean("draft");
+        boolean component = sized && (draft || doc.optString("html").contains("<taku-component"));
+        return "<!doctype html><html data-taku-theme=light"+(sized ? " data-theme=light data-size="+size+(component ? " data-component" : "")+(draft ? " data-draft" : "") : "")+"><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
+            "<link rel=stylesheet href=/tokens.css>"+(sized ? "<link rel=stylesheet href=/fonts.css>"+(component ? "<link rel=stylesheet href=/components.css>" : "")+"<link rel=stylesheet href=/base.css>" : "<link rel=stylesheet href=/base-unsized.css>")+"<link rel=stylesheet href=/card.css>"+
+            "<body><main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>";
+    }
+
     private final class Page implements IBinder.DeathRecipient {
         final Messenger client;
         final String domain = UUID.randomUUID()+".invalid";
@@ -119,26 +138,14 @@ public final class CardService extends Service {
         }
 
         WebResourceResponse resource(String path, JSONObject doc) {
-            String csp = org.agentos.webpreview.WebSandbox.POLICY +
-                "; script-src 'nonce-"+nonce+"' 'strict-dynamic'; img-src data: blob:; font-src 'self'";
-            String size = doc.optString("size");
-            // A card saved before sizes keeps the page it was made for: its own stylesheet and the system fonts.
-            boolean sized = size.matches("large|medium|small");
-            // Its stylesheet carries the library's token names; the element copies the rest into its shadow root.
-            // A draft may turn out to hold one, and always covers the whole card.
-            boolean draft = doc.optBoolean("draft");
-            boolean component = sized && (draft || doc.optString("html").contains("<taku-component"));
-            String html = "<!doctype html><html data-taku-theme=light"+(sized ? " data-theme=light data-size="+size+(component ? " data-component" : "")+(draft ? " data-draft" : "") : "")+"><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
-                "<link rel=stylesheet href=/tokens.css>"+(sized ? "<link rel=stylesheet href=/fonts.css>"+(component ? "<link rel=stylesheet href=/components.css>" : "")+"<link rel=stylesheet href=/base.css>" : "<link rel=stylesheet href=/base-unsized.css>")+"<link rel=stylesheet href=/card.css>"+
-                "<body><main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>";
-            Map<String,String> headers = Map.of("Content-Security-Policy",csp,"Cache-Control","no-store",
+            Map<String,String> headers = Map.of("Content-Security-Policy",policy(nonce),"Cache-Control","no-store",
                 "X-Content-Type-Options","nosniff","Permissions-Policy",
                 "accelerometer=(), gyroscope=(), magnetometer=(), camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=(), payment=()");
             try {
                 String type = path.endsWith(".css") ? "text/css" : path.endsWith(".js") ? "text/javascript" : path.endsWith(".ttf") ? "font/ttf" : "text/html";
                 if (path.matches("fonts/[a-z_]+\\.ttf")) return new WebResourceResponse(type,null,200,"OK",headers,getAssets().open(path));
                 InputStream bytes = switch (path) {
-                    case "index.html" -> text(html);
+                    case "index.html" -> text(page(doc,nonce));
                     case "tokens.css", "fonts.css", "base.css", "base-unsized.css", "bootstrap.js", "components.css", "components.js" -> getAssets().open(path);
                     case "card.css" -> text(doc.optString("css"));
                     case "presentation.js" -> text(doc.optString("presentation"));

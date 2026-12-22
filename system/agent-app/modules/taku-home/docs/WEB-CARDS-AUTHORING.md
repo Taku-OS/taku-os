@@ -8,12 +8,12 @@ Decision of the owner, 22 December 2026: speed first. Reasons and numbers are in
 
 | Step | Model | Rounds |
 |---|---|---|
-| Layout | `openai/gpt-oss-120b` on Cerebras, low reasoning (`feed/layoutAuthors`) | 1 and up to 3 repairs |
+| Layout | `openai/gpt-oss-120b` on Cerebras, low reasoning  | 1 and up to 3 repairs |
 | Behavior | `openai/gpt-oss-120b` on Cerebras, low reasoning | 1 and up to 3 repairs |
 | Behavior, last resort | `google/gemini-helium`, low reasoning | once, with at least 5 s left |
 | Everything without a key | the phone's own text model | the same, no last resort |
 
-The whole job has one deadline of 20 s.
+`feed/authors` reads and replaces all of it. The whole job has one deadline of 20 s. The held-out result of this configuration is in [WEB-CARDS-PLAN.md](WEB-CARDS-PLAN.md) under "Fifth review".
 
 ## Method
 

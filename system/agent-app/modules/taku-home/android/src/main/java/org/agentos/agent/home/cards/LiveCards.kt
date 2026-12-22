@@ -450,6 +450,14 @@ internal class LiveCards(
       (if (requests.isEmpty()) "" else "What the user asked for, oldest first:\n" + requests.joinToString("\n") { "- $it" } + "\n\n") +
         "The draft card:\n$draft\n\nAutomatic check:\n$check"
 
+    /** The authors of one role as the setting names them, or the phone's own model when there is no key to ask them with. */
+    private fun webAuthors(app: Context, role: String, system: CardModel): List<Pair<String,CardModel>> {
+      val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app) ?: return listOf("system" to system)
+      return AuthorRoute.parse(org.agentos.agent.home.assistant.SystemTakuLive.webAuthors(app)).filter { it.role == role }.map { route ->
+        route.model to OpenRouterCardModel(key,route=route,schema=if (route.reply == "schema") FeedRepository.get(app).web.layoutSchema() else null)
+      }
+    }
+
     @Volatile private var instance: LiveCards? = null
 
     fun get(context: Context): LiveCards = instance ?: synchronized(this) {
@@ -463,23 +471,8 @@ internal class LiveCards(
             kotlinx.coroutines.runBlocking { org.agentos.agent.home.feed.FeedActions.dispatch(app, id, action, values, origin, replaying = true) }
           },
           layoutModel = { org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)?.let(::OpenRouterCardModel) ?: system },
-          webBehaviors = {
-            val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)
-            if (key == null) listOf(system)
-            else listOf(OpenRouterCardModel(key,route=LayoutRoute.defaults[0]),OpenRouterCardModel(key,model=OpenRouterCardModel.HELIUM))
-          },
-          webLayouts = {
-            val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)
-            if (key == null) listOf("system" to system)
-            else {
-              val routes = org.agentos.agent.home.assistant.SystemTakuLive.layoutAuthors(app)
-              val schema by lazy { FeedRepository.get(app).web.layoutSchema() }
-              LayoutRoute.parse(routes).map { route ->
-                route.model to OpenRouterCardModel(key,model=route.model,route=route,
-                  schema=if (route.structured) schema else null)
-              }
-            }
-          },
+          webBehaviors = { webAuthors(app,AuthorRoute.BEHAVIOR,system).map { it.second } },
+          webLayouts = { webAuthors(app,AuthorRoute.LAYOUT,system) },
           logicModels = {
             val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)
             listOfNotNull(key?.let { OpenRouterCardModel(it, model = OpenRouterCardModel.HELIUM) }, system)

@@ -156,7 +156,7 @@ internal class WebAuthor(
         val stats = JSONObject().put("model",name).put("round",round)
         // One draft is on screen: the first author's. Another one's is shown when it is the one admitted.
         val shown = draft?.takeIf { name == routes[0].first }
-        var file: JSONObject? = null
+        var file: Reading? = null
         try {
           val input = if (previous == null) prompt else "$prompt\nEdit this author file. Preserve IDs and action names for existing behavior. Give a changed interaction a new action name.\n"+
             (if (model.streams) written(previous) else plain(previous.toString()))
@@ -167,11 +167,12 @@ internal class WebAuthor(
             } else model.writeJson(instructions(web),input+history.evidence(),stats)
           }
           val generated = android.os.SystemClock.elapsedRealtime()
-          val layout = try { document(raw) } catch (error: org.json.JSONException) {
+          val reading = try { runInterruptible { read(raw) } } catch (error: org.json.JSONException) {
             throw FeedException("INVALID_CARD","回复不是有效的 JSON 对象",if (model.streams) FORM
               else "Return exactly one complete JSON object and nothing else.",raw.takeLast(300))
           }
-          file = layout
+          file = reading
+          val layout = reading.doc
           if (!model.streams) shown?.show(layout)
           if (!layout.isNull("script")) throw FeedException("INVALID_CARD","布局不能包含行为脚本",
             "The layout has no script field. Behavior is written later: declare its actions with capability script.",layout.optString("script").take(600))
@@ -184,7 +185,7 @@ internal class WebAuthor(
             layout.put("size",CardSize.LARGE.wire)
             review()
           }
-          val lost = history.lost(layout,web)
+          val lost = history.lost(reading,web)
           if (lost.isNotEmpty()) {
             stats.put("dropped",JSONArray(lost))
             if (round < REPAIRS) throw FeedException("INVALID_CARD","修正时去掉了："+lost.joinToString("、"),
@@ -334,50 +335,64 @@ internal class WebAuthor(
 
   private class Candidate(val name: String, val file: JSONObject, val review: JSONObject, val layoutMs: Long, val reviewMs: Long)
 
+  /** An author's file, and what a person could use in it, as the renderer read both. */
+  internal class Reading(val doc: JSONObject, page: JSONObject) {
+    val controls = page.getJSONArray("controls").let { all -> List(all.length()) { all.getString(it) } }
+    val names = page.getJSONArray("names").let { all -> List(all.length()) { all.getString(it) } }
+  }
+
+  /** Reads a reply in either form. Tolerates an envelope around the document and omitted empty fields, which carry no meaning. */
+  private fun read(text: String): Reading {
+    val given = if (text.trimStart().startsWith("{")) open(JSONObject(text)) else null
+    val page = web.read(if (given == null) text else written(given))
+    val doc = given ?: run {
+      if (!page.getBoolean("whole")) throw org.json.JSONException("main or the data after it is missing or not closed")
+      open(JSONObject(page.getString("rest"))).put("html",page.getString("html")).put("size",page.getString("size").ifEmpty { CardSize.LARGE.wire })
+        .apply { page.getString("css").let { if (it.isNotEmpty()) put("css",it) } }
+    }
+    for (name in listOf("initial","actions","needs")) if (doc.isNull(name)) doc.put(name,JSONObject())
+    if (doc.isNull("unmet")) doc.put("unmet",JSONArray())
+    return Reading(doc,page)
+  }
+
+  private fun open(reply: JSONObject) =
+    if (reply.has("format")) reply else reply.keys().asSequence().mapNotNull(reply::optJSONObject).singleOrNull { it.has("format") } ?: reply
+
   /** One author's rejected files for one request: the latest, and every problem found so far. */
   internal class History(private val streams: Boolean = false) {
     private val problems = mutableListOf<String>()
-    private var file: JSONObject? = null
+    private var file: Reading? = null
     /** The latest file that still had everything its predecessors had. */
-    private var whole: JSONObject? = null
+    private var whole: Reading? = null
 
-    fun reject(failure: FeedException, rejected: JSONObject?, dropped: Boolean) {
+    fun reject(failure: FeedException, rejected: Reading?, dropped: Boolean) {
       problems += "Rejection ${problems.size+1}: "+said(failure)
       if (rejected == null) return
-      file = JSONObject(rejected.toString())
+      file = rejected
       if (!dropped) whole = file
     }
 
     fun evidence(): String = if (problems.isEmpty()) "" else "\n\nThe admission check rejected the earlier files for this request.\n" +
       problems.joinToString("\n") + "\n\n" + (file?.let {
-        "Correct the latest rejected file and return the complete "+(if (streams) "file in the same form" else "JSON object")+". Do not reintroduce an earlier error, and keep every control, source and action. Latest rejected file: "+(if (streams) written(it) else plain(it.toString()))
+        "Correct the latest rejected file and return the complete "+(if (streams) "file in the same form" else "JSON object")+". Do not reintroduce an earlier error, and keep every control, source and action. Latest rejected file: "+(if (streams) written(it.doc) else plain(it.doc.toString()))
       } ?: if (streams) "Return the complete file." else "Return the complete JSON object.")
 
     /** What [next] no longer has although the file it corrects did, unless it says so in unmet. */
-    fun lost(next: JSONObject, web: WebCards): List<String> {
+    fun lost(next: Reading, web: WebCards): List<String> {
       val before = whole ?: return emptyList()
       fun unmet(doc: JSONObject) = doc.optJSONArray("unmet")?.length() ?: 0
-      if (unmet(next) > unmet(before)) return emptyList()
+      if (unmet(next.doc) > unmet(before.doc)) return emptyList()
       val left = features(next,web).toMutableList()
       return features(before,web).filterNot(left::remove)
     }
 
     /** Controls by kind, real sources, and what its buttons can do. Names may change in a correction, so they do not count. */
-    private fun features(doc: JSONObject, web: WebCards): List<String> {
-      val html = doc.optString("html")
-      val controls = CONTROL.findAll(html).filterNot { HIDDEN.containsMatchIn(it.value) }.map { it.groupValues[1].lowercase() }
-        .map { if (it == "taku-component") "button" else it }.toList()
-      val actions = doc.optJSONObject("actions") ?: JSONObject()
-      val pressed = actions.keys().asSequence().filter { Regex("name\\s*=\\s*[\"']?"+Regex.escape(it)+"[\"'\\s>/]").containsMatchIn(html) }
-        .map { "action "+actions.optJSONObject(it)?.optString("capability") }.toList()
-      val needs = doc.optJSONObject("needs") ?: JSONObject()
+    private fun features(file: Reading, web: WebCards): List<String> {
+      val actions = file.doc.optJSONObject("actions") ?: JSONObject()
+      val pressed = actions.keys().asSequence().filter { it in file.names }.map { "action "+actions.optJSONObject(it)?.optString("capability") }.toList()
+      val needs = file.doc.optJSONObject("needs") ?: JSONObject()
       val sources = needs.keys().asSequence().mapNotNull { needs.optJSONObject(it)?.optString("source") }.filter(web::knows).toList()
-      return controls + pressed + sources
-    }
-
-    private companion object {
-      val CONTROL = Regex("<(button|input|select|textarea|taku-component(?=[^>]*\\sname\\s*=))\\b[^>]*>",RegexOption.IGNORE_CASE)
-      val HIDDEN = Regex("type\\s*=\\s*[\"']?hidden|\\shidden",RegexOption.IGNORE_CASE)
+      return file.controls + pressed + sources
     }
   }
 
@@ -391,7 +406,6 @@ internal class WebAuthor(
     const val JOB_MS = 20_000L
     /** What the last resort needs to be worth asking: its median answer took 4.9 s (2026-12-22). */
     const val RESORT_MS = 5_000L
-    private const val REST = "<script type=\"application/json\">"
 
     /** A document in the form a streaming author writes it: what can be seen first, in the browser's own format, then the rest. */
     fun written(doc: JSONObject): String {
@@ -399,29 +413,7 @@ internal class WebAuthor(
       val css = rest.remove("css") as? String
       rest.remove("html")
       return (if (css.isNullOrBlank()) "" else "<style>$css</style>\n") +
-        "<main data-size=\"${CardSize.of(doc).wire}\">${doc.optString("html")}</main>\n$REST"+plain(rest.apply { remove("size") }.toString())+"</script>"
-    }
-
-    /** Reads a layout reply in either form. Tolerates an envelope around the document and omitted empty fields, which carry no meaning. */
-    fun document(text: String): JSONObject {
-      val at = text.indexOf(REST)
-      val open = text.indexOf("<main")
-      val reply = if (at < 0 || open !in 0 until at) {
-        if (open >= 0 && !text.trimStart().startsWith("{")) throw org.json.JSONException("no data after the HTML")
-        JSONObject(text)
-      } else JSONObject(text.substring(at+REST.length).substringBeforeLast("</script>")).also { rest ->
-        val tag = text.indexOf('>',open)
-        val end = text.lastIndexOf("</main>",at)
-        if (tag !in 0 until end) throw org.json.JSONException("main is not closed")
-        rest.put("html",text.substring(tag+1,end).trim())
-        rest.put("size",text.substring(open,tag).substringAfter("data-size=","").trim('"','\'',' ').ifEmpty { CardSize.LARGE.wire })
-        val style = text.indexOf("<style>")
-        if (style in 0 until open) rest.put("css",text.substring(style+7,open).substringBefore("</style>"))
-      }
-      val doc = if (reply.has("format")) reply else reply.keys().asSequence().mapNotNull(reply::optJSONObject).singleOrNull { it.has("format") } ?: reply
-      for (name in listOf("initial","actions","needs")) if (doc.isNull(name)) doc.put(name,JSONObject())
-      if (doc.isNull("unmet")) doc.put("unmet",JSONArray())
-      return doc
+        "<main data-size=\"${CardSize.of(doc).wire}\">${doc.optString("html")}</main>\n<script type=\"application/json\">"+plain(rest.apply { remove("size") }.toString())+"</script>"
     }
 
     /** For an Agent and for a model held to a JSON schema the file is one JSON object. An author that [streams] writes the HTML first. */

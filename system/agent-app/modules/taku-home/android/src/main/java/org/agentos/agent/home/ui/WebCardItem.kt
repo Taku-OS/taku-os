@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.*
+import org.agentos.agent.home.feed.CardDraft
 import org.agentos.agent.home.feed.CardSize
 import org.agentos.agent.home.feed.WebPreview
 import org.agentos.agent.home.assistant.AgentGateway
@@ -89,9 +90,10 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, live: LiveS
   Box(Modifier.fillMaxWidth().then(if (tile) Modifier.fillMaxSize() else Modifier.heightIn(min=(height ?: 0).dp - inset*2))) {
     if (card.json.has("document")) CommittedCard(card,controller,Modifier)
     else BasicText(card.summary,style=TakuTheme.type.headingLg,modifier=Modifier.heightIn(min=72.dp).padding(if (inset == 0.dp) TakuSpacing.md else 0.dp))
-    if (preview) key(card.id) {
+    val draft = if (preview) controller.repo.web.draft(card.id) else null
+    if (draft != null) key(draft) {
       val context = LocalContext.current
-      val view = remember(context) { WebDraftView(context,card.id,controller.repo.web,{ drawn = true }) { height = fitting(it) } }
+      val view = remember(context) { WebDraftView(context,draft,{ controller.repo.web.sized(card.id,it) },{ drawn = true }) { height = fitting(it) } }
       AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = Modifier.matchParentSize().layout { measurable, room ->
         val more = inset.roundToPx()*2
         val placed = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(room.maxWidth+more,room.maxHeight+more))
@@ -114,7 +116,7 @@ private const val CONNECT_MS = 5_000L
  * What an author is writing, painted as it arrives in a page of its own. It is only a picture: no touch is sent to it,
  * it has no way to ask Home for anything but its height, and nothing it shows is stored.
  */
-private class WebDraftView(context: Context, private val id: String, private val store: WebCards,
+private class WebDraftView(context: Context, private val draft: CardDraft, private val onSize: (String) -> Unit,
     private val onDrawn: () -> Unit, private val onHeight: (Int) -> Unit) :
     android.widget.FrameLayout(context), SurfaceHolder.Callback, ServiceConnection {
   private val surface = SurfaceView(context).apply {
@@ -124,19 +126,7 @@ private class WebDraftView(context: Context, private val id: String, private val
   private var incoming: Messenger? = null
   private var bound = false
   private var made = false
-  private var round = 0
-  private var read = 0
-  private val feed = object : Runnable {
-    override fun run() {
-      if (remote == null) return
-      store.draft(id)?.after(round,read)?.let { next ->
-        round = next.getInt("round")
-        read = next.getInt("from")+next.getString("text").length
-        send(MESSAGE,next)
-      }
-      postDelayed(this,FEED_MS)
-    }
-  }
+  private var feed: Job? = null
 
   init {
     surface.holder.addCallback(this)
@@ -154,15 +144,14 @@ private class WebDraftView(context: Context, private val id: String, private val
   override fun surfaceDestroyed(holder: SurfaceHolder) = stop()
 
   fun stop() {
-    removeCallbacks(feed)
+    feed?.cancel()
+    feed = null
     send(CLOSE)
     remote = null
     incoming = null
     made = false
     if (bound) context.unbindService(this)
     bound = false
-    round = 0
-    read = 0
   }
 
   override fun onServiceDisconnected(name: ComponentName) = stop()
@@ -186,12 +175,18 @@ private class WebDraftView(context: Context, private val id: String, private val
 
   private fun receive(message: JSONObject) {
     when (message.getString("event")) {
-      "ready" -> post(feed)
+      "ready" -> feed = CoroutineScope(Dispatchers.Main).launch {
+        var seen: CardDraft.Text? = null
+        draft.text.collect { now ->
+          now.after(seen)?.let { send(MESSAGE,it) }
+          seen = now
+        }
+      }
       "size" -> onHeight(message.getInt("height"))
-      "chosen" -> store.sized(id,message.getString("size"))
+      "chosen" -> onSize(message.getString("size"))
       "drawn" -> {
         onDrawn()
-        android.util.Log.i("TakuLiveCards","draft $id painted")
+        android.util.Log.i("TakuLiveCards","draft painted")
       }
     }
   }
@@ -211,8 +206,6 @@ private class WebDraftView(context: Context, private val id: String, private val
     }
     runCatching { to.send(message) }
   }
-
-  private companion object { const val FEED_MS = 50L }
 }
 
 /** Native chrome and permissions remain outside the permissionless surface. */
