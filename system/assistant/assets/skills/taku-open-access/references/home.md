@@ -502,7 +502,7 @@ Do not provide personal data in the file. An invalid preview returns INVALID_CAR
 #### Source arguments and limits
 
 Use `sources/list` for id, title, provider, label, disclosure, scoped, modes, defaultHz, maxHz, ttlMs, argsSchema, valueSchema, examples, permission and available. The first mode is live (watch or stream), read is a snapshot. Follow argsSchema.required, types, lengths, patterns and constants. A scoped grant covers only the supplied arguments. The two examples are synthetic values for preview only. Never show them as real observations. A missing optional field is not zero. For a stream without hz the adapter chooses defaultHz (10 for magnetic heading). Names are exact. Android grants and the owner's per-user source grant are independent. A missing permission, provider or reading may yield unavailable.
-The native footer manages the same permission as `sources/consent`. Data stays on device, except that an explicitly provided coordinate for weather goes to Open-Meteo.
+The native footer manages the same permission as `sources/consent`. Data stays on device, except that the name of a place for weather goes to Open-Meteo.
 For example, `sources/read {"source":"device.battery","args":{}}` returns percent and charging, with temperature when available.
 
 | Source | Meaning |
@@ -515,7 +515,7 @@ For example, `sources/read {"source":"device.battery","args":{}}` returns percen
 | device.storage, device.system | Internal data volume available/total bytes, memory, uptime, display metrics, locale, model and OS |
 | location.current | Newest available last-known fix with accuracy and real observation time. Stale after five minutes |
 | calendar.events | Next 24 hours, up to 12 instances |
-| weather.current | args.resourceId is an explicit latitude,longitude pair in decimal degrees, such as 48.86,2.35. `current`, `default`, `device` and place names are refused. No implicit device coordinates |
+| weather.current | args.name is the place as the request says it, args.place the same in English with region and country, such as `{"name":"苏州","place":"Suzhou, Jiangsu, China"}`. Coordinates, `current`, `default` and `device` are refused. The value has the place that was found: show that one. A name that is not found is unavailable. No implicit device position |
 | media.nowPlaying, music.library | Active media sessions, or 20 newest visible local audio metadata records |
 | memory.query, notebook.entries | args.resourceId is a specific memory ID for memory.query: a UUID, m- and a UUID, n and digits, or e and digits. Notebook returns up to ten recent entries |
 | journal.segments, photos.recent | Up to ten recording metadata records without transcripts, or 20 newest visible photo metadata records |

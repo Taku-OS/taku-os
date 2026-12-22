@@ -62,7 +62,27 @@ internal class PublicSourceAdapter(private val context: Context, private val kin
             .put("capabilities", JSONObject().put("read", true).put("watch", true).put("command", false).put("typedPrice", false))
             .put("pollIntervalMs", if (kind == "weather") 10 * 60_000L else 15 * 60_000L)
 
-    fun weatherData(resource: JSONObject) = weather(resource, true)
+    /** The weather of a place that is named, or for cards from before that of a coordinate. */
+    fun weatherData(resource: JSONObject): JSONObject {
+        if (!resource.has("name")) return weather(resource, true)
+        val name = resource.getString("name")
+        val found = places.getOrPut(resource.toString()) { find(name,resource.getString("place")) ?: throw IOException("PLACE_NOT_FOUND") }
+        return weather(JSONObject().put("resourceId",found.at), true).put("place",found.label)
+    }
+
+    /** The same geocoding the weather widget uses. Some places are found only without their region, which is then checked here. */
+    private fun find(name: String, place: String): WeatherPlace? {
+        val language = if (name.any { Character.UnicodeScript.of(it.code) == Character.UnicodeScript.HAN }) "zh" else "en"
+        search(place, language)?.let { found -> WeatherPlace.pick(name, found) { simplified.transliterate(it) } }?.let { return it }
+        val short = place.substringBefore(',').trim()
+        if (short == place.trim()) return null
+        val allowed = WeatherPlace.within(place, search(short, "en") ?: return null)
+        return WeatherPlace.pick(name, search(short, language) ?: return null, allowed) { simplified.transliterate(it) }
+    }
+
+    private fun search(query: String, language: String): JSONArray? =
+        JSONObject(fetch("https://geocoding-api.open-meteo.com/v1/search?count=10&format=json&language=" + language +
+            "&name=" + java.net.URLEncoder.encode(query, "UTF-8")).body).optJSONArray("results")
 
     private fun weather(resource: JSONObject, dataOnly: Boolean = false): JSONObject {
         val coordinate = resource.getString("resourceId")
@@ -237,6 +257,8 @@ internal class PublicSourceAdapter(private val context: Context, private val kin
     companion object {
         private val FEED_FIELDS = java.util.Set.of("title", "link", "guid", "id", "pubDate", "published", "updated", "description", "summary", "content")
         private val WHITESPACE = Pattern.compile("\\s+")
+        private val places = java.util.concurrent.ConcurrentHashMap<String,WeatherPlace>()
+        private val simplified by lazy { android.icu.text.Transliterator.getInstance("Traditional-Simplified") }
         private val refreshes = Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "matter-public-sources").apply { isDaemon = true }
         }
