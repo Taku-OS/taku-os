@@ -140,7 +140,7 @@
       "versionName": "0.5.71",
       "certificateSha256": "c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8",
       "homeActivity": "org.agentos.agent.home.HomeActivity",
-      "sourceCommit": "f96dc06570efc055aa1812bab6bd427806f0a639",
+      "sourceCommit": "56b9148b05666d96b934bf062f570ebc8d5a4846",
       "sourceInputs": {
         "system/agent-app/.gitignore": "dcabecbba3d00a4b785b977b894fdfb2ac1f59b6a6efa1750646473694de228b",
         "system/agent-app/.npmrc": "d1c42404143c006922404cbb43573a3e217b2fe9700d9cfb72cd6d8689e4ad26",
@@ -654,6 +654,7 @@
         "system/agent-app/modules/taku-home/android/taku-live-rules.pro": "93c9f5691d05c184f868aaf70554b4439cc311fbc9170d3b9b1315e57fe20388",
         "system/agent-app/modules/taku-home/docs/WEB-CARDS-OUTPUT.csv": "66ab3bb3d5d5db31e7c8673f8334496d03c5413d13baf6b3cbc288b128e35f7f",
         "system/agent-app/modules/taku-home/docs/WEB-CARDS-REVIEW-2.csv": "5ea42218b966de960e8a7a3b0db767c2672fc2d58fb6469e755debab847a9ef3",
+        "system/agent-app/modules/taku-home/docs/WEB-CARDS-REVIEW-3.csv": "529bfc6f18286377269da40d2f97d1d6700b6562c071d930c1914b3cdeab5d13",
         "system/agent-app/modules/taku-home/docs/WEB-CARDS-SPLIT-51.json": "a0e78e3b7833d4ba5e4d5d967f486a6a6611d7c64b21502ec2f36a3c2fd66fe2",
         "system/agent-app/modules/taku-home/docs/WEB-CARDS-SPLIT.json": "97326516b11da25f4ffaf38a1b70fe2ca19a34ab704915df21f99c47e96a5037",
         "system/agent-app/modules/taku-home/expo-module.config.json": "e5bdb5e9c2d16b7fe8a92b03ce15bb1089ce64cce49a3aa6ccf6469331f0382f",
