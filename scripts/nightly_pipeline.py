@@ -75,12 +75,15 @@ BUILD_ID_RE = re.compile(r"^\d{14}-[0-9a-f]{7}$")
 BUILD_NUMBER_RE = re.compile(r"^\d{14}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 KEY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+# Every host tool image/sign-release.py may run (its SIGNING_TOOLS, VERIFICATION_TOOLS, avbtool, aapt2).
 REQUIRED_OTA_HOST_TOOLS = (
     "sign_target_files_apks",
     "ota_from_target_files",
     "img_from_target_files",
     "apksigner",
     "check_ota_package_signature",
+    "unpack_bootimg",
+    "lz4",
     "avbtool",
     "aapt2",
 )
@@ -1895,6 +1898,22 @@ def publish_acp_downloads(r2: R2Client, stage: Path) -> None:
                 f"ACP object {key} does not match its pin (stored {stored[0]} bytes, SHA-256 {stored[1]}); delete it and rerun")
 
 
+def verify_delivered_recovery_images(recovery_images: list[dict[str, object]], signing_evidence: Path) -> None:
+    """Bind the recovery images delivered from the OTA payload to the signed images whose ramdisk
+    trust stores image/sign-release.py unpacked and verified (release-signing.json)."""
+    require(signing_evidence.is_file(), f"Missing release signing evidence: {signing_evidence}")
+    evidence = json.loads(signing_evidence.read_text(encoding="utf-8"))
+    verified = {str(record["file"]): str(record["sha256"])
+                for record in (evidence.get("recoveryRamdisks") or {}).get("images", [])}
+    delivered = {str(record["file"]): str(record["sha256"]) for record in recovery_images}
+    require("vendor_boot.img" in verified,
+            "Release signing evidence lacks the verified vendor_boot.img recovery trust store")
+    require("vendor_boot.img" in delivered, "Packaged recovery images lack vendor_boot.img")
+    for name in sorted(set(verified) & set(delivered)):
+        require(delivered[name] == verified[name],
+                f"Delivered {name} differs from the signed image whose recovery trust store was verified")
+
+
 def build_tokay_target(
     *,
     repo: Path,
@@ -2114,6 +2133,8 @@ def build_tokay_target(
                 network="none",
                 aosp_error_log=merged / "out/error.log",
             )
+            still_missing = [tool for tool in REQUIRED_OTA_HOST_TOOLS if not os.access(host_bin / tool, os.X_OK)]
+            require(not still_missing, "m otatools did not provide host tools: " + ", ".join(still_missing))
 
         # Ensure nightly-keys covers any newly introduced APEX modules without leaking key diagnostics.
         check_cmd = [
@@ -2221,6 +2242,8 @@ def build_tokay_target(
         verify_full_sha256=True,
         include_full_ota=False,
     )
+    verify_delivered_recovery_images(packaged["manifest"]["recoveryImages"],  # type: ignore[index]
+                                     signed_dir / "release-signing.json")
     src_recovery = Path(packaged["recoveryZipPath"])  # type: ignore[arg-type]
     recovery_out = target_work / recovery_filename
     src_recovery.replace(recovery_out)
