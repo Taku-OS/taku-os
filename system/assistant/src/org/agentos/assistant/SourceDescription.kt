@@ -80,6 +80,7 @@ internal class SourceDescription(
             .put("disclosure",disclosure).put("scoped",scoped).put("valueSchema",value).put("examples",examples).put("ttlMs",period)
             .put("argsSchema",JSONObject().put("type","object").put("properties",args).put("required",JSONArray(requiredArgs.toList())).put("additionalProperties",false))
             .put("modes",JSONArray(listOf(if (sensor == null) "watch" else "stream","read")))
+            .putOpt("display",SourceDisplay.of(id))
             .put("defaultHz",defaultHz).put("maxHz",if (sensor == null) 0 else 60)
     }
 

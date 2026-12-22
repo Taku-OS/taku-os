@@ -35,12 +35,13 @@ internal class LiveCards(
   /** For web cards, of each role: the author, and the one asked once when it has run out of rounds. */
   private val webBehaviors: () -> List<CardModel> = logicModels,
   private val webLayouts: () -> List<Pair<String,CardModel>> = { listOf("system" to layoutModel()) },
+  private val webParts: () -> PartsAuthor? = { null },
   private val replay: (String, String, JSONObject, FeedOrigin) -> Unit,
 ) {
   /** What became of a request, in words for whoever asked: the Live model relays them to the user. */
   @Volatile var listener: ((id: String, said: String) -> Unit)? = null
 
-  private val author by lazy { WebAuthor(repo.web,layoutModel,webBehaviors,scope,webLayouts) { id,text -> listener?.invoke(id,text) } }
+  private val author by lazy { WebAuthor(repo.web,layoutModel,webBehaviors,scope,webLayouts,webParts) { id,text -> listener?.invoke(id,text) } }
 
   fun panel(p: JSONObject,origin: FeedOrigin): JSONObject {
     val verb = p.getString("verb")
@@ -458,6 +459,21 @@ internal class LiveCards(
       }
     }
 
+    private var parts: Triple<String,List<AuthorRoute>,PartsAuthor>? = null
+
+    /** The author that works with prepared parts, when the setting names its two models and there is a key. */
+    @Synchronized private fun parts(app: Context): PartsAuthor? {
+      val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app) ?: return null
+      val routes = AuthorRoute.parse(org.agentos.agent.home.assistant.SystemTakuLive.webAuthors(app))
+      val choice = routes.firstOrNull { it.role == AuthorRoute.CHOICE } ?: return null
+      val words = routes.first { it.role == AuthorRoute.WORDS }
+      parts?.takeIf { it.first == key && it.second == listOf(choice,words) }?.let { return it.third }
+      val texts = HashMap<String,String>()
+      return PartsAuthor(OpenRouterDecisionModel(key,choice),{ schema -> OpenRouterCardModel(key,route=words,schema=schema) },FeedRepository.get(app).web.described) { name ->
+        synchronized(texts) { texts.getOrPut(name) { app.assets.open("parts/$name.js").bufferedReader().use { it.readText() } } }
+      }.also { parts = Triple(key,listOf(choice,words),it) }
+    }
+
     @Volatile private var instance: LiveCards? = null
 
     fun get(context: Context): LiveCards = instance ?: synchronized(this) {
@@ -472,6 +488,7 @@ internal class LiveCards(
           },
           layoutModel = { org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)?.let(::OpenRouterCardModel) ?: system },
           webBehaviors = { webAuthors(app,AuthorRoute.BEHAVIOR,system).map { it.second } },
+          webParts = { parts(app) },
           webLayouts = { webAuthors(app,AuthorRoute.LAYOUT,system) },
           logicModels = {
             val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)

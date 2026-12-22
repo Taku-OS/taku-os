@@ -38,12 +38,13 @@ internal class CardRun(val id: String) {
  * it stays on screen until the page of [revision], the card it became, shows itself.
  */
 internal class CardDraft {
-  data class Text(val round: Int, val text: String) {
+  /** [parts] says that a program put the text together from prepared parts, so what they start with can be shown. */
+  data class Text(val round: Int, val text: String, val parts: Boolean = false) {
     /** What a page that has read [seen] still has to be told, or null. */
     fun after(seen: Text?): JSONObject? {
       val from = if (seen?.round == round) seen.text.length else 0
       if (from >= text.length) return null
-      return JSONObject().put("event","draft").put("round",round).put("text",text.substring(from))
+      return JSONObject().put("event","draft").put("round",round).put("text",text.substring(from)).apply { if (parts) put("parts",true) }
     }
   }
 
@@ -54,5 +55,7 @@ internal class CardDraft {
   @Volatile var size: String? = null
 
   fun restart() = written.update { Text(it.round+1,"") }
+  /** All of the next round at once, from prepared parts. */
+  fun assemble(whole: String) = written.update { Text(it.round+1,whole,true) }
   fun append(chunk: String) = written.update { it.copy(text=it.text+chunk) }
 }

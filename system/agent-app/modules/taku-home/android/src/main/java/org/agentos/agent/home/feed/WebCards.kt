@@ -235,6 +235,8 @@ internal class WebCards(
     loadSources().let { items -> (0 until items.length()).map { items.getJSONObject(it) }.associateBy { it.getString("id") } }
   }
 
+  val described: Collection<JSONObject> get() = directory.values
+
   fun knows(source: String) = source in directory
 
   fun source(id: String) = directory[id] ?: throw FeedException("INVALID_CARD","此数据源尚不可用：$id",

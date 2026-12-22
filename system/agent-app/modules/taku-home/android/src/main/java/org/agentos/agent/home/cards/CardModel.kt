@@ -168,8 +168,8 @@ internal class OpenRouterCardModel(
     const val HELIUM = "google/gemini-helium"
     const val MODEL = "openai/gpt-oss-120b"
     private val HOSTS = listOf("Cerebras", "Groq")
-    private val JSON = "application/json".toMediaType()
-    private val CLIENT by lazy {
+    val JSON = "application/json".toMediaType()
+    val CLIENT by lazy {
       // All calls share one HTTP/2 connection. When the network goes away it stays open and swallows every later request,
       // because a call given up by its author says nothing about the connection. An unanswered ping closes it.
       OkHttpClient.Builder().pingInterval(2, TimeUnit.SECONDS).connectTimeout(5, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).callTimeout(30, TimeUnit.SECONDS).build()
@@ -185,7 +185,7 @@ internal class OpenRouterCardModel(
       }
     }
 
-    private suspend fun Call.await(): Response = suspendCancellableCoroutine { waiting ->
+    suspend fun Call.await(): Response = suspendCancellableCoroutine { waiting ->
       waiting.invokeOnCancellation { cancel() }
       enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
@@ -196,6 +196,22 @@ internal class OpenRouterCardModel(
           if (waiting.isActive) waiting.resume(response) else response.close()
         }
       })
+    }
+  }
+}
+
+/** A decision model through OpenRouter's Decisions API, with the same key. */
+internal class OpenRouterDecisionModel(private val key: String, private val route: AuthorRoute, private val client: OkHttpClient = OpenRouterCardModel.CLIENT) : DecisionModel {
+  override suspend fun decide(state: JSONObject, questions: JSONObject, stats: JSONObject): JSONObject {
+    val body = JSONObject().put("model",route.model).put("state",state).put("questions",questions)
+    route.provider?.let { body.put("provider",JSONObject().put("only",JSONArray().put(it))) }
+    val call = client.newCall(Request.Builder().url("https://openrouter.ai/api/v1/decisions").header("Authorization","Bearer $key").post(body.toString().toRequestBody(OpenRouterCardModel.JSON)).build())
+    return with(OpenRouterCardModel) { call.await() }.use { response ->
+      val text = withContext(Dispatchers.IO) { response.body?.string().orEmpty() }
+      if (!response.isSuccessful) throw IOException(OpenRouterCardModel.refusal(response.code,text))
+      val answer = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("the decision model answered something unreadable")
+      stats.put("model",route.model).put("provider",answer.opt("provider")).put("costUsd",answer.optJSONObject("usage")?.opt("cost"))
+      answer.optJSONObject("answers") ?: throw IOException("the decision model did not answer")
     }
   }
 }

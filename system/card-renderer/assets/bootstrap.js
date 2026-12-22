@@ -163,12 +163,14 @@
       if (main.dataset.size && main.dataset.size !== size) send({event:'chosen',size:size = main.dataset.size})
       // The one before stays until there is something of this one to see.
       if (!main.textContent.trim() && !main.querySelector('input,button,svg,taku-component')) return
+      document.documentElement.dataset.draft = m.parts ? 'parts' : ''
       const copy = main.cloneNode(true)
       for (const el of copy.querySelectorAll('*')) {
         if (foreign(el) || el.localName === 'template') el.remove()
         else for (const attr of [...el.attributes]) if (barred(el,attr)) el.removeAttributeNode(attr)
         // Nothing has been read yet, so whatever stands here is the author's.
-        if (el.localName === 'taku-component') el.removeAttribute('data')
+        // Prepared parts start with what a card starts with, never with a reading.
+        if (el.localName === 'taku-component') { if (!m.parts) el.removeAttribute('data') }
         else if (el.matches('output[data-field]')) el.textContent = ''
       }
       for (const attr of [...copy.attributes]) copy.removeAttributeNode(attr)

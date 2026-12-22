@@ -22,6 +22,8 @@ internal class WebAuthor(
   private val behaviors: () -> List<CardModel>,
   private val scope: CoroutineScope,
   private val layouts: () -> List<Pair<String,CardModel>> = { listOf("system" to fast()) },
+  /** Asked first when there is one. What it cannot make goes to [layouts]. */
+  private val parts: () -> PartsAuthor? = { null },
   private val notify: (String,String) -> Unit,
 ) {
   init { web.onReceipt = notify }
@@ -173,6 +175,49 @@ internal class WebAuthor(
 
     private fun mutation(doc: JSONObject) = JSONObject().put("id",id).put("placement",place).put("base",base).put("asked",prompt).put("card",doc)
 
+    /**
+     * The card out of prepared parts, or null when they are not what was asked for or do not come to a card. The parts are
+     * on screen as soon as they are chosen, before their words. Costs the HTML author nothing but the time until then.
+     */
+    private suspend fun assemble(): Candidate? {
+      if (old != null) return null
+      val author = parts() ?: return null
+      var stats = JSONObject()
+      try {
+        lateinit var chosen: Choices
+        timed("choice",stats) { chosen = author.choose(prompt,stats) }
+        val plan = author.Plan(prompt,chosen)
+        stats.put("chosen",plan.summary)
+        draft?.assemble(written(plan.document(null)))
+        result.put("partsMs",elapsed())
+        stats = JSONObject()
+        var words: JSONObject? = null
+        if (plan.wordy) timed("words",stats) { words = plan.words(stats) }
+        val doc = plan.document(words)
+        if (words != null) draft?.assemble(written(doc))
+        val generated = elapsed()
+        stats = calls.optJSONObject(calls.length()-1) ?: stats
+        val review = runInterruptible { web.call("feed/review",mutation(doc),create=true,author=receipt,origin=origin) }
+        return Candidate("parts",doc,review,generated,elapsed()-generated)
+      } catch (cancel: CancellationException) { throw cancel }
+      catch (error: Exception) {
+        currentCoroutineContext().ensureActive()
+        stats.put("rejectionCode",(error as? FeedException)?.code ?: error.javaClass.simpleName).put("rejectionReason",error.message)
+        android.util.Log.i("TakuLiveCards","parts "+receipt+" gave way: "+error.message)
+        return null
+      }
+    }
+
+    /** One call of the parts' author, with its own patience and an entry in the receipt. */
+    private suspend fun timed(stage: String, stats: JSONObject, call: suspend () -> Unit) {
+      val start = android.os.SystemClock.elapsedRealtime()
+      try { withTimeoutOrNull(PARTS_MS) { call(); true } ?: throw java.io.IOException("no answer in time") }
+      finally {
+        stats.put("stage",stage).put("elapsedMs",android.os.SystemClock.elapsedRealtime()-start)
+        synchronized(calls) { calls.put(stats) }
+      }
+    }
+
     suspend fun layout() {
       val previous = old?.getJSONObject("card")?.let { JSONObject(it.toString()) }?.apply {
         remove("script")
@@ -238,7 +283,7 @@ internal class WebAuthor(
         }
       }
       val winner = web.warmPreview().use {
-        write(layouts(),CardRun.Step.REPAIRING,"rounds","layoutResort") { (name,model),round -> attempt(name,model,round) }
+        assemble() ?: write(layouts(),CardRun.Step.REPAIRING,"rounds","layoutResort") { (name,model),round -> attempt(name,model,round) }
       }
       result.put("behaviorMs",winner.review.opt("behaviorMs"))
       result.put("winner",winner.name).put("layoutMs",winner.layoutMs).put("reviewMs",winner.reviewMs)
@@ -403,6 +448,8 @@ internal class WebAuthor(
     const val REPAIRS = 3
     const val UNREACHABLE_MS = 5_000L
     const val UNREACHABLE = "MODEL_UNAVAILABLE"
+    /** For each of the two calls of the parts' author. Slower ones took 1.5 s, and the HTML author still needs its time. */
+    const val PARTS_MS = 3_000L
     /** The gate looked at a file and did not take it. */
     val REFUSED = setOf("INVALID_CARD","CARD_OVERFLOW")
     /** Waits longer than [UNREACHABLE_MS] in one step before it is given up. */

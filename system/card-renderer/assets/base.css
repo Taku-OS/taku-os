@@ -1,7 +1,7 @@
 /* Cards with a size; the native card supplies their 12px padding. Reset and Surface defaults over the design system's tokens. In a layer, so document CSS always wins. */
 /* What an author is still writing is held back as a whole. The first layer wins among !important rules, and nothing can be added to one without a name, so no stylesheet of an author's undoes this. */
 @layer {
-  [data-draft] > body > main { opacity: .72 !important; transition: none !important; animation: none !important }
+  [data-draft=''] > body > main { opacity: .72 !important; transition: none !important; animation: none !important }
   [data-draft]::before, [data-draft]::after, [data-draft] > body::before, [data-draft] > body::after { content: none !important }
 }
 @layer taku {
@@ -64,7 +64,7 @@
   :is(button,summary,label):active { opacity: var(--taku-opacity-pressed) }
   /* In a draft a component keeps the room of its design and shows nothing. */
   [data-draft] main { user-select: none }
-  [data-draft] taku-component { width: var(--component-width); height: var(--component-height); min-height: var(--taku-size-button-default); border-radius: var(--taku-radius-medium-elements); background: var(--taku-fills-control-background) }
+  [data-draft=''] taku-component { width: var(--component-width); height: var(--component-height); min-height: var(--taku-size-button-default); border-radius: var(--taku-radius-medium-elements); background: var(--taku-fills-control-background) }
   :disabled { opacity: var(--taku-opacity-disabled) }
   :focus-visible { outline: 2px solid var(--taku-accents-brand); outline-offset: 2px }
 }
