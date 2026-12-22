@@ -1,0 +1,85 @@
+package org.agentos.agent.home.rig
+
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import androidx.test.platform.app.InstrumentationRegistry
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+/** Run only against the paired release in an isolated AVD with web mode on.
+ * The shell talks to the installed provider, including its signed renderer. */
+class WebAdmissionTest {
+  private fun call(method: String, p: JSONObject): JSONObject {
+    assumeTrue(Build.HARDWARE in setOf("ranchu","goldfish") || Build.MODEL.contains("sdk"))
+    val io = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommandRw("sh")
+    val arg = p.toString().replace("'","'\\''")
+    ParcelFileDescriptor.AutoCloseOutputStream(io[1]).bufferedWriter().use {
+      it.write("content call --uri content://org.agentos.agent.home-feed --method feed/$method --arg '$arg'\n")
+    }
+    val raw = ParcelFileDescriptor.AutoCloseInputStream(io[0]).bufferedReader().use { it.readText() }
+    return JSONObject(raw.substringAfter("result=").trim().dropLast(1))
+  }
+
+  private fun doc(html: String) = JSONObject().put("format","taku-web-1").put("title","Test")
+    .put("html",html).put("initial",JSONObject()).put("actions",JSONObject()).put("needs",JSONObject()).put("unmet",JSONArray())
+  private fun args(card: JSONObject) = JSONObject().put("card",card)
+  private fun review(card: JSONObject) = call("review",args(card))
+  private fun reject(card: JSONObject, reason: String) {
+    val result = review(card)
+    assertFalse(result.toString(),result.getBoolean("ok"))
+    assertTrue(result.toString(),result.getString("message").contains(reason))
+  }
+  private val button = "<button name=go>Go</button>"
+  private val output = "<output id=total>0</output>"
+  private fun counter(html: String = button+output, label: String = "Go") = doc(html).apply {
+    getJSONObject("actions").put("go",JSONObject().put("capability","script").put("label",label))
+  }
+  private fun data(code: String, html: String = "<p>Read</p>") = doc(html).apply {
+    getJSONObject("needs").put("x",JSONObject().put("source","device.battery"))
+    put("presentation","export default function render({x},root){$code}")
+  }
+
+  @Test fun gate() {
+    assertTrue(review(doc("<h2>OK</h2>")).getBoolean("ok"))
+    reject(doc("<script>bad()</script>"),"布局")
+    reject(doc("<article></article>"),"卡片内容为空")
+    reject(doc("<p>X</p>").put("regions",JSONObject("""{"a":{"kind":"workspace","workspaceId":"1"}}""")),"缺少原生区域")
+    reject(doc("<input>"),"控件缺少")
+    reject(counter(output),"操作与按钮")
+    reject(doc("<div style='width:900px'>Wide</div>"),"超出")
+    reject(data("","<output name=x data-field=/bad>…</output>"),"标量读数")
+    reject(data("root.textContent='static'"),"没有可见变化")
+    reject(data("root.textContent=String(x.value?.percent??19)"),"仍显示读数")
+    reject(data("if(x.value)root.textContent=String(x.value.percent)"),"没有清除旧值")
+    reject(data("if(!x.value)root.firstChild.textContent='78'","<output name=x data-field=/percent>…</output>"),"没有清除读数")
+    reject(data("throw Error()"),"展示模块")
+    reject(counter().put("script","export default function attach(){}"),"操作未连接")
+    val attach = "export default function attach(t){t.actions.on('go',()=>{});"
+    reject(counter().put("script",attach+"document.querySelector('button').textContent='x'}"),"按钮文字")
+    reject(counter().put("script",attach+"document.body.querySelector('main').append(document.createElement('p'))}"),"原有结构")
+    reject(counter().put("script","throw Error()"),"行为模块")
+    assertTrue(review(data("","<output name=x data-field=/percent>…</output><output name=x data-field=/charging>…</output>")).getBoolean("ok"))
+  }
+
+  @Test fun reuseChecksTargetsAndActuallyPresses() {
+    fun probe(selector: String, expect: Boolean) {
+      val code = "export default function attach(t){t.actions.on('go',()=>{document.querySelector('$selector').textContent='1'})}"
+      val saved = call("write",args(counter().put("script",code))).getJSONObject("result")
+      val id = saved.getString("id")
+      try {
+        fun reused(html: String): Boolean {
+          val p = args(counter(html,"Now")).put("id",id).put("base",saved.getString("revision"))
+          return call("review",p).getJSONObject("result").getBoolean("reused")
+        }
+        assertEquals(expect,reused(output+"<button name=go>Now</button>"))
+        assertFalse(reused(button+output.replace("total","other")))
+        assertFalse(reused(button))
+      } finally { call("remove",JSONObject().put("id",id)) }
+    }
+    probe("#total",true)
+    probe("#missing",false)
+  }
+}

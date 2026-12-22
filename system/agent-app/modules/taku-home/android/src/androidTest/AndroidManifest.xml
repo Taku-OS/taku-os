@@ -13,5 +13,14 @@
     <!-- This APK carries the whole library, but must not become the phone's Home app. -->
     <activity android:name="org.agentos.agent.home.HomeActivity" tools:node="remove" />
     <receiver android:name="org.agentos.agent.home.HomeRoleReceiver" tools:node="remove" />
+    <!-- The installed Home owns the authorities exercised by the rig. -->
+    <provider android:name="org.agentos.agent.home.menuscan.MenuCaptureProvider" tools:node="remove" />
+    <provider android:name="org.agentos.agent.home.steward.RelayPreviewProvider" tools:node="remove" />
+    <provider android:name="org.agentos.agent.home.steward.StewardMediaProvider" tools:node="remove" />
+    <provider android:name="org.agentos.agent.home.feed.HomeFeedProvider" tools:node="remove" />
+    <provider android:name="org.agentos.agent.home.apps.HomeLayoutProvider" tools:node="remove" />
+    <provider android:name="org.agentos.agent.home.assistant.HomeAssistantProvider" tools:node="remove" />
+    <provider android:name="org.agentos.agent.home.onboarding.OnboardingProvider" tools:node="remove" />
+    <provider android:name="org.agentos.agent.home.panels.PanelNavigationProvider" tools:node="remove" />
   </application>
 </manifest>
