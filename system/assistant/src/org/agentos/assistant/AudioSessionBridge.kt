@@ -193,7 +193,11 @@ internal class AudioSessionBridge private constructor(private val context: Conte
     }
 
     @Throws(Exception::class)
-    fun capabilities(): JSONObject = call("audio.capabilities", JSONObject()).put("fileInput", false)
+    /** The engine's capabilities; [query] may name a `purpose` and `language` (Settings › Voice › Audio status). */
+    fun capabilities(query: JSONObject = JSONObject()): JSONObject = call("audio.capabilities", JSONObject().apply {
+            query.optString("purpose").takeIf { it in CAPABILITY_PURPOSES }?.let { put("purpose", it) }
+            query.optString("language").takeIf { it in CAPABILITY_LANGUAGES }?.let { put("language", it) }
+        }).put("fileInput", false)
         .put("engineRecordingExport", false).put("sessionPauseMode", "finish-and-reopen")
         .put("savedRecording", "assistant-microphone-capture")
 
@@ -670,6 +674,8 @@ internal class AudioSessionBridge private constructor(private val context: Conte
     }
 
     companion object {
+        private val CAPABILITY_PURPOSES = setOf("DICTATION", "SPEAK", "MEDIA_TRANSLATE", "CALL_TRANSLATE")
+        private val CAPABILITY_LANGUAGES = setOf("zh-CN", "en-US", "ja-JP", "ko-KR")
         private var instance: AudioSessionBridge? = null
 
         /** Only the engine's own idle wake listener will yield. Other dictation uses the same source. */

@@ -109,7 +109,7 @@ Cropping is local and free: it decodes the attached photo, cuts the box, and sav
 - `OUTCOME_UNKNOWN`: A paid request was transmitted and failed with a timeout, dropped socket, or 5xx before a clear reply arrived. **Never auto-retry `/rodin`.** Call `taku_service.list_receipts` with `request_id` (or report the `requestId`) and tell the user to verify credit usage before trying again.
 - `PAID_SAVE_FAILED`: A paid request succeeded upstream (HTTP 2xx) and charged credits, but reading or saving the response locally failed. **Never resubmit the paid request.** Check `taku_service.list_receipts` and report the `requestId`.
 - `REQUEST_CONFLICT`: The gateway reported an HTTP 409 idempotency conflict for an existing or in-flight `requestId`; do not resubmit unchanged. (`CONFLICT` is a non-idempotency business HTTP 409, such as an upstream asset not yet ready.)
-- `SIGN_IN_REQUIRED`: Ask the user to sign in to their Taku account in Taku AI settings.
+- `SIGN_IN_REQUIRED`: Ask the user to sign in to their Taku account in Settings (Taku Agent sidebar → gear).
 - `INSUFFICIENT_CREDITS`: The account does not have enough Taku credits for this call. Do not retry.
 - `STALE_CONFIRMATION`: Attached files, parameters, or signed-in Taku account changed while the confirmation card waited; ask the user to confirm again.
 - `TOO_LARGE_TO_CONFIRM`: The paying account and request parameters exceed the native confirmation card's full-display limit (22 detail fields × 500 chars); shorten the prompt/parameters and retry.

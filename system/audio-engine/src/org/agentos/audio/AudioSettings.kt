@@ -67,6 +67,10 @@ internal data class AudioSettingsSnapshot(
                     .put("masked", live.moss.masked ?: JSONObject.NULL).put("error", live.moss.error?.name ?: JSONObject.NULL)))
             .put("wake", JSONObject().put("enabled", wake.enabled).put("allowWhenLocked", wake.allowWhenLocked)
                 .put("state", wake.state).put("blockedReason", wake.blockedReason ?: JSONObject.NULL))
+            // The on-phone reading voices, so a settings page can offer them for each `reading` language.
+            .put("localVoices", JSONArray().apply {
+                for (voice in VoiceCatalog.voices) put(JSONObject().put("id", voice.id).put("language", voice.language).put("label", voice.label))
+            })
     }
 }
 

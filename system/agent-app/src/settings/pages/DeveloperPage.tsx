@@ -1,0 +1,82 @@
+import React, {useState} from 'react';
+import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
+import {confirm, failureText, NotedGroup, Page, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
+import {useGatewayRead} from '../hooks';
+import {CODEX, boundGroup, compatible, groupName, membersLine, type Connection, type RuntimeList} from '../model';
+
+type Jev = {enabled: boolean; selected: string; models: {id: string; name: string}[]};
+type Receipt = {undo?: Record<string, unknown>};
+
+/**
+ * Developer: model routing and the Magpie gateway, Jev, ACP runtime bridges and the Codex runtime's
+ * plugins, MCP and skills. Technical names stay as they are here.
+ */
+export function DeveloperPage() {
+  const {t, call, push, route, toast, system, refreshSystem} = useSettings();
+  const overlay = useOverlay();
+  const {busy, run} = useOperation();
+  const [jevSheet, setJevSheet] = useState(false);
+  const connection = useGatewayRead<Connection>('manageSystemAi', {operation: 'readConnection'});
+  const jev = useGatewayRead<Jev>('manageSystemAi', {operation: 'readJev'});
+  const runtimes = useGatewayRead<RuntimeList>('runtime/list');
+  if (!system) return null;
+
+  const jevGroup = boundGroup(system, 'jev');
+  const bridges = (runtimes.value?.runtimes ?? []).filter(runtime => runtime.id !== CODEX);
+  const gatewayStatus = connection.value
+    ? {tone: connection.value.running ? 'active' as const : 'error' as const,
+      label: `Magpie ${connection.value.version || ''} · ${connection.value.running ? t('gatewayReady') : t('gatewayUnavailable')}`.replace('  ', ' ')}
+    : connection.failed ? {tone: 'error' as const, label: t('gatewayUnavailable')} : undefined;
+  const testJev = () => confirm(overlay, t, {
+    title: t('testJevTitle'), message: t('testJevBody'), confirmLabel: t('confirm'),
+    onConfirm: () => void run(async () => {
+      await call('manageSystemAi', {operation: 'testJev'});
+      toast(t('testJevPassed'));
+    }, () => t('testJevFailed')),
+  });
+
+  return <Page title={t('developer')}>
+    <ListGroup title={t('groupModelRouting')}>
+      <ListRow type="external" label={t('magpieProviders')} note={t('magpieProvidersNote')}
+        onPress={() => void run(async () => { await call('openMagpieManagement'); }, problem => failureText(problem, t))} />
+      <ListRow type="info" label={t('gateway')} status={gatewayStatus} />
+      <ListRow label={t('advancedRouting')} value={String(system.groups.length)} onPress={() => push({name: 'routing'})} />
+    </ListGroup>
+    <ListGroup title={t('groupJev')}>
+      {jev.value ? <ListRow type="toggle" label={t('enableJev')} note={t('enableJevNote')} selected={jev.value.enabled} disabled={busy}
+        onValueChange={enabled => void run(async () => {
+          await call('manageSystemAi', {operation: 'setJev', enabled});
+          await jev.read();
+          refreshSystem();
+        })} /> : <SkeletonRow note />}
+      <ListRow label={t('jevModel')} value={jevGroup ? groupName(jevGroup, t) : t('noModelGroup')} disabled={busy || !jev.value?.enabled}
+        onPress={() => setJevSheet(true)} />
+      <ListRow type="action" label={t('testJev')} disabled={busy || !jev.value?.enabled} onPress={testJev} />
+    </ListGroup>
+    <ListGroup title={t('groupCustomRuntimes')}>
+      {runtimes.value ? bridges.map(runtime => <ListRow key={runtime.id} label={runtime.name || runtime.id}
+        note={runtime.endpoint ? t('bridgeNote', {transport: runtime.transport || 'acp', endpoint: runtime.endpoint}) : runtime.id}
+        status={runtime.id === runtimes.value?.active ? {tone: 'active', label: t('on')} : undefined}
+        onPress={() => push({name: 'bridge', params: {id: runtime.id}})} />) : <SkeletonRow note />}
+      <ListRow type="action" label={t('addBridge')} onPress={() => push({name: 'bridge', params: {}})} />
+    </ListGroup>
+    <NotedGroup title={t('groupExtensions')} note={t('extensionsNote')}>
+      <ListRow label={t('codexPlugins')} onPress={() => route('/assistant-management?section=codex-plugins')} />
+      <ListRow label={t('mcp')} onPress={() => route('/assistant-management?section=mcp')} />
+      <ListRow label={t('skills')} onPress={() => route('/assistant-management?section=skills')} />
+    </NotedGroup>
+    <SelectSheet visible={jevSheet} title={t('jevModel')} empty={t('noCompatibleGroups')} onClose={() => setJevSheet(false)}
+      options={system.groups.filter(group => compatible('jev', group, system.models)).map(group => ({
+        key: group.id, label: groupName(group, t), note: membersLine(group, system.models, t), selected: jevGroup?.id === group.id,
+        onSelect: () => void run(async () => {
+          const result = await call<Receipt>('bindSystemAi', {scene: 'jev', group: group.id});
+          refreshSystem();
+          const receipt = result.undo;
+          toast(t('updated'), 'success', receipt ? {label: t('undo'), onPress: () => void run(async () => {
+            await call('restoreSystemAi', {undo: receipt});
+            refreshSystem();
+          })} : undefined);
+        }),
+      }))} />
+  </Page>;
+}

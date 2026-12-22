@@ -62,8 +62,9 @@ def prepare(tools, env, apk_dir=None):
     audio_apk = audio / 'out/TakuAudioEngine.apk'
     run(tools / 'apksigner', 'verify', audio_apk, env=env)
     badging = run(tools / 'aapt2', 'dump', 'badging', audio_apk, env=env)
-    if "package: name='org.agentos.audio'" not in badging or "launchable-activity: name='org.agentos.audio.AudioHomeActivity'" not in badging:
-        raise ValueError('Taku Audio APK is missing the expected application entry')
+    # Taku Audio has no launcher entry; its settings are Settings › Voice in Taku Agent.
+    if "package: name='org.agentos.audio'" not in badging or "launchable-activity:" in badging:
+        raise ValueError('Taku Audio APK is not the expected package')
     subprocess.run(['bash', 'system/desktop-widgets/build.sh'], cwd=ROOT, env=env, check=True)
     return destination, records
 

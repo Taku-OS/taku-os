@@ -50,6 +50,12 @@ internal data class PanelTarget(val panelId: String, val sourceVersion: Long, va
 /** No execution or credentials live in this client; the system gateway owns all decisions. */
 class TakuAgentModule : Module() {
   companion object {
+    /**
+     * Gateway calls a [SecretFieldView]'s text may be sent with: saved keys, sign-in codes and
+     * passwords, and an agent runtime's API key, sign-in code or bridge token (Settings).
+     */
+    val SECRET_ACTIONS = setOf("accounts/saveKey", "accounts/agyCode", "manageAssistant", "takuAccountLogin",
+      "runtime/account/save", "runtime/account/auth", "runtime/configure")
 
     /**
      * Standard Android extras the exported conversation Activity accepts. A Panel target is
@@ -251,7 +257,11 @@ class TakuAgentModule : Module() {
     content.addView(observer, ViewGroup.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT))
   }
 
+  private val BACKDROP_FLAGS = WindowManager.LayoutParams.FLAG_BLUR_BEHIND or WindowManager.LayoutParams.FLAG_DIM_BEHIND
+
   private class Backdrop(val sigmaDp: Double, val tint: Int, val fallback: Int) {
+    var originalFlags = 0
+    var originalDim = 0f
     var listener: Consumer<Boolean>? = null
     /** Where [listener] is registered; unregistering must not depend on the current activity. */
     var windowManager: android.view.WindowManager? = null
@@ -261,7 +271,12 @@ class TakuAgentModule : Module() {
   private fun releaseBackdrop(previous: Backdrop?) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       previous?.listener?.let { listener -> previous.windowManager?.removeCrossWindowBlurEnabledListener(listener) }
-      previous?.activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+      previous?.activity?.window?.let { window ->
+        window.attributes = window.attributes.apply {
+          flags = (flags and BACKDROP_FLAGS.inv()) or previous.originalFlags
+          dimAmount = previous.originalDim
+        }
+      }
     }
     previous?.activity?.window?.setBackgroundDrawableResource(R.color.taku_conversation_background)
     previous?.listener = null
@@ -305,7 +320,11 @@ class TakuAgentModule : Module() {
     // The blur belongs behind the task. A window background blur samples black during
     // task-only capture and bakes opaque grey into the saved light snapshot (#308).
     window.attributes = window.attributes.apply {
-      flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+      next.originalFlags = flags and BACKDROP_FLAGS
+      next.originalDim = dimAmount
+      // On Android 17 a zero-alpha task dim layer may be culled even with a blur radius.
+      flags = flags or BACKDROP_FLAGS
+      dimAmount = 0.01f
       blurBehindRadius = radius
     }
     val listener = Consumer<Boolean> { enabled ->
@@ -797,7 +816,7 @@ class TakuAgentModule : Module() {
      * The field is emptied once the gateway accepts it.
      */
     AsyncFunction("submitSecret") { fieldId: String, action: String, params: String, promise: Promise ->
-      if (action != "accounts/saveKey" && action != "accounts/agyCode" && action != "manageAssistant" && action != "takuAccountLogin") {
+      if (action !in SECRET_ACTIONS) {
         promise.reject("INVALID_ARGUMENT", "Unsupported secret action", null); return@AsyncFunction
       }
       submitCredential(action, params, listOf(fieldId), promise) { SecretFields.bytes(fieldId) }
@@ -819,6 +838,50 @@ class TakuAgentModule : Module() {
         }
         secrets.toString().toByteArray(Charsets.UTF_8)
       }
+    }.runOnQueue(Queues.MAIN)
+
+    // Settings › Voice and Keyboard: the settings owners Agents use too (DeviceSettingsBridge).
+    AsyncFunction("deviceSettings") { target: String, arg: String ->
+      val context = appContext.reactContext ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.call(context, target, arg)
+    }.runOnQueue(appContext.backgroundCoroutineScope)
+
+    AsyncFunction("deviceSettingsKey") { fieldId: String, action: String, promise: Promise ->
+      val context = appContext.reactContext
+      if (context == null) { promise.reject("NATIVE_UNAVAILABLE", "Agent UI is not ready", null); return@AsyncFunction }
+      if (action !in DeviceSettingsBridge.SECRET_ACTIONS) { promise.reject("INVALID_ARGUMENT", "Unsupported key action", null); return@AsyncFunction }
+      val bytes = try { SecretFields.bytes(fieldId) } catch (error: IOException) {
+        promise.reject(error.message ?: "SECRET_FIELD_UNAVAILABLE", "Secret field is unavailable", null); return@AsyncFunction
+      }
+      appContext.backgroundCoroutineScope.launch {
+        try {
+          val envelope = DeviceSettingsBridge.callWithKey(context, action, bytes)
+          if (JSONObject(envelope).optBoolean("ok")) mainHandler.post { SecretFields.clear(fieldId) }
+          promise.resolve(envelope)
+        } catch (error: Exception) {
+          val code = error.message?.takeIf { Regex("[A-Z][A-Z_]{2,80}").matches(it) } ?: "CONFIG_UNAVAILABLE"
+          promise.reject(code, "Could not save the key", null)
+        }
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    Function("voicePermissions") {
+      appContext.reactContext?.let { DeviceSettingsBridge.voicePermissions(it) } ?: mapOf("microphone" to false, "notifications" to false)
+    }
+
+    AsyncFunction("requestVoicePermissions") { wake: Boolean ->
+      val activity = appContext.currentActivity ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.requestVoicePermissions(activity, wake)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("ensureWake") {
+      val activity = appContext.currentActivity ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.ensureWake(activity)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("openDevicePage") { page: String ->
+      val activity = appContext.currentActivity ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.openPage(activity, page)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("clearSecret") { fieldId: String ->

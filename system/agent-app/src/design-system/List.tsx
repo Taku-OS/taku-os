@@ -66,29 +66,41 @@ export interface ListRowProps {
   value?: string;
   /** Toggle: on or off. Select: whether this row is the selected one. */
   selected?: boolean;
+  /** Toggle rows with [onValueChange] too: the row opens its detail here and only the switch flips. */
   onPress?: () => void;
-  /** Toggle rows: called with the new value; the whole row takes the tap. */
+  /** Toggle rows: called with the new value; the whole row takes the tap unless [onPress] is set as well. */
   onValueChange?: (value: boolean) => void;
   /** Secret rows: reveal or hide the value (a tap anywhere on the row). */
   onReveal?: () => void;
   revealed?: boolean;
   disabled?: boolean;
+  /** A connection or availability status shown before the trailing content (nav, info, external). */
+  status?: {tone: StatusTone; label: string};
+  /** A navigation row that opens the download confirmation or progress page. */
+  download?: boolean;
+  /** Notes that report a problem read in the destructive color. */
+  noteTone?: 'secondary' | 'destructive';
 }
 
 /** One settings row: label (and note) on the left, the type's trailing content on the right. */
-export function ListRow({type = 'nav', label, note, value, selected = false, onPress, onValueChange, onReveal, revealed = false, disabled = false}: ListRowProps) {
+export function ListRow({type = 'nav', label, note, value, selected = false, onPress, onValueChange, onReveal, revealed = false, disabled = false,
+  status, download, noteTone = 'secondary'}: ListRowProps) {
   const {colors} = useTakuTheme();
-  // The whole row takes the tap: a toggle flips, a secret reveals or hides its value.
-  const press = type === 'toggle' ? () => onValueChange?.(!selected) : type === 'secret' ? onReveal ?? onPress : onPress;
+  // The whole row takes the tap: a toggle flips, a secret reveals or hides its value. A toggle row that also
+  // opens a detail page splits: the row opens it, and the switch takes its own tap.
+  const split = type === 'toggle' && !!onPress && !!onValueChange;
+  const press = split ? onPress : type === 'toggle' ? () => onValueChange?.(!selected) : type === 'secret' ? onReveal ?? onPress : onPress;
+  const badge = status ? <StatusIndicator tone={status.tone} label={status.label} /> : null;
   const trailing = (() => {
     switch (type) {
       case 'nav':
-        return <>{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1}>{value}</TakuText> : null}
-          <TakuIcon name="chevronRight" size={size.listRow.navIcon} color={colors.icons.secondary} /></>;
+        return <>{badge}{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1} style={{flexShrink: 1}}>{value}</TakuText> : null}
+          <TakuIcon name={download ? 'arrowDown' : 'chevronRight'} size={download ? size.listRow.selectIcon : size.listRow.navIcon} color={colors.icons.secondary} /></>;
       case 'info':
-        return value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1}>{value}</TakuText> : null;
+        return badge || value ? <>{badge}{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1} style={{flexShrink: 1}}>{value}</TakuText> : null}</> : null;
       case 'toggle':
-        return <View pointerEvents="none"><Toggle value={selected} size="medium" /></View>;
+        return split ? <Toggle value={selected} size="medium" disabled={disabled} accessibilityLabel={label} onValueChange={onValueChange} />
+          : <View pointerEvents="none"><Toggle value={selected} size="medium" /></View>;
       case 'select':
         return <View style={{width: size.listRow.selectIcon, height: size.listRow.selectIcon}}>
           {selected ? <TakuIcon name="check" size={size.listRow.selectIcon} color={colors.icons.primary} /> : null}</View>;
@@ -96,24 +108,25 @@ export function ListRow({type = 'nav', label, note, value, selected = false, onP
         return <>{value ? <TakuText variant="body/16-24" color="tertiary" numberOfLines={1}>{value}</TakuText> : null}
           <TakuIcon name={revealed ? 'eyeOn' : 'eyeOff'} size={size.listRow.selectIcon} color={colors.icons.tertiary} /></>;
       case 'external':
-        return <TakuIcon name="arrowTopRight" size={size.listRow.navIcon} color={colors.icons.primary} />;
+        return <>{badge}{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1} style={{flexShrink: 1}}>{value}</TakuText> : null}
+          <TakuIcon name="arrowTopRight" size={size.listRow.navIcon} color={colors.icons.primary} /></>;
       default:
         return null;
     }
   })();
-  const role = type === 'toggle' ? 'switch' : type === 'select' ? 'radio' : type === 'external' ? 'link' : type === 'info' ? 'text' : 'button';
+  const role = split ? 'button' : type === 'toggle' ? 'switch' : type === 'select' ? 'radio' : type === 'external' ? 'link' : type === 'info' ? 'text' : 'button';
   return (
     <Pressable onPress={press} disabled={disabled || !press} accessibilityRole={role}
-      accessibilityState={{disabled, ...(type === 'toggle' ? {checked: selected} : type === 'select' ? {selected} : {})}}
+      accessibilityState={{disabled, ...(type === 'toggle' && !split ? {checked: selected} : type === 'select' ? {selected} : {})}}
       accessibilityValue={value && (type !== 'secret' || revealed) ? {text: value} : undefined}
       accessibilityHint={type === 'secret' ? (revealed ? 'Hides the value' : 'Shows the value') : undefined}
       style={({pressed}) => ({minHeight: size.listRow.minHeight, paddingVertical: space.standard, flexDirection: 'row',
         alignItems: 'center', gap: space.regular, opacity: disabled ? opacity.disabled : pressed && press ? opacity.pressed : 1})}>
       <View style={{flex: 1, gap: space.tight, justifyContent: 'center'}}>
         <TakuText variant="body/16-24" color={type === 'destructive' ? 'destructive' : 'primary'}>{label}</TakuText>
-        {note ? <TakuText variant="caption/12-compact" color="secondary">{note}</TakuText> : null}
+        {note ? <TakuText variant="caption/12-compact" color={noteTone}>{note}</TakuText> : null}
       </View>
-      {trailing ? <View style={{flexDirection: 'row', alignItems: 'center', gap: space.tight, minHeight: 24}}>{trailing}</View> : null}
+      {trailing ? <View style={{flexDirection: 'row', alignItems: 'center', gap: space.small, minHeight: 24, flexShrink: 1, maxWidth: '60%'}}>{trailing}</View> : null}
     </Pressable>
   );
 }

@@ -28,6 +28,8 @@ export interface WorkspacePolicy {
   allowBackground: boolean;
   maxActiveScreens: number;
   blockedPackages: string[];
+  /** Jev may close background screens it decides are finished. */
+  jevCloseEnabled?: boolean;
 }
 
 export interface WorkspaceCatalog {

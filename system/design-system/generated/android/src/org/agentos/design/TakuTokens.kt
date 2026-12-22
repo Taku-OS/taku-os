@@ -86,6 +86,12 @@ class TakuColors internal constructor(
     @JvmField val glassSurface: Int,
     @JvmField val glassRim: Int,
     @JvmField val glassHighlight: Int,
+    @JvmField val glassFloatingControlSurface: Int,
+    @JvmField val glassFloatingControlTintStart: Int,
+    @JvmField val glassFloatingControlTintEnd: Int,
+    @JvmField val glassFloatingControlRimStart: Int,
+    @JvmField val glassFloatingControlRimEnd: Int,
+    @JvmField val glassFloatingControlInnerEdge: Int,
 ) {
     companion object {
         @JvmField val LIGHT = TakuColors(
@@ -170,6 +176,12 @@ class TakuColors internal constructor(
             0x26FFFFFF,
             0x66FFFFFF,
             0xA3FFFFFF.toInt(),
+            0x26FFFFFF,
+            0x0D000000,
+            0x03000000,
+            0xFFFFFFFF.toInt(),
+            0xE6FFFFFF.toInt(),
+            0x0F000000,
         )
         @JvmField val DARK = TakuColors(
             0xFFE3E3E3.toInt(),
@@ -253,6 +265,12 @@ class TakuColors internal constructor(
             0x26000000,
             0x29FFFFFF,
             0x3DFFFFFF,
+            0x7A202020,
+            0x03FFFFFF,
+            0x0EFFFFFF,
+            0x52FFFFFF,
+            0x36FFFFFF,
+            0x00000000,
         )
     }
 }
@@ -451,6 +469,8 @@ object TakuGlass {
     const val RIM_WIDTH: Float = 1f
     const val LIGHT_INTENSITY: Float = 0.8f
     const val LIGHT_ANGLE: Float = -45f
+    const val FLOATING_CONTROL_RIM_WIDTH: Float = 0.6f
+    const val FLOATING_CONTROL_RIM_FADE: Float = 0.28f
 }
 
 /** One text style: the bundled font resource, size and line height in sp, tracking in em. */

@@ -187,7 +187,6 @@ internal class WakeController(private val context: Context, private val host: Ho
         status = next
         Log.i("AudioWake", "state=${next.state} reason=${next.blockedReason ?: "none"}")
         host.wakeStatus(next)
-        WakeRuntime.changed()
     }
 
     private fun startListener() {
@@ -268,18 +267,7 @@ internal object WakeRuntime {
     const val ACTION_RESUME = "org.agentos.audio.action.WAKE_RESUME"
     const val ACTION_STOP = "org.agentos.audio.action.WAKE_STOP"
 
-    // The provider, notification controls and activity run in the same process. Invalidate only:
-    // the page reads a fresh snapshot from the Broker and the controller through AudioSettings.
-    private val observers = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
-    fun observe(observer: () -> Unit) { observers.add(observer) }
-    fun unobserve(observer: () -> Unit) { observers.remove(observer) }
-    fun changed() { observers.forEach { it() } }
-
     @Volatile var controller: WakeController? = null
-        set(value) {
-            field = value
-            if (value == null) changed()
-        }
 
     fun store(context: Context): WakeStore = WakeStore.get(context)
 
@@ -323,14 +311,12 @@ internal object WakeRuntime {
         }
         Log.i("AudioWake", "control=$mode")
         controller?.controlChanged()
-        changed()
     }
 
     /** `configureWake` was saved: turning it on clears Stop and Pause; the controller follows the new setting. */
     fun configured(context: Context, enabled: Boolean?, setting: WakeSetting?) {
         if (enabled == true) store(context).enable()
         setting?.let { controller?.settings(it) }
-        changed()
     }
 
     /**

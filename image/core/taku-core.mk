@@ -34,7 +34,6 @@ _taku_core_packages := \
     TakuSurf \
     TakuSurfBrowserOverlay \
     TakuVault \
-    TakuAi \
     TakuActionRecorder \
     TakuMemory \
     TakuInputMethod \

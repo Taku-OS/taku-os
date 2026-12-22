@@ -326,7 +326,6 @@ public final class AgentGatewayProtocolTest {
             rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request(action, "{}"));
             rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request(action,
                     new JSONObject().put("package", figurine).put("claim", true).toString()));
-            check(!AgentGatewayProtocol.TAKU_AI_ACTIONS.contains(action));
         }
         // Home asks where the island stands with the figurine, and may claim it with a boolean, nothing else.
         check(AgentGatewayProtocol.request("figurine/island", new JSONObject().put("package", figurine).toString()).getString("package").equals(figurine));
@@ -337,7 +336,6 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("UNSUPPORTED_PARAMETER", () -> AgentGatewayProtocol.request("figurine/island",
                 new JSONObject().put("package", figurine).put("claim", true).put("owner", "thread-1").toString()));
         rejectsWithCode("INVALID_FIGURINE_PACKAGE", () -> AgentGatewayProtocol.request("figurine/island", "{\"claim\":true}"));
-        check(!AgentGatewayProtocol.TAKU_AI_ACTIONS.contains("figurine/island"));
         // nativeFigurineDelivery: ready only when the chat passes the client rules and declares the figurine receipt.
         JSONObject delivered = AgentGatewayProtocol.figurineDelivery(null, "taku-menu-app\n taku-figurine-app ", null);
         check(delivered.similar(new JSONObject().put("ready", true).put("contractVersion", 1)

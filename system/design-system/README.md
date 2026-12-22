@@ -35,7 +35,10 @@ Components: `Button`, `IconButton`, `FloatingControl`, `Toggle`, `TextField`, `S
 `ListGroup`, `ListRow` (nav, info, toggle, select, secret, action, destructive, external), `Divider`,
 `StatusIndicator`, `MenuItem`, `PopupMenu`, `Toast`, `Dialog`, `BottomSheet`, `Scrim`,
 `GlassSurface`, `FrostedSurface`, `SmoothSurface`, `SmoothShape`, `WindowBlur`, `Header`,
-`GestureIndicator`, `TakuText`, `TakuIcon`. Tokens: `colors.light|dark`, `text`, `space`, `radius`,
+`GestureIndicator`, `TakuText`, `TakuIcon`, and for settings `AccountCard` (Figma Mobile / Account), `Meter`
+(a usage bar), `SkeletonRow` (a loading row as tall as the row it stands for) and `EmptyState`. `ListRow`
+takes a trailing `status` (StatusIndicator) and `noteTone`; a `BottomSheet` scrolls content taller than
+about half the window. React Native only so far. Tokens: `colors.light|dark`, `text`, `space`, `radius`,
 `shape`, `size`, `opacity`, `shadow` (for `boxShadow`), `blur`, `glass`.
 `<TakuThemeProvider appearance="dark">` pins an appearance below it. Glass and frosted surfaces blur
 what is behind them by default: on Android through the native `TakuGlassView` (the shared
@@ -109,6 +112,14 @@ Figma's GLASS effect (frost, refraction, depth, dispersion, light) is reproduced
    `glass.light-angle`, and more faintly the opposite ones, glow at `glass.light-intensity`. A 1dp
    rim brightens toward the light.
 5. **Shape.** Everything is clipped to the smoothed outline (below).
+
+**Circular glass controls** (Figma `4137:855` and `4137:864`) use the soft lens with its panel
+glow and continuous rim disabled. `FloatingControlGlass` and `TakuFloatingControl` both use
+`glass.floating-control` for the surface, tint gradient, inner edge, rim colors, width and fade.
+The gradient follows `glass.light-angle` across the circle's diameter. Only the two ends catch
+light. Light mode uses `shadow.base` for contrast against white. Chat reuses its header blur.
+Change the shared tokens and regenerate to adjust all three sizes. Solid controls keep their
+separate light fill in either appearance.
 
 What it cannot do: read another window. Glass in a dialog or sheet window gets its frost from the
 window (`TakuWindows.glass`, `WindowBackdrop`, `<Scrim window />`) and refracts only its own

@@ -565,6 +565,16 @@ const lightGlass = {
   rimWidth: 1,
   lightIntensity: 0.8,
   lightAngle: -45,
+  floatingControl: {
+    surface: "rgba(255, 255, 255, 0.15)",
+    tintStart: "rgba(0, 0, 0, 0.05)",
+    tintEnd: "rgba(0, 0, 0, 0.012)",
+    rimStart: "#FFFFFF",
+    rimEnd: "rgba(255, 255, 255, 0.9)",
+    innerEdge: "rgba(0, 0, 0, 0.06)",
+    rimWidth: 0.6,
+    rimFade: 0.28,
+  },
 } as const;
 const darkGlass = {
   blur: {
@@ -601,6 +611,16 @@ const darkGlass = {
   rimWidth: 1,
   lightIntensity: 0.8,
   lightAngle: -45,
+  floatingControl: {
+    surface: "rgba(32, 32, 32, 0.48)",
+    tintStart: "rgba(255, 255, 255, 0.012)",
+    tintEnd: "rgba(255, 255, 255, 0.055)",
+    rimStart: "rgba(255, 255, 255, 0.32)",
+    rimEnd: "rgba(255, 255, 255, 0.21)",
+    innerEdge: "rgba(0, 0, 0, 0)",
+    rimWidth: 0.6,
+    rimFade: 0.28,
+  },
 } as const;
 /** Liquid glass per appearance: frost (blur), refraction, depth, dispersion and light per preset, fill, rim and highlight. */
 export const glass = {light: lightGlass, dark: darkGlass} as const;

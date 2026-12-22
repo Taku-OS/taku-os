@@ -144,7 +144,8 @@ off in Taku AI, a toast says so and nothing records.
 Settings → **Proactivity** ([route](src/app/proactive-events.tsx), `taku-agent://proactive-events`, optional
 `?source=<source>`) is the user's page over the task service's
 [proactive event bus](../../docs/proactive-event-bus.md): what can wake Taku without a message, and
-what is waiting for the user's word. The app keeps none of these settings. It reads and writes the
+what is waiting for the user's word. It is laid out as a Settings page (the same frame, Back and
+design-system rows), and each source opens a page of its own. The app keeps none of these settings. It reads and writes the
 bus through the gateway's `events {operation, args}` action, the same `proactiveEvents` control an
 Agent reaches as `events/<operation>`; the mapping of each control is in
 [the bus document](../../docs/proactive-event-bus.md#user-surface-in-taku-agent).
