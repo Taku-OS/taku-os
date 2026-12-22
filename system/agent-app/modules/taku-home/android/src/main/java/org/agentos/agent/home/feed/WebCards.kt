@@ -677,7 +677,11 @@ internal class WebCards(
             row.put("review",review)
             doc.put("unmet",checkNotNull(review).getJSONArray("unmet"))
             val values = JSONObject(doc.getJSONObject("initial").toString())
-            old?.optJSONObject("state")?.let { state -> state.keys().forEach { values.put(it,state.get(it)) } }
+            // What a person did to the card stays. A value that now starts as something else was asked for anew.
+            val began = previous?.optJSONObject("initial")
+            old?.optJSONObject("state")?.let { state -> state.keys().forEach { key ->
+              if (began == null || !began.has(key) || !values.has(key) || same(began.get(key),values.get(key))) values.put(key,state.get(key))
+            } }
             row.put("card",doc).put("state",values)
             // What was asked for, so behavior can be written later without asking again.
             if (author != null) row.put("asked",p.optString("asked"))

@@ -14,14 +14,38 @@ function readings(observations,items) {
     if (typeof value !== 'number') return [String(value),unit]
     return [number(value/per),of ? '/ '+at(all,of) : unitAt ? at(all,unitAt) : unit]
   }
-  for (const {source,id,look,display} of items) {
-    const el = document.getElementById(id), {status,value:all} = observations[source], value = at(all,display.path)
-    const waiting = status === 'pending', none = value == null
-    const [text,unit] = none ? [waiting ? '–' : '暂无数据',''] : written(value,all,display)
-    if (look) el.data = none && !waiting ? null : {...look,value:text,unit:unit || look.unit}
-    else {
-      el.querySelector('b').textContent = text
-      el.querySelector('small').textContent = unit
+  const line = (value,{name,detail,join}) => [written(at(value,name.path),value,name).join(' ').trim(),detail.map(part => {
+    const own = at(value,part.path)
+    return own == null ? '' : written(own,value,part).join(' ').trim()
+  }).filter(Boolean).join(join)]
+  for (const {source,id,look,display,rows,order,most} of items) {
+    const el = document.getElementById(id), {status,value:all} = observations[source], waiting = status === 'pending'
+    if (rows) {
+      const list = at(all,rows.path), by = {newest:rows.order,oldest:rows.order,largest:rows.size,smallest:rows.size}[order]
+      const sorted = [...(list ?? [])], sign = order === 'newest' || order === 'largest' ? -1 : 1
+      if (by) sorted.sort((a,b) => sign*(at(a,by)-at(b,by)))
+      const shown = sorted.slice(0,most), top = rows.size ? Math.max(...shown.map(row => at(row,rows.size))) : 0
+      el.replaceChildren(...(shown.length ? shown : [null]).map(row => {
+        const item = document.createElement('li')
+        if (!row) { item.textContent = waiting ? '–' : list ? '没有内容' : '暂无数据'; return item }
+        const [name,detail] = line(row,rows).map((text,i) => Object.assign(document.createElement(i ? 'small' : 'span'),{textContent:text}))
+        item.append(name.textContent ? name : Object.assign(name,{textContent:'未命名'}),detail)
+        if (top > 0) {
+          const bar = Object.assign(document.createElement('i'),{className:'part-bar'}), part = document.createElement('i')
+          part.style.inlineSize = 100*at(row,rows.size)/top+'%'
+          bar.append(part)
+          item.append(bar)
+        }
+        return item
+      }))
+      continue
     }
+    const value = at(all,display.path)
+    const [text,unit] = value == null ? [waiting ? '–' : '暂无数据',''] : written(value,all,display)
+    el.querySelector('b').textContent = text
+    el.querySelector('small').textContent = unit
+    const share = value == null ? 0 : Math.max(0,Math.min(100,value/(display.per ?? 1)))
+    if (look === 'ring') Object.assign(el.querySelector('circle:last-child').style,{strokeDasharray:share+' 100',visibility:share ? '' : 'hidden'})
+    if (look !== 'value') el.querySelector('.part-bar > i').style.inlineSize = share+'%'
   }
 }

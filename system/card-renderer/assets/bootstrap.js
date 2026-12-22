@@ -16,7 +16,7 @@
     const {entries,blank,mount} = await import('/components.js')
     const sheet = new CSSStyleSheet()
     const own = [...document.styleSheets].find(s => s.href?.endsWith('/components.css'))
-    sheet.replaceSync([...own.cssRules].map(rule => rule.cssText).join('\n'))
+    sheet.replaceSync([...own.cssRules].map(rule => rule.cssText).join('\n')+'\nimg:not([src]),img[src=""]{display:none!important}')
     const has = (o,key) => o != null && Object.hasOwn(o,key)
     /** The value as the component's type wants it, over the library's blank default. A missing or wrong field is an error. */
     function fill(spec,value,base,at) {
@@ -25,6 +25,8 @@
         // The catalog's own name for the drawn symbol keeps it.
         if (value == null || value === spec.image || value.image === spec.image) return base
         const url = typeof value === 'string' ? value : value.light
+        // No picture, rather than the design's own. What would have held it takes no room.
+        if (url === '') return typeof base === 'string' ? '' : {light:'',dark:''}
         if (!/^data:image\//i.test(url)) wrong('应省略，或为 data:image 图片')
         return typeof base === 'string' ? url : {light:url,dark:url}
       }

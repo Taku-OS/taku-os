@@ -1,0 +1,60 @@
+section { display: grid; gap: var(--taku-space-regular) }
+section > * + * { margin: 0 }
+.part-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--taku-space-small); min-height: 20px }
+.part-head > * { margin: 0 }
+.part-head h3 { font: var(--taku-font-label-14); color: var(--taku-labels-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.part-head :is(small,output) { flex: none; font: var(--taku-font-body-14); color: var(--taku-labels-tertiary) }
+.part-number { display: block; font: var(--taku-font-emphasis-48); min-height: 58px; text-align: center }
+.part-quiet > button { color: var(--taku-labels-primary) !important; background: var(--taku-fills-control-background) !important }
+.part-count { display: flex; flex-wrap: wrap; align-items: center; gap: var(--taku-space-small) var(--taku-space-regular) }
+.part-count > * { margin: 0 }
+.part-count h3 { flex: 1; min-width: 0 }
+.part-count output { font: var(--taku-font-emphasis-32) }
+.part-count > div { display: flex; gap: var(--taku-space-small) }
+.part-count button { min-width: 48px }
+.part-count button:not(:last-child) { color: var(--taku-labels-primary); background: var(--taku-fills-control-background) }
+.part-wide > div { flex-basis: 100% }
+.part-wide button { flex: 1 }
+.part-checks { list-style: none; padding: 0; min-width: 0 }
+.part-checks li { padding: 0 }
+.part-checks li + li { border-top: 1px solid var(--taku-separators-default) }
+.part-checks label { display: flex; align-items: center; gap: var(--taku-space-regular); min-height: var(--taku-size-touch-target) }
+.part-checks :is(span,output) { min-width: 0 }
+.part-checks input { appearance: none; flex: none; display: grid; place-items: center; width: 24px; height: 24px; margin: 0; border: 1.5px solid var(--taku-icons-quaternary); border-radius: var(--taku-radius-full) }
+.part-checks input:checked { background: var(--taku-labels-solid); border-color: var(--taku-labels-solid) }
+.part-checks input:checked::before { content: ''; width: 11px; height: 6px; border: solid var(--taku-labels-on-primary); border-width: 0 0 2px 2px; transform: translateY(-2px) rotate(-45deg) }
+.part-checks label:has(:checked) { color: var(--taku-labels-quaternary); text-decoration: line-through }
+.part-add { display: flex; gap: var(--taku-space-small) }
+.part-add input { flex: 1; min-width: 0 }
+.part-field { display: grid; grid-template-columns: 1fr 128px minmax(24px,auto); align-items: center; gap: var(--taku-space-small) }
+.part-field input { width: 100%; text-align: end }
+.part-result { display: grid; grid-template-columns: 1fr auto auto; align-items: baseline; gap: var(--taku-space-tight); padding-top: var(--taku-space-small); border-top: 1px solid var(--taku-separators-default) }
+.part-result > * { margin: 0 }
+.part-result output { font: var(--taku-font-emphasis-32) }
+.part-rows { list-style: none; padding: 0; min-width: 0 }
+.part-rows li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--taku-space-tight) var(--taku-space-regular); padding: var(--taku-space-intermediate) 0 }
+.part-rows li + li { border-top: 1px solid var(--taku-separators-default) }
+.part-rows span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.part-bar { display: block; flex-basis: 100%; height: 6px; border-radius: var(--taku-radius-full); background: var(--taku-fills-control-background); overflow: hidden }
+.part-bar > i { display: block; inline-size: 0; height: 100%; border-radius: inherit; background: var(--taku-accents-green) }
+.part-missing { color: var(--taku-labels-secondary) }
+.part-readings { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: var(--taku-space-regular) }
+.part-reading { display: grid; gap: var(--taku-space-extra-tight); align-content: start; min-width: 0 }
+.part-reading > * { margin: 0 }
+.part-reading > span { font: var(--taku-font-body-14); color: var(--taku-labels-tertiary) }
+.part-reading b { font: var(--taku-font-emphasis-24) }
+.part-reading small { margin-inline-start: var(--taku-space-tight) }
+.part-one .part-reading:not(.part-ring) { min-height: 118px; align-content: space-between }
+.part-one b { font: var(--taku-font-emphasis-32) }
+.part-ring .part-bar { display: none }
+.part-reading.part-ring { position: relative; justify-self: center; width: 122px; height: 122px; place-content: center; justify-items: center; gap: 0 }
+.part-ring svg { position: absolute; inset: 0; transform: rotate(-90deg) }
+.part-ring circle { fill: none; stroke: var(--taku-fills-control-background); stroke-width: 10 }
+.part-ring circle:last-child { stroke: var(--taku-accents-green); stroke-linecap: round; stroke-dasharray: 0 100 }
+/* Home draws a square that is left alone in its row as wide as the row. Then it is a line, not a square with air around it. */
+@media (min-width: 240px) {
+  .part-one .part-reading.part-reading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--taku-space-small); width: auto; height: auto; min-height: 0 !important; justify-self: stretch }
+  .part-one .part-reading > span { order: -1; font: var(--taku-font-label-16); color: var(--taku-labels-secondary) }
+  .part-one .part-bar { display: block; height: 12px }
+  .part-ring svg { display: none }
+}

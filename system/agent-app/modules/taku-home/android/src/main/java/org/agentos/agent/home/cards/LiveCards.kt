@@ -470,7 +470,7 @@ internal class LiveCards(
       parts?.takeIf { it.first == key && it.second == listOf(choice,words) }?.let { return it.third }
       val texts = HashMap<String,String>()
       return PartsAuthor(OpenRouterDecisionModel(key,choice),{ schema -> OpenRouterCardModel(key,route=words,schema=schema) },FeedRepository.get(app).web.described) { name ->
-        synchronized(texts) { texts.getOrPut(name) { app.assets.open("parts/$name.js").bufferedReader().use { it.readText() } } }
+        synchronized(texts) { texts.getOrPut(name) { app.assets.open("parts/$name").bufferedReader().use { it.readText() } } }
       }.also { parts = Triple(key,listOf(choice,words),it) }
     }
 

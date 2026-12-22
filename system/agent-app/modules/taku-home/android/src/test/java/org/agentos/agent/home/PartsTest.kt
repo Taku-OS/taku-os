@@ -1,0 +1,233 @@
+package org.agentos.agent.home
+
+import kotlinx.coroutines.test.runTest
+import org.agentos.agent.home.cards.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** What a card is made of once the two models have answered. Their answers are written here, nothing is asked. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], manifest = Config.NONE)
+class PartsTest {
+  private fun source(id: String, display: String, args: String = """{"properties":{},"required":[]}""") =
+    JSONObject().put("id",id).put("argsSchema",JSONObject(args)).put("display",JSONObject(display))
+  private val sources = listOf(
+    source("device.battery","""{"title":"电池","fields":[{"path":"/percent","name":"电量","means":"battery level","unit":"%"},{"path":"/charging","name":"充电","means":"whether it is charging","words":{"true":"充电中"}}]}"""),
+    source("device.storage","""{"title":"存储空间","fields":[{"path":"/free","name":"剩余存储","means":"free storage","unit":"GB","per":1000000000}]}"""),
+    source("usage.apps","""{"title":"今天使用时长","means":"screen time per app","rows":{"path":"/apps","name":{"path":"/label"},"detail":[],"join":"","order":"/ms","size":"/ms"}}"""),
+    source("weather.current","""{"title":"天气","asks":{"arg":"at","means":"the place","missing":"没有说地点"},"fields":[{"path":"/temperature","name":"气温","means":"temperature","unitAt":"/unit"}]}""",
+      """{"properties":{"at":{"type":"string","description":"coordinates"}},"required":["at"]}"""),
+    source("memory.query","""{"title":"记忆","fields":[{"path":"/title","name":"标题","means":"title"}]}""","""{"properties":{"id":{}},"required":["id"]}"""))
+
+  private val inputs = mutableListOf<String>()
+  private fun author(vararg replies: String) = PartsAuthor({ _,_,_ -> JSONObject() },{ CardModel { _,input -> inputs += input; replies[minOf(inputs.size,replies.size)-1] } },sources) { "/* $it */" }
+
+  /** Everything named in [yes] is sure, every choice in [picks] certain. */
+  private fun answers(vararg yes: String, picks: Map<String,String> = emptyMap(), sure: Double = .95) = Choices(JSONObject().also { all ->
+    yes.forEach { all.put(it,JSONObject().put("noul",sure)) }
+    (mapOf("fits" to "all")+picks).forEach { (key,value) -> all.put(key,JSONObject().put("choice",value).put("probabilities",JSONObject().put(value,1.0))) }
+  })
+  private fun card(asked: Said, chosen: Choices, words: String? = null): JSONObject = author().Plan(asked,chosen).document(words?.let(::JSONObject))
+  private fun card(asked: String, chosen: Choices, words: String? = null) = card(Said(asked),chosen,words)
+  private fun refused(asked: String, chosen: Choices, words: String) = assertThrows(asked,Unfit::class.java) { card(asked,chosen,words) }
+  private fun JSONObject.names(key: String) = getJSONObject(key).keys().asSequence().toSet()
+
+  @Test fun numbersOfARequestAreReadInDigitsAndInChinese() {
+    val said = Said("跑步 12.5 公里，两组，每组二十五个，一共三百零六，泡面三分半")
+    for (n in listOf(12.5,2.0,25.0,306.0,3.5)) assertTrue("$n",said.has(n))
+    for (n in listOf(4.0,7.0,300.0)) assertFalse("$n",said.has(n))
+    assertTrue(Said("倒计时 1 小时 30 分").lasts(5400.0))
+    assertTrue(Said("泡面三分半").lasts(210.0))
+    assertTrue(Said("一小时二十分十秒").lasts(4810.0))
+    assertTrue(Said("一个半小时").lasts(5400.0) && Said("半小时").lasts(1800.0) && Said("一刻钟").lasts(900.0))
+    assertFalse(Said("泡面三分钟").lasts(300.0))
+    assertFalse("the half is part of it",Said("泡面三分半").lasts(180.0))
+    for ((text,share) in mapOf("打八五折" to .85,"打八折" to .8,"涨 15%" to .15,"付两成" to .2)) assertTrue(text,Said(text).has(share))
+    assertFalse("85 元 is no share",Said("85 元").has(.85))
+    assertTrue(Said("二零二六").has(2026.0))
+    assertEquals(3,Said("今天用得最多的三个应用").rows)
+    assertNull("一个 is grammar",Said("给我一个应用列表").rows)
+  }
+
+  @Test fun theQuestionsComeFromThePartsAndTheDirectory() {
+    val asked = author().questions
+    for (part in Part.ALL) {
+      assertTrue(asked.has("part_"+part.id))
+      for (option in part.options) assertTrue(asked.has(part.id+"_"+option.id))
+      assertTrue(part.noun in asked.getJSONObject("fits").getString("instructions"))
+    }
+    assertTrue(asked.has("source_device-battery") && asked.has("field_device-battery-percent") && asked.has("source_usage-apps") && asked.has("source_weather-current"))
+    assertFalse("one value needs no second question",asked.has("field_device-storage-free"))
+    assertFalse("nobody can be asked for its argument",asked.has("source_memory-query"))
+  }
+
+  @Test fun aCountIsTheLibrarysTileOnlyWhenThatCanDoAllOfIt() {
+    val words = """{"title":"俯卧撑","tally":{"names":["俯卧撑"],"steps":[{"label":"+1","amount":1}]}}"""
+    val one = mapOf("tally_many" to "one")
+    val tile = card("数俯卧撑",answers("part_tally",picks=one),words)
+    assertEquals("medium",tile.getString("size"))
+    assertTrue("flip-counter" in tile.getString("html"))
+    assertEquals("no picture is asked for, so none takes room","",JSONObject(tile.getString("html").substringAfter("data='").substringBefore("'").replace("&quot;","\"")).getString("icon"))
+    val both = card("数俯卧撑，按错了能减",answers("part_tally","tally_minus",picks=one),words)
+    assertFalse("taku-component" in both.getString("html"))
+    assertEquals(setOf("tally_0_0","tally_0_1"),both.names("actions"))
+    assertEquals("the same count under either look",tile.names("initial"),both.names("initial"))
+  }
+
+  @Test fun aStepIsOneOrANumberOfTheRequest() {
+    val one = answers("part_tally",picks=mapOf("tally_many" to "one"))
+    fun words(step: Int) = """{"title":"水","tally":{"names":["水"],"steps":[{"label":"加","amount":$step}]}}"""
+    assertTrue("250" in card("每按一次加 250 毫升",one,words(250)).getString("script"))
+    refused("记录喝水",one,words(250))
+  }
+
+  @Test fun namedCountsKeepTheirPlaceWhenOneIsAddedOrRemoved() {
+    val many = answers("part_tally",picks=mapOf("tally_many" to "several"))
+    fun keys(vararg names: String) = card("计票",many,JSONObject("""{"title":"投票","tally":{"steps":[]}}""").apply { getJSONObject("tally").put("names",JSONArray(names)) }.toString()).names("initial")
+    assertTrue(keys("火锅","烧烤","寿司").containsAll(keys("寿司","火锅")))
+    assertEquals(3,keys("火锅","烧烤","寿司").size)
+  }
+
+  @Test fun aCountdownRunsTheTimeThatWasSaid() {
+    val down = answers("part_timer",picks=mapOf("timer_way" to "down"))
+    val card = card("泡面三分半",down,"""{"title":"泡面","timer":{"seconds":210}}""")
+    assertTrue("03:30" in card.getString("html"))
+    assertEquals("medium",card.getString("size"))
+    assertEquals("the saved state says nothing of the length, so a change of it is not undone by it",mapOf("timer_used" to 0,"timer_since" to 0,"timer_more" to 0),
+      card.getJSONObject("initial").let { all -> all.keys().asSequence().associateWith(all::get) })
+    refused("泡面三分半",down,"""{"title":"泡面","timer":{"seconds":180}}""")
+    refused("倒计时",down,"""{"title":"倒计时","timer":{"seconds":0}}""")
+    val more = answers("part_timer","timer_more",picks=mapOf("timer_way" to "down"))
+    assertTrue("加 5 分钟" in card("25 分钟倒计时，能加 5 分钟",more,"""{"title":"专注","timer":{"seconds":1500,"more":300}}""").getString("html"))
+    assertTrue(card("秒表",answers("part_timer",picks=mapOf("timer_way" to "up")),"""{"title":"秒表","timer":{}}""").getString("html").contains("00:00"))
+  }
+
+  @Test fun aChecklistKeepsItsTicksByNameAndHasRoomWhenItIsOpen() {
+    val fixed = card("带伞和钥匙",answers("part_checklist"),"""{"title":"出门","checklist":{"items":["伞","钥匙 <b>"]}}""")
+    assertEquals("ticks save themselves",0,fixed.getJSONObject("actions").length())
+    assertTrue("escaped","钥匙 &lt;b&gt;" in fixed.getString("html"))
+    val open = card("购物清单，我自己加",answers("part_checklist","checklist_edit"),"""{"title":"购物","checklist":{"items":["伞"]}}""")
+    assertEquals(setOf("check_add","check_clear"),open.names("actions"))
+    assertTrue("the same item, the same tick",open.names("initial").containsAll(fixed.names("initial").filter { it == Part.key("check","伞") }))
+    assertTrue(open.names("initial").contains(Part.key("check","伞")))
+  }
+
+  @Test fun theNumbersOfTheRequestAndOfThePhoneReachTheCalculation() {
+    val words = """{"title":"还能用多久","calculation":{"inputs":[
+      {"id":"left","label":"现在电量","unit":"%","from":"typed","given":""},{"id":"rate","label":"每小时耗电","unit":"%","from":"typed","given":"8"},
+      {"id":"unused","label":"无关","unit":"","from":"typed","given":""},{"id":"price","label":"价格","unit":"","from":"typed","given":"99"}],
+      "results":[{"label":"还能用","expr":"left/rate+price*0","unit":"小时"}]}}"""
+    val card = card("每小时耗电 8%，现在的电量还能用几小时",answers("part_calculation","source_device-battery","field_device-battery-percent"),words)
+    val initial = card.getJSONObject("initial")
+    assertEquals(mapOf(Part.key("calculation","rate") to "8",Part.key("calculation","price") to ""),initial.keys().asSequence().associateWith(initial::get))
+    assertTrue("the reading is bound although the words asked for it","\"source\":\"device_battery\"" in card.getString("script"))
+    assertEquals(setOf("device_battery"),card.names("needs"))
+    assertFalse("无关" in card.getString("html"))
+    refused("算一下",answers("part_calculation"),"""{"title":"x","calculation":{"inputs":[],"results":[{"label":"x","expr":"a+1","unit":""}]}}""")
+  }
+
+  @Test fun aNumberThatWasLeftOutIsAskedForByName() = runTest {
+    val author = author("""{"title":"AA","calculation":{"inputs":[{"id":"n","label":"人数","unit":"","from":"typed","given":"4"}],"results":[]}}""")
+    val plan = author.Plan(Said("四个人平分 368 元"),answers("part_calculation"))
+    val left = plan.left(checkNotNull(plan.words(JSONObject())))
+    assertTrue(left,left!!.contains("368") && !left.contains("4"))
+    plan.words(JSONObject(),left)
+    assertTrue(inputs.last().endsWith(left))
+    val timer = author.Plan(Said("1 小时 20 分倒计时"),answers("part_timer",picks=mapOf("timer_way" to "down")))
+    assertNull(timer.left(JSONObject("""{"title":"倒计时","timer":{"seconds":4800}}""")))
+  }
+
+  @Test fun ofSeveralPartsEachHasToBeSure() {
+    val words = """{"title":"水","tally":{"names":["水"],"steps":[{"label":"+250","amount":250}]}}"""
+    val chosen = Choices(JSONObject("""{"part_tally":{"noul":0.95},"part_calculation":{"noul":0.6},"tally_many":{"choice":"one"},"fits":{"choice":"all"}}"""))
+    assertFalse("calculation" in card("每按一次加 250 毫升",chosen,words).getString("html"))
+    assertTrue("result-0" !in card("每按一次加 250 毫升",chosen,words).getString("html"))
+  }
+
+  @Test fun aCalculationThatOnlyRepeatsTheCountIsLeftOut() {
+    val chosen = answers("part_tally","part_calculation",picks=mapOf("tally_many" to "one"))
+    fun words(expr: String) = """{"title":"水","tally":{"names":["水"],"steps":[{"label":"+250","amount":250}]},"calculation":{"inputs":[{"id":"n","label":"","unit":"","from":"count","given":""}],"results":[{"label":"总量","expr":"$expr","unit":"毫升"}]}}"""
+    val card = card("每按一次加 250 毫升",chosen,words("n"))
+    assertFalse("result-0" in card.getString("html"))
+    assertTrue("the count is all there is then","taku-component" in card.getString("html"))
+    assertTrue("result-0" in card("每按一次加 250 毫升",chosen,words("n / 1000")).getString("html"))
+  }
+
+  @Test fun aPartTheWordsLeaveEmptyWasNotAskedFor() {
+    val both = answers("part_calculation","part_timer","timer_more",picks=mapOf("timer_way" to "down"),sure=.75)
+    val card = card("30 元能喝几杯 8 元的咖啡",both,"""{"title":"咖啡","timer":{"seconds":0,"more":0},"calculation":{"inputs":[
+      {"id":"money","label":"钱","unit":"元","from":"typed","given":"30"},{"id":"cup","label":"一杯","unit":"元","from":"typed","given":"8"}],"results":[{"label":"能喝","expr":"floor(money/cup)","unit":"杯"}]}}""")
+    assertFalse("timer" in card.getString("html"))
+    assertFalse("a button nobody gave a time for","timer_more\"" in card("泡面三分半",answers("part_timer","timer_more",picks=mapOf("timer_way" to "down")),"""{"title":"泡面","timer":{"seconds":210,"more":0}}""").getString("html"))
+  }
+
+  @Test fun aReadingAloneIsASquareAndSeveralAreNot() {
+    val one = card("电量",answers("source_device-battery","field_device-battery-percent"))
+    assertEquals("medium",one.getString("size"))
+    assertTrue("part-ring" in one.getString("html"))
+    assertEquals("nothing is left to write",false,author().Plan(Said("电量"),answers("source_device-battery","field_device-battery-percent")).wordy)
+    assertEquals("large",card("电量和存储",answers("source_device-battery","field_device-battery-percent","source_device-storage")).getString("size"))
+    val list = card("用得最多的 3 个应用",answers("source_usage-apps",picks=mapOf("rows_order" to "largest")))
+    assertTrue(list.getString("presentation").contains("\"most\":3"))
+    assertTrue("a single entry",card("用得最多的应用",answers("source_usage-apps","rows_one")).getString("presentation").contains("\"most\":1"))
+  }
+
+  @Test fun aCertainPartWithoutWordsIsAskedForAgainAndNeverLeftOutQuietly() {
+    val chosen = answers("part_calculation","source_device-battery","field_device-battery-percent")
+    val empty = """{"title":"x","calculation":{"inputs":[{"id":"rate","label":"耗电","unit":"","from":"typed","given":"8"}],"results":[]}}"""
+    val plan = author().Plan(Said("每小时耗电 8%，还能撑几小时"),chosen)
+    assertTrue(plan.left(JSONObject(empty))!!.contains("calculation"))
+    refused("每小时耗电 8%，还能撑几小时",chosen,empty)
+    val direct = """{"title":"x","calculation":{"inputs":[{"id":"rate","label":"耗电","unit":"","from":"typed","given":"8"}],"results":[{"label":"还能用","expr":"device_battery_percent / rate","unit":"小时"}]}}"""
+    assertTrue("\"source\":\"device_battery\"" in card("每小时耗电 8%，还能撑几小时",chosen,direct).getString("script"))
+  }
+
+  @Test fun besideOtherPartsAReadingHasToBeSurer() {
+    val unsure = answers("part_tally","source_device-storage",picks=mapOf("tally_many" to "one"),sure=.6)
+    val words = """{"title":"计数","tally":{"names":["计数"],"steps":[]}}"""
+    assertEquals(0,card("计数",unsure,words).getJSONObject("needs").length())
+    val charge = card("手机电量",answers("source_device-battery","field_device-battery-percent","field_device-battery-charging",sure=.6)).getString("html")
+    assertEquals("of several unsure values only the likeliest",1,Regex("part-reading ").findAll(charge.replace("part-reading\"","part-reading ")).count())
+    assertEquals(1,card("剩余空间",answers("source_device-storage",sure=.6)).getJSONObject("needs").length())
+  }
+
+  @Test fun weatherWithoutAPlaceSaysSoAndBindsNothing() {
+    val chosen = answers("source_weather-current")
+    fun words(named: String, value: String) = """{"title":"天气","weather_current":{"named":"$named","value":"$value"}}"""
+    for (guess in listOf(words("",""),words("上海","31.2,121.5"),words("",  "31.2,121.5"))) {
+      val card = card("今天天气怎么样",chosen,guess)
+      assertEquals(guess,0,card.getJSONObject("needs").length())
+      assertEquals("没有说地点",card.getJSONArray("unmet").getJSONObject(0).getString("reason"))
+      assertTrue("没有说地点" in card.getString("html"))
+      assertFalse("上海" in card.getString("html"))
+    }
+    val named = card("上海天气怎么样",chosen,words("上海","31.2,121.5"))
+    assertEquals("31.2,121.5",named.getJSONObject("needs").getJSONObject("weather_current").getJSONObject("args").getString("at"))
+    assertTrue("上海 气温" in named.getString("html"))
+    assertEquals(0,named.getJSONArray("unmet").length())
+    val later = card(Said(listOf("今天天气怎么样","是上海")),chosen,words("上海","31.2,121.5"))
+    assertEquals("the place may come with a later request",1,later.getJSONObject("needs").length())
+  }
+
+  @Test fun whatThePartsDoNotCoverIsRefused() {
+    for (fit in listOf("gap","other")) assertThrows(Unfit::class.java) { author().Plan(Said("画一只猫"),answers("part_tally",picks=mapOf("fits" to fit))) }
+    assertThrows(Unfit::class.java) { author().Plan(Said("你好"),answers()) }
+    assertFalse(Said("a counter").readable)
+  }
+
+  @Test fun aChangeIsMadeFromAllThatWasAsked() = runTest {
+    val before = JSONObject("""{"title":"水","tally":{"names":["水"],"steps":[{"label":"+250","amount":250}]}}""")
+    val said = Said(listOf("每按一次加 250 毫升","再加一个 500 的按钮"))
+    val author = author("""{"title":"水","tally":{"names":["水"],"steps":[{"label":"+250","amount":250},{"label":"+500","amount":500}]}}""")
+    val plan = author.Plan(said,answers("part_tally",picks=mapOf("tally_many" to "one")),before)
+    val doc = plan.document(plan.words(JSONObject()))
+    assertTrue(inputs.single().let { "再加一个 500" in it && "\"amount\":250" in it })
+    assertEquals(said.asked,doc.getJSONObject(PartsAuthor.MADE).getJSONArray("asked").let { all -> List(all.length()) { all.getString(it) } })
+    assertEquals(setOf(Tally.ONLY),doc.names("initial"))
+  }
+}

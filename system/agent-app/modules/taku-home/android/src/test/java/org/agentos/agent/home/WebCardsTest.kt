@@ -724,10 +724,11 @@ class WebCardsTest {
     val defaults = JSONArray(AuthorRoute.defaults.map { it.json() })
     assertEquals(AuthorRoute.defaults,AuthorRoute.parse(JSONArray(defaults.toString())))
     fun with(at: Int, key: String, value: Any?) = JSONArray(defaults.toString()).apply { getJSONObject(at).put(key,value ?: JSONObject.NULL) }
-    assertEquals("a/b",AuthorRoute.parse(with(1,"model","a/b"))[1].model)
-    assertTrue("withdrawn, and one word away",AuthorRoute.defaults.none { it.components } && AuthorRoute.parse(with(0,"components",true))[0].components)
-    assertNull(AuthorRoute.parse(with(0,"patienceMs",null))[0].patienceMs)
-    for (bad in listOf(with(2,"reply","html"),with(2,"components",true),with(0,"reply","text"),with(0,"role","behavior"),with(0,"patienceMs",60_000),with(0,"structured",true),JSONArray()))
+    assertEquals("a/b",AuthorRoute.parse(with(3,"model","a/b"))[3].model)
+    assertTrue("withdrawn, and one word away",AuthorRoute.defaults.none { it.components } && AuthorRoute.parse(with(2,"components",true))[2].components)
+    assertNull(AuthorRoute.parse(with(2,"patienceMs",null))[2].patienceMs)
+    for (bad in listOf(with(4,"reply","html"),with(4,"components",true),with(2,"reply","text"),with(2,"role","behavior"),with(2,"patienceMs",60_000),with(2,"structured",true),
+      with(0,"reply","json"),JSONArray(defaults.toString()).apply { remove(0) },JSONArray()))
       assertThrows(Exception::class.java) { AuthorRoute.parse(bad) }
   }
 }

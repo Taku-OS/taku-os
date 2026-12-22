@@ -182,24 +182,42 @@ internal class WebAuthor(
      * on screen as soon as they are chosen, before their words. Costs the HTML author nothing but the time until then.
      */
     private suspend fun assemble(): Candidate? {
-      if (old != null) return null
+      val card = old?.getJSONObject("card")
+      // A card that somebody wrote as HTML is changed as HTML.
+      val made = card?.let { it.optJSONObject(PartsAuthor.MADE) ?: return null }
+      val said = Said(made?.getJSONArray("asked")?.let { all -> List(all.length()) { all.getString(it) } }.orEmpty()+prompt)
+      if (!said.readable) return null
       val author = parts() ?: return null
       var stats = JSONObject()
       try {
         lateinit var chosen: Choices
-        timed("choice",stats) { chosen = author.choose(prompt,stats) }
-        val plan = author.Plan(prompt,chosen)
+        timed("choice",stats) { chosen = author.choose(said,stats) }
+        val plan = author.Plan(said,chosen,made?.optJSONObject("words"))
         stats.put("chosen",plan.summary)
         draft?.assemble(written(plan.document(null)))
         result.put("partsMs",elapsed())
         stats = JSONObject()
         var words: JSONObject? = null
-        if (plan.wordy) timed("words",stats) { words = plan.words(stats) }
+        if (plan.wordy) {
+          timed("words",stats) { words = plan.words(stats) }
+          plan.left(checkNotNull(words))?.let { left ->
+            stats.put("rejectionReason",left)
+            stats = JSONObject()
+            timed("words",stats) { words = plan.words(stats,left) }
+            plan.left(checkNotNull(words))?.let { throw Unfit(it) }
+          }
+        }
         val doc = plan.document(words)
         if (words != null) draft?.assemble(written(doc))
         val generated = elapsed()
         stats = calls.optJSONObject(calls.length()-1) ?: stats
-        val review = runInterruptible { web.call("feed/review",mutation(doc),create=true,author=receipt,origin=origin) }
+        suspend fun review() = runInterruptible { web.call("feed/review",mutation(doc),create=old == null,author=receipt,origin=origin) }
+        val review = try { review() } catch (error: FeedException) {
+          if (error.code != "CARD_OVERFLOW") throw error
+          doc.put("size",CardSize.LARGE.wire)
+          draft?.assemble(written(doc))
+          review()
+        }
         return Candidate("parts",doc,review,generated,elapsed()-generated)
       } catch (cancel: CancellationException) { throw cancel }
       catch (error: Exception) {
@@ -232,6 +250,7 @@ internal class WebAuthor(
         remove("script")
         remove("behavior")
         remove("unmet")
+        remove(PartsAuthor.MADE)
       }
       // Each author repairs only its own files, so the evidence it reads is about something it wrote.
       val histories = HashMap<CardModel,History>()
@@ -473,6 +492,7 @@ internal class WebAuthor(
       val rest = JSONObject(doc.toString())
       val css = rest.remove("css") as? String
       rest.remove("html")
+      rest.remove(PartsAuthor.MADE)
       return (if (css.isNullOrBlank()) "" else "<style>$css</style>\n") +
         "<main data-size=\"${CardSize.of(doc).wire}\">${doc.optString("html")}</main>\n<script type=\"application/json\">"+plain(rest.apply { remove("size") }.toString())+"</script>"
     }

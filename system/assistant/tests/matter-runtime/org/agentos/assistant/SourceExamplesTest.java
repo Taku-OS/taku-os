@@ -27,6 +27,8 @@ public final class SourceExamplesTest {
         var display = source.optJSONObject("display");
         if (display == null) return;
         var value = source.getJSONArray("examples").getJSONObject(0);
+        var asks = display.optJSONObject("asks");
+        if (asks != null) source.getJSONObject("argsSchema").getJSONObject("properties").getJSONObject(asks.getString("arg"));
         var fields = display.optJSONArray("fields");
         if (fields != null) for (Object item : fields) {
             var field = (JSONObject)item;

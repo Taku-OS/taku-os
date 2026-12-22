@@ -2,58 +2,159 @@ package org.agentos.agent.home.cards
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.absoluteValue
 
 /** What the decision model answered: how likely each statement is, and which value each question got. */
 internal class Choices(private val answers: JSONObject) {
   private fun of(key: String) = answers.optJSONObject(key)
   fun sure(key: String): Double = of(key)?.optDouble("noul",0.0) ?: 0.0
+  /** The sure ones of [all]. Without any, the likeliest when there has to be [one]. */
+  fun <T> surest(all: List<T>, one: Boolean, key: (T) -> String): List<T> = all.filter { on(key(it),SURE) }
+    .ifEmpty { if (one) listOfNotNull(all.maxByOrNull { sure(key(it)) }) else emptyList() }
   fun on(key: String, least: Double = LIKELY) = sure(key) >= least
   fun pick(key: String): String = of(key)?.optString("choice").orEmpty()
   fun sureOf(key: String): Double = of(key)?.optJSONObject("probabilities")?.optDouble(pick(key),0.0) ?: 0.0
 
-  companion object { const val LIKELY = .5 }
+  companion object {
+    const val LIKELY = .5
+    /** How likely one of several things on a card is. One that nobody asked for says something that is not wanted, or wrong. */
+    const val SURE = .7
+    /** So likely that a card without it is not the one that was asked for. */
+    const val CERTAIN = .85
+  }
 }
 
-/** The request as a source of numbers. A number that is not in it is a model's invention. */
-internal class Said(val text: String) {
-  private val numbers: Set<Double> by lazy {
-    val plain = Regex("\\d+(?:\\.\\d+)?").findAll(text).map { it.value.toDouble() }
-    val spelled = Regex("[零一二两兩俩三四五六七八九十百千万萬]+").findAll(text).map { chinese(it.value) }
-    (plain+spelled).toMutableSet().also { all -> if ('半' in text) all += all.map { it+.5 }+listOf(.5,30.0) }
+/**
+ * What a person asked for: the request, and for a card that is there the ones that made it, oldest first. It is the only
+ * place a number on the card can come from. One that is not in it is a model's invention.
+ */
+internal class Said(val asked: List<String>) {
+  constructor(text: String) : this(listOf(text))
+
+  val latest get() = asked.last()
+  /** What the models read. */
+  val text: String = if (asked.size == 1) asked[0] else
+    asked.dropLast(1).joinToString("\n") { "Earlier request: $it" }+"\nChange to the card that came of it: $latest"
+
+  /** The parts have their words in Chinese only. A card in another language is written by an author of HTML. */
+  val readable get() = asked.any { text -> text.any { it in '\u4e00'..'\u9fff' } }
+
+  /** [part] is what one of it is of a whole: 85% and 八五折 are .85, 八折 is .8. */
+  private class Number(val value: Double, val digits: Boolean, val time: Boolean, val part: Double?)
+  private val numbers: List<Number> by lazy { read(asked.joinToString("\n")) }
+  private val values: Set<Double> by lazy {
+    numbers.flatMap { listOfNotNull(it.value,it.part) }.toMutableSet().also { all -> if (asked.any { '半' in it }) all += all.map { it+.5 }+listOf(.5,30.0) }
   }
-
-  fun has(number: Double) = kotlin.math.abs(number).let { n -> numbers.any { kotlin.math.abs(it-n) < 1e-9 } }
-
-  private fun chinese(word: String): Double {
-    var sum = 0
-    var digit = 0
-    for (c in word) when (val unit = UNITS[c]) {
-      null -> digit = DIGITS.getValue(c)
-      10_000 -> { sum = (sum+digit).coerceAtLeast(1)*unit; digit = 0 }
-      else -> { sum += digit.coerceAtLeast(1)*unit; digit = 0 }
+  /** Every length of time that is said, in seconds: 1 小时 30 分 is one, and so are its two halves. */
+  private val spans: Set<Double> by lazy {
+    val all = mutableSetOf<Double>()
+    for (text in asked) {
+      var end = -1
+      var sum = 0.0
+      for (found in SPAN.findAll(text)) {
+        val (number,before,unit,after) = found.destructured
+        val seconds = ((if (number == "半") .5 else read(number).single().value)+(if (before.isEmpty() && after.isEmpty()) 0.0 else .5))*
+          when (unit[0]) { '小','钟','鐘' -> 3600; '分' -> 60; '刻' -> 900; else -> 1 }
+        sum = if (found.range.first == end+1) sum+seconds else seconds
+        end = found.range.last
+        all += seconds
+        all += sum
+      }
+      CLOCK.findAll(text).forEach { all += it.groupValues[1].toDouble()*60+it.groupValues[2].toDouble() }
     }
-    return (sum+digit).toDouble()
+    all
   }
 
-  private companion object {
-    val DIGITS = "零一二三四五六七八九".withIndex().associate { (i,c) -> c to i } + mapOf('两' to 2,'兩' to 2,'俩' to 2)
-    val UNITS = mapOf('十' to 10,'百' to 100,'千' to 1000,'万' to 10_000,'萬' to 10_000)
+  fun has(number: Double) = number.absoluteValue.let { n -> values.any { near(it,n) } }
+
+  /** Whether a time of that many seconds is said. */
+  fun lasts(seconds: Double) = spans.any { near(it,seconds) }
+
+  /** Numbers that say how many or how much. 一个 and 两个 are mostly grammar. */
+  private fun meant(text: String) = read(text).filter { it.digits || it.value > 2 }
+
+  /** How many rows of a list are asked for, when that is the only thing a number can mean. */
+  val rows: Int? get() = meant(latest).singleOrNull()?.value?.takeIf { it % 1 == 0.0 && it in 1.0..20.0 }?.toInt()
+
+  /** Numbers of the latest request that nothing in [words] takes up. A time that a timer runs is checked by [lasts]. */
+  fun unused(words: JSONObject, timed: Boolean): List<Double> {
+    val taken = mutableListOf<Double>()
+    fun walk(value: Any?) {
+      when (value) {
+        is JSONObject -> value.keys().forEach { walk(value.get(it)) }
+        is JSONArray -> repeat(value.length()) { walk(value.get(it)) }
+        is kotlin.Number -> taken += value.toDouble()
+        is String -> taken += read(value).map { it.value }
+      }
+    }
+    walk(words)
+    return meant(latest).filter { said -> !(timed && said.time) && taken.none { near(it,said.value) || said.part != null && near(it,said.part) } }.map { it.value }.distinct()
+  }
+
+  companion object {
+    private val DIGITS = "零一二三四五六七八九".withIndex().associate { (i,c) -> c to i } + mapOf('两' to 2,'兩' to 2,'俩' to 2)
+    private val UNITS = mapOf('十' to 10,'百' to 100,'千' to 1000,'万' to 10_000,'萬' to 10_000)
+    private val NUMBER = Regex("(\\d+(?:\\.\\d+)?)|[零一二两兩俩三四五六七八九十百千万萬]+")
+    private val TIME = Regex("^\\s*(个半|個半|个|個|半)?\\s*(小时|小時|钟头|分|秒|刻)")
+
+    private val SPAN = Regex("(半|\\d+(?:\\.\\d+)?|[零一二两兩俩三四五六七八九十百]+)\\s*[个個]?\\s*(半)?\\s*(小时|小時|钟头|鐘頭|分钟|分鐘|分|刻钟|刻鐘|刻|秒)(半)?\\s*")
+    private val CLOCK = Regex("(\\d{1,3}):(\\d{2})")
+
+    private fun near(a: Double, b: Double) = (a-b).absoluteValue < 1e-9
+
+    private fun read(text: String) = NUMBER.findAll(text).map { found ->
+      val digits = found.groupValues[1].isNotEmpty()
+      val value = if (digits) found.value.toDouble() else chinese(found.value)
+      val after = text.substring(found.range.last+1).trimStart()
+      val part = when (after.firstOrNull()) { '%','％' -> value/100; '折','成' -> if (value < 10) value/10 else value/100; else -> null }
+      Number(value,digits,TIME.containsMatchIn(after),part)
+    }.toList()
+
+    private fun chinese(word: String): Double {
+      var sum = 0.0
+      var digit = 0
+      for (c in word) when (val unit = UNITS[c]) {
+        // 八五 and 二零二六 are read out digit by digit.
+        null -> digit = digit*10+DIGITS.getValue(c)
+        10_000 -> { sum = (sum+digit).coerceAtLeast(1.0)*unit; digit = 0 }
+        else -> { sum += digit.coerceAtLeast(1).toDouble()*unit; digit = 0 }
+      }
+      return sum+digit
+    }
   }
 }
 
 /** The part of a document one [Part] is. */
 internal class Piece(
   val html: String,
-  /** Drawn by one of the design library's square tiles, so it can be a tile of the Feed by itself. */
-  val tile: Boolean = false,
   val initial: Map<String,Any> = emptyMap(),
+  /** The label of every action by its name. */
   val actions: Map<String,String> = emptyMap(),
   /** What its module in assets/parts is told. A module is called by the part's id. */
   val config: JSONObject? = null,
+  /** By itself it can be a square card. One that turns out too small for it becomes a large one. */
+  val compact: Boolean = false,
+  /** A design of the library that is a whole square card, with its own padding. */
+  val tile: Boolean = false,
 )
 
 /** No card can be made of parts from this. The reason is for the receipt. */
 internal class Unfit(reason: String) : Exception(reason)
+
+/** What a part is built from. */
+internal class Brief(
+  val chosen: Choices,
+  /** Its own words, or null until they are written: the part is then drawn without them. */
+  val words: JSONObject?,
+  val said: Said,
+  /** The readings on the same card. */
+  val readings: List<Readings.Field>,
+  /** Every part of the card. */
+  val parts: List<Part>,
+  /** The name of the card when this part is all there is on it and has to say it, else empty. */
+  val title: String,
+  val alone: Boolean,
+)
 
 /**
  * A kind of part that a card can be made of. Everything the models are asked about it is declared here, so a new part is
@@ -72,150 +173,47 @@ internal abstract class Part(
   open val options: List<Option> = emptyList()
 
   /** The words and numbers it takes from the request, as properties of a JSON schema. */
-  abstract fun words(chosen: Choices): JSONObject
+  abstract fun words(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>): JSONObject
 
-  /** [words] is null until they are written: the part is then drawn without them. */
-  abstract fun build(chosen: Choices, words: JSONObject?, said: Said): Piece
+  /** What the author of the words has to know besides the request, or null. */
+  open fun note(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>): String? = null
+
+  /** Whether what [words] ask of it is on the card already. */
+  open fun idle(words: JSONObject) = false
+
+  /** Whether [words] give it anything to work with. */
+  open fun given(chosen: Choices, words: JSONObject) = true
+
+  abstract fun build(brief: Brief): Piece
 
   protected fun Choices.option(name: String) = on("${this@Part.id}_$name")
   protected fun Choices.value(name: String) = pick("${this@Part.id}_$name")
 
   companion object {
     /** Lazy, because each of them is a [Part] itself. */
-    val ALL by lazy { listOf<Part>(Tally) }
+    val ALL by lazy { listOf(Tally,Clock,Checklist,Calculation) }
 
     fun text(about: String): JSONObject = JSONObject().put("type","string").put("description",about)
     fun number(about: String): JSONObject = JSONObject().put("type","number").put("description",about)
+    fun oneOf(values: Collection<String>, about: String): JSONObject = text(about).put("enum",JSONArray(values))
     fun list(of: JSONObject, about: String): JSONObject = JSONObject().put("type","array").put("items",of).put("description",about)
     fun fields(vararg of: Pair<String,JSONObject>): JSONObject = JSONObject().put("type","object").put("additionalProperties",false)
       .put("required",JSONArray(of.map { it.first })).put("properties",JSONObject().also { all -> of.forEach { (name,schema) -> all.put(name,schema) } })
 
+    fun JSONObject.texts(name: String): List<String> = getJSONArray(name).let { all -> List(all.length()) { all.getString(it).trim() } }.filter(String::isNotEmpty).distinct()
+    fun JSONObject.objects(name: String): List<JSONObject> = getJSONArray(name).let { all -> List(all.length()) { all.getJSONObject(it) } }
+
     fun escape(text: String) = text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&#39;")
+    fun write(number: Double): String = java.math.BigDecimal(number.toString()).stripTrailingZeros().toPlainString()
+    fun button(name: String, label: String, more: String = "") = "<button type=\"button\" name=\"$name\"$more>${escape(label)}</button>"
+    /** The line that names a part, with room for a short note on its right. */
+    fun head(title: String, note: String = "") = if (title.isEmpty() && note.isEmpty()) "" else "<header class=\"part-head\"><h3>${escape(title)}</h3>$note</header>"
+
+    /** A key of the saved state for a thing with a name. It stays the same when other things come and go around it. */
+    fun key(part: String, name: String) = part+"_"+Integer.toHexString(name.hashCode())
 
     /** An element drawn by a component of the design library. [data] is what it starts with. */
-    fun component(type: String, id: String, data: JSONObject?, action: String? = null) =
-      "<taku-component type=\"$type\" id=\"$id\""+(if (action == null) "" else " name=\"$action\"")+
-        (if (data == null) "" else " data='${escape(data.toString())}'")+"></taku-component>"
-
-    /** For a component that has room for a symbol and no fitting one. */
-    val NO_SYMBOL: JSONObject get() = JSONObject().put("light","data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E")
-  }
-}
-
-internal object Tally : Part("tally","counters with buttons",
-  "The user will press buttons on the card to count things, keep scores, collect votes or add up amounts.") {
-  override val options = listOf(
-    Option("many","If things are counted by pressing, how many separate numbers are kept?",mapOf(
-      "one" to "one number or one sum, even if several buttons add different amounts to it",
-      "several" to "a separate number for each of several named things")),
-    Option("minus","Counts must also be able to go down by a button."),
-    Option("reset","The user asks to clear or reset the count."),
-  )
-
-  private fun several(chosen: Choices) = chosen.value("many") == "several"
-
-  override fun words(chosen: Choices) = JSONObject()
-    .put("names",list(text("a few characters"),if (several(chosen)) "the things that are counted, each by its name in the request" else "what is counted, one short name taken from the request, such as 计数 when it says nothing about it"))
-    .put("steps",list(fields("label" to text("text of the button, such as +1, or the word the request gives it"),"amount" to number("what one press adds, 1 unless the request says another number")),
-      "the buttons that add to a count, one unless the request asks for several"))
-
-  override fun build(chosen: Choices, words: JSONObject?, said: Said): Piece {
-    val names = words?.optJSONArray("names")?.let { all -> List(all.length()) { all.getString(it) } }?.filter(String::isNotBlank) ?: listOf("")
-    val steps = words?.optJSONArray("steps")?.let { all -> List(all.length()) { all.getJSONObject(it) } }.orEmpty()
-      .map { it.getString("label").ifBlank { "+"+write(it.getDouble("amount")) } to it.getDouble("amount") }.filter { it.second > 0 }.ifEmpty { listOf((if (words == null) "" else "+1") to 1.0) }
-    if (names.isEmpty()) throw Unfit("nothing to count")
-    if (!several(chosen) && names.size > 1) throw Unfit("one count with several names")
-    steps.firstOrNull { it.second != 1.0 && !said.has(it.second) }?.let { throw Unfit("step ${it.second} is not in the request") }
-    val down = chosen.option("minus")
-    val reset = chosen.option("reset")
-    if (names.size == 1 && steps.size == 1 && !down && !reset) {
-      val (label,amount) = steps.single()
-      val look = JSONObject().put("label",names[0]).put("icon",NO_SYMBOL).put("action",label).put("digits",3)
-      return Piece(component("flip-counter/running-counter-card","tally-0",JSONObject(look.toString()).put("value",0),"tally_0_0"),true,mapOf("tally0" to 0),
-        mapOf("tally_0_0" to label.ifEmpty { "+1" }),config(listOf(JSONObject().put("key","tally0").put("at","tally-0").put("look",look)),mapOf("tally_0_0" to mapOf("tally0" to amount))))
-    }
-    val moves = steps + if (down) listOf("−"+write(steps[0].second) to -steps[0].second) else emptyList()
-    val buttons = linkedMapOf<String,Map<String,Double?>>()
-    val labels = linkedMapOf<String,String>()
-    val rows = names.withIndex().joinToString("") { (i,name) ->
-      "<section class=\"part-count\"><h3>${escape(name)}</h3><output id=\"tally-$i\">0</output><footer>"+moves.withIndex().joinToString("") { (j,move) ->
-        val action = "tally_${i}_$j"
-        buttons[action] = mapOf("tally$i" to move.second)
-        labels[action] = move.first
-        "<button type=\"button\" name=\"$action\">${escape(move.first)}</button>"
-      }+"</footer></section>"
-    } + if (reset) {
-      buttons["tally_reset"] = names.indices.associate { "tally$it" to null }
-      labels["tally_reset"] = "清零"
-      "<footer><button type=\"button\" name=\"tally_reset\">清零</button></footer>"
-    } else ""
-    return Piece(rows,false,names.indices.associate { "tally$it" to 0 },labels,config(names.indices.map { JSONObject().put("key","tally$it").put("at","tally-$it") },buttons))
-  }
-
-  private fun write(amount: Double) = if (amount % 1 == 0.0) amount.toLong().toString() else amount.toString()
-
-  private fun config(counts: List<JSONObject>, buttons: Map<String,Map<String,Double?>>) = JSONObject().put("counts",JSONArray(counts))
-    .put("buttons",JSONObject().also { all -> buttons.forEach { (name,changes) -> all.put(name,JSONObject().also { o -> changes.forEach { (key,add) -> o.put(key,add ?: JSONObject.NULL) } }) } })
-}
-
-/** The values of the phone's sources that were asked for. Which there are and how they read comes from the directory. */
-internal class Readings(sources: Collection<JSONObject>) {
-  private class Field(val source: String, val display: JSONObject) {
-    val key = key(source)+"-"+display.getString("path").trim('/').replace(Regex("[^A-Za-z0-9]"),"-")
-    val id = "reading-$key"
-  }
-  /** A source that wants an argument cannot be bound: nobody has said which one is meant. */
-  private val fields = sources.filter { it.getJSONObject("argsSchema").getJSONArray("required").length() == 0 }.mapNotNull { source ->
-    source.optJSONObject("display")?.optJSONArray("fields")?.let { all -> source to List(all.length()) { Field(source.getString("id"),all.getJSONObject(it)) } }
-  }
-
-  fun questions(): JSONObject = JSONObject().also { all ->
-    for ((source,own) in fields) {
-      val display = source.getJSONObject("display")
-      all.put("source_"+key(source.getString("id")),statement("The card must show, or calculate with, a reading the phone has: ${display.getString("title")} (${own.joinToString { it.display.getString("means") }}). "+
-        "False if the user will type or press this in, or did not ask for it. Words like now or today alone do not ask for it."))
-      if (own.size > 1) for (field in own) all.put("field_"+field.key,statement("The request asks for this value from the phone: ${field.display.getString("means")} (${field.display.getString("name")})."))
-    }
-  }
-
-  private fun chosen(chosen: Choices): List<Field> {
-    val picked = fields.filter { chosen.on("source_"+key(it.first.getString("id"))) }.map { (_,own) ->
-      if (own.size == 1) own else own.filter { chosen.on("field_"+it.key) }
-    }.filter { it.isNotEmpty() }
-    if (picked.isNotEmpty()) return picked.flatten()
-    // A source was asked for and none of its values: the likeliest value of the likeliest source.
-    val (source,own) = fields.filter { chosen.on("source_"+key(it.first.getString("id"))) }.maxByOrNull { chosen.sure("source_"+key(it.first.getString("id"))) } ?: return emptyList()
-    check(source.has("id"))
-    return listOf(own.maxBy { chosen.sure("field_"+it.key) })
-  }
-
-  class Bound(val piece: Piece, val needs: JSONObject, val items: JSONArray, val title: String)
-
-  fun build(choices: Choices): Bound? {
-    val all = chosen(choices).ifEmpty { return null }
-    val needs = JSONObject()
-    val items = JSONArray()
-    val html = StringBuilder()
-    fun item(field: Field, look: JSONObject?) {
-      val alias = field.source.replace('.','_')
-      needs.put(alias,JSONObject().put("source",field.source).put("args",JSONObject()))
-      items.put(JSONObject().put("source",alias).put("id",field.id).put("display",field.display).putOpt("look",look))
-    }
-    val single = all.singleOrNull()
-    val tile = single?.display?.optString("unit") == "%"
-    if (single != null && tile) {
-      val look = JSONObject().put("caption",single.display.getString("name")).put("captionIcon",Part.NO_SYMBOL).put("unit","%")
-      item(single,look)
-      html.append(Part.component("gauges/activity-full-gauge",single.id,JSONObject(look.toString()).put("value","–")))
-    } else for (field in all) {
-      item(field,null)
-      html.append("<p id=\"${field.id}\" class=\"part-reading\"><b>–</b><small></small><span>${Part.escape(field.display.getString("name"))}</span></p>")
-    }
-    return Bound(Piece(html.toString(),tile),needs,items,all.first().display.getString("name"))
-  }
-
-  companion object {
-    private fun key(source: String) = source.replace('.','-')
-    fun statement(text: String): JSONObject = JSONObject().put("type","noul").put("instructions",text)
+    fun component(type: String, id: String, data: JSONObject, action: String) =
+      "<taku-component type=\"$type\" id=\"$id\" name=\"$action\" data='${escape(data.toString())}'></taku-component>"
   }
 }

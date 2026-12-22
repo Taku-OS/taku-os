@@ -8,8 +8,10 @@ import org.json.JSONObject
  *
  * A field has path, name (for people) and means (what it is, in English, for a model). How it is written: unit; per, to
  * divide by first; words, for a value that is a code; as, one of duration, clock, moment, direction; of, the path of its
- * maximum; unitAt, the path of its unit. A list has rows instead: path, the name and detail of a row, and the paths rows
- * can be ordered by in time (order) or by amount (size).
+ * maximum; unitAt, the path of its unit. main lists the paths that
+ * a wish for the source in general means. A list has rows instead: path, the name and detail of a row, and the paths rows
+ * can be ordered by in time (order) or by amount (size). A source that needs an argument only the person can give has
+ * asks: arg, what it means, and what to say when nobody gave it (missing).
  */
 internal object SourceDisplay {
     fun of(source: String): JSONObject? = all[source]?.let(::JSONObject)
@@ -31,7 +33,7 @@ internal object SourceDisplay {
         "device.storage" to """{"title":"存储空间","fields":[{"path":"/availableBytes","name":"剩余存储","means":"free storage","unit":"GB","per":1000000000.0},{"path":"/totalBytes","name":"总存储","means":"total storage","unit":"GB","per":1000000000.0}]}""",
         "device.system" to """{"title":"设备信息","fields":[{"path":"/model","name":"型号","means":"phone model"},{"path":"/android","name":"安卓版本","means":"Android version"},{"path":"/availableMemoryBytes","name":"可用内存","means":"free memory (RAM)","unit":"GB","per":1000000000.0},{"path":"/memoryBytes","name":"总内存","means":"total memory (RAM)","unit":"GB","per":1000000000.0},{"path":"/uptimeMs","name":"已开机","means":"time since the phone was started","as":"duration"},{"path":"/locale","name":"语言","means":"system language"},{"path":"/widthPx","name":"屏幕宽","means":"screen width in pixels","unit":"px"},{"path":"/heightPx","name":"屏幕高","means":"screen height in pixels","unit":"px"}]}""",
         "location.current" to """{"title":"位置","fields":[{"path":"/latitude","name":"纬度","means":"latitude","unit":"°"},{"path":"/longitude","name":"经度","means":"longitude","unit":"°"},{"path":"/accuracyMeters","name":"误差","means":"accuracy in metres","unit":"米"}]}""",
-        "weather.current" to """{"title":"天气","fields":[{"path":"/temperature","name":"现在气温","means":"temperature now","unitAt":"/unit"},{"path":"/condition","name":"天气","means":"weather condition now"},{"path":"/forecast/temperature_2m_max/0","name":"今天最高","means":"today's high","unitAt":"/unit"},{"path":"/forecast/temperature_2m_min/0","name":"今天最低","means":"today's low","unitAt":"/unit"}]}""",
+        "weather.current" to """{"title":"天气","asks":{"arg":"resourceId","means":"the place whose weather is wanted","missing":"还不知道是哪里的天气。说出地点就能补上。"},"main":["/temperature","/condition"],"fields":[{"path":"/temperature","name":"现在气温","means":"temperature now","unitAt":"/unit"},{"path":"/condition","name":"天气状况","means":"weather condition now, such as rain or sun, in particular"},{"path":"/forecast/temperature_2m_max/0","name":"今天最高","means":"today's high","unitAt":"/unit"},{"path":"/forecast/temperature_2m_min/0","name":"今天最低","means":"today's low","unitAt":"/unit"}]}""",
         "memory.query" to """{"title":"记忆","fields":[{"path":"/title","name":"标题","means":"title of one saved memory of the assistant, not a note"},{"path":"/text","name":"内容","means":"text of one saved memory of the assistant"}]}""",
         "calendar.events" to """{"title":"未来 24 小时日程","means":"calendar events of the next 24 hours","rows":{"path":"/instances","name":{"path":"/title"},"detail":[{"path":"/start","as":"clock"},{"path":"/end","as":"clock"}],"join":" – ","order":"/start"}}""",
         "media.nowPlaying" to """{"title":"正在播放","means":"song or media playing now","rows":{"path":"/sessions","name":{"path":"/title"},"detail":[{"path":"/artist"},{"path":"/state","words":{"2":"已暂停","3":"播放中"}}],"join":" · "}}""",

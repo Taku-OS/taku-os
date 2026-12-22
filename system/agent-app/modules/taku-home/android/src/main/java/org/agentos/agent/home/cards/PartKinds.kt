@@ -1,0 +1,213 @@
+package org.agentos.agent.home.cards
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal object Tally : Part("tally","counters with buttons",
+  "The user will press buttons on the card to count things, keep scores, collect votes or add up amounts.") {
+  override val options = listOf(
+    Option("many","If things are counted by pressing, how many separate numbers are kept?",mapOf(
+      "one" to "one number or one sum, even if several buttons add different amounts to it",
+      "several" to "a separate number for each of several named things")),
+    Option("minus","Counts must also be able to go down by a button."),
+    Option("reset","The user asks to clear or reset the count."),
+  )
+  /** The state of the only count of a card. A calculation can use it. */
+  const val ONLY = "tally0"
+
+  fun several(chosen: Choices) = chosen.value("many") == "several"
+
+  override fun words(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>) = JSONObject()
+    .put("names",list(text("a few characters"),if (several(chosen)) "the things that are counted, each by its name in the request" else "what is counted, one short name taken from the request, such as 计数 when it says nothing about it"))
+    .put("steps",list(fields("label" to text("text of the button, such as +1, or the word the request gives it"),"amount" to number("what one press adds, 1 unless the request says another number")),
+      "the buttons that add to a count, one unless the request asks for several"))
+
+  override fun given(chosen: Choices, words: JSONObject) = words.texts("names").isNotEmpty()
+
+  override fun build(brief: Brief): Piece {
+    val (chosen,words,said) = Triple(brief.chosen,brief.words,brief.said)
+    val names = words?.texts("names") ?: listOf("")
+    val steps = words?.objects("steps").orEmpty().map { it.getDouble("amount").let { by -> it.getString("label").ifBlank { "+"+write(by) } to by } }
+      .filter { it.second > 0 }.ifEmpty { listOf((if (words == null) "" else "+1") to 1.0) }
+    if (names.isEmpty()) throw Unfit("nothing to count")
+    if (names.size+steps.size > 12) throw Unfit("too much to count")
+    if (!several(chosen) && names.size > 1) throw Unfit("one count with several names")
+    steps.firstOrNull { it.second != 1.0 && !said.has(it.second) }?.let { throw Unfit("step ${it.second} is not in the request") }
+    val down = chosen.option("minus")
+    val reset = chosen.option("reset")
+    if (brief.alone && names.size == 1 && steps.size == 1 && !down && !reset) {
+      val (label,amount) = steps.single()
+      val look = JSONObject().put("label",names[0]).put("icon","").put("action",label).put("digits",3)
+      return Piece(component("flip-counter/running-counter-card","tally-0",JSONObject(look.toString()).put("value",0),"tally_0_0"),mapOf(ONLY to 0),
+        mapOf("tally_0_0" to label.ifEmpty { "+1" }),config(listOf(JSONObject().put("key",ONLY).put("at","tally-0").put("look",look)),mapOf("tally_0_0" to mapOf(ONLY to amount))),tile=true)
+    }
+    val moves = (if (down) listOf("−"+write(steps[0].second) to -steps[0].second) else emptyList())+steps
+    val buttons = linkedMapOf<String,Map<String,Double?>>()
+    val labels = linkedMapOf<String,String>()
+    val keys = if (names.size == 1) listOf(ONLY) else names.map { key("tally",it) }
+    fun moves(i: Int) = moves.withIndex().joinToString("") { (j,move) ->
+      val action = "tally_${i}_$j"
+      buttons[action] = mapOf(keys[i] to move.second)
+      labels[action] = move.first.ifEmpty { "+1" }
+      button(action,move.first)
+    }
+    fun clear() = if (!reset) "" else {
+      buttons["tally_reset"] = keys.associateWith { null }
+      labels["tally_reset"] = "清零"
+      button("tally_reset","清零")
+    }
+    val html = if (names.size == 1) "<section>${head(names[0])}<output id=\"tally-0\" class=\"part-number\">0</output><footer>${clear()}${moves(0)}</footer></section>"
+      else "<section>"+head(brief.title)+names.withIndex().joinToString("") { (i,name) ->
+        "<div class=\"part-count${if (moves.size > 2) " part-wide" else ""}\"><h3>${escape(name)}</h3><output id=\"tally-$i\">0</output><div>${moves(i)}</div></div>"
+      }+(if (reset) "<footer class=\"part-quiet\">${clear()}</footer>" else "")+"</section>"
+    return Piece(html,keys.associateWith { 0 },labels,config(keys.indices.map { JSONObject().put("key",keys[it]).put("at","tally-$it") },buttons),
+      compact=names.size == 1 && buttons.size <= 2)
+  }
+
+  private fun config(counts: List<JSONObject>, buttons: Map<String,Map<String,Double?>>) = JSONObject().put("counts",JSONArray(counts))
+    .put("buttons",JSONObject().also { all -> buttons.forEach { (name,changes) -> all.put(name,JSONObject().also { o -> changes.forEach { (key,add) -> o.put(key,add ?: JSONObject.NULL) } }) } })
+}
+
+internal object Clock : Part("timer","a countdown or a stopwatch","The card needs running time that the user starts and stops: a countdown or a stopwatch. False when a length of time is only calculated or read.") {
+  override val options = listOf(
+    Option("way","If there is running time, does it count down or up?",mapOf("down" to "down from a set time","up" to "up from zero, a stopwatch")),
+    Option("more","There should be a button that adds more time to the timer."),
+  )
+
+  private fun down(chosen: Choices) = chosen.value("way") == "down"
+
+  override fun words(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>) = JSONObject().apply {
+    if (down(chosen)) put("seconds",number("the time the request sets, in seconds, 0 if it sets none"))
+    if (down(chosen) && chosen.option("more")) put("more",number("the time one press adds, in seconds, 0 if the request does not say"))
+  }
+
+  override fun given(chosen: Choices, words: JSONObject) = !down(chosen) || words.getDouble("seconds") > 0
+
+  override fun build(brief: Brief): Piece {
+    val down = down(brief.chosen)
+    val seconds = if (down) brief.words?.getDouble("seconds") ?: 0.0 else 0.0
+    val more = if (down) brief.words?.optDouble("more",0.0) ?: 0.0 else 0.0
+    if (down && brief.words != null && (seconds !in 1.0..359_999.0 || !brief.said.lasts(seconds))) throw Unfit("countdown of $seconds s is not in the request")
+    if (more > 0 && !brief.said.lasts(more)) throw Unfit("added time of $more s is not in the request")
+    val add = more > 0
+    val span = if (more % 60 == 0.0) write(more/60)+" 分钟" else write(more)+" 秒"
+    val start = if (down && brief.words == null) "" else written(seconds.toLong())
+    val html = "<section>${head(brief.title,"<small id=\"timer-note\"></small>")}<output id=\"timer-clock\" class=\"part-number\">$start</output><footer>"+
+      button("timer_reset","重置")+(if (add) button("timer_more","加 $span") else "")+button("timer_pause","暂停"," hidden")+button("timer_start","开始")+"</footer></section>"
+    return Piece(html,mapOf("timer_used" to 0,"timer_since" to 0,"timer_more" to 0),
+      listOfNotNull("timer_reset" to "重置",("timer_more" to "加 $span").takeIf { add },"timer_pause" to "暂停","timer_start" to "开始").toMap(),
+      JSONObject().put("seconds",seconds).put("more",more),compact=!add)
+  }
+
+  private fun written(s: Long) = (if (s >= 3600) "${s/3600}:" else "")+"%02d:%02d".format(java.util.Locale.ROOT,s%3600/60,s%60)
+}
+
+internal object Checklist : Part("checklist","checklists","The user wants a list of things to tick off.") {
+  override val options = listOf(Option("edit","The user wants to add or remove items of the checklist on the card themselves."))
+  /** Rows for what a person adds. They are there from the start, so what is saved finds its place again. */
+  private const val ROOM = 20
+
+  override fun words(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>) = JSONObject()
+    .put("items",list(text("one thing, a few characters"),"the things to tick off, each as the request names it, empty if it names none"))
+
+  override fun given(chosen: Choices, words: JSONObject) = chosen.option("edit") || words.texts("items").isNotEmpty()
+
+  override fun build(brief: Brief): Piece {
+    val items = brief.words?.texts("items") ?: listOf("","","")
+    val open = brief.chosen.option("edit") || items.isEmpty()
+    if (items.size > 40) throw Unfit("too many items")
+    val initial = linkedMapOf<String,Any>()
+    fun row(name: String, inside: String, hidden: Boolean) = "<li${if (hidden) " hidden" else ""}><label><input type=\"checkbox\" name=\"$name\">$inside</label></li>"
+    val keys = items.mapIndexed { i,item -> if (item.isEmpty()) "check_$i" else key("check",item) }
+    val given = keys.zip(items).joinToString("") { (key,item) ->
+      initial[key] = false
+      if (open) initial[key+"_gone"] = false
+      row(key,"<span>${escape(item)}</span>",false)
+    }
+    val own = if (!open) "" else (0 until ROOM).joinToString("") { i ->
+      initial["own$i"] = ""
+      initial["own${i}_done"] = false
+      row("own${i}_done","<output name=\"own$i\"></output>",true)
+    }
+    if (open) initial["check_new"] = ""
+    val html = "<section>${head(brief.title.ifEmpty { "清单" },"<output id=\"check-count\">0 / ${items.size}</output>")}<ul class=\"part-checks\">$given$own</ul>"+
+      (if (!open) "" else "<div class=\"part-add\"><input name=\"check_new\" placeholder=\"添加一项\" autocomplete=\"off\">${button("check_add","添加")}</div><footer class=\"part-quiet\">${button("check_clear","移除已完成")}</footer>")+"</section>"
+    return Piece(html,initial,if (open) mapOf("check_add" to "添加","check_clear" to "移除已完成") else emptyMap(),
+      JSONObject().put("given",JSONArray(keys)).put("room",if (open) ROOM else 0))
+  }
+}
+
+internal object Calculation : Part("calculation","calculations with numbers that are typed in, counted or read from the phone",
+  "A new number has to be calculated that is neither a plain reading nor a plain count: from numbers in the request or that the user types, from the count, or by converting or comparing a reading. "+
+    "False for the total of what is counted, which the count itself shows, for the progress of counted things and for changes to a timer.") {
+  private const val TYPED = "typed"
+  private const val COUNT = "count"
+  private val WORD = Regex("[A-Za-z_][A-Za-z0-9_]*")
+  private val FUNCTIONS = setOf("floor","ceil","round","min","max","abs","sqrt")
+
+  private fun counted(parts: List<Part>, chosen: Choices) = Tally in parts && !Tally.several(chosen)
+
+  override fun words(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>): JSONObject {
+    val known = known(chosen,readings,parts)
+    return JSONObject().put("inputs",list(fields(
+        "id" to text("one English word"),"label" to text("what it is, in a few characters"),"unit" to text("its unit, empty if it has none"),
+        "from" to oneOf(known.map { it.first }+TYPED,(known.joinToString("") { (id,means) -> "$id: $means, filled in by the card itself. " })+"$TYPED: a number of the user. Choose it only for what the card does not fill in"),
+        "given" to text("the number the request gives for it, in digits, empty if the request gives none")),
+      "every number the calculation starts from, including those in the request, so that they can be changed. A rate, price or share that the request does not give is an input too, never a number in expr"))
+      .put("results",list(fields("label" to text("what it is, in a few characters"),
+        "expr" to text("one arithmetic expression of input ids with + - * / % ( ), ${FUNCTIONS.joinToString()} and a ? b : c"),"unit" to text("its unit, empty if it has none")),
+        "what is calculated, only what the request asks for. A result of two numbers is two entries"))
+  }
+
+  private fun known(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>) =
+    readings.filter { it.number }.map { it.variable to it.means } + if (counted(parts,chosen)) listOf(COUNT to "the number the count on the card shows, with the amounts of its buttons already added up") else emptyList()
+
+  /** Tells the author of the words which numbers the card has without asking the person. */
+  override fun note(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>) = known(chosen,readings,parts).ifEmpty { null }
+    ?.let { all -> "Numbers the card fills in by itself. List each one the calculation needs as an input, with this in from:\n"+all.joinToString("\n") { (id,means) -> "$id: $means" } }
+
+  private fun JSONObject.expressions() = objects("results").map { it.getString("expr").trim() }.filter(String::isNotEmpty)
+  /** A number by itself is not calculated. */
+  private fun plain(expression: String) = WORD.matches(expression)
+  override fun idle(words: JSONObject) = words.expressions().let { all -> all.isNotEmpty() && all.all(::plain) }
+  override fun given(chosen: Choices, words: JSONObject) = words.expressions().isNotEmpty()
+
+  override fun build(brief: Brief): Piece {
+    val words = brief.words ?: return Piece("<section>${head(brief.title)}<div class=\"part-result\"><span></span><output>–</output></div></section>")
+    val results = words.objects("results").filter { it.getString("expr").trim().let { expr -> expr.isNotEmpty() && !plain(expr) } }
+    if (results.isEmpty() || results.size > 6) throw Unfit("no calculation given")
+    val used = results.flatMap { WORD.findAll(it.getString("expr")).map(MatchResult::value) }.toSet()-FUNCTIONS
+    val listed = words.objects("inputs").filter { it.getString("id") in used }.distinctBy { it.getString("id") }
+    // A number the card fills in may also be used by its own name.
+    val inputs = listed + known(brief.chosen,brief.readings,brief.parts).map { it.first }.filter { id -> id in used && listed.none { it.getString("id") == id } }
+      .map { JSONObject().put("id",it).put("label","").put("unit","").put("from",it).put("given","") }
+    (used-inputs.map { it.getString("id") }.toSet()).firstOrNull()?.let { throw Unfit("$it has no value") }
+    if (inputs.isEmpty()) throw Unfit("the calculation starts from nothing")
+    val initial = linkedMapOf<String,Any>()
+    val sources = JSONArray()
+    val rows = StringBuilder()
+    for (input in inputs) {
+      val id = input.getString("id")
+      val label = input.getString("label")
+      val typed = input.getString("from") == TYPED
+      val given = input.getString("given").trim().toDoubleOrNull()?.takeIf { brief.said.has(it) }
+      // What the phone knows is not asked for, also when the author of the words overlooked it.
+      val reading = brief.readings.filter { it.number }.firstOrNull { it.variable == input.getString("from") || typed && given == null && it.name in label }
+      when {
+        reading != null -> sources.put(JSONObject().put("id",id).put("source",reading.alias).put("path",reading.path).put("per",reading.per))
+        !typed -> sources.put(JSONObject().put("id",id).put("key",Tally.ONLY))
+        else -> {
+          val key = key("calculation",id)
+          initial[key] = given?.let(::write).orEmpty()
+          sources.put(JSONObject().put("id",id).put("key",key))
+          rows.append("<label class=\"part-field\"><span>${escape(label)}</span><input name=\"$key\" type=\"number\" step=\"any\" inputmode=\"decimal\" placeholder=\"0\"><small>${escape(input.getString("unit"))}</small></label>")
+        }
+      }
+    }
+    val answers = results.withIndex().joinToString("") { (i,result) ->
+      "<div class=\"part-result\"><span>${escape(result.getString("label"))}</span><output id=\"result-$i\">–</output><small>${escape(result.getString("unit"))}</small></div>"
+    }
+    return Piece("<section>${head(brief.title)}$rows$answers</section>",initial,emptyMap(),JSONObject().put("inputs",sources)
+      .put("results",JSONArray(results.mapIndexed { i,it -> JSONObject().put("at","result-$i").put("expr",it.getString("expr")) })))
+  }
+}
