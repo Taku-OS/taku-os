@@ -3,12 +3,11 @@
 # Offline UI decisions and OS boundary checks. No SDK, downloads, camera, credentials or cloud.
 set -euo pipefail
 MODULE_ROOT="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$MODULE_ROOT/../.." && pwd)"
 JDK="${JAVA_HOME:-}"
 if [ -z "$JDK" ] && [ -x /usr/libexec/java_home ]; then JDK=$(/usr/libexec/java_home -v 17+ 2>/dev/null || true); fi
 if [ -z "$JDK" ]; then JDK="$(dirname "$(dirname "$(command -v javac)")")"; fi
-OUT="$REPO_ROOT/out/tryon/host-tests"
-mkdir -p "$OUT"
+OUT=$(mktemp -d "${TMPDIR:-/tmp}/taku-tryon-host.XXXXXX")
+trap 'rm -rf -- "$OUT"' EXIT
 APP="$MODULE_ROOT/app/src/org/taku/tryon"
 SOURCES=("$APP/api/ApiArguments.java" "$APP/api/CredentialWriteGate.java"
   "$APP/realtime/ShoppingIslandGeometry.java" "$APP/realtime/ShoppingPreviewLayout.java"

@@ -33,13 +33,14 @@ public final class TryOnController {
         final String mode, prompt;
         final Uri reference;
         final boolean admittedLiveOutfit;
-        final long referenceExpires;
+        final long referenceExpires, referenceGeneration;
         final RealtimeCallConfiguration configuration;
         final long preparedTikTokRevision;
-        Request(String mode, Uri reference, String prompt, long referenceExpires,
+        Request(String mode, Uri reference, String prompt, long referenceExpires, long referenceGeneration,
                 RealtimeCallConfiguration configuration, long preparedTikTokRevision, boolean admittedLiveOutfit) {
             this.mode = mode; this.reference = reference; this.prompt = prompt;
-            this.referenceExpires = referenceExpires; this.configuration = configuration;
+            this.referenceExpires = referenceExpires; this.referenceGeneration = referenceGeneration;
+            this.configuration = configuration;
             this.preparedTikTokRevision = preparedTikTokRevision;
             this.admittedLiveOutfit = admittedLiveOutfit;
         }
@@ -72,7 +73,7 @@ public final class TryOnController {
             if (admittedLiveOutfit && (!Boolean.TRUE.equals(b.get(ADMITTED_LIVE_OUTFIT))
                     || !OUTFIT.equals(mode) || preparedRevision >= 0 || expires <= 0))
                 throw new IllegalArgumentException("invalid_request");
-            return new Request(mode,uri,prompt,expires,config,preparedRevision,admittedLiveOutfit);
+            return new Request(mode,uri,prompt,expires,referenceGeneration(uri),config,preparedRevision,admittedLiveOutfit);
         }
     }
     static RealtimeCallConfiguration configuration(Context c,String mode) {
@@ -80,6 +81,11 @@ public final class TryOnController {
     }
     private static void validateMode(String mode) {
         if (!OUTFIT.equals(mode) && !CHARACTER.equals(mode)) throw new IllegalArgumentException("invalid_mode");
+    }
+    static long referenceGeneration(Uri reference) {
+        // The import URI stays the same when new bytes replace it, including reads with a query.
+        return "content".equals(reference.getScheme()) && "org.taku.tryon.api".equals(reference.getAuthority())
+                && "/reference/current".equals(reference.getPath()) ? ReferenceImport.generation() : 0;
     }
     /** Visible image/prompt draft, shared by the activity and Agent. No model work. */
     public static synchronized Bundle draft(Context context, Bundle args) {
@@ -130,7 +136,9 @@ public final class TryOnController {
             Bundle before=draft(context,null),saved;
             try{saved=draft(context,b,true,null);}catch(RuntimeException failed){saved=result(false,"storage_failed");}
             if(!saved.getBoolean("ok")){file.failWrite(out);out=null;restoreImportedDraft(context,before);return saved;}
-            file.finishWrite(out);return saved;
+            file.finishWrite(out);
+            ReferenceImport.committed();
+            return saved;
         }catch(java.io.IOException|RuntimeException failed){if(out!=null)file.failWrite(out);return result(false,"storage_failed");}
     }
     private static void restoreImportedDraft(Context context,Bundle before) {
@@ -218,6 +226,7 @@ public final class TryOnController {
     static synchronized Bundle start(Context context,Request request) {
         if (CallTryOnService.busy()) return result(false,"busy");
         if (ReferenceImport.writing()) return result(false,"reference_import_busy");
+        if (request.referenceGeneration != referenceGeneration(request.reference)) return result(false,"reference_changed");
         if (!visible) return result(false,"foreground_required");
         if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return result(false,"camera_permission_required");
         if (!overlayAllowed(context)) return result(false,"overlay_permission_required");
@@ -235,10 +244,12 @@ public final class TryOnController {
         } catch (RuntimeException denied) { CallTryOnService.releaseReservation(generation); return result(false,"foreground_service_denied"); }
     }
     /** Never offer Retry on the editor for another look, a LIVE handoff or an edited draft. */
-    static synchronized boolean matchesPrevious(String mode, String reference, String prompt, long expires) {
+    static synchronized boolean matchesPrevious(String mode, String reference, String prompt, long expires,
+            long referenceGeneration) {
         return previous != null && !previous.admittedLiveOutfit && !previous.preparedTikTokOutfit()
                 && previous.mode.equals(mode) && previous.reference.toString().equals(reference)
-                && previous.prompt.equals(prompt.trim()) && previous.referenceExpires == expires;
+                && previous.prompt.equals(prompt.trim()) && previous.referenceExpires == expires
+                && previous.referenceGeneration == referenceGeneration;
     }
     public static synchronized Bundle retry(Context context) {
         return retry(context,null);
@@ -247,7 +258,7 @@ public final class TryOnController {
         if (previous==null) return result(false,"no_previous_request");
         Request old=previous;
         if(referenceAccess!=null&&!referenceAccess.test(old.reference))return result(false,"reference_permission_denied");
-        return start(context,new Request(old.mode,old.reference,old.prompt,old.referenceExpires,
+        return start(context,new Request(old.mode,old.reference,old.prompt,old.referenceExpires,old.referenceGeneration,
                 configuration(context,old.mode),old.preparedTikTokRevision,old.admittedLiveOutfit));
     }
     public static Bundle stop(Context context) {

@@ -11,6 +11,7 @@ final class TryOnFeedback {
             case "invalid_reference", "reference_permission_denied" -> "Can’t open that image. Choose another photo.";
             case "live_admission_invalid" -> "This request expired. Try again from the live video.";
             case "reference_expired" -> "This reference expired. Choose a new image.";
+            case "reference_changed" -> "This reference changed. Start a new preview.";
             case "reference_import_busy" -> "An image is still being prepared. Try again in a moment.";
             case "invalid_prompt" -> "Use 2,000 characters or fewer.";
             case "busy" -> "Wait for the current preview to finish.";

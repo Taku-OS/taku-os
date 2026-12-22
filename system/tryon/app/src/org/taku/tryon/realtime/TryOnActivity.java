@@ -54,7 +54,7 @@ public class TryOnActivity extends Activity {
     private TakuListGroup models, voice;
     private TakuListRow provider, region, key, matting, voiceEnabled, voicePreview, camera, overlay, notifications;
     private String mode = OUTFIT, reference = "";
-    private long expires, revision = -1;
+    private long expires, referenceGeneration, revision = -1;
     private boolean expired, syncing, showRegion, pendingAction;
     private RealtimeCallConfiguration config;
     private CallTryOnService.Snapshot snapshot;
@@ -301,18 +301,24 @@ public class TryOnActivity extends Activity {
     private boolean isExpired() { return expires > 0 && SystemClock.elapsedRealtime() >= expires; }
 
     private void syncDraft() {
-        Bundle draft = TryOnController.draft(this, null);
+        Bundle draft;
+        String uri;
+        long nextGeneration;
+        synchronized (TryOnController.class) {
+            draft = TryOnController.draft(this, null);
+            uri = draft.getString("referenceUri", "");
+            nextGeneration = TryOnController.referenceGeneration(Uri.parse(uri));
+        }
         boolean updated = revision != draft.getLong("revision");
-        if (!updated && expired == isExpired()) return;
-        String uri = draft.getString("referenceUri", "");
+        if (!updated && referenceGeneration == nextGeneration && expired == isExpired()) return;
         String nextMode = draft.getString("mode", OUTFIT);
         String text = draft.getString("prompt", "");
         long nextExpiry = draft.getLong("referenceExpires");
         boolean reload = revision < 0 || !uri.equals(reference) || expires != nextExpiry
-                || expired != isExpired() || (!nextMode.equals(mode) && uri.isEmpty())
-                || (updated && TryOnController.IMPORTED_REFERENCE.equals(uri)
-                    && nextMode.equals(mode) && text.contentEquals(prompt.editText.getText()));
+                || referenceGeneration != nextGeneration || expired != isExpired()
+                || (!nextMode.equals(mode) && uri.isEmpty());
         reference = uri;
+        referenceGeneration = nextGeneration;
         mode = nextMode;
         expires = nextExpiry;
         expired = isExpired();
@@ -321,7 +327,7 @@ public class TryOnActivity extends Activity {
         if (!text.contentEquals(prompt.editText.getText())) prompt.editText.setText(text);
         prompt.editText.setHint(CHARACTER.equals(mode) ? "Describe the character (optional)" : "Describe the outfit (optional)");
         syncing = false;
-        if (reload) tile.load(reference, CHARACTER.equals(mode), expired);
+        if (reload) tile.load(reference, referenceGeneration, CHARACTER.equals(mode), expired);
     }
 
     private void render() {
@@ -335,8 +341,8 @@ public class TryOnActivity extends Activity {
         boolean cameraAllowed = granted(Manifest.permission.CAMERA);
         boolean overlayAllowed = TryOnController.overlayAllowed(this);
         boolean retry = "failed".equals(snapshot.state) && TryOnController.matchesPrevious(mode,
-                reference, prompt.editText.getText().toString(), expires);
-        step = TryOnStep.next(snapshot.active, busy, !reference.isEmpty(), tile.loading(), tile.ready(),
+                reference, prompt.editText.getText().toString(), expires, referenceGeneration);
+        step = TryOnStep.next(snapshot.active, busy, !reference.isEmpty(), tile.loading(), tile.ready(referenceGeneration),
                 hasKey, cameraAllowed, overlayAllowed, retry);
         select(outfit, OUTFIT.equals(mode));
         select(character, CHARACTER.equals(mode));
@@ -408,7 +414,10 @@ public class TryOnActivity extends Activity {
     private void startPreview() {
         Bundle outcome;
         synchronized (TryOnController.class) {
-            if (stale()) { render(); return; }
+            if (stale() || !tile.ready(TryOnController.referenceGeneration(Uri.parse(reference)))) {
+                render();
+                return;
+            }
             if (step == TryOnStep.RETRY) {
                 outcome = TryOnController.retry(this);
             } else {

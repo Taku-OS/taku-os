@@ -32,7 +32,7 @@ final class ReferenceTile extends FrameLayout {
         changed.run();
     }
     private ReferenceRead reading;
-    private boolean ready;
+    private long displayedGeneration = -1;
 
     ReferenceTile(Context context, Ui ui, Runnable choose, Runnable changed) {
         super(context);
@@ -63,11 +63,11 @@ final class ReferenceTile extends FrameLayout {
         addView(placeholder, new LayoutParams(-1, -1));
     }
 
-    boolean ready() { return ready; }
+    boolean ready(long generation) { return displayedGeneration == generation; }
     boolean loading() { return reading != null; }
 
     private void hint(String label, String description) {
-        ready = false;
+        displayedGeneration = -1;
         photo.setImageDrawable(null);
         placeholder.setVisibility(VISIBLE);
         title.setText(label);
@@ -79,7 +79,7 @@ final class ReferenceTile extends FrameLayout {
         hint("Choose another image", reason);
     }
 
-    void load(String uri, boolean character, boolean expired) {
+    void load(String uri, long generation, boolean character, boolean expired) {
         cancelLoad();
         if (expired) {
             unavailable("The previous reference expired.");
@@ -109,7 +109,7 @@ final class ReferenceTile extends FrameLayout {
                         photo.setImageBitmap(bitmap);
                         placeholder.setVisibility(GONE);
                         setContentDescription("Change reference image");
-                        ready = true;
+                        displayedGeneration = generation;
                     }
                     changed.run();
                 });
