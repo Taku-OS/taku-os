@@ -752,7 +752,7 @@ A component is offered if `card-renderer/library/check.mjs` finds that everythin
 | 3e0232c3, stage A | 22 | 13 | 1.53 s / 5.4 s | 12 | 471 |
 | cf04fe2f, stage B | 24 | 17 | 1.16 s / 4.9 s | 16 | 420 |
 
-One run each, so a difference of one or two cards is noise. Input tokens are not in the receipts. In that stage B run all 24 cards were free HTML. The author tried the running counter three times, was refused each time (twice for a button without its action, once for missing data) and the other author's HTML was used. In five tuning runs of 24, one accepted card used a component. No request was an update of an existing card, so of the hand-off's four choices only "reuse a component" and "generate" were exercised. Reuse is rare because five components fit few requests, and the author is told not to fill a field just to use one.
+The ed8e9e41 times come from an earlier script. One run each, so a difference of one or two cards is noise. Input tokens are not in the receipts. In that stage B run all 24 cards were free HTML. The author tried the running counter three times, was refused each time (twice for a button without its action, once for missing data) and the other author's HTML was used. In four tuning runs of 24, one accepted card used a component. No request was an update of an existing card, so of the hand-off's four choices only "reuse a component" and "generate" were exercised. Reuse is rare because five components fit few requests, and the author is told not to fill a field just to use one.
 
 The larger gain came from naming the cause of a load failure. Before, the retry only heard that loading failed.
 
