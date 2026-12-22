@@ -96,7 +96,7 @@ function ConnectorsShot({variant, sheet, fail}: {variant: string; sheet: string;
 function SettingsShot({page, id, variant, theme}: {page: string; id: string; variant: string; theme: 'dark' | 'light'}) {
   const [call] = useState(() => createSettingsFixture(variant));
   const [device] = useState(createDeviceFixture);
-  const name = (['home', 'account', 'runtime', 'gemini', 'agent', 'usage', 'calls', 'developer', 'routing', 'group', 'bridge',
+  const name = (['home', 'account', 'runtime', 'gemini', 'agent', 'model', 'usage', 'calls', 'developer', 'routing', 'group', 'bridge',
     'voice', 'voiceInput', 'translation', 'reading', 'audioStatus', 'keyboard', 'appAccess', 'appDetail', 'workspaces', 'workspace'] as const).find(item => item === page) as PageName | undefined;
   const initial: PageRef[] = name && name !== 'home' ? [{name: 'home'}, {name, params: id ? {id, page: id, package: id} : {}}] : [{name: 'home'}];
   return <SettingsApp language={languageFor(navigator.language)} call={call} device={device} initial={initial} onExit={() => undefined} route={() => undefined}
