@@ -1,0 +1,4 @@
+/* What the library's page sets before its components. */
+*, *::before, *::after { box-sizing: border-box }
+p, h1, h2, h3 { margin: 0 }
+button { font: inherit }

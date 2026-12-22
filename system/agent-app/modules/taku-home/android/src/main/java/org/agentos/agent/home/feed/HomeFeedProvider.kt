@@ -66,6 +66,7 @@ class HomeFeedProvider : ContentProvider() {
           .apply {
             if (repo.web.enabled) {
               put("layoutAuthors",org.agentos.agent.home.assistant.SystemTakuLive.layoutAuthors(ctx))
+              put("webComponents",repo.web.components)
               put("webInstructions",org.agentos.agent.home.cards.WebAuthor.instructions(repo.web))
               put("webBehavior",org.agentos.agent.home.cards.WebAuthor.LOGIC)
             }

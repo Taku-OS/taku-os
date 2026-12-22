@@ -14,7 +14,15 @@
   body { margin: 0 }
   /* flow-root keeps child margins inside the measured height. The view rounds its CSS width up to a whole pixel. */
   body > main { display: flow-root; margin-inline-end: 1.2px }
+  [data-component] > body > main { margin-inline-end: 0 }
   main { overflow-wrap: anywhere }
+  /* With a component the page is the whole card and brings the 12px padding itself. A component as wide as the card fills it to the edges. */
+  [data-component] main { padding: var(--taku-space-regular) }
+  taku-component { display: block; width: fit-content; max-width: 100% }
+  taku-component:only-child { margin-inline: auto }
+  taku-component[full] { max-width: none; margin-inline: calc(-1 * var(--taku-space-regular)) }
+  taku-component[full]:nth-child(1 of :not([hidden])) { margin-block-start: calc(-1 * var(--taku-space-regular)) }
+  taku-component[full]:nth-last-child(1 of :not([hidden])) { margin-block-end: calc(-1 * var(--taku-space-regular)) }
   :where(h1,h2,h3,h4,p,ul,ol,dl,dd,figure) { margin: 0 }
   :where(main,section,article,form,header) > * + * { margin-block-start: var(--taku-space-regular) }
   article {

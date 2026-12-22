@@ -103,6 +103,17 @@ class WebCardsTest {
     assertThrows(FeedException::class.java) { WebCards.validate(sized("medium").put("actions",JSONObject().put("a",open).put("b",open))) }
   }
 
+  @Test fun theAuthorHearsOfComponentsOnlyWhenTheRendererShipsThem() {
+    assertEquals("",WebAuthor.components(JSONArray()))
+    val entry = JSONObject("""{"id":"a/b","name":"A: B","size":"large","width":380,"height":219,"fields":{"used":{"type":"string","form":"99"}}}""")
+    val text = WebAuthor.components(JSONArray().put(entry))
+    assertTrue(text,text.lines().last().let { JSONObject(it) }.let { it.getString("type") == "a/b" && it.getJSONObject("fields").has("used") })
+    val html = "<taku-component type='a/b'></taku-component>"
+    assertTrue(WebCards.ownsPadding(JSONObject(doc).put("size","large").put("html",html)))
+    assertFalse(WebCards.ownsPadding(JSONObject(doc).put("html",html)))
+    assertFalse(WebCards.ownsPadding(JSONObject(doc).put("size","large")))
+  }
+
   @Test fun rowsHoldNeighboursOfOneSizeInOrder() {
     fun cards(vararg sizes: String) = sizes.mapIndexed { i,size ->
       val row = web.call("feed/write",JSONObject().put("card",JSONObject(doc).put("title","$i").put("size",size)),create=true)

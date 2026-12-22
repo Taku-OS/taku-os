@@ -236,6 +236,7 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
     },
     live = live, attention = Attention.on(live, focused = controller.shaping.focus == card.id),
     solid = web && card.json.optJSONObject("document")?.has("size") == true,
+    inset = if (web && org.agentos.agent.home.feed.WebCards.ownsPadding(card.json.getJSONObject("document"))) 0.dp else cardPadding(card.surface),
     content = if (web) ({ WebCardItem(card,controller,Modifier) }) else null)
 }
 
@@ -279,6 +280,7 @@ fun CardFrame(
   bodyHeight: Dp = ESTIMATE.dp,
   /** The body brings its own opaque page, so the shell is opaque too instead of glass. */
   solid: Boolean = false,
+  inset: Dp = cardPadding(card.surface),
   content: (@Composable () -> Unit)? = null,
 ) {
   var origin by remember { mutableStateOf(Offset.Zero) }
@@ -290,7 +292,6 @@ fun CardFrame(
   val glow = rememberAttentionGlow(attention)
   var bodyTop by remember { mutableStateOf(0f) }
   val shadow = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
-  val inset = cardPadding(card.surface)
   Box(
     modifier
       .then(sizing)

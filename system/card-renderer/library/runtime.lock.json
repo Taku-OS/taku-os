@@ -1,0 +1,62 @@
+{
+ "library": {
+  "sourceSha256": "83850008706105c517611b6a31da59f3c7779da4bf1953564f56b8673808b008"
+ },
+ "files": {
+  "runtime.js": "8814ba99f8c719d86150412e32c389138c3666427927269896592fbf8bff200c",
+  "runtime.css": "b1d87d49a3899c3d81a7d279710b30952f6f2286cfb1a8cd64de90f2a925e6f6",
+  "components.json": "8e70489ed4cc2bf93ab30c1228bf8b51882e2adcd026e4baaf4b0e495f1b22fe"
+ },
+ "components": [
+  "flip-counter/running-counter-card",
+  "gauges/activity-full-gauge",
+  "highlight-alert/gate-alert-card",
+  "segmented-bar/storage-card",
+  "segmented-bar/storage-tile"
+ ],
+ "excluded": {
+  "images": [
+   "assets/ai-label/gradient.png",
+   "assets/highlight-alert/plane-photo.png"
+  ],
+  "marks": [
+   "assets/gauges/tesla-logo-dark.svg",
+   "assets/gauges/tesla-logo-light.svg"
+  ],
+  "blankedFixtures": [
+   "cards/flip-counter/fixtures.ts",
+   "cards/gauges/fixtures.ts",
+   "cards/highlight-alert/fixtures.ts",
+   "cards/segmented-bar/fixtures.ts"
+  ]
+ },
+ "artwork": [
+  "assets/ai-label/ai-8.svg",
+  "assets/flip-counter/run-16-dark.svg",
+  "assets/flip-counter/run-16-light.svg",
+  "assets/gauges/full-ring-dark.svg",
+  "assets/gauges/full-ring-light.svg",
+  "assets/gauges/half-ring-dark.svg",
+  "assets/gauges/half-ring-light.svg",
+  "assets/gauges/pill-ring-dark.svg",
+  "assets/gauges/pill-ring-light.svg",
+  "assets/gauges/power-12.svg",
+  "assets/gauges/run-12-dark.svg",
+  "assets/gauges/run-12-light.svg",
+  "assets/gauges/run-18-dark.svg",
+  "assets/gauges/run-18-light.svg",
+  "assets/highlight-alert/plane-16.svg",
+  "assets/highlight-alert/run-18.svg",
+  "assets/segmented-bar/cloud-dark.svg",
+  "assets/segmented-bar/cloud-light.svg",
+  "assets/segmented-bar/dot-brand-light.svg",
+  "assets/segmented-bar/dot-muted-dark.svg",
+  "assets/segmented-bar/dot-muted-light.svg",
+  "assets/segmented-bar/hatch-card-dark.svg",
+  "assets/segmented-bar/hatch-card-light.svg",
+  "assets/segmented-bar/hatch-tile-dark.svg",
+  "assets/segmented-bar/hatch-tile-light.svg",
+  "assets/segmented-bar/storage-ring-dark.svg",
+  "assets/segmented-bar/storage-ring-light.svg"
+ ]
+}

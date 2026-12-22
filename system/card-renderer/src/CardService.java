@@ -124,8 +124,10 @@ public final class CardService extends Service {
             String size = doc.optString("size");
             // A card saved before sizes keeps the page it was made for: its own stylesheet and the system fonts.
             boolean sized = size.matches("large|medium|small");
-            String html = "<!doctype html><html data-taku-theme=light"+(sized ? " data-theme=light data-size="+size : "")+"><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
-                "<link rel=stylesheet href=/tokens.css>"+(sized ? "<link rel=stylesheet href=/fonts.css><link rel=stylesheet href=/base.css>" : "<link rel=stylesheet href=/base-unsized.css>")+"<link rel=stylesheet href=/card.css>"+
+            // Its stylesheet carries the library's token names; the element copies the rest into its shadow root.
+            boolean component = sized && doc.optString("html").contains("<taku-component");
+            String html = "<!doctype html><html data-taku-theme=light"+(sized ? " data-theme=light data-size="+size+(component ? " data-component" : "") : "")+"><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
+                "<link rel=stylesheet href=/tokens.css>"+(sized ? "<link rel=stylesheet href=/fonts.css>"+(component ? "<link rel=stylesheet href=/components.css>" : "")+"<link rel=stylesheet href=/base.css>" : "<link rel=stylesheet href=/base-unsized.css>")+"<link rel=stylesheet href=/card.css>"+
                 "<body><main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>";
             Map<String,String> headers = Map.of("Content-Security-Policy",csp,"Cache-Control","no-store",
                 "X-Content-Type-Options","nosniff","Permissions-Policy",
@@ -135,7 +137,7 @@ public final class CardService extends Service {
                 if (path.matches("fonts/[a-z_]+\\.ttf")) return new WebResourceResponse(type,null,200,"OK",headers,getAssets().open(path));
                 InputStream bytes = switch (path) {
                     case "index.html" -> text(html);
-                    case "tokens.css", "fonts.css", "base.css", "base-unsized.css", "bootstrap.js" -> getAssets().open(path);
+                    case "tokens.css", "fonts.css", "base.css", "base-unsized.css", "bootstrap.js", "components.css", "components.js" -> getAssets().open(path);
                     case "card.css" -> text(doc.optString("css"));
                     case "presentation.js" -> text(doc.optString("presentation"));
                     case "behavior.js" -> behavior == null ? null : text(behavior);

@@ -9,7 +9,15 @@ mkdir "$tmp"/{classes,dex,assets}
 cp ../design-system/generated/tokens.css "$tmp/assets/"
 python3 fonts.py "$tmp/assets"
 # The component library is third-party source and stays out of the repo; where a copy is present its tokens must agree.
-if test -f out/library/src/tokens/tokens.css; then python3 library_tokens.py out/library/src/tokens/tokens.css >/dev/null; fi
+if test -f out/library/src/tokens/tokens.css; then python3 library_tokens.py out/library/src/tokens/tokens.css >"$tmp/library-tokens.css"; fi
+# Its built components ship only as the exact files library/runtime.lock.json records. Without them cards are HTML only.
+if test -d out/library/runtime; then
+  python3 library/verify.py out/library/runtime
+  cp out/library/runtime/runtime.js "$tmp/assets/components.js"
+  # In a layer below ours: on the page only its token names matter, inside a component all of it applies.
+  { echo "@layer library {"; cat "$tmp/library-tokens.css" library/reset.css out/library/runtime/runtime.css; echo "}"; } >"$tmp/assets/components.css"
+  cp out/library/runtime/components.json "$tmp/assets/"
+fi
 cp assets/*.js assets/*.css "$tmp/assets/"
 if ! test -f out/webkit.aar; then
   curl -fsSL https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/1.14.0/webkit-1.14.0.aar -o "$tmp/webkit.aar"

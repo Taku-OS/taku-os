@@ -81,6 +81,21 @@ class WebAdmissionTest {
     assertTrue(review(data("","<output name=x data-field=/percent>…</output><output name=x data-field=/charging>…</output>")).getBoolean("ok"))
   }
 
+  @Test fun componentsShowOnlyWhatTheyAreGiven() {
+    val catalog = call("describe",JSONObject()).let { it.optJSONObject("result") ?: it }.getJSONArray("webComponents")
+    assumeTrue("The renderer ships no components",catalog.length() > 0)
+    val ids = (0 until catalog.length()).map { catalog.getJSONObject(it).getString("id") }
+    assumeTrue("segmented-bar/storage-card" in ids)
+    fun card(used: String, id: String = "segmented-bar/storage-card") = data(
+      "root.querySelector('taku-component').data=x.value&&{title:'电量',when:'现在',$used total:'100 GB',segments:[{label:'剩余 '+x.value.percent+' GB'}]}",
+      "<taku-component type='$id'></taku-component>").put("size","large")
+    val passed = review(card("used:x.value.percent,"))
+    assertTrue(passed.toString(),passed.getBoolean("ok"))
+    reject(card(""),"used 缺失")
+    reject(card("used:x.value.percent,","no/such"),"加载失败")
+    reject(doc("<taku-component type='segmented-bar/storage-card'></taku-component>").put("size","large"),"没有设置 data")
+  }
+
   @Test fun reuseChecksTargetsAndActuallyPresses() {
     fun probe(selector: String, expect: Boolean) {
       val code = "export default function attach(t){t.actions.on('go',()=>{document.querySelector('$selector').textContent='1'})}"

@@ -1,0 +1,11 @@
+# Third-party marks and product drawings among the library's SVGs. Facts about files, not about components.
+assets/barcode-record/google-logo.svg
+assets/gauges/tesla-logo-*.svg
+assets/image-stack/instagram-*.svg
+assets/map-with-route/uber-logo.svg
+assets/media-controls/airpods-24-*.svg
+assets/message-with-actions/slack-logo-*.svg
+assets/message-with-actions/whatsapp.svg
+assets/preview-with-actions/figma-logo-*.svg
+assets/product-with-actions/starbucks-logo.svg
+assets/selection-grid/cineplex-*.svg

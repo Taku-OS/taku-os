@@ -7,6 +7,93 @@
   const {parse,stringify} = JSON
   const root = document.querySelector('main')
   document.currentScript.remove()
+  const PRESS = 'button,[role=button],[role=link]'
+  /** <taku-component type="ID">: one component of the library, drawn from its data property. Null data shows no reading. */
+  async function defineComponent() {
+    const {entries,blank,mount} = await import('/components.js')
+    const sheet = new CSSStyleSheet()
+    const own = [...document.styleSheets].find(s => s.href?.endsWith('/components.css'))
+    sheet.replaceSync([...own.cssRules].map(rule => rule.cssText).join('\n'))
+    const has = (o,key) => o != null && Object.hasOwn(o,key)
+    /** The value as the component's type wants it, over the library's blank default. A missing or wrong field is an error. */
+    function fill(spec,value,base,at) {
+      const wrong = want => { throw Error((at || '数据')+' '+want) }
+      if (spec.image) {
+        // The catalog's own name for the drawn symbol keeps it.
+        if (value == null || value === spec.image || value.image === spec.image) return base
+        const url = typeof value === 'string' ? value : value.light
+        if (!/^data:image\//i.test(url)) wrong('应省略，或为 data:image 图片')
+        return typeof base === 'string' ? url : {light:url,dark:url}
+      }
+      if (spec.fields) {
+        if (value != null && typeof value !== 'object') wrong('应为对象')
+        const result = {...base}
+        for (const [key,field] of Object.entries(spec.fields)) {
+          if (!has(value,key) && field.optional) continue
+          result[key] = fill(field,value?.[key],base?.[key],at ? at+'.'+key : key)
+        }
+        return result
+      }
+      if (value == null) wrong('缺失')
+      if (spec.list) return Array.isArray(value) ? value.map((item,i) => fill(spec.list,item,undefined,at+'['+i+']')) : wrong('应为数组')
+      if (spec.enum) return spec.enum.includes(value) ? value : wrong('只能是 '+spec.enum.join('、'))
+      if (spec.type === 'number') return typeof value === 'number' && Number.isFinite(value) ? value : wrong('应为数字')
+      if (spec.type === 'boolean') return typeof value === 'boolean' ? value : wrong('应为 true 或 false')
+      return ['string','number'].includes(typeof value) ? String(value) : wrong('应为文字')
+    }
+    const leaves = value => value == null ? [] : typeof value === 'object' ? Object.values(value).flatMap(leaves) : [String(value)]
+    customElements.define('taku-component',class extends HTMLElement {
+      #value; #view; #box
+      connectedCallback() {
+        if (this.#box) return
+        const entry = entries.find(e => e.id === this.getAttribute('type'))
+        if (!entry) throw Error('没有组件 '+this.getAttribute('type'))
+        this.style.setProperty('--component-width',entry.width+'px')
+        if (entry.width > innerWidth-24) this.setAttribute('full','')
+        const shadow = this.attachShadow({mode:'open'})
+        shadow.adoptedStyleSheets = [sheet]
+        this.#box = document.createElement('div')
+        this.#box.dataset.theme = document.documentElement.dataset.theme
+        shadow.append(this.#box)
+      }
+      get data() { return this.#value }
+      set data(value) {
+        const entry = entries.find(e => e.id === this.getAttribute('type'))
+        const next = value == null ? null : fill(entry,value,blank(entry.id),'')
+        this.#value = value == null ? null : structuredClone(value)
+        if (next === null) {
+          this.#view?.unmount()
+          this.#view = null
+          this.#box.textContent = '暂无数据'
+          // It keeps the design's room, so a reading that arrives or goes away does not move the card.
+          this.#box.style.cssText = `display:grid;place-items:center;width:${entry.width}px;height:${entry.height}px;max-width:100%;color:var(--labels-tertiary)`
+        } else if (this.#view) this.#view.update(next)
+        else {
+          this.#box.textContent = ''
+          this.#box.style.cssText = ''
+          this.#view = mount(this.#box,entry.id,next,this.#box.dataset.theme)
+        }
+        // Read aloud, and seen by the page's observers, which do not look inside a shadow root.
+        this.role = 'group'
+        this.ariaLabel = this.text
+      }
+      get text() { return this.#value === null ? '暂无数据' : leaves(this.#value).join(' ') }
+      /** Why this element cannot be admitted, from its box and its catalog entry alone. */
+      problem(local) {
+        if (this.#value === undefined) return '没有设置 data'
+        const press = this.#box.querySelector(PRESS), name = this.getAttribute('name')
+        if (press && !local.includes(name)) return '它的按钮需要 name 指向一个 script 操作'
+        if (!press && name && this.#view) return '它没有按钮，不能有 name'
+        const edge = this.getBoundingClientRect(), range = document.createRange()
+        const walker = document.createTreeWalker(this.#box,NodeFilter.SHOW_TEXT)
+        while (walker.nextNode()) {
+          range.selectNodeContents(walker.currentNode)
+          const r = range.getBoundingClientRect()
+          if (r.width && (r.left < edge.left-1 || r.right > edge.right+1)) return '文字太长，放不下：'+walker.currentNode.data.slice(0,30)
+        }
+      }
+    })
+  }
   addEventListener('message', async function init(event) {
     if (!event.ports[0]) return
     removeEventListener('message', init)
@@ -15,6 +102,9 @@
     const doc = parse(event.data)
     const data = Object.create(null)
     let stage = '布局'
+    // What a component shows is the data it was given, so that is its text here. Its drawing is its own.
+    const components = () => [...root.querySelectorAll('taku-component')]
+    const shown = () => [root.innerText,...components().map(el => el.text)].join('\n').trim()
     const fail = () => send(doc.preview ? {event:'review',ok:false,reason:stage+'加载失败'} : {event:'error'})
     try {
       const content = document.createElement('template')
@@ -30,6 +120,11 @@
       }
       }
       inspect(content.content)
+      if (content.content.querySelector('taku-component')) {
+        stage = '组件'
+        await defineComponent()
+        stage = '布局'
+      }
       root.addEventListener('submit',event=>event.preventDefault(),true)
       root.append(content.content)
       for (const el of root.querySelectorAll('input,select,textarea')) {
@@ -154,8 +249,11 @@
         } else button.hidden = true
       }
       const pending = new Set(local)
+      // A component has at most one press of its own; the element's name says which action it is.
+      const pressed = e => e.target.localName === 'taku-component' && e.composedPath().some(n => n.matches?.(PRESS)) &&
+        e.target.hasAttribute('name') ? {name:e.target.getAttribute('name')} : null
       root.addEventListener('click',e => {
-        const button = e.target.closest('button,input[type=button]')
+        const button = e.target.closest('button,input[type=button]') ?? pressed(e)
         if (!e.isTrusted || !button || (!local.includes(button.name) && doc.actions[button.name]?.capability !== 'set-state')) return
         send({event:'press',name:button.name})
       })
@@ -238,7 +336,7 @@
         }
         return async () => {
           executing = true
-          const initialText = root.innerText
+          const initialText = shown()
           for (const el of root.querySelectorAll('input[name],textarea[name],select[name]')) {
             if (el.disabled || el.readOnly) continue
             if (el.type === 'checkbox') el.checked = !el.checked
@@ -257,7 +355,7 @@
           for (const name of local) {
             await handlers.get(name)({name,values:snapshotState().values,at:Date.now()})
             for (const fn of changes) await fn(snapshotState())
-            changed ||= initialState !== stringify(fixtureState) || initialText !== root.innerText
+            changed ||= initialState !== stringify(fixtureState) || initialText !== shown()
           }
           if (local.length && !changed && !scheduled && !Object.keys(doc.needs).length) throw Error('no change')
         }
@@ -270,8 +368,8 @@
         const wide = () => document.documentElement.scrollWidth > innerWidth+2
         root.getBoundingClientRect()
         await document.fonts.ready
-        const text = () => root.innerText.trim()
-        if (!text() && !buttons.length && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace') && !doc.script) return report('卡片内容为空')
+        const text = shown
+        if (!text() && !buttons.length && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace,taku-component') && !doc.script) return report('卡片内容为空')
         for (const [slot,spec] of Object.entries(doc.regions || {})) {
           if (document.getElementById(slot)?.localName !== 'taku-'+spec.kind) return report('缺少原生区域')
         }
@@ -284,7 +382,7 @@
         const controls = elements().filter(el => el.matches('button,input,textarea,select'))
         if (controls.some(el => !el.name)) return report('控件缺少名稱')
         const names = Object.keys(doc.actions)
-        if (names.some(name => !buttons.some(b => b.name === name))) return report('操作与按钮不匹配')
+        if (names.some(name => !buttons.some(b => b.name === name) && !components().some(el => el.getAttribute('name') === name))) return report('操作与按钮不匹配')
         // Without a source directory on the card, data attributes belong to its local JS.
         const needs = Object.entries(doc.needs)
         if (needs.length) for (const output of root.querySelectorAll('output[data-field]')) {
@@ -340,6 +438,10 @@
           if (refs.length !== next.length || refs.some((el,i) => el !== next[i] ||
             el.id !== snapshot[i][0] || el.name !== snapshot[i][1])) return report('连接操作时改变了原有结构')
         }
+        for (const el of components()) {
+          const problem = el.problem(local)
+          if (problem) return report('组件 '+el.getAttribute('type')+'：'+problem)
+        }
         const layout = elements().slice(0,100).map(el => {
           const r = el.getBoundingClientRect(), style = getComputedStyle(el)
           return [el.tagName,Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height),style.fontSize,style.color,style.backgroundColor]
@@ -348,7 +450,7 @@
         const height = Math.ceil(root.getBoundingClientRect().height)
         if (tile && height > innerHeight+2) return report('内容超出 '+doc.size+' 卡片高度',true)
         const nativeOnly = !before && buttons.length>0 && buttons.every(b=>b.hidden) &&
-          !root.querySelector('input:not([type=button]),select,textarea,canvas,progress,taku-widget,taku-workspace') &&
+          !root.querySelector('input:not([type=button]),select,textarea,canvas,progress,taku-widget,taku-workspace,taku-component') &&
           !Object.keys(doc.needs).length && !doc.script && !doc.presentation
         if (exercise) {
           if (reuse && !local.length) return discard()

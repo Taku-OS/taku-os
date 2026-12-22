@@ -60,7 +60,8 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: M
         }
       } else {
         AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = if (size?.square == true) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(height.dp))
-        view.Chrome()
+        if (view.ownsPadding) Column(Modifier.padding(start=CardSize.PADDING.dp,end=CardSize.PADDING.dp,bottom=if (view.chrome) CardSize.PADDING.dp else 0.dp)) { view.Chrome() }
+        else view.Chrome()
       }
     }
   }
@@ -156,6 +157,9 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
   private val localActions = actions.keys().asSequence().filter {
     actions.getJSONObject(it).getString("capability") in setOf("script","set-state")
   }.toSet()
+  /** Whether Home adds anything under the document: a system action or the source line. */
+  val chrome get() = localActions.size < actions.length() || sources.length() > 0
+  val ownsPadding = org.agentos.agent.home.feed.WebCards.ownsPadding(document)
   private val expected = actions.keys().asSequence().filter { actions.getJSONObject(it).getString("capability") == "script" }.toSet()
   private val clock = Handler(Looper.getMainLooper())
 

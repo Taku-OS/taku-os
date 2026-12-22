@@ -171,6 +171,13 @@ internal class WebCards(
     else modes.first { it != "read" }
   }
 
+  /** The renderer's component catalog. Read from the installed renderer, so it always matches the code that draws it. */
+  val components: JSONArray by lazy {
+    runCatching {
+      context.createPackageContext(WebPreview.PACKAGE,0).assets.open("components.json").bufferedReader().use { JSONArray(it.readText()) }
+    }.getOrDefault(JSONArray())
+  }
+
   fun warmPreview() = runCatching { WebPreview.warm(context) }.getOrNull()
 
   fun layoutSchema() = org.agentos.agent.home.cards.LayoutRoute.schema(directory.values)
@@ -256,9 +263,10 @@ internal class WebCards(
     }
     val input = JSONObject(doc.toString()).put("samples",samples)
     CardSize.of(doc.optString("size"))?.let { size ->
-      val room = size.width - 2*CardSize.PADDING
+      val room = size.width - (if (ownsPadding(doc)) 0 else 2*CardSize.PADDING)
       val chrome = (if (needs.length() > 0) CardSize.SOURCE_LINE else 0) + (if (hostActions(doc).isEmpty()) 0 else CardSize.ACTION)
-      input.put("viewport",JSONObject().put("width",room).put("height",if (size.square) room-chrome else 400))
+      val under = if (chrome > 0 && ownsPadding(doc)) chrome+CardSize.PADDING else chrome
+      input.put("viewport",JSONObject().put("width",room).put("height",if (size.square) room-under else 400))
     }
     input.remove("reuseTargets")
     if (old != null && canReuseBehavior(old,doc)) {
@@ -612,6 +620,8 @@ internal class WebCards(
     fun hostActions(doc: JSONObject): List<String> = doc.getJSONObject("actions").let { actions ->
       actions.keys().asSequence().filter { actions.getJSONObject(it).getString("capability") !in setOf("script","set-state") }.toList()
     }
+    /** A sized document with a library component draws to the card's edge and pads itself. */
+    fun ownsPadding(doc: JSONObject) = doc.has("size") && "<taku-component" in doc.optString("html")
     fun validate(doc: JSONObject) {
       if (doc.has("size")) {
         val size = CardSize.of(doc.optString("size")) ?: throw FeedException("INVALID_CARD","size 只能是 large、medium 或 small")

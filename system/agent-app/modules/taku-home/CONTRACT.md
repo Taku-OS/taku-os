@@ -565,7 +565,8 @@ the same writer. Closing a panel only navigates away. Removal is reversible.
 or small, see `CardSize`; older cards have a fixed height in dp instead),
 initial state, needs, actions, optional regions and unmet. All data and action
 names are document-local. Bind named inputs, and outputs with a data-field pointer. A
-need names a directory source, its args and optionally snapshot:true. Use a presentation
+need names a directory source, its args and optionally snapshot:true. A sized card may draw a design library component with
+`<taku-component type="ID">` and its `data` property; feed/describe lists them in webComponents, empty when the renderer ships none. Use a presentation
 module exporting a default (observations,root) function for formatting or lists. A script
 action requests a module with a default attach(taku) export. `feed/write` with id, base
 and script attaches one; the same file can carry the script on first publication.
