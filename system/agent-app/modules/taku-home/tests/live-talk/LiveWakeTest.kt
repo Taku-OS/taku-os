@@ -223,5 +223,31 @@ fun main() {
     check((runBlocking { pending.await() } as AssistantException).code == "SESSION_CHANGED")
     check(talk.snapshot!!.sessionId == fresh && talk.snapshot!!.threadId == null)
     println("PASS wake card: late creation cannot open a replacement session")
+
+    // The tap's Activity stops (and cancels its wait) while the conversation is still being created: the
+    // creation still binds it to the call, the user's words reuse it, and the cancelled tap never navigates.
+    talk.close()
+    val left = talk.beginWake(UUID.randomUUID().toString())!!
+    talk.connect(left)
+    AudioClient.latest.listener.connected()
+    respond(AudioClient.latest, opens(AudioClient.latest).single().id, "moss-live")
+    live(AudioClient.latest, JSONObject().put("kind", "Mic").put("muted", false))
+    val leftGate = CompletableDeferred<Unit>()
+    delivery.threadGate = leftGate
+    val beforeLeft = delivery.threadsCreated
+    var navigated = false
+    val tap = scope.launch { talk.conversationForOpen(left); navigated = true }
+    check(tap.isActive && talk.snapshot!!.threadId == null)
+    tap.cancel()
+    delivery.threadGate = null
+    leftGate.complete(Unit)
+    val leftThread = "thread-${beforeLeft + 1}"
+    check(delivery.threadsCreated == beforeLeft + 1 && talk.snapshot!!.threadId == leftThread) { "bound without its waiter: ${talk.snapshot}" }
+    live(AudioClient.latest, JSONObject().put("kind", "Input").put("itemId", "l1").put("text", "Are you there").put("final", true))
+    check(delivery.threadsCreated == beforeLeft + 1) { "the first words reuse the created conversation: ${delivery.threadsCreated - beforeLeft}" }
+    check(talk.snapshot!!.sessionId == left && talk.snapshot!!.threadId == leftThread) { "live-get shows the conversation: ${talk.snapshot}" }
+    check(tap.isCancelled && !navigated) { "a cancelled tap never navigates late" }
+    check(runBlocking { talk.conversationForOpen(left) } == leftThread && delivery.threadsCreated == beforeLeft + 1)
+    println("PASS wake card: a tap that stops waiting still binds the one created conversation, without late navigation")
   } finally { talk.close(); scope.cancel(); AudioClient.promotionAllowed = true; ScreenState.isUsable = true }
 }

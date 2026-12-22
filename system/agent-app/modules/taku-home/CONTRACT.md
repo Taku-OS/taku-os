@@ -242,7 +242,10 @@ provider) with `wake: <wakeId>` on its first open only. The first final user tra
 tap on the unlocked card creates the conversation. A greeting alone leaves no chat behind.
 `assistant/live-get` shows the resulting `threadId`. An explicit `assistant/live-open` with
 the active `sessionId` uses the same operation as the tap. Both wait for any creation in flight.
-If creation fails, the call continues and Retry reuses its session. Unlocked, the Live card opens expanded at
+The creation binds the `threadId` to its call even if the tap is left before it finishes; only
+the navigation is dropped. If creation fails, the call continues and Retry reuses its session.
+A tap on a newer call's card while an earlier Retry prompt is visible replaces that prompt and
+opens the newer session. Unlocked, the Live card opens expanded at
 the top of the screen over the current app, with the edge glow and the bottom voice light field;
 tapping the card's blank area or Open chat opens the chat in Live Talk, and the glow fades when
 the card folds or the call ends. Locked, it is a locked Live call with the locked card and nothing

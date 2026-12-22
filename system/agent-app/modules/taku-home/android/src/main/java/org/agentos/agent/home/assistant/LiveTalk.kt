@@ -3,6 +3,7 @@ package org.agentos.agent.home.assistant
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Deferred
@@ -636,12 +637,27 @@ internal class LiveTalk(
   // Call persistence and delegation share one creation, even if hangup races the first task.
   private suspend fun historyThread(s: Session): String {
     s.view.threadId?.takeIf(String::isNotBlank)?.let { return it }
-    val creation = s.historyThread ?: scope.async { delivery.createThread() }.also { s.historyThread = it }
-    val id = try { creation.await() } finally {
-      if (creation.isCancelled && s.historyThread === creation) s.historyThread = null
+    return (s.historyThread ?: createHistoryThread(s)).await()
+  }
+
+  /**
+   * The session-owned creation binds its conversation to [s] itself: a waiter that stops waiting (an
+   * island tap whose Activity left) never leaves a created conversation unbound. A failed creation is
+   * cleared here as well, so the next waiter tries again. A replaced session is never updated.
+   */
+  private fun createHistoryThread(s: Session): Deferred<String> {
+    lateinit var creation: Deferred<String>
+    creation = scope.async(start = CoroutineStart.LAZY) {
+      val id = try { delivery.createThread() } catch (failure: Throwable) {
+        if (s.historyThread === creation) s.historyThread = null
+        throw failure
+      }
+      if (s.threads.add(id) && session === s) update(s) { it.copy(threadId = id) }
+      id
     }
-    if (s.threads.add(id) && session === s) update(s) { it.copy(threadId = id) }
-    return id
+    s.historyThread = creation
+    creation.start()
+    return creation
   }
 
   private fun persistCallOnce(s: Session, endReason: String) {
