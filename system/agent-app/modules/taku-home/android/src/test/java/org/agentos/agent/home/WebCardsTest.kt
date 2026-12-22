@@ -73,7 +73,7 @@ class WebCardsTest {
 
   @Test fun appearanceEditKeepsAttachedCodeStateAndDeadline() = runTest {
     val attached = JSONObject(doc).put("script",JSONObject(logic).getString("script"))
-    val first = web.call("feed/skeleton",JSONObject().put("skeleton",attached))
+    val first = web.call("feed/write",JSONObject().put("card",attached))
     val id = first.getString("id")
     val rev = first.getString("revision")
     web.timer(id,rev,"finish",12345)
@@ -105,7 +105,7 @@ class WebCardsTest {
   }
 
   @Test fun stateRevisionAndDuplicateReplaySurviveMovement() {
-    val created = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)))
+    val created = web.call("feed/write",JSONObject().put("card",JSONObject(doc)))
     val id = created.getString("id")
     val rev = created.getString("revision")
     val action = JSONObject().put("id",id).put("requestId","v1").put("actionId","add")
@@ -134,7 +134,7 @@ class WebCardsTest {
   }
 
   @Test fun feedSelectionExpiresWhenSurfaceLeavesAndIsScopedToVisibleRevision() {
-    fun make() = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)).put("placement","feed"))
+    fun make() = web.call("feed/write",JSONObject().put("card",JSONObject(doc)).put("placement","feed"))
     val first = make()
     val other = make()
     val id = first.getString("id")
@@ -155,7 +155,7 @@ class WebCardsTest {
   }
 
   @Test fun supersededDeadlinesDoNotFireOrConsumeOtherKeys() {
-    val card = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)))
+    val card = web.call("feed/write",JSONObject().put("card",JSONObject(doc)))
     val id = card.getString("id")
     val revision = card.getString("revision")
     web.timer(id,revision,"one",1L)
@@ -169,7 +169,7 @@ class WebCardsTest {
   }
 
   @Test fun stateWritesLeaveLiveDocumentAloneAndUnmountEndsReady() {
-    val created = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)))
+    val created = web.call("feed/write",JSONObject().put("card",JSONObject(doc)))
     assertEquals("submitted",created.getString("status"))
     val id = created.getString("id")
     val rev = created.getString("revision")
@@ -196,7 +196,7 @@ class WebCardsTest {
   }
 
   @Test fun oldCombinedRowMigratesOnFirstRuntimeWrite() {
-    val card = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)))
+    val card = web.call("feed/write",JSONObject().put("card",JSONObject(doc)))
     val id = card.getString("id")
     val rev = card.getString("revision")
     val legacy = web.get(id)!!.put("deadlines",JSONObject().put("wake",99)).put("ledger",JSONObject())
@@ -212,7 +212,7 @@ class WebCardsTest {
   }
 
   @Test fun webRemovalUsesFeedLeaveAndUndo() {
-    val result = web.call("feed/skeleton",JSONObject().put("skeleton",JSONObject(doc)).put("placement","feed"))
+    val result = web.call("feed/write",JSONObject().put("card",JSONObject(doc)).put("placement","feed"))
     val id = result.getString("id")
     val repo = FeedRepository(RuntimeEnvironment.getApplication(),emptyList())
     assertEquals("taku-web-1",repo.live(id)?.format)
@@ -231,7 +231,7 @@ class WebCardsTest {
     val document = JSONObject(doc)
     val action = document.getJSONObject("actions").getJSONObject("add").put("label","打开美团")
       .put("capability","open-app").put("args",JSONObject().put("package",pkg))
-    fun checkTarget() = web.call("feed/review",JSONObject().put("skeleton",document)).getJSONArray("unmet")
+    fun checkTarget() = web.call("feed/review",JSONObject().put("card",document)).getJSONArray("unmet")
     assertEquals(1,checkTarget().length())
     val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
       .addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(pkg)
@@ -252,7 +252,7 @@ class WebCardsTest {
   @Test fun rejectedEffectsCanRetryTheSameRequest() {
     val denied = JSONObject(doc)
     denied.getJSONObject("actions").getJSONObject("add").put("capability","pay")
-    val id = web.call("feed/skeleton",JSONObject().put("skeleton",denied)).getString("id")
+    val id = web.call("feed/write",JSONObject().put("card",denied)).getString("id")
     repeat(2) {
       val request = JSONObject().put("actionId","add").put("requestId","same")
       assertEquals("CONFIRMATION_REQUIRED",assertThrows(FeedException::class.java) { web.action(id,request) }.code)

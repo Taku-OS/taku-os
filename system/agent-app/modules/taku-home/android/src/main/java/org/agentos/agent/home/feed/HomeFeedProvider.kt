@@ -41,7 +41,7 @@ class HomeFeedProvider : ContentProvider() {
       val p = if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg)
       val repo = FeedRepository.get(ctx)
       val result: Any = repo.webOperation(method,p,ORIGIN)?.also { response ->
-        if (p.optBoolean("open") && response.has("placement") && method in setOf("feed/skeleton","feed/place","feed/restore","feed/undo")) {
+        if (p.optBoolean("open") && response.has("placement") && method in setOf("feed/write","feed/place","feed/restore","feed/undo")) {
           org.agentos.agent.home.assistant.TakuLivePanels.opener(ctx)(response.getString("id"))
         }
       } ?: when (method) {

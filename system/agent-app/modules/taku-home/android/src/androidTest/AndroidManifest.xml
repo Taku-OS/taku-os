@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+  <permission android:name="org.agentos.permission.BIND_ISLAND_CONTENT" tools:node="remove" />
   <!-- Debug builds allow more than the phone will. -->
   <application android:networkSecurityConfig="@xml/rig_network_security" tools:replace="android:networkSecurityConfig">
     <activity android:name="org.agentos.agent.home.rig.RigActivity" android:exported="true"

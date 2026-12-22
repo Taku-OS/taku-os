@@ -257,7 +257,7 @@ class FeedRepository internal constructor(
   /** Provider and Live share one route. Placement, pins and removal belong to the Feed. */
   internal fun webOperation(method: String, p: JSONObject, origin: FeedOrigin): JSONObject? {
     val id = p.optString("id")
-    if (method == "feed/webMode" || method in setOf("feed/skeleton","feed/review") && p.optJSONObject("skeleton")?.optString("format") == "taku-web-1")
+    if (method in setOf("feed/webMode","feed/write","feed/review"))
       return web.call(method,p,origin=origin)
     if (method in setOf("feed/panel","feed/draft","feed/pin","feed/unpin") || id !in web) return null
     return when (method) {

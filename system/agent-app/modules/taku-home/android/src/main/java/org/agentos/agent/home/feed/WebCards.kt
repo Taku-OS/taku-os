@@ -419,7 +419,9 @@ internal class WebCards(
     return queue.optJSONObject(0)
   }
 
-  fun call(method: String,p: JSONObject, create: Boolean = false, author: String? = null, origin: FeedOrigin = FeedOrigin.AGENT): JSONObject {
+  fun call(route: String,p: JSONObject, create: Boolean = false, author: String? = null, origin: FeedOrigin = FeedOrigin.AGENT): JSONObject {
+    require(route.startsWith("feed/"))
+    val method = if (route == "feed/write" && !p.has("card") && p.has("script")) "attach" else route
     if (!enabled && method != "feed/webMode") throw FeedException("WEB_DISABLED","网页卡片已关闭")
     if (method == "feed/region") {
       val id = p.getString("id")
@@ -432,8 +434,8 @@ internal class WebCards(
     }
     if (method == "feed/action") return action(p.getString("id"),p,p.optString("base").ifBlank { null },origin)
     val review = when (method) {
-      "feed/skeleton","feed/review" -> {
-        val doc = p.getJSONObject("skeleton")
+      "feed/write","feed/review" -> {
+        val doc = p.getJSONObject("card")
         validate(doc)
         val existing = p.optString("id").takeIf { it.isNotEmpty() && !create }?.let { get(it) ?: missing() }
         if (existing != null && existing.getString("revision") != p.optString("base")) throw FeedException("CONFLICT","卡片已更改")
@@ -444,7 +446,7 @@ internal class WebCards(
         }
         report
       }
-      "feed/hydrate" -> {
+      "attach" -> {
         val row = get(p.getString("id")) ?: missing()
         if (row.getString("revision") != p.getString("base")) throw FeedException("CONFLICT","卡片已更改")
         val doc = row.getJSONObject("card").put("script",p.getString("script"))
@@ -498,7 +500,7 @@ internal class WebCards(
             signal(id,rev,state.put("event","state"))
             return state
           }
-          "feed/hydrate" -> {
+          "attach" -> {
             val rev = (old ?: missing()).getString("revision")
             require(p.getString("base") == rev)
             val script = p.getString("script")
@@ -519,9 +521,9 @@ internal class WebCards(
             return JSONObject().put("id",id).put("revision",rev).put("status","attaching")
           }
           "feed/state" -> return JSONObject().put("state",(old ?: missing()).getJSONObject("state"))
-          "feed/skeleton" -> {
+          "feed/write" -> {
             if (!create && p.has("id") && old == null) missing()
-            val doc = JSONObject(p.getJSONObject("skeleton").toString())
+            val doc = JSONObject(p.getJSONObject("card").toString())
             validate(doc)
             if (old?.optBoolean("removed") == true) throw FeedException("CARD_REMOVED","请先恢复卡片")
             review?.remove("reused")
@@ -588,9 +590,9 @@ internal class WebCards(
         require(actions.length() <= 32)
         actions.keys().forEach { key ->
           val action = actions.getJSONObject(key)
-          require(action.getString("capability") in setOf("script","set-state","open-app","open-url","assistant","pay","send"))
+          require(action.getString("capability") in setOf("script","open-app","open-url","assistant","pay","send"))
           require(action.getString("label").length in 1..80)
-          if (action.getString("capability") == "set-state") action.getJSONObject("args").getJSONObject("values")
+
           if (action.getString("capability") == "send") {
             val args = action.getJSONObject("args")
             Intent.ShareText(args.getString("package"),args.getString("text"))

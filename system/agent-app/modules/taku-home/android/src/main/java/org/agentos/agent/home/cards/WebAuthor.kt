@@ -92,8 +92,8 @@ internal class WebAuthor(
         suspend fun publish(request: String): JSONObject {
           doc = layout(request)
           result.put("layoutMs",android.os.SystemClock.elapsedRealtime()-started)
-          val mutation = JSONObject().put("id",id).put("placement",place).put("base",base).put("skeleton",doc)
-          fun submit() = web.call("feed/skeleton",mutation,create = old == null,author = receipt,origin = origin)
+          val mutation = JSONObject().put("id",id).put("placement",place).put("base",base).put("card",doc)
+          fun submit() = web.call("feed/write",mutation,create = old == null,author = receipt,origin = origin)
           ensureActive()
           return try { submit() } catch (e: FeedException) {
             if (e.code != "REQUIRES_SCRIPT") throw e
@@ -116,7 +116,7 @@ internal class WebAuthor(
           report("attaching","已显示布局，正在连接操作")
           attach()
           ensureActive()
-          web.call("feed/hydrate",JSONObject().put("id",id).put("base",published)
+          web.call("feed/write",JSONObject().put("id",id).put("base",published)
             .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")),author = receipt,origin = origin)
         }
         result.put("submittedMs",android.os.SystemClock.elapsedRealtime()-started)
