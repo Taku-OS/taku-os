@@ -2,7 +2,6 @@ package org.agentos.notebook;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.Context;
@@ -28,9 +27,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
-import android.widget.EditText;
-import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import java.io.ByteArrayInputStream;
@@ -42,8 +39,13 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import org.agentos.ai.AiClient;
 import org.agentos.ai.NotebookSocialSource;
+import org.agentos.design.TakuBottomSheet;
+import org.agentos.design.TakuButton;
+import org.agentos.design.TakuSpace;
+import org.agentos.design.TakuTextField;
 import org.agentos.design.TakuTheme;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -493,48 +495,57 @@ public final class NotebookLibraryActivity extends Activity {
     }
 
     private void addSource(NotebookStore.Entry entry) {
-        EditText field = new EditText(this);
-        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        field.setSingleLine();
-        field.setHint("https://");
-        field.setContentDescription("Original post link");
-        FrameLayout body = new FrameLayout(this);
-        int padding = Math.round(24 * getResources().getDisplayMetrics().density);
-        body.setPadding(padding, 0, padding, 0);
-        body.addView(field);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Add source link")
-                .setMessage("Copy the original post’s link from its Share menu, then paste it here.")
-                .setView(body).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
-        dialog.setOnShowListener(ignored -> {
-            Button save = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            save.setOnClickListener(view -> {
-                String url = field.getText().toString();
-                save.setEnabled(false);
-                worker.execute(() -> {
-                    String error = null;
-                    try {
-                        store.attachSource(entry.id, url);
-                    } catch (IOException failure) {
-                        error = switch (Objects.toString(failure.getMessage(), "")) {
-                            case "INVALID_SOURCE_URL" -> "Paste a link to the original post.";
-                            case "SOURCE_ALREADY_SET" -> "A source link is already saved.";
-                            default -> "Couldn’t save the source link.";
-                        };
-                    }
-                    String message = error;
-                    runOnUiThread(() -> {
-                        if (isDestroyed() || !dialog.isShowing()) return;
-                        if (message == null) {
-                            dialog.dismiss();
-                        } else {
-                            field.setError(message);
-                            save.setEnabled(true);
-                        }
-                    });
-                });
+        Context themed = NotebookAppearance.themed(this);
+        var sheet = new TakuBottomSheet(themed);
+        var link = new TakuTextField(themed);
+        link.editText.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        link.editText.setHint("https://");
+        link.editText.setContentDescription("Original post link");
+        var save = new TakuButton(themed);
+        save.setText("Save");
+        var form = new LinearLayout(themed);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.addView(link);
+        var saveRow = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        saveRow.topMargin = TakuTheme.dpInt(themed, TakuSpace.STANDARD);
+        form.addView(save, saveRow);
+        save.setOnClickListener(view -> {
+            save.setEnabled(false);
+            attachSource(entry.id, link.editText.getText().toString(), error -> {
+                if (isDestroyed() || !sheet.isShowing()) return;
+                if (error == null) {
+                    sheet.dismiss();
+                    return;
+                }
+                link.setError(error);
+                save.setEnabled(true);
+                link.editText.requestFocus();
             });
         });
-        dialog.show();
+        sheet.setContent("Add source link", form, "Cancel");
+        // Resizing lifts the sheet above the keyboard, which opens with it.
+        sheet.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        link.editText.requestFocus();
+        sheet.show();
+    }
+
+    /** Reports null once the link is stored, or the message to show at the field. */
+    private void attachSource(String id, String url, Consumer<String> done) {
+        worker.execute(() -> {
+            String error = null;
+            try {
+                store.attachSource(id, url);
+            } catch (IOException failure) {
+                error = switch (Objects.toString(failure.getMessage(), "")) {
+                    case "INVALID_SOURCE_URL" -> "Paste a link to the original post.";
+                    case "SOURCE_ALREADY_SET" -> "A source link is already saved.";
+                    default -> "Couldn’t save the source link.";
+                };
+            }
+            String result = error;
+            runOnUiThread(() -> done.accept(result));
+        });
     }
 
     private void notice(String message) {
