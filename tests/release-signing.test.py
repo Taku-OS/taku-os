@@ -96,6 +96,10 @@ elif name == "lz4":
     # Fixture LZ4 frames are the frame magic followed by the raw bytes.
     assert sys.argv[1:3] == ["-d", "-c"], sys.argv
     sys.stdout.buffer.write(pathlib.Path(sys.argv[3]).read_bytes()[4:])
+elif name in ("sign_target_files_apks", "ota_from_target_files", "img_from_target_files"):
+    # "Signs" by delivering the output of the same name prepared by the test.
+    output = pathlib.Path(sys.argv[-1])
+    output.write_bytes((pathlib.Path(os.environ["TAKU_SIGN_TEST_PREPARED"]) / output.name).read_bytes())
 elif name == "avbtool":
     args = sys.argv[1:]
     if args[0] == "extract_public_key":
@@ -762,9 +766,9 @@ class RecoveryTrustStoreTests(unittest.TestCase):
         with zipfile.ZipFile(path) as archive:
             return SIGN.verify_otacerts_stores(archive, archive.namelist(), RELEASE_SHA)
 
-    def ramdisks(self, path: Path) -> dict[str, object]:
-        return SIGN.verify_recovery_ramdisks(path, RELEASE_SHA, self.tools["unpack_bootimg"], self.tools["lz4"],
-                                             self.base, {})
+    def ramdisks(self, path: Path, unsigned_recovery_images: list[str] | None = None) -> dict[str, object]:
+        return SIGN.verify_recovery_ramdisks(path, unsigned_recovery_images or [], RELEASE_SHA,
+                                             self.tools["unpack_bootimg"], self.tools["lz4"], self.base, {})
 
     def test_extra_trust_keys_are_refused_before_signing(self) -> None:
         for field, keys in (("extra_recovery_keys", ["vendor/lineage/build/target/product/security/lineage"]),
@@ -885,6 +889,78 @@ class RecoveryTrustStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(SIGN.SigningError, "vendor_boot.img ramdisks carry no"):
             self.ramdisks(self.target({SIGN.SYSTEM_OTACERTS: self.good},
                                       {"vendor_boot.img": _boot_image(("vendor_ramdisk00", "", _ramdisk()))}))
+
+    def test_recovery_store_without_its_signed_image_is_refused(self) -> None:
+        for image, tree in SIGN.RECOVERY_IMAGE_TREES.items():
+            store = f"{tree}/RAMDISK/{SIGN.RAMDISK_OTACERTS}"
+            for case, stores, unsigned in (("signed store", {store: self.good}, []),
+                                           ("unsigned input only", {}, [image])):
+                with self.subTest(image=image, case=case):
+                    path = self.target({SIGN.SYSTEM_OTACERTS: self.good, **stores})
+                    self.stores(path)
+                    with mock.patch.object(SIGN.BOOT_RAMDISK, "unpack_ramdisks") as unpack, \
+                            self.assertRaisesRegex(SIGN.SigningError, f"Signed target-files lacks IMAGES/{image};"):
+                        self.ramdisks(path, unsigned)
+                    unpack.assert_not_called()
+
+    def test_tokay_contract_requires_vendor_boot_without_any_trace_of_it(self) -> None:
+        for name, properties in (("SYSTEM/build.prop", "ro.product.device=tokay\n"),
+                                 ("PRODUCT/etc/build.prop", "ro.product.product.device=tokay\n"),
+                                 ("VENDOR/build.prop", "ro.product.vendor.device=tokay\n")):
+            with self.subTest(name=name):
+                path = self.target({SIGN.SYSTEM_OTACERTS: self.good, name: properties.encode()})
+                with self.assertRaisesRegex(SIGN.SigningError, "Signed target-files lacks IMAGES/vendor_boot.img;"):
+                    self.ramdisks(path)
+                with self.assertRaisesRegex(SIGN.SigningError, "vendor_boot carries no otacerts.zip"):
+                    self.stores(path)
+
+    def test_device_without_recovery_images_needs_none(self) -> None:
+        path = self.target({SIGN.SYSTEM_OTACERTS: self.good,
+                            "SYSTEM/build.prop": b"ro.product.system.device=generic\n",
+                            "PRODUCT/etc/build.prop": b"ro.product.product.device=taku_emu64a\n"},
+                           {"boot.img": b"boot without a recovery store"})
+        self.assertEqual(self.stores(path), {SIGN.SYSTEM_OTACERTS: [RELEASE_SHA]})
+        self.assertEqual(self.ramdisks(path), {"images": []})
+
+    def test_missing_vendor_boot_stops_signing_and_verify_only(self) -> None:
+        if shutil.which("openssl") is None:
+            self.skipTest("openssl not installed")
+        source, unsigned, keys = self.base / "src", self.base / "unsigned.zip", self.base / "keys"
+        metadata = {"META/apkcerts.txt": APKCERTS, "META/apexkeys.txt": APEXKEYS, "META/misc_info.txt": MISC}
+        tokay = {"PRODUCT/etc/build.prop": "ro.product.product.device=tokay\n"}
+        with zipfile.ZipFile(unsigned, "w") as archive:
+            for name, data in metadata.items():
+                archive.writestr(name, data)
+        self.assertEqual(KEYS.main([str(keys), "--target-files", str(unsigned), "--bits", "2048"]), 0)
+        good = _otacerts(("releasekey.x509.pem", (keys / "releasekey.x509.pem").read_text()))
+        prepared = self.base / "prepared"
+        prepared.mkdir()
+        for name in ("signed-full-ota.zip", "signed-img.zip"):
+            (prepared / name).write_bytes(b"not reached")
+        cases = {
+            "signed store": ({}, {VENDOR_STORE: good}),
+            "unsigned tree": ({VENDOR_STORE: good}, {}),
+            "unsigned image": ({"IMAGES/vendor_boot.img": b"image"}, {}),
+            "tokay unsigned input": (tokay, {}),
+            "tokay signed package": ({}, tokay),
+        }
+        for number, (case, (unsigned_extra, signed_extra)) in enumerate(cases.items()):
+            with zipfile.ZipFile(unsigned, "w") as archive:
+                for name, data in {**metadata, **unsigned_extra}.items():
+                    archive.writestr(name, data)
+            with zipfile.ZipFile(prepared / "signed-target_files.zip", "w") as archive:
+                for name, data in {SIGN.SYSTEM_OTACERTS: good, **signed_extra}.items():
+                    archive.writestr(name, data)
+            output = self.base / f"out-{number}"
+            # The first run signs; the second verifies exactly what it left behind.
+            for mode in ([], ["--verify-only"]):
+                stderr = io.StringIO()
+                with self.subTest(case=case, mode=mode), mock.patch.object(sys, "stderr", stderr), \
+                        mock.patch.dict(os.environ, {"TAKU_SIGN_TEST_PREPARED": str(prepared)}):
+                    self.assertEqual(SIGN.main([*mode, "--target-files", str(unsigned), "--keys", str(keys),
+                                                "--source-root", str(source), "--output", str(output)]), 1)
+                    self.assertIn("Signed target-files lacks IMAGES/vendor_boot.img;", stderr.getvalue())
+                    self.assertFalse((output / "release-signing.json").exists())
 
     def test_multi_fragment_vendor_boot_is_verified_by_table_name(self) -> None:
         image = _boot_image(("vendor_ramdisk00", "", _ramdisk(compression="gzip")),

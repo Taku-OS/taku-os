@@ -14,7 +14,8 @@ The tool:
    the release platform key (its trust is a signature match with the platform);
 3. runs AOSP sign_target_files_apks, ota_from_target_files and img_from_target_files;
 4. verifies the result (release-keys fingerprint, no development keys left, every otacerts.zip,
-   including the copies inside the signed boot/vendor_boot/recovery image ramdisks) and
+   including the copies inside the signed boot/vendor_boot/recovery image ramdisks; an image the
+   device contract or either target-files package calls for must be present) and
    writes public-only evidence. Private key material is never read beyond passing paths to the
    AOSP tools, and never printed or copied.
 """
@@ -66,18 +67,24 @@ TBS_VERSION = 0xA0
 # Optional tbsCertificate fields after subjectPublicKeyInfo, in their required order (RFC 5280 section 4.1):
 # issuerUniqueID, subjectUniqueID, extensions.
 TBS_OPTIONAL_TRAILING_FIELDS = (0x81, 0x82, 0xA3)
+# Lineage's reusable system partition calls itself generic; product and vendor name the device.
+DEVICE_PROPERTY_FILES = ("SYSTEM/build.prop", "PRODUCT/etc/build.prop", "VENDOR/build.prop")
+DEVICE_PROPERTY = re.compile(r"ro\.product\.(?:[a-z_]+\.)?device")
 
 
-def _load_adjacent(name: str):
-    # make-release-keys.py loads this file by path, so its neighbours are loaded by path too.
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+def _load_image_module(name: str, relative: str):
+    # make-release-keys.py loads this file by path, so the modules it needs are loaded by path too.
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parent / relative)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-IME_SIGNER = _load_adjacent("ime_signer")
-BOOT_RAMDISK = _load_adjacent("boot_ramdisk")
+IME_SIGNER = _load_image_module("ime_signer", "ime_signer.py")
+BOOT_RAMDISK = _load_image_module("boot_ramdisk", "boot_ramdisk.py")
+TOKAY_GATE = _load_image_module("tokay_device_gate", "devices/tokay/verify-device-artifacts.py")
+# Recovery-bearing images a device always ships, whatever its target-files package happens to hold.
+DEVICE_RECOVERY_IMAGES = {TOKAY_GATE.DEVICE: tuple(f"{name}.img" for name in TOKAY_GATE.RECOVERY_TRUST_IMAGES)}
 DEVELOPMENT_IME_CERT_SHA256 = IME_SIGNER.DEVELOPMENT_IME_CERT_SHA256
 
 
@@ -385,13 +392,35 @@ def require_release_only(digests: list[str], release: str, label: str) -> None:
     require(digests == [release], f"{label} must trust exactly the release key once; trusts {digests}")
 
 
+def tree_stores(names: list[str], image: str) -> list[str]:
+    """The otacerts.zip entries in the target-files tree that image is built from."""
+    return sorted(name for name in names
+                  if name.startswith(RECOVERY_IMAGE_TREES[image] + "/") and name.endswith("/otacerts.zip"))
+
+
+def required_recovery_images(archive: zipfile.ZipFile) -> list[str]:
+    """Images whose ramdisk trust store must be verified, by device contract and package contents.
+
+    The AOSP build puts an otacerts.zip into a recovery tree only when it builds that tree's image,
+    so a store without its image is a broken package. Any vendor_boot must carry a store.
+    """
+    names = archive.namelist()
+    devices = {value for path in DEVICE_PROPERTY_FILES if path in names
+               for key, value in parse_properties(zip_text(archive, path)).items() if DEVICE_PROPERTY.fullmatch(key)}
+    required = {image for device in devices for image in DEVICE_RECOVERY_IMAGES.get(device, ())}
+    required.update(image for image in RECOVERY_IMAGE_TREES if tree_stores(names, image))
+    if "IMAGES/vendor_boot.img" in names or any(name.startswith("VENDOR_BOOT/") for name in names):
+        required.add("vendor_boot.img")
+    return sorted(required)
+
+
 def verify_otacerts_stores(archive: zipfile.ZipFile, names: list[str], release: str) -> dict[str, list[str]]:
     """Every otacerts.zip in a signed target-files package (system and each recovery ramdisk tree)."""
     stores = sorted(name for name in names if name.endswith("/otacerts.zip"))
     require(SYSTEM_OTACERTS in stores, "Missing OTA certificates")
-    if "IMAGES/vendor_boot.img" in names or any(name.startswith("VENDOR_BOOT/") for name in names):
-        require(any(store.startswith("VENDOR_BOOT/") for store in stores),
-                "vendor_boot carries no otacerts.zip; recovery could not load OTA keys")
+    for image in required_recovery_images(archive):
+        require(tree_stores(names, image),
+                f"{image.removesuffix('.img')} carries no otacerts.zip; recovery could not load OTA keys")
     evidence = {}
     for store in stores:
         digests = otacerts_digests(archive.read(store), store)
@@ -406,28 +435,32 @@ def ramdisk_store(tree: str, fragment: str | None) -> str:
     return f"{root}/{RAMDISK_OTACERTS}"
 
 
-def verify_recovery_ramdisks(signed_target_files: Path, release: str, unpack_bootimg: Path, lz4: Path,
-                             work_root: Path, env: dict[str, str]) -> dict[str, object]:
+def verify_recovery_ramdisks(signed_target_files: Path, unsigned_recovery_images: list[str], release: str,
+                             unpack_bootimg: Path, lz4: Path, work_root: Path,
+                             env: dict[str, str]) -> dict[str, object]:
     """Unpack the signed recovery-bearing images and check the trust stores recovery really loads.
 
-    vendor_boot.img is always checked; boot.img and recovery.img when their target-files tree
-    holds an otacerts.zip. Each ramdisk copy must equal its target-files entry byte-for-byte.
-    Images are unpacked in a new directory under work_root, so nothing already there is touched.
+    Every image required_recovery_images finds for the unsigned input or the signed package must be
+    present. Each ramdisk copy must equal its target-files entry byte-for-byte. Images are
+    unpacked in a new directory under work_root, so nothing already there is touched.
     """
     with tempfile.TemporaryDirectory(prefix="taku-ramdisk-verify-", dir=work_root) as scratch_dir:
         scratch = Path(scratch_dir)
         with zipfile.ZipFile(signed_target_files) as archive:
             names = set(archive.namelist())
             stores = {name: archive.read(name) for name in names if name.endswith("/otacerts.zip")}
-            images = [image for image, tree in RECOVERY_IMAGE_TREES.items() if f"IMAGES/{image}" in names
-                      and (image == "vendor_boot.img" or any(s.startswith(tree + "/") for s in stores))]
+            images = sorted({*unsigned_recovery_images, *required_recovery_images(archive)},
+                            key=list(RECOVERY_IMAGE_TREES).index)
+            missing = [f"IMAGES/{image}" for image in images if f"IMAGES/{image}" not in names]
+            require(not missing, f"Signed target-files lacks {', '.join(missing)}; "
+                                 "the recovery trust store it must carry cannot be verified")
             for image in images:
                 with archive.open(f"IMAGES/{image}") as src, (scratch / image).open("wb") as dst:
                     shutil.copyfileobj(src, dst, 8 * 1024 * 1024)
         evidence = []
         for image in images:
             tree = RECOVERY_IMAGE_TREES[image]
-            expected = sorted(store for store in stores if store.startswith(tree + "/"))
+            expected = tree_stores(list(stores), image)
             found: dict[str, dict[str, object]] = {}
             for ramdisk, fragment, path in BOOT_RAMDISK.unpack_ramdisks(
                     scratch / image, scratch / f"{image}.unpacked", unpack_bootimg, env):
@@ -771,9 +804,10 @@ def read_plan(target_files: Path) -> dict[str, object]:
             for name in names
             if name.endswith(".apk") and name.split("/", 1)[0].isupper()
         }
-        return required_keys(parse_records(zip_text(archive, "META/apkcerts.txt")), parse_records(apexkeys),
+        plan = required_keys(parse_records(zip_text(archive, "META/apkcerts.txt")), parse_records(apexkeys),
                              parse_properties(zip_text(archive, "META/misc_info.txt")),
                              installed_apks or None)
+        return plan | {"recoveryImages": required_recovery_images(archive)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -827,6 +861,9 @@ def main(argv: list[str] | None = None) -> int:
                 subprocess.run([str(tools["ota_from_target_files"]), "-p", str(host), "-k", str(staging / "releasekey"),
                                 str(signed), str(ota)], env=env, check=True)
             subprocess.run([str(tools["img_from_target_files"]), str(signed), str(images)], env=env, check=True)
+        # Before AVB: avbtool fails on a missing image too, but without naming the cause.
+        recovery_evidence = verify_recovery_ramdisks(signed, plan["recoveryImages"], certificates["releasekey"],
+                                                     tools["unpack_bootimg"], tools["lz4"], args.output, env)
         avb_evidence = (
             verify_avb(signed, args.keys / AVB_KEY, tools["avbtool"], args.output / "avb-scratch", env)
             if plan["avbPartitions"]
@@ -853,8 +890,7 @@ def main(argv: list[str] | None = None) -> int:
                                                       presigned=set(plan["presigned"]),
                                                       independent_presigned=plan.get("independentPresigned", {}),
                                                       aapt2=tools.get("aapt2")),
-            "recoveryRamdisks": verify_recovery_ramdisks(signed, certificates["releasekey"], tools["unpack_bootimg"],
-                                                         tools["lz4"], args.output, env),
+            "recoveryRamdisks": recovery_evidence,
             "ota": verify_ota(ota, certificates, args.keys / "releasekey.x509.pem",
                               tools["check_ota_package_signature"], env),
             "avb": avb_evidence,
