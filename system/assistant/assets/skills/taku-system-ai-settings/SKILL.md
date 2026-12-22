@@ -27,7 +27,12 @@ ChatGPT (`selectConnection` `mode:"openai"`, then `setAssistantModel` for the mo
 use; `composer/options/read` `{"threadId":""}` lists ChatGPT's catalog while ChatGPT is the connection),
 Gemini (`accounts/agyUse` `{"model":"<id>"}`) or a Magpie model (`selectConnection` `mode:"magpie"`).
 Other runtimes use their own account or a Magpie model (`runtime/account/save`).
-On images with on-demand runtimes, Account › Agent runtimes offers downloads. Check
+Account › Agent runtimes and Agent › Runtime open the same setup page for missing runtimes.
+If `installed:false` and `download` is absent for a built-in runtime, this image cannot install
+it. Explain that a compatible system image is required. A missing custom bridge opens its editor.
+For installed built-ins without a connection, configure credentials or a Magpie model first.
+Only switch on explicit selection with `runtime/select` and `{"id":"dsh"}` (or another installed ID).
+Installation and account setup keep the current selection. For on-demand installs, check
 `runtime/list` first. Wait for `download.costConfirmed`, show `remainingBytes` and recommend
 Wi-Fi before using `runtime/install` (also resume or retry). Pause with `runtime/install/cancel`
 and remove inactive downloads with `runtime/uninstall`. Only pass `id` (`dsh` or `claude`).

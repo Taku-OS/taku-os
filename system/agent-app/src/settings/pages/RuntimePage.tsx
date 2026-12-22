@@ -3,9 +3,9 @@ import {Linking, View} from 'react-native';
 import {ListGroup, ListRow, SkeletonRow, TextField} from '../../design-system';
 import {holdSecureScreen} from '../../native/agent';
 import {ChatGptAccount, SignInCode} from '../AccountSettings';
-import {confirm, failureText, HIDDEN_KEY, Note, NotedGroup, Page, SecretDialog, useOperation, useOverlay, useSettings} from '../kit';
+import {confirm, failureText, HIDDEN_KEY, Note, NotedGroup, Page, SecretDialog, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {CODEX, planName, runtimeDownload, runtimeStatus, type AgentRuntime, type RuntimeAccount, type RuntimeList} from '../model';
+import {CODEX, acceptsRuntimeQuote, modelName, planName, runtimeDownload, runtimeStatus, type AgentRuntime, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
 
 /** Sign-in pages a runtime may open; anything else is shown as unavailable. */
 const signInHosts = ['claude.ai', 'console.anthropic.com', 'platform.claude.com', 'auth.openai.com', 'chatgpt.com',
@@ -30,13 +30,20 @@ export function RuntimePage({params}: {params: Record<string, string>}) {
       <Note>{t('codexAccountNote')}</Note>
     </Page>;
   }
+  if (!runtime) return <Page title={name}>
+    <ListGroup>{list.failed || list.value
+      ? <ListRow type="action" label={t('retry')} note={t('unavailableTitle')} onPress={() => void list.read()} />
+      : <SkeletonRow note />}</ListGroup>
+  </Page>;
+  const active = list.value?.active === id;
   return <Page title={name}>
-    {runtime?.download ? <RuntimeFiles runtime={runtime} active={list.value?.active === id} refresh={list.read} /> : null}
-    {runtime ? <RuntimeAccountGroups runtime={runtime} onChanged={account => {
-      if (list.value) list.show({...list.value, runtimes: list.value.runtimes.map(item => item.id === id ? {...item, account} : item)});
-      void list.read();
-      refreshSystem();
-    }} /> : <ListGroup>{list.failed ? <ListRow type="info" label={t('unavailableTitle')} /> : <SkeletonRow note />}</ListGroup>}
+    {!runtime.installed || runtime.download ? <RuntimeFiles runtime={runtime} active={active} refresh={list.read} /> : null}
+    {runtime.installed && runtime.download?.state !== 'removing' ? <RuntimeAccountGroups runtime={runtime}
+      fromAgent={params.from === 'agent' && !active} onChanged={account => {
+        if (list.value) list.show({...list.value, runtimes: list.value.runtimes.map(item => item.id === id ? {...item, account} : item)});
+        void list.read();
+        refreshSystem();
+      }} /> : null}
   </Page>;
 }
 
@@ -45,24 +52,38 @@ function RuntimeFiles({runtime, active, refresh}: {runtime: AgentRuntime; active
   const {busy, run} = useOperation();
   const overlay = useOverlay();
   const view = runtimeDownload(runtime, active, t);
-  if (!view) return null;
   const name = runtime.name || runtime.id;
   const error = runtime.download?.error;
   const change = (action: 'runtime/install' | 'runtime/install/cancel' | 'runtime/uninstall' | 'runtime/select') =>
     void run(async () => {
       try {
+        if (action === 'runtime/install') {
+          const current = await call<AgentRuntime>('runtime/read', {id: runtime.id});
+          if (!acceptsRuntimeQuote(runtime, current, t)) {
+            if (!current.installed) throw new Error('RUNTIME_COST_CHANGED');
+            return;
+          }
+        }
         await call(action, {id: action === 'runtime/select' ? CODEX : runtime.id});
       } finally {
         await refresh();
         refreshSystem();
       }
     });
+  if (!view || (runtime.download?.state === 'installed' && !runtime.installed)) {
+    return <NotedGroup note={t('rtNeedsImage', {name})}>
+      <ListRow type="info" label={name} value={t('rtUnavailableShort')} />
+      {active ? <ListRow type="action" label={t('rtCodex')} disabled={busy} onPress={() => change('runtime/select')} /> : null}
+    </NotedGroup>;
+  }
+  const retryStatus = runtime.download?.state === 'unavailable' && error === 'RUNTIME_UNAVAILABLE';
   if (!view.summary && !view.remove && !view.install && !view.fallback && !error) return null;
   return <>
     {view.summary ? <Note>{view.summary}</Note> : null}
     {error && runtime.download?.state !== 'unavailable' ? <Note>{failureText(error, t)}</Note> : null}
     {view.fallback ? <Note>{t('rtFallback')}</Note> : null}
-    {view.pause || view.install || view.remove || view.fallback ? <ListGroup>
+    {retryStatus || view.pause || view.install || view.remove || view.fallback ? <ListGroup>
+      {retryStatus ? <ListRow type="action" label={t('retry')} onPress={() => void refresh()} /> : null}
       {view.pause ? <ListRow type="action" label={t('rtPause')} disabled={busy}
         onPress={() => change('runtime/install/cancel')} /> : null}
       {view.install ? <ListRow type="action" label={view.install} disabled={busy} onPress={() => confirm(overlay, t, {
@@ -78,8 +99,12 @@ function RuntimeFiles({runtime, active, refresh}: {runtime: AgentRuntime; active
   </>;
 }
 
-function RuntimeAccountGroups({runtime, onChanged}: {runtime: AgentRuntime; onChanged: (account: RuntimeAccount) => void}) {
-  const {t, call, toast} = useSettings();
+function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
+  runtime: AgentRuntime; onChanged: (account: RuntimeAccount) => void; fromAgent: boolean;
+}) {
+  const {t, call, toast, back, refreshSystem} = useSettings();
+  const connection = useGatewayRead<Connection>('manageSystemAi', {operation: 'readConnection'});
+  const [chooseModel, setChooseModel] = useState(false);
   const overlay = useOverlay();
   const {busy, run} = useOperation();
   const account = runtime.account ?? {};
@@ -114,13 +139,20 @@ function RuntimeAccountGroups({runtime, onChanged}: {runtime: AgentRuntime; onCh
     onConfirm: () => act('runtime/account/clear', t('signedOut')),
   });
 
-  if (!runtime.installed) {
-    if (runtime.download) return null;
-    return <ListGroup><ListRow type="info" label={name} status={{tone: 'idle', label: t('runtimeNotInstalled')}} /></ListGroup>;
-  }
+  const models = connection.value?.models ?? [];
+  const supportsLogin = account.supportsSubscription || subscription.supported;
   return <>
+    {!status.connected && !status.signingIn ? <Note>{t(supportsLogin ? 'rtConnect' : 'rtKeyOnly', {name})}</Note> : null}
+    {fromAgent && status.connected ? <ListGroup>
+      <ListRow type="action" label={t('rtUse', {name})} disabled={busy} onPress={() => void run(async () => {
+        await call('runtime/select', {id: runtime.id});
+        refreshSystem();
+        toast(t('updated'));
+        back();
+      })} />
+    </ListGroup> : null}
     {subscription.phase === 'reauth_required' ? <Note>{t('rtReauth')}</Note> : null}
-    {account.supportsSubscription || subscription.supported ? <NotedGroup title={account.subscriptionLabel || t('subscription')}
+    {supportsLogin ? <NotedGroup title={account.subscriptionLabel || t('subscription')}
       note={status.signingIn && !code ? t('signInNote') : undefined}>
       <ListRow type="info" label={name} status={subscription.connected
         ? {tone: 'active', label: subscription.plan ? t('runtimeSignedInPlan', {plan: planName(subscription.plan)}) : t('runtimeSignedIn')}
@@ -135,10 +167,22 @@ function RuntimeAccountGroups({runtime, onChanged}: {runtime: AgentRuntime; onCh
       <ListRow label={t('apiKey')} value={account.keyMasked ? HIDDEN_KEY : t('apiKeyNotSet')} disabled={busy} onPress={editKey} />
       {account.baseUrl ? <ListRow type="info" label={t('baseUrl').replace(/ \(.*\)|（.*）/, '')} value={account.baseUrl} /> : null}
     </ListGroup>
+    {!status.connected && !status.signingIn && models.length ? <ListGroup>
+      <ListRow label="Magpie" note={t('magpieModelNote')} disabled={busy} onPress={() => setChooseModel(true)} />
+    </ListGroup> : null}
+    <SelectSheet visible={chooseModel} title="Magpie" onClose={() => setChooseModel(false)}
+      options={models.map(model => ({key: model.id, label: modelName(model.id, models, t), selected: false,
+        onSelect: () => void run(async () => {
+          const next = await call<RuntimeAccount>('runtime/account/save', {id: runtime.id, connectionMode: 'magpie',
+            authKind: 'none', magpieModel: model.id, baseUrl: account.baseUrl ?? ''});
+          onChanged(next);
+          toast(t('updated'));
+        }),
+      }))} />
     {account.configured || subscription.connected || account.keyMasked ? <ListGroup>
       <ListRow type="destructive" label={t('signOut')} disabled={busy} onPress={signOut} />
     </ListGroup> : null}
-    <Note>{t('runtimeChooseInAgent')}</Note>
+    {!fromAgent ? <Note>{t('runtimeChooseInAgent')}</Note> : null}
   </>;
 }
 

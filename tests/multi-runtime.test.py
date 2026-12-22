@@ -25,7 +25,11 @@ class MultiRuntimeContractTest(unittest.TestCase):
         open_access = (ROOT / "system/assistant/src/org/agentos/assistant/AgentOpenAccessProvider.java").read_text(encoding="utf-8")
         policy = (ROOT / "system/assistant/src/org/agentos/assistant/AgentOpenAccessPolicy.java").read_text(encoding="utf-8")
 
+        runtime_ui = (ROOT / "system/assistant/src/org/agentos/assistant/RuntimeUiBridge.kt").read_text(encoding="utf-8")
         for action in (
+            '"runtime/install"',
+            '"runtime/install/cancel"',
+            '"runtime/uninstall"',
             '"runtime/list"',
             '"runtime/read"',
             '"runtime/select"',
@@ -40,12 +44,17 @@ class MultiRuntimeContractTest(unittest.TestCase):
             '"runtime/account/auth"',
         ):
             self.assertIn(action, proto)
+            self.assertIn(action, runtime_ui)
         self.assertIn('method.startsWith("runtime/")', provider)
         self.assertIn('method.startsWith("runtime/")', open_access)
-        self.assertIn('"runtime/configure"', open_access)
-        self.assertIn('"runtime/account/save"', open_access)
-        self.assertIn('"runtime/account/login"', open_access)
-        self.assertIn('"runtime/account/cancel"', open_access)
+        self.assertIn("RuntimeUiBridge.execute(method, request, extras)", provider)
+        self.assertIn("RuntimeUiBridge.execute(method, input, extras)", open_access)
+        for action in ("runtime/install", "runtime/install/cancel", "runtime/uninstall"):
+            self.assertIn(f'"{action}"', policy)
+        self.assertIn('"runtime/configure"', policy)
+        self.assertIn('"runtime/account/save"', policy)
+        self.assertIn('"runtime/account/login"', policy)
+        self.assertIn('"runtime/account/cancel"', policy)
         self.assertIn("redactChallenges", open_access)
         self.assertIn('"runtime/list"', policy)
         self.assertIn('"runtime/account/read"', policy)
@@ -69,13 +78,17 @@ class MultiRuntimeContractTest(unittest.TestCase):
 
     def test_settings_ui_and_skill_docs_cover_runtimes(self):
         pages = ROOT / "system/agent-app/src/settings/pages"
-        models = (pages / "ModelsPage.tsx").read_text(encoding="utf-8")
+        agent = (pages / "AgentPage.tsx").read_text(encoding="utf-8")
         runtime = (pages / "RuntimePage.tsx").read_text(encoding="utf-8")
         bridge = (pages / "BridgePage.tsx").read_text(encoding="utf-8")
         skill = (ROOT / "system/assistant/assets/skills/taku-open-access/references/assistant.md").read_text(encoding="utf-8")
-        # Models picks the runtime and its model service; Account signs each one in; Developer edits bridges.
-        self.assertIn("'runtime/select'", models)
-        self.assertIn("'runtime/account/save'", models)
+        # Agent picks the runtime and its model service; Account signs each one in; Developer edits bridges.
+        self.assertIn("'runtime/select'", agent)
+        self.assertIn("'runtime/account/save'", agent)
+        self.assertIn("runtimeEntry(", agent)
+        for action in ("runtime/install", "runtime/install/cancel", "runtime/uninstall", "runtime/read"):
+            self.assertIn(f"'{action}'", runtime)
+            self.assertIn(action, skill)
         for action in ("'runtime/account/login'", "'runtime/account/cancel'", "'runtime/account/clear'", "'runtime/account/auth'"):
             self.assertIn(action, runtime)
         for action in ("'runtime/configure'", "'runtime/test'", "'runtime/remove'"):

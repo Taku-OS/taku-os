@@ -242,7 +242,7 @@ export function FormCard({title, children}: {title?: string; children: ReactNode
 }
 
 /** [next]: the choice opens a further step (such as a connection's models), so it opens even when already selected. */
-export type SelectOption = {key: string; label: string; note?: string; selected: boolean; disabled?: boolean; next?: boolean; onSelect: () => void};
+export type SelectOption = {key: string; label: string; note?: string; selected: boolean; disabled?: boolean; next?: boolean; navigation?: boolean; download?: boolean; onSelect: () => void};
 
 /** A choice that takes effect when tapped: a selection BottomSheet of select rows; it closes on a choice. */
 export function SelectSheet({visible, title, note, options, empty, onClose}: {
@@ -252,7 +252,8 @@ export function SelectSheet({visible, title, note, options, empty, onClose}: {
   return <BottomSheet visible={visible} title={title} cancelLabel={t('cancel')} onCancel={onClose}>
     {note ? <View style={{paddingBottom: space.regular}}><TakuText variant="caption/12-compact" color="secondary" style={{textAlign: 'center'}}>{note}</TakuText></View> : null}
     {options.length ? <ListGroup>
-      {options.map(option => <ListRow key={option.key} type="select" label={option.label} note={option.note} selected={option.selected}
+      {options.map(option => <ListRow key={option.key} type={option.navigation ? 'nav' : 'select'} download={option.download}
+        label={option.label} note={option.note} selected={option.selected}
         disabled={option.disabled} onPress={() => { onClose(); if (option.next || !option.selected) option.onSelect(); }} />)}
     </ListGroup> : <TakuText variant="body/16-24" color="tertiary" style={{textAlign: 'center', paddingVertical: space.standard}}>{empty}</TakuText>}
   </BottomSheet>;

@@ -6,7 +6,7 @@ import {readCardImageFetch, saveCardImageFetch} from '../../native/cardImageFetc
 import {NotedGroup, Page, SelectSheet, useOperation, useSettings, type SelectOption} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {
-  CODEX, bindingView, boundGroup, chatGptAccountPage, compatible, directCredential, featureScenes, groupName, membersLine, modelName, sceneName,
+  CODEX, bindingView, boundGroup, chatGptAccountPage, compatible, directCredential, featureScenes, groupName, membersLine, modelName, runtimeEntry, sceneName,
   type Connection, type RuntimeAccount, type RuntimeList,
 } from '../model';
 
@@ -26,7 +26,8 @@ export function AgentPage() {
   const [cardPhotos, setCardPhotos] = useState(() => preview || readCardImageFetch());
   const {busy, run} = useOperation();
   const [sheet, setSheet] = useState<Sheet>(null);
-  const runtimes = useGatewayRead<RuntimeList>('runtime/list');
+  const runtimes = useGatewayRead<RuntimeList>('runtime/list', {}, {intervalMs: 1500,
+    follow: list => sheet?.kind === 'runtime' && list.runtimes.some(r => runtimeEntry(r, r.id === list.active, t).poll)});
   const connection = useGatewayRead<Connection>('manageSystemAi', {operation: 'readConnection'});
   const agy = useGatewayRead<AgyStatus>('accounts/agyRead');
   const chatGpt = useGatewayRead<{connected: boolean}>('manageSystemAi', {operation: 'readAccount'});
@@ -69,10 +70,22 @@ export function AgentPage() {
     : account.connectionMode === 'magpie' ? (account.magpieModel ? modelName(account.magpieModel, magpieModels, t) : undefined)
       : credential === 'subscription' ? t('subscription') : credential === 'api_key' ? t('runtimeApiKey') : undefined;
 
-  const runtimeOptions: SelectOption[] = (runtimes.value?.runtimes ?? []).filter(runtime => runtime.installed || runtime.id === CODEX).map(runtime => ({
-    key: runtime.id, label: runtime.name || runtime.id, selected: runtime.id === activeId,
-    onSelect: () => void run(async () => { await call('runtime/select', {id: runtime.id}); changed(); }),
-  }));
+  const runtimeOptions: SelectOption[] = (runtimes.value?.runtimes ?? []).map(runtime => {
+    const selected = runtime.id === activeId;
+    const entry = runtimeEntry(runtime, selected, t);
+    const setup = entry.target !== 'select';
+    return {
+      key: runtime.id, label: runtime.name || runtime.id, selected, next: setup, note: entry.note,
+      navigation: setup && !selected, download: entry.download,
+      onSelect: () => {
+        if (entry.target !== 'select') {
+          push({name: entry.target, params: {id: runtime.id, from: 'agent'}});
+          return;
+        }
+        void run(async () => { await call('runtime/select', {id: runtime.id}); changed(); });
+      },
+    };
+  });
 
   // Step 1: the connection. ChatGPT, Gemini and Magpie go on to their models; a runtime's own account has only its default.
   const openModels = (via: Via) => setSheet({kind: 'assistantModel', via});
@@ -138,7 +151,9 @@ export function AgentPage() {
   return <Page title={t('agent')}>
     <NotedGroup note={t('agentSwitchNote')}>
       {runtimes.value ? <ListRow label={t('agentRuntime')} note={t('agentRuntimeNote')} value={active?.name} disabled={busy}
-        onPress={() => setSheet({kind: 'runtime'})} /> : <SkeletonRow note />}
+        onPress={() => { void runtimes.read(); setSheet({kind: 'runtime'}); }} /> : runtimes.failed
+        ? <ListRow type="action" label={t('retry')} note={t('unavailableTitle')} onPress={() => void runtimes.read()} />
+        : <SkeletonRow note />}
       <ListRow label={t('agentModel')} value={magpieMissing ? undefined : assistantValue ?? t('notSet')} disabled={busy}
         status={magpieMissing ? {tone: 'error', label: t('groupUnavailable')} : undefined}
         onPress={() => setSheet({kind: 'assistant'})} />

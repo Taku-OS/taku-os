@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
-  bindingView, callReason, callSections, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
-  officialPage, preferredName, readingLanguages, runtimeDownload, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
+  acceptsRuntimeQuote, bindingView, callReason, callSections, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
+  officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
@@ -197,6 +197,63 @@ test('Settings preserves the bottom across a list reload, without snapping a par
   assert.equal(settingsScrollPosition(-10, 1200, 800), 0);
   assert.equal(settingsScrollPosition(225, 1200, 800), 225);
   assert.equal(settingsScrollPosition(399.7, 1200, 800), 'end');
+});
+
+const downloadable = (state, extras = {}) => ({
+  id: 'dsh', builtIn: true, installed: state === 'installed',
+  download: {state, totalBytes: 4000000, downloadedBytes: 1000000, remainingBytes: 3000000,
+    busy: false, costConfirmed: true, ...extras},
+});
+
+test('both entry points open setup before switching an unconfigured built-in, without blocking custom bridges', () => {
+  const missing = {id: 'dsh', installed: false};
+  const installed = {...missing, installed: true};
+  assert.equal(runtimeEntry(missing, false, t).target, 'runtime');
+  assert.equal(runtimeEntry(missing, false, zh).status.label, '暂不可用');
+  assert.equal(runtimeEntry(missing, false, t).download, false);
+  assert.equal(runtimeEntry(installed, false, t).note, 'Set up to use');
+  assert.equal(runtimeEntry({...installed, id: 'claude'}, false, t).target, 'runtime');
+  assert.equal(runtimeEntry({...installed, id: 'codex'}, false, t).target, 'select');
+  assert.equal(runtimeEntry({...missing, builtIn: false}, false, t).target, 'bridge');
+  assert.equal(runtimeEntry({...installed, builtIn: false}, false, t).target, 'select');
+  for (const account of [{authKind: 'api_key', configured: true}, {subscription: {connected: true}}, {connectionMode: 'magpie'}]) {
+    assert.equal(runtimeEntry({...installed, account}, false, t).target, 'select');
+    assert.equal(runtimeEntry({...missing, account}, false, t).target, 'runtime');
+  }
+});
+
+test('runtime picker and Account follow transfer, verification, recovery and unavailable states', () => {
+  const entry = (state, extra) => runtimeEntry(downloadable(state, extra), false, t);
+  assert.match(entry('available').note, /Download.*3 MB.*Wi-Fi/);
+  assert.equal(entry('available').download, true);
+  assert.equal(entry('downloading').status.label, '25%');
+  assert.equal(entry('downloading', {remainingBytes: 0}).note, 'Verifying and installing…');
+  assert.equal(entry('failed').status.tone, 'error');
+  assert.equal(entry('paused').status.label, 'Resume');
+  for (const state of ['checking', 'pausing', 'downloading', 'removing']) {
+    assert.equal(entry(state).poll, true);
+    assert.equal(entry(state).download, false);
+    assert.equal(entry(state).target, 'runtime');
+  }
+  assert.equal(entry('unavailable').poll, false);
+  assert.equal(entry('unavailable').download, false);
+  assert.equal(entry('installed').target, 'runtime');
+  assert.equal(runtimeDownload(downloadable('unavailable', {error: 'RUNTIME_UNAVAILABLE'}), false, t).summary, t('rtOffline'));
+});
+
+test('only a fresh, confirmed quote at or below the accepted size can start a transfer', () => {
+  const old = downloadable('available');
+  const ok = fresh => acceptsRuntimeQuote(old, fresh, t);
+  assert.equal(ok(downloadable('available')), true);
+  assert.equal(ok(downloadable('paused', {remainingBytes: 0})), true);
+  for (const change of [{remainingBytes: 3000001}, {remainingBytes: -1}, {remainingBytes: undefined},
+    {busy: true}, {costConfirmed: false}, {costConfirmed: undefined}]) {
+    assert.equal(ok(downloadable('available', change)), false);
+  }
+  assert.equal(ok({...old, id: 'claude'}), false);
+  assert.equal(ok({...old, download: undefined}), false);
+  assert.equal(ok(downloadable('installed')), false);
+  assert.equal(ok(downloadable('downloading')), false);
 });
 
 test('runtime downloads follow broker verification, transfer, pause and removal states', () => {

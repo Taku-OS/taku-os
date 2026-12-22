@@ -120,20 +120,22 @@ export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: Setti
   const size = (bytes: number) => Math.ceil(bytes / 1_000_000) + ' MB';
   const remaining = size(d.remainingBytes);
   const cost = d.remainingBytes ? t('rtCost', {size: remaining}) : t('rtCached');
-  const checking = d.state === 'checking' || d.costConfirmed === false;
+  const checking = d.state === 'checking' || (d.state !== 'unavailable' && d.state !== 'installed' &&
+    (d.costConfirmed !== true || !Number.isSafeInteger(d.remainingBytes) || d.remainingBytes < 0));
   const transferring = d.state === 'downloading';
   const pending = checking || transferring || d.busy || d.state === 'pausing' || d.state === 'removing';
-  const idle = !pending && ['installed', 'available', 'paused', 'failed'].includes(d.state);
+  const idle = !pending && ['available', 'paused', 'failed'].includes(d.state);
   const summary = () => {
     switch (d.state) {
       case 'downloading': return d.remainingBytes === 0 ? t('rtVerifying')
         : t('rtProgress', {done: size(d.downloadedBytes), total: size(d.totalBytes)});
       case 'pausing': return t('rtPausing');
       case 'removing': return t('rtRemoving');
-      case 'unavailable': return t('rtUnavailable');
+      case 'unavailable': return t(d.error === 'RUNTIME_UNAVAILABLE' ? 'rtOffline' : 'rtUnavailable');
       case 'installed': return '';
       default:
         if (checking) return t('rtChecking');
+        if (d.busy) return t('rtBusy');
         if (d.state === 'paused') return t('rtPaused', {size: remaining});
         return cost;
     }
@@ -143,9 +145,16 @@ export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: Setti
     pause: transferring && !checking && d.remainingBytes > 0,
     install: idle && !runtime.installed ? t(d.state === 'paused' ? 'rtResume' : d.state === 'failed'
       ? 'retry' : d.remainingBytes ? 'rtDownload' : 'rtInstall') : null,
-    remove: idle && !active && (runtime.installed || d.state === 'paused' || d.state === 'failed'),
+    remove: (idle || (!pending && d.state === 'installed')) && !active && (runtime.installed || d.state === 'paused' || d.state === 'failed'),
     fallback: active && !runtime.installed && !pending,
   };
+}
+
+// A confirmation belongs to the quoted transfer. Re-read before submitting it.
+export function acceptsRuntimeQuote(quoted: AgentRuntime, current: AgentRuntime, t: SettingsText): boolean {
+  return current.id === quoted.id && !!current.download && !!quoted.download &&
+    !!runtimeDownload(current, false, t)?.install && !!runtimeDownload(quoted, false, t)?.install &&
+    current.download.remainingBytes <= quoted.download.remainingBytes;
 }
 
 export const chatGptAccountPage: PageRef = {name: 'runtime', params: {id: CODEX}};
@@ -225,6 +234,36 @@ export function runtimeStatus(runtime: AgentRuntime, t: SettingsText): RuntimeSt
   }
   if (account.authKind === 'api_key' && account.configured) return {label: t('runtimeApiKey'), tone: 'active', signingIn, connected: true};
   return {label: t('runtimeNotConnected'), tone: 'idle', signingIn, connected: false};
+}
+
+/**
+ * Account and the runtime picker share one decision. Opening a missing runtime must never
+ * activate it. Custom bridges keep their own endpoint setup, independent of provider logins.
+ */
+export function runtimeEntry(runtime: AgentRuntime, active: boolean, t: SettingsText) {
+  const status = runtimeStatus(runtime, t);
+  const files = runtimeDownload(runtime, active, t);
+  const missing = runtime.id !== CODEX && !runtime.installed;
+  const bridge = runtime.builtIn === false;
+  const setup = runtime.id !== CODEX && !bridge && !status.connected;
+  const state = runtime.download?.state;
+  const unavailable = missing && (!files || state === 'unavailable' || state === 'installed');
+  const target: 'bridge' | 'runtime' | 'select' = missing && bridge ? 'bridge' : missing || setup ? 'runtime' : 'select';
+  const download = !!files?.install && !unavailable;
+  let label = status.label;
+  if (missing) {
+    if (bridge) label = t('runtimeNotInstalled');
+    else if (unavailable) label = t('rtUnavailableShort');
+    else if (files?.install) label = files.install;
+    else if (runtime.download?.state === 'downloading' && files?.pause) {
+      const {totalBytes, downloadedBytes} = runtime.download;
+      label = totalBytes > 0 ? Math.floor(downloadedBytes * 100 / totalBytes) + '%' : t('rtDownload');
+    } else label = t('rtPending');
+  }
+  const note = missing ? (bridge || unavailable ? label : files?.install ? files.install + ' · ' + files.cost : files?.summary)
+    : setup ? (status.signingIn ? status.label : t('rtSetup')) : undefined;
+  const tone: RuntimeStatus['tone'] = missing ? (state === 'failed' ? 'error' : 'idle') : status.tone;
+  return {target, note, download, poll: !!files?.poll || (!missing && status.signingIn), status: {label, tone}};
 }
 
 export const planName = (plan: string) => plan ? plan.charAt(0).toUpperCase() + plan.slice(1) : '';

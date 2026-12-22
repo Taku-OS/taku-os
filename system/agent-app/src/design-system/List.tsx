@@ -76,13 +76,15 @@ export interface ListRowProps {
   disabled?: boolean;
   /** A connection or availability status shown before the trailing content (nav, info, external). */
   status?: {tone: StatusTone; label: string};
+  /** A navigation row that opens the download confirmation or progress page. */
+  download?: boolean;
   /** Notes that report a problem read in the destructive color. */
   noteTone?: 'secondary' | 'destructive';
 }
 
 /** One settings row: label (and note) on the left, the type's trailing content on the right. */
 export function ListRow({type = 'nav', label, note, value, selected = false, onPress, onValueChange, onReveal, revealed = false, disabled = false,
-  status, noteTone = 'secondary'}: ListRowProps) {
+  status, download, noteTone = 'secondary'}: ListRowProps) {
   const {colors} = useTakuTheme();
   // The whole row takes the tap: a toggle flips, a secret reveals or hides its value. A toggle row that also
   // opens a detail page splits: the row opens it, and the switch takes its own tap.
@@ -93,7 +95,7 @@ export function ListRow({type = 'nav', label, note, value, selected = false, onP
     switch (type) {
       case 'nav':
         return <>{badge}{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1} style={{flexShrink: 1}}>{value}</TakuText> : null}
-          <TakuIcon name="chevronRight" size={size.listRow.navIcon} color={colors.icons.secondary} /></>;
+          <TakuIcon name={download ? 'arrowDown' : 'chevronRight'} size={download ? size.listRow.selectIcon : size.listRow.navIcon} color={colors.icons.secondary} /></>;
       case 'info':
         return badge || value ? <>{badge}{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1} style={{flexShrink: 1}}>{value}</TakuText> : null}</> : null;
       case 'toggle':

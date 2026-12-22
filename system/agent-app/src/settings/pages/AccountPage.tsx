@@ -5,7 +5,7 @@ import {AudioKeys, OpenRouterKeys, ProfileName} from '../AccountSettings';
 import {failureText, NotedGroup, Page, useOperation, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {TakuCreditsAccount, type TakuSignOutAction} from '../TakuCreditsAccount';
-import {runtimeStatus, type RuntimeList} from '../model';
+import {runtimeEntry, type RuntimeList} from '../model';
 
 /**
  * Account: the Taku account first, then how each agent runtime and model service signs in, then
@@ -17,7 +17,7 @@ export function AccountPage({params}: {params: Record<string, string>}) {
   const fromConnectors = params.from === 'connectors';
   const voiceFirst = params.from === 'translation';
   const runtimes = useGatewayRead<RuntimeList>('runtime/list', {}, {intervalMs: 2000,
-    follow: list => list.runtimes.some(runtime => runtimeStatus(runtime, t).signingIn)});
+    follow: list => list.runtimes.some(runtime => runtimeEntry(runtime, runtime.id === list.active, t).poll)});
   const agy = useGatewayRead<AgyStatus>('accounts/agyRead');
   const agySummary = agy.value ? agyView(agy.value) : null;
   const [signOut, setSignOut] = useState<TakuSignOutAction | null>(null);
@@ -33,10 +33,10 @@ export function AccountPage({params}: {params: Record<string, string>}) {
     <ProfileName />
     <NotedGroup title={t('groupRuntimes')} note={t('runtimeChooseInAgent')}>
       {runtimes.value ? runtimes.value.runtimes.filter(runtime => runtime.builtIn !== false || runtime.id === 'codex').map(runtime => {
-        const status = runtimeStatus(runtime, t);
-        return <ListRow key={runtime.id} label={runtime.name || runtime.id} status={{tone: status.tone, label: status.label}}
+        const entry = runtimeEntry(runtime, runtime.id === runtimes.value?.active, t);
+        return <ListRow key={runtime.id} label={runtime.name || runtime.id} status={entry.status} download={entry.download}
           onPress={() => push({name: 'runtime', params: {id: runtime.id}})} />;
-      }) : runtimes.failed ? <ListRow type="info" label={t('unavailableTitle')} /> : <><SkeletonRow /><SkeletonRow /></>}
+      }) : runtimes.failed ? <ListRow type="action" label={t('retry')} note={t('unavailableTitle')} onPress={() => void runtimes.read()} /> : <><SkeletonRow /><SkeletonRow /></>}
     </NotedGroup>
     <ListGroup title={t('groupModelServices')}>
       <ListRow label={t('gemini')} status={agySummary ? {tone: agySummary.active || agySummary.canUse ? 'active' : 'idle',
