@@ -2,6 +2,7 @@ import React, {useState} from 'react';
 import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {agyView, type AgyStatus} from '../../model/agyGemini';
 import {hasSettingsText} from '../../i18n/settings';
+import {readCardImageFetch, saveCardImageFetch} from '../../native/cardImageFetch';
 import {NotedGroup, Page, SelectSheet, useOperation, useSettings, type SelectOption} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {
@@ -20,7 +21,9 @@ type Catalog = {models: {model: string; displayName?: string}[]};
  * feature, and which Taku features may use AI. Group editing and routing are in Developer.
  */
 export function ModelsPage() {
-  const {t, call, push, toast, system, refreshSystem} = useSettings();
+  const {t, call, push, toast, system, refreshSystem, preview} = useSettings();
+  // Photos in cards (`taku_card_image_fetch`): whether Interactive cards may fetch a public photo from its page.
+  const [cardPhotos, setCardPhotos] = useState(() => preview || readCardImageFetch());
   const {busy, run} = useOperation();
   const [sheet, setSheet] = useState<Sheet>(null);
   const runtimes = useGatewayRead<RuntimeList>('runtime/list');
@@ -152,8 +155,17 @@ export function ModelsPage() {
       {system.apps.map(app => {
         const label = hasSettingsText(`app.${app.id}`) ? t(`app.${app.id}` as 'app.ime') : app.name;
         const note = hasSettingsText(`app.${app.id}.note`) ? t(`app.${app.id}.note` as 'app.ime.note') : t('app.other.note');
-        return <ListRow key={app.id} type="toggle" label={label} note={note} selected={app.enabled} disabled={busy}
+        const row = <ListRow key={app.id} type="toggle" label={label} note={note} selected={app.enabled} disabled={busy}
           onValueChange={enabled => void run(() => withUndo('manageSystemAi', {operation: 'setApp', app: app.id, enabled}))} />;
+        if (app.id !== 'agent-ui') return row;
+        // Photos in cards sits under Interactive cards, the only feature it affects.
+        return <React.Fragment key={app.id}>{row}
+          <ListRow type="toggle" label={t('cardPhotos')} note={t('cardPhotosNote')} selected={cardPhotos}
+            onValueChange={value => {
+              const saved = saveCardImageFetch(value);
+              if (saved === null) toast(t('cardPhotosFailed'), 'error'); else setCardPhotos(saved);
+            }} />
+        </React.Fragment>;
       })}
     </ListGroup>
     <ListGroup>

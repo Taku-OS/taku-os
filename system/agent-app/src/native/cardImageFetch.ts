@@ -1,5 +1,5 @@
 /**
- * Photos in cards (Taku AI settings → Chat appearance): `Settings.Secure` `taku_card_image_fetch`,
+ * Photos in cards (Settings › Models › AI access, under Interactive cards): `Settings.Secure` `taku_card_image_fetch`,
  * owned by the native CardImageFetch store so the GUI and Agents (`settings get|put secure
  * taku_card_image_fetch`) share one value. On by default; `0` is off.
  */

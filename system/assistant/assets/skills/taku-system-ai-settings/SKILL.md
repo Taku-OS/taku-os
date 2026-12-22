@@ -11,14 +11,15 @@ calls use the same backend settings owners. Settings home has the Taku account c
 Audio's and the keyboard's own settings owners, see `voice.md`; Memory opens the Memory app), **Access** (App access `/app-permissions`, assistant screenshots
 `setAssistScreenshots`, Connectors, Plugins, Proactivity), **Activity** (Usage = `readLimits` and
 `readAccount`, Workspaces `/workspaces`, Recent calls = `readSystemAi.usage`), **Appearance** (Theme =
-`taku_chat_appearance`, which Settings itself follows; Photos in cards) and **Developer** (Magpie
+`taku_chat_appearance`, which Settings itself follows) and **Developer** (Magpie
 providers, gateway status, model groups and scenes, Jev, runtime bridges, Codex plugins, MCP, skills).
 Turning Taku off greys the rows that depend on it; their values are kept.
 Direct sections are `/system-ai?section=connection` (Models), `account`, `usage`, `jev` (Developer),
 `routing` (hand-edited model groups and scene bindings), `voice`, `voice-input`, `reading`,
 `video-translation`, `call-translation`, `audio-status`, `keyboard`, `app-access` and `workspaces`. A link
 to a Settings that is already open replaces its pages with the link's. Models › AI access lists `apps`
-(`setApp`).
+(`setApp`), with Photos in cards under Interactive cards (`settings --user 0 get|put secure
+taku_card_image_fetch`, `0` off, `1` or unset on).
 
 Models › Main assistant is chosen in two steps, the connection and then its model. With Codex:
 ChatGPT (`selectConnection` `mode:"openai"`, then `setAssistantModel` for the model new conversations

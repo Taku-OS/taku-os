@@ -3,7 +3,6 @@ import {AppState, View} from 'react-native';
 import {AccountCard, ListGroup, ListRow, space, type StatusTone} from '../../design-system';
 import {useChatAppearance} from '../../chat/chatTheme';
 import {saveChatAppearance} from '../../native/chatAppearance';
-import {readCardImageFetch, saveCardImageFetch} from '../../native/cardImageFetch';
 import {createNativeAppPermissionsRepository} from '../../model/appPermissionsRepository';
 import {hasAnyGrant, rootExposure, type AppPermissionsSnapshot} from '../../model/appPermissions';
 import {activeSources} from '../../model/proactiveEvents';
@@ -43,10 +42,9 @@ export function accountSummary(account: TakuAccountSummary | undefined, enabled:
  * Developer last. Turning Taku off greys the rows that depend on it; their values are kept.
  */
 export function HomePage() {
-  const {t, call, push, route, toast, system, refreshSystem, language, preview} = useSettings();
+  const {t, call, push, route, toast, system, refreshSystem, language} = useSettings();
   const {busy, run} = useOperation();
   const appearance = useChatAppearance();
-  const [cardPhotos, setCardPhotos] = useState(() => preview || readCardImageFetch());
   const [themeSheet, setThemeSheet] = useState(false);
   const [now] = useState(Date.now);
   const runtimes = useGatewayRead<RuntimeList>('runtime/list');
@@ -134,11 +132,6 @@ export function HomePage() {
     </ListGroup>
     <ListGroup title={t('groupAppearance')}>
       <ListRow label={t('theme')} value={appearance === 'dark' ? t('themeDark') : t('themeLight')} onPress={() => setThemeSheet(true)} />
-      <ListRow type="toggle" label={t('cardPhotos')} note={t('cardPhotosNote')} selected={cardPhotos}
-        onValueChange={value => {
-          const saved = saveCardImageFetch(value);
-          if (saved === null) toast(t('cardPhotosFailed'), 'error'); else setCardPhotos(saved);
-        }} />
     </ListGroup>
     <View style={{gap: space.small}}>
       <ListGroup><ListRow label={t('developer')} onPress={() => push({name: 'developer'})} /></ListGroup>
