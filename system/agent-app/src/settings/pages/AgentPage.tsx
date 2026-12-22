@@ -23,7 +23,7 @@ export function AgentPage() {
   const [sheet, setSheet] = useState<Sheet>(null);
   const runtimes = useGatewayRead<RuntimeList>('runtime/list', {}, {intervalMs: 1500,
     follow: list => sheet?.kind === 'runtime' && list.runtimes.some(r => runtimeEntry(r, r.id === list.active, t).poll)});
-  const model = useAssistantModel();
+  const model = useAssistantModel(runtimes);
   if (!system || !model) return null;
 
   const active = runtimes.value?.runtimes.find(runtime => runtime.id === runtimes.value?.active);
@@ -39,7 +39,7 @@ export function AgentPage() {
       toast(t('undone'));
     })} : undefined);
   };
-  const changed = () => { void runtimes.read(); model.refresh(); refreshSystem(); toast(t('updated')); };
+  const changed = () => { model.refresh(); refreshSystem(); toast(t('updated')); };
 
   const runtimeOptions: SelectOption[] = (runtimes.value?.runtimes ?? []).map(runtime => {
     const selected = runtime.id === activeId;

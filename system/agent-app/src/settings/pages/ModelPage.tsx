@@ -10,14 +10,17 @@ export type ModelChoice = {key: string; label: string; note?: string; selected: 
 /** The models of one connection (ChatGPT, Gemini, the runtime's own account or Magpie). */
 export type ModelSection = {key: string; title: string; note?: string; empty?: string; choices: ModelChoice[]};
 
+/** The page's own `runtime/list` read, passed in so Agent and the Model page each read it once. */
+type RuntimesRead = {value: RuntimeList | null; failed: boolean; read: () => Promise<unknown>};
+
 /**
  * The main assistant's model across every connection the active runtime can use, so a model is
  * chosen in one tap: what Agent › Model shows ([value]) and the sections of the Model page.
+ * [runtimes] is the calling page's `runtime/list` read, so the page and this agree on the runtime.
  */
-export function useAssistantModel() {
+export function useAssistantModel(runtimes: RuntimesRead) {
   const {t, call, push, toast, system, refreshSystem} = useSettings();
   const {busy, run} = useOperation();
-  const runtimes = useGatewayRead<RuntimeList>('runtime/list');
   const connection = useGatewayRead<Connection>('manageSystemAi', {operation: 'readConnection'});
   const agy = useGatewayRead<AgyStatus>('accounts/agyRead');
   const chatGpt = useGatewayRead<{connected: boolean}>('manageSystemAi', {operation: 'readAccount'});
@@ -91,7 +94,8 @@ export function useAssistantModel() {
 /** Agent › Model: every model the assistant can use, grouped by connection; a tap selects it. */
 export function ModelPage() {
   const {t} = useSettings();
-  const model = useAssistantModel();
+  const runtimes = useGatewayRead<RuntimeList>('runtime/list');
+  const model = useAssistantModel(runtimes);
   if (!model) return null;
   return <Page title={t('agentModel')}>
     {model.magpieMissing ? <Note tone="destructive">{t('selectedUnavailable')}</Note> : null}

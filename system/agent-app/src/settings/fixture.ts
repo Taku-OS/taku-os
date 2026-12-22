@@ -1,7 +1,8 @@
 /**
  * Deterministic gateway answers for the web catalog's Settings shots (`/components?settings=…`).
  * Never used on a device. [variant] picks a state: `signed-out`, `taku-off`, `claude`, `empty`, and for the
- * sign-in steps `code` (a device code showing) and `browser` (waiting for the browser).
+ * sign-in steps `code` (a device code showing), `browser` (waiting for the browser) and `failed` (a
+ * sign-in that did not finish).
  */
 import {AgentGatewayError, type AgentAction} from '../native/agent';
 import type {Gateway} from './kit';
@@ -13,7 +14,7 @@ export function createSettingsFixture(variant: string): Gateway {
   const now = Date.UTC(2026, 11, 21, 9, 30);
   const signedOut = variant === 'signed-out';
   // The runtime and Gemini sign-ins: not started, showing a device code, or waiting on the browser.
-  const signIn = signedOut ? 'idle' : variant === 'code' || variant === 'browser' ? 'pending' : '';
+  const signIn = signedOut ? 'idle' : variant === 'code' || variant === 'browser' ? 'pending' : variant === 'failed' ? 'failed' : '';
   const code = variant === 'code' ? 'FXA5-TIRRG' : '';
   const chatGpt = !signIn ? {connected: true, phase: 'connected', kind: 'chatgpt', plan: 'pro', code: '', url: ''}
     : {connected: false, phase: signIn, kind: '', plan: '', code, url: signIn === 'pending' ? 'https://auth.openai.com/codex/device' : ''};
@@ -77,6 +78,7 @@ export function createSettingsFixture(variant: string): Gateway {
     'runtime/list': runtimes,
     takuAccountRead: system.takuAccount,
     'accounts/read': chatGpt,
+    'accounts/refresh': chatGpt,
     'accounts/keys': {keys: [{id: 'k1', ref: 'r1', name: 'Personal', masked: 'sk-or-…9c1d', provider: 'openrouter'}]},
     'accounts/agyRead': {state: 'ready', checking: false, installed: true, configured: true, models: ['gemini-3-pro'], defaultModel: 'gemini-3-pro',
       plan: 'Google AI Pro', restingUntil: '', assistantModel: '', active: false, signIn: {phase: 'idle', url: '', error: ''},
@@ -104,7 +106,7 @@ export function createSettingsFixture(variant: string): Gateway {
           controlRevision: 1, admitted: true, activeTurnId: 'turn-1'}]},
   };
   return async <T,>(action: AgentAction, params: Record<string, unknown> = {}) => {
-    const key = action === 'manageSystemAi' ? `${action}:${String(params.operation)}` : action;
+    const key = action === 'manageSystemAi' ? `${action}:${String(params.operation)}` : action === 'accounts/agyRefresh' ? 'accounts/agyRead' : action;
     if (key === 'events') throw new AgentGatewayError('offline', 'OFFLINE');
     if (!(key in answers)) return {} as T;
     return structuredClone(answers[key]) as T;

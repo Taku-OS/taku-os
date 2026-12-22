@@ -2,8 +2,9 @@ import {View} from 'react-native';
 import Svg, {Path, Rect} from 'react-native-svg';
 
 /*
- * The sign-in buttons' marks. The design system's glyphs are monochrome and have no envelope, and
- * Google's "G" must keep its four colours (Google Identity branding guidelines).
+ * The sign-in marks. The design system's glyphs are monochrome and have no envelope or refresh
+ * arrows (Lucide fills those gaps, per the design system's icon guidance), and Google's "G" must keep
+ * its four colours (Google Identity branding guidelines).
  */
 
 /** Google's standard multicolour "G". */
@@ -24,6 +25,18 @@ export function MailMark({color, size = 20}: {color: string; size?: number}) {
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Rect x={3} y={5} width={18} height={14} rx={3} stroke={color} strokeWidth={1.75} />
       <Path d="M4 7.5l8 5.5 8-5.5" stroke={color} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  </View>;
+}
+
+/** Lucide `refresh-cw` on its 24 grid (2 px round stroke), in [color]. */
+export function RefreshMark({color, size = 18}: {color: string; size?: number}) {
+  return <View importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <Path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+      <Path d="M21 3v5h-5" />
+      <Path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+      <Path d="M8 16H3v5" />
     </Svg>
   </View>;
 }

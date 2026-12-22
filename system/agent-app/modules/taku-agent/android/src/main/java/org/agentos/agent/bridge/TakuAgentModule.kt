@@ -306,21 +306,12 @@ class TakuAgentModule : Module() {
     if (next == null || activity == null) return
     val window = activity.window
     next.activity = activity
-    // Recents draws this translucent window's snapshot over the task's background colour, which
-    // the theme leaves at the dark #121212 even in light mode. Use the appearance's opaque
-    // fallback instead: the stored card then looks like the chat without blur (#308).
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      activity.setTaskDescription(
-        android.app.ActivityManager.TaskDescription.Builder().setBackgroundColor(next.fallback or 0xFF000000.toInt()).build(),
-      )
-    }
+    showRecentsColor(next, activity)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
       window.setBackgroundDrawable(ColorDrawable(next.fallback))
       return
     }
-    // Figma blur R is a Gaussian of σ = R/2; SurfaceFlinger's blur radius r gives σ ≈ 0.57735 r.
-    val sigmaPx = next.sigmaDp * activity.resources.displayMetrics.density
-    val radius = (sigmaPx / 0.57735).toInt().coerceAtLeast(0)
+    val radius = blurRadius(next, activity)
     // The blur belongs behind the task. A window background blur samples black during
     // task-only capture and bakes opaque grey into the saved light snapshot (#308).
     window.attributes = window.attributes.apply {
@@ -331,6 +322,33 @@ class TakuAgentModule : Module() {
       dimAmount = 0.01f
       blurBehindRadius = radius
     }
+    followBlur(next, activity, radius)
+  }
+
+  /**
+   * Recents draws this translucent window's snapshot over the task's background colour, which the
+   * theme leaves at the dark #121212 even in light mode. Use the appearance's opaque fallback
+   * instead: the stored card then looks like the chat without blur (#308).
+   */
+  private fun showRecentsColor(next: Backdrop, activity: android.app.Activity) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    activity.setTaskDescription(
+      android.app.ActivityManager.TaskDescription.Builder().setBackgroundColor(next.fallback or 0xFF000000.toInt()).build(),
+    )
+  }
+
+  /** Figma blur R is a Gaussian of σ = R/2; SurfaceFlinger's blur radius r gives σ ≈ 0.57735 r. */
+  private fun blurRadius(next: Backdrop, activity: android.app.Activity): Int =
+    (next.sigmaDp * activity.resources.displayMetrics.density / 0.57735).toInt().coerceAtLeast(0)
+
+  /**
+   * Paints [next]'s tint while the system can blur and its opaque fallback while it cannot, for as
+   * long as [next] is the backdrop on [activity]. Android dispatches the current blur state to a
+   * newly registered listener.
+   */
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun followBlur(next: Backdrop, activity: android.app.Activity, radius: Int) {
+    val window = activity.window
     val listener = Consumer<Boolean> { enabled ->
       if (backdrop !== next || next.activity !== activity) return@Consumer
       window.setBackgroundDrawable(ColorDrawable(if (enabled) next.tint else next.fallback))
@@ -338,7 +356,6 @@ class TakuAgentModule : Module() {
     }
     next.listener = listener
     next.windowManager = activity.windowManager
-    // Android dispatches the current blur state to a newly registered listener.
     activity.windowManager.addCrossWindowBlurEnabledListener(listener)
   }
 
@@ -358,21 +375,10 @@ class TakuAgentModule : Module() {
     previous.windowManager = null
     previous.activity = null
     backdrop = next
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      activity.setTaskDescription(
-        android.app.ActivityManager.TaskDescription.Builder().setBackgroundColor(next.fallback or 0xFF000000.toInt()).build(),
-      )
-    }
-    val window = activity.window
-    val radius = (next.sigmaDp * activity.resources.displayMetrics.density / 0.57735).toInt().coerceAtLeast(0)
-    window.attributes = window.attributes.apply { blurBehindRadius = radius }
-    val listener = Consumer<Boolean> { enabled ->
-      if (backdrop !== next || next.activity !== activity) return@Consumer
-      window.setBackgroundDrawable(ColorDrawable(if (enabled) next.tint else next.fallback))
-    }
-    next.listener = listener
-    next.windowManager = activity.windowManager
-    activity.windowManager.addCrossWindowBlurEnabledListener(listener)
+    showRecentsColor(next, activity)
+    val radius = blurRadius(next, activity)
+    activity.window.attributes = activity.window.attributes.apply { blurBehindRadius = radius }
+    followBlur(next, activity, radius)
   }
 
   /**

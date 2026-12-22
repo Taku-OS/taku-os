@@ -1,14 +1,13 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, Linking, View} from 'react-native';
-import * as Clipboard from 'expo-clipboard';
-import {ListGroup, ListRow, SkeletonRow, TakuText, TextField, space} from '../design-system';
+import {ListGroup, ListRow, SkeletonRow, TextField, space} from '../design-system';
 import {holdSecureScreen} from '../native/agent';
 import {agyView, type AgyStatus} from '../model/agyGemini';
 import {accountFailure} from './accountErrors';
 import {HIDDEN_KEY, InlineDialog, Note, SavedKeyDialog, SecretDialog, useOverlay, useSettings} from './kit';
 import {officialPage, planName, preferredName} from './model';
 import {GoogleMark} from './SignInMarks';
-import {CodeTile, SignInStep, StepButton, StepLink, StepLinks} from './signIn';
+import {CodeTile, ErrorLine, SignInStep, StepButton, StepLink, StepLinks, useCopy} from './signIn';
 import {createReadQueue, type ReadQueue} from './readQueue';
 
 /** `accounts/read`: `code` and `url` are present only while a sign-in is pending. */
@@ -29,6 +28,7 @@ function usePolledRead<T>(read: () => Promise<T>, following: (value: T) => boole
   const latest = useRef<T | null>(null);
   const lastRead = useRef(0);
   const mounted = useRef(true);
+  const tickRef = useRef<(now?: boolean) => void>(() => undefined);
   const show = useCallback((next: T) => {
     if (!mounted.current) return;
     latest.current = next;
@@ -46,6 +46,7 @@ function usePolledRead<T>(read: () => Promise<T>, following: (value: T) => boole
       reading.current = true;
       void read().then(show, () => { if (mounted.current) setUnavailable(true); }).finally(() => { reading.current = false; });
     };
+    tickRef.current = tick;
     tick(true);
     const timer = setInterval(() => tick(), 1000);
     const subscription = AppState.addEventListener('change', state => {
@@ -54,7 +55,7 @@ function usePolledRead<T>(read: () => Promise<T>, following: (value: T) => boole
     });
     return () => { mounted.current = false; clearInterval(timer); subscription.remove(); };
   }, [following, read, show]);
-  return {value, unavailable, show};
+  return {value, unavailable, show, reread: () => tickRef.current(true)};
 }
 
 const chatGptFollowing = (status: AccountStatus) => signInPhases.includes(status.phase);
@@ -65,9 +66,10 @@ const chatGptFollowing = (status: AccountStatus) => signInPhases.includes(status
  * this view only starts it and shows the state the runtime reports.
  */
 export function ChatGptAccount({onChanged}: {onChanged?: () => void}) {
-  const {accountText: t, t: settingsText, call, toast} = useSettings();
+  const {accountText: t, t: settingsText, call} = useSettings();
   const read = useCallback(() => call<AccountStatus>('accounts/read'), [call]);
-  const {value: status, unavailable, show} = usePolledRead(read, chatGptFollowing);
+  const {value: status, unavailable, show, reread} = usePolledRead(read, chatGptFollowing);
+  const copyText = useCopy();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const connected = useRef<boolean | null>(null);
@@ -79,16 +81,23 @@ export function ChatGptAccount({onChanged}: {onChanged?: () => void}) {
     connected.current = status.connected;
   }, [onChanged, status]);
 
-  const command = (action: 'accounts/login' | 'accounts/cancel', params: Record<string, unknown> = {}) => {
+  // Refresh asks the runtime to read the account again (the poll only reads what it last saw).
+  const command = (action: 'accounts/refresh' | 'accounts/login' | 'accounts/cancel', params: Record<string, unknown> = {}) => {
     if (busy) return;
     setBusy(true);
     setError('');
     openWhenReady.current = params.type === 'chatgpt';
-    void call<AccountStatus>(action, params).then(show, problem => setError(accountFailure(problem, t))).finally(() => setBusy(false));
+    void call<AccountStatus>(action, params).then(show, problem => {
+      openWhenReady.current = false;
+      setError(accountFailure(problem, t));
+    }).finally(() => setBusy(false));
   };
+  // A sign-in that ends without a page (it failed, or the account connected) opens nothing later.
+  const ended = !!status && (status.connected || status.phase === 'failed');
+  useEffect(() => { if (ended) openWhenReady.current = false; }, [ended]);
   const challenge = status && status.phase === 'pending' ? status : null;
   const page = challenge ? officialPage(challenge.url, officialHosts) : null;
-  const copy = (value: string, done: 'codeCopied' | 'linkCopied') => void Clipboard.setStringAsync(value).then(() => toast(t(done)), () => undefined);
+  const copy = (value: string, done: 'codeCopied' | 'linkCopied') => copyText(value, t(done));
   const open = () => {
     if (!page) { setError(t('pageUnavailable')); return; }
     void Linking.openURL(page).catch(() => setError(t('browserRequired')));
@@ -101,10 +110,12 @@ export function ChatGptAccount({onChanged}: {onChanged?: () => void}) {
   }, [deviceCode, page, t]);
 
   const title = t('chatGptTitle');
+  const refresh = {label: t('refresh'), disabled: busy};
   if (!status) {
-    return <ListGroup title={title}>{unavailable ? <ListRow type="info" label={t('statusUnavailable')} /> : <SkeletonRow note />}</ListGroup>;
+    return unavailable ? <SignInStep title={title} line={t('statusUnavailable')} tone="destructive" refresh={{...refresh, onPress: reread}} />
+      : <ListGroup title={title}><SkeletonRow note /></ListGroup>;
   }
-  const errorLine = error ? <TakuText variant="caption/12-compact" color="destructive" accessibilityLiveRegion="polite">{error}</TakuText> : null;
+  const errorLine = <ErrorLine text={error} />;
   if (status.connected) {
     return <View style={{gap: space.small}}>
       <ListGroup title={title}>
@@ -117,7 +128,7 @@ export function ChatGptAccount({onChanged}: {onChanged?: () => void}) {
   const cancel = <StepLink label={t('cancel')} icon="chevronLeft" disabled={busy} onPress={() => command('accounts/cancel')} />;
   if (challenge?.code) {
     return <SignInStep title={title} line={t('codeOnOtherDevice')}>
-      <CodeTile code={challenge.code} copyLabel={t('copyCode')} onCopy={() => copy(challenge.code, 'codeCopied')} />
+      <CodeTile code={challenge.code} label={t('signInCode')} copyLabel={t('copyCode')} onCopy={() => copy(challenge.code, 'codeCopied')} />
       {errorLine}
       <StepButton label={t('copyLink')} icon="copy" hierarchy="primary" disabled={busy || !page} onPress={() => page && copy(page, 'linkCopied')} />
       <StepLinks left={cancel} right={page ? <StepLink label={t('openHere')} disabled={busy} onPress={open} /> : null} />
@@ -135,8 +146,9 @@ export function ChatGptAccount({onChanged}: {onChanged?: () => void}) {
       <StepLinks left={cancel} />
     </SignInStep>;
   }
-  return <SignInStep title={title} line={status.phase === 'failed' ? t('phaseFailed') : t('signInPrompt')}
-    tone={status.phase === 'failed' ? 'destructive' : 'secondary'}>
+  const failed = status.phase === 'failed';
+  return <SignInStep title={title} line={failed ? t('phaseFailed') : t('signInPrompt')} tone={failed ? 'destructive' : 'secondary'}
+    refresh={failed ? {...refresh, onPress: () => command('accounts/refresh')} : undefined}>
     <StepButton label={t('chatGptContinue')} hierarchy="primary" disabled={busy} onPress={() => command('accounts/login', {type: 'chatgpt'})} />
     <StepButton label={t('otherDevice')} hierarchy="secondary" disabled={busy} onPress={() => command('accounts/login', {type: 'chatgptDeviceCode'})} />
     {errorLine}
@@ -196,7 +208,7 @@ export function AgyGeminiAccount({onChanged}: {onChanged?: () => void}) {
   const {accountText: t, t: settingsText, call, toast} = useSettings();
   const overlay = useOverlay();
   const read = useCallback(() => call<AgyStatus>('accounts/agyRead'), [call]);
-  const {value: status, unavailable, show} = usePolledRead(read, agyFollowing);
+  const {value: status, unavailable, show, reread} = usePolledRead(read, agyFollowing);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const view = status ? agyView(status) : null;
@@ -206,13 +218,21 @@ export function AgyGeminiAccount({onChanged}: {onChanged?: () => void}) {
 
   // Continue with Google opens Google's page itself once agy has printed it.
   const openWhenReady = useRef(false);
-  const command = (action: 'accounts/agySignIn' | 'accounts/agyCancel') => {
+  // Refresh makes agy check the account now instead of waiting for its next check.
+  const command = (action: 'accounts/agyRefresh' | 'accounts/agySignIn' | 'accounts/agyCancel') => {
     if (busy) return;
     setBusy(true);
     setError('');
     openWhenReady.current = action === 'accounts/agySignIn';
-    void call<AgyStatus>(action).then(show, problem => setError(accountFailure(problem, t))).finally(() => setBusy(false));
+    void call<AgyStatus>(action).then(show, problem => {
+      openWhenReady.current = false;
+      setError(accountFailure(problem, t));
+    }).finally(() => setBusy(false));
   };
+  // A sign-in that ended (failed, cancelled, done) opens nothing later.
+  const signInPhase = status?.signIn?.phase ?? 'idle';
+  const ended = ['failed', 'cancelled', 'done'].includes(signInPhase);
+  useEffect(() => { if (ended) openWhenReady.current = false; }, [ended]);
   const page = view?.page ?? null;
   const open = () => {
     if (!page) { setError(t('pageUnavailable')); return; }
@@ -238,7 +258,8 @@ export function AgyGeminiAccount({onChanged}: {onChanged?: () => void}) {
   };
 
   const title = t('agyTitle');
-  const errorLine = error ? <TakuText variant="caption/12-compact" color="destructive" accessibilityLiveRegion="polite">{error}</TakuText> : null;
+  const errorLine = <ErrorLine text={error} />;
+  const refresh = {label: t('refresh'), disabled: busy, onPress: () => command('accounts/agyRefresh')};
   const cancel = <StepLink label={t('cancel')} icon="chevronLeft" disabled={busy} onPress={() => command('accounts/agyCancel')} />;
   const intro = <Note>{t('agyIntro')}</Note>;
   if (view?.awaitingCode) {
@@ -257,19 +278,32 @@ export function AgyGeminiAccount({onChanged}: {onChanged?: () => void}) {
       {intro}
     </View>;
   }
-  if (view?.canSignIn) {
+  if (!view && unavailable) {
     return <View style={{gap: space.small}}>
-      <SignInStep title={title} line={view.summary === 'agyFailed' ? t('agyFailed') : t('signInPrompt')}
-        tone={view.summary === 'agyFailed' ? 'destructive' : 'secondary'}>
+      <SignInStep title={title} line={t('statusUnavailable')} tone="destructive" refresh={{...refresh, onPress: reread}} />
+      {intro}
+    </View>;
+  }
+  if (view?.canSignIn) {
+    const failed = view.summary === 'agyFailed';
+    return <View style={{gap: space.small}}>
+      <SignInStep title={title} line={failed ? t('agyFailed') : view.summary === 'agyNotConfigured' ? t('agyNotConfigured') : t('signInPrompt')}
+        tone={failed ? 'destructive' : 'secondary'} refresh={failed ? refresh : undefined}>
         <StepButton label={t('takuGoogleContinue')} leading={<GoogleMark />} hierarchy="primary" disabled={busy} onPress={() => command('accounts/agySignIn')} />
         {errorLine}
       </SignInStep>
       {intro}
     </View>;
   }
+  if (view?.summary === 'agyUnavailable') {
+    return <View style={{gap: space.small}}>
+      <SignInStep title={title} line={t('agyUnavailable')} tone="destructive" refresh={refresh}>{errorLine}</SignInStep>
+      {intro}
+    </View>;
+  }
   return <View style={{gap: space.small}}>
     <ListGroup title={title}>
-      {!view ? (unavailable ? <ListRow type="info" label={t('statusUnavailable')} /> : <SkeletonRow note />)
+      {!view ? <SkeletonRow note />
         : <ListRow type="info" label="Gemini" note={t(view.summary, {plan: view.plan})}
           status={view.active ? {tone: 'active', label: settingsText('on')} : undefined} />}
       {view?.restingUntil ? <ListRow type="info" label={t('agyResting', {until: new Date(view.restingUntil).toLocaleString()})} /> : null}
