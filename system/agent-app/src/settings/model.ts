@@ -113,6 +113,14 @@ export type AgentRuntime = {
 export type RuntimeList = {active: string; runtimes: AgentRuntime[]};
 
 export const CODEX = 'codex';
+
+// Older system images include the acronym in the built-in runtime's display name.
+export function runtimeName({id, name}: {id: string; name?: string}): string {
+  if (id === 'dsh' && (!name || name === 'DeepSeek Harness (DSH)')) return 'DeepSeek Harness';
+  if (id === CODEX && !name) return 'Codex';
+  return name || id;
+}
+
 /** Only offer a transfer once the broker has checked shared files and quoted its cost. */
 export function runtimeDownload(runtime: AgentRuntime, active: boolean, t: SettingsText) {
   const d = runtime.download;

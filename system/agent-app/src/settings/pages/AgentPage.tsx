@@ -6,7 +6,7 @@ import {readCardImageFetch, saveCardImageFetch} from '../../native/cardImageFetc
 import {NotedGroup, Page, SelectSheet, useOperation, useSettings, type SelectOption} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {
-  CODEX, bindingView, boundGroup, chatGptAccountPage, compatible, directCredential, featureScenes, groupName, membersLine, modelName, runtimeEntry, sceneName,
+  CODEX, bindingView, boundGroup, chatGptAccountPage, compatible, directCredential, featureScenes, groupName, membersLine, modelName, runtimeEntry, runtimeName, sceneName,
   type Connection, type RuntimeAccount, type RuntimeList,
 } from '../model';
 
@@ -75,7 +75,7 @@ export function AgentPage() {
     const entry = runtimeEntry(runtime, selected, t);
     const setup = entry.target !== 'select';
     return {
-      key: runtime.id, label: runtime.name || runtime.id, selected, next: setup, note: entry.note,
+      key: runtime.id, label: runtimeName(runtime), selected, next: setup, note: entry.note,
       navigation: setup && !selected, download: entry.download,
       onSelect: () => {
         if (entry.target !== 'select') {
@@ -99,7 +99,7 @@ export function AgentPage() {
       note: gemini.canSignIn ? t('geminiSignInFirst') : t('geminiOptionNote'), selected: gemini.active, next: true,
       onSelect: () => { if (gemini.canSignIn) { setSheet(null); push({name: 'gemini'}); } else openModels('gemini'); }});
   } else if (active) {
-    const name = active.name || active.id;
+    const name = runtimeName(active);
     assistantOptions.push({key: 'direct', label: t('directAccount', {name}),
       note: credential === 'subscription' ? t('directSubscriptionNote', {name}) : credential === 'api_key' ? t('directKeyNote') : t('directMissingNote'),
       selected: account.connectionMode !== 'magpie' && !!credential,
@@ -150,7 +150,7 @@ export function AgentPage() {
 
   return <Page title={t('agent')}>
     <NotedGroup note={t('agentSwitchNote')}>
-      {runtimes.value ? <ListRow label={t('agentRuntime')} note={t('agentRuntimeNote')} value={active?.name} disabled={busy}
+      {runtimes.value ? <ListRow label={t('agentRuntime')} note={t('agentRuntimeNote')} value={active && runtimeName(active)} disabled={busy}
         onPress={() => { void runtimes.read(); setSheet({kind: 'runtime'}); }} /> : runtimes.failed
         ? <ListRow type="action" label={t('retry')} note={t('unavailableTitle')} onPress={() => void runtimes.read()} />
         : <SkeletonRow note />}

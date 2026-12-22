@@ -203,7 +203,7 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
   const balance = typeof credits?.creditsBalance === 'number'
     ? t('takuBalance', {balance: credits.creditsBalance.toFixed(2)}) : t(loadingCredits ? 'takuBalanceLoading' : 'takuBalanceUnknown');
   const availability = !credits ? undefined : credits.transientOffline ? t('takuOffline')
-    : credits.providerRegistered ? t('takuAvailable') : t('takuConnecting');
+    : credits.providerRegistered ? undefined : t('takuConnecting');
   const errorLine = error ? <TakuText variant="caption/12-compact" color="destructive" accessibilityLiveRegion="polite">{error}</TakuText> : null;
   const groupNote = error ? <Note tone="destructive">{error}</Note> : null;
 

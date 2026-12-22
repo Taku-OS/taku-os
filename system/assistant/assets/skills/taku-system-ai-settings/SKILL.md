@@ -362,7 +362,10 @@ can stay in shell history, `adb` logs or terminal scrollback: on a shared or
 recorded machine, run the command from an `adb shell` session with history turned
 off (for example `unset HISTFILE`), clear the history afterwards, or enter the key
 in Settings › Account › Voice. The reply only
-ever shows the masked key.
+ever shows the masked key. In Settings › Account the user can tap a saved voice or OpenRouter
+key and use the eye in the delete dialog to inspect it on the protected device screen.
+Hiding it, leaving the dialog or losing window focus clears the display. No agent command,
+settings response or accessibility label returns the full key. Never request it in chat.
 
 You can select any provider before saving its key. The selection applies to
 the next Live Talk open, including reconnect. Live Talk has no automatic provider

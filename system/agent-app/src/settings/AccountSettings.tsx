@@ -154,7 +154,8 @@ export function OpenRouterKeys({onChanged}: {onChanged?: () => void}) {
       onChanged?.();
     }} />);
   // A saved key can only be deleted; a new one is added with Add.
-  const remove = (key: SavedKey) => overlay.present(<SavedKeyDialog title={t('removeKeyTitle')} message={key.name} masked={key.masked}
+  const remove = (key: SavedKey) => overlay.present(<SavedKeyDialog title={t('removeKeyTitle')} message={key.name}
+    source={{provider: 'openrouter', id: key.id, ref: key.ref, masked: key.masked}}
     confirmLabel={settingsText('deleteKey')}
     onDelete={() => void call<SavedKeys>('accounts/removeKey', {id: key.id, ref: key.ref}).then(async view => {
       if (view.keys) show(view); else await read();
@@ -253,7 +254,7 @@ export function AudioKeys() {
   ] as const : [];
   // A saved (or unreadable) key can only be deleted; an empty one opens the field to add it.
   const remove = (entry: (typeof keys)[number]) => overlay.present(<SavedKeyDialog title={t('deleteNamedKeyTitle', {name: entry.name})}
-    message={t('deleteKeyBody', {name: entry.name})} masked={entry.key.masked} confirmLabel={t('deleteKey')}
+    message={t('deleteKeyBody', {name: entry.name})} source={{provider: entry.id, masked: entry.key.masked}} confirmLabel={t('deleteKey')}
     onDelete={() => void device.audio<AudioKeysSnapshot>({action: entry.remove}).then(next => { setSnapshot(next); toast(t('keyDeleted')); },
       () => toast(t('updateFailed'), 'error'))} />);
   const add = (entry: (typeof keys)[number]) => overlay.present(<SecretDialog title={t('keyActions', {name: entry.name})}

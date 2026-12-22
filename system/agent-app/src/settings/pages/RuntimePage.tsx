@@ -5,7 +5,7 @@ import {holdSecureScreen} from '../../native/agent';
 import {ChatGptAccount, SignInCode} from '../AccountSettings';
 import {confirm, failureText, HIDDEN_KEY, Note, NotedGroup, Page, SecretDialog, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {CODEX, acceptsRuntimeQuote, modelName, planName, runtimeDownload, runtimeStatus, type AgentRuntime, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
+import {CODEX, acceptsRuntimeQuote, modelName, planName, runtimeName, runtimeDownload, runtimeStatus, type AgentRuntime, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
 
 /** Sign-in pages a runtime may open; anything else is shown as unavailable. */
 const signInHosts = ['claude.ai', 'console.anthropic.com', 'platform.claude.com', 'auth.openai.com', 'chatgpt.com',
@@ -23,7 +23,7 @@ export function RuntimePage({params}: {params: Record<string, string>}) {
     follow: value => value.runtimes.some(runtime => runtime.id === id &&
       (runtimeStatus(runtime, t).signingIn || runtimeDownload(runtime, value.active === id, t)?.poll === true))});
   const runtime = list.value?.runtimes.find(item => item.id === id);
-  const name = runtime?.name || (id === CODEX ? 'Codex' : id);
+  const name = runtimeName(runtime ?? {id});
   if (id === CODEX) {
     return <Page title={name}>
       <ChatGptAccount onChanged={() => { refreshSystem(); void list.read(); }} />
@@ -52,7 +52,7 @@ function RuntimeFiles({runtime, active, refresh}: {runtime: AgentRuntime; active
   const {busy, run} = useOperation();
   const overlay = useOverlay();
   const view = runtimeDownload(runtime, active, t);
-  const name = runtime.name || runtime.id;
+  const name = runtimeName(runtime);
   const error = runtime.download?.error;
   const change = (action: 'runtime/install' | 'runtime/install/cancel' | 'runtime/uninstall' | 'runtime/select') =>
     void run(async () => {
@@ -110,7 +110,7 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
   const account = runtime.account ?? {};
   const subscription = account.subscription ?? {};
   const status = runtimeStatus(runtime, t);
-  const name = runtime.name || runtime.id;
+  const name = runtimeName(runtime);
   const pending = subscription.phase === 'pending';
   const code = pending ? subscription.code ?? '' : '';
   const page = pending && subscription.url ? (() => {
@@ -142,7 +142,7 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
   const models = connection.value?.models ?? [];
   const supportsLogin = account.supportsSubscription || subscription.supported;
   return <>
-    {!status.connected && !status.signingIn ? <Note>{t(supportsLogin ? 'rtConnect' : 'rtKeyOnly', {name})}</Note> : null}
+    {!status.connected && !status.signingIn ? <Note>{t(supportsLogin ? 'rtConnect' : models.length ? 'rtKeyOrMagpie' : 'rtKeyOnly', {name})}</Note> : null}
     {fromAgent && status.connected ? <ListGroup>
       <ListRow type="action" label={t('rtUse', {name})} disabled={busy} onPress={() => void run(async () => {
         await call('runtime/select', {id: runtime.id});
@@ -190,7 +190,7 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
 function ApiKeyDialog({runtime, onSaved}: {runtime: AgentRuntime; onSaved: (account: RuntimeAccount) => void}) {
   const {t, toast} = useSettings();
   const account = runtime.account ?? {};
-  const name = runtime.name || runtime.id;
+  const name = runtimeName(runtime);
   const [baseUrl, setBaseUrl] = useState(account.baseUrl ?? '');
   return <SecretDialog title={t('apiKeyTitle', {name})} message={t('keySwitchesDirect', {name})}
     placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
   acceptsRuntimeQuote, bindingView, callReason, callSections, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
-  officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
+  officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeName, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
@@ -197,6 +197,14 @@ test('Settings preserves the bottom across a list reload, without snapping a par
   assert.equal(settingsScrollPosition(-10, 1200, 800), 0);
   assert.equal(settingsScrollPosition(225, 1200, 800), 225);
   assert.equal(settingsScrollPosition(399.7, 1200, 800), 'end');
+});
+
+test('Settings displays the same DeepSeek Harness label on older and newer images', () => {
+  assert.equal(runtimeName({id: 'dsh'}), 'DeepSeek Harness');
+  assert.equal(runtimeName({id: 'codex'}), 'Codex');
+  assert.equal(runtimeName({id: 'dsh', name: 'DeepSeek Harness (DSH)'}), 'DeepSeek Harness');
+  assert.equal(runtimeName({id: 'dsh', name: 'DeepSeek Harness'}), 'DeepSeek Harness');
+  assert.equal(runtimeName({id: 'acp:custom', name: 'DeepSeek Harness (DSH)'}), 'DeepSeek Harness (DSH)');
 });
 
 const downloadable = (state, extras = {}) => ({

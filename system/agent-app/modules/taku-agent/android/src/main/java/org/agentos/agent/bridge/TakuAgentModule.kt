@@ -801,6 +801,12 @@ class TakuAgentModule : Module() {
       applyBackdrop(if (enabled) Backdrop(sigmaDp, Color.parseColor(tint), Color.parseColor(fallback)) else null)
     }.runOnQueue(Queues.MAIN)
 
+    View(SavedKeyView::class) {
+      Events("onConceal")
+      Prop("source") { view: SavedKeyView, value: String -> view.source = value }
+      Prop("textColor") { view: SavedKeyView, value: String -> view.textColor(value) }
+    }
+
     View(SecretFieldView::class) {
       Prop("fieldId") { view: SecretFieldView, value: String -> view.fieldId = value }
       Prop("placeholder") { view: SecretFieldView, value: String -> view.placeholder(value) }
