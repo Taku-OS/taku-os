@@ -70,6 +70,23 @@ export type SystemAiState = {
 /** `manageSystemAi readConnection`: the main assistant's model service while Codex runs it. */
 export type Connection = {mode: string; model: string; models: SystemAiModel[]; running: boolean; message: string; version: string; defaultModel?: string};
 
+/** composer/options/read for a new conversation, including the runtime's resolved fallback. */
+export type AssistantCatalog = {
+  effective: {model: string | null};
+  models: {model: string; displayName?: string; isDefault?: boolean}[];
+};
+
+export function chatGptChoices(catalog: AssistantCatalog | null) {
+  if (!catalog) return [];
+  return catalog.models.map(item => ({
+    key: item.model,
+    label: item.displayName || item.model,
+    selected: item.model === catalog.effective.model,
+    // Selecting the default model again restores automatic selection.
+    override: item.isDefault ? '' : item.model,
+  }));
+}
+
 /** `runtime/list`, one runtime. */
 export type RuntimeAccount = {
   id?: string;

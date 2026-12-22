@@ -2,12 +2,29 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
-  acceptsRuntimeQuote, bindingView, callReason, callSections, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
+  acceptsRuntimeQuote, bindingView, callReason, callSections, chatGptChoices, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
   officialPage, preferredName, readingLanguages, runtimeDownload, runtimeEntry, runtimeName, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
 const zh = settingsTextFor('zh');
+
+test('ChatGPT shows only catalog models and checks the effective choice, including a non-first default', () => {
+  const models = [{model: 'one'}, {model: 'two', displayName: 'Second', isDefault: true}];
+  assert.deepEqual(chatGptChoices({models, effective: {model: 'two'}}), [
+    {key: 'one', label: 'one', selected: false, override: 'one'},
+    {key: 'two', label: 'Second', selected: true, override: ''},
+  ]);
+  const manual = chatGptChoices({models, effective: {model: 'one'}});
+  assert.deepEqual(manual.filter(row => row.selected).map(row => row.key), ['one']);
+});
+
+test('ChatGPT does not invent a selection while loading or when the catalog has no matching model', () => {
+  assert.deepEqual(chatGptChoices(null), []);
+  assert.deepEqual(chatGptChoices({models: [], effective: {model: null}}), []);
+  const models = [{model: 'one', isDefault: true}];
+  assert.equal(chatGptChoices({models, effective: {model: 'gone'}})[0].selected, false);
+});
 
 test('Account displays the name set in Memory or onboarding and ignores the unset marker', () => {
   for (const value of [undefined, null, ' ', '我', ' 我 ']) assert.equal(preferredName(value), '');

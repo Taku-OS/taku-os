@@ -3,10 +3,7 @@ import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {agyView, type AgyStatus} from '../../model/agyGemini';
 import {Note, NotedGroup, Page, useOperation, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {CODEX, chatGptAccountPage, directCredential, modelName, runtimeName, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
-
-/** `composer/options/read` with no conversation: the catalog of the current connection (ChatGPT's while it is the connection). */
-type Catalog = {models: {model: string; displayName?: string}[]};
+import {CODEX, chatGptAccountPage, chatGptChoices, directCredential, modelName, runtimeName, type AssistantCatalog, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
 
 /** One row of the model list: a model to select, or a link to sign in first. */
 export type ModelChoice = {key: string; label: string; note?: string; selected: boolean; signIn?: boolean; disabled?: boolean; onPress: () => void};
@@ -24,7 +21,7 @@ export function useAssistantModel() {
   const connection = useGatewayRead<Connection>('manageSystemAi', {operation: 'readConnection'});
   const agy = useGatewayRead<AgyStatus>('accounts/agyRead');
   const chatGpt = useGatewayRead<{connected: boolean}>('manageSystemAi', {operation: 'readAccount'});
-  const catalog = useGatewayRead<Catalog>('composer/options/read', {threadId: ''});
+  const catalog = useGatewayRead<AssistantCatalog>('composer/options/read', {threadId: ''});
   if (!system) return null;
 
   const active = runtimes.value?.runtimes.find(runtime => runtime.id === runtimes.value?.active);
@@ -37,13 +34,12 @@ export function useAssistantModel() {
 
   // ChatGPT's model for new conversations: the runtime default, or the one chosen here. Its catalog is listed while ChatGPT is the connection.
   const onChatGpt = system.assistantMode === 'openai' && !gemini?.active;
-  const codexModels = onChatGpt ? catalog.value?.models ?? [] : [];
-  const codexModelName = (id: string) => codexModels.find(model => model.model === id)?.displayName || id;
-  const chosenCodexModel = connection.value?.defaultModel || null;
-  const chatGptModel = chosenCodexModel ? codexModelName(chosenCodexModel) : t('runtimeDefault');
+  const signedIn = chatGpt.value?.connected ?? system.connected;
+  const codexModels = chatGptChoices(onChatGpt && signedIn ? catalog.value : null);
+  const chatGptModel = codexModels.find(model => model.selected)?.label;
   // The main assistant's model service, as the active runtime reports it: the connection, then its model.
   const codexValue = gemini?.active ? `${t('geminiOption')} · ${gemini.model}`
-    : system.assistantMode === 'openai' ? `ChatGPT · ${chatGptModel}`
+    : system.assistantMode === 'openai' ? (chatGptModel ? `ChatGPT · ${chatGptModel}` : 'ChatGPT')
       : system.assistantMode === 'magpie' && connection.value?.model ? `Magpie · ${modelName(connection.value.model, magpieModels, t)}` : undefined;
   const selectedMagpie = activeId === CODEX ? (system.assistantMode === 'magpie' && !gemini?.active ? connection.value?.model : undefined)
     : account.connectionMode === 'magpie' ? account.magpieModel : undefined;
@@ -55,17 +51,17 @@ export function useAssistantModel() {
 
   const sections: ModelSection[] = [];
   if (activeId === CODEX) {
-    const signedIn = chatGpt.value?.connected ?? system.connected;
     const chooseChatGpt = (model: string) => choose(async () => {
       if (!onChatGpt) await call('manageSystemAi', {operation: 'selectConnection', mode: 'openai', model: ''});
       await call('manageSystemAi', {operation: 'setAssistantModel', model});
     });
-    sections.push({key: 'openai', title: t('chatGptSubscription'), choices: signedIn ? [
-      {key: 'default', label: t('runtimeDefault'), note: onChatGpt ? undefined : t('chatGptModelsAfterSwitch'),
-        selected: onChatGpt && !chosenCodexModel, onPress: () => chooseChatGpt('')},
-      ...codexModels.map(model => ({key: model.model, label: model.displayName || model.model,
-        selected: onChatGpt && chosenCodexModel === model.model, onPress: () => chooseChatGpt(model.model)})),
-    ] : [{key: 'sign-in', label: t('signIn'), note: t('chatGptSignInFirst'), selected: false, signIn: true, onPress: () => push(chatGptAccountPage)}]});
+    const choices: ModelChoice[] = codexModels.map(({override, ...row}) => ({...row, onPress: () => chooseChatGpt(override)}));
+    if (!signedIn) {
+      choices.push({key: 'sign-in', label: t('signIn'), note: t('chatGptSignInFirst'), selected: false, signIn: true, onPress: () => push(chatGptAccountPage)});
+    } else if (!onChatGpt) {
+      choices.push({key: 'switch', label: t('switchToChatGpt'), note: t('chatGptModelsAfterSwitch'), selected: false, onPress: () => chooseChatGpt('')});
+    }
+    sections.push({key: 'openai', title: t('chatGptSubscription'), choices});
     if (gemini && (gemini.canUse || gemini.active || gemini.canSignIn)) sections.push({key: 'gemini', title: t('geminiOption'),
       choices: gemini.canSignIn
         ? [{key: 'sign-in', label: t('signIn'), note: t('geminiSignInFirst'), selected: false, signIn: true, onPress: () => push({name: 'gemini'})}]

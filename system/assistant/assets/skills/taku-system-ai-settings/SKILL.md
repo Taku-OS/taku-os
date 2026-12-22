@@ -22,10 +22,13 @@ to a Settings that is already open replaces its pages with the link's. Agent ›
 (`setApp`), with Photos in cards under Interactive cards (`settings --user 0 get|put secure
 taku_card_image_fetch`, `0` off, `1` or unset on).
 
-Agent › Runtime picks the runtime (`runtime/select`). Agent › Model is chosen in two steps, the connection and then its model. With Codex:
-ChatGPT (`selectConnection` `mode:"openai"`, then `setAssistantModel` for the model new conversations
-use; `composer/options/read` `{"threadId":""}` lists ChatGPT's catalog while ChatGPT is the connection),
-Gemini (`accounts/agyUse` `{"model":"<id>"}`) or a Magpie model (`selectConnection` `mode:"magpie"`).
+Agent › Runtime picks the runtime (`runtime/select`). Agent › Model groups models by connection.
+With Codex, switch to ChatGPT if needed (`selectConnection` with `mode:"openai"` and `model:""`).
+While ChatGPT is active, `composer/options/read` with `{"threadId":""}` returns the catalog and
+`effective.model`, the checked model for new conversations. Match it to `models[].model` for the display name.
+Selecting the row marked `isDefault` sends `setAssistantModel` with `model:""` to follow the runtime.
+Other rows send their model ID. For Gemini use `accounts/agyUse` with `{"model":"<id>"}`.
+For a Magpie model use `selectConnection` with `mode:"magpie"`.
 Other runtimes use their own account or a Magpie model (`runtime/account/save`).
 Account › Agent runtimes and Agent › Runtime open the same setup page for missing runtimes.
 If `installed:false` and `download` is absent for a built-in runtime, this image cannot install
