@@ -1,0 +1,5 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/setup_sleep" />
+    <item android:drawable="@drawable/setup_closed_eyes" android:gravity="center" />
+</layer-list>

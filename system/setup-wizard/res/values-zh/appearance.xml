@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="appearance_theme_title">选择主题</string>
+    <string name="appearance_theme_subtitle">预览手机界面的外观。</string>
+    <string name="appearance_dark">深色</string>
+    <string name="appearance_light">浅色</string>
+    <string name="appearance_black">纯黑背景</string>
+    <string name="appearance_sunny">%1$s，晴</string>
+    <string name="appearance_nav_title">选择导航方式</string>
+    <string name="appearance_gestures">手势导航</string>
+    <string name="appearance_buttons">三键导航</string>
+    <string name="appearance_hide_hint">隐藏手势提示条</string>
+    <string name="appearance_swipe">从屏幕底部上滑回到主屏幕，从左侧或右侧边缘向内滑动即可返回。</string>
+    <string name="appearance_tap">使用屏幕底部的返回、主屏幕和最近任务按钮。</string>
+    <string name="appearance_error">部分设置未能生效</string>
+    <string name="appearance_error_detail">请重试，或跳过这一步，稍后在“设置”中查看。</string>
+</resources>

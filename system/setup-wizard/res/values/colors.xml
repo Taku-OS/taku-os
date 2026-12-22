@@ -1,0 +1,6 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <!-- Setup v0.6 W01 and W04 artwork, matched to image/bootanimation. -->
+    <color name="setup_sleep">#0C0C0E</color>
+    <color name="setup_eyes">#FFF7EC</color>
+</resources>

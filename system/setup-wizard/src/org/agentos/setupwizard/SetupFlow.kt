@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.setupwizard
+
+/** Settings are the durable state, including across a process death between the two writes. */
+internal interface SetupSystem {
+    fun verificationRequired(): Boolean
+    fun deviceProvisioned(): Boolean
+    fun userComplete(): Boolean
+    fun userUnlocked(): Boolean
+    fun provisionDevice(): Boolean
+    fun completeUser(): Boolean
+    fun releaseHome()
+}
+
+internal enum class SetupStep { WAIT_UNLOCK, FINISH, VERIFY, HOME, RETRY }
+
+internal fun SetupSystem.advance(confirmed: Boolean): SetupStep {
+    if (verificationRequired()) return SetupStep.VERIFY
+    val provisioned = deviceProvisioned()
+    val complete = userComplete()
+    if (!provisioned || !complete) {
+        // Direct Boot can report a previously available SIM or biometric step as absent.
+        // Don't resolve that step or write the user's progress until credential unlock.
+        if (!userUnlocked()) return SetupStep.WAIT_UNLOCK
+        if (!confirmed) return SetupStep.FINISH
+        if (!provisioned && !provisionDevice()) return SetupStep.RETRY
+        if (!complete && !completeUser()) return SetupStep.RETRY
+        if (!deviceProvisioned() || !userComplete()) return SetupStep.RETRY
+    }
+    // Also runs after an OTA or a process death following the last successful write.
+    releaseHome()
+    return SetupStep.HOME
+}
+
+// Stable handoff IDs, independent of enum ordinals. Android owns connection and credential substeps.
+internal enum class Page(val id: String, val section: Int = -1) {
+    WELCOME("01"), INFO("01.1"), ACCESS("01.2"),
+    LANGUAGE("02", 0), WIFI("03", 1), SIM("04", 1), TIME("05", 1),
+    RESTORE("06", 2), LOCATION("07", 2), DIAGNOSTICS("08", 2),
+    LOCK("09", 3), BIOMETRIC("11", 3), THEME("12", 4), NAVIGATION("13", 4), READY("14");
+
+    fun move(forward: Boolean, available: (Page) -> Boolean): Page {
+        if (this == INFO || this == ACCESS) return WELCOME
+        val direction = if (forward) 1 else -1
+        var index = ordinal + direction
+        while (index in entries.indices) {
+            val page = entries[index]
+            if (page != INFO && page != ACCESS && available(page)) return page
+            index += direction
+        }
+        return this
+    }
+
+    companion object {
+        fun restore(id: String?, available: (Page) -> Boolean): Page {
+            val saved = entries.find { it.id == id } ?: return WELCOME
+            return if (available(saved)) saved else saved.move(true, available)
+        }
+    }
+}
+
+internal fun isHomeSwipe(dx: Float, up: Float, density: Float) =
+    up > 44f * density && up > kotlin.math.abs(dx)

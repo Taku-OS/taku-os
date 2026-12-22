@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <style name="SetupTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowBackground">@drawable/setup_launch</item>
+        <item name="android:windowSplashScreenBackground">@color/setup_sleep</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/setup_closed_eyes</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
+    </style>
+    <!-- Android owns date validation, localized calendars and time entry. -->
+    <style name="SetupPicker" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/taku_ds_labels_solid</item>
+        <item name="android:colorControlActivated">@color/taku_ds_accents_brand</item>
+        <item name="android:colorPrimary">@color/taku_ds_actions_primary_background</item>
+    </style>
+</resources>

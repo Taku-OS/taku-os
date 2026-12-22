@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<permissions>
+    <privapp-permissions package="org.agentos.setupwizard">
+        <permission name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
+        <permission name="android.permission.CHANGE_CONFIGURATION" />
+        <permission name="android.permission.CHANGE_OVERLAY_PACKAGES" />
+        <permission name="android.permission.MODIFY_DAY_NIGHT_MODE" />
+        <permission name="android.permission.SET_TIME" />
+        <permission name="android.permission.SET_TIME_ZONE" />
+        <permission name="android.permission.WRITE_SECURE_SETTINGS" />
+        <permission name="com.stevesoltys.seedvault.RESTORE_BACKUP" />
+        <permission name="lineageos.permission.WRITE_SECURE_SETTINGS" />
+    </privapp-permissions>
+</permissions>
