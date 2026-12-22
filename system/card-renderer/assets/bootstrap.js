@@ -257,7 +257,10 @@
       }
       if (doc.localAction) return await runIsolated(doc.localAction)
       if (doc.preview) {
-        const report = reason => send({event:'review',ok:false,reason})
+        // overflow: the same document could pass at a larger size.
+        const report = (reason,overflow=false) => send({event:'review',ok:false,reason,overflow})
+        const tile = ['medium','small'].includes(doc.size)
+        const wide = () => document.documentElement.scrollWidth > innerWidth+2
         root.getBoundingClientRect()
         await document.fonts.ready
         const text = () => root.innerText.trim()
@@ -302,6 +305,7 @@
             await sample(name,'denied')
             const denied = outputs.map(el => el.innerText)
             if (denied.some((value,i) => value === readings[i] || value === second[i])) throw Error(name+' 没有清除读数')
+            if (doc.size && wide()) throw Object.assign(Error(name+' 没有读数时内容超出卡片宽度'),{overflow:tile})
             const cleared = text()
             await sample(name,'ok',a)
             if (cleared === text()) throw Error(name+' 在拒绝授权后仍显示读数')
@@ -311,7 +315,7 @@
           }
         }
         try { await checkBindings() }
-        catch (error) { return report(stage+'：'+String(error.message).slice(0,180)) }
+        catch (error) { return report(stage+'：'+String(error.message).slice(0,180),error.overflow) }
         const reuse = Array.isArray(doc.reuseTargets)
         const discard = () => send({event:'review',ok:true,reused:false})
         if (reuse && stringify(targets) !== stringify(doc.reuseTargets)) return discard()
@@ -333,9 +337,9 @@
           const r = el.getBoundingClientRect(), style = getComputedStyle(el)
           return [el.tagName,Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height),style.fontSize,style.color,style.backgroundColor]
         })
-        if (document.documentElement.scrollWidth > innerWidth+2) return report('内容超出卡片宽度')
+        if (wide()) return report('内容超出卡片宽度',tile)
         const height = Math.ceil(root.getBoundingClientRect().height)
-        if (['medium','small'].includes(doc.size) && height > innerHeight+2) return report('内容超出 '+doc.size+' 卡片高度')
+        if (tile && height > innerHeight+2) return report('内容超出 '+doc.size+' 卡片高度',true)
         const nativeOnly = !before && buttons.length>0 && buttons.every(b=>b.hidden) &&
           !root.querySelector('input:not([type=button]),select,textarea,canvas,progress,taku-widget,taku-workspace') &&
           !Object.keys(doc.needs).length && !doc.script && !doc.presentation

@@ -7,10 +7,13 @@
     background: var(--taku-backgrounds-primary);
     color: var(--taku-labels-primary);
     font: var(--taku-font-body-16), system-ui, sans-serif;
+    line-height: 1.4; /* The token's ratio. Its fixed 22.4px would clip any larger text. */
     accent-color: var(--taku-accents-brand);
     -webkit-tap-highlight-color: transparent;
   }
   body { margin: 0 }
+  /* flow-root keeps child margins inside the measured height. The view rounds its CSS width up to a whole pixel. */
+  body > main { display: flow-root; margin-inline-end: 1.2px }
   main { overflow-wrap: anywhere }
   :where(h1,h2,h3,h4,p,ul,ol,dl,dd,figure) { margin: 0 }
   :where(main,section,article,form,header) > * + * { margin-block-start: var(--taku-space-regular) }
@@ -19,9 +22,9 @@
     background: var(--taku-fills-inset-content-background);
     border-radius: var(--taku-radius-medium-elements);
   }
-  h1,h2 { font: var(--taku-font-title-20-compact), system-ui, sans-serif }
-  h3,h4 { font: var(--taku-font-title-16), system-ui, sans-serif }
-  small,dt { font: var(--taku-font-label-14), system-ui, sans-serif; color: var(--taku-labels-tertiary) }
+  h1,h2 { font: var(--taku-font-title-20-compact), system-ui, sans-serif; line-height: 1.05 }
+  h3,h4 { font: var(--taku-font-title-16), system-ui, sans-serif; line-height: 1.2 }
+  small,dt { font: var(--taku-font-label-14), system-ui, sans-serif; line-height: 1.4; color: var(--taku-labels-tertiary) }
   output,time { font-variant-numeric: tabular-nums }
   ul,ol { padding-inline-start: var(--taku-space-section) }
   li { padding-block: var(--taku-space-tight) }
@@ -35,6 +38,7 @@
   }
   button {
     font: var(--taku-font-label-16), system-ui, sans-serif;
+    line-height: 1.4;
     border-radius: var(--taku-radius-full);
     color: var(--taku-actions-primary-foreground);
     background: var(--taku-actions-primary-background);

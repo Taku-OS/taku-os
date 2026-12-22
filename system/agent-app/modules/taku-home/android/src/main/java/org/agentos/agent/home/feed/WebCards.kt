@@ -616,7 +616,7 @@ internal class WebCards(
       if (doc.has("size")) {
         val size = CardSize.of(doc.optString("size")) ?: throw FeedException("INVALID_CARD","size 只能是 large、medium 或 small")
         val most = when (size) { CardSize.LARGE -> 32; CardSize.MEDIUM -> 1; CardSize.SMALL -> 0 }
-        if (hostActions(doc).size > most) throw FeedException("INVALID_CARD","${size.wire} 卡片放不下这些系统操作，请改用更大的尺寸")
+        if (hostActions(doc).size > most) throw FeedException("CARD_OVERFLOW","${size.wire} 卡片放不下这些系统操作，请改用更大的尺寸")
       }
       doc.optJSONObject("regions")?.let { regions ->
         require(regions.length() <= 2)

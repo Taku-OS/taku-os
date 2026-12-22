@@ -235,6 +235,7 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
       controller.openMenu(card.id)
     },
     live = live, attention = Attention.on(live, focused = controller.shaping.focus == card.id),
+    solid = web && card.json.optJSONObject("document")?.has("size") == true,
     content = if (web) ({ WebCardItem(card,controller,Modifier) }) else null)
 }
 
@@ -276,6 +277,8 @@ fun CardFrame(
   attention: Attention = Attention.None,
   status: String? = null,
   bodyHeight: Dp = ESTIMATE.dp,
+  /** The body brings its own opaque page, so the shell is opaque too instead of glass. */
+  solid: Boolean = false,
   content: (@Composable () -> Unit)? = null,
 ) {
   var origin by remember { mutableStateOf(Offset.Zero) }
@@ -311,7 +314,7 @@ fun CardFrame(
         if (media) return@drawBehind
         if (backdrop != null) with(backdrop) { drawBlurredAt(origin) }
         val glass = material.glass
-        drawRect(if (control) colors.surfaceGlass else lerp(colors.surfaceCard, colors.surfaceGlass, glass))
+        drawRect(if (solid) colors.surfaceCard.copy(alpha = 1f) else if (control) colors.surfaceGlass else lerp(colors.surfaceCard, colors.surfaceGlass, glass))
         if (glass > 0f) {
           val corner = if (control) size.height / 2f else TakuRadius.card.toPx()
           drawRoundRect(colors.glassRim, cornerRadius = CornerRadius(corner), style = Stroke(2.dp.toPx()), alpha = glass)

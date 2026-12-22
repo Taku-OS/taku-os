@@ -35,6 +35,7 @@ class WebCardsTest {
     web = FeedRepository(context,emptyList(),reviewDocument = {
       if (it.optString("script") == "broken") throw FeedException("INVALID_CARD","操作没有连接")
       if (it.optString("html") == "bad") throw FeedException("INVALID_CARD","内容超出卡片宽度")
+      if (it.optString("html") == "tall" && it.optString("size") == "medium") throw FeedException("CARD_OVERFLOW","内容超出 medium 卡片高度")
       JSONObject().put("layout",it.getString("css")).put("targets",JSONArray()).put("reused",it.has("reuseTargets"))
     },loadSources = { JSONArray() }).web
     mode(true)
@@ -59,6 +60,17 @@ class WebCardsTest {
     val row = web.call("feed/get",JSONObject().put("id",id))
     assertEquals("fast",row.getJSONObject("request").getString("winner"))
     assertFalse(row.getBoolean("canUndo"))
+  }
+
+  @Test fun aTileTooSmallForItsContentIsPublishedLargeWithoutAnotherModelCall() = runTest {
+    var calls = 0
+    val layout = JSONObject(doc).put("html","tall").put("size","medium").put("actions",JSONObject()).apply { remove("unmet") }
+    val reply = JSONObject().put("type","json_object").put("value",layout).toString()
+    val author = WebAuthor(web,{ CardModel { _,_ -> calls++; reply } },{ emptyList() },backgroundScope) { _,_ -> }
+    val id = author.request("list",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    assertEquals("large",web.get(id)!!.getJSONObject("card").getString("size"))
+    assertEquals(1,calls)
   }
 
   @Test fun sizeDecidesTheRowTheRoomAndWhatHomeMayAdd() {

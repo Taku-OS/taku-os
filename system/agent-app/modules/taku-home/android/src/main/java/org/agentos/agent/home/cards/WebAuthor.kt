@@ -82,11 +82,17 @@ internal class WebAuthor(
               val candidate = try {
                 val raw = generate(model,instructions,request,"layout",stats)
                 val generated = android.os.SystemClock.elapsedRealtime()
-                val layout = parse(raw)
+                val layout = document(raw)
                 file = layout
                 if (!layout.isNull("script")) throw FeedException("INVALID_CARD","布局不能包含行为脚本")
-                val review = runInterruptible {
+                suspend fun review() = runInterruptible {
                   web.call("feed/review",mutation(layout),create=old==null,author=receipt,origin=origin)
+                }
+                // A tile too small for its content becomes the size that follows it.
+                val review = try { review() } catch (error: FeedException) {
+                  if (error.code != "CARD_OVERFLOW") throw error
+                  layout.put("size",CardSize.LARGE.wire)
+                  review()
                 }
                 Candidate(name,layout,review,generated-started,android.os.SystemClock.elapsedRealtime()-generated)
               } catch (cancel: CancellationException) { throw cancel }
@@ -152,7 +158,7 @@ internal class WebAuthor(
             try {
               return write()
             } catch (error: FeedException) {
-              if (attempt != 0 || error.code != "INVALID_CARD") throw error
+              if (attempt != 0 || error.code !in setOf("INVALID_CARD","CARD_OVERFLOW")) throw error
               result.put("behaviorRetry",true)
               diagnosis = "\nReview: "+error.message+"\nCorrect the behavior module in this file."
               ensureActive()
@@ -196,6 +202,15 @@ internal class WebAuthor(
 
   private fun parse(text: String) = JSONObject(text)
   companion object {
+    /** Reads a layout reply. Tolerates an envelope around the document and omitted empty fields, which carry no meaning. */
+    fun document(text: String): JSONObject {
+      val reply = JSONObject(text)
+      val doc = if (reply.has("format")) reply else reply.keys().asSequence().mapNotNull(reply::optJSONObject).singleOrNull { it.has("format") } ?: reply
+      for (name in listOf("initial","actions","needs")) if (doc.isNull(name)) doc.put(name,JSONObject())
+      if (doc.isNull("unmet")) doc.put("unmet",JSONArray())
+      return doc
+    }
+
     fun instructions(web: WebCards) = "Source directory. Examples describe types and are synthetic. Never display examples or guess identifiers.\n"+web.sources()+"\n"+AUTHOR
 
     private const val DESIGN = """One clear focal point, confident size hierarchy, one chromatic accent, contrast, 40px action height, 8px between actions with the primary on the right, no duplicate title. Keep each number and its unit together on one line. Use Chinese unless asked otherwise. Never invent facts. Only local DOM, no network, forms submission, images, imports, inline handlers or external assets."""
@@ -206,7 +221,7 @@ Write a script-free HTML fragment inside main. Standard elements have Taku styli
 Actions are the interactions requested by the user, empty for a display. Map each <button type="button" name="ID"> to actions[ID] and put a card's main buttons in <footer>. For local behavior including calculations use {"capability":"script","label":"...","args":{}} and display targets with IDs. Another model implements behavior.
 Native effects use the same action shape with capability and args paired as follows. {"capability":"open-app","label":"Open","args":{"label":"exact app name from request"}}, open-url {"url":"HTTPS destination"}, assistant {"prompt":"explicit task delegated to assistant"}, send {"package":"...","text":"..."} with OS confirmation. Report unsupported requests as {request,reason} in unmet.
 Declare a live external source once in needs as alias:{source,args:{}}. Bind scalar fields with <output data-field="/PROPERTY">等待读取</output> using JSON Pointers into the sole observation value. With multiple needs, add name="alias" to select the observation.
-For source lists, formatting or graphics, presentation is an ES module exporting a default function (observations,root). Each observations[alias] is {status,value,observedAt,source}. Clear readings on null value. Render visible values using DOM methods and textContent without effects or listeners.
+For source lists, formatting or graphics, presentation is an ES module exporting a default function (observations,root). Each observations[alias] is {status,value,observedAt,source}. On a null value replace every reading with 暂无数据, never with an empty or zero result. Render visible values using DOM methods and textContent without effects or listeners.
 For supplied native IDs use regions[slot]={kind:"widget",provider:"package/class"} or {kind:"workspace",workspaceId:"allocation ID"} with a matching block taku-widget or taku-workspace element, id=slot and min-height 160px. """ + DESIGN
     const val LOGIC = """Return only JSON {script,unmet:[]}. script is JS module 'export default async function attach(taku){...}' to add behavior to the provided existing DOM. Never replace, move or relabel elements on attach. Only actions with capability script accept a handler. Register every script action with taku.actions.on('ID',async ({values,at})=>{...}). For automatic recalculation on named input changes use taku.state.watch(({values})=>{...}) and calculate once from state.get() on attach. Use textContent on existing outputs. Do not write state on attach. No imports, framework, DOM listeners, state writes during startup, or handlers for undeclared buttons. If actions is empty, register no actions. Keep the initial nodes and output text until needed. const {values,version}=await taku.state.get(); await taku.state.set({key:value},version) merges and returns {values,version}. Re-read before updates. Named inputs are saved automatically. await taku.data.read(alias) returns the latest declared envelope. await taku.data.watch(alias,fn) subscribes to that need's updates and returns unsubscribe. await taku.actions.invoke(name,values) queues a declared local action only. await taku.time.schedule(key,epochMs) persists a deadline, await taku.time.cancel(key) removes it. taku.time.onDue(({key,at})=>{...}) runs only while visible, including overdue delivery. Action at is original press time. No unsupported side effects. """ + DESIGN
   }
