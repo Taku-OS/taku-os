@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_hold_cancel">Cancel</string>
+    <string name="voice_hold_keep_talking">Keep talking</string>
+    <string name="voice_hold_starting_mic">Starting microphone…</string>
+    <string name="voice_hold_speak_now">Speak now</string>
+</resources>
