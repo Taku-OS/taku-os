@@ -2,9 +2,11 @@
 package org.agentos.assistant;
 
 import android.content.Context;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
@@ -36,13 +38,19 @@ final class SongGateway {
     private final TakuAuthManager auth;
     private final String owner;
     private final Guard guard;
+    private final MediaDownload.Resolver resolver;
     private final AtomicReference<HttpURLConnection> active = new AtomicReference<>();
     private volatile boolean cancelled;
 
     SongGateway(Context context, String owner, Guard guard) {
+        this(context, owner, guard, InetAddress::getAllByName);
+    }
+
+    SongGateway(Context context, String owner, Guard guard, MediaDownload.Resolver resolver) {
         auth = TakuAuthManager.get(context);
         this.owner = owner;
         this.guard = guard;
+        this.resolver = resolver;
     }
 
     // Called under the job lock, possibly on the main thread. Never wait for socket I/O here.
@@ -62,13 +70,27 @@ final class SongGateway {
     }
 
     private String token() throws SongFailure {
-        try {
-            if (owner.equals(auth.getLocalAccountSubject())) {
+        if (hasOwner()) {
+            try {
                 String token = auth.getValidAccessToken(false);
-                if (owner.equals(auth.getLocalAccountSubject()) && token != null && token.matches("[!-~]+")) return token;
+                if (hasOwner() && token != null && token.matches("[!-~]+")) return token;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (Exception unavailable) {
+                checkCancelled();
+                if (unavailable instanceof IOException && "ERR_TRANSIENT_OFFLINE".equals(unavailable.getMessage())
+                        && hasOwner()) {
+                    throw new SongFailure("gateway", "SONG_NETWORK_ERROR");
+                }
             }
-        } catch (Exception unavailable) { /* Neither credentials nor auth errors cross the tool boundary. */ }
+        }
+        checkCancelled();
         throw new SongFailure("auth", "SONG_SIGN_IN_REQUIRED");
+    }
+
+    private boolean hasOwner() {
+        try { return owner.equals(auth.getLocalAccountSubject()); }
+        catch (Exception unavailable) { return false; }
     }
 
     // Worker has no free capability probe. Check the local session before collecting audio.
@@ -82,10 +104,7 @@ final class SongGateway {
         checkCancelled();
         guard.check();
         // Neither a previously issued token nor a completed connection proves current ownership.
-        String subject;
-        try { subject = auth.getLocalAccountSubject(); }
-        catch (Exception unavailable) { subject = null; }
-        if (!owner.equals(subject)) throw new SongFailure("auth", "SONG_SIGN_IN_REQUIRED");
+        if (!hasOwner()) throw new SongFailure("auth", "SONG_SIGN_IN_REQUIRED");
         checkCancelled();
     }
 
@@ -114,7 +133,9 @@ final class SongGateway {
                     + "Content-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\n"
                     + "Content-Type: audio/wav\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
             byte[] suffix = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII);
-            conn = (HttpURLConnection) new URL(ENDPOINT).openConnection();
+            URL url = new URL(ENDPOINT);
+            // The platform client connects directly to these addresses with the Worker hostname for TLS.
+            conn = PinnedMediaConnection.open(url, MediaDownload.publicAddresses(url, resolver));
             if (!active.compareAndSet(null, conn)) throw new SongFailure("gateway", "SONG_REQUEST_CONFLICT");
             conn.setInstanceFollowRedirects(false);
             conn.setUseCaches(false);
@@ -155,7 +176,7 @@ final class SongGateway {
         } catch (SocketTimeoutException timeout) {
             checkCancelled();
             throw new SongFailure("gateway", "SONG_LOOKUP_TIMEOUT");
-        } catch (java.io.IOException e) {
+        } catch (IOException e) {
             checkCancelled();
             throw new SongFailure("gateway", "SONG_NETWORK_ERROR");
         } finally {

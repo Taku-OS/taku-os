@@ -99,17 +99,15 @@ public final class SongMicCaptureService extends Service {
         }
 
         private void run(Context context) {
-            Intent start = null;
-            boolean requested = false;
             try {
                 mic.check();
                 if (AudioSessionBridge.get(context).microphoneBusy()) {
                     throw new SongFailure("foreground", "SONG_MIC_BUSY");
                 }
                 mic.check();
-                start = new Intent(context, SongMicCaptureService.class).setAction(id);
-                requested = context.startForegroundService(start) != null;
-                if (!requested) throw new SongFailure("foreground", "SONG_MIC_START_FAILED");
+                Intent start = new Intent(context, SongMicCaptureService.class).setAction(id);
+                if (context.startForegroundService(start) == null)
+                    throw new SongFailure("foreground", "SONG_MIC_START_FAILED");
                 SongMicCaptureService service = ready.get();
                 mic.check();
                 sample = mic.record(service, seconds);
@@ -120,20 +118,20 @@ public final class SongMicCaptureService extends Service {
             } catch (ExecutionException | RuntimeException failed) {
                 mic.fail(new SongFailure("foreground", "SONG_MIC_START_FAILED"));
             } finally {
-                SongMicCaptureService service = host;
-                host = null;
-                try {
-                    if (service != null) {
-                        try { service.stopForeground(STOP_FOREGROUND_REMOVE); }
-                        finally { service.stopSelf(); }
-                    } else if (requested) {
-                        context.stopService(start);
+                synchronized (this) {
+                    try {
+                        if (host != null) {
+                            try { host.stopForeground(STOP_FOREGROUND_REMOVE); }
+                            finally { host.stopSelf(); }
+                        }
+                        // A queued start still owes the framework a foreground transition.
+                    } catch (RuntimeException failed) {
+                        mic.fail(new SongFailure("cleanup", "SONG_MIC_RELEASE_FAILED"));
+                    } finally {
+                        host = null;
+                        if (mic.failure.get() != null && sample != null) Arrays.fill(sample, (short) 0);
+                        ACTIVE.compareAndSet(this, null);
                     }
-                } catch (RuntimeException failed) {
-                    mic.fail(new SongFailure("cleanup", "SONG_MIC_RELEASE_FAILED"));
-                } finally {
-                    if (mic.failure.get() != null && sample != null) Arrays.fill(sample, (short) 0);
-                    ACTIVE.compareAndSet(this, null);
                 }
             }
         }
@@ -142,37 +140,50 @@ public final class SongMicCaptureService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         Request request = ACTIVE.get();
         String action = intent == null ? null : intent.getAction();
-        if (request == null) {
-            stopSelf(startId);
-        } else if (("cancel." + request.id).equals(action)) {
-            request.mic.fail(cancelled());
-        } else if (request.id.equals(action) && !request.ready.isDone() && request.mic.failure.get() == null) {
-            // A stale start or notification must never affect a subsequent request.
-            try {
-                getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(
-                        CHANNEL, getString(R.string.song_title), NotificationManager.IMPORTANCE_LOW));
-                PendingIntent cancel = PendingIntent.getService(this, 0,
-                        new Intent(this, SongMicCaptureService.class).setAction("cancel." + request.id),
-                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
-                Notification notification = new Notification.Builder(this, CHANNEL)
-                        .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                        .setContentTitle(getString(R.string.song_title))
-                        .setContentText(getString(R.string.song_listening, request.seconds))
-                        .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-                        .setOngoing(true)
-                        .addAction(new Notification.Action.Builder(null, getString(android.R.string.cancel), cancel).build()).build();
-                startForeground(108, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-                if (ACTIVE.get() != request || request.mic.failure.get() != null) {
-                    stopSelf(startId);
-                } else {
-                    request.host = this;
-                    request.ready.complete(this);
+        if (action != null && action.startsWith("cancel.")) {
+            if (request == null) stopSelf(startId);
+            else if (("cancel." + request.id).equals(action)) request.mic.fail(cancelled());
+        } else if (request == null) {
+            promote(null, startId);
+        } else {
+            synchronized (request) {
+                // A stale start delivered to an active recorder cannot take over its notification.
+                if (request.host != this) {
+                    boolean current = ACTIVE.get() == request && request.id.equals(action)
+                            && !request.ready.isDone() && request.mic.failure.get() == null;
+                    promote(current ? request : null, startId);
                 }
-            } catch (RuntimeException failed) {
-                request.ready.completeExceptionally(failed);
             }
         }
         return START_NOT_STICKY;
+    }
+
+    private void promote(Request request, int startId) {
+        try {
+            getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(
+                    CHANNEL, getString(R.string.song_title), NotificationManager.IMPORTANCE_LOW));
+            Notification.Builder notification = new Notification.Builder(this, CHANNEL)
+                    .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                    .setContentTitle(getString(R.string.song_title))
+                    .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+            if (request != null) {
+                PendingIntent cancel = PendingIntent.getService(this, 0,
+                        new Intent(this, SongMicCaptureService.class).setAction("cancel." + request.id),
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+                notification.setContentText(getString(R.string.song_listening, request.seconds)).setOngoing(true)
+                        .addAction(new Notification.Action.Builder(null, getString(android.R.string.cancel), cancel).build());
+            }
+            startForeground(108, notification.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+            if (request != null && request.mic.failure.get() == null) {
+                request.host = this;
+                request.ready.complete(this);
+                return;
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (RuntimeException failed) {
+            if (request != null) request.ready.completeExceptionally(failed);
+        }
+        stopSelf(startId);
     }
 
     @Override public void onDestroy() {

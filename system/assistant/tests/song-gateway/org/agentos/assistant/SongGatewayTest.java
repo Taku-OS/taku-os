@@ -8,6 +8,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.Proxy;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLConnection;
@@ -16,17 +18,19 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import libcore.net.http.HttpURLConnectionFactory;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Standalone JVM. Intercept all HTTP(S) before DNS, including unexpected calls. */
+/** Standalone JVM. Exercise destination validation and Android factory configuration without network I/O. */
 public final class SongGatewayTest {
     private static final Context CONTEXT = new Context();
     private static final TakuAuthManager AUTH = TakuAuthManager.get(CONTEXT);
-    private static final SongGateway CLIENT = new SongGateway(CONTEXT, AUTH.owner, () -> {});
+    private static final SongGateway CLIENT = gateway(() -> {});
     private static final String BASE = "https://offline.invalid/service/shazam_core/recognize";
     private static final short[] QUERY = new short[16_000 * 8];
     private static final String TRACK = "0123456789ABCDEFGHIJKL";
@@ -39,6 +43,15 @@ public final class SongGatewayTest {
     private static int opened;
     private static Call last;
     private static final java.util.Set<String> REQUEST_IDS = new java.util.HashSet<>();
+
+    private static SongGateway gateway(SongGateway.Guard guard) {
+        return new SongGateway(CONTEXT, AUTH.owner, guard, host -> {
+            assert host.equals("offline.invalid");
+            return new InetAddress[]{
+                    InetAddress.getByAddress(new byte[]{1, 1, 1, 1}),
+                    InetAddress.getByAddress(new byte[]{8, 8, 8, 8})};
+        });
+    }
 
     private static final class Call extends HttpURLConnection {
         final ByteArrayOutputStream sent = new ByteArrayOutputStream() {
@@ -124,9 +137,16 @@ public final class SongGatewayTest {
         reject("auth", "SONG_SIGN_IN_REQUIRED", () -> CLIENT.identify(QUERY));
         AUTH.changeOwnerOnRead = false;
         AUTH.owner = owner;
-        AUTH.failToken = true;
+        AUTH.tokenFailure = new IOException("private token details");
         reject("auth", "SONG_SIGN_IN_REQUIRED", CLIENT::preflight);
-        AUTH.failToken = false;
+        AUTH.tokenFailure = new IOException("ERR_TRANSIENT_OFFLINE", new IOException("private DNS details"));
+        reject("gateway", "SONG_NETWORK_ERROR", CLIENT::preflight);
+        reject("gateway", "SONG_NETWORK_ERROR", () -> CLIENT.identify(QUERY));
+        AUTH.changeOwnerOnRead = true;
+        reject("auth", "SONG_SIGN_IN_REQUIRED", CLIENT::preflight);
+        AUTH.changeOwnerOnRead = false;
+        AUTH.owner = owner;
+        AUTH.tokenFailure = null;
         for (String token : new String[]{null, "", " ", "x y", "x\ry", "x\ny", "x\ty", "x\u007f", "xé"}) {
             AUTH.token = token;
             reject("auth", "SONG_SIGN_IN_REQUIRED", () -> CLIENT.identify(QUERY));
@@ -142,6 +162,18 @@ public final class SongGatewayTest {
     }
 
     private static void respond(String json) { response = json.getBytes(StandardCharsets.UTF_8); }
+
+    private static void rejectedDestinations() throws IOException {
+        InetAddress publicAddress = InetAddress.getByAddress(new byte[]{1, 1, 1, 1});
+        InetAddress privateAddress = InetAddress.getLoopbackAddress();
+        int before = opened;
+        for (InetAddress[] answer : new InetAddress[][]{
+                {}, {privateAddress}, {publicAddress, privateAddress}}) {
+            SongGateway denied = new SongGateway(CONTEXT, AUTH.owner, () -> {}, host -> answer);
+            reject("gateway", "SONG_NETWORK_ERROR", () -> denied.identify(QUERY));
+            assert opened == before : "Never connect if any destination is disallowed";
+        }
+    }
 
     private static void verifyMultipart(short[] pcm) {
         String boundary = last.getRequestProperty("Content-Type").split("boundary=")[1];
@@ -249,7 +281,7 @@ public final class SongGatewayTest {
         AUTH.owner = owner;
 
         boolean[] expired = {false};
-        SongGateway timed = new SongGateway(CONTEXT, owner, () -> {
+        SongGateway timed = gateway(() -> {
             if (expired[0]) throw new SongFailure("request", "SONG_CANCELLED");
         });
         onConnect = () -> expired[0] = true;
@@ -278,7 +310,7 @@ public final class SongGatewayTest {
 
     private static void cancelWhileUploading(boolean duringWrite) throws Exception {
         int before = opened;
-        SongGateway gateway = new SongGateway(CONTEXT, AUTH.owner, () -> {});
+        SongGateway gateway = gateway(() -> {});
         CountDownLatch blocked = new CountDownLatch(1), disconnecting = new CountDownLatch(1);
         CountDownLatch cancelled = new CountDownLatch(1), closed = new CountDownLatch(1);
         Runnable block = () -> {
@@ -395,7 +427,12 @@ public final class SongGatewayTest {
         URL.setURLStreamHandlerFactory(protocol -> switch (protocol) {
             case "http", "https" -> new URLStreamHandler() {
                 @Override protected URLConnection openConnection(URL url) {
-                    if (!url.toString().startsWith(BASE)) throw new AssertionError("Unexpected destination");
+                    throw new AssertionError("Expected the pinned Android connection factory");
+                }
+                @Override protected URLConnection openConnection(URL url, Proxy proxy) {
+                    assert BASE.equals(url.toString()) && proxy == Proxy.NO_PROXY;
+                    assert HttpURLConnectionFactory.routedAddresses.stream().map(InetAddress::getHostAddress)
+                            .toList().equals(List.of("1.1.1.1", "8.8.8.8"));
                     opened++;
                     return last = new Call(url);
                 }
@@ -404,6 +441,7 @@ public final class SongGatewayTest {
         });
         accessPolicy();
         beforeSend();
+        rejectedDestinations();
         roundTrip();
         failures();
         uploadGuards();

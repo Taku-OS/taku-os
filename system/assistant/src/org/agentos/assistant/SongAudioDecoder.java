@@ -163,7 +163,12 @@ final class SongAudioDecoder {
             try {
                 while (total < limit) {
                     checkCancelled();
-                    if (Os.poll(watched, 100) == 0) continue;
+                    try {
+                        if (Os.poll(watched, 100) == 0) continue;
+                    } catch (ErrnoException interrupted) {
+                        if (interrupted.errno == OsConstants.EINTR) continue;
+                        throw interrupted;
+                    }
                     int count;
                     try {
                         count = Os.read(fd, buffer, 0, (int) Math.min(buffer.length, limit - total));

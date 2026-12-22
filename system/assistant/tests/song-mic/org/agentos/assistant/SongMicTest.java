@@ -25,19 +25,26 @@ public final class SongMicTest {
 
     private static final class Host extends Context {
         final SongMicCaptureService service = new SongMicCaptureService();
-        boolean deny, delay, reject;
-        int starts, stops;
+        boolean deny, delay, reject, cancelBeforeStart;
+        int starts;
         Intent pending;
         @Override public int checkSelfPermission(String permission) { return deny ? -1 : 0; }
         @Override public ComponentName startForegroundService(Intent intent) {
             starts++;
             if (reject) throw new SecurityException("private framework details");
             pending = intent;
-            if (delay) SystemClock.now += 3_001;
-            else service.onStartCommand(intent, 0, starts);
+            if (delay) {
+                SystemClock.now += 3_001;
+            } else {
+                if (cancelBeforeStart) service.onStartCommand(new Intent(this, SongMicCaptureService.class)
+                        .setAction("cancel." + intent.getAction()), 0, starts);
+                service.onStartCommand(intent, 0, starts);
+            }
             return new ComponentName();
         }
-        @Override public boolean stopService(Intent intent) { stops++; service.onDestroy(); return true; }
+        @Override public boolean stopService(Intent intent) {
+            throw new AssertionError("queued foreground start must be promoted before shutting down");
+        }
     }
 
     private static Host host;
@@ -148,11 +155,14 @@ public final class SongMicTest {
         check(host.starts == 0 && AudioRecord.opened.isEmpty(), "permission before FGS");
         reset(); host.reject = true; fails(5, "foreground", "SONG_MIC_START_FAILED");
         reset(); Service.reject = true; fails(5, "foreground", "SONG_MIC_START_FAILED");
+        reset(); host.cancelBeforeStart = true; fails(5, "capture", "SONG_CANCELLED");
+        check(Service.starts == 1 && AudioRecord.opened.isEmpty(), "already cancelled request promoted without recording");
         reset(); host.delay = true; fails(5, "foreground", "SONG_MIC_FOREGROUND_TIMEOUT");
-        check(host.stops == 1 && AudioRecord.opened.isEmpty(), "cancel pending start");
+        check(Service.starts == 0 && AudioRecord.opened.isEmpty(), "request timed out before start was delivered");
         Intent staleStart = host.pending;
         host.service.onStartCommand(staleStart, 0, 1);
-        check(Service.starts == 0, "late FGS start discarded");
+        check(Service.starts == 1, "late FGS start still promoted");
+        check(!Service.running && AudioRecord.opened.isEmpty(), "late promotion stopped without recording");
         reset(); AudioRecord.onRead = () -> host.service.onDestroy();
         fails(5, "capture", "SONG_MIC_SERVICE_STOPPED");
         reset(); AudioRecord.onRead = () -> host.service.onStartCommand(PendingIntent.cancel, 0, 2);

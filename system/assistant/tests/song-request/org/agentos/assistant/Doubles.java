@@ -53,9 +53,11 @@ class SongAudioDecoder {
 class SongMicCaptureService {
     static int captures;
     static short[] pcm;
+    static Runnable duringCapture;
     static short[] capture(Context context, int seconds) {
         assert seconds == 5;
         captures++;
+        if (duringCapture != null) duringCapture.run();
         return pcm = new short[]{11, -12};
     }
 }
@@ -67,11 +69,12 @@ class SongGateway {
     interface Guard { void check() throws SongFailure; }
     final Guard guard;
     static int cancellations;
-    static Runnable beforeUpload;
+    static Runnable beforeOwner, beforeUpload, afterUpload;
     SongGateway(Context context, String owner, Guard guard) { this.guard = guard; }
     void cancel() { cancellations++; }
     static String owner(Context context) {
         assert !Thread.holdsLock(SongRecognition.class) : "account check under request lock";
+        if (beforeOwner != null) beforeOwner.run();
         return owner;
     }
     void preflight() throws SongFailure {
@@ -90,6 +93,7 @@ class SongGateway {
         guard.check();
         queries++;
         assert pcm == SongMicCaptureService.pcm && pcm[0] == 11 || pcm == SongAudioDecoder.pcm && pcm[0] == 13;
+        if (afterUpload != null) afterUpload.run();
         if (serviceUnavailable) throw new SongFailure("gateway", "SONG_SERVICE_UNAVAILABLE");
         return new JSONObject().put("ok", true).put("state", "complete").put("matched", true);
     }

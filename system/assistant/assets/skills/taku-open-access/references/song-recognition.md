@@ -10,7 +10,10 @@ Never infer a match from a filename, tags, surrounding video, lyrics or transcri
 | Local checks only | `{"action":"capabilities"}` |
 | Listen once | `{"action":"identify","source":"ambient","duration_seconds":8}` |
 | Let the user pick a local audio file | `{"action":"identify","source":"audio_file"}` |
-| Latest message's audio attachment | `{"action":"identify","source":"audio_file","attachmentId":"<uuid>"}` |
+| Latest message's audio attachment in a Codex conversation | `{"action":"identify","source":"audio_file","attachmentId":"<uuid>"}` |
+
+ACP conversations support microphone and local picker requests. If the user is
+in an ACP conversation, ask them to explicitly choose the local picker.
 
 For attachments up to 20,000,000 bytes, use only the UUID at the end of
 `composer-attachments/<uuid>` from the **latest accepted user message** in the active
@@ -39,7 +42,9 @@ clip, potentially including nearby speech, through RapidAPI to Shazam Core.
 The phone checks Taku sign-in before capture. It submits one 16 kHz mono WAV
 clip (at most 320,044 bytes) to the Taku Worker as multipart field `file`,
 filename `clip.wav`, via `POST /service/shazam_core/recognize`. The Worker
-checks access and credits at submission. Never retry automatically or send
+checks access and credits at submission. The phone connects directly to a public
+address resolved for the fixed Worker hostname, verifies that hostname over TLS,
+and refuses redirects. Never retry automatically or send
 the file to another endpoint. A timeout does not imply that no charge occurred.
 
 ## Android interface

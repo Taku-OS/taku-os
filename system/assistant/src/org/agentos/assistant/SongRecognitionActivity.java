@@ -5,7 +5,6 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -17,14 +16,14 @@ import android.widget.TextView;
 /** A visible, one-shot confirmation, even for a fully trusted caller. No background recording. */
 public final class SongRecognitionActivity extends Activity {
     private static final int MIC = 1, PICK = 2;
+    private final Runnable close = this::finish;
     private SongRecognition job;
     private TextView message;
-    private boolean confirmed, running;
-    private Uri document;
+    private Button accept;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        job = SongRecognition.attach(this, getIntent().getStringExtra("requestId"), this::finish);
+        job = SongRecognition.attach(this, getIntent().getStringExtra("requestId"), close, this::renderPhase);
         if (job == null) { finish(); return; }
         setTitle(R.string.song_title);
         setFinishOnTouchOutside(false);
@@ -47,15 +46,16 @@ public final class SongRecognitionActivity extends Activity {
         cancel.setText(android.R.string.cancel);
         cancel.setOnClickListener(v -> cancel());
         actions.addView(cancel);
-        Button accept = new Button(this);
+        accept = new Button(this);
         accept.setText(job.ambient ? R.string.song_listen :
                 job.attachment == null ? R.string.song_pick : R.string.song_match);
         accept.setFilterTouchesWhenObscured(true);
         accept.setOnClickListener(v -> {
             v.setVisibility(View.GONE);
             if (job.ambient && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC);
+                if (job.waitForInput()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC);
             } else if (!job.ambient && job.attachment == null) {
+                if (!job.waitForInput()) return;
                 try {
                     startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                             .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
@@ -64,7 +64,7 @@ public final class SongRecognitionActivity extends Activity {
                     job.fail("open", "SONG_PICKER_UNAVAILABLE");
                 }
             } else {
-                confirmed = true;
+                job.approve(null);
                 begin();
             }
         });
@@ -73,6 +73,7 @@ public final class SongRecognitionActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
         setContentView(scroll);
+        renderPhase();
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
@@ -82,7 +83,7 @@ public final class SongRecognitionActivity extends Activity {
             job.fail("foreground", "SONG_MIC_PERMISSION_REQUIRED");
             return;
         }
-        confirmed = true;
+        job.approve(null);
         begin();
     }
 
@@ -90,9 +91,7 @@ public final class SongRecognitionActivity extends Activity {
         super.onActivityResult(code, status, data);
         if (code != PICK || job == null) return;
         if (status != RESULT_OK || data == null || data.getData() == null) { cancel(); return; }
-        if (!job.fileSelected()) return;
-        document = data.getData();
-        confirmed = true;
+        job.approve(data.getData());
         begin();
     }
 
@@ -102,13 +101,21 @@ public final class SongRecognitionActivity extends Activity {
     }
 
     private void begin() {
-        if (!confirmed || running || !hasWindowFocus() || isFinishing() || isDestroyed()) return;
-        running = true;
-        message.setText(R.string.song_checking);
-        job.confirm(getApplicationContext(), document, () -> {
-            if (!isFinishing() && !isDestroyed()) message.setText(job.ambient
+        if (job == null || !hasWindowFocus() || isFinishing() || isDestroyed()) return;
+        job.begin(getApplicationContext());
+    }
+
+    private void renderPhase() {
+        if (accept == null || isFinishing() || isDestroyed()) return;
+        SongRecognition.Phase phase = job.phase();
+        accept.setVisibility(phase == SongRecognition.Phase.CONSENT ? View.VISIBLE : View.GONE);
+        switch (phase) {
+            case CHECKING -> message.setText(R.string.song_checking);
+            case ACQUIRING_AUDIO -> message.setText(job.ambient
                     ? getString(R.string.song_listening, job.seconds) : getString(R.string.song_identifying));
-        });
+            case LOOKUP -> message.setText(R.string.song_identifying);
+            default -> { }
+        }
     }
 
     private void cancel() {
@@ -117,12 +124,12 @@ public final class SongRecognitionActivity extends Activity {
     }
 
     @Override protected void onStop() {
-        if (running && job.ambient && !isFinishing()) cancel();
+        if (job != null && !isChangingConfigurations()) job.uiStopped(close);
         super.onStop();
     }
 
     @Override protected void onDestroy() {
-        if (job != null) job.fail("request", "SONG_CANCELLED");
+        if (job != null) job.detach(close, isChangingConfigurations());
         super.onDestroy();
     }
 }

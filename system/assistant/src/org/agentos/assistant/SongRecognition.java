@@ -23,6 +23,7 @@ final class SongRecognition {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final long REQUEST_MS = 85_000;
     private static final long SELECTED_FILE_MS = 60_000;
+    private static final long RESULT_MS = 15_000;
     private static SongRecognition active;
     // An unacknowledged start is inert: no Activity, recorder or exclusive slot.
     private static final Map<String, SongRecognition> prepared = new LinkedHashMap<>();
@@ -35,10 +36,12 @@ final class SongRecognition {
     final int seconds;
     final SongAttachment attachment;
     // All state transitions, including cancellation and publication, hold the class lock.
-    private boolean selected, lookingUp;
+    enum Phase { CONSENT, WAITING_FOR_INPUT, READY, CHECKING, ACQUIRING_AUDIO, LOOKUP }
+    private Phase phase = Phase.CONSENT;
+    private Uri document;
+    private long resultExpires;
     private final Runnable timeout = this::expireIfDue;
-    private final Runnable forget = this::discard;
-    private Runnable closeUi;
+    private Runnable closeUi, updateUi;
     private Thread worker;
     private JSONObject result;
 
@@ -89,6 +92,7 @@ final class SongRecognition {
 
     private JSONObject prepare() throws SongFailure, JSONException {
         synchronized (SongRecognition.class) {
+            if (active != null) active.expireIfDue();
             if (active != null) throw new SongFailure("start", "SONG_BUSY");
             prepared.values().removeIf(job -> SystemClock.elapsedRealtime() >= job.expires);
             if (prepared.size() >= 16) prepared.remove(prepared.keySet().iterator().next());
@@ -114,6 +118,7 @@ final class SongRecognition {
         synchronized (SongRecognition.class) {
             if (!prepared.remove(request, job) || SystemClock.elapsedRealtime() >= job.expires)
                 throw new SongFailure("request", "SONG_REQUEST_NOT_FOUND");
+            if (active != null) active.expireIfDue();
             if (active != null) throw new SongFailure("start", "SONG_BUSY");
             active = job;
             job.arm(REQUEST_MS);
@@ -146,6 +151,7 @@ final class SongRecognition {
             }
             if (!"song/result".equals(method)) throw invalid();
             job.expireIfDue();
+            if (active != job) throw new SongFailure("request", "SONG_REQUEST_NOT_FOUND");
             observed = job.result;
         }
 
@@ -153,6 +159,7 @@ final class SongRecognition {
         // reader on account storage. A later publication needs its own fresh owner check.
         String signedIn = SongGateway.owner(context);
         synchronized (SongRecognition.class) {
+            job.expireIfDue();
             if (active != job) throw new SongFailure("request", "SONG_REQUEST_NOT_FOUND");
             if (!job.owner.equals(signedIn)) {
                 job.discard();
@@ -164,17 +171,47 @@ final class SongRecognition {
         }
     }
 
-    static SongRecognition attach(Context context, String id, Runnable close) {
+    static SongRecognition attach(Context context, String id, Runnable close, Runnable update) {
         String signedIn = SongGateway.owner(context);
         synchronized (SongRecognition.class) {
+            if (active != null) active.expireIfDue();
             if (active == null || !active.id.equals(id) || active.closeUi != null || active.result != null) return null;
             if (!active.owner.equals(signedIn)) {
                 active.discard();
                 return null;
             }
             active.closeUi = close;
+            active.updateUi = update;
             return active;
         }
+    }
+
+    void uiStopped(Runnable close) {
+        synchronized (SongRecognition.class) {
+            if (closeUi == close && ambient && (phase == Phase.CHECKING || phase == Phase.ACQUIRING_AUDIO))
+                fail("request", "SONG_CANCELLED");
+        }
+    }
+
+    void detach(Runnable close, boolean changingConfigurations) {
+        synchronized (SongRecognition.class) {
+            if (closeUi != close) return;
+            closeUi = null;
+            updateUi = null;
+            if (!changingConfigurations && phase != Phase.LOOKUP) fail("request", "SONG_CANCELLED");
+        }
+    }
+
+    Phase phase() {
+        synchronized (SongRecognition.class) { return phase; }
+    }
+
+    private void postUiUpdate() {
+        MAIN.post(() -> {
+            Runnable update;
+            synchronized (SongRecognition.class) { update = updateUi; }
+            if (update != null) update.run();
+        });
     }
 
     private boolean usesPicker() { return !ambient && attachment == null; }
@@ -187,35 +224,54 @@ final class SongRecognition {
     }
 
     private JSONObject timeoutError() {
-        if (usesPicker() && !selected) return error("picker", "SONG_PICKER_TIMEOUT");
-        if (lookingUp) return error("gateway", "SONG_LOOKUP_TIMEOUT");
+        if (usesPicker() && document == null) return error("picker", "SONG_PICKER_TIMEOUT");
+        if (phase == Phase.LOOKUP) return error("gateway", "SONG_LOOKUP_TIMEOUT");
         return error("request", "SONG_REQUEST_TIMEOUT");
     }
 
     private void expireIfDue() {
         synchronized (SongRecognition.class) {
+            if (this != active) return;
+            long now = SystemClock.elapsedRealtime();
             // A callback from the selection phase may already be queued when the file arrives.
-            if (this == active && result == null && SystemClock.elapsedRealtime() >= expires)
+            if (result != null) {
+                if (now >= resultExpires) discard();
+            } else if (now >= expires) {
                 finish(timeoutError());
+            }
         }
     }
 
-    boolean fileSelected() {
+    boolean waitForInput() {
         synchronized (SongRecognition.class) {
             expireIfDue();
-            if (this != active || result != null || !usesPicker() || selected) return false;
-            selected = true;
-            arm(SELECTED_FILE_MS);
+            if (this != active || result != null || phase != Phase.CONSENT) return false;
+            phase = Phase.WAITING_FOR_INPUT;
             return true;
         }
     }
 
-    void confirm(Context context, Uri document, Runnable started) {
+    void approve(Uri selected) {
         synchronized (SongRecognition.class) {
             expireIfDue();
-            if (this != active || result != null || worker != null) return;
-            if (usesPicker() && (!selected || document == null)) return;
-            worker = new Thread(() -> run(context, document, started), "song-identification");
+            if (this != active || result != null
+                    || (phase != Phase.CONSENT && phase != Phase.WAITING_FOR_INPUT)) return;
+            if (usesPicker()) {
+                if (phase != Phase.WAITING_FOR_INPUT || selected == null) return;
+                document = selected;
+                arm(SELECTED_FILE_MS);
+            }
+            phase = Phase.READY;
+        }
+    }
+
+    void begin(Context context) {
+        synchronized (SongRecognition.class) {
+            expireIfDue();
+            if (this != active || result != null || phase != Phase.READY) return;
+            phase = Phase.CHECKING;
+            postUiUpdate();
+            worker = new Thread(() -> run(context), "song-identification");
             worker.start();
         }
     }
@@ -232,7 +288,7 @@ final class SongRecognition {
         }
     }
 
-    private void run(Context context, Uri document, Runnable started) {
+    private void run(Context context) {
         try {
             checkActive(context);
             synchronized (SongRecognition.class) {
@@ -241,7 +297,11 @@ final class SongRecognition {
             }
             gateway.preflight();
             checkActive(context);
-            MAIN.post(started);
+            synchronized (SongRecognition.class) {
+                if (this != active || result != null) return;
+                phase = Phase.ACQUIRING_AUDIO;
+                postUiUpdate();
+            }
             short[] pcm = ambient ? SongMicCaptureService.capture(context, seconds)
                     : attachment == null ? SongAudioDecoder.decode(context, document, seconds)
                     : SongAudioDecoder.decodeAttachment(context, attachment::copyVerified, seconds);
@@ -251,7 +311,8 @@ final class SongRecognition {
                 synchronized (SongRecognition.class) {
                     expireIfDue();
                     if (this != active || result != null) return;
-                    lookingUp = true;
+                    phase = Phase.LOOKUP;
+                    postUiUpdate();
                 }
                 answer = gateway.identify(pcm);
             } finally {
@@ -272,10 +333,12 @@ final class SongRecognition {
         synchronized (SongRecognition.class) {
             if (this != active || result != null) return;
             // A blocked looper or a consumed interrupt must not publish a late success.
-            result = SystemClock.elapsedRealtime() >= expires ? timeoutError() : answer;
+            long now = SystemClock.elapsedRealtime();
+            result = now >= expires ? timeoutError() : answer;
+            resultExpires = now + RESULT_MS;
             stop();
             MAIN.removeCallbacks(timeout);
-            MAIN.postDelayed(forget, 15_000);
+            MAIN.postDelayed(timeout, RESULT_MS);
         }
     }
 
@@ -283,8 +346,8 @@ final class SongRecognition {
         synchronized (SongRecognition.class) {
             if (this != active) return;
             active = null;
+            result = null;
             MAIN.removeCallbacks(timeout);
-            MAIN.removeCallbacks(forget);
             stop();
         }
     }
@@ -294,6 +357,7 @@ final class SongRecognition {
         if (worker != null && worker != Thread.currentThread()) worker.interrupt();
         if (closeUi != null) MAIN.post(closeUi);
         closeUi = null;
+        updateUi = null;
         worker = null;
     }
 

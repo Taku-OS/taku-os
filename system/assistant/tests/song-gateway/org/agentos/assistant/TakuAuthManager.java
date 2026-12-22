@@ -12,7 +12,8 @@ final class TakuAuthManager {
     private static final TakuAuthManager INSTANCE = new TakuAuthManager();
     String owner = "fixture-owner";
     String token = "fixture-session";
-    boolean changeOwnerOnRead, failToken;
+    boolean changeOwnerOnRead;
+    IOException tokenFailure;
     int reads;
 
     static TakuAuthManager get(Context context) { return INSTANCE; }
@@ -22,11 +23,11 @@ final class TakuAuthManager {
         return owner;
     }
 
-    String getValidAccessToken(boolean forceRefresh) throws IOException {
+    String getValidAccessToken(boolean forceRefresh) throws Exception {
         assert !forceRefresh;
         reads++;
         if (changeOwnerOnRead) owner = "another-owner";
-        if (failToken) throw new IOException("private token details");
+        if (tokenFailure != null) throw tokenFailure;
         return token;
     }
 }

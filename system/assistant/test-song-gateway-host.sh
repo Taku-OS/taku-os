@@ -10,6 +10,6 @@ trap 'rm -rf "$out"' EXIT
 json="$out/json.jar"
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/fetch-host-json.py "$json"
 javac --release 17 -cp "$json" -d "$out" \
-    "$src"/{AgentOpenAccessPolicy,SongFailure,SongGateway}.java \
-    "$tests/android/content/Context.java" "$tests"/org/agentos/assistant/*.java
+    "$src"/{AgentOpenAccessPolicy,MediaDownload,PinnedMediaConnection,SongFailure,SongGateway}.java \
+    "$tests/android/content/Context.java" "$tests"/libcore/net/http/*.java "$tests"/org/agentos/assistant/*.java
 java -ea -cp "$out:$json" org.agentos.assistant.SongGatewayTest
