@@ -24,9 +24,69 @@ internal class WebCards(
   }
 
   @Synchronized fun reset() {
+    runs.values.forEach { it.job?.cancel() }
+    drafts.clear()
+    failures.clear()
     progress.clear()
     selected = null
   }
+
+  private val runs: java.util.concurrent.ConcurrentMap<String,CardRun> = java.util.concurrent.ConcurrentHashMap()
+  private val drafts: java.util.concurrent.ConcurrentMap<String,CardDraft> = java.util.concurrent.ConcurrentHashMap()
+  /** Why the last run of a card came to nothing, until the next one. */
+  private val failures: java.util.concurrent.ConcurrentMap<String,String> = java.util.concurrent.ConcurrentHashMap()
+
+  fun run(id: String): CardRun? = runs[id]
+  fun draft(id: String): CardDraft? = drafts[id]
+  fun failure(id: String): String? = failures[id]
+
+  /** [run] takes the card over from whatever was changing it. [draft] is what it will write, if it writes a layout. */
+  fun start(run: CardRun, draft: CardDraft?) {
+    runs.put(run.id,run)?.job?.cancel()
+    failures.remove(run.id)
+    if (draft == null) drafts.remove(run.id) else drafts[run.id] = draft
+    changed()
+  }
+
+  fun enter(run: CardRun, step: CardRun.Step, note: String? = null) {
+    if (runs[run.id] !== run) return
+    run.enter(step,note)
+    changed()
+  }
+
+  /** The job of [run] is over, in whatever way. [failure] is why it came to nothing. */
+  fun finish(run: CardRun, failure: String?) {
+    if (!runs.remove(run.id,run)) return
+    // What was admitted stays until its page is there. What was not goes at once.
+    if (drafts[run.id]?.revision == null) drafts.remove(run.id)
+    if (failure != null) failures[run.id] = failure
+    changed()
+  }
+
+  /** Stops the job that is changing [id] and forgets what it had written. */
+  fun cancel(id: String) {
+    runs[id]?.job?.cancel()
+    drafts.remove(id)
+    failures.remove(id)
+  }
+
+  /** The draft's page has read the size the author chose. A new card takes its place in the Feed accordingly. */
+  fun sized(id: String, size: String) {
+    val draft = drafts[id] ?: return
+    if (draft.size == size || CardSize.entries.none { it.wire == size }) return
+    draft.size = size
+    if (row(id) == null) repository.livePending(id,CardSize.entries.first { it.wire == size }.span)
+  }
+
+  /** Has operations and nothing that performs them. Presses wait in the queue until something does. */
+  fun unattached(row: JSONObject) = row.getJSONObject("card").let { needsLogic(it) && it.isNull("script") }
+
+  /** A card with no row yet: being written, or why it was not. */
+  fun status(pending: LiveCard): LiveStatus = runs[pending.id]?.let { status(it,false) }
+    ?: LiveStatus(false,false,false,false,pending.failure,null,retry=pending.failure != null)
+
+  private fun status(run: CardRun, hasFormal: Boolean) = LiveStatus(false,hasFormal,run.step != CardRun.Step.ATTACHING,
+    run.step == CardRun.Step.ATTACHING,null,null,note=run.note,since=run.since,preview=run.id in drafts)
 
   @Synchronized operator fun contains(id: String) = row(id) != null || id in progress
   @Synchronized fun get(id: String): JSONObject? = row(id)?.let { JSONObject(it.toString()) }
@@ -64,18 +124,22 @@ internal class WebCards(
         value.optString("phase") == "failed" && previous?.optString("message") != value.optString("message")))
       android.os.Handler(android.os.Looper.getMainLooper()).post { changed() }
     row.put(field,JSONObject(value.toString()))
+    // The committed page is there, so the draft that stood for it goes.
+    if (field == "status" && value.optString("phase") != SUBMITTED) drafts[id]?.let { if (it.revision == revision) drafts.remove(id,it) }
     if (field == "status" || field == "ledger") acknowledge(id,row) else update(row)
   }
 
   fun status(row: JSONObject): LiveStatus? {
     if (row.optBoolean("removed")) return null
-    val status = row.optJSONObject("status") ?: return null
-    val phase = status.optString("phase")
-    if (phase == "unmounted") return null
-    val writing = phase == SUBMITTED || progress[row.getString("id")]?.optString("status") == "accepted"
-    return LiveStatus(false,true,writing,phase in setOf("attaching","reading","reconnecting"),
-      status.optString("message").takeIf { phase == "failed" },null,
-      sourcePhase = phase.takeIf { it in setOf("needsConsent","unavailable","blocked") })
+    val id = row.getString("id")
+    runs[id]?.let { return status(it,true) }
+    if (unattached(row)) return LiveStatus(false,true,false,false,failures[id] ?: UNATTACHED,null,retry=true,unattached=true)
+    failures[id]?.let { return LiveStatus(false,true,false,false,it,null,retry=true) }
+    val status = row.optJSONObject("status")
+    val phase = status?.optString("phase")
+    if (phase == null || phase == "unmounted") return null
+    return LiveStatus(false,true,false,false,status.optString("message").takeIf { phase == "failed" },null,
+      sourcePhase = phase.takeIf { it in setOf("needsConsent","unavailable","blocked") },preview=id in drafts)
   }
 
   private val mounted = HashMap<String,Pair<String,(JSONObject)->Unit>>()
@@ -93,7 +157,7 @@ internal class WebCards(
     val needs = row.getJSONObject("card").getJSONObject("needs")
     val ledger = row.optJSONObject("ledger")
     val frames = needs.keys().asSequence().count { ledger?.optJSONObject(it)?.has("firstFrameMs") == true }
-    if ((frames > 0 || needs.length() == 0 && phase in setOf("attaching","ready")) && !receipt.has("firstContentMs"))
+    if ((frames > 0 || needs.length() == 0 && phase in setOf(WAITING,CONNECTING,"ready")) && !receipt.has("firstContentMs"))
       receipt.put("firstContentMs",elapsed)
     if (phase == "ready") {
       if (frames < needs.length()) return
@@ -487,7 +551,7 @@ internal class WebCards(
         if (row.getString("revision") != p.getString("base")) throw FeedException("CONFLICT","卡片已更改")
         val doc = row.getJSONObject("card").put("script",p.getString("script"))
         validate(doc)
-        preview(doc)
+        admitted ?: preview(doc)
       }
       else -> null
     }
@@ -498,7 +562,7 @@ internal class WebCards(
           val mode = p.getBoolean("enabled")
           repository.commitWebMode(mode,origin)
           enabled = mode
-          if (!enabled) { progress.clear(); selected = null }
+          if (!enabled) reset()
         }
         JSONObject().put("enabled",enabled).put("ids",JSONArray(repository.webIds()))
       } else {
@@ -506,7 +570,12 @@ internal class WebCards(
         val id = p.optString("id").ifEmpty { "live."+UUID.randomUUID().toString().take(12) }
         if (author != null && progress[id]?.optString("requestId") != author) throw FeedException("CONFLICT","请求已取消")
         val old = get(id)
-        if (method == "feed/get") return (old ?: progress[id] ?: missing()).also {
+        if (method == "feed/get") return (old ?: progress[id]?.let { JSONObject(it.toString()) } ?: missing()).also {
+          it.put("run",runs[id]?.json() ?: JSONObject.NULL)
+          // Never the card: what an author has written so far, unchecked, without behavior and never recorded as state.
+          it.put("preview",drafts[id]?.let { draft -> JSONObject().put("committed",false).put("size",draft.size).put("text",draft.whole()) } ?: JSONObject.NULL)
+          val failure = if (id in runs) null else failures[id] ?: repository.live(id)?.failure ?: UNATTACHED.takeIf { _ -> old != null && unattached(old) }
+          it.put("failure",failure ?: JSONObject.NULL).put("canRetry",failure != null)
           if (old != null) {
             it.put("selected",id == selectedFeed()).put("visibleFeed",id in visibleFeed())
             it.put("canUndo",it.remove("previous") != null)
@@ -553,6 +622,7 @@ internal class WebCards(
             if (!needsLogic(file) || !file.isNull("script") && file.optString("script").isNotBlank())
               throw FeedException("CONFLICT","卡片已连接或无需连接")
             file.put("script",script)
+            failures.remove(id)
             p.optJSONArray("unmet")?.let { extra ->
               val missing = file.getJSONArray("unmet")
               repeat(extra.length()) { i ->
@@ -583,7 +653,8 @@ internal class WebCards(
             val values = JSONObject(doc.getJSONObject("initial").toString())
             old?.optJSONObject("state")?.let { state -> state.keys().forEach { values.put(it,state.get(it)) } }
             row.put("card",doc).put("state",values)
-
+            // What was asked for, so behavior can be written later without asking again.
+            if (author != null) row.put("asked",p.optString("asked"))
           }
           else -> throw FeedException("UNKNOWN_METHOD","不支持此操作")
         }
@@ -604,7 +675,11 @@ internal class WebCards(
           difference(original?.optJSONObject("review"),row.optJSONObject("review"),"layout","text") +
           difference(original?.optJSONObject("card"),row.optJSONObject("card"),"actions","needs","regions","script","presentation")
         repository.commitWeb(row,FeedOperation.DRAFT,origin)
-        if (author != null) progress[id]?.put("revision",row.getString("revision"))
+        failures.remove(id)
+        if (author != null) {
+          progress[id]?.put("revision",row.getString("revision"))
+          drafts[id]?.revision = row.getString("revision")
+        }
         JSONObject().put("id",id).put("revision",row.getString("revision")).put("placement",row.getString("placement"))
           .put("status","submitted").put("changed",JSONArray(changedFields)).put("unmet",row.getJSONObject("card").getJSONArray("unmet"))
       }
@@ -616,6 +691,11 @@ internal class WebCards(
   companion object {
     /** Saved, and waiting for its page to show. */
     const val SUBMITTED = "submitted"
+    /** The page is there and has operations nothing performs yet. */
+    const val WAITING = "waiting"
+    /** The page is loading the behavior the card already has. */
+    const val CONNECTING = "connecting"
+    const val UNATTACHED = "操作还没有连接，请重试"
     val RUNTIME = listOf("pending","deadlines","completed","lastEvent","shareDecision")
     private fun missing(): Nothing = throw FeedException("NOT_FOUND","找不到卡片")
     fun needsLogic(doc: JSONObject) = !doc.isNull("script") && doc.optString("script").isNotBlank() || doc.getJSONObject("actions").let { actions ->

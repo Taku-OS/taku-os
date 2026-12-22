@@ -38,10 +38,17 @@ import org.agentos.agent.home.feed.CardSize
 import org.agentos.agent.home.feed.WebPreview
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.feed.FeedCard
+import org.agentos.agent.home.feed.LiveStatus
+import org.agentos.agent.home.feed.WebCards
+import org.agentos.agent.home.feed.WebCards.Companion.CONNECTING
+import org.agentos.agent.home.feed.WebCards.Companion.WAITING
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
 import org.json.JSONObject
 
 @Composable
-internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: Modifier) {
+private fun CommittedCard(card: FeedCard, controller: HomeController, modifier: Modifier) {
   val colors = TakuTheme.colors
   val doc = card.json.getJSONObject("document")
   val size = CardSize.of(doc)
@@ -67,7 +74,146 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, modifier: M
   }
 }
 
+/**
+ * A web card's place. The committed card, or its title while there is none yet, and in front of it what an author is
+ * writing, for as long as [LiveStatus.preview] says there is something. [inset] is the frame's padding, which the
+ * draft covers because it brings its own.
+ */
+@Composable
+internal fun WebCardItem(card: FeedCard, controller: HomeController, live: LiveStatus?, inset: Dp) {
+  val preview = live?.preview == true
+  // The draft's own height, once it has painted.
+  var height by remember(card.id, preview) { mutableStateOf<Int?>(null) }
+  var drawn by remember(card.id, preview) { mutableStateOf(false) }
+  val tile = card.span != org.agentos.agent.home.feed.CardSpan.FULL
+  Box(Modifier.fillMaxWidth().then(if (tile) Modifier.fillMaxSize() else Modifier.heightIn(min=(height ?: 0).dp - inset*2))) {
+    if (card.json.has("document")) CommittedCard(card,controller,Modifier)
+    else BasicText(card.summary,style=TakuTheme.type.headingLg,modifier=Modifier.heightIn(min=72.dp).padding(if (inset == 0.dp) TakuSpacing.md else 0.dp))
+    if (preview) key(card.id) {
+      val context = LocalContext.current
+      val view = remember(context) { WebDraftView(context,card.id,controller.repo.web,{ drawn = true }) { height = fitting(it) } }
+      AndroidView(factory = { view }, onRelease = { it.stop() }, modifier = Modifier.matchParentSize().layout { measurable, room ->
+        val more = inset.roundToPx()*2
+        val placed = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(room.maxWidth+more,room.maxHeight+more))
+        // Beside the card, where the frame clips it, until there is a picture: the committed card stays visible and
+        // takes presses until then. Even a transparent surface in front would hide the one behind it.
+        layout(room.maxWidth,room.maxHeight) { placed.place(if (drawn) -more/2 else ASIDE,-more/2) }
+      })
+    }
+  }
+}
+
 private fun fitting(content: Int) = content.coerceIn(40,720)
+
+private const val ASIDE = 10_000
+
+/** How long a page may take to connect the behavior a card already has. Measured mounts take under a second. */
+private const val CONNECT_MS = 5_000L
+
+/**
+ * What an author is writing, painted as it arrives in a page of its own. It is only a picture: no touch is sent to it,
+ * it has no way to ask Home for anything but its height, and nothing it shows is stored.
+ */
+private class WebDraftView(context: Context, private val id: String, private val store: WebCards,
+    private val onDrawn: () -> Unit, private val onHeight: (Int) -> Unit) :
+    android.widget.FrameLayout(context), SurfaceHolder.Callback, ServiceConnection {
+  private val surface = SurfaceView(context).apply {
+    setZOrderMediaOverlay(true)
+  }
+  private var remote: Messenger? = null
+  private var incoming: Messenger? = null
+  private var bound = false
+  private var made = false
+  private var round = 0
+  private var read = 0
+  private val feed = object : Runnable {
+    override fun run() {
+      if (remote == null) return
+      store.draft(id)?.after(round,read)?.let { next ->
+        round = next.getInt("round")
+        read = next.getInt("from")+next.getString("text").length
+        send(MESSAGE,next)
+      }
+      postDelayed(this,FEED_MS)
+    }
+  }
+
+  init {
+    surface.holder.addCallback(this)
+    addView(surface,LayoutParams(-1,-1))
+    // What is behind it must not be pressed through it.
+    isClickable = true
+  }
+
+  override fun surfaceCreated(holder: SurfaceHolder) {
+    made = true
+    if (!WebPreview.trusted(context)) return
+    bound = runCatching { context.bindService(Intent().setClassName(WebPreview.PACKAGE,"${WebPreview.PACKAGE}.CardService"),this,Context.BIND_AUTO_CREATE) }.getOrDefault(false)
+  }
+  override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { send(RESIZE) }
+  override fun surfaceDestroyed(holder: SurfaceHolder) = stop()
+
+  fun stop() {
+    removeCallbacks(feed)
+    send(CLOSE)
+    remote = null
+    incoming = null
+    made = false
+    if (bound) context.unbindService(this)
+    bound = false
+    round = 0
+    read = 0
+  }
+
+  override fun onServiceDisconnected(name: ComponentName) = stop()
+  override fun onServiceConnected(name: ComponentName, service: IBinder) {
+    if (!bound || !made) return
+    val uid = context.packageManager.getApplicationInfo(WebPreview.PACKAGE,0).uid
+    val endpoint = Messenger(service)
+    remote = endpoint
+    incoming = Messenger(Handler(Looper.getMainLooper()) { m ->
+      if (remote === endpoint && m.sendingUid == uid) runCatching {
+        when (m.what) {
+          MOUNT -> surface.setChildSurfacePackage(m.data.getParcelable("surface",SurfaceControlViewHost.SurfacePackage::class.java)!!)
+          MESSAGE -> receive(JSONObject(m.data.getString("json")!!))
+          else -> stop()
+        }
+      }.onFailure { stop() }
+      true
+    })
+    send(MOUNT,JSONObject().put("draft",true).put("size",CardSize.LARGE.wire))
+  }
+
+  private fun receive(message: JSONObject) {
+    when (message.getString("event")) {
+      "ready" -> post(feed)
+      "size" -> onHeight(message.getInt("height"))
+      "chosen" -> store.sized(id,message.getString("size"))
+      "drawn" -> {
+        onDrawn()
+        android.util.Log.i("TakuLiveCards","draft $id painted")
+      }
+    }
+  }
+
+  private fun send(kind: Int, json: JSONObject? = null) {
+    val to = remote ?: return
+    val message = Message.obtain().apply {
+      what = kind
+      arg1 = surface.width
+      arg2 = surface.height
+      replyTo = incoming
+      if (kind == MOUNT) {
+        data.putBinder("token",surface.hostToken)
+        data.putInt("display",surface.display.displayId)
+      }
+      if (json != null) data.putString("json",json.toString())
+    }
+    runCatching { to.send(message) }
+  }
+
+  private companion object { const val FEED_MS = 50L }
+}
 
 /** Native chrome and permissions remain outside the permissionless surface. */
 private class WebCardView(context: Context, val card: FeedCard, private val controller: HomeController, canvas: Int, ink: Int,
@@ -82,6 +228,8 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
   private val gateway = AgentGateway(context.contentResolver)
   private val surface = SurfaceView(context).apply {
     isFocusableInTouchMode = true
+    // An empty surface is black. The card's own colour shows until its page does.
+    alpha = 0f
     filterTouchesWhenObscured = true
     // Home owns hit testing, including cancellation when the pager takes a drag.
     setOnTouchListener { view, event ->
@@ -172,6 +320,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
 
   private fun ready() {
     if (connection != null) return
+    surface.alpha = 1f
     connection = store.mount(card.id,revision) { event ->
       post {
         if (visible && connection != null) when (event.optString("event")) {
@@ -179,19 +328,32 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
           "drain" -> drain()
           "reschedule" -> if (attached) schedule()
           "refreshRegions" -> { regions.clear(); send(MESSAGE,event) }
-          "failure" -> fail(event.getString("reason"))
+          "attach" -> {
+            behaves = true
+            status(CONNECTING,"可以先按，连接后执行")
+            send(MESSAGE,event)
+            expectAttached()
+          }
           else -> send(MESSAGE,event)
         }
       }
     }
     subscribe()
     if (needsLogic) {
-      status("attaching","正在连接操作 · 可以先按")
-      if (document.isNull("script")) {
-        val file = store.get(card.id)?.getJSONObject("card")
-        if (file != null && !file.isNull("script")) send(MESSAGE,JSONObject().put("event","attach").put("script",file.getString("script")))
+      val script = store.get(card.id)?.getJSONObject("card")?.takeIf { !it.isNull("script") }?.getString("script")
+      behaves = script != null
+      status(if (behaves) CONNECTING else WAITING,"可以先按，连接后执行")
+      if (script != null) {
+        if (document.isNull("script")) send(MESSAGE,JSONObject().put("event","attach").put("script",script))
+        expectAttached()
       }
     }
+  }
+
+  /** The card has behavior. False while its operations still have nothing that performs them. */
+  private var behaves = false
+  private fun expectAttached() {
+    clock.postDelayed({ if (!attached) fail("操作没有响应，请重新打开卡片") },CONNECT_MS)
   }
 
   // Keep input, state RPCs and dependent presses in port order off the UI thread.
@@ -341,6 +503,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
   }
 
   fun stop() {
+    surface.alpha = 0f
     // Surface destruction also runs during child traversal. Never remove siblings in that stack.
     regions.release()
     connection?.close()
@@ -445,7 +608,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
             runCatching { store.action(card.id,JSONObject().put("actionId",message.getString("name")),revision) }
               .onFailure { post { if (endpoint === remote) fail("操作执行失败") } }
           }
-          if (!attached && message.getString("name") in expected) status("attaching","已记住操作 · 正在连接")
+          if (!attached && message.getString("name") in expected) status(if (behaves) CONNECTING else WAITING,"已记住操作，连接后执行")
         }
       }
       "attached" -> {
@@ -581,13 +744,13 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     val phase = when {
       labels.size < sources.length() -> "reading"
       labels.keys.any { ledger.getJSONObject(it).optString("status") !in setOf("ok","stale") } -> "unavailable"
-      needsLogic && !attached -> "attaching"
+      needsLogic && !attached -> if (behaves) CONNECTING else WAITING
       else -> "ready"
     }
     val prefix = when (phase) {
       "reading" -> "正在读取"
       "unavailable" -> "部分数据不可用"
-      "attaching" -> "正在连接操作"
+      CONNECTING, WAITING -> "可以先按，连接后执行"
       else -> "可用"
     }
     status(phase, prefix + " · " + labels.values.joinToString("  ").ifBlank { "本地卡片" })

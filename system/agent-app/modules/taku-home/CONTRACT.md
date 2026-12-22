@@ -551,7 +551,8 @@ off the main thread.
 `false` hides the web rows, invalidates pending publication and selects the original
 card writer. Neither operation migrates, republishes or edits a legacy card.
 Use the original renderer for existing native cards. Build the isolated ordinary-UID
-renderer with `bash system/card-renderer/build.sh` before assembling Home. Keep
+renderer with `bash system/card-renderer/build.sh` (`--components` includes the pinned
+component library) before assembling Home. Keep
 its development keystore across upgrades. Home checks the signer and fails closed
 if the pin is missing. See [the plan and implementation record](docs/WEB-CARDS-PLAN.md).
 
@@ -577,8 +578,36 @@ card_states in FeedStore. The Agent can read them with feed/get.
 
 The preinstalled **taku-open-access** home reference lists source permissions,
 arguments, errors, control operations and limitations. Exercise the renderer
-on a dedicated emulator with `scripts/verify-web-cards.py --serial emulator-PORT
---output /tmp/card-check`. Review screenshots as well as status and geometry.
+on a dedicated emulator with `ANDROID_SERIAL=emulator-PORT npm run check:web-cards-device`.
+Review screenshots as well as status and geometry.
+
+### How a web card is written
+
+The committed card only moves forward. Work in progress is shown live and is unmistakably
+work in progress (owner's decision of 2026-12-22).
+
+- One author writes the layout, by default GPT-OSS on Cerebras. `feed/layoutAuthors` is configuration.
+  With more than one route the first round is a race, and later rounds belong to the first route.
+- A route that is not `structured` streams `<style>`, `<main data-size>` and then one
+  `<script type="application/json">` with the rest. Structured routes and Agents use one JSON object.
+- A refused layout goes back to its author with every refusal so far, up to three rounds. A refusal
+  has `message`, `expected` (the accepted form) and `fragment` (the offending part). A correction
+  that drops a control, source or action without an `unmet` entry is refused too. In the last round
+  it is admitted and Home adds the `unmet` entry.
+- The draft is painted by a renderer page with no way to act: it gets a cleaned copy of the HTML, no
+  scripts, no data and no touches. Readings are blank. It is held in memory and never stored.
+- Attaching behavior has one deadline of 20 s, for model calls, checks and one correction together.
+- What is going on is asked of the running job (`CardRun`), never of a stored phase. When a job ends in
+  any way, including a restart of Home, nothing says it is working. A card whose operations have no
+  handler is reported as failed with `canRetry` until `feed/retry` connects it. Presses made before
+  that are queued for the committed card.
+
+`feed/get` returns `run` (`{step: writing|repairing|attaching, message, elapsedMs}` or null),
+`preview` (`{committed:false, size, text}`, what the author has written so far, or null), `failure`
+and `canRetry` beside the committed card. `feed/retry {id}` does what Retry in the capsule and in the
+card menu does: it connects a card that is there without behavior, or repeats the last failed request.
+It refuses with `BUSY` while a job runs and with `NOTHING_TO_RETRY` when nothing failed. The last
+request is remembered in memory, except the one a card was written for, which is kept as `asked`.
 
 ## Live cards: skeletons, hydration and state
 

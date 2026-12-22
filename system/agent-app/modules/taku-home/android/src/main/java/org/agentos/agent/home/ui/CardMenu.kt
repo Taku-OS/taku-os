@@ -89,13 +89,14 @@ fun CardMenu(target: MenuTarget, controller: HomeController, scrim: Float, scree
       CardAction.Discard -> { { controller.closeMenu(); shaping.discard(card.id) } }
       CardAction.Undo -> { { controller.closeMenu(); shaping.undo(card.id) } }
       CardAction.Finalise -> { { controller.closeMenu(); shaping.finalize(card.id) } }
+      CardAction.Retry -> { { controller.closeMenu(); shaping.retry(card.id) } }
       CardAction.Change -> { { controller.closeMenu(); shaping.change(card.id) } }
       CardAction.MoveToPage -> { { controller.closeMenu(); shaping.place(card.id, CardPlacement.PAGE) } }
       CardAction.MoveToFeed -> { { controller.closeMenu(); shaping.place(card.id, CardPlacement.FEED) } }
     }
     val style = when {
       lead || action == CardAction.Discard -> ButtonStyle.Frosted
-      action == CardAction.Finalise -> ButtonStyle.Primary
+      action == CardAction.Finalise || action == CardAction.Retry -> ButtonStyle.Primary
       else -> ButtonStyle.Glass
     }
     return MenuAction(words.action(action), run, style, icon = TakuIcons.Sparkle.takeIf { action == CardAction.Finalise || action == CardAction.AskTaku })

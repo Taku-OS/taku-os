@@ -6,7 +6,9 @@ import org.agentos.agent.home.feed.LiveStatus
 internal enum class CardPhase { Writing, Draft, Finalising, Finalised, Failed, Consent, Unavailable, Blocked }
 
 /** One line of status: the phase and the card's title, with the [reason] when something came to nothing. */
-internal data class CardStatusLine(val cardId: String, val phase: CardPhase, val title: String, val draft: Boolean, val reason: String? = null) {
+internal data class CardStatusLine(val cardId: String, val phase: CardPhase, val title: String, val draft: Boolean, val reason: String? = null,
+  /** What the work is about, and since when it has been going on (elapsed real time). */
+  val note: String? = null, val since: Long? = null, val hasFormal: Boolean = true) {
   /** The AI is at work on the card. */
   val busy get() = phase == CardPhase.Writing || phase == CardPhase.Finalising
 }
@@ -44,6 +46,12 @@ internal object CardStatus {
   const val FINALISED_MS = 2_000L
   /** How long a failure is said before the capsule goes back to what the card is. */
   const val FAILED_MS = 6_000L
+  /** The same with a retry in the capsule: long enough to read it and reach for it. The card's menu keeps the retry. */
+  const val RETRY_MS = 30_000L
+  /** A wait this long says how long it has been. */
+  const val PATIENCE_MS = 3_000L
+
+  fun failedMs(status: LiveStatus?) = if (status?.retry == true) RETRY_MS else FAILED_MS
 
   fun phase(id: String, status: LiveStatus?, memory: CardStatusMemory): CardPhase? = when {
     status == null -> null
@@ -52,6 +60,8 @@ internal object CardStatus {
     status.sourcePhase == "unavailable" -> CardPhase.Unavailable
     status.writing -> CardPhase.Writing
     status.finalizing -> CardPhase.Finalising
+    // Its operations do nothing until a retry, so this is not said once and forgotten.
+    status.unattached -> CardPhase.Failed
     memory.failed == id && status.failure != null -> CardPhase.Failed
     memory.finalised == id && !status.draft -> CardPhase.Finalised
     status.draft -> CardPhase.Draft
@@ -73,7 +83,8 @@ internal object CardStatus {
     val id = subject ?: return null
     val status = live[id] ?: return null
     val phase = phase(id, status, memory) ?: return null
-    return CardStatusLine(id, phase, title(id), status.draft, status.failure.takeIf { phase == CardPhase.Failed })
+    return CardStatusLine(id, phase, title(id), status.draft || status.unattached, status.failure.takeIf { phase == CardPhase.Failed },
+      status.note, status.since, status.hasFormal)
   }
 
   /** The pager pages whose card is a draft: drawn as rings in the page indicator. [pageCards] is the card id of each page, or null. */

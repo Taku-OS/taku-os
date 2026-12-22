@@ -764,21 +764,53 @@ Open for the owner: whether CI may fetch the archive from a private release by h
 
 ### Fourth review
 
-1. Row grouping: left as is until the owner decides the rule conflict. See stage C.
-2. Race: a layout with `unmet` now waits for the other author.
-3. `pay` is gone from the schema, the prompt and validation.
-4. Prompt changes are measured above. Prompt text was tuned on the tuning half only.
-5. `base-unsized.css` stays. Stamping old rows would change how the owner's cards look, which he ruled out.
-6. The token gate runs only where the library copy exists, because that copy is not in the repo. The shipped CSS is now covered everywhere by the hash lock. `typography.css` is compiled into that CSS and not compared with our text tokens.
-7. Exerciser: no heuristics were added. Components answer through `text` and `problem`, with no case for any of them.
-8. `CONTRACT.md` is updated.
+1. Rows are filled by the library's rule. `rows()` is a port of `mobileRows.ts`, tested against its cases. Native half cards and component cards are never stretched.
+2. A layout with `unmet` waits for the other author. With the single default author there is no race to wait for.
+3. `pay` is gone. `send` stays because it opens a real confirmation. `CAPABILITIES` is the only list of capabilities.
+4. Rule sentences were measured on the tuning half, two runs each. First-try admission was 30 of 48 with them and 43 of 48 without, so they are gone. Design rules in the behavior prompt changed nothing (26 of 31 worked either way), so they are gone too. A sealed set of 36 requests exists and has not been run. A run costs about $3.
+5. The unsized branch and `base-unsized.css` stay. Without them all three old test cards changed visibly. 60 removed cards have that format and none of the visible ones.
+6. The token check is pinned by hash, fails clearly, covers `typography.css` and prints what it does not compare and why.
+7. The exerciser checks invariants only.
+8. This document, `CONTRACT.md` and the agent reference match the code. `feed/skeleton` belongs to native live cards and stays. `need.mode`, `need.field` and `present()` stay because 17 removed cards need them to be restored.
 
-Minor: the capability list still stands in three places, and the `skeleton` status names and the `.65` opacity remain. Stage B cautions: the element's text is its data, so the gate sees it and a changed value changes the review. The element is defined in bootstrap.js, library defaults are only a blanked fallback for artwork, and sources and system actions are still drawn once, by Home. The catalog comes from our own generator, because the library's lists fields a component never reads.
+Cautions. The element is not form-associated, because no offered component holds input. A missing field is refused at admission. Catalog sizes and `largeFallback` come from the library's own catalog. There are no gate cases for single components.
+
+### Single-author repair
+
+One author repairs its own file for up to three rounds. Every refusal names the requirement, the offending part and the accepted form. On the tuning half 23 of 24 requests were admitted, 21 at the first try. The comparison with the race on the sealed set has not been run, so whether it is better than the race is open.
+
+### Attaching: one deadline and an honest state
+
+The owner saw a card say 正在连接操作 for minutes. The page set that phase whenever a card needed behavior, whether or not a job existed, and nothing ended it. Now the state comes from the job (`CardRun`), so it ends with it.
+
+- Deadline: 20 s for the whole step. 217 recorded attaches took 4.7 s in the middle, 9.9 s at p90, 15.5 s at p99 and 19.2 s at most.
+- A page that has behavior and does not connect it within 5 s says so.
+- Unit tests kill the job, start a new repository on the same store, and let the models hang. On emulator-5586 Home was force-stopped while attaching. After the restart the card said it was not connected, and Retry in the capsule connected it.
+
+### Work in progress is shown
+
+**Decision of the owner, 2026-12-22. It replaces "the screen only moves forward: nothing that has not passed admission is shown".** The committed card only moves forward. Work in progress is shown live and is unmistakably work in progress.
+
+- The author writes the HTML first. The browser's parser reads the stream in an inert document, and the page shows a cleaned copy. The first version let the parser write into the page itself, and a `<meta http-equiv=refresh>` took effect before it could be removed.
+- The last draft stays until the next one has something to show, and until the committed page is there. If every round fails the committed card is back.
+- Aurora, capsule and elapsed time (from 3 s) come from the job. The aurora was missing on web cards during an edit because nothing published that a request had started.
+- An author that cannot be reached ends the request after one long wait instead of four.
+
+Measured on emulator-5586 with real models on 22 December:
+
+| | |
+|---|---|
+| HTML first instead of JSON, tuning half | 23 of 24 admitted, 20 at the first try (JSON: 23 and 21) |
+| Request to painted draft, 6 cards | 0.71 to 1.39 s, and 3.35 s when the model paused |
+| First text to end of the layout reply | mostly 0.1 to 0.3 s |
+| While behavior is written | the card's content stands still for that call, 2 to 10 s. Capsule and aurora move. |
+
+GPT-OSS on Cerebras sends nearly the whole layout at once, after 0.5 to 1.4 s of thinking. Streaming therefore gains little within a layout. What people see sooner is each repair round.
 
 ### Stage C · report only
 
 - Rail and pinning: Home has no rail. Ten components that pass are pills and would become usable with one. Pinning needs every card to name its pill, which HTML cards cannot do.
-- Row composition: `rows()` groups neighbours of one size and leaves gaps. The hand-off's `mobileRows` completes rows by moving cards and re-rendering at another size. A component can do that where its family has the size. An HTML card would need a second layout from the author.
+- Row composition: ported in the fourth review. An HTML card is redrawn at the size its row needs from the same document. A component keeps its one size.
 - BotLoading and GlassSweep instead of the capsule's states: BotLoading is a React view, so using it natively means either a renderer page while waiting or a native port, and the second is a re-implementation the hand-off rules out.
 - Press and number motion: components bring their own. HTML cards keep the pressed opacity.
 - Native boundary: Home keeps the frame, sources, consent and system actions. The library draws only inside the card.

@@ -55,7 +55,7 @@ public final class CardService extends Service {
                 }
                 return true;
             }
-            if ((m.what == MOUNT || m.what == PREVIEW || m.what == LOCAL_ACTION) && page == null && pages.size() < 5) {
+            if ((m.what == MOUNT || m.what == PREVIEW || m.what == LOCAL_ACTION) && page == null && pages.size() < 7) {
                 page = new Page(m.replyTo);
                 pages.put(key,page);
                 key.linkToDeath(page,0);
@@ -125,8 +125,10 @@ public final class CardService extends Service {
             // A card saved before sizes keeps the page it was made for: its own stylesheet and the system fonts.
             boolean sized = size.matches("large|medium|small");
             // Its stylesheet carries the library's token names; the element copies the rest into its shadow root.
-            boolean component = sized && doc.optString("html").contains("<taku-component");
-            String html = "<!doctype html><html data-taku-theme=light"+(sized ? " data-theme=light data-size="+size+(component ? " data-component" : "") : "")+"><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
+            // A draft may turn out to hold one, and always covers the whole card.
+            boolean draft = doc.optBoolean("draft");
+            boolean component = sized && (draft || doc.optString("html").contains("<taku-component"));
+            String html = "<!doctype html><html data-taku-theme=light"+(sized ? " data-theme=light data-size="+size+(component ? " data-component" : "")+(draft ? " data-draft" : "") : "")+"><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
                 "<link rel=stylesheet href=/tokens.css>"+(sized ? "<link rel=stylesheet href=/fonts.css>"+(component ? "<link rel=stylesheet href=/components.css>" : "")+"<link rel=stylesheet href=/base.css>" : "<link rel=stylesheet href=/base-unsized.css>")+"<link rel=stylesheet href=/card.css>"+
                 "<body><main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>";
             Map<String,String> headers = Map.of("Content-Security-Policy",csp,"Cache-Control","no-store",
@@ -231,7 +233,7 @@ public final class CardService extends Service {
                                 android.util.Log.i("CardSurface",event+" createMs="+(constructed-created)+
                                     " loadMs="+(loaded-constructed)+" bootstrapMs="+(now-loaded));
                             }
-                            if (host != null && ("ready".equals(event) || "frame".equals(event) || "attached".equals(event))) {
+                            if (host != null && ("ready".equals(event) || "frame".equals(event) || "attached".equals(event) || "drawn".equals(event))) {
                                 view.postVisualStateCallback(now,new WebView.VisualStateCallback() {
                                     @Override public void onComplete(long ignored) {
                                         if (!closed) reply(client,MESSAGE,body);

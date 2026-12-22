@@ -79,6 +79,7 @@ class HomeFeedProvider : ContentProvider() {
           p.optString("prompt"), p.optString("id").takeIf(String::isNotEmpty)?.also { id(p) }, placement(p, required = false),
           (p.opt("selected") as? String)?.takeIf(String::isNotBlank), ORIGIN,
         )
+        "feed/retry" -> LiveCards.get(ctx).retry(id(p), ORIGIN)
         "feed/undo" -> LiveCards.get(ctx).undo(id(p), ORIGIN)
         "feed/discard" -> LiveCards.get(ctx).discard(id(p), ORIGIN)
         "feed/finalize" -> if (p.has("card")) LiveCards.get(ctx).attach(id(p),

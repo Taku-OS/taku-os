@@ -103,4 +103,24 @@ class CardStatusTest {
     assertEquals(setOf(2, 4), CardStatus.draftPages(listOf(null, null, "draft", "formal", "rewriting", "directory-panel"), live))
     assertEquals(emptySet<Int>(), CardStatus.draftPages(emptyList(), live))
   }
+
+  @Test fun aCardWithoutItsOperationsSaysSoUntilRetried() {
+    val stuck = mapOf("a" to formal.copy(failure = "not connected", retry = true, unattached = true))
+    val memory = CardStatusMemory().observe(stuck).copy(failed = null)
+    val said = line("a", stuck, memory)!!
+    assertEquals(CardPhase.Failed, said.phase)
+    assertEquals("not connected", said.reason)
+    assertEquals(CardWords.zh.notFinalised, CardWords.zh.phase(said))
+    assertEquals(CardStatus.RETRY_MS, CardStatus.failedMs(stuck["a"]))
+    assertEquals(CardStatus.FAILED_MS, CardStatus.failedMs(formal))
+  }
+
+  @Test fun workSaysWhatItIsAboutAndSinceWhen() {
+    val repairing = mapOf("a" to formal.copy(writing = true, note = "第 2 轮修正：按钮缺少操作", since = 5L))
+    val said = line("a", repairing, CardStatusMemory().observe(repairing))!!
+    assertTrue(said.busy)
+    assertEquals("第 2 轮修正：按钮缺少操作", CardWords.zh.phase(said))
+    assertEquals(5L, said.since)
+    assertEquals("12 秒", CardWords.zh.elapsed(12))
+  }
 }

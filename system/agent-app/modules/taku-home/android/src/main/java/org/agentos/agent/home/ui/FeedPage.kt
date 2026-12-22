@@ -234,7 +234,8 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
     seen = finalised
   }
   val words = rememberCardWords()
-  val web = card.sourceId == "web" && card.json.has("document")
+  // Written as a web card, or about to be one.
+  val web = card.sourceId == "web" && card.json.has("document") || org.agentos.agent.home.feed.FeedRepository.get(LocalContext.current).web.let { card.id in it }
   val status = when {
     web -> null
     live?.writing == true -> words.writing
@@ -246,6 +247,7 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
   }
   val context = LocalContext.current
   val sizing = cardSizing(card, reported, squareHalf = true)
+  val inset = if (card.json.optJSONObject("document")?.let(org.agentos.agent.home.feed.WebCards::ownsPadding) == true) 0.dp else cardPadding(card.surface)
   CardFrame(card, controller.pool, backdrop, if (status == null && !web || web && card.span != CardSpan.FULL) sizing else Modifier.fillMaxWidth(), modifier, layer, leaving,
     status = status, bodyHeight = (reported ?: ESTIMATE).dp,
     onPlaced = { controller.place(card.id, it) },
@@ -259,9 +261,9 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
       controller.openMenu(card.id)
     },
     live = live, attention = Attention.on(live, focused = controller.shaping.focus == card.id),
-    solid = web && card.json.optJSONObject("document")?.has("size") == true,
-    inset = if (web && org.agentos.agent.home.feed.WebCards.ownsPadding(card.json.getJSONObject("document"))) 0.dp else cardPadding(card.surface),
-    content = if (web) ({ WebCardItem(card,controller,Modifier) }) else null)
+    solid = web && card.json.optJSONObject("document")?.has("size") != false,
+    inset = inset,
+    content = if (web) ({ WebCardItem(card,controller,live,inset) }) else null)
 }
 
 /** The card's frame height: control 64, half square (feed) or the reported body plus padding. */

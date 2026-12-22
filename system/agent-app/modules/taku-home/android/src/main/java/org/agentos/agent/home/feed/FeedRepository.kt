@@ -259,12 +259,19 @@ class FeedRepository internal constructor(
     val id = p.optString("id")
     if (method in setOf("feed/webMode","feed/write","feed/review"))
       return web.call(method,p,origin=origin)
-    if (method in setOf("feed/panel","feed/draft","feed/pin","feed/unpin") || id !in web) return null
+    if (method in setOf("feed/panel","feed/draft","feed/retry","feed/pin","feed/unpin") || id !in web) return null
     return when (method) {
       "feed/place" -> livePlace(id,CardPlacement.entries.single { it.wire == p.getString("placement") },origin,p.optString("base",""))
       "feed/remove" -> remove(id,origin,p.optString("base",""))
       "feed/restore" -> restore(id,origin,p.optString("base",""))
-      "feed/undo" -> liveUndo(id,origin,p.optString("base",""))
+      "feed/undo" -> {
+        checkBase(id,p.optString("base",""))
+        // Nothing of a run is committed until it attaches: undoing it is stopping it.
+        val uncommitted = web.run(id) != null && web.draft(id)?.let { it.revision == null } == true
+        web.cancel(id)
+        if (uncommitted) JSONObject().put("id",id).put("revision",web.get(id)?.optString("revision")).put("status","applied")
+        else liveUndo(id,origin,p.optString("base",""))
+      }
       "feed/get" -> web.call(method,p,origin=origin).put("pinned",synchronized(lock) { id in preferences.pins })
       else -> web.call(method,p,origin=origin)
     }
@@ -362,6 +369,14 @@ class FeedRepository internal constructor(
     val wasVisible: Boolean
     synchronized(lock) {
       checkBase(id,base)
+      web.cancel(id)
+      // A new card nothing has been written for yet leaves nothing to keep.
+      if (id in web && live[id]?.stored == false) {
+        live.remove(id)
+        revision++
+        publish()
+        return JSONObject().put("id",id).put("removed",true).put("changed",true).put("animated",false)
+      }
       if (id in preferences.removed) return JSONObject().put("id", id).put("removed", true).put("changed", false)
       if (find(id) == null) notFound(id)
       wasVisible = computeState().cards.any { it.id == id }
@@ -549,6 +564,16 @@ class FeedRepository internal constructor(
     _changes.tryEmit(id)
     publish()
     return id
+  }
+
+  /** The size of a card still being written is known: it takes that much of a row. */
+  internal fun livePending(id: String, span: CardSpan) {
+    synchronized(lock) {
+      val card = live[id]?.takeIf { !it.stored } ?: return
+      live[id] = card.copy(pending = card.pending?.copy(span = span))
+      revision++
+    }
+    publish()
   }
 
   /** The live card [id], making one of a published or source card first: what it is now becomes its ready version. */
@@ -977,7 +1002,7 @@ class FeedRepository internal constructor(
       loading, sources.all { it.id in exhausted }, error, revision, buildMap {
         for (entry in visibleLive) {
           val row = entry.webRow
-          if (row == null) put(entry.id,entry.status) else web.status(row)?.let { put(entry.id,it) }
+          if (row == null) put(entry.id,if (entry.id in web) web.status(entry) else entry.status) else web.status(row)?.let { put(entry.id,it) }
         }
       }, pages)
   }

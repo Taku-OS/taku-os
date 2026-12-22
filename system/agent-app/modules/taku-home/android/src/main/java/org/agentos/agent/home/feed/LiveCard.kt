@@ -25,6 +25,16 @@ data class LiveStatus(
   val failure: String?,
   val selection: CardSelection?,
   val sourcePhase: String? = null,
+  /** What the work is about, in the words of whatever is doing it. */
+  val note: String? = null,
+  /** When the wait that is going on began, in elapsed real time. */
+  val since: Long? = null,
+  /** What an author is writing is shown in front of the card. */
+  val preview: Boolean = false,
+  /** What failed can be asked for again (`feed/retry`). */
+  val retry: Boolean = false,
+  /** The card is there and its operations do nothing until a retry. */
+  val unattached: Boolean = false,
 )
 
 /**

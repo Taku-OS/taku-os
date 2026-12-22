@@ -61,7 +61,8 @@ internal class CardMaterial(
 @Composable
 internal fun rememberCardMaterial(live: LiveStatus?): CardMaterial {
   val motion = ValueAnimator.areAnimatorsEnabled()
-  val draft = live?.draft == true
+  // Work in progress is in the draft material whatever it will be written as.
+  val draft = live?.draft == true || live?.preview == true
   val writing = live?.writing == true
   val glass = animateFloatAsState(if (draft) 1f else 0f, if (motion) TakuMotion.material() else snap(), label = "card material")
   val written = animateFloatAsState(if (writing) 1f else 0f, if (motion) tween(300) else snap(), label = "card writing")

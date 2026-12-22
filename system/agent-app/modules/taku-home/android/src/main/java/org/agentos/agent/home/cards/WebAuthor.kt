@@ -10,11 +10,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.agent.home.feed.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /** Model inputs are author instructions and source schemas. Never include observations, runtime state or screenshots. */
 internal class WebAuthor(
@@ -26,201 +26,284 @@ internal class WebAuthor(
   private val notify: (String,String) -> Unit,
 ) {
   init { web.onReceipt = notify }
-  private val jobs = ConcurrentHashMap<String, Job>()
-
-  @Synchronized fun request(prompt: String, target: String?, destination: CardPlacement?, origin: FeedOrigin = FeedOrigin.AGENT): JSONObject {
-    val id = target ?: "live."+UUID.randomUUID().toString().take(12)
-    val old = web.get(id)
-    if (target != null && old == null) throw FeedException("NOT_FOUND","没有这个卡片")
-    val base = old?.getString("revision")
-    val place = destination?.wire ?: old?.getString("placement") ?: "feed"
-    val started = android.os.SystemClock.elapsedRealtime()
-    val receipt = UUID.randomUUID().toString()
-    val result = JSONObject().put("id",id).put("requestId",receipt).put("status","accepted")
-      .put("created",old == null).put("placement",place)
-    if (old == null) web.begin(id,prompt,place)
-    web.progress(id,result)
-    val accepted = JSONObject(result.toString())
-    jobs.remove(id)?.cancel()
-    val job = scope.launch(start = CoroutineStart.LAZY) {
-      var published: String? = null
-      fun report(status: String, reason: String) {
-        val update = JSONObject(result.toString()).put("status",status).put("reason",reason)
-          .put("revision",published ?: base).put("unmet",web.get(id)?.optJSONObject("card")?.optJSONArray("unmet") ?: JSONArray())
-        web.progress(id,update)
-        if (update.getString("status") == status) notify(id,reason)
-      }
-      try {
-        val previous = old?.getJSONObject("card")?.let { JSONObject(it.toString()) }?.apply {
-          remove("script")
-          remove("behavior")
-          remove("unmet")
-        }
-        val input = if (previous == null) prompt else "$prompt\nEdit this author file. Preserve IDs and action names for existing behavior. Give a changed interaction a new action name.\n"+plain(previous.toString())
-        val instructions = instructions(web)
-        var last = FeedException("INVALID_CARD","没有可用的布局模型")
-        val calls = JSONArray()
-        result.put("modelCalls",calls)
-        suspend fun generate(model: CardModel,system: String,request: String,stage: String,stats: JSONObject = JSONObject()): String {
-          stats.put("stage",stage)
-          val start = android.os.SystemClock.elapsedRealtime()
-          try { return model.writeJson(system,request,stats) }
-          catch (cancel: CancellationException) { stats.put("cancelled",true); throw cancel }
-          finally {
-            stats.put("elapsedMs",android.os.SystemClock.elapsedRealtime()-start)
-            synchronized(calls) { calls.put(stats) }
-          }
-        }
-        val routes = layouts()
-        fun mutation(doc: JSONObject) = JSONObject().put("id",id).put("placement",place).put("base",base).put("card",doc)
-        // Each author repairs only its own files, so the evidence it reads is about something it wrote.
-        val histories = routes.associate { it.first to History() }
-        suspend fun attempt(name: String, model: CardModel, round: Int): Candidate? {
-          val history = histories.getValue(name)
-          val stats = JSONObject().put("model",name).put("round",round)
-          var file: JSONObject? = null
-          try {
-            val raw = generate(model,instructions,input+history.evidence(),"layout",stats)
-            val generated = android.os.SystemClock.elapsedRealtime()
-            val layout = try { document(raw) } catch (error: org.json.JSONException) {
-              throw FeedException("INVALID_CARD","回复不是有效的 JSON 对象","Return exactly one complete JSON object and nothing else.",raw.takeLast(300))
-            }
-            file = layout
-            if (!layout.isNull("script")) throw FeedException("INVALID_CARD","布局不能包含行为脚本",
-              "The layout has no script field. Behavior is written later: declare its actions with capability script.",layout.optString("script").take(600))
-            suspend fun review() = runInterruptible {
-              web.call("feed/review",mutation(layout),create=old==null,author=receipt,origin=origin)
-            }
-            // A tile too small for its content becomes the size that follows it.
-            val review = try { review() } catch (error: FeedException) {
-              if (error.code != "CARD_OVERFLOW") throw error
-              layout.put("size",CardSize.LARGE.wire)
-              review()
-            }
-            val lost = history.lost(layout,web)
-            if (lost.isNotEmpty()) {
-              stats.put("dropped",JSONArray(lost))
-              if (round < REPAIRS) throw FeedException("INVALID_CARD","修正时去掉了："+lost.joinToString("、"),
-                "A correction keeps every control, source and action of the file it corrects. Put it back, or add an unmet entry {request,reason} that says it is missing.",lost.joinToString())
-              // Out of rounds: the card is usable, so it is shown with what it lost said on it.
-              val said = JSONObject().put("request",lost.joinToString("、")).put("reason","修正卡片时去掉了："+lost.joinToString("、"))
-              layout.getJSONArray("unmet").put(said)
-              review.put("unmet",(review.optJSONArray("unmet") ?: JSONArray()).put(said))
-            }
-            return Candidate(name,layout,review,generated-started,android.os.SystemClock.elapsedRealtime()-generated)
-          } catch (cancel: CancellationException) { throw cancel }
-          catch (error: Exception) {
-            currentCoroutineContext().ensureActive()
-            val failure = error as? FeedException ?: FeedException("INVALID_CARD",
-              if (error is java.io.IOException) "布局模型请求失败，请检查网络或模型设置" else "布局文件格式有误，请检查字段与控件")
-            if (failure.code !in setOf("INVALID_CARD","NO_CHANGE")) throw failure
-            stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
-            // A failed connection says nothing about the file.
-            if (error !is java.io.IOException) history.reject(failure,file,stats.has("dropped"))
-            synchronized(histories) { last = failure }
-            return null
-          }
-        }
-        suspend fun race(): Candidate? = coroutineScope {
-          val replies = Channel<Candidate?>(routes.size)
-          val runners = routes.map { (name,model) -> launch { replies.trySend(attempt(name,model,0)) } }
-          // A layout that leaves part of the request unmet waits for the others and is used only if none does better.
-          var partial: Candidate? = null
-          repeat(runners.size) {
-            val reply = replies.receive() ?: return@repeat
-            if ((reply.review.optJSONArray("unmet")?.length() ?: 0) == 0) {
-              runners.forEach { it.cancel() }
-              return@coroutineScope reply
-            }
-            if (partial == null) partial = reply
-          }
-          partial
-        }
-        val winner = web.warmPreview().use {
-          var candidate = race()
-          var round = 0
-          while (candidate == null && round < REPAIRS) candidate = attempt(routes[0].first,routes[0].second,++round)
-          result.put("rounds",round)
-          candidate ?: throw last
-        }
-        result.put("behaviorMs",winner.review.opt("behaviorMs"))
-        result.put("winner",winner.name).put("layoutMs",winner.layoutMs).put("reviewMs",winner.reviewMs)
-        android.util.Log.i("TakuLiveCards","web "+receipt+" winner="+winner.name+" layoutMs="+winner.layoutMs+" reviewMs="+winner.reviewMs)
-        val doc = winner.file
-        suspend fun attach(write: () -> JSONObject): JSONObject {
-          val originalUnmet = doc.getJSONArray("unmet").toString()
-          var diagnosis = ""
-          repeat(2) { attempt ->
-            val modelInput = "$prompt\n"+plain(doc.toString())+diagnosis
-            var code: JSONObject? = null
-            for (model in heavy()) {
-              try {
-                val candidate = parse(generate(model,LOGIC,modelInput,"behavior"))
-                val script = candidate.getString("script")
-                require(script.isNotBlank() && script.length <= 48000)
-                code = candidate
-                break
-              } catch (cancel: CancellationException) { throw cancel }
-              catch (_: Exception) { ensureActive() }
-            }
-            val module = code ?: throw FeedException("ATTACH_FAILED","未能连接操作，请重试")
-            doc.put("script",module.getString("script"))
-            val unmet = JSONArray(originalUnmet)
-            module.optJSONArray("unmet")?.let { extra -> repeat(extra.length()) { unmet.put(extra.get(it)) } }
-            doc.put("unmet",unmet)
-            ensureActive()
-            try {
-              return write()
-            } catch (error: FeedException) {
-              if (attempt != 0 || error.code !in setOf("INVALID_CARD","CARD_OVERFLOW")) throw error
-              result.put("behaviorRetry",true)
-              diagnosis = "\nReview: "+said(error)+"\nCorrect the behavior module in this file."
-              ensureActive()
-            }
-          }
-          throw FeedException("ATTACH_FAILED","操作未通过验证")
-        }
-        ensureActive()
-        val applied = try {
-          web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin,admitted=winner.review)
-        } catch (e: FeedException) {
-          if (e.code != "REQUIRES_SCRIPT") throw e
-          attach { web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin) }
-        }
-        result.put("publishedMs",android.os.SystemClock.elapsedRealtime()-started).put("changed",applied.getJSONArray("changed"))
-        published = applied.getString("revision")
-        if (old == null || old.getString("placement") != place) web.reveal(id)
-        if (doc.isNull("script") && WebCards.needsLogic(doc)) {
-          report("attaching","已显示布局，正在连接操作")
-          val attached = attach {
-            web.call("feed/write",JSONObject().put("id",id).put("base",published)
-              .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")),author=receipt,origin=origin)
-          }
-          result.put("behaviorMs",attached.opt("behaviorMs"))
-        }
-        result.put("submittedMs",android.os.SystemClock.elapsedRealtime()-started)
-        val unmet = web.get(id)!!.getJSONObject("card").getJSONArray("unmet")
-        report("submitted",if (unmet.length() > 0) "未能满足：$unmet" else "已提交显示，等待卡片确认")
-      } catch (cancel: CancellationException) { throw cancel }
-      catch (failure: Exception) {
-        val reason = (failure as? FeedException)?.message ?: "生成内容无法验证，请重试"
-        published?.let { web.signal(id,it,JSONObject().put("event","failure").put("reason",reason)) }
-        report(if ((failure as? FeedException)?.code == "NO_CHANGE") "unchanged" else "failed",reason)
-        if (old == null && published == null) web.ended(id,reason)
-      }
-    }
-    jobs[id] = job
-    job.invokeOnCompletion { if (jobs.remove(id,job) && old == null && it is CancellationException) web.ended(id,null) }
-    job.start()
-    return accepted
+  /** What was asked of a card, to ask it again when it came to nothing. */
+  private class Asked(val prompt: String, val target: String?, val placement: String)
+  private val asked = object : LinkedHashMap<String,Asked>() {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Asked>) = size > 100
   }
 
-  private fun parse(text: String) = JSONObject(text)
+  @Synchronized fun request(prompt: String, target: String?, destination: CardPlacement?, origin: FeedOrigin = FeedOrigin.AGENT): JSONObject =
+    write(prompt,target ?: "live."+UUID.randomUUID().toString().take(12),target != null,destination?.wire,origin)
+
+  /** Asks again for what last came to nothing: only the behavior of a card that is there without it, else the whole request. */
+  @Synchronized fun retry(id: String, origin: FeedOrigin): JSONObject {
+    if (web.run(id) != null) throw FeedException("BUSY","还在进行，请稍候")
+    val row = web.get(id)
+    if (row != null && row.optBoolean("removed")) throw FeedException("CARD_REMOVED","请先恢复卡片")
+    if (row != null && web.unattached(row)) return Work(id,row,row.getString("placement"),row.optString("asked"),origin).run(null) { connect() }
+    val last = asked[id]?.takeIf { web.failure(id) != null || row == null } ?: throw FeedException("NOTHING_TO_RETRY","没有可以重试的内容")
+    return write(last.prompt,id,last.target != null,last.placement,origin)
+  }
+
+  private fun write(prompt: String, id: String, exists: Boolean, destination: String?, origin: FeedOrigin): JSONObject {
+    val old = web.get(id)
+    if (exists && old == null) throw FeedException("NOT_FOUND","没有这个卡片")
+    val place = destination ?: old?.getString("placement") ?: "feed"
+    asked[id] = Asked(prompt,id.takeIf { exists },place)
+    return Work(id,old,place,prompt,origin).run(CardDraft()) { layout() }
+  }
+
+  /** One job on one card, from the request to its receipt. */
+  private inner class Work(val id: String, val old: JSONObject?, val place: String, val prompt: String, val origin: FeedOrigin) {
+    private val base = old?.getString("revision")
+    private val started = android.os.SystemClock.elapsedRealtime()
+    private val receipt = UUID.randomUUID().toString()
+    private val run = CardRun(id)
+    private var draft: CardDraft? = null
+    private var published: String? = null
+    private val calls = JSONArray()
+    private val result = JSONObject().put("id",id).put("requestId",receipt).put("status","accepted")
+      .put("created",old == null).put("placement",place)
+
+    fun run(draft: CardDraft?, work: suspend Work.() -> Unit): JSONObject {
+      this.draft = draft
+      if (old == null) web.begin(id,prompt,place)
+      web.progress(id,result)
+      val accepted = JSONObject(result.toString())
+      result.put("modelCalls",calls)
+      var failure: String? = null
+      val job = scope.launch(start = CoroutineStart.LAZY) {
+        try { work() }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+          val reason = (error as? FeedException)?.message ?: "生成内容无法验证，请重试"
+          failure = reason
+          report(if ((error as? FeedException)?.code == "NO_CHANGE") "unchanged" else "failed",reason)
+          if (old == null && published == null) web.ended(id,reason)
+        }
+      }
+      run.job = job
+      web.start(run,draft)
+      // Whatever ends the job ends the run with it, so nothing can go on claiming that it works.
+      job.invokeOnCompletion { cause ->
+        web.finish(run,failure)
+        if (old == null && published == null && cause is CancellationException && web.run(id) == null) web.ended(id,null)
+      }
+      // A new card is watched from its first character.
+      if (old == null) web.reveal(id)
+      job.start()
+      return accepted
+    }
+
+    private fun report(status: String, reason: String) {
+      val update = JSONObject(result.toString()).put("status",status).put("reason",reason)
+        .put("revision",published ?: base).put("unmet",web.get(id)?.optJSONObject("card")?.optJSONArray("unmet") ?: JSONArray())
+      web.progress(id,update)
+      if (update.getString("status") == status) notify(id,reason)
+    }
+
+    private fun elapsed() = android.os.SystemClock.elapsedRealtime()-started
+
+    private suspend fun generate(stage: String, stats: JSONObject, call: suspend () -> String): String {
+      stats.put("stage",stage)
+      val start = android.os.SystemClock.elapsedRealtime()
+      try { return call() }
+      catch (cancel: CancellationException) { stats.put("cancelled",true); throw cancel }
+      finally {
+        stats.put("elapsedMs",android.os.SystemClock.elapsedRealtime()-start)
+        synchronized(calls) { calls.put(stats) }
+      }
+    }
+
+    private fun mutation(doc: JSONObject) = JSONObject().put("id",id).put("placement",place).put("base",base).put("asked",prompt).put("card",doc)
+
+    suspend fun layout() {
+      val routes = layouts()
+      var last = FeedException("INVALID_CARD","没有可用的布局模型")
+      var unreachable = false
+      val previous = old?.getJSONObject("card")?.let { JSONObject(it.toString()) }?.apply {
+        remove("script")
+        remove("behavior")
+        remove("unmet")
+      }
+      // Each author repairs only its own files, so the evidence it reads is about something it wrote.
+      val histories = routes.associate { it.first to History(it.second.streams) }
+      suspend fun attempt(name: String, model: CardModel, round: Int): Candidate? {
+        val history = histories.getValue(name)
+        val stats = JSONObject().put("model",name).put("round",round)
+        // One draft is on screen: the first author's. Another one's is shown when it is the one admitted.
+        val shown = draft?.takeIf { name == routes[0].first }
+        var file: JSONObject? = null
+        try {
+          val input = if (previous == null) prompt else "$prompt\nEdit this author file. Preserve IDs and action names for existing behavior. Give a changed interaction a new action name.\n"+
+            (if (model.streams) written(previous) else plain(previous.toString()))
+          val raw = generate("layout",stats) {
+            if (model.streams) {
+              shown?.restart()
+              model.stream(instructions(web,true),input+history.evidence(),stats) { shown?.append(it) }
+            } else model.writeJson(instructions(web),input+history.evidence(),stats)
+          }
+          val generated = android.os.SystemClock.elapsedRealtime()
+          val layout = try { document(raw) } catch (error: org.json.JSONException) {
+            throw FeedException("INVALID_CARD","回复不是有效的 JSON 对象",if (model.streams) FORM
+              else "Return exactly one complete JSON object and nothing else.",raw.takeLast(300))
+          }
+          file = layout
+          if (!model.streams) shown?.show(layout)
+          if (!layout.isNull("script")) throw FeedException("INVALID_CARD","布局不能包含行为脚本",
+            "The layout has no script field. Behavior is written later: declare its actions with capability script.",layout.optString("script").take(600))
+          suspend fun review() = runInterruptible {
+            web.call("feed/review",mutation(layout),create=old==null,author=receipt,origin=origin)
+          }
+          // A tile too small for its content becomes the size that follows it.
+          val review = try { review() } catch (error: FeedException) {
+            if (error.code != "CARD_OVERFLOW") throw error
+            layout.put("size",CardSize.LARGE.wire)
+            review()
+          }
+          val lost = history.lost(layout,web)
+          if (lost.isNotEmpty()) {
+            stats.put("dropped",JSONArray(lost))
+            if (round < REPAIRS) throw FeedException("INVALID_CARD","修正时去掉了："+lost.joinToString("、"),
+              "A correction keeps every control, source and action of the file it corrects. Put it back, or add an unmet entry {request,reason} that says it is missing.",lost.joinToString())
+            // Out of rounds: the card is usable, so it is shown with what it lost said on it.
+            val said = JSONObject().put("request",lost.joinToString("、")).put("reason","修正卡片时去掉了："+lost.joinToString("、"))
+            layout.getJSONArray("unmet").put(said)
+            review.put("unmet",(review.optJSONArray("unmet") ?: JSONArray()).put(said))
+          }
+          return Candidate(name,layout,review,generated-started,android.os.SystemClock.elapsedRealtime()-generated)
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+          currentCoroutineContext().ensureActive()
+          val failure = error as? FeedException ?: FeedException("INVALID_CARD",
+            if (error is java.io.IOException) "布局模型请求失败，请检查网络或模型设置" else "布局文件格式有误，请检查字段与控件")
+          if (failure.code !in setOf("INVALID_CARD","NO_CHANGE")) throw failure
+          stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
+          // A failed connection says nothing about the file. One that failed at once may come back, one that was waited for will not.
+          if (error !is java.io.IOException) history.reject(failure,file,stats.has("dropped"))
+          else if (stats.optLong("elapsedMs") > UNREACHABLE_MS) unreachable = true
+          synchronized(histories) { last = failure }
+          return null
+        }
+      }
+      suspend fun race(): Candidate? = coroutineScope {
+        val replies = Channel<Candidate?>(routes.size)
+        val runners = routes.map { (name,model) -> launch { replies.trySend(attempt(name,model,0)) } }
+        // A layout that leaves part of the request unmet waits for the others and is used only if none does better.
+        var partial: Candidate? = null
+        repeat(runners.size) {
+          val reply = replies.receive() ?: return@repeat
+          if ((reply.review.optJSONArray("unmet")?.length() ?: 0) == 0) {
+            runners.forEach { it.cancel() }
+            return@coroutineScope reply
+          }
+          if (partial == null) partial = reply
+        }
+        partial
+      }
+      val winner = web.warmPreview().use {
+        var candidate = race()
+        var round = 0
+        while (candidate == null && round < REPAIRS && !unreachable) {
+          round++
+          web.enter(run,CardRun.Step.REPAIRING,"第 $round 轮修正："+last.message.orEmpty().take(60))
+          candidate = attempt(routes[0].first,routes[0].second,round)
+        }
+        result.put("rounds",round)
+        candidate ?: throw last
+      }
+      if (winner.name != routes[0].first) draft?.show(winner.file)
+      result.put("behaviorMs",winner.review.opt("behaviorMs"))
+      result.put("winner",winner.name).put("layoutMs",winner.layoutMs).put("reviewMs",winner.reviewMs)
+      android.util.Log.i("TakuLiveCards","web "+receipt+" winner="+winner.name+" layoutMs="+winner.layoutMs+" reviewMs="+winner.reviewMs)
+      val doc = winner.file
+      currentCoroutineContext().ensureActive()
+      var applied: JSONObject? = null
+      try {
+        applied = web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin,admitted=winner.review)
+      } catch (e: FeedException) {
+        if (e.code != "REQUIRES_SCRIPT") throw e
+        attach(doc,{ web.get(id)?.optString("revision") != base }) {
+          applied = web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin)
+        }
+      }
+      val row = web.get(id) ?: throw FeedException("CONFLICT","请求已取消")
+      published = row.getString("revision")
+      result.put("publishedMs",elapsed()).put("changed",applied?.getJSONArray("changed") ?: JSONArray())
+      if (old != null && old.getString("placement") != place) web.reveal(id)
+      if (web.unattached(row)) {
+        report("attaching","已显示布局，正在连接操作")
+        connect(row)
+      } else submitted()
+    }
+
+    /** Writes the behavior of the card that is there. */
+    suspend fun connect(row: JSONObject = checkNotNull(old)) {
+      val revision = row.getString("revision")
+      published = revision
+      val doc = JSONObject(row.getJSONObject("card").toString())
+      attach(doc,{ web.get(id)?.let { it.optString("revision") == revision && !web.unattached(it) } == true }) {
+        web.call("feed/write",JSONObject().put("id",id).put("base",revision)
+          .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")),author=receipt,origin=origin)
+          .also { result.put("behaviorMs",it.opt("behaviorMs")) }
+      }
+      submitted()
+    }
+
+    private fun submitted() {
+      result.put("submittedMs",elapsed())
+      val unmet = web.get(id)?.getJSONObject("card")?.getJSONArray("unmet") ?: JSONArray()
+      report("submitted",if (unmet.length() > 0) "未能满足：$unmet" else "已提交显示，等待卡片确认")
+    }
+
+    /** The whole step, model calls and checks and one correction, has one deadline. [done] says whether [write] took effect. */
+    private suspend fun attach(doc: JSONObject, done: () -> Boolean, write: () -> Unit) {
+      web.enter(run,CardRun.Step.ATTACHING)
+      val finished = withTimeoutOrNull(ATTACH_MS) { behavior(doc,write); true }
+      // The deadline can pass while the write is being saved. What is saved stands.
+      if (finished == null && !done()) throw FeedException("ATTACH_TIMEOUT","${ATTACH_MS/1000} 秒内没有连接好操作，请重试")
+    }
+
+    private suspend fun behavior(doc: JSONObject, write: () -> Unit) {
+      val originalUnmet = doc.getJSONArray("unmet").toString()
+      var diagnosis = ""
+      repeat(2) { attempt ->
+        val modelInput = "$prompt\n"+plain(doc.toString())+diagnosis
+        var code: JSONObject? = null
+        for (model in heavy()) {
+          try {
+            val stats = JSONObject()
+            val candidate = JSONObject(generate("behavior",stats) { model.writeJson(LOGIC,modelInput,stats) })
+            val script = candidate.getString("script")
+            require(script.isNotBlank() && script.length <= 48000)
+            code = candidate
+            break
+          } catch (cancel: CancellationException) { throw cancel }
+          catch (_: Exception) { currentCoroutineContext().ensureActive() }
+        }
+        val module = code ?: throw FeedException("ATTACH_FAILED","未能连接操作，请重试")
+        doc.put("script",module.getString("script"))
+        val unmet = JSONArray(originalUnmet)
+        module.optJSONArray("unmet")?.let { extra -> repeat(extra.length()) { unmet.put(extra.get(it)) } }
+        doc.put("unmet",unmet)
+        currentCoroutineContext().ensureActive()
+        try { return runInterruptible { write() } }
+        catch (error: FeedException) {
+          if (attempt != 0 || error.code !in setOf("INVALID_CARD","CARD_OVERFLOW")) throw error
+          result.put("behaviorRetry",true)
+          web.enter(run,CardRun.Step.ATTACHING,"重新连接："+error.message.orEmpty().take(60))
+          diagnosis = "\nReview: "+said(error)+"\nCorrect the behavior module in this file."
+        }
+      }
+    }
+  }
+
+  private fun CardDraft.show(doc: JSONObject) { restart(); append(written(doc)) }
 
   private class Candidate(val name: String, val file: JSONObject, val review: JSONObject, val layoutMs: Long, val reviewMs: Long)
 
   /** One author's rejected files for one request: the latest, and every problem found so far. */
-  internal class History {
+  internal class History(private val streams: Boolean = false) {
     private val problems = mutableListOf<String>()
     private var file: JSONObject? = null
     /** The latest file that still had everything its predecessors had. */
@@ -235,8 +318,8 @@ internal class WebAuthor(
 
     fun evidence(): String = if (problems.isEmpty()) "" else "\n\nThe admission check rejected the earlier files for this request.\n" +
       problems.joinToString("\n") + "\n\n" + (file?.let {
-        "Correct the latest rejected file and return the complete JSON object. Do not reintroduce an earlier error, and keep every control, source and action. Latest rejected file: "+plain(it.toString())
-      } ?: "Return the complete JSON object.")
+        "Correct the latest rejected file and return the complete "+(if (streams) "file in the same form" else "JSON object")+". Do not reintroduce an earlier error, and keep every control, source and action. Latest rejected file: "+(if (streams) written(it) else plain(it.toString()))
+      } ?: if (streams) "Return the complete file." else "Return the complete JSON object.")
 
     /** What [next] no longer has although the file it corrects did, unless it says so in unmet. */
     fun lost(next: JSONObject, web: WebCards): List<String> {
@@ -269,16 +352,44 @@ internal class WebAuthor(
   companion object {
     /** Rounds of repair after a first layout is refused. */
     const val REPAIRS = 3
-    /** Reads a layout reply. Tolerates an envelope around the document and omitted empty fields, which carry no meaning. */
+    const val UNREACHABLE_MS = 5_000L
+    /** For the whole attach step. 217 measured ones took 4.7 s in the middle, 15.5 s at p99 and 19.2 s at most (2026-12-22). */
+    const val ATTACH_MS = 20_000L
+    private const val REST = "<script type=\"application/json\">"
+
+    /** A document in the form a streaming author writes it: what can be seen first, in the browser's own format, then the rest. */
+    fun written(doc: JSONObject): String {
+      val rest = JSONObject(doc.toString())
+      val css = rest.remove("css") as? String
+      rest.remove("html")
+      return (if (css.isNullOrBlank()) "" else "<style>$css</style>\n") +
+        "<main data-size=\"${CardSize.of(doc).wire}\">${doc.optString("html")}</main>\n$REST"+plain(rest.apply { remove("size") }.toString())+"</script>"
+    }
+
+    /** Reads a layout reply in either form. Tolerates an envelope around the document and omitted empty fields, which carry no meaning. */
     fun document(text: String): JSONObject {
-      val reply = JSONObject(text)
+      val at = text.indexOf(REST)
+      val open = text.indexOf("<main")
+      val reply = if (at < 0 || open !in 0 until at) {
+        if (open >= 0 && !text.trimStart().startsWith("{")) throw org.json.JSONException("no data after the HTML")
+        JSONObject(text)
+      } else JSONObject(text.substring(at+REST.length).substringBeforeLast("</script>")).also { rest ->
+        val tag = text.indexOf('>',open)
+        val end = text.lastIndexOf("</main>",at)
+        if (tag !in 0 until end) throw org.json.JSONException("main is not closed")
+        rest.put("html",text.substring(tag+1,end).trim())
+        rest.put("size",text.substring(open,tag).substringAfter("data-size=","").trim('"','\'',' ').ifEmpty { CardSize.LARGE.wire })
+        val style = text.indexOf("<style>")
+        if (style in 0 until open) rest.put("css",text.substring(style+7,open).substringBefore("</style>"))
+      }
       val doc = if (reply.has("format")) reply else reply.keys().asSequence().mapNotNull(reply::optJSONObject).singleOrNull { it.has("format") } ?: reply
       for (name in listOf("initial","actions","needs")) if (doc.isNull(name)) doc.put(name,JSONObject())
       if (doc.isNull("unmet")) doc.put("unmet",JSONArray())
       return doc
     }
 
-    fun instructions(web: WebCards) = "Source directory. Examples describe types and are synthetic. Never display examples or guess identifiers.\n"+plain(web.sources())+"\n"+AUTHOR+components(web.components)
+    /** For an Agent and for a model held to a JSON schema the file is one JSON object. An author that [streams] writes the HTML first. */
+    fun instructions(web: WebCards, streams: Boolean = false) = "Source directory. Examples describe types and are synthetic. Never display examples or guess identifiers.\n"+plain(web.sources())+"\n"+(if (streams) STREAMED else WHOLE)+AUTHOR+components(web.components)
 
     /** A refusal as a model reads it: what is wrong, where, and what is accepted there. */
     private fun said(failure: FeedException) = failure.message +
@@ -299,10 +410,17 @@ internal class WebAuthor(
       return "\n"+COMPONENTS+"\n"+plain(lines)
     }
 
-    private const val AUTHOR = """Write the layout and data display of a mobile card as one concise JSON object:
+    private const val WHOLE = """Write the layout and data display of a mobile card as one concise JSON object:
 {"format":"taku-web-1","title":"...","size":"large","html":"...","css":"","initial":{},"actions":{},"needs":{},"regions":{},"presentation":"","unmet":[]}
-Pick the smallest size that keeps content readable. large is 380px wide and as tall as its content, for a complete task, list, chart or several controls. medium is a 182px square for one summary or compact task. small is a 116px square for one glanceable value or one direct action.
-Write a script-free HTML fragment inside main. Standard elements have Taku styling, use minimal CSS. Named inputs bind to initial state.
+"""
+    private const val FORM = "Return the HTML in <main data-size=\"large\">...</main>, then exactly one <script type=\"application/json\">{...}</script> that holds one valid JSON object, and nothing else."
+    private const val STREAMED = """Write the layout and data display of a mobile card. The HTML comes first because it is shown while you write, then one JSON object with everything else, and no other text:
+<style>only if CSS is needed</style>
+<main data-size="large">...</main>
+<script type="application/json">{"format":"taku-web-1","title":"...","initial":{},"actions":{},"needs":{},"regions":{},"presentation":"","unmet":[]}</script>
+"""
+    private const val AUTHOR = """Pick the smallest size that keeps content readable. large is 380px wide and as tall as its content, for a complete task, list, chart or several controls. medium is a 182px square for one summary or compact task. small is a 116px square for one glanceable value or one direct action.
+The HTML is a script-free fragment inside main. Standard elements have Taku styling, use minimal CSS. Named inputs bind to initial state.
 Actions are the interactions requested by the user, empty for a display. Map each <button type="button" name="ID"> to actions[ID] and put a card's main buttons in <footer>. For local behavior including calculations use {"capability":"script","label":"...","args":{}} and display targets with IDs. Another model implements behavior.
 Native effects use the same action shape with capability and args paired as follows. {"capability":"open-app","label":"Open","args":{"label":"exact app name from request"}}, open-url {"url":"HTTPS destination"}, assistant {"prompt":"explicit task delegated to assistant"}, send {"package":"${Intent.ShareText.PACKAGE}","text":"..."} with OS confirmation. Report unsupported requests as {request,reason} in unmet.
 Declare a live external source once in needs as alias:{source,args:{}}. Bind scalar fields with <output name="alias" data-field="/PROPERTY"></output>, a JSON Pointer into that observation's value.

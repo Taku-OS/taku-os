@@ -57,7 +57,11 @@
   footer > button:not(:last-of-type) { color: var(--taku-labels-primary); background: var(--taku-fills-control-background) }
   :is(button,summary,label) { user-select: none }
   :is(button,summary,label):active { opacity: var(--taku-opacity-pressed) }
+  /* What an author is still writing: held back as a whole, and readings that are to come have no text yet. */
+  [data-draft] main { opacity: .72; user-select: none }
+  [data-draft] taku-component:not([data]) { min-height: var(--taku-size-button-default); border-radius: var(--taku-radius-medium-elements); background: var(--taku-fills-control-background) }
   :disabled { opacity: var(--taku-opacity-disabled) }
   :focus-visible { outline: 2px solid var(--taku-accents-brand); outline-offset: 2px }
 }
 [hidden] { display: none !important }
+[data-draft] output[data-field] { display: inline-block; min-width: 3ch; min-height: 1em; border-radius: var(--taku-radius-small-elements); color: transparent !important; background: var(--taku-fills-control-background) !important }

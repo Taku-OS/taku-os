@@ -11,7 +11,7 @@ import androidx.compose.ui.platform.LocalConfiguration
  */
 internal data class CardWords(
   val remove: String, val unpin: String, val pinToTop: String, val askTaku: String,
-  val discard: String, val undo: String, val finalise: String, val change: String,
+  val discard: String, val undo: String, val finalise: String, val retry: String, val change: String,
   val moveToPage: String, val moveToFeed: String, val newPanel: String,
   val writing: String, val draft: String, val finalising: String, val finalised: String,
   val notFinalised: String, val notChanged: String,
@@ -20,6 +20,7 @@ internal data class CardWords(
   val notWritten: String, val nothingToUndo: String, val busy: String, val noDraft: String, val gone: String,
   val modelUnavailable: String, val emptyPrompt: String, val failed: String,
   val panel: String, val blocked: String, val consent: String, val unavailable: String, val sourceHint: String,
+  val seconds: String,
 ) {
   fun action(action: CardAction): String = when (action) {
     CardAction.Remove -> remove
@@ -29,6 +30,7 @@ internal data class CardWords(
     CardAction.Discard -> discard
     CardAction.Undo -> undo
     CardAction.Finalise -> finalise
+    CardAction.Retry -> retry
     CardAction.Change -> change
     CardAction.MoveToPage -> moveToPage
     CardAction.MoveToFeed -> moveToFeed
@@ -45,6 +47,15 @@ internal data class CardWords(
     // A rewrite of a formal card that came to nothing left it as it was; a draft stays a draft.
     CardPhase.Failed -> if (draft) notFinalised else notChanged
   }
+
+  /** The phase of [line], or what it is about, which says more. */
+  fun phase(line: CardStatusLine): String = when {
+    line.busy && line.note != null -> line.note
+    line.phase == CardPhase.Failed && !line.hasFormal -> notWritten.trimEnd('.', '。')
+    else -> phase(line.phase, line.draft)
+  }
+
+  fun elapsed(seconds: Long): String = seconds.toString() + this.seconds
 
   /** What to say below the phase when the capsule is open. */
   fun hint(line: CardStatusLine): String = when (line.phase) {
@@ -73,7 +84,7 @@ internal data class CardWords(
   companion object {
     val en = CardWords(
       remove = "Remove", unpin = "Unpin", pinToTop = "Pin to top", askTaku = "Ask Taku",
-      discard = "Discard", undo = "Undo", finalise = "Attach logic", change = "Change…",
+      discard = "Discard", undo = "Undo", finalise = "Attach logic", retry = "Retry", change = "Change…",
       moveToPage = "Move to its own page", moveToFeed = "Move to the feed", newPanel = "New panel…",
       writing = "Writing", draft = "Skeleton", finalising = "Attaching logic", finalised = "Ready",
       notFinalised = "Could not attach", notChanged = "Not changed",
@@ -86,12 +97,12 @@ internal data class CardWords(
       busy = "It is still being written.", noDraft = "There is no draft.", gone = "This card is no longer here.",
       modelUnavailable = "No model is available.", emptyPrompt = "Say what you want in up to 4,000 characters.",
       failed = "That did not work.", panel = "Panel",
-      blocked = "Action unavailable", consent = "Permission needed", unavailable = "Data unavailable", sourceHint = "Tap the source on the card to manage access.",
+      blocked = "Action unavailable", consent = "Permission needed", unavailable = "Data unavailable", sourceHint = "Tap the source on the card to manage access.", seconds = " s",
     )
 
     val zh = CardWords(
       remove = "移除", unpin = "取消置顶", pinToTop = "置顶", askTaku = "问 Taku",
-      discard = "舍弃", undo = "撤销", finalise = "连接操作", change = "修改…",
+      discard = "舍弃", undo = "撤销", finalise = "连接操作", retry = "重试", change = "修改…",
       moveToPage = "移到单独一页", moveToFeed = "移回 Feed", newPanel = "新建面板…",
       writing = "正在写", draft = "布局已就绪", finalising = "正在连接操作", finalised = "已就绪",
       notFinalised = "连接失败", notChanged = "未能修改",
@@ -104,7 +115,7 @@ internal data class CardWords(
       busy = "还在写，请稍候。", noDraft = "没有布局已就绪。", gone = "这张卡片已经不在了。",
       modelUnavailable = "没有可用的模型。", emptyPrompt = "请用不超过 4000 个字说明你想要什么。",
       failed = "没有成功。", panel = "面板",
-      blocked = "操作不可用", consent = "等待授权", unavailable = "数据不可用", sourceHint = "轻点卡片上的来源管理授权。",
+      blocked = "操作不可用", consent = "等待授权", unavailable = "数据不可用", sourceHint = "轻点卡片上的来源管理授权。", seconds = " 秒",
     )
 
     fun of(language: String): CardWords = if (language == "zh") zh else en

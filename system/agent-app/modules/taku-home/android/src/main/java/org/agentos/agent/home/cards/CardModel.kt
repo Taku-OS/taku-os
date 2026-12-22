@@ -33,6 +33,13 @@ internal fun interface CardModel {
 
   suspend fun writeJson(instructions: String, prompt: String, stats: JSONObject): String = write(instructions,prompt)
 
+  /** It answers in free text piece by piece, so a layout can be shown while it is written. Others answer whole, as JSON. */
+  val streams: Boolean get() = false
+
+  /** The whole answer, after telling [piece] every part of it as it arrives. */
+  suspend fun stream(instructions: String, prompt: String, stats: JSONObject, piece: (String) -> Unit): String =
+    writeJson(instructions,prompt,stats).also(piece)
+
   suspend fun logic(instructions: String, prompt: String, line: suspend (String) -> Unit) {
     write(instructions, prompt).lineSequence().filter(String::isNotBlank).forEach { line(it) }
   }
@@ -53,15 +60,30 @@ internal class OpenRouterCardModel(
   override suspend fun write(instructions: String, prompt: String) = request(instructions, prompt, null)
 
   override suspend fun logic(instructions: String, prompt: String, line: suspend (String) -> Unit) {
-    request(instructions, prompt, line)
+    val pending = StringBuilder()
+    request(instructions, prompt, { piece ->
+      pending.append(piece)
+      while ('\n' in pending) {
+        val end = pending.indexOf("\n")
+        val chunk = pending.substring(0, end).trim()
+        pending.delete(0, end + 1)
+        if (chunk.isNotEmpty()) line(chunk)
+      }
+    })
+    if (pending.isNotBlank()) line(pending.toString())
   }
+
+  override val streams get() = schema == null
+
+  override suspend fun stream(instructions: String, prompt: String, stats: JSONObject, piece: (String) -> Unit) =
+    request(instructions,prompt,{ piece(it) },stats)
 
   override suspend fun writeJson(instructions: String, prompt: String, stats: JSONObject) =
     request(instructions,prompt,null,stats)
 
-  private suspend fun request(instructions: String, prompt: String, line: (suspend (String) -> Unit)?, stats: JSONObject? = null): String {
-    val body = JSONObject().put("stream", line != null).put("model", model).put("temperature", 0.2).put("max_tokens", 6_000)
-      .apply { if (stats != null) put("response_format", if (schema == null) JSONObject().put("type","json_object")
+  private suspend fun request(instructions: String, prompt: String, piece: (suspend (String) -> Unit)?, stats: JSONObject? = null): String {
+    val body = JSONObject().put("stream", piece != null).put("model", model).put("temperature", 0.2).put("max_tokens", 6_000)
+      .apply { if (stats != null && piece == null) put("response_format", if (schema == null) JSONObject().put("type","json_object")
         else JSONObject().put("type","json_schema").put("json_schema",JSONObject()
           .put("name","Document").put("strict",true).put("schema",schema))) }
       .put("reasoning", JSONObject().put("effort", route?.effort ?: "low"))
@@ -86,9 +108,9 @@ internal class OpenRouterCardModel(
           try { awaitCancellation() } finally { if (!finished.get()) call.cancel() }
         }
         try {
-          if (line != null && response.isSuccessful) {
+          if (piece != null && response.isSuccessful) {
             val source = response.body!!.source()
-            val pending = StringBuilder()
+            val whole = StringBuilder()
             while (true) {
               val event = source.readUtf8Line() ?: throw IOException("incomplete stream")
               if (!event.startsWith("data:")) continue
@@ -96,29 +118,22 @@ internal class OpenRouterCardModel(
               if (payload == "[DONE]") break
               val frame = JSONObject(payload)
               if (frame.has("error")) throw IOException("stream error")
-              val delta = frame.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
-              pending.append(delta?.opt("content") as? String ?: "")
-              while ('\n' in pending) {
-                val end = pending.indexOf("\n")
-                val chunk = pending.substring(0, end).trim()
-                pending.delete(0, end + 1)
-                if (chunk.isNotEmpty()) line(chunk)
-              }
+              if (stats != null) account(stats,frame)
+              val text = frame.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")?.opt("content") as? String
+              if (text.isNullOrEmpty()) continue
+              if (whole.isEmpty()) stats?.put("firstTextMs",(System.nanoTime() - started) / 1_000_000)
+              whole.append(text)
+              piece(text)
             }
-            if (pending.isNotBlank()) line(pending.toString())
+            if (whole.isBlank()) throw IOException("the model did not answer")
             android.util.Log.i("TakuLiveCards", "$model streamed in ${(System.nanoTime() - started) / 1_000_000} ms")
-            return@withContext ""
+            return@withContext whole.toString()
           }
           val text = response.body?.string().orEmpty()
           if (!response.isSuccessful) throw IOException(refusal(response.code, text))
           val answer = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("the draft model answered something unreadable")
           answer.optJSONObject("error")?.let { error -> throw IOException("the draft model failed: " + error.optString("message").take(120)) }
-          stats?.put("model",model)?.put("provider",answer.opt("provider"))?.put("generationId",answer.opt("id"))
-          answer.optJSONObject("usage")?.let { usage ->
-            stats?.put("completionTokens",usage.opt("completion_tokens"))
-              ?.put("reasoningTokens",usage.optJSONObject("completion_tokens_details")?.opt("reasoning_tokens"))
-              ?.put("costUsd",usage.opt("cost"))
-          }
+          if (stats != null) account(stats,answer)
           val content = answer.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
           if (content.isBlank()) throw IOException("the model did not answer")
           android.util.Log.i("TakuLiveCards", "$model answered in ${(System.nanoTime() - started) / 1_000_000} ms")
@@ -129,6 +144,15 @@ internal class OpenRouterCardModel(
         }
       }
     }
+  }
+
+  /** Which model answered, and what it used. A stream says the usage in its last event. */
+  private fun account(stats: JSONObject, answer: JSONObject) {
+    stats.put("model",model).put("provider",answer.opt("provider")).put("generationId",answer.opt("id"))
+    val usage = answer.optJSONObject("usage") ?: return
+    stats.put("completionTokens",usage.opt("completion_tokens"))
+      .put("reasoningTokens",usage.optJSONObject("completion_tokens_details")?.opt("reasoning_tokens"))
+      .put("costUsd",usage.opt("cost"))
   }
 
   internal companion object {

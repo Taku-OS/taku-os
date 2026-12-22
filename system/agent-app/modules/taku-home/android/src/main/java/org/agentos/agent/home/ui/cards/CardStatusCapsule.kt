@@ -1,6 +1,7 @@
 package org.agentos.agent.home.ui.cards
 
 import android.animation.ValueAnimator
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -40,7 +41,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +67,7 @@ import org.agentos.agent.home.design.TakuSize
 import org.agentos.agent.home.design.TakuSpacing
 import org.agentos.agent.home.design.TakuTheme
 import org.agentos.agent.home.feed.LiveStatus
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -130,15 +135,18 @@ internal fun BoxScope.CardStatusCapsule(shaping: CardShaping, line: CardStatusLi
         } else {
           CapsuleGlyph(busy = said.busy, ink = if (said.phase == CardPhase.Finalised) colors.accentPositive else colors.islandInk)
           AnimatedContent(
-            targetState = words.phase(said.phase, said.draft),
+            targetState = words.phase(said),
             transitionSpec = {
               (fadeIn(tween(180)) + slideInVertically(TakuMotion.settle()) { it / 2 }) togetherWith
                 (fadeOut(tween(120)) + slideOutVertically(TakuMotion.settle()) { -it / 2 }) using SizeTransform(clip = false)
             },
             label = "card phase",
-          ) { phase -> BasicText(phase, style = type.bodySmMedium.copy(color = colors.islandTextStrong), maxLines = 1) }
-          if (said.phase != CardPhase.Finalised && said.title.isNotBlank()) {
-            BasicText("· ${said.title}", style = type.bodySm.copy(color = colors.islandTextMuted), maxLines = 1, overflow = TextOverflow.Ellipsis,
+          ) { phase -> BasicText(phase, style = type.bodySmMedium.copy(color = colors.islandTextStrong), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp)) }
+          val detail = if (said.phase == CardPhase.Failed) said.reason.orEmpty() else said.title
+          val seconds = said.since?.takeIf { said.busy }?.let { rememberSeconds(it) }
+          if (seconds != null) BasicText("· ${words.elapsed(seconds)}", style = type.bodySm.copy(color = colors.islandTextMuted), maxLines = 1)
+          else if (said.phase != CardPhase.Finalised && said.note == null && detail.isNotBlank()) {
+            BasicText("· $detail", style = type.bodySm.copy(color = colors.islandTextMuted), maxLines = 1, overflow = TextOverflow.Ellipsis,
               modifier = Modifier.widthIn(max = 160.dp))
           }
         }
@@ -149,12 +157,13 @@ internal fun BoxScope.CardStatusCapsule(shaping: CardShaping, line: CardStatusLi
           if (hint.isNotBlank()) BasicText(hint, style = type.bodySm.copy(color = colors.islandTextMuted))
           if (actions.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(TakuSpacing.sm), modifier = Modifier.fillMaxWidth()) {
             for (action in actions) {
-              val primary = action == CardAction.Finalise
+              val primary = action == CardAction.Finalise || action == CardAction.Retry
               CapsuleButton(words.action(action), if (primary) colors.islandAction else colors.islandChip, if (primary) colors.islandActionText else colors.islandChipText, Modifier.weight(1f)) {
                 when (action) {
                   CardAction.Undo -> shaping.undo(said.cardId)
                   CardAction.Discard -> shaping.discard(said.cardId)
                   CardAction.Finalise -> shaping.finalize(said.cardId)
+                  CardAction.Retry -> shaping.retry(said.cardId)
                   else -> Unit
                 }
               }
@@ -164,6 +173,14 @@ internal fun BoxScope.CardStatusCapsule(shaping: CardShaping, line: CardStatusLi
       }
     }
   }
+}
+
+/** The seconds since [since], once they are worth saying. */
+@Composable
+private fun rememberSeconds(since: Long): Long? {
+  var now by remember(since) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+  LaunchedEffect(since) { while (true) { delay(1000 - (SystemClock.elapsedRealtime() - since) % 1000); now = SystemClock.elapsedRealtime() } }
+  return ((now - since) / 1000).takeIf { now - since >= CardStatus.PATIENCE_MS }
 }
 
 @Composable

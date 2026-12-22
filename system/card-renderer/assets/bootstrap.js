@@ -103,12 +103,69 @@
       }
     })
   }
+  /** Elements and attributes a document of an author's never has here. The gate refuses them, a draft is painted without them. */
+  const foreign = el => /^(script|iframe|frame|object|embed|base|link|meta|style|audio|video)$/i.test(el.localName)
+  function barred(el,attr) {
+    if (/^(on|srcdoc|formaction|action|is$)/i.test(attr.name)) return ['不能使用属性 '+attr.name,'No inline on* handlers and no srcdoc, formaction, action or is attributes. A button names its action with name.']
+    if (attr.localName === 'src' && !(el.localName === 'img' && /^data:image\//i.test(attr.value))) return ['src 只能是 data:image 图片','src is allowed only on img and only as a data:image/ URL.']
+    if (attr.localName === 'href' && !attr.value.startsWith('#')) return ['href 只能指向卡片内部','href may only be #fragment. To open a page declare an open-url action.']
+  }
+  /**
+   * Paints what an author is writing. The browser's own parser reads the text as it arrives, in a document that shows,
+   * loads and runs nothing, and the page gets a cleaned copy of the author's <main>. The data after it is never copied.
+   */
+  function draft(port) {
+    const send = value => post(port,stringify(value))
+    let source, page = root, styles = [], round = 0, height = 0, size, drawn = false
+    root.inert = true
+    defineComponent().catch(() => {})
+    const observer = new ResizeObserver(() => {
+      const now = Math.ceil(page.getBoundingClientRect().height)
+      if (now !== height && drawn) send({event:'size',height:height = now})
+    })
+    receive(port,e => {
+      const m = parse(e.data)
+      if (m.event !== 'draft') return
+      if (m.round !== round) {
+        round = m.round
+        source = document.implementation.createHTMLDocument('')
+        source.write('<!doctype html><body>')
+      }
+      source.write(m.text)
+      const main = source.querySelector('main')
+      if (!main) return
+      if (main.dataset.size && main.dataset.size !== size) send({event:'chosen',size:size = main.dataset.size})
+      // The one before stays until there is something of this one to see.
+      if (!main.textContent.trim() && !main.querySelector('input,button,svg,taku-component')) return
+      const copy = main.cloneNode(true)
+      for (const el of copy.querySelectorAll('*')) {
+        if (foreign(el) || el.localName === 'template') el.remove()
+        else for (const attr of [...el.attributes]) if (barred(el,attr)) el.removeAttributeNode(attr)
+      }
+      for (const attr of [...copy.attributes]) copy.removeAttributeNode(attr)
+      copy.inert = true
+      styles.forEach(el => el.remove())
+      styles = [...source.querySelectorAll('style')].filter(el => !main.contains(el)).map(el => {
+        const style = document.createElement('style')
+        style.textContent = el.textContent
+        return style
+      })
+      document.head.append(...styles)
+      observer.disconnect()
+      page.replaceWith(document.adoptNode(copy))
+      page = copy
+      observer.observe(page)
+      if (!drawn) { drawn = true; send({event:'drawn'}) }
+    })
+    send({event:'ready'})
+  }
   addEventListener('message', async function init(event) {
     if (!event.ports[0]) return
     removeEventListener('message', init)
     const port = event.ports[0]
     const send = value => post(port,stringify(value))
     const doc = parse(event.data)
+    if (doc.draft) return draft(port)
     const data = Object.create(null)
     let stage = '布局'
     const NULLS = 'Before data arrives and when access is denied an observation is {"status":"pending" or "denied","value":null,"observedAt":null}. The module must not throw then: it sets each reading to 暂无数据 and returns.'
@@ -129,11 +186,10 @@
       content.innerHTML = doc.html
       const inspect = fragment => { for (const el of fragment.querySelectorAll('*')) {
         if (el.tagName === 'TEMPLATE') inspect(el.content)
-        if (/^(script|iframe|frame|object|embed|base|link|meta|style|audio|video)$/i.test(el.localName)) throw broken('不能使用 <'+el.localName+'>','html must not contain script, iframe, frame, object, embed, base, link, meta, style, audio or video. Put styles in css.',el.outerHTML)
+        if (foreign(el)) throw broken('不能使用 <'+el.localName+'>','html must not contain script, iframe, frame, object, embed, base, link, meta, style, audio or video. Put styles in css.',el.outerHTML)
         for (const attr of el.attributes) {
-          if (/^(on|srcdoc|formaction|action|is$)/i.test(attr.name)) throw broken('不能使用属性 '+attr.name,'No inline on* handlers and no srcdoc, formaction, action or is attributes. A button names its action with name.',el.outerHTML)
-          if (attr.localName === 'src' && !(el.localName === 'img' && /^data:image\//i.test(attr.value))) throw broken('src 只能是 data:image 图片','src is allowed only on img and only as a data:image/ URL.',el.outerHTML)
-          if (attr.localName === 'href' && !attr.value.startsWith('#')) throw broken('href 只能指向卡片内部','href may only be #fragment. To open a page declare an open-url action.',el.outerHTML)
+          const wrong = barred(el,attr)
+          if (wrong) throw broken(...wrong,el.outerHTML)
         }
       }
       }
@@ -288,7 +344,10 @@
           if (first !== root.firstElementChild || local.some(name => !handlers.has(name)) ||
               controls.some((b,i) => b !== root.querySelectorAll('button,input,textarea,select')[i] ||
                 b.id !== labels[i][0] || b.name !== labels[i][1] || b.textContent !== labels[i][2])) throw Error('mismatch')
-          for (const b of buttons) if (pending.has(b.name)) { b.ariaBusy = 'false'; b.style.opacity = '' }
+          // Each comes alive on its own, the primary action, which is the last of the footer, first.
+          const waiting = buttons.filter(b => pending.has(b.name))
+          const primary = waiting.findLast(b => b.parentElement?.localName === 'footer') ?? waiting[0]
+          ;[primary,...waiting.filter(b => b !== primary)].forEach((b,i) => b && setTimeout(() => { b.ariaBusy = 'false'; b.style.opacity = '' },i*70))
           send({event:'attached',names:local})
         } catch (error) { fail(error) }
       }
@@ -453,7 +512,7 @@
         }
         for (const el of components()) {
           const problem = el.problem(local)
-          if (problem) return report('组件 '+el.getAttribute('type')+'：'+problem[0],problem[1],el.outerHTML)
+          if (problem) return report('组件：'+problem[0]+'（'+el.getAttribute('type')+'）',problem[1],el.outerHTML)
         }
         const layout = elements().slice(0,100).map(el => {
           const r = el.getBoundingClientRect(), style = getComputedStyle(el)

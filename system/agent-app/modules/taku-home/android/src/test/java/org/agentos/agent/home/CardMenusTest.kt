@@ -81,4 +81,10 @@ class CardMenusTest {
     assertSame(CardWords.en, CardWords.of("fr"))
     assertNotEquals(CardWords.en.finalise, CardWords.zh.finalise)
   }
+
+  @Test fun whatFailedCanBeRetriedFromTheCapsuleAndTheMenu() {
+    val failed = live(draft = false, hasFormal = true).copy(failure = "x", retry = true)
+    assertEquals(listOf(Retry), CardMenus.capsule(failed, canUndo = true))
+    assertTrue(Retry in CardMenus.plan(failed, canUndo = false, fromPin = false, placement = CardPlacement.FEED).actions)
+  }
 }

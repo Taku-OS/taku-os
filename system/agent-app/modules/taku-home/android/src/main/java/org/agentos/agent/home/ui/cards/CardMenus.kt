@@ -4,7 +4,7 @@ import org.agentos.agent.home.feed.CardPlacement
 import org.agentos.agent.home.feed.LiveStatus
 
 /** What a person can do to a card by hand. Each is a repository operation an Agent has too. */
-internal enum class CardAction { Remove, Unpin, PinToTop, AskTaku, Discard, Undo, Finalise, Change, MoveToPage, MoveToFeed }
+internal enum class CardAction { Remove, Unpin, PinToTop, AskTaku, Discard, Undo, Finalise, Retry, Change, MoveToPage, MoveToFeed }
 
 /**
  * The long-press menu of one card: [leading] at the card's left edge (what takes it away), [actions] at its right
@@ -27,12 +27,13 @@ internal object CardMenus {
       more = listOfNotNull(CardAction.Discard.takeIf { fromPin }, CardAction.Change),
     ) else CardMenuPlan(
       leading = if (fromPin) CardAction.Unpin else CardAction.Remove,
-      actions = listOfNotNull(CardAction.PinToTop.takeIf { !fromPin }, CardAction.AskTaku),
+      actions = listOfNotNull(CardAction.PinToTop.takeIf { !fromPin }, CardAction.AskTaku, CardAction.Retry.takeIf { live?.retry == true }),
       more = listOf(CardAction.Change, if (placement == CardPlacement.PAGE) CardAction.MoveToFeed else CardAction.MoveToPage),
     )
 
   /** The status capsule opens onto the draft's own actions, in the menu's order of weight. Empty: nothing to open. */
   fun capsule(live: LiveStatus?, canUndo: Boolean): List<CardAction> =
-    if (live?.draft != true) emptyList()
+    if (live?.retry == true) listOf(CardAction.Retry)
+    else if (live?.draft != true) emptyList()
     else listOfNotNull(CardAction.Undo.takeIf { canUndo }, CardAction.Discard, CardAction.Finalise.takeIf { canFinalise(live) })
 }

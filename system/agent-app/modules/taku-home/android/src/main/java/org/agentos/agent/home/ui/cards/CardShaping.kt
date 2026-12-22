@@ -62,7 +62,7 @@ internal class CardShaping(private val context: Context, private val repo: FeedR
       if (memory.finalised == next.finalised) memory = memory.copy(finalised = null)
     }
     if (next.failed != null && (next.failed != before.failed || live[next.failed]?.failure != before.last[next.failed]?.failure)) {
-      failedJob = expire(failedJob, CardStatus.FAILED_MS) { if (memory.failed == next.failed) memory = memory.copy(failed = null) }
+      failedJob = expire(failedJob, CardStatus.failedMs(live[next.failed])) { if (memory.failed == next.failed) memory = memory.copy(failed = null) }
     }
     // A first draft that never arrives takes its card away with it, and the reason too: say at least that much.
     awaited?.let { id ->
@@ -136,6 +136,11 @@ internal class CardShaping(private val context: Context, private val repo: FeedR
       Log.w(TAG, "${refused.code}: ${refused.message}")
       words.error(refused.code, refused.message)
     }
+  }
+
+  fun retry(id: String) {
+    expanded = false
+    attempt { cards.retry(id, FeedOrigin.GUI) }
   }
 
   fun undo(id: String) {

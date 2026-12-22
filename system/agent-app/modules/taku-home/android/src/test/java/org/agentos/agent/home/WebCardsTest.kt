@@ -471,4 +471,161 @@ class WebCardsTest {
       assertEquals("UNAVAILABLE",assertThrows(FeedException::class.java) { web.action(id,request) }.code)
     }
   }
+
+  private fun shown(id: String) = repo.state.value.live[id]
+  private fun feed(id: String) = web.call("feed/get",JSONObject().put("id",id))
+  private fun republish() { org.robolectric.shadows.ShadowLooper.idleMainLooper() }
+
+  @Test fun aJobKilledWhileAttachingLeavesACardThatSaysSoAndCanBeRetried() = runTest {
+    val job = kotlinx.coroutines.Job()
+    val scope = kotlinx.coroutines.CoroutineScope(backgroundScope.coroutineContext + job)
+    val prompts = mutableListOf<String>()
+    var answer = CompletableDeferred<String>()
+    fun author(scope: kotlinx.coroutines.CoroutineScope) = WebAuthor(web,{ CardModel { _,_ -> doc } },
+      { listOf(CardModel { _,input -> prompts += input; answer.await() }) },scope) { _,_ -> }
+    val id = author(scope).request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    assertEquals(true,shown(id)?.finalizing)
+    assertEquals("attaching",feed(id).getJSONObject("run").getString("step"))
+    job.cancel()
+    testScheduler.runCurrent()
+    fun abandoned() {
+      val status = shown(id)!!
+      assertFalse(status.finalizing || status.writing)
+      assertTrue(status.unattached && status.retry)
+      assertEquals(WebCards.UNATTACHED,status.failure)
+      assertTrue(feed(id).isNull("run") && feed(id).getBoolean("canRetry"))
+    }
+    abandoned()
+    // The view may still report what it last knew. That is not a job.
+    web.record(id,web.get(id)!!.getString("revision"),"status",JSONObject().put("phase",WebCards.WAITING))
+    republish()
+    abandoned()
+    answer = CompletableDeferred(logic)
+    author(backgroundScope).retry(id,FeedOrigin.AGENT)
+    testScheduler.runCurrent()
+    assertTrue(prompts.last().startsWith("counter\n"))
+    assertFalse(web.get(id)!!.getJSONObject("card").isNull("script"))
+    assertFalse(feed(id).getBoolean("canRetry"))
+  }
+
+  @Test fun homeRestartedWhileAttachingDoesNotClaimToAttach() = runTest {
+    val author = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,_ -> kotlinx.coroutines.awaitCancellation() }) },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val revision = web.get(id)!!.getString("revision")
+    // A new process has the store and nothing else.
+    val again = FeedRepository(RuntimeEnvironment.getApplication(),emptyList(),reviewDocument = { JSONObject().put("targets",JSONArray()) },loadSources = { JSONArray() })
+    val status = again.web.status(again.web.get(id)!!)!!
+    assertFalse(status.finalizing || status.writing)
+    assertTrue(status.unattached && status.retry)
+    val prompts = mutableListOf<String>()
+    WebAuthor(again.web,{ CardModel { _,_ -> error("layout is there") } },{ listOf(CardModel { _,input -> prompts += input; logic }) },backgroundScope) { _,_ -> }
+      .retry(id,FeedOrigin.GUI)
+    testScheduler.runCurrent()
+    assertTrue(prompts.single().startsWith("counter\n"))
+    assertEquals(revision,again.web.get(id)!!.getString("revision"))
+    assertFalse(again.web.unattached(again.web.get(id)!!))
+  }
+
+  @Test fun attachingEndsAtItsDeadlineWhateverTheModelsDo() = runTest {
+    val author = WebAuthor(web,{ CardModel { _,_ -> doc } },
+      { List(3) { CardModel { _,_ -> kotlinx.coroutines.delay(15_000); throw java.io.IOException("slow") } } },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.advanceTimeBy(WebAuthor.ATTACH_MS-1)
+    assertEquals(true,shown(id)?.finalizing)
+    testScheduler.advanceTimeBy(2)
+    testScheduler.runCurrent()
+    assertTrue(shown(id)!!.failure!!.startsWith("20 秒"))
+    assertTrue(shown(id)!!.unattached)
+    assertEquals("failed",feed(id).getJSONObject("request").getString("status"))
+  }
+
+  private val streamed = "<style>button{height:50px}</style>\n<main data-size=\"medium\"><button name=add>Add</button></main>\n<script type=\"application/json\">"+
+    """{"format":"taku-web-1","title":"Count","initial":{"n":0},"actions":{"add":{"label":"Add","capability":"script"}},"needs":{},"unmet":[]}</script>"""
+
+  private class Streaming(val pieces: List<String>, val gate: CompletableDeferred<Unit>, val inputs: MutableList<String> = mutableListOf()) : CardModel {
+    override val streams = true
+    override suspend fun write(instructions: String, prompt: String) = error("streams")
+    override suspend fun stream(instructions: String, prompt: String, stats: JSONObject, piece: (String) -> Unit): String {
+      inputs += prompt
+      piece(pieces[0]); gate.await(); pieces.drop(1).forEach(piece)
+      return pieces.joinToString("")
+    }
+  }
+
+  @Test fun aDraftIsShownWhileWrittenAndIsNeverTheCard() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    val author = WebAuthor(web,{ Streaming(listOf(streamed.take(70),streamed.drop(70)),gate) },{ listOf(CardModel { _,_ -> kotlinx.coroutines.awaitCancellation() }) },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    assertTrue(shown(id)!!.let { it.preview && it.writing && !it.hasFormal })
+    val row = feed(id)
+    assertFalse(row.has("card"))
+    assertFalse(row.getJSONObject("preview").getBoolean("committed"))
+    assertEquals(streamed.take(70),row.getJSONObject("preview").getString("text"))
+    assertThrows(FeedException::class.java) { web.action(id,JSONObject().put("actionId","add")) }
+    assertTrue(store.liveCards().none { it.first == id })
+    val draft = web.draft(id)!!
+    assertEquals(streamed.take(70),draft.after(0,0)!!.getString("text"))
+    assertNull(draft.after(1,70))
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    // Admitted: the draft stays in front until the card's own page is there.
+    val card = web.get(id)!!
+    assertEquals("medium",card.getJSONObject("card").getString("size"))
+    assertEquals("button{height:50px}",card.getJSONObject("card").getString("css"))
+    assertTrue(shown(id)!!.let { it.preview && it.finalizing })
+    web.record(id,card.getString("revision"),"status",JSONObject().put("phase",WebCards.WAITING))
+    republish()
+    assertTrue(shown(id)!!.let { !it.preview && it.finalizing })
+  }
+
+  @Test fun aFailedEditLeavesTheCardAndOffersTheSameRequestAgain() = runTest {
+    val old = web.call("feed/write",JSONObject().put("card",JSONObject(doc).put("script","x")).put("placement","feed"))
+    val id = old.getString("id")
+    val gate = CompletableDeferred<Unit>()
+    val bad = Streaming(listOf(streamed.replace("<button name=add>","bad <button name=add>")),gate)
+    val author = WebAuthor(web,{ bad },{ emptyList() },backgroundScope) { _,_ -> }
+    author.request("bigger",id,null)
+    testScheduler.runCurrent()
+    // Presses go to the committed card, whatever is in front of it.
+    assertEquals("queued",web.action(id,JSONObject().put("actionId","add")).getString("status"))
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    assertEquals(1+WebAuthor.REPAIRS,bad.inputs.size)
+    assertTrue(bad.inputs.last().contains("Latest rejected file: <style>"))
+    val status = shown(id)!!
+    assertTrue(status.retry && !status.preview && !status.unattached && !status.writing)
+    assertEquals("内容超出卡片宽度",status.failure)
+    assertEquals(old.getString("revision"),web.get(id)!!.getString("revision"))
+    author.retry(id,FeedOrigin.GUI)
+    testScheduler.runCurrent()
+    assertEquals(2*(1+WebAuthor.REPAIRS),bad.inputs.size)
+    assertTrue(bad.inputs.last().startsWith("bigger\n"))
+  }
+
+  @Test fun aRepairSaysWhichRoundItIsAndWhatWasWrong() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    var round = 0
+    val author = WebAuthor(web,{ CardModel { _,_ -> if (round++ == 0) JSONObject(doc).put("html","bad").toString() else { gate.await(); doc } } },
+      { listOf(CardModel { _,_ -> logic }) },backgroundScope) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    assertEquals("第 1 轮修正：内容超出卡片宽度",shown(id)?.note)
+    repo.remove(id,FeedOrigin.GUI)
+    testScheduler.runCurrent()
+    assertNull(shown(id))
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    assertNull("a removed card does not come back",web.get(id))
+  }
+
+  @Test fun bothFormsOfALayoutReadTheSame() {
+    val file = WebAuthor.document(streamed)
+    val again = WebAuthor.document(WebAuthor.written(file))
+    for (key in listOf("html","css","size","title")) assertEquals(file.get(key),again.get(key))
+    for (broken in listOf(streamed.substringBefore("<script"),streamed.replace("</main>",""),streamed.replace("\"unmet\":[]}","\"unmet\":[")))
+      assertThrows(org.json.JSONException::class.java) { WebAuthor.document(broken) }
+  }
 }

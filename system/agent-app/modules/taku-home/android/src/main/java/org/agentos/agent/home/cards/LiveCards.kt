@@ -148,8 +148,15 @@ internal class LiveCards(
     listener?.invoke(card, "The panel was not changed: $why. Tell the user in one sentence.")
   }
 
+  /** Asks again for what last came to nothing. */
+  fun retry(id: String, origin: FeedOrigin): JSONObject {
+    if (!repo.usesWebAuthor(id)) return hydrate(id,origin)
+    return author.retry(id,origin)
+  }
+
   /** Drops what is being written, else goes back one draft revision. */
   @Synchronized fun undo(id: String, origin: FeedOrigin): JSONObject {
+    repo.webOperation("feed/undo",JSONObject().put("id",id),origin)?.let { return it }
     val dropped = run {
       settling.remove(id)?.cancel()
       attaching.remove(id)?.let { it.cancel(); repo.liveAttaching(id, false) }
