@@ -21,8 +21,11 @@ for locale, required in [("values", ("audio clip", "3 credits")), ("values-zh", 
     consent = strings.findtext("string[@name='song_file']")
     assert all(part in consent for part in (("first", "temporarily", "entire file") if locale == "values"
                                           else ("开头", "临时", "完整内容"))), locale
-    label = strings.findtext("string[@name='song_attachment']")
-    assert "%2$s" in label and "%3$d" in label, locale
+    attachment = strings.findtext("string[@name='song_attachment']")
+    assert all(part in attachment for part in (("first", "temporarily", "full file", "verify") if locale == "values"
+                                               else ("开头", "临时", "完整文件", "核对"))), locale
+    info = strings.findtext("string[@name='song_attachment_info']")
+    assert "%1$s" in info and "%2$d" in info and required[1] in info, locale
     for source in ("song_ambient", "song_file", "song_attachment"):
         assert "%1$d" in strings.findtext(f"string[@name='{source}']"), (locale, source)
 service, = [e for e in manifest.findall("application/service") if e.get(ns + "name") == ".SongMicCaptureService"]
