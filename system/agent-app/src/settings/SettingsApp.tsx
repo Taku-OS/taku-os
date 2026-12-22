@@ -4,6 +4,7 @@ import {StatusBar} from 'expo-status-bar';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {Button, TakuText, TakuThemeProvider, space, useTakuTheme, type ToastTone} from '../design-system';
 import {useChatAppearance} from '../chat/chatTheme';
+import {useChatBackdrop} from '../chat/useChatBackdrop';
 import {accountTextFor} from '../i18n/accounts';
 import type {Language} from '../i18n';
 import {settingsTextFor} from '../i18n/settings';
@@ -78,6 +79,9 @@ export function SettingsApp(props: SettingsAppProps) {
 
 function SettingsFrame({language, call, device, permissions: givenPermissions, initial, onExit, route, offsets, preview = false, focused = true}: SettingsAppProps) {
   const [fonts, fontError] = useTakuFonts();
+  // The window blurs what lies behind Taku Agent (Home, Feed or another app) under the chat's tint, as on
+  // the chat, Plugins, Panels and Connectors; pages leave their background clear so it shows through.
+  useChatBackdrop();
   const {colors, scheme} = useTakuTheme();
   const insets = useSafeAreaInsets();
   const t = useMemo(() => settingsTextFor(language), [language]);
@@ -150,7 +154,7 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
   return <SettingsContext.Provider value={value}>
     <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
     {ready && system ? <OverlayHost key={`${stack.length}:${top.name}:${JSON.stringify(top.params ?? {})}`}><Current params={top.params ?? {}} /></OverlayHost>
-      : <View style={{flex: 1, backgroundColor: colors.backgrounds.primary, alignItems: 'center', justifyContent: 'center',
+      : <View style={{flex: 1, backgroundColor: preview ? colors.backgrounds.primary : 'transparent', alignItems: 'center', justifyContent: 'center',
         gap: space.regular, padding: space.section, paddingTop: insets.top}}>
         {!ready ? <><ActivityIndicator color={colors.labels.secondary} /><TakuText variant="body/16-24" color="secondary">{t('loading')}</TakuText></>
           : <>

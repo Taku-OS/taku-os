@@ -156,7 +156,7 @@ export function OverlayHost({children}: {children: ReactNode}) {
  * column that scrolls and makes room for the keyboard.
  */
 export function Page({title, children, footer}: {title: string; children: ReactNode; footer?: ReactNode}) {
-  const {back, t, depth, scrollMemory} = useSettings();
+  const {back, t, depth, scrollMemory, preview} = useSettings();
   const {colors} = useTakuTheme();
   const insets = useSafeAreaInsets();
   const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -183,7 +183,8 @@ export function Page({title, children, footer}: {title: string; children: ReactN
   const [headerHeight, setHeaderHeight] = useState<number>(size.header.height);
   const headerBottom = insets.top + headerHeight;
   return (
-    <View style={{flex: 1, backgroundColor: colors.backgrounds.primary}}>
+    // Clear over the window's backdrop blur (SettingsApp); the web catalog has no window, so it keeps the canvas.
+    <View style={{flex: 1, backgroundColor: preview ? colors.backgrounds.primary : 'transparent'}}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{flex: 1}}>
         <EdgeBlur style={{flex: 1}} topSharp={headerBottom + space.small} topFull={0} sigma={blur.md} fade>
           <ScrollView ref={scroller} keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
