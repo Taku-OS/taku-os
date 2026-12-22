@@ -292,6 +292,10 @@ it listens, the Audio Engine runs a microphone foreground service with a
 notification offering Pause/Resume and Stop. Anyone nearby can wake it, also when
 locked if allowed; what a locked call may read follows `live.allowLockedReads`.
 
+While Taku Audio is in the foreground, the wake switches and status refresh automatically
+after `configureWake`, `wakeControl` and listener state changes. Read settings again to see
+the resulting state after microphone startup.
+
 `wake` in the snapshot is `{enabled, allowWhenLocked, state, blockedReason}`.
 `enabled` ("Listen for 'Hey Taku'", default `false`) and `allowWhenLocked` ("Also when
 locked", default `true`) are saved by the broker as `wake` in `audio-settings.json`;

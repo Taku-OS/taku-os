@@ -6,7 +6,7 @@ Source: `taku-animation-handoff-10-15`, supplied by the designer. The pure rende
 
 Both native 1-1 and React Native Live Talk render this asset in a transparent, noninteractive WebView. File/content access and network loading are disabled; the page has a restrictive CSP and no JavaScript/native interface. Data URLs contain only the bundled SVG masks. Animation stops offscreen/detached and respects the Android animator setting. If WebGL is unavailable, the same supplied layers render statically. Recognition and recording remain owned by the Audio Engine, never the WebView.
 
-The shader runs at the designer’s half-resolution 206×178 field, then scales to the 412×357 bottom band. The waveform has ten 3px bars and nine 4px gaps inside 66×28 design pixels. Quiet light flow is intentional; amplitude and speed use real audio rather than a fabricated speech envelope.
+The shader runs at the designer’s half-resolution 206×178 field, then scales to the 412×357 bottom band. The waveform has ten 3px bars and nine 4px gaps inside 66×28 design pixels. On the Live Talk card, the canvas follows the available width. The gaps grow up to 12px while the bars stay 3px wide. Below 66px the row scales down to fit. Quiet light flow is intentional; amplitude and speed use real audio rather than a fabricated speech envelope.
 
 ## Bundled source SHA-256
 

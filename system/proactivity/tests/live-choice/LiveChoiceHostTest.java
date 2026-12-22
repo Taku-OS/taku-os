@@ -102,6 +102,7 @@ public final class LiveChoiceHostTest implements AutoCloseable {
         JSONObject wire = new JSONObject((String)n.extras.get("taku.island.v2"));
         JSONObject card = wire.getJSONObject("expanded");
         check(n.contentIntent == null && "expand".equals(wire.getString("tap")), "card tap can only expand");
+        check(n.icon == R.drawable.tryon_island_mark, "monochrome Taku eyes");
         check(n.ongoing && n.visibility == Notification.VISIBILITY_SECRET, "private active choice");
         check(n.timeout == 60000 && wire.getInt("timeoutS") == 60, "matching notification and island deadline");
         check(wire.getInt("version") == 2 && wire.getBoolean("alert"), "v2 alert");

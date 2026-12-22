@@ -38,6 +38,33 @@ final class NotificationDecisionTests {
 
     private JSONObject read()throws Exception{return input.read(store.now());}
 
+    private void forgottenReceipts() throws Exception {
+        String invitation = "周五晚上一起在北门打网球吧";
+        post("forget-post",at,invitation,false,invite);
+        JSONObject original = read().getJSONArray("conflicts").getJSONObject(0);
+        var pending = input.posted("forget-pending",SOURCE,at);
+        input.accepted(pending,test.busReceipt("pending",false),invitation);
+        String token=jobs.remove();
+        input.accepted(input.posted("multi-pending",SOURCE,at),test.busReceipt("multi",false),"提醒\n"+invitation);
+        String multi=jobs.remove();
+        input.forget(ForgetPolicy.key(invitation));
+        test.check(input.prepare(multi).length()==0,"forget withdraws an already-queued multiline notification");
+        test.check(input.prepare(token).length()==0,"forget cancels queued notification inference");
+        input.complete(token,new JSONObject().put("selection",invite));
+        test.check(!InvitationConflicts.resolve(read(),original).has("conflict")
+                && read().getJSONArray("conflicts").length()==0,"forget withdraws decisions and rejects late classification");
+        JSONObject memory=store.explicitAction("explicitSave",new JSONObject().put("operationId","forget-repost")
+                .put("text",invitation).put("allowUse",true),true);
+        store.explicitAction("explicitManage",memory.put("action","forget"),true);
+        input.accepted(input.posted("replay",SOURCE,at+1),test.busReceipt("replay",false),invitation+"。");
+        test.check(jobs.isEmpty(),"new notification key cannot reintroduce a forgotten invitation");
+        input.accepted(input.posted("other-key",SOURCE,at+2),test.busReceipt("again",false),
+                "日程提示\n"+invitation+"\n有变动再告诉我");
+        test.check(jobs.isEmpty(),"forgotten invitation inside a multiline notice never reaches the model");
+        input.disconnect();
+        read();
+    }
+
     private void receiptDeadline()throws Exception{
         post("timeout",at,"A",false,invite);
         JSONObject first=read().getJSONArray("conflicts").getJSONObject(0);
@@ -87,6 +114,7 @@ final class NotificationDecisionTests {
     void run()throws Exception{
         store.prefs.edit().putString("invitationSource",SOURCE).apply();
         try{
+            forgottenReceipts();
             receiptDeadline();
             blockedProvider();
             post("key",at,"A",false,invite);

@@ -52,7 +52,7 @@ final class LiveChoiceIsland extends BroadcastReceiver {
                 "LIVE try-on suggestions",NotificationManager.IMPORTANCE_DEFAULT));
             Bundle buttons=new Bundle();
             Notification.Builder builder=new Notification.Builder(context,CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_menu_camera).setOngoing(true)
+                .setSmallIcon(R.drawable.tryon_island_mark).setOngoing(true)
                 .setVisibility(Notification.VISIBILITY_SECRET).setTimeoutAfter(TTL_MS)
                 .setContentTitle(spec.title()).setContentText(spec.summary())
                 .setStyle(new Notification.BigTextStyle().bigText(spec.summary()));
@@ -70,7 +70,7 @@ final class LiveChoiceIsland extends BroadcastReceiver {
                 buttons.putParcelable(key,button);
             }
             Bundle extras=new Bundle();
-            extras.putString(IslandPayloadV2.EXTRA,IslandPayloadV2.build("Try on",spec.title(),spec.summary(),keys,"accept",true,(int)(TTL_MS/1000)));
+            extras.putString(IslandPayloadV2.EXTRA,IslandPayloadV2.build("Try on?",spec.title(),spec.summary(),keys,"accept",true,(int)(TTL_MS/1000)));
             extras.putBundle(IslandPayloadV2.ACTIONS,buttons);
             current=id;revision=policyRevision;
             notifications.notify(TAG,NOTIFICATION,builder.addExtras(extras).build());

@@ -3,7 +3,6 @@ package org.agentos.shopping;
 
 import android.accessibilityservice.AccessibilityService;
 import android.content.Context;
-import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -12,9 +11,7 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.RippleDrawable;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -23,10 +20,19 @@ import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import org.agentos.design.TakuButton;
+import org.agentos.design.TakuButtonHierarchy;
+import org.agentos.design.TakuButtonSize;
+import org.agentos.design.TakuColors;
+import org.agentos.design.TakuPalette;
+import org.agentos.design.TakuRadius;
+import org.agentos.design.TakuSpace;
+import org.agentos.design.TakuText;
+import org.agentos.design.TakuTextStyle;
+import org.agentos.design.TakuTheme;
 
 /**
  * A user-requested frozen-frame point picker. All mutating calls run on the main thread.
@@ -39,15 +45,16 @@ final class LiveOutfitPicker implements AutoCloseable {
         void onCancel();
     }
 
-    private static final int TEXT = 0xebffffff, BODY = 0xccffffff, MUTED = 0xa3ffffff;
+    // Match the dark island over both light and dark LIVE video.
+    private static final TakuColors COLORS = TakuColors.DARK;
     private static final String DEFAULT_MESSAGE = "Tap the top you want to try on.";
     private final Context context;
     private final WindowManager manager;
     private final Callback callback;
-    private final Typeface font;
     private final int windowType;
     private Bitmap preview;
-    private LinearLayout root, progressRow;
+    private LinearLayout root;
+    private ProgressBar spinner;
     private TextView message;
     private String messageText = DEFAULT_MESSAGE;
     private PickImage image;
@@ -70,7 +77,6 @@ final class LiveOutfitPicker implements AutoCloseable {
         // A normal Context uses its existing app-overlay permission (also useful for UI-only fixtures).
         windowType = context instanceof AccessibilityService ? WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                 : WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
-        font = loadFont(context);
     }
 
     void show() {
@@ -79,48 +85,46 @@ final class LiveOutfitPicker implements AutoCloseable {
         if (root != null) return;
         root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16),dp(12),dp(16),dp(16));
-        GradientDrawable material = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xff161616,0xff0d0d0d});
-        material.setCornerRadius(dp(40)); material.setStroke(Math.max(1,dp(.5f)),0x0affffff);
-        root.setBackground(material); root.setClipToOutline(true); root.setElevation(dp(6));
+        TakuTheme.setAppearance(root, TakuTheme.Appearance.DARK);
+        int inset = dp(TakuSpace.STANDARD);
+        root.setPadding(inset, inset, inset, inset);
+        root.setBackground(shape(COLORS.backgroundsPrimary, TakuRadius.SHEETS));
+        root.setClipToOutline(true);
+        root.setElevation(dp(6));
         root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         root.setAccessibilityPaneTitle("Select outfit");
-
-        LinearLayout grip = new LinearLayout(context); grip.setGravity(Gravity.CENTER);
-        grip.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        View bar = new View(context); bar.setBackground(shape(0x66ffffff,999));
-        grip.addView(bar,new LinearLayout.LayoutParams(dp(36),dp(4)));
-        root.addView(grip,new LinearLayout.LayoutParams(-1,dp(12)));
-        root.addView(text("Select outfit",18,BODY),spaced(12));
-        message = text(messageText,14,MUTED);
-        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        root.addView(message,spaced(8));
+        TextView title = text("Select outfit", TakuText.TITLE_18, COLORS.labelsPrimary);
+        title.setGravity(Gravity.CENTER);
+        title.setAccessibilityHeading(true);
+        root.addView(title, spaced(0));
 
         image = new PickImage(context,preview);
         image.setEnabled(!busy);
         LinearLayout.LayoutParams picture = new LinearLayout.LayoutParams(-1,0,1);
-        picture.topMargin = dp(16); root.addView(image,picture);
+        picture.topMargin = dp(TakuSpace.REGULAR);
+        root.addView(image,picture);
 
-        progressRow = new LinearLayout(context); progressRow.setGravity(Gravity.CENTER_VERTICAL);
-        ProgressBar spinner = new ProgressBar(context,null,android.R.attr.progressBarStyleSmall);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(BODY));
-        progressRow.addView(spinner,new LinearLayout.LayoutParams(dp(18),dp(18)));
-        LinearLayout.LayoutParams statusSize = new LinearLayout.LayoutParams(0,-2,1);
-        statusSize.leftMargin = dp(10);
-        progressRow.addView(text("Finding selected outfit…",14,BODY),statusSize);
-        LinearLayout.LayoutParams progressSize = spaced(12); progressSize.bottomMargin = dp(4);
-        // Reserve this short status row so the frozen image and tap marker do not jump when a pick starts.
-        root.addView(progressRow,progressSize); progressRow.setVisibility(busy ? View.VISIBLE : View.INVISIBLE);
+        LinearLayout status = new LinearLayout(context);
+        status.setGravity(Gravity.CENTER);
+        spinner = new ProgressBar(context,null,android.R.attr.progressBarStyleSmall);
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(COLORS.accentsBrand));
+        LinearLayout.LayoutParams loading = new LinearLayout.LayoutParams(dp(18),dp(18));
+        loading.setMarginEnd(dp(TakuSpace.SMALL));
+        status.addView(spinner,loading);
+        message = text(messageText, TakuText.BODY_16, COLORS.labelsSecondary);
+        message.setGravity(Gravity.CENTER);
+        message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.addView(message,new LinearLayout.LayoutParams(-2,-2));
+        root.addView(status,spaced(TakuSpace.REGULAR));
+        updateStatus();
 
-        Button cancel = new Button(context);
-        cancel.setText("Cancel"); cancel.setContentDescription("Cancel outfit selection"); cancel.setAllCaps(false);
-        cancel.setTypeface(font); cancel.setTextSize(14); cancel.setTextColor(TEXT); cancel.setLetterSpacing(-.01f);
-        cancel.setIncludeFontPadding(false); cancel.setPadding(dp(16),dp(12),dp(16),dp(12));
-        cancel.setMinHeight(dp(48)); cancel.setMinimumHeight(dp(48)); cancel.setMinWidth(0); cancel.setMinimumWidth(0);
-        cancel.setStateListAnimator(null); cancel.setElevation(0);
-        cancel.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22777777),shape(0xff2c2c2c,999),null));
-        cancel.setOnClickListener(v -> requestCancel()); root.addView(cancel,spaced(16));
+        TakuButton cancel = new TakuButton(context);
+        cancel.setHierarchy(TakuButtonHierarchy.SECONDARY);
+        cancel.setSize(TakuButtonSize.COMFORTABLE);
+        cancel.setText("Cancel");
+        cancel.setContentDescription("Cancel outfit selection");
+        cancel.setOnClickListener(v -> requestCancel());
+        root.addView(cancel,spaced(TakuSpace.REGULAR));
 
         params = new WindowManager.LayoutParams(1,1,windowType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
@@ -151,7 +155,13 @@ final class LiveOutfitPicker implements AutoCloseable {
         if (closed) return;
         this.busy = busy;
         if (image != null) { image.setEnabled(!busy); image.resetGesture(); }
-        if (progressRow != null) progressRow.setVisibility(busy ? View.VISIBLE : View.INVISIBLE);
+        updateStatus();
+    }
+
+    private void updateStatus() {
+        if (message == null) return;
+        spinner.setVisibility(busy ? View.VISIBLE : View.GONE);
+        message.setText(busy ? "Checking your selected top…" : messageText);
     }
 
     /** Plain display text only. Call setBusy(false) as well when a new selection is allowed. */
@@ -159,7 +169,7 @@ final class LiveOutfitPicker implements AutoCloseable {
         requireMain();
         if (closed) return;
         messageText = value == null || value.isBlank() ? DEFAULT_MESSAGE : value;
-        if (message != null) message.setText(messageText);
+        updateStatus();
     }
 
     int accessibilityWindowId() { return windowId; }
@@ -193,7 +203,7 @@ final class LiveOutfitPicker implements AutoCloseable {
         } finally {
             attached = false;
             if (image != null) image.releasePreview();
-            preview = null; image = null; message = null; progressRow = null; root = null; params = null;
+            preview = null; image = null; message = null; spinner = null; root = null; params = null;
         }
     }
 
@@ -225,24 +235,17 @@ final class LiveOutfitPicker implements AutoCloseable {
     }
 
     private int dp(float value) { return Math.round(value*context.getResources().getDisplayMetrics().density); }
-    private GradientDrawable shape(int color,int radius) {
+    private GradientDrawable shape(int color,float radius) {
         GradientDrawable result = new GradientDrawable(); result.setColor(color); result.setCornerRadius(dp(radius)); return result;
     }
-    private TextView text(String value,int size,int color) {
-        TextView result = new TextView(context); result.setText(value); result.setTextSize(size); result.setTextColor(color);
-        result.setTypeface(font); result.setIncludeFontPadding(false); result.setLetterSpacing(-.01f);
-        result.setFontFeatureSettings("kern"); result.setLineSpacing(0,1.55f); return result;
+    private TextView text(String value, TakuTextStyle style, int color) {
+        TextView result = new TextView(context);
+        result.setText(value);
+        TakuTheme.text(result, style, color);
+        return result;
     }
-    private LinearLayout.LayoutParams spaced(int top) {
+    private LinearLayout.LayoutParams spaced(float top) {
         LinearLayout.LayoutParams result = new LinearLayout.LayoutParams(-1,-2); result.topMargin = dp(top); return result;
-    }
-    private static Typeface loadFont(Context context) {
-        try {
-            Context resources = context.createPackageContext("org.taku.tryon",Context.CONTEXT_RESTRICTED);
-            return Typeface.createFromAsset(resources.getAssets(),"fonts/hanken-grotesk.ttf");
-        } catch (PackageManager.NameNotFoundException | RuntimeException missing) {
-            return Typeface.create("sans-serif",Typeface.NORMAL);
-        }
     }
     private static void requireMain() {
         if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("Outfit picker requires the main thread");
@@ -260,7 +263,7 @@ final class LiveOutfitPicker implements AutoCloseable {
         PickImage(Context context,Bitmap bitmap) {
             super(context); this.bitmap = bitmap;
             touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
-            setBackground(shape(0xff202020,24)); setClipToOutline(true);
+            setBackground(shape(COLORS.backgroundsCanvas, TakuRadius.CARDS_AND_MENUS)); setClipToOutline(true);
             setContentDescription("Outfit photo. Tap the top you want to try on.");
             setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         }
@@ -277,10 +280,18 @@ final class LiveOutfitPicker implements AutoCloseable {
             canvas.drawBitmap(bitmap,null,new RectF((float)fit.left(),(float)fit.top(),(float)fit.right(),(float)fit.bottom()),bitmapPaint);
             if (marker != null) {
                 float x = (float)(fit.left()+fit.width()*marker.x()/1000), y = (float)(fit.top()+fit.height()*marker.y()/1000);
-                markerPaint.setColor(0x99000000); markerPaint.setStyle(Paint.Style.FILL); canvas.drawCircle(x,y,dp(15),markerPaint);
-                markerPaint.setColor(TEXT); markerPaint.setStyle(Paint.Style.STROKE); markerPaint.setStrokeWidth(dp(2));
-                canvas.drawCircle(x,y,dp(12),markerPaint);
-                markerPaint.setStyle(Paint.Style.FILL); canvas.drawCircle(x,y,dp(3),markerPaint);
+                markerPaint.setColor(TakuPalette.BLACK_A80);
+                markerPaint.setStyle(Paint.Style.STROKE);
+                markerPaint.setStrokeWidth(dp(6));
+                canvas.drawCircle(x,y,dp(14),markerPaint);
+                markerPaint.setColor(COLORS.accentsBrand);
+                markerPaint.setStrokeWidth(dp(3));
+                canvas.drawCircle(x,y,dp(14),markerPaint);
+                markerPaint.setStyle(Paint.Style.FILL);
+                markerPaint.setColor(TakuPalette.BLACK_A80);
+                canvas.drawCircle(x,y,dp(5),markerPaint);
+                markerPaint.setColor(COLORS.accentsBrand);
+                canvas.drawCircle(x,y,dp(3),markerPaint);
             }
         }
 
@@ -289,25 +300,38 @@ final class LiveOutfitPicker implements AutoCloseable {
             if (event.getPointerCount() != 1) { resetGesture(); return true; }
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
-                gesture = OutfitPickGeometry.pick(fit(),event.getX(),event.getY()) != null;
+                // Display feedback while pressed. A valid release immediately removes this window
+                // for the strong LIVE recheck, so invalidating only on release is too late.
+                marker = OutfitPickGeometry.pick(fit(),event.getX(),event.getY());
+                gesture = marker != null;
+                invalidate();
                 moved = false; downX = event.getX(); downY = event.getY(); return gesture;
             }
             if (!gesture) return false;
             if (action == MotionEvent.ACTION_MOVE) {
                 if (Math.abs(event.getX()-downX) > touchSlop || Math.abs(event.getY()-downY) > touchSlop) moved = true;
+                marker = moved ? null : OutfitPickGeometry.pick(fit(),event.getX(),event.getY());
+                invalidate();
                 return true;
             }
             if (action == MotionEvent.ACTION_UP) {
                 OutfitPickGeometry.Point point = moved ? null : OutfitPickGeometry.pick(fit(),event.getX(),event.getY());
                 resetGesture();
-                if (point != null) { marker = point; invalidate(); performClick(); selected(point); }
+                if (point != null) {
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM);
+                    performClick();
+                    selected(point);
+                }
                 return true;
             }
             if (action == MotionEvent.ACTION_CANCEL) { resetGesture(); return true; }
             return true;
         }
         @Override public boolean performClick() { return super.performClick(); }
-        void resetGesture() { gesture = moved = false; }
+        void resetGesture() {
+            gesture = moved = false;
+            if (marker != null) { marker = null; invalidate(); }
+        }
         void releasePreview() { resetGesture(); animate().cancel(); bitmap = null; marker = null; invalidate(); }
     }
 }

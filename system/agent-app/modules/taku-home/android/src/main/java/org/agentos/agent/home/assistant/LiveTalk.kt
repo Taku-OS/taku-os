@@ -3,6 +3,7 @@ package org.agentos.agent.home.assistant
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Deferred
@@ -387,8 +388,7 @@ internal class LiveTalk(
 
   /**
    * Starts the Live call of a Hey Taku wake [wakeId], without a chat. Its conversation is created
-   * only once the user says something ([createWakeThread]): a false wake, or one whose call never
-   * opens, leaves no empty conversation behind. Taku Audio already played its start cue, so none is
+   * only at the first final words or an explicit card tap. An unattended wake leaves no chat. Taku Audio already played its start cue, so none is
    * played here. Returns the session id, or null while another Live call is connecting or running
    * (that one is left alone). The caller connects it.
    */
@@ -405,6 +405,32 @@ internal class LiveTalk(
     refreshLockedRead()
     update(next) { it }
     return next.view.sessionId
+  }
+
+  fun canOpenConversation(sessionId: String): Boolean {
+    val s = session ?: return false
+    return s.view.sessionId == sessionId && s.view.open && (s.wakeCall || s.view.threadId != null)
+  }
+
+  /** The island, first final input, delegation and hangup all await the same creation. */
+  suspend fun conversationForOpen(sessionId: String): String {
+    fun checked(): Session {
+      if (!canOpenConversation(sessionId)) throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
+      if (locked()) throw AssistantException("DEVICE_LOCKED", "Unlock before opening Live Talk")
+      return checkNotNull(session)
+    }
+    val s = checked()
+    val id = try {
+      historyThread(s)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      checked()
+      throw AssistantException("THREAD_UNAVAILABLE", "Could not open the conversation. Try again.")
+    }
+    // A late Broker response must never open a different call or show content over the keyguard.
+    checked()
+    return id
   }
 
   /** A wake call's conversation, created beside the call at the user's first final words and bound once it exists. */
@@ -611,12 +637,27 @@ internal class LiveTalk(
   // Call persistence and delegation share one creation, even if hangup races the first task.
   private suspend fun historyThread(s: Session): String {
     s.view.threadId?.takeIf(String::isNotBlank)?.let { return it }
-    val creation = s.historyThread ?: scope.async { delivery.createThread() }.also { s.historyThread = it }
-    val id = try { creation.await() } finally {
-      if (creation.isCancelled && s.historyThread === creation) s.historyThread = null
+    return (s.historyThread ?: createHistoryThread(s)).await()
+  }
+
+  /**
+   * The session-owned creation binds its conversation to [s] itself: a waiter that stops waiting (an
+   * island tap whose Activity left) never leaves a created conversation unbound. A failed creation is
+   * cleared here as well, so the next waiter tries again. A replaced session is never updated.
+   */
+  private fun createHistoryThread(s: Session): Deferred<String> {
+    lateinit var creation: Deferred<String>
+    creation = scope.async(start = CoroutineStart.LAZY) {
+      val id = try { delivery.createThread() } catch (failure: Throwable) {
+        if (s.historyThread === creation) s.historyThread = null
+        throw failure
+      }
+      if (s.threads.add(id) && session === s) update(s) { it.copy(threadId = id) }
+      id
     }
-    if (s.threads.add(id) && session === s) update(s) { it.copy(threadId = id) }
-    return id
+    s.historyThread = creation
+    creation.start()
+    return creation
   }
 
   private fun persistCallOnce(s: Session, endReason: String) {

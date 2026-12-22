@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Host-only: the Live Talk and assistant island capsules against SystemUI's IslandPayload validator.
+# Host-only: the Live Talk and assistant island capsules against SystemUI's IslandPayload validator,
+# and the island tap target's open/Retry decisions.
 set -euo pipefail
 MODULE=$(cd "$(dirname "$0")/.." && pwd)
 ROOT=$(cd "$MODULE/../../../.." && pwd)
@@ -18,7 +19,10 @@ ISLAND="$ROOT/system/island"
 compile_jvm "$OUT/classes" "$OUT/classes:$JSON_JAR" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/island/LiveIslandCard.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/island/AssistantCapsule.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/island/LiveOpenFlow.kt" \
   "$MODULE/tests/live-island/LiveIslandCardTest.kt" \
-  "$MODULE/tests/live-island/AssistantCapsuleTest.kt"
+  "$MODULE/tests/live-island/AssistantCapsuleTest.kt" \
+  "$MODULE/tests/live-island/LiveOpenFlowTest.kt"
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.LiveIslandCardTestKt
 "$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.AssistantCapsuleTestKt
+"$JDK/bin/java" -cp "$OUT/classes:$JSON_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.agent.home.LiveOpenFlowTestKt

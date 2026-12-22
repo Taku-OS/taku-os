@@ -14,7 +14,7 @@ JDK = Path(os.environ['JAVA_HOME']) / 'bin' if os.getenv('JAVA_HOME') else Path(
 # Keep these stubs in the temporary classpath only. They capture platform calls and let
 # the test advance elapsed time separately from the host's scheduled callbacks.
 STUBS = {
-    'android.R': '''public class R {public static class drawable {public static int ic_menu_camera=1;}}''',
+    'org.agentos.proactivity.R': '''public class R {public static class drawable {public static int tryon_island_mark=19;}}''',
     'android.util.Log': '''public class Log {public static void w(String tag,String msg,Throwable t){throw new AssertionError(t);}}''',
     'android.graphics.drawable.Icon': 'public class Icon {}',
     'android.provider.Settings': '''public class Settings {
@@ -171,7 +171,7 @@ STUBS = {
         public static final int VISIBILITY_SECRET=-1;
         public Bundle extras;
         public boolean ongoing;
-        public long timeout; public int visibility;
+        public long timeout; public int visibility,icon;
         public PendingIntent deleteIntent,contentIntent;
         public final java.util.List<Action> actions=new java.util.ArrayList<>();
         public record Action(String title,PendingIntent callback){
@@ -183,7 +183,7 @@ STUBS = {
         public static class Builder {
             final Notification n=new Notification();
             public Builder(android.content.Context c,String channel){}
-            public Builder setSmallIcon(int value){return this;}
+            public Builder setSmallIcon(int value){n.icon=value;return this;}
             public Builder setOngoing(boolean value){n.ongoing=value;return this;}
             public Builder setTimeoutAfter(long ms){n.timeout=ms;return this;}
             public Builder setVisibility(int value){n.visibility=value;return this;}

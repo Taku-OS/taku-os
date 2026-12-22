@@ -14,7 +14,6 @@ for name in ('org/json/JSONObject.java', 'org/json/JSONArray.java'):
     del stubs[name]
 stubs.update({
 'android/os/Message.java': '''package android.os; public final class Message {public int what,sendingUid;private final Bundle data=new Bundle();public Bundle getData(){return data;}}''',
-'android/os/Bundle.java': '''package android.os; public final class Bundle {public String getString(String key,String fallback){return fallback;}}''',
 'android/util/Log.java': '''package android.util; public final class Log {public static final java.util.List<String> lines=new java.util.ArrayList<>();public static int i(String tag,String line){lines.add(line);return 0;}}''',
 'org/agentos/proactivity/api/ProactivityWire.java': '''package org.agentos.proactivity.api; public final class ProactivityWire {public static final int MAX_BYTES=65536;}''',
 'org/agentos/shopping/LiveFrameProgressTest.java': values['main_test'],
@@ -65,7 +64,7 @@ public final class PixelSystemProgressTest {
   check(selected==1&&retried==0,"system card selection is one-use through main's dispatcher");
   progress.showFailure("Try again",()->retried++,null);progress.setRetryEnabled(false);
   client.listener.onMessage(event(3,"retry"));check(retried==0,"disabled retry rejects an older card revision");
-  progress.close();check(client.closed&&ObserverActions.latest.isEmpty(),"close dismisses the system card and leaves no notification callbacks");
+  progress.close();check(client.closed&&LiveFrameProgressTest.callbacksCleared(),"close dismisses the system card and leaves no notification callbacks");
   boolean[] live={true};progress=new LiveFrameProgress(context,session,()->{cancelled++;live[0]=false;});progress.show();
   ProactivityClient failed=ProactivityClient.clients.get(1);
   failed.listener.onMessage(new JSONObject().put("type","present_action").put("requestId",failed.requests.get(0).id()).put("ok",false));
@@ -97,7 +96,7 @@ with tempfile.TemporaryDirectory(prefix='taku-phone-progress-') as temporary:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(source)
         files.append(str(path))
-    files.extend(str(module / 'src/org/agentos/shopping' / name) for name in ('LiveFrameProgress.java', 'LiveFrameProgressHost.java'))
+    files.extend(map(str,values['progress_sources']))
     files.extend(str(here / 'src' / name) for name in ('org/agentos/shopping/PixelProgressHost.java', 'org/agentos/proactivity/api/ObserverLinkDiagnostic.java'))
     subprocess.run([javac, '--release', '17', '-encoding', 'UTF-8', '-cp', str(json_jar), '-d', temporary, *files], check=True)
     classpath = temporary + os.pathsep + str(json_jar)

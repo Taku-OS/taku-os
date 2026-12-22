@@ -16,13 +16,29 @@ public final class AgentOpenAccessPolicy {
             // Reads another App's visible controls, as capture/ reads screen content.
             "workspaces/inspectUi");
     private static final Set<String> CONTROL_READS = Set.of(
-            "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
+            "song/capabilities", "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
             "taku_account/status", "taku_account_status",
             "taku_relay/status", "taku_relay/regions", "taku_relay/quota", "taku_relay/machines", "taku_relay/client-keys",
             "composer/read", "composer/receipt", "composer/options/read",
             "skills/read", "skills/community/catalog", "skills/community/detail",
             "skills/community/check-update", "skills/credentials/status",
             "runtime/list", "runtime/read", "runtime/account/read");
+
+    /**
+     * Methods that hand out or replace a credential, or spend the owner's data or account: trusted
+     * callers only (root, system, shell, platform-signed), whatever the Permission Center grants,
+     * including taku.root. A ChatGPT sign-in hands out its device code, a Jev key replaces the
+     * user's own, a Taku sign-in or sign-out changes whose Credits the device spends, and a runtime
+     * download spends the owner's mobile data and storage.
+     */
+    public static final Set<String> CREDENTIAL_METHODS = Set.of("account/login/start", "jev/connect",
+            "taku_account/login_password", "taku_account_login_password",
+            "taku_account/login_email_code", "taku_account_login_email_code",
+            "taku_account/login_oauth_start", "taku_account_login_oauth_start",
+            "taku_account/logout", "taku_account_logout",
+            "runtime/configure", "runtime/select", "runtime/remove",
+            "runtime/install", "runtime/install/cancel", "runtime/uninstall",
+            "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth");
 
     private static final Set<String> TRUSTED_TASKS = Set.of("interrupt", "cancelQueued", "readTaskDetail",
             "nativeFigurineDelivery", "nativeFigurineReady", "figurine/read", "figurine/view", "figurine/island");
@@ -36,7 +52,7 @@ public final class AgentOpenAccessPolicy {
         // Draft/option writes can alter a later GUI submission; protect those as well as submit.
         boolean sensitiveFamily = method.startsWith("requests/") || method.startsWith("accounts/")
                 || method.startsWith("composer/") || method.startsWith("skills/")
-                || method.startsWith("capture/") || method.startsWith("jev/")
+                || method.startsWith("song/") || method.startsWith("capture/") || method.startsWith("jev/")
                 || method.startsWith("account/login/") || method.startsWith("dining/poll/")
                 || method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/")
                 // Trusted callers only (see denial); the root scope is what is left if that check is ever bypassed.
@@ -57,6 +73,7 @@ public final class AgentOpenAccessPolicy {
     public static String denial(String method, boolean trusted, Predicate<String> allowed) {
         // Workspace leases and shared conversation stores have no third-party UID ownership.
         if (TRUSTED_WORKSPACES.contains(method)) return trusted ? null : "WORKSPACE_PERMISSION_DENIED";
+        if (CREDENTIAL_METHODS.contains(method) && !trusted) return "PERMISSION_DENIED";
         if (method.startsWith("panels/") || method.startsWith("card-view/") ||
                 method.startsWith("matter/") || method.equals("reply/read") || method.equals("reply/memory") || method.startsWith("events/") ||
                 TRUSTED_TASKS.contains(method)) {
@@ -69,6 +86,8 @@ public final class AgentOpenAccessPolicy {
         // Connectors reach the phone owner's accounts in other services: their mail, files and
         // calendar, and which accounts are connected. No app's grant extends to them.
         if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";
+        // Recognition can spend the owner’s quota and access a conversation attachment.
+        if (method.startsWith("song/") && !CONTROL_READS.contains(method)) return trusted ? null : "PERMISSION_DENIED";
         // Taku Proxy services spend the phone owner's Taku credits and read/write workspace files.
         if (method.startsWith("taku_service/")) return trusted ? null : "PERMISSION_DENIED";
         // A reply or composer change represents the user, even when an app has a root scope.

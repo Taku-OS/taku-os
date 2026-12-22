@@ -239,6 +239,111 @@ class MixedBuildTest(unittest.TestCase):
         ])
         self.assertEqual(command[-1], str(output))
 
+    def test_vab_factory_super_capacity_and_alignment(self):
+        # Launch VAB (virtual_ab=true, virtual_ab_retrofit absent): 6 dynamic + system_other <= super_partition_size.
+        files = fixture()
+        layout = dict(line.split("=", 1) for line in files["META/dynamic_partitions_info.txt"].splitlines())
+        misc = dict(line.split("=", 1) for line in files["META/misc_info.txt"].splitlines())
+        layout["virtual_ab"] = "true"
+        layout["super_partition_alignment"] = "1024"
+        misc["virtual_ab"] = "true"
+        misc["super_partition_alignment"] = "1024"
+        files["META/dynamic_partitions_info.txt"] = "\n".join(f"{k}={v}" for k, v in layout.items())
+        files["META/misc_info.txt"] = "\n".join(f"{k}={v}" for k, v in misc.items())
+        # 6 dynamic images = 54 B -> 6 * 1024 = 6144 B aligned (<= 90000 error limit).
+        # With system_other = 86016 B (84 * 1024), 7-partition sum = 92160:
+        # exceeds 90000 error_limit even though it fits 100000 physical super -> rejected (matches AOSP checker).
+        files["IMAGES/system_other.img"] = b"x" * 86016
+        with self.assertRaisesRegex(ValueError, "factory super size"):
+            self.verify(files)
+
+        # With system_other = 94208 B (92 * 1024), 7-partition sum = 100352 > 100000 super size -> rejected.
+        files["IMAGES/system_other.img"] = b"x" * 94208
+        with self.assertRaisesRegex(ValueError, "factory super size"):
+            self.verify(files)
+
+        # Within error_limit (6144 + 81920 = 88064 <= 90000) -> accepted with exact factory headroom.
+        files["IMAGES/system_other.img"] = b"x" * 81920
+        ok_report = self.verify(files)
+        self.assertEqual(ok_report["factory_super_used_bytes"], 88064)
+        self.assertIn("system_other", ok_report["factory_super_partitions"])
+
+        # Per-group alignment overflow: unaligned group sum fits, aligned group sum exceeds group_size -> rejected.
+        files_grp = fixture()
+        layout_g = dict(line.split("=", 1) for line in files_grp["META/dynamic_partitions_info.txt"].splitlines())
+        misc_g = dict(line.split("=", 1) for line in files_grp["META/misc_info.txt"].splitlines())
+        layout_g["super_partition_alignment"] = "1024"
+        layout_g["super_group_group_size"] = "4096"
+        misc_g["super_partition_alignment"] = "1024"
+        misc_g["super_group_group_size"] = "4096"
+        files_grp["META/dynamic_partitions_info.txt"] = "\n".join(f"{k}={v}" for k, v in layout_g.items())
+        files_grp["META/misc_info.txt"] = "\n".join(f"{k}={v}" for k, v in misc_g.items())
+        with self.assertRaisesRegex(ValueError, "exceed dynamic group size"):
+            self.verify(files_grp)
+
+        # Retrofit VAB excludes system_other from factory super capacity -> passes even with large system_other.
+        files["IMAGES/system_other.img"] = b"x" * 94208
+        layout["virtual_ab_retrofit"] = "true"
+        misc["virtual_ab_retrofit"] = "true"
+        files["META/dynamic_partitions_info.txt"] = "\n".join(f"{k}={v}" for k, v in layout.items())
+        files["META/misc_info.txt"] = "\n".join(f"{k}={v}" for k, v in misc.items())
+        report = self.verify(files)
+        self.assertEqual(report["factory_super_alignment_bytes"], 1024)
+        self.assertNotIn("system_other", report["factory_super_partitions"])
+        self.assertEqual(report["factory_super_used_bytes"], 6 * 1024)
+
+        # Alignment rounding on dynamic partitions can exceed error_limit even when unaligned sum fits.
+        files_align = fixture()
+        layout_a = dict(line.split("=", 1) for line in files_align["META/dynamic_partitions_info.txt"].splitlines())
+        misc_a = dict(line.split("=", 1) for line in files_align["META/misc_info.txt"].splitlines())
+        layout_a["super_partition_alignment"] = "16384"
+        misc_a["super_partition_alignment"] = "16384"
+        files_align["META/dynamic_partitions_info.txt"] = "\n".join(f"{k}={v}" for k, v in layout_a.items())
+        files_align["META/misc_info.txt"] = "\n".join(f"{k}={v}" for k, v in misc_a.items())
+        # 6 * 16384 = 98304 > 90000 error_limit.
+        with self.assertRaisesRegex(ValueError, "exceeds error limit"):
+            self.verify(files_align)
+
+        # Non-positive or invalid super_partition_alignment is rejected.
+        for bad_align in ("0", "-1024", "abc"):
+            with self.subTest(bad_align=bad_align):
+                files_bad = fixture()
+                layout_b = dict(line.split("=", 1) for line in files_bad["META/dynamic_partitions_info.txt"].splitlines())
+                misc_b = dict(line.split("=", 1) for line in files_bad["META/misc_info.txt"].splitlines())
+                layout_b["super_partition_alignment"] = bad_align
+                misc_b["super_partition_alignment"] = bad_align
+                files_bad["META/dynamic_partitions_info.txt"] = "\n".join(f"{k}={v}" for k, v in layout_b.items())
+                files_bad["META/misc_info.txt"] = "\n".join(f"{k}={v}" for k, v in misc_b.items())
+                with self.assertRaisesRegex(ValueError, "super_partition_alignment"):
+                    self.verify(files_bad)
+
+    def test_audit_merged_rejects_vendor_reserved_and_inode_backfill(self):
+        for leaked_key, leaked_val in (
+            ("product_reserved_size", "1188036608"),
+            ("system_reserved_size", "94371840"),
+            ("system_ext_reserved_size", "94371840"),
+            ("product_extfs_inode_count", "-1"),
+            ("system_ext_extfs_inode_count", "-1"),
+        ):
+            with self.subTest(leaked_key=leaked_key):
+                fw_files = fixture()
+                vendor_files = fixture()
+                vendor_files["META/misc_info.txt"] += f"\n{leaked_key}={leaked_val}\n"
+                merged_files = fixture()
+                merged_files["META/misc_info.txt"] += f"\n{leaked_key}={leaked_val}\n"
+                with archive(merged_files) as merged, archive(fw_files) as fw, archive(vendor_files) as vendor:
+                    with self.assertRaisesRegex(ValueError, "backfilled from vendor"):
+                        pipeline.audit_merged(merged, fw, vendor, PACK)
+
+        # When merged matches framework (neither has the reserved/inode key), audit_merged passes.
+        clean_fw = fixture()
+        clean_vendor = fixture()
+        clean_vendor["META/misc_info.txt"] += "\nproduct_reserved_size=1188036608\nproduct_extfs_inode_count=-1\n"
+        clean_merged = fixture()
+        with archive(clean_merged) as merged, archive(clean_fw) as fw, archive(clean_vendor) as vendor:
+            report = pipeline.audit_merged(merged, fw, vendor, PACK)
+            self.assertIn("factory_super_used_bytes", report)
+
 
 def capture_fixture():
     return {"variables": {

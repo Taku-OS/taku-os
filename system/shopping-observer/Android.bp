@@ -2,10 +2,18 @@
 android_app {
     name: "TakuShoppingObserver",
     manifest: "AndroidManifest.xml",
-    srcs: ["src/**/*.java", "core/**/*.java", ":taku-tryon-common-sources", ":taku-tryon-contract-sources", ":taku-ai-client-sources"],
-    static_libs: ["taku-proactivity-client"],
+    srcs: [
+        "src/**/*.java",
+        "src/**/*.kt",
+        "core/**/*.java",
+        ":taku-tryon-common-sources",
+        ":taku-tryon-contract-sources",
+        ":taku-ai-client-sources",
+    ],
+    static_libs: ["taku-proactivity-client", "taku-design-system"],
     resource_dirs: ["res"],
     sdk_version: "current",
+    java_version: "17",
     certificate: "platform",
     // Central permission enforcement needs the platform signer, not a privileged/shared UID.
     system_ext_specific: true,

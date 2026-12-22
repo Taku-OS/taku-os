@@ -8,4 +8,6 @@
     <string name="live_island_unmute">Unmute</string>
     <string name="live_island_stop">Hang up</string>
     <string name="live_screen_share_disabled">Screen sharing is off in system settings</string>
+    <string name="live_island_open_failed">Couldn’t open the conversation. Your call is still active.</string>
+    <string name="live_island_retry">Retry</string>
 </resources>

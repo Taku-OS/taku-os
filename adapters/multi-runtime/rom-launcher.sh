@@ -10,8 +10,21 @@ export LD_LIBRARY_PATH=/system_ext/etc/taku-acp/lib
 export CLAUDE_CONFIG_DIR=/data/local/agentos/home/.claude
 export CLAUDE_CODE_EXECUTABLE=/system_ext/bin/claude
 
+payload=/system_ext/etc/taku-acp
+runner=/system_ext/bin/taku-node
+cache=/data/local/agentos/acp-modules
+if [ -f "$payload/downloads.txt" ]; then
+    export CLAUDE_CONFIG_DIR="$HOME/.claude"
+    runner=/system_ext/bin/taku-acp-run
+    cache=/data/user/0/org.taku.acphost/no_backup/acp/modules
+    id=${0##*/}
+    [ -f "/data/user/0/org.taku.acphost/no_backup/acp/${id%-acp}.installed" ] || exit 126
+fi
 case "${0##*/}" in
     claude)
+        if [ -f "$payload/downloads.txt" ]; then
+            exec "$runner" --taku-claude "$@"
+        fi
         exec /system_ext/bin/ld-musl --library-path "$LD_LIBRARY_PATH" /system_ext/bin/taku-claude "$@"
         ;;
     claude-acp) entry=node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js ;;
@@ -28,4 +41,4 @@ esac
 /system_ext/bin/taku-prepare-acp
 
 IFS= read -r digest < /system_ext/etc/taku-acp/modules.sha256
-exec /system_ext/bin/taku-node "/data/local/agentos/acp-modules/$digest/$entry" "$@"
+exec "$runner" "$cache/$digest/$entry" "$@"

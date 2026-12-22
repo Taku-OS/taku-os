@@ -156,7 +156,7 @@ public final class MemoryProvider extends ContentProvider {
       case "nudgeTask":if(!root)throw new SecurityException("Only TaskBroker may record reminder tasks");s.nudgeTask(p.getLong("id"),p.getString("taskId"));ProactiveNotice.handedOff(getContext(),s,p.getLong("id"));r=new JSONObject();break;
       case "maintain":if(p.has("now")&&(!BuildFlags.DEBUG||!root))throw new SecurityException("A specified organization time is available only in debug builds");r=new JSONObject().put("started",Organizer.start(getContext(),p.optLong("now",0),BuildFlags.DEBUG&&root&&p.optBoolean("graphOnly")));break;
       case "clearDerived":s.clearDerived();r=new JSONObject().put("cleared",true);break;
-      case "deleteBoardItem":s.deleteBoardItem(p.getString("part"),p.getString("name"));r=new JSONObject();break;
+      case "deleteBoardItem":s.deleteBoardItem(p.getString("part"),p.getString("name"),p.has("state")?p.getString("state"):null);r=new JSONObject();break;
       case "deleteProfileItem":s.deleteProfileItem(p.getString("kind"),p.getString("item"),p.optString("note",""));r=new JSONObject();break;
       case "genInput":if(!root)throw new SecurityException("Only the runtime may read organization batches");r=s.jobInput(p.getString("token"));break;
       case "genResult":if(!root)throw new SecurityException("Only the runtime may return organization results");s.jobResult(p.getString("token"),p.getJSONObject("result"));r=new JSONObject();break;
