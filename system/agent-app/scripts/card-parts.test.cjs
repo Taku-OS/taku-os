@@ -127,6 +127,16 @@ return taku => calculation(taku,{inputs:[{id:'p',key:'price'},{id:'n',key:'tally
   assert.equal(c.byId.r.textContent, '–', 'no result from a reading that is gone');
 });
 
+test('an assumption says so until another number takes its place', async () => {
+  const c = card({c: '25'}, ['r', 'note']);
+  const run = new Function('document', fs.readFileSync(path.join(parts, 'calculation.js'), 'utf8') + `
+return taku => calculation(taku,{inputs:[{id:'c',key:'c',assumed:'note',as:'25'}],results:[{at:'r',value:({c}) => celsius(fahrenheit(c)) + fahrenheit(c)}]})`)(c.document);
+  await run(c.taku);
+  assert.deepEqual([c.byId.r.textContent, c.byId.note.hidden], ['102', false]);
+  c.type({c: '100'});
+  assert.deepEqual([c.byId.r.textContent, c.byId.note.hidden], ['312', true]);
+});
+
 test('a reading takes the words of its codes and the place it is really about', () => {
   const part = () => ({textContent: '', style: {}}), b = part(), small = part(), about = {textContent: '东京'};
   const el = {querySelector: q => q === 'b' ? b : small};

@@ -267,8 +267,22 @@ internal class WebCards(
 
   fun sources() = directory.values.joinToString("\n") { spec ->
     JSONObject().put("id",spec.getString("id")).put("title",spec.getString("title"))
-      .put("argsSchema",spec.getJSONObject("argsSchema")).put("valueSchema",spec.getJSONObject("valueSchema"))
+      .put("argsSchema",spec.getJSONObject("argsSchema")).put("valueSchema",bare(spec.getJSONObject("valueSchema")))
       .put("examples",spec.getJSONArray("examples")).toString()
+  }
+
+  /**
+   * The types of a value alone. Its names for people and the words for its codes are for the parts, which show values
+   * without an author. An author of HTML reads the whole directory with every request and names things itself.
+   */
+  private fun bare(schema: JSONObject): JSONObject = JSONObject().also { out ->
+    for (key in schema.keys()) when (key) {
+      "title","oneOf","prefixItems" -> {}
+      "description" -> if (!schema.has("title")) out.put(key,schema.get(key))
+      "properties" -> out.put(key,schema.getJSONObject(key).let { all -> JSONObject().also { o -> all.keys().forEach { o.put(it,bare(all.getJSONObject(it))) } } })
+      "items" -> out.put(key,bare(schema.getJSONObject(key)))
+      else -> out.put(key,schema.get(key))
+    }
   }
 
   fun canReuseBehavior(old: JSONObject, next: JSONObject): Boolean {

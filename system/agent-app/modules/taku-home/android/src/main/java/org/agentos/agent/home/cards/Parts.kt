@@ -12,6 +12,9 @@ internal class Choices(private val answers: JSONObject) {
   fun <T> surest(all: List<T>, one: Boolean, key: (T) -> String): List<T> = all.filter { on(key(it),SURE) }
     .ifEmpty { if (one) listOfNotNull(all.maxByOrNull { sure(key(it)) }) else emptyList() }
   fun on(key: String, least: Double = LIKELY) = sure(key) >= least
+  /** These answers with a yes for each of [keys]. */
+  fun with(keys: Collection<String>) = if (keys.isEmpty()) this else
+    Choices(JSONObject(answers.toString()).also { all -> keys.forEach { all.put(it,JSONObject().put("noul",1.0)) } })
   fun pick(key: String): String = of(key)?.optString("choice").orEmpty()
   /** The likeliest value of a question. */
   fun top(key: String): String = of(key)?.optJSONObject("probabilities")?.let { all -> all.keys().asSequence().maxByOrNull(all::getDouble) } ?: pick(key)
@@ -42,7 +45,7 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
   val text: String = if (asked.size == 1) asked[0] else
     asked.dropLast(1).joinToString("\n") { "Earlier request: $it" }+"\nChange to the card that came of it: $latest"
 
-  private val marks = marks.filter { mark -> mark.isNotBlank() && asked.any { mark in it } }.distinct()
+  private val marks = marks.map(String::trim).filter(String::isNotEmpty).distinct()
   fun marked(more: Collection<String>) = Said(asked,marks+more)
 
   /** The parts have their words in Chinese only. A card in another language is written by an author of HTML. */
@@ -55,8 +58,23 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
 
   /** What [pattern] finds in [text] that is written in digits or stands inside a mark. */
   private fun stated(pattern: Regex, text: String): List<MatchResult> {
-    val places = marks.flatMap { mark -> generateSequence(text.indexOf(mark)) { text.indexOf(mark,it+1) }.takeWhile { it >= 0 }.map { it until it+mark.length } }
+    val places = marks.flatMap { places(it,text) }
     return pattern.findAll(text).filter { found -> found.value.any { it in '0'..'9' } || places.any { found.range.first in it } }.toList()
+  }
+
+  /**
+   * Where [mark] stands in [text]: letter for letter, or the same number in the other writing with the same words after it,
+   * as models give back 四百五十块 as 450块 and 三个人 as 3. An unwritten unit is enough from 2 up, because 一 is mostly grammar.
+   */
+  private fun places(mark: String, text: String): List<IntRange> {
+    val same = generateSequence(text.indexOf(mark)) { text.indexOf(mark,it+1) }.takeWhile { it >= 0 }.map { it until it+mark.length }.toList()
+    val head = NUMBER.matchAt(mark,0)
+    if (same.isNotEmpty() || head == null) return same
+    fun rest(of: String, from: Int) = of.substring(from).trimStart().removePrefix("个").removePrefix("個").trimStart()
+    val unit = rest(mark,head.value.length)
+    val value = number(head.value)
+    if (unit.isEmpty() && value < 2) return emptyList()
+    return NUMBER.findAll(text).filter { near(number(it.value),value) && rest(text,it.range.last+1).startsWith(unit) }.map { it.range }.toList()
   }
 
   private fun numbers(text: String) = stated(NUMBER,text).map { found ->
@@ -118,14 +136,32 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
       .map { it.value }.distinct()
   }
 
+  /** Numbers in the texts of [words] that nobody said. A label with one would state it as a fact. 1 is the step of a plain count. */
+  fun claimed(words: JSONObject): List<String> {
+    val all = mutableListOf<String>()
+    fun walk(value: Any?) {
+      when (value) {
+        is JSONObject -> value.keys().forEach { if (it !in listOf(MARKS,"expr","given","id","from")) walk(value.get(it)) }
+        is JSONArray -> repeat(value.length()) { walk(value.get(it)) }
+        is String -> LONE.findAll(value).filter { found -> found.value.toDouble().let { it != 1.0 && !has(it) } }.forEach { all += it.value }
+      }
+    }
+    walk(words)
+    return all.distinct()
+  }
+
   companion object {
+    /** A number by itself, not the one in a name such as CO2 or m3. */
+    private val LONE = Regex("(?<![A-Za-z0-9.])\\d+(?:\\.\\d+)?(?![A-Za-z0-9])")
     /** Of the words of a card: the marks. */
     const val MARKS = "numbers"
     private val VALUES = "零一二三四五六七八九".withIndex().associate { (i,c) -> c to i } + mapOf('两' to 2,'兩' to 2,'俩' to 2)
     private val UNITS = mapOf('十' to 10,'百' to 100,'千' to 1000,'万' to 10_000,'萬' to 10_000)
     private val NUMERALS = VALUES.keys+UNITS.keys+'半'
     private val DIGITS = Regex("\\d+(?:\\.\\d+)?")
-    private val NUMBER = Regex("(\\d+(?:\\.\\d+)?)|[零一二两兩俩三四五六七八九十百千万萬]+")
+    /** 七块八 and 三点五 are one number. 三点五分 and 两块三个 are not. */
+    private const val TAIL = "(?:[点點][零一二三四五六七八九\\d]+(?![十百千\\d分刻])|[块塊][一二三四五六七八九\\d](?![十百千\\d个個]))?"
+    private val NUMBER = Regex("(\\d+(?:\\.\\d+)?)$TAIL|[零一二两兩俩三四五六七八九十百千万萬]+$TAIL")
     private val HALF = Regex("(?:\\d\\s*[^\\d\\s]{0,2})?半")
     private val TIME = Regex("^\\s*(个半|個半|个|個|半)?\\s*(小时|小時|钟头|分|秒|刻)")
     private val SPAN = Regex("(半|\\d+(?:\\.\\d+)?|[零一二两兩俩三四五六七八九十百]+)\\s*[个個]?\\s*(半)?\\s*(小时|小時|钟头|鐘頭|分钟|分鐘|分|刻钟|刻鐘|刻|秒)(半)?\\s*")
@@ -135,7 +171,12 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
 
     /** The value of a numeral. That it is one has been settled before. */
     private fun number(word: String): Double {
+      val cut = word.indexOfAny(charArrayOf('点','點','块','塊'))
+      if (cut >= 0) return number(word.take(cut))+("0."+word.drop(cut+1).map { VALUES[it]?.toString() ?: it }.joinToString("")).toDouble()
       if (word[0] in '0'..'9') return word.toDouble()
+      // 一百五 is 150 and 一万二 is 12000. 一百零五 is 105.
+      val open = word.takeLast(2).takeIf { it.length == 2 && it[1] in VALUES && it[1] != '零' }?.let { UNITS[it[0]] }?.takeIf { it >= 100 }
+      if (open != null) return number(word.dropLast(1))+VALUES.getValue(word.last())*open/10
       var sum = 0.0
       var digit = 0
       for (c in word) when (val unit = UNITS[c]) {
@@ -191,7 +232,8 @@ internal abstract class Part(
   val means: String,
 ) {
   /** A statement to judge, or a question with [values] to pick from. */
-  class Option(val id: String, val asks: String, val values: Map<String,String>? = null)
+  /** One that [stays] is not asked about again for a change: without it, what the person put on the card would be gone. */
+  class Option(val id: String, val asks: String, val values: Map<String,String>? = null, val stays: Boolean = false)
 
   open val options: List<Option> = emptyList()
 

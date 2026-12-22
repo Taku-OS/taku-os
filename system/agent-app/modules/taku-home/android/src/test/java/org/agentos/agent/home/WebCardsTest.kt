@@ -62,6 +62,18 @@ class WebCardsTest {
   private fun mode(enabled: Boolean) = web.call("feed/webMode",JSONObject().put("enabled",enabled))
   @After fun end() { store.close() }
 
+  @Test fun theAuthorsReadTheTypesOfAValueAndNotItsDisplay() {
+    sources = JSONArray().put(JSONObject("""{"id":"w","title":"天气","modes":["live"],"examples":[{}],"display":{"main":["/title"]},"argsSchema":{"type":"object","properties":{},"additionalProperties":false},
+      "valueSchema":{"type":"object","properties":{"title":{"type":"string","description":"Kept"},"t":{"type":"number","title":"气温","description":"shown"},
+      "code":{"type":"integer","oneOf":[{"const":1,"title":"晴"}]},"days":{"type":"array","items":{"type":"object","properties":{"h":{"type":"number","title":"最高"}}},"prefixItems":[{"title":"今天"}]}}}}"""))
+    val value = JSONObject(web.sources()).also { assertEquals(setOf("id","title","argsSchema","valueSchema","examples"),it.keys().asSequence().toSet()) }.getJSONObject("valueSchema")
+    val at = { path: String -> path.split("/").fold(value) { o,k -> o.getJSONObject(k) }.keys().asSequence().toSet() }
+    assertEquals(setOf("title","t","code","days"),at("properties"))
+    assertEquals("a value may be called title",setOf("type","description"),at("properties/title"))
+    for (path in listOf("properties/t","properties/code","properties/days/items/properties/h")) assertEquals(path,setOf("type"),at(path))
+    assertEquals(setOf("type","items"),at("properties/days"))
+  }
+
   /** Sample data answers any argument. The source on the phone does not, so its schema decides here, for every kind of field it can publish. */
   @Test fun argumentsTheSourceWouldRefuseAreRefusedWithWhatItAccepts() {
     fun source(id: String, fields: String, vararg required: String) = JSONObject().put("id",id).put("modes",JSONArray(listOf("snapshot","live")))

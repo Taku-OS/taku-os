@@ -79,7 +79,7 @@ class PartsTest {
     assertTrue("03:30" in card("泡面三分半",down,words).getString("html"))
     refused("泡面三分半",down,"""{"title":"泡面","timer":{"seconds":210}}""")
     refused("泡面三分半",down,"""{"title":"泡面","numbers":["三分半"],"timer":{"seconds":180}}""")
-    val later = author().Plan(Said(listOf("泡面三分半","标题改成午饭")),down,JSONObject(words))
+    val later = author().Plan(Said(listOf("泡面三分半","标题改成午饭")),down,JSONObject().put("words",JSONObject(words)))
     assertTrue("03:30" in later.document(JSONObject("""{"title":"午饭","numbers":[],"timer":{"seconds":210}}""")).getString("html"))
     val list = answers("source_usage-apps",picks=mapOf("rows_order" to "largest"))
     assertFalse(author().Plan(Said("今天用得最多的 3 个应用"),list).wordy)
@@ -157,9 +157,11 @@ class PartsTest {
       "results":[{"label":"还能用","expr":"left/rate+price*0","unit":"小时"}]}}"""
     val card = card("每小时耗电 8%，现在的电量还能用几小时",answers("part_calculation","source_device-battery","field_device-battery-percent"),words)
     val initial = card.getJSONObject("initial")
-    assertEquals(mapOf(Part.key("calculation","rate") to "8",Part.key("calculation","price") to ""),initial.keys().asSequence().associateWith(initial::get))
+    assertEquals(mapOf(Part.key("calculation","rate") to "8",Part.key("calculation","price") to "99"),initial.keys().asSequence().associateWith(initial::get))
     assertTrue("the reading is bound although the words asked for it","\"source\":\"device_battery\"" in card.getString("script"))
     assertEquals(setOf("device_battery"),card.names("needs"))
+    assertEquals("only the number nobody said is an assumption",listOf("价格"),Regex("<span>([^<]*) <em id=\"[^\"]*\">假设，可改</em>").findAll(card.getString("html")).map { it.groupValues[1] }.toList())
+    assertTrue("\"as\":\"99\"" in card.getString("script"))
     assertFalse("无关" in card.getString("html"))
     refused("算一下",answers("part_calculation"),"""{"title":"x","calculation":{"inputs":[],"results":[{"label":"x","expr":"a+1","unit":""}]}}""")
   }
@@ -167,11 +169,53 @@ class PartsTest {
   @Test fun aCalculationNeverStartsFromANumberNobodySaid() {
     val chosen = answers("part_calculation")
     fun words(expr: String) = """{"title":"x","calculation":{"inputs":[{"id":"rate","label":"耗电","unit":"","from":"typed","given":"8"}],"results":[{"label":"还能用","expr":"$expr","unit":""}]}}"""
-    for (bad in listOf("100 / rate","4000 * rate","rate * 7.2")) {
+    for (bad in listOf("4000 * rate","rate * 7.2","rate * 30","rate * 500","rate * 60","rate * 1000","rate * 1.8 + 32","rate - 1","rate * 2","max(rate, 5)")) {
       refused("每小时耗电 8%",chosen,words(bad))
       assertNotNull(bad,author().Plan(Said("每小时耗电 8%"),chosen).left(JSONObject(words(bad))))
     }
-    for (good in listOf("rate / 100 * 2","rate * (100 - 8)","rate * 1.8 + 32","rate * 60")) assertTrue(good,"result-0" in card("每小时耗电 8%",chosen,words(good)).getString("html"))
+    for (good in listOf("rate / 100","rate * (1 - 8 / 100)","rate * minutes_per_hour","fahrenheit(rate)","round(rate / 8, 2)","rate > 0 ? rate : 0")) assertTrue(good,"result-0" in card("每小时耗电 8%",chosen,words(good)).getString("html"))
+  }
+
+  @Test fun aConversionIsWrittenByItsValueAndAHundredNeedsAShare() {
+    assertEquals("n/1000*3600",Calculation.formula("n/milliliters_per_liter*seconds_per_hour"))
+    fun words(expr: String, unit: String) = JSONObject("""{"inputs":[{"id":"a","label":"a","unit":"$unit","from":"typed","given":""}],"results":[{"label":"b","expr":"$expr","unit":""}]}""")
+    assertEquals(emptyList<String>(),Calculation.invented(words("100 - a","%"),Said("算")))
+    assertEquals(listOf("100"),Calculation.invented(words("100 - a","元"),Said("算")))
+    assertEquals(emptyList<String>(),Calculation.invented(words("100 - a","元"),Said("100 元")))
+  }
+
+  @Test fun aNumberInATextThatNobodySaidIsReported() {
+    val said = Said("每按一次加 250 毫升")
+    fun claimed(title: String) = said.claimed(JSONObject("""{"title":"$title","numbers":["9"],"calculation":{"results":[{"label":"第 1 天","expr":"7","unit":"m3"}]}}"""))
+    assertEquals(emptyList<String>(),claimed("喝水 250"))
+    assertEquals(listOf("2000"),claimed("喝水 目标 2000"))
+    assertTrue(author().Plan(said,answers("part_tally",picks=mapOf("tally_many" to "one"))).left(JSONObject("""{"title":"目标 2000","tally":{"names":["水"],"steps":[{"label":"+250","amount":250}]}}"""))!!.contains("2000"))
+  }
+
+  @Test fun aSpokenNumberIsKnownWhenTheAuthorWritesItInDigits() {
+    fun has(text: String, number: Double, vararg marks: String) = Said(text,*marks).has(number)
+    for ((text,mark,value) in listOf(Triple("三个人平分四百五十块","450块",450.0),Triple("三个人平分四百五十块","3",3.0),Triple("三个人平分","3人",3.0),
+      Triple("跑步机每小时八公里","8公里",8.0),Triple("油价改成七块八","7块八",7.8),Triple("油价改成七块八","7.8",7.8),Triple("油价 7块8","",7.8),Triple("一瓶三点五升","3.5",3.5),
+      Triple("一共一百五","150",150.0),Triple("一共一百零五","105",105.0),Triple("一万二","一万二",12000.0),Triple("两千三","2300",2300.0))) assertTrue(text,has(text,value,mark))
+    assertFalse("another unit",has("三个人平分四百五十块",450.0,"450公里"))
+    assertFalse("一 alone is grammar",has("算一下",1.0,"1"))
+    assertFalse("not said",has("开车三百公里",7.8,"7.8"))
+    assertEquals(listOf(5.0),Said("三点五十分 5","三点五十分 5").unused(JSONObject("""{"a":[3,50]}"""),false))
+    val words = """{"numbers":["450块"],"title":"平分","calculation":{"inputs":[{"id":"a","label":"总额","unit":"块","from":"typed","given":"450"},{"id":"n","label":"人数","unit":"人","from":"typed","given":"3"},
+      {"id":"t","label":"小费","unit":"%","from":"typed","given":"10"}],"results":[{"label":"每人","expr":"a*(1+t/100)/n","unit":"块"}]}}"""
+    assertEquals(listOf("小费"),Regex("<span>([^<]*) <em").findAll(card("三个人平分四百五十块，加上小费",answers("part_calculation"),words).getString("html")).map { it.groupValues[1] }.toList())
+  }
+
+  @Test fun aListThatIsAddedToByHandStaysSoWhenItIsChanged() {
+    fun words(vararg items: String) = JSONObject().put("title","行李").put("checklist",JSONObject().put("items",org.json.JSONArray(items.toList())))
+    val first = author().Plan(Said("行李：护照"),answers("part_checklist","checklist_edit"))
+    val made = first.made(words("护照"))
+    val said = Said(listOf("行李：护照","加上牙刷"))
+    val next = author().Plan(said,answers("part_checklist"),made)
+    assertTrue("check_add" in next.document(words("护照","牙刷")).getString("html"))
+    assertTrue("and through the change after that","check_add" in author().Plan(said,answers("part_checklist"),next.made(words("护照","牙刷"))).document(words("护照")).getString("html"))
+    val plain = author().Plan(Said("行李：护照"),answers("part_checklist")).made(words("护照"))
+    assertFalse("check_add" in author().Plan(said,answers("part_checklist"),plain).document(words("护照")).getString("html"))
   }
 
   @Test fun aSourceAskedForInGeneralShowsItsMainValues() {
@@ -206,7 +250,7 @@ class PartsTest {
     val card = card("每按一次加 250 毫升",chosen,words("n"))
     assertFalse("result-0" in card.getString("html"))
     assertEquals("the count is all there is then","medium",card.getString("size"))
-    assertTrue("result-0" in card("每按一次加 250 毫升",chosen,words("n / 1000")).getString("html"))
+    assertTrue("result-0" in card("每按一次加 250 毫升",chosen,words("n / milliliters_per_liter")).getString("html"))
   }
 
   @Test fun aPartTheWordsLeaveEmptyWasNotAskedFor() {
@@ -287,7 +331,7 @@ class PartsTest {
     assertThrows(Unfit::class.java) { Calculation.formula("a".repeat(5000)+"!!!") }
     val chosen = answers("part_calculation")
     fun words(expr: String) = """{"title":"x","calculation":{"inputs":[{"id":"n","label":"数","unit":"","from":"typed","given":""}],"results":[{"label":"x","expr":"$expr","unit":""}]}}"""
-    assertTrue("value:({n}) => floor(n*2)}" in card("算一下",chosen,words("floor(n*2)")).getString("script"))
+    assertTrue("value:({n}) => floor(n/24)}" in card("算一下",chosen,words("floor(n/hours_per_day)")).getString("script"))
     for (bad in listOf("alert(n)","n + window","n(constructor)")) refused("算一下",chosen,words(bad))
   }
 
@@ -301,7 +345,7 @@ class PartsTest {
     val before = JSONObject("""{"title":"水","tally":{"names":["水"],"steps":[{"label":"+250","amount":250}]}}""")
     val said = Said(listOf("每按一次加 250 毫升","再加一个 500 的按钮"))
     val author = author("""{"title":"水","tally":{"names":["水"],"steps":[{"label":"+250","amount":250},{"label":"+500","amount":500}]}}""")
-    val plan = author.Plan(said,answers("part_tally",picks=mapOf("tally_many" to "one")),before)
+    val plan = author.Plan(said,answers("part_tally",picks=mapOf("tally_many" to "one")),JSONObject().put("words",before))
     val doc = plan.document(plan.words(JSONObject()))
     assertTrue(inputs.single().let { "再加一个 500" in it && "\"amount\":250" in it })
     assertFalse("the record goes beside the document",doc.has(PartsAuthor.MADE))

@@ -27,6 +27,7 @@ section > * + * { margin: 0 }
 .part-add { display: flex; gap: var(--taku-space-small) }
 .part-add input { flex: 1; min-width: 0 }
 .part-field { display: grid; grid-template-columns: 1fr 128px minmax(24px,auto); align-items: center; gap: var(--taku-space-small) }
+.part-field em { font: var(--taku-font-body-14); font-style: normal; color: var(--taku-labels-tertiary); white-space: nowrap }
 .part-field input { width: 100%; text-align: end }
 .part-result { display: grid; grid-template-columns: 1fr auto auto; align-items: baseline; gap: var(--taku-space-tight); padding-top: var(--taku-space-small); border-top: 1px solid var(--taku-separators-default) }
 .part-result > * { margin: 0 }

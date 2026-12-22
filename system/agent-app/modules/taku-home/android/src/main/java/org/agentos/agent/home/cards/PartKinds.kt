@@ -97,7 +97,7 @@ internal object Clock : Part("timer","a countdown or a stopwatch with start, pau
 }
 
 internal object Checklist : Part("checklist","checklists, also ones the user adds to and clears","The user wants a list of things to tick off.") {
-  override val options = listOf(Option("edit","The user wants to add or remove items of the checklist by hand on the card. False when the request itself says which items to add, replace or remove."))
+  override val options = listOf(Option("edit","The user wants to add or remove items of the checklist by hand on the card. False when the request itself says which items to add, replace or remove.",stays=true))
   /** Rows for what a person adds. They are there from the start, so what is saved finds its place again. */
   private const val ROOM = 20
 
@@ -137,7 +137,7 @@ internal object Calculation : Part("calculation","calculations with numbers that
   private const val TYPED = "typed"
   private const val COUNT = "count"
   private val WORD = Regex("[A-Za-z_][A-Za-z0-9_]*")
-  private val FUNCTIONS = setOf("floor","ceil","round","min","max","abs","sqrt")
+  private val FUNCTIONS = setOf("floor","ceil","round","min","max","abs","sqrt","fahrenheit","celsius")
 
   private fun counted(parts: List<Part>, chosen: Choices) = Tally in parts && !Tally.several(chosen)
 
@@ -146,10 +146,10 @@ internal object Calculation : Part("calculation","calculations with numbers that
     return JSONObject().put("inputs",list(fields(
         "id" to text("one English word"),"label" to text("what it is, in a few characters"),"unit" to text("its unit, empty if it has none"),
         "from" to oneOf(known.map { it.first }+TYPED,(known.joinToString("") { (id,means) -> "$id: $means, filled in by the card itself. " })+"$TYPED: a number of the user. Choose it only for what the card does not fill in"),
-        "given" to text("the number the request gives for it, in digits, empty if the request gives none")),
-      "every number the calculation starts from, including those in the request, so that they can be changed. A rate, price or share that the request does not give is an input too, never a number in expr"))
+        "given" to text("the number the request gives for it, in digits. If the request gives none but there is a usual value, that value: the card shows it as an assumption to change. Else empty")),
+      "every number the calculation starts from, including those in the request, so that they can be changed. A rate, price, share or amount that the request does not give is an input too, never a number in expr"))
       .put("results",list(fields("label" to text("what it is, in a few characters"),
-        "expr" to text("one arithmetic expression of input ids with + - * / % ( ), ${FUNCTIONS.joinToString()} and a ? b : c"),"unit" to text("its unit, empty if it has none")),
+        "expr" to text("one arithmetic expression of input ids with + - * / % ( ), ${FUNCTIONS.joinToString()} and a ? b : c. fahrenheit(x) converts from celsius, celsius(x) from fahrenheit. Conversions of units are written by name, never as a number: ${UNITS.keys.joinToString()}"),"unit" to text("its unit, empty if it has none")),
         "what is calculated, only what the request asks for. A result of two numbers is two entries"))
   }
 
@@ -162,25 +162,51 @@ internal object Calculation : Part("calculation","calculations with numbers that
 
   private fun JSONObject.expressions() = objects("results").map { it.getString("expr").trim() }.filter(String::isNotEmpty)
   private val LITERAL = Regex("(?<![A-Za-z_0-9.])\\d+(?:\\.\\d+)?")
-  /** Numbers that are the same everywhere: of time, of units and of shares. A price, a rate or a full battery is none. */
-  private val FIXED = setOf(0.0,1.0,2.0,7.0,10.0,12.0,24.0,30.0,52.0,60.0,365.0,500.0,1000.0,1024.0,1440.0,3600.0,10000.0,86400.0,
-    1.8,32.0,273.15,3.6,2.54,30.48,.3048,.9144,1.609,1.6093,1.60934,1.609344,.6214,.621371,28.35,.4536,.45359237,2.2046,2.20462,3.785,3.14,3.1416,3.14159)
-  /** The numbers in the expressions that neither the request gives nor everybody knows. */
-  fun invented(words: JSONObject, said: Said): List<String> = words.expressions().flatMap { expression ->
-    LITERAL.findAll(expression).filter { found ->
-      val number = found.value.toDouble()
-      val divided = expression.substring(found.range.last+1).trimStart().startsWith("/")
-      !said.has(number) && number !in FIXED && !(number == 100.0 && !divided)
-    }.map { it.value }
-  }.distinct()
+  /**
+   * What one unit is of another. Each is true by definition, so it is no assumption. They are used by name and not as
+   * numbers, because a bare 60 or 500 can also be a price. A month of 30 days or a year of 365 is not true and not here.
+   */
+  private val UNITS = mapOf("seconds_per_minute" to 60.0,"minutes_per_hour" to 60.0,"seconds_per_hour" to 3600.0,"hours_per_day" to 24.0,
+    "minutes_per_day" to 1440.0,"days_per_week" to 7.0,"months_per_year" to 12.0,"grams_per_kilogram" to 1000.0,"grams_per_jin" to 500.0,
+    "jin_per_kilogram" to 2.0,"grams_per_pound" to 453.59237,"grams_per_ounce" to 28.349523125,"milliliters_per_liter" to 1000.0,
+    "liters_per_gallon" to 3.785411784,"meters_per_kilometer" to 1000.0,"centimeters_per_meter" to 100.0,"centimeters_per_inch" to 2.54,
+    "centimeters_per_foot" to 30.48,"meters_per_mile" to 1609.344,"kmh_per_mps" to 3.6,"yuan_per_wan" to 10_000.0)
+  /** Whether the number at [at] is only the form of the calculation: a zero, a share of a hundred, 1−x or 1+x, or how many digits to round to. */
+  private fun formal(expression: String, at: IntRange, percent: Boolean): Boolean {
+    val before = expression.substring(0,at.first).trimEnd()
+    val after = expression.substring(at.last+1).trimStart()
+    val opens = before.isEmpty() || before.last() in "(,?:"
+    fun rounds(): Boolean {
+      var depth = 0
+      for (i in before.indices.reversed()) when (before[i]) {
+        ')' -> depth++
+        '(' -> if (depth-- == 0) return before.substring(0,i).trimEnd().endsWith("round")
+      }
+      return false
+    }
+    return when (expression.substring(at).toDouble()) {
+      0.0 -> true
+      100.0 -> before.endsWith("/") || percent && (before.endsWith("*") || opens && after.firstOrNull() in listOf('-','+','*'))
+      1.0 -> opens && after.firstOrNull() in listOf('-','+')
+      else -> false
+    } || before.endsWith(",") && after.startsWith(")") && rounds()
+  }
+  /** The numbers in the expressions that nobody said. A card must not calculate with them, because nobody could see that it does. */
+  fun invented(words: JSONObject, said: Said): List<String> {
+    val percent = (words.objects("inputs")+words.objects("results")).any { it.getString("unit").trim() in listOf("%","％") }
+    return words.expressions().map(::plainSigns).flatMap { expression ->
+      LITERAL.findAll(expression).filter { !said.has(it.value.toDouble()) && !formal(expression,it.range,percent) }.map { it.value }
+    }.distinct()
+  }
 
   private val SIGNS = mapOf('×' to '*','÷' to '/','−' to '-','（' to '(','）' to ')','，' to ',')
   /** Arithmetic and nothing else: no text, no assignment, no comment, no member of anything. */
   private val ARITHMETIC = Regex("(?:[A-Za-z_][A-Za-z0-9_]*+|\\d++(?:\\.\\d++)?+(?![A-Za-z_.])|[<>]=?|[=!]==?|[-+*/%(),?:]|\\s)++")
   /** [expression] as the JavaScript it becomes. Its names are checked against the inputs by [build]. Whether it is well formed is for the page that loads it to say. */
-  fun formula(expression: String): String = expression.map { SIGNS[it] ?: it }.joinToString("").trim().also {
+  fun formula(expression: String): String = plainSigns(expression).also {
     if (!ARITHMETIC.matches(it) || "//" in it || "/*" in it || "++" in it || "--" in it) throw Unfit("$it is no arithmetic")
-  }
+  }.let { WORD.replace(it) { word -> UNITS[word.value]?.let(::write) ?: word.value } }
+  private fun plainSigns(expression: String) = expression.map { SIGNS[it] ?: it }.joinToString("").trim()
 
   /** A number by itself is not calculated. */
   private fun plain(expression: String) = WORD.matches(expression)
@@ -193,7 +219,7 @@ internal object Calculation : Part("calculation","calculations with numbers that
     if (results.isEmpty() || results.size > 6) throw Unfit("no calculation given")
     invented(words,brief.said).firstOrNull()?.let { throw Unfit("$it is in the calculation and not in the request") }
     val formulas = results.map { formula(it.getString("expr")) }
-    val used = results.flatMap { WORD.findAll(it.getString("expr")).map(MatchResult::value) }.toSet()-FUNCTIONS
+    val used = results.flatMap { WORD.findAll(it.getString("expr")).map(MatchResult::value) }.toSet()-FUNCTIONS-UNITS.keys
     val listed = words.objects("inputs").filter { it.getString("id") in used }.distinctBy { it.getString("id") }
     // A number the card fills in may also be used by its own name.
     val inputs = listed + known(brief.chosen,brief.readings,brief.parts).map { it.first }.filter { id -> id in used && listed.none { it.getString("id") == id } }
@@ -207,7 +233,8 @@ internal object Calculation : Part("calculation","calculations with numbers that
       val id = input.getString("id")
       val label = input.getString("label")
       val typed = input.getString("from") == TYPED
-      val given = input.getString("given").trim().toDoubleOrNull()?.takeIf { brief.said.has(it) }
+      val number = input.getString("given").trim().toDoubleOrNull()
+      val given = number?.takeIf { brief.said.has(it) }
       // What the phone knows is not asked for, also when the author of the words overlooked it.
       val reading = brief.readings.filter { it.number }.firstOrNull { it.variable == input.getString("from") || typed && given == null && it.name in label }
       when {
@@ -215,9 +242,11 @@ internal object Calculation : Part("calculation","calculations with numbers that
         !typed -> sources.put(JSONObject().put("id",id).put("key",Tally.ONLY))
         else -> {
           val key = key("calculation",id)
-          initial[key] = given?.let(::write).orEmpty()
-          sources.put(JSONObject().put("id",id).put("key",key))
-          rows.append("<label class=\"part-field\"><span>${escape(label)}</span><input name=\"$key\" type=\"number\" step=\"any\" inputmode=\"decimal\" placeholder=\"0\"><small>${escape(input.getString("unit"))}</small></label>")
+          initial[key] = number?.let(::write).orEmpty()
+          // A number nobody said is shown as what it is, until the person puts their own in its place.
+          val assumed = number != null && given == null
+          sources.put(JSONObject().put("id",id).put("key",key).apply { if (assumed) put("assumed","assumed-$key").put("as",write(number!!)) })
+          rows.append("<label class=\"part-field\"><span>${escape(label)}${if (assumed) " <em id=\"assumed-$key\">假设，可改</em>" else ""}</span><input name=\"$key\" type=\"number\" step=\"any\" inputmode=\"decimal\" placeholder=\"0\"><small>${escape(input.getString("unit"))}</small></label>")
         }
       }
     }

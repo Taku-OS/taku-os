@@ -192,7 +192,7 @@ internal class WebAuthor(
         if (!said.readable) return null
         lateinit var chosen: Choices
         timed("choice",stats,author.choiceMs) { chosen = author.choose(said,stats) }
-        val plan = author.Plan(said,chosen,made?.optJSONObject("words"))
+        val plan = author.Plan(said,chosen,made)
         stats.put("chosen",plan.summary)
         draft?.assemble(written(plan.document(null)))
         result.put("partsMs",elapsed())
