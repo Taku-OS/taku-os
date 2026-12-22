@@ -9,10 +9,11 @@ Settings in Taku Agent (`/system-ai`, the sidebar gear; the only settings screen
 calls use the same backend settings owners. Settings home has the Taku account card, then **Taku**
 (`setSystemAi` master switch), **Intelligence** (Models; Voice and Keyboard are Settings pages over Taku
 Audio's and the keyboard's own settings owners, see `voice.md`; Memory opens the Memory app), **Access** (App access `/app-permissions`, assistant screenshots
-`setAssistScreenshots`, Connectors, Plugins, Proactivity), **Activity** (Usage = `readLimits` and
+`setAssistScreenshots`, Proactivity), **Activity** (Usage = `readLimits` and
 `readAccount`, Workspaces `/workspaces`, Recent calls = `readSystemAi.usage`), **Appearance** (Theme =
 `taku_chat_appearance`, which Settings itself follows) and **Developer** (Magpie
 providers, gateway status, model groups and scenes, Jev, runtime bridges, Codex plugins, MCP, skills).
+Open Connector and Plugins directly from the Taku Agent sidebar.
 Turning Taku off greys the rows that depend on it; their values are kept.
 Direct sections are `/system-ai?section=connection` (Models), `account`, `usage`, `jev` (Developer),
 `routing` (hand-edited model groups and scene bindings), `voice`, `voice-input`, `reading`,

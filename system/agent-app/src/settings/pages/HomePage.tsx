@@ -119,8 +119,6 @@ export function HomePage() {
         status={rootForAll ? {tone: 'error', label: permissionText('entryRootForAll')} : undefined} onPress={() => push({name: 'appAccess'})} />
       <ListRow type="toggle" label={t('screenshots')} note={t('screenshotsNote')} selected={system.assistScreenshotsEnabled}
         disabled={busy || !enabled} onValueChange={value => mutate('manageSystemAi', {operation: 'setAssistScreenshots', enabled: value})} />
-      <ListRow label={t('connectors')} disabled={!enabled} onPress={() => route('/connectors')} />
-      <ListRow label={t('plugins')} disabled={!enabled} onPress={() => route('/plugin-market')} />
       <ListRow label={t('proactivity')} value={proactivitySummary} disabled={!enabled} onPress={() => route('/proactive-events')} />
     </ListGroup>
     <ListGroup title={t('groupActivity')}>
