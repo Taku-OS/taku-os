@@ -7,6 +7,8 @@ import org.agentos.agent.home.cards.AuthorRoute
 import org.agentos.agent.home.cards.CardModel
 import org.agentos.agent.home.cards.WebAuthor
 import org.agentos.agent.home.feed.*
+import org.agentos.agent.home.ui.cards.*
+import org.agentos.agent.home.ui.cards.CardAction
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -37,6 +39,7 @@ class WebCardsTest {
     repo = FeedRepository(context,emptyList(),reviewDocument = {
       if (it.has("read")) return@FeedRepository page(it.getString("read"))
       if (it.optString("script") == "broken") throw FeedException("INVALID_CARD","操作没有连接")
+      if (it.optString("html").startsWith("part ")) throw FeedException("INVALID_CARD","组件 a/b："+it.getString("html").split(" ")[1])
       if (it.optString("html").startsWith("bad")) throw FeedException("INVALID_CARD","内容超出卡片宽度")
       if (it.optString("html") == "tall" && it.optString("size") == "medium") throw FeedException("CARD_OVERFLOW","内容超出 medium 卡片高度")
       JSONObject().put("layout",it.getString("css")).put("targets",JSONArray()).put("reused",it.has("reuseTargets"))
@@ -57,36 +60,75 @@ class WebCardsTest {
   private fun mode(enabled: Boolean) = web.call("feed/webMode",JSONObject().put("enabled",enabled))
   @After fun end() { store.close() }
 
-  @Test fun firstAdmittedLayoutCancelsTheOtherAndPublishesOnce() = runTest {
-    val started = CompletableDeferred<Unit>()
-    val cancelled = CompletableDeferred<Unit>()
-    val slow = CardModel { _,_ ->
-      started.complete(Unit)
-      try { kotlinx.coroutines.awaitCancellation() } finally { cancelled.complete(Unit) }
+  /** The two roles have the same last resort. */
+  @Test fun anotherLayoutAuthorIsAskedOnceAfterTheFirstRanOutOfRounds() = runTest {
+    for ((spent,expected) in listOf(0L to 1,WebAuthor.JOB_MS-WebAuthor.RESORT_MS+1 to 0)) {
+      val inputs = mutableListOf<String>()
+      val resort = mutableListOf<String>()
+      val first = CardModel { _,input -> inputs += input
+        if (inputs.size == 4) org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(spent))
+        JSONObject(doc).put("html","bad").put("title","FROM-A").toString() }
+      val second = CardModel { _,input -> resort += input; doc }
+      val id = WebAuthor(web,{ first },{ listOf(CardModel { _,_ -> logic }) },backgroundScope,{ listOf("a" to first,"b" to second) }) { _,_ -> }
+        .request("counter",null,CardPlacement.PAGE).getString("id")
+      testScheduler.runCurrent()
+      assertEquals(1+WebAuthor.REPAIRS,inputs.size)
+      assertEquals(expected,resort.size)
+      val request = feed(id).let { it.optJSONObject("request") ?: it }
+      assertEquals("内容超出卡片宽度",request.getJSONArray("modelCalls").getJSONObject(0).getString("rejectionReason"))
+      if (expected == 0) { assertNull(web.get(id)); continue }
+      // It starts from the request: what the other one wrote is not its own to repair.
+      assertEquals("counter",resort.single())
+      assertEquals("b",request.getString("winner"))
+      assertTrue(request.getBoolean("layoutResort"))
+      assertFalse(web.unattached(web.get(id)!!))
     }
-    val fast = CardModel { _,_ -> started.await(); doc }
-    val author = WebAuthor(web,{slow},{listOf(CardModel { _,_ -> logic })},backgroundScope,
-      { listOf("slow" to slow,"fast" to fast) }) { _,_ -> }
-    val id = author.request("counter",null,CardPlacement.PAGE).getString("id")
-    testScheduler.runCurrent()
-    assertTrue(cancelled.isCompleted)
-    val row = web.call("feed/get",JSONObject().put("id",id))
-    assertEquals("fast",row.getJSONObject("request").getString("winner"))
-    assertFalse(row.getBoolean("canUndo"))
   }
 
-  @Test fun aPartialLayoutWaitsForACompleteOneAndStandsWhenThereIsNone() = runTest {
-    val partial = JSONObject(doc).put("actions",JSONObject()).put("title","Partial")
-      .put("unmet",JSONArray().put(JSONObject().put("request","x").put("reason","y"))).toString()
-    val whole = JSONObject(doc).put("actions",JSONObject()).put("title","Whole").toString()
-    for ((second,expected) in listOf(whole to "Whole","{" to "Partial")) {
-      val author = WebAuthor(web,{ CardModel { _,_ -> partial } },{ emptyList() },backgroundScope,
-        { listOf("a" to CardModel { _,_ -> partial },"b" to CardModel { _,_ -> kotlinx.coroutines.delay(500); second }) }) { _,_ -> }
-      val id = author.request("list",null,CardPlacement.FEED).getString("id")
-      testScheduler.advanceTimeBy(1000)
+  @Test fun aCorrectionRefusedForTheSamePartFreesTheNextOneFromIt() = runTest {
+    fun run(replies: List<JSONObject>): List<String> {
+      val inputs = mutableListOf<String>()
+      WebAuthor(web,{ CardModel { _,input -> inputs += input; replies[minOf(inputs.size,replies.size)-1].toString() } },
+        { listOf(CardModel { _,_ -> logic }) },backgroundScope) { _,_ -> }.request("counter",null,CardPlacement.PAGE)
       testScheduler.runCurrent()
-      assertEquals(expected,web.get(id)!!.getJSONObject("card").getString("title"))
+      return inputs
     }
+    fun part(fault: String) = JSONObject(doc).put("html","part $fault <button type=\"button\" name=\"add\">x</button>")
+    // Another fault each time, always in the same part. What it had is no longer asked for, nor what replaces it refused.
+    val other = JSONObject(doc).put("html","<p>plain</p>").put("actions",JSONObject())
+    val inputs = run(listOf(part("one"),part("two"),other))
+    assertEquals(3,inputs.size)
+    assertTrue(inputs[1].contains("keep every control") && inputs[1].contains("Latest rejected file: "))
+    assertTrue(inputs[2],inputs[2].contains("Leave the approach") && inputs[2].contains("Rejection 2: 组件 a/b：two"))
+    assertFalse(inputs[2].contains("Latest rejected file: ") || inputs[2].contains("keep every control"))
+    // Faults in different parts are progress, and are corrected as before.
+    val moving = run(listOf(part("one"),JSONObject(doc).put("html","bad"),part("two"),part("three")))
+    assertTrue(moving.none { it.contains("Leave the approach") })
+    assertEquals(1+WebAuthor.REPAIRS,moving.size)
+  }
+
+  /** The words of a request in the place of a card pass for a card. */
+  @Test fun theRequestIsNeverShownAsACard() = runTest {
+    val asked = "做一个加一计数器"
+    val gate = CompletableDeferred<Unit>()
+    val bad = Streaming(listOf(streamed.replace("<button name=add>","bad <button name=add>")),gate)
+    val id = WebAuthor(web,{ bad },{ emptyList() },backgroundScope) { _,_ -> }.request(asked,null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val words = CardWords.zh
+    assertEquals(CardAbsence(words.writing,null,emptyList()),CardStatus.absence(shown(id),words))
+    web.sized(id,"small")
+    assertEquals(CardSpan.THIRD,repo.live(id)!!.shown.span)
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    val absence = CardStatus.absence(shown(id),words)
+    assertEquals(words.notWritten,absence.title)
+    assertEquals("试了几次，写出的内容都没有通过检查",absence.reason)
+    assertEquals(listOf(CardAction.Remove,CardAction.Retry),absence.actions)
+    assertEquals("a refusal has room for its words and buttons",CardSpan.FULL,repo.live(id)!!.shown.span)
+    // Not after half a minute either: it stands until somebody retries or removes it.
+    assertEquals(absence,CardStatus.absence(repo.state.value.live[id],words))
+    repo.remove(id,FeedOrigin.AGENT)
+    assertNull(shown(id))
   }
 
   @Test fun aTileTooSmallForItsContentIsPublishedLargeWithoutAnotherModelCall() = runTest {
@@ -159,21 +201,6 @@ class WebCardsTest {
     assertSame(card,row.cards[0])
   }
 
-  @Test fun rejectedCandidateKeepsDiagnosticWhenAnotherWins() = runTest {
-    val rejected = CardModel { _,_ -> JSONObject(doc).put("html","bad").toString() }
-    val valid = CardModel { _,_ -> kotlinx.coroutines.delay(1); doc }
-    val author = WebAuthor(web,{rejected},{listOf(CardModel { _,_ -> logic })},backgroundScope,
-      { listOf("a" to rejected,"b" to valid) }) { _,_ -> }
-    val id = author.request("counter",null,CardPlacement.PAGE).getString("id")
-    testScheduler.runCurrent()
-    testScheduler.advanceTimeBy(2)
-    val request = web.call("feed/get",JSONObject().put("id",id)).getJSONObject("request")
-    assertEquals("b",request.getString("winner"))
-    val miss = request.getJSONArray("modelCalls").getJSONObject(0)
-    assertEquals("INVALID_CARD",miss.getString("rejectionCode"))
-    assertEquals("内容超出卡片宽度",miss.getString("rejectionReason"))
-  }
-
   @Test fun behaviorIsRepairedByItsAuthorWithEveryRefusalSoFar() = runTest {
     val inputs = mutableListOf<String>()
     val replies = listOf("""{"script":"broken"}""","not json",logic)
@@ -214,19 +241,6 @@ class WebCardsTest {
     assertEquals("failed",web.call("feed/get",JSONObject().put("id",id)).getString("status"))
   }
 
-  @Test fun anAuthorRepairsOnlyItsOwnFile() = runTest {
-    val inputs = mutableListOf<String>()
-    val a = CardModel { _,input -> inputs += input; JSONObject(doc).put("html","bad").put("title","FROM-A").toString() }
-    val b = CardModel { _,_ -> kotlinx.coroutines.delay(5); JSONObject(doc).put("html","bad").put("title","FROM-B").toString() }
-    val author = WebAuthor(web,{a},{emptyList()},backgroundScope,{ listOf("a" to a,"b" to b) }) { _,_ -> }
-    author.request("counter",null,CardPlacement.PAGE)
-    testScheduler.advanceTimeBy(100)
-    testScheduler.runCurrent()
-    assertEquals(1+WebAuthor.REPAIRS,inputs.size)
-    assertTrue(inputs.last().contains("FROM-A"))
-    assertFalse(inputs.last().contains("FROM-B"))
-  }
-
   @Test fun aRepairThatDropsAControlIsSentBackAndIfItPersistsTheCardSaysSo() = runTest {
     val whole = JSONObject(doc).put("html","bad <button type=\"button\" name=\"add\">x</button>")
     val bare = JSONObject(doc).put("html","<p>plain</p>").put("actions",JSONObject())
@@ -259,7 +273,7 @@ class WebCardsTest {
       testScheduler.advanceTimeBy(100)
       testScheduler.runCurrent()
       assertEquals(false,repo.live(id)?.writing)
-      if (html == "bad") assertEquals("内容超出卡片宽度",repo.live(id)?.failure) else assertNotNull(web.get(id))
+      if (html == "bad") assertEquals("试了几次，写出的内容都没有通过检查",repo.live(id)?.failure) else assertNotNull(web.get(id))
     }
   }
 
@@ -551,7 +565,7 @@ class WebCardsTest {
       assertEquals(1+WebAuthor.REPAIRS,rounds)
       assertEquals(expected,resort)
       assertTrue(shown(id)!!.let { it.unattached && it.retry && !it.finalizing })
-      assertTrue(shown(id)!!.failure!!.contains("操作没有连接"))
+      assertEquals("试了几次，写出的操作都没有通过检查",shown(id)!!.failure)
     }
   }
 
@@ -646,10 +660,10 @@ class WebCardsTest {
     gate.complete(Unit)
     testScheduler.runCurrent()
     assertEquals(1+WebAuthor.REPAIRS,bad.inputs.size)
-    assertTrue(bad.inputs.last().contains("Latest rejected file: <style>"))
+    assertTrue(bad.inputs[1].contains("Latest rejected file: <style>"))
     val status = shown(id)!!
     assertTrue(status.retry && !status.preview && !status.unattached && !status.writing)
-    assertEquals("内容超出卡片宽度",status.failure)
+    assertEquals("试了几次，写出的内容都没有通过检查",status.failure)
     assertEquals(old.getString("revision"),web.get(id)!!.getString("revision"))
     author.retry(id,FeedOrigin.GUI)
     testScheduler.runCurrent()
@@ -688,8 +702,9 @@ class WebCardsTest {
     assertEquals(AuthorRoute.defaults,AuthorRoute.parse(JSONArray(defaults.toString())))
     fun with(at: Int, key: String, value: Any?) = JSONArray(defaults.toString()).apply { getJSONObject(at).put(key,value ?: JSONObject.NULL) }
     assertEquals("a/b",AuthorRoute.parse(with(1,"model","a/b"))[1].model)
+    assertTrue("withdrawn, and one word away",AuthorRoute.defaults.none { it.components } && AuthorRoute.parse(with(0,"components",true))[0].components)
     assertNull(AuthorRoute.parse(with(0,"patienceMs",null))[0].patienceMs)
-    for (bad in listOf(with(1,"reply","html"),with(0,"reply","text"),with(0,"role","behavior"),with(0,"patienceMs",60_000),with(0,"structured",true),JSONArray()))
+    for (bad in listOf(with(2,"reply","html"),with(2,"components",true),with(0,"reply","text"),with(0,"role","behavior"),with(0,"patienceMs",60_000),with(0,"structured",true),JSONArray()))
       assertThrows(Exception::class.java) { AuthorRoute.parse(bad) }
   }
 }

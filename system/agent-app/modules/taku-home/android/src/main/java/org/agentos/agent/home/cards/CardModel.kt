@@ -36,6 +36,9 @@ internal fun interface CardModel {
   /** It answers in free text piece by piece, so a layout can be shown while it is written. Others answer whole, as JSON. */
   val streams: Boolean get() = false
 
+  /** Its instructions offer the design library's components. */
+  val components: Boolean get() = false
+
   /** How long an answer may take before it counts as stalled and is asked for again. Null waits for the job's deadline. */
   val patienceMs: Long? get() = null
 
@@ -77,6 +80,7 @@ internal class OpenRouterCardModel(
   }
 
   override val streams get() = route?.reply == "html"
+  override val components get() = route?.components == true
   override val patienceMs get() = route?.patienceMs
 
   override suspend fun stream(instructions: String, prompt: String, stats: JSONObject, piece: (String) -> Unit) =

@@ -940,6 +940,41 @@ Later single runs of the present design agree: a toast counter needed three repa
 
 At the measured average of $0.005 a request, confirming the freeze costs about $0.10 (these five requests and the counter, three times each) and about $0.30 with one more run of the 44 tuned requests. Widening needs the same runs and a new held-out set, about $0.50.
 
+### After the two failed counters on the Pixel
+
+The owner asked twice for a counter on 04d1bc89. Both came to nothing after four layout rounds, and his request stood in the tiles in large type. He has since decided for free HTML without preset components. The components are therefore not offered, and widening them is not pursued. Nothing of this is on the phone.
+
+**What the "9" was.** The counter draws each digit as a strip of all digits, and the strip starts with a 9. The check found the first piece of text outside the element, which is that 9 of the fourth strip. It appears with `digits` of 4 or more and never with 1 to 3, in every card size. The refusal was therefore right, because the fourth digit is cut off, and its words were wrong: they told the author to shorten a text it had not written. Text that is not in the data is now refused as a drawing wider than the design, with the numbers that asked for it.
+
+**What held the author to the component.** Three candidates, tested apart:
+
+| Candidate | Finding |
+|---|---|
+| `lost()`, a correction keeps every control | Did not act in the eight rounds: its refusal is in none of them. It did act once in 414 recorded requests: there the author had left the component by itself after two refusals, was sent back for a missing button and failed with the component again. |
+| The words "keep every control, source and action" | No effect measured. With them 6 of 6 answers kept the component, without them 7 of 7. |
+| "Correct the latest rejected file", with the file | This held it. When the third round gets the refusals, no file and leave to do without that part, 0 of 7 kept the component. |
+
+**What changed, and what each replaces.**
+
+- *The place of a card.* The request in large type is replaced by the state: being written, or not written with a plain reason, Retry and Remove. It stays until somebody acts. The refused tile takes a whole row, because its size was chosen for a card that did not come.
+- *Components.* `components` is a field of an author's route in `feed/authors`, false by default. It replaces offering them whenever the renderer ships them. No new setting, and stored cards and cards from Agents still draw them. An author list saved with this build carries the field, which older builds refuse: before going back, restore the defaults with `{"authors":null}`. Nothing is saved while the defaults are in use.
+- *A repair that is refused for the same thing.* The next round is written like a first one. This replaces the rule to correct and keep for that round. "The same thing" is what the gate names before the colon. No new constant.
+- *Last resort.* Layout and behavior now run through one function: first author, repairs, second author once if 5 s are left. It replaces the race between layout authors, which no default used, and the separate loop for behavior.
+
+**Measured with real models on the emulator**, $0.18 in all:
+
+| | Asked | Admitted | Right by hand | Ready, median and slowest |
+|---|---:|---:|---:|---|
+| 做一个加一计数器 | 5 | 5 | 5 | 2.2 s, 4.3 s |
+| 创建简洁的加一计数器… | 5 | 5 | 5 | 1.7 s, 2.2 s |
+| Ten tuned requests | 10 | 10 | 7 | 1.7 s, 3.6 s |
+
+Wrong: the packing list writes the count to the console and never to the card, rock-paper-scissors has the labels of paper and scissors exchanged, and the plank countdown starts by itself and cannot be started or stopped. The first two pass the gate because it does not notice a press that changes nothing visible, nor what a label means. No tuned request was used to change a prompt.
+
+Neither new path was needed in those 20, so both were provoked. With components offered again, four of four counters were refused twice for the component and came as working HTML in the third round, ready after 3.1 to 3.7 s. With a first layout author that nobody serves, Helium wrote three of three, ready after 5.1 to 6.5 s. Not shown: Helium after four slow refusals by the gate, only that the same step runs. All 448 recorded cards get the same verdict as before.
+
+**Seen and not changed.** Free HTML follows the design system unevenly: of six counters looked at, two have blue rectangular buttons of the author's own.
+
 ### Stage C · report only
 
 - Rail and pinning: Home has no rail. Ten components that pass are pills and would become usable with one. Pinning needs every card to name its pill, which HTML cards cannot do.

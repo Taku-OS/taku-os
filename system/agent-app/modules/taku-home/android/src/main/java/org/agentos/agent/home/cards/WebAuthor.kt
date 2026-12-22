@@ -6,9 +6,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.agent.home.feed.*
@@ -20,7 +18,7 @@ import java.util.UUID
 internal class WebAuthor(
   private val web: WebCards,
   fast: () -> CardModel,
-  /** Who writes behavior, then who is asked once when that one has run out of rounds. */
+  /** Who writes behavior, then who is asked once when that one has run out of rounds. The same goes for [layouts]. */
   private val behaviors: () -> List<CardModel>,
   private val scope: CoroutineScope,
   private val layouts: () -> List<Pair<String,CardModel>> = { listOf("system" to fast()) },
@@ -83,7 +81,7 @@ internal class WebAuthor(
         }
         catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
-          val reason = (error as? FeedException)?.message ?: "生成内容无法验证，请重试"
+          val reason = plainly(error as? FeedException)
           failure = reason
           report(if ((error as? FeedException)?.code == "NO_CHANGE") "unchanged" else "failed",reason)
           if (old == null && published == null) web.ended(id,reason)
@@ -111,6 +109,14 @@ internal class WebAuthor(
 
     private fun elapsed() = android.os.SystemClock.elapsedRealtime()-started
 
+    /** Why nothing came of it, for the person who asked. What the gate said about each file is in the receipt's modelCalls. */
+    private fun plainly(error: FeedException?): String = when {
+      error == null -> "生成内容无法验证，请重试"
+      error.code !in REFUSED -> error.message.orEmpty()
+      published == null -> "试了几次，写出的内容都没有通过检查"
+      else -> "试了几次，写出的操作都没有通过检查"
+    }
+
     /** The card as this job was to leave it is in the store. */
     private fun saved(): Boolean = web.get(id)?.let {
       !web.unattached(it) && it.getString("revision").let { now -> now == published || delivering && now != base }
@@ -120,6 +126,32 @@ internal class WebAuthor(
 
     /** Answers that were waited for in vain in this step. */
     private var waits = 0
+
+    /** Why the latest attempt of this step came to nothing. */
+    private lateinit var last: FeedException
+
+    /**
+     * One step, layout or behavior: its first author writes and repairs, and the second is asked once when that one has
+     * run out of rounds and there is time for its usual answer. Throws the last refusal when nothing was admitted.
+     */
+    private suspend fun <M,T: Any> write(authors: List<M>, step: CardRun.Step, rounds: String, resort: String, attempt: suspend (M,Int) -> T?): T {
+      last = FeedException(UNREACHABLE,"没有可用的模型，请检查模型设置")
+      val author = authors.firstOrNull() ?: throw last
+      waits = 0
+      for (round in 0..REPAIRS) {
+        if (waits >= WAITS) break
+        if (round > 0) web.enter(run,step,"第 $round 轮修正："+last.message.orEmpty().take(60))
+        result.put(rounds,round)
+        attempt(author,round)?.let { return it }
+      }
+      val second = authors.getOrNull(1)
+      if (second != null && JOB_MS-elapsed() >= RESORT_MS) {
+        web.enter(run,step,"换一个模型再写")
+        result.put(resort,true)
+        attempt(second,REPAIRS+1)?.let { return it }
+      }
+      throw last
+    }
 
     private suspend fun generate(stage: String, stats: JSONObject, model: CardModel, call: suspend () -> String): String {
       stats.put("stage",stage)
@@ -142,29 +174,25 @@ internal class WebAuthor(
     private fun mutation(doc: JSONObject) = JSONObject().put("id",id).put("placement",place).put("base",base).put("asked",prompt).put("card",doc)
 
     suspend fun layout() {
-      val routes = layouts()
-      var last = FeedException("INVALID_CARD","没有可用的布局模型")
       val previous = old?.getJSONObject("card")?.let { JSONObject(it.toString()) }?.apply {
         remove("script")
         remove("behavior")
         remove("unmet")
       }
       // Each author repairs only its own files, so the evidence it reads is about something it wrote.
-      val histories = routes.associate { it.first to History(it.second.streams) }
+      val histories = HashMap<CardModel,History>()
       suspend fun attempt(name: String, model: CardModel, round: Int): Candidate? {
-        val history = histories.getValue(name)
+        val history = histories.getOrPut(model) { History(model.streams) }
         val stats = JSONObject().put("model",name).put("round",round)
-        // One draft is on screen: the first author's. Another one's is shown when it is the one admitted.
-        val shown = draft?.takeIf { name == routes[0].first }
         var file: Reading? = null
         try {
           val input = if (previous == null) prompt else "$prompt\nEdit this author file. Preserve IDs and action names for existing behavior. Give a changed interaction a new action name.\n"+
             (if (model.streams) written(previous) else plain(previous.toString()))
           val raw = generate("layout",stats,model) {
             if (model.streams) {
-              shown?.restart()
-              model.stream(instructions(web,true),input+history.evidence(),stats) { shown?.append(it) }
-            } else model.writeJson(instructions(web),input+history.evidence(),stats)
+              draft?.restart()
+              model.stream(instructions(web,true,model.components),input+history.evidence(),stats) { draft?.append(it) }
+            } else model.writeJson(instructions(web,false,model.components),input+history.evidence(),stats)
           }
           val generated = android.os.SystemClock.elapsedRealtime()
           val reading = try { runInterruptible { read(raw) } } catch (error: org.json.JSONException) {
@@ -173,7 +201,7 @@ internal class WebAuthor(
           }
           file = reading
           val layout = reading.doc
-          if (!model.streams) shown?.show(layout)
+          if (!model.streams) draft?.show(layout)
           if (!layout.isNull("script")) throw FeedException("INVALID_CARD","布局不能包含行为脚本",
             "The layout has no script field. Behavior is written later: declare its actions with capability script.",layout.optString("script").take(600))
           suspend fun review() = runInterruptible {
@@ -199,43 +227,19 @@ internal class WebAuthor(
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
           currentCoroutineContext().ensureActive()
-          val failure = error as? FeedException ?: FeedException("INVALID_CARD",
-            if (error is java.io.IOException) "布局模型请求失败，请检查网络或模型设置" else "布局文件格式有误，请检查字段与控件")
-          if (failure.code !in setOf("INVALID_CARD","NO_CHANGE")) throw failure
+          val failure = error as? FeedException ?: if (error is java.io.IOException) unreachable()
+            else FeedException("INVALID_CARD","布局文件格式有误，请检查字段与控件")
+          if (failure.code !in setOf("INVALID_CARD","NO_CHANGE",UNREACHABLE)) throw failure
           stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
           // A failed connection says nothing about the file.
           if (error !is java.io.IOException) history.reject(failure,file,stats.has("dropped"))
-          synchronized(histories) { last = failure }
+          last = failure
           return null
         }
       }
-      suspend fun race(): Candidate? = coroutineScope {
-        val replies = Channel<Candidate?>(routes.size)
-        val runners = routes.map { (name,model) -> launch { replies.trySend(attempt(name,model,0)) } }
-        // A layout that leaves part of the request unmet waits for the others and is used only if none does better.
-        var partial: Candidate? = null
-        repeat(runners.size) {
-          val reply = replies.receive() ?: return@repeat
-          if ((reply.review.optJSONArray("unmet")?.length() ?: 0) == 0) {
-            runners.forEach { it.cancel() }
-            return@coroutineScope reply
-          }
-          if (partial == null) partial = reply
-        }
-        partial
-      }
       val winner = web.warmPreview().use {
-        var candidate = race()
-        var round = 0
-        while (candidate == null && round < REPAIRS && waits < WAITS) {
-          round++
-          web.enter(run,CardRun.Step.REPAIRING,"第 $round 轮修正："+last.message.orEmpty().take(60))
-          candidate = attempt(routes[0].first,routes[0].second,round)
-        }
-        result.put("rounds",round)
-        candidate ?: throw last
+        write(layouts(),CardRun.Step.REPAIRING,"rounds","layoutResort") { (name,model),round -> attempt(name,model,round) }
       }
-      if (winner.name != routes[0].first) draft?.show(winner.file)
       result.put("behaviorMs",winner.review.opt("behaviorMs"))
       result.put("winner",winner.name).put("layoutMs",winner.layoutMs).put("reviewMs",winner.reviewMs)
       android.util.Log.i("TakuLiveCards","web "+receipt+" winner="+winner.name+" layoutMs="+winner.layoutMs+" reviewMs="+winner.reviewMs)
@@ -282,10 +286,8 @@ internal class WebAuthor(
     private suspend fun attach(doc: JSONObject, write: () -> Unit) {
       web.enter(run,CardRun.Step.ATTACHING)
       val unmet = doc.getJSONArray("unmet").toString()
-      val models = behaviors()
       val problems = mutableListOf<String>()
-      var last = FeedException("ATTACH_FAILED","没有可用的操作模型")
-      suspend fun attempt(model: CardModel, round: Int): Boolean {
+      write(behaviors(),CardRun.Step.ATTACHING,"behaviorRounds","behaviorResort") { model,round ->
         val stats = JSONObject().put("round",round)
         try {
           val evidence = if (problems.isEmpty()) "" else "\n\nThe admission check rejected the earlier behavior modules for this file.\n"+
@@ -300,35 +302,21 @@ internal class WebAuthor(
           currentCoroutineContext().ensureActive()
           delivering = true
           runInterruptible { write() }
-          return true
+          doc
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
           currentCoroutineContext().ensureActive()
-          val failure = error as? FeedException ?: FeedException("INVALID_CARD","操作模型请求失败，请检查网络或模型设置")
-          if (failure.code !in setOf("INVALID_CARD","CARD_OVERFLOW")) throw failure
+          val failure = error as? FeedException ?: unreachable()
+          if (failure.code !in REFUSED+UNREACHABLE) throw failure
           stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
           if (error is FeedException) problems += "Rejection ${problems.size+1}: "+said(failure)
           last = failure
-          return false
+          null
         }
       }
-      val author = models.firstOrNull() ?: throw last
-      waits = 0
-      for (round in 0..REPAIRS) {
-        if (waits >= WAITS) break
-        if (round > 0) web.enter(run,CardRun.Step.ATTACHING,"第 $round 轮修正操作："+last.message.orEmpty().take(60))
-        result.put("behaviorRounds",round)
-        if (attempt(author,round)) return
-      }
-      // Another model is asked once, when there is time for its usual answer.
-      val resort = models.getOrNull(1)
-      if (resort != null && JOB_MS-elapsed() >= RESORT_MS) {
-        web.enter(run,CardRun.Step.ATTACHING,"换一个模型连接操作")
-        result.put("behaviorResort",true)
-        if (attempt(resort,REPAIRS+1)) return
-      }
-      throw last
     }
+
+    private fun unreachable() = FeedException(UNREACHABLE,"连不上模型，请检查网络或模型设置")
   }
 
   private fun CardDraft.show(doc: JSONObject) { restart(); append(written(doc)) }
@@ -358,24 +346,38 @@ internal class WebAuthor(
   private fun open(reply: JSONObject) =
     if (reply.has("format")) reply else reply.keys().asSequence().mapNotNull(reply::optJSONObject).singleOrNull { it.has("format") } ?: reply
 
-  /** One author's rejected files for one request: the latest, and every problem found so far. */
+  /**
+   * One author's rejected files for one request: the latest, and every problem found so far. A correction keeps what the
+   * file it corrects had. When a correction is refused for the very part it was to correct, there is no file to correct any
+   * more: the next one is written from the request, like a first one, and may do without that part.
+   */
   internal class History(private val streams: Boolean = false) {
     private val problems = mutableListOf<String>()
     private var file: Reading? = null
     /** The latest file that still had everything its predecessors had. */
     private var whole: Reading? = null
+    /** What the latest file was refused for. The gate names it before the colon and says what is wrong with it after. */
+    private var part: String? = null
+    private var stuck = false
 
     fun reject(failure: FeedException, rejected: Reading?, dropped: Boolean) {
       problems += "Rejection ${problems.size+1}: "+said(failure)
-      if (rejected == null) return
-      file = rejected
-      if (!dropped) whole = file
+      // Leaving something out is refused for what is missing, which is not a part to do without.
+      val before = part
+      part = failure.message?.substringBefore('：')?.takeIf { rejected != null && !dropped }
+      stuck = part != null && part == before
+      if (stuck) { file = null; whole = null }
+      else if (rejected != null) {
+        file = rejected
+        if (!dropped) whole = file
+      }
     }
 
     fun evidence(): String = if (problems.isEmpty()) "" else "\n\nThe admission check rejected the earlier files for this request.\n" +
       problems.joinToString("\n") + "\n\n" + (file?.let {
         "Correct the latest rejected file and return the complete "+(if (streams) "file in the same form" else "JSON object")+". Do not reintroduce an earlier error, and keep every control, source and action. Latest rejected file: "+(if (streams) written(it.doc) else plain(it.doc.toString()))
-      } ?: if (streams) "Return the complete file." else "Return the complete JSON object.")
+      } ?: ((if (stuck) "Two files in a row were refused over the same thing: $part. Leave the approach that led to it. Write the card anew from the request, in another way the rules allow. " else "")+
+        if (streams) "Return the complete file." else "Return the complete JSON object."))
 
     /** What [next] no longer has although the file it corrects did, unless it says so in unmet. */
     fun lost(next: Reading, web: WebCards): List<String> {
@@ -400,6 +402,9 @@ internal class WebAuthor(
     /** Rounds of repair after a first layout, and after a first behavior, is refused. */
     const val REPAIRS = 3
     const val UNREACHABLE_MS = 5_000L
+    const val UNREACHABLE = "MODEL_UNAVAILABLE"
+    /** The gate looked at a file and did not take it. */
+    val REFUSED = setOf("INVALID_CARD","CARD_OVERFLOW")
     /** Waits longer than [UNREACHABLE_MS] in one step before it is given up. */
     const val WAITS = 2
     /** For a whole job: layout, behavior and every repair. See "The fast model writes everything" in WEB-CARDS-PLAN.md. */
@@ -416,8 +421,11 @@ internal class WebAuthor(
         "<main data-size=\"${CardSize.of(doc).wire}\">${doc.optString("html")}</main>\n<script type=\"application/json\">"+plain(rest.apply { remove("size") }.toString())+"</script>"
     }
 
-    /** For an Agent and for a model held to a JSON schema the file is one JSON object. An author that [streams] writes the HTML first. */
-    fun instructions(web: WebCards, streams: Boolean = false) = "Source directory. Examples describe types and are synthetic. Never display examples or guess identifiers.\n"+plain(web.sources())+"\n"+(if (streams) STREAMED else WHOLE)+AUTHOR+components(web.components)
+    /**
+     * For an Agent and for a model held to a JSON schema the file is one JSON object. An author that [streams] writes the HTML first.
+     * [components] offers the design library as well. The gate takes it from anybody.
+     */
+    fun instructions(web: WebCards, streams: Boolean = false, components: Boolean = true) = "Source directory. Examples describe types and are synthetic. Never display examples or guess identifiers.\n"+plain(web.sources())+"\n"+(if (streams) STREAMED else WHOLE)+AUTHOR+(if (components) components(web.components) else "")
 
     /** A refusal as a model reads it: what is wrong, where, and what is accepted there. */
     private fun said(failure: FeedException) = failure.message +

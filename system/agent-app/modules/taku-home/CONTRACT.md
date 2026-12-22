@@ -590,22 +590,28 @@ The committed card only moves forward. Work in progress is shown live and is unm
 work in progress (owner's decision of 2026-12-22).
 
 - One author writes the layout, by default GPT-OSS on Cerebras. `feed/authors` is the setting for layout and behavior.
-  With more than one layout route the first round is a race, and later rounds belong to the first route.
+  The first route of a role writes and repairs. The second is asked once after it, if at least 5 s are left, and starts
+  from the request. By default that is Gemini Helium for both roles.
+- The layout author writes free HTML. It is offered the design library's components only when its route says
+  `"components":true`. The gate and the renderer take them from anybody, so stored cards keep drawing.
 - A route with reply `html` streams `<style>`, `<main data-size>` and then one
   `<script type="application/json">` with the rest. Other routes and Agents use one JSON object.
   The renderer reads the reply with the browser's parser and returns its parts and controls. Home reads no HTML.
 - A refused layout goes back to its author with every refusal so far, up to three rounds. A refusal
   has `message`, `expected` (the accepted form) and `fragment` (the offending part). A correction
   that drops a control, source or action without an `unmet` entry is refused too. In the last round
-  it is admitted and Home adds the `unmet` entry.
+  it is admitted and Home adds the `unmet` entry. When two files in a row are refused over the same thing, the next one
+  is written anew from the request, without the refused file and without having to keep what it had.
+- The place of a card that was not admitted never shows the request. While a job runs it says so, with the aurora
+  around it. Afterwards it says that the panel was not written and why, with Retry and Remove (`feed/retry`,
+  `feed/remove`), until one of them is used. The gate's own words are in `modelCalls` of the receipt.
 - The draft is painted by a renderer page with no way to act: it gets a cleaned copy of the HTML, no
   scripts, no data and no touches. It is held in memory and never stored. It is dimmed by a rule that no
   stylesheet of the author's can undo. Outputs with `data-field` and components are always blank in it.
 - Limit: a number the author writes as ordinary text, or as the value of a `progress`, is painted as written, in the
   draft and in the card. The page cannot tell it from a label or a fact of the request, and the HTML arrives before
   the sources are declared. Nothing guesses.
-- The same model writes behavior, with up to three repairs on the same kind of evidence. Gemini Helium is asked
-  once after them if at least 5 s are left. Without a key the phone's own model is the only author.
+- The same model writes behavior, with up to three repairs on the same kind of evidence. Without a key the phone's own model is the only author.
 - The whole job has one deadline of 20 s: layout, behavior, checks and repairs. An answer that takes longer than its
   route's `patienceMs` (6 s for the fast model) is asked for again. A job that runs out says what is missing and can be retried.
 - Admission gives the module a frozen `taku` and presses every script action twice, the second time in the state

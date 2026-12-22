@@ -94,12 +94,17 @@
         const press = this.#box.querySelector(PRESS), name = this.getAttribute('name')
         if (press && !local.includes(name)) return ['它的按钮需要 name 指向一个 script 操作','This design draws its own button. The element says which action that button runs: name="'+(local[0] ?? 'ACTION')+'"'+(local.length ? ', one of '+local.join(', ') : ', with ACTION declared in actions as capability script')+'. A text in data is only what is written on it.']
         if (!press && name && this.#view) return ['它没有按钮，不能有 name','This design has no button. Leave out the name attribute, and put an action on a <button> of your own.']
+        const written = value => typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(written) : []
         const edge = this.getBoundingClientRect(), range = document.createRange()
         const walker = document.createTreeWalker(this.#box,NodeFilter.SHOW_TEXT)
         while (walker.nextNode()) {
           range.selectNodeContents(walker.currentNode)
           const r = range.getBoundingClientRect()
-          if (r.width && (r.left < edge.left-1 || r.right > edge.right+1)) return ['文字太长，放不下：'+walker.currentNode.data.slice(0,30),'Texts about as long as their form. '+this.expected]
+          if (!r.width || r.left >= edge.left-1 && r.right <= edge.right+1) continue
+          // A reel of digits is the design's own drawing. Nobody can shorten it, only ask for less of it.
+          if (!written(this.#value).some(text => text && (text.includes(walker.currentNode.data) || walker.currentNode.data.includes(text))))
+            return ['画出来的内容比这个设计宽','The design has no room for what the numbers in data ask it to draw, such as this many digits or items. Use a smaller number there, or do without this design. Data was '+stringify(this.#value)]
+          return ['文字太长，放不下：'+walker.currentNode.data.slice(0,30),'Texts about as long as their form. '+this.expected]
         }
       }
     })

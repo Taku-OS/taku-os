@@ -41,7 +41,15 @@ internal data class CardStatusMemory(
   }
 }
 
+/** What stands in the place of a card nothing has been admitted for. It never shows the request, which would pass for content. */
+internal data class CardAbsence(val title: String, val reason: String?, val actions: List<CardAction>)
+
 internal object CardStatus {
+  /** Only a job that is there counts as work, so a place nobody is working on says that nothing came of it. */
+  fun absence(live: LiveStatus?, words: CardWords): CardAbsence =
+    if (live?.writing == true || live?.finalizing == true) CardAbsence(words.writing,null,emptyList())
+    else CardAbsence(words.notWritten,live?.failure,listOfNotNull(CardAction.Remove,CardAction.Retry.takeIf { live?.retry == true }))
+
   /** How long "Finalised" stays. */
   const val FINALISED_MS = 2_000L
   /** How long a failure is said before the capsule goes back to what the card is. */

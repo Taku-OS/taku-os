@@ -32,7 +32,7 @@ internal class LiveCards(
   private val scope: CoroutineScope,
   private val worker: CoroutineDispatcher = Dispatchers.IO,
   private val settleMs: Long = SETTLE_MS,
-  /** For web cards: the author of behavior, and the one asked once when it has run out of rounds. */
+  /** For web cards, of each role: the author, and the one asked once when it has run out of rounds. */
   private val webBehaviors: () -> List<CardModel> = logicModels,
   private val webLayouts: () -> List<Pair<String,CardModel>> = { listOf("system" to layoutModel()) },
   private val replay: (String, String, JSONObject, FeedOrigin) -> Unit,
