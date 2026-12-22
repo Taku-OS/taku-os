@@ -882,6 +882,29 @@ So a mechanical gate could catch 3 of the 14 safely. Ten need something that rea
 - **Calls that stalled after an outage.** All calls share one HTTP/2 connection. When the network goes away the connection stays open and every later request is written into it: its send queue grew by one request at a time, from 27 to 134 kB, also after the network was back. OkHttp doubts a connection only after its own read timeout of 20 s, and our 6 s limit cancels the call before that. DNS and connecting are ruled out, because no new connection was tried. An unanswered ping (2 s) now closes the connection. It replaces no other rule. It costs a ping every 2 s for as long as the connection is kept, up to 5 minutes after the last call.
 - Measured with a refused key, which costs nothing: a request without network ended after 12.4 s before and after 1 to 2 s now. After eight outages no request gave up. The first call took 0.4 to 1.0 s seven times and 4.7 s once; that request had to reconnect twice and took 11.3 s, for a reason not known. Before the fix requests still failed at 12.4 s with the network back. Emulator only. A phone that changes from Wi-Fi to mobile data has not been tried.
 
+### Two more checks in the gate
+
+Asked for after the table above: the 3 of 14 a gate can catch without reading the request. Both are properties of any card. Neither names a request, and no prompt text was added.
+
+- **A card has no effect outside its page.** The renderer cancels dialogs, refuses windows, mutes sound and has no permission to vibrate, so such calls did nothing and said nothing. Now a call to one of them (`alert`, `confirm`, `prompt`, `print`, `open`, `vibrate`, `share`, clipboard writes, audio, speech) ends the check with a refusal that names it. The check watches what the code does, so a call inside `try` or behind a feature test counts too.
+- **What a control shows is in the state.** A control that shows a value from the start and has no entry in `initial` is refused, and the refusal gives the missing entries. Handlers and Agents read the state, so for them such a value does not exist until somebody touches the control.
+- To reach code that runs when a timer ends, the check now presses each action a third time and delivers what it scheduled. This extends the two rounds it had. A handler that throws at that moment is refused as well.
+- A radio button's saved value used to be written over the values of all buttons of its group. It now selects the one that has it. The second check would have led authors into this defect.
+
+Every recorded card, before and after, on the emulator (`lab/replay.py`, no model call):
+
+| Set | Cards | Admitted before | Admitted now | Working cards refused | Wrong cards still admitted |
+|---|---:|---:|---:|---:|---:|
+| Tuned | 44 | 44 | 44 | 0 of 34 | 10 |
+| Held-out | 33 | 33 | 30 | 0 of 19 | 11 |
+| Older recordings, not judged by hand | 371 | 370 | 368 | see below | not counted |
+
+The three refused are the three meant: vibrate at north, call me when the noodles are done, the recipe calculator. The held-out set is used up, so this shows that the checks do what they were written for, not how often they will help on new requests. The two older cards are the same request twice, a multiplier whose fields show 0 that is not in the state. One gives no answer until both fields are touched. The other treats a missing value as 0 and gives the right answer, but an Agent reading its state would not find the 0 the owner sees.
+
+**What it costs.** The check itself takes the same few milliseconds. No kind of model call was added. A refusal does use one of the repair rounds that already exist, where before the wrong card was simply admitted. **Whether the repaired card is right has not been tried**, because that needs paid calls. The calculator goes back to the layout author, who is told the entries to add. The other two go back to the behavior author, who cannot change the text of the layout: a button that says it reminds you may stay, with the gap named in `unmet`, or the card ends without working operations.
+
+Not caught: an effect claimed only in text (the card that says it dims the screen), one started later by `setTimeout` or `setInterval`, and one behind a condition the test data does not meet.
+
 ### Stage C · report only
 
 - Rail and pinning: Home has no rail. Ten components that pass are pills and would become usable with one. Pinning needs every card to name its pill, which HTML cards cannot do.

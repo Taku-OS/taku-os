@@ -228,6 +228,7 @@
       root.append(content.content)
       const say = (el,value) => {
         if (el.type === 'checkbox') el.checked = value
+        else if (el.type === 'radio') el.checked = el.value === String(value)
         // A list or an object is for the behavior to draw.
         else if (el.localName !== 'output') el.value = value
         else if (value === null || typeof value !== 'object') el.value = value ?? ''
@@ -423,8 +424,9 @@
         let executing = false
         let version = action?.version ?? 0
         const snapshotState = () => ({values:structuredClone(fixtureState),version})
+        const waiting = new Map()
         const isolated = doc.preview ? {
-          time:{...api.time,schedule:async(key,at)=>({key,at}),cancel:async key=>({key,at:null})},
+          time:{...api.time,schedule:async(key,at)=>{ waiting.set(key,at); return {key,at} },cancel:async key=>{ waiting.delete(key); return {key,at:null} }},
           actions:{...api.actions,invoke:async()=>({status:'queued'})}
         } : {}
         // Frozen like the real one, so a module that writes to it fails here and not on the card.
@@ -447,10 +449,16 @@
           // Every press reaches its handler and none throws. What a press is worth is not this check's to judge.
           // The second round meets the state the first one left, with the buttons that are enabled in it.
           const off = name => { const all = buttons.filter(b => b.name === name); return all.length && all.every(b => b.matches(':disabled')) }
-          for (const again of [false,true]) for (const name of local) {
-            if (again && off(name)) continue
+          // In the third, what a press has scheduled comes due before anything can cancel it.
+          for (const round of [1,2,3]) for (const name of local) {
+            if (round > 1 && off(name)) continue
             await handlers.get(name)({name,values:snapshotState().values,at:Date.now()})
             for (const fn of changes) await fn(snapshotState())
+            if (round === 3) for (const [key,at] of [...waiting]) {
+              waiting.delete(key)
+              for (const fn of deadlines) await fn({event:'due',key,at})
+              for (const fn of changes) await fn(snapshotState())
+            }
           }
         }
       }
@@ -458,6 +466,18 @@
       if (doc.preview) {
         // overflow: the same document could pass at a larger size.
         const report = (reason,expected='',fragment='',overflow=false) => send({event:'review',ok:false,reason,expected,fragment:cut(fragment),overflow})
+        const reuse = Array.isArray(doc.reuseTargets)
+        const discard = () => send({event:'review',ok:true,reused:false})
+        // CardService cancels dialogs, refuses windows, mutes sound and holds no permission. On a card these calls do
+        // nothing and say nothing, so one that is made here ends the check. The host takes the first verdict.
+        for (const [owner,names] of [[window,['alert','confirm','prompt','print','open']],[window.Navigator?.prototype,['vibrate','share']],
+          [window.Clipboard?.prototype,['write','writeText']],[window.HTMLMediaElement?.prototype,['play']],
+          [window.AudioScheduledSourceNode?.prototype,['start']],[window.SpeechSynthesis?.prototype,['speak']]]) {
+          for (const name of names) if (owner && name in owner) Object.defineProperty(owner,name,{value:() => {
+            if (reuse) discard()
+            else report('卡片做不到的效果：'+name,'A card has no effect outside its page: no dialog, window, vibration, sound or clipboard. Show the result on the card, use a declared action or source for anything else, and name what the request still lacks in unmet. Do not call '+name+'.',doc.script || doc.presentation)
+          }})
+        }
         const tile = ['medium','small'].includes(doc.size)
         const wide = () => document.documentElement.scrollWidth > innerWidth+2
         root.getBoundingClientRect()
@@ -480,6 +500,10 @@
         const inputs = controls.filter(el => el.matches('input:not([type=radio],[type=button]),textarea,select'))
         const twins = inputs.filter(el => inputs.some(other => other !== el && other.name === el.name))
         if (twins.length) return report('控件名称重复：'+[...new Set(twins.map(el => el.name))].join('、'),'Every input, textarea and select has a name of its own, because the name is the key of its saved value. Only radio buttons of one choice share a name.',twins.map(el => el.outerHTML).join('\n'))
+        // Handlers and Agents read the state, so a value only the page knows counts for nothing until it is touched.
+        const untold = controls.filter(el => !['button','submit','reset'].includes(el.type) && !Object.hasOwn(doc.initial,el.name) &&
+          (['checkbox','radio'].includes(el.type) ? el.checked : el.value !== ''))
+        if (untold.length) return report('控件显示的值不在状态里：'+[...new Set(untold.map(el => el.name))].join('、'),'A control that shows a value from the start has the same value under its name in initial: '+stringify(Object.fromEntries(untold.map(el => [el.name,el.type === 'checkbox' ? true : el.value])))+'.',untold.map(el => el.outerHTML).join('\n'))
         const names = Object.keys(doc.actions)
         const has = name => buttons.some(b => b.name === name) || components().some(el => el.getAttribute('name') === name)
         const idle = names.filter(name => !has(name))
@@ -528,8 +552,6 @@
         }
         try { await checkBindings() }
         catch (error) { return report(stage+'：'+String(error.message).slice(0,180),error.expected ?? FORM[stage]+' '+needs.map(([name]) => tested(name)).join(' '),error.fragment ?? doc.presentation,error.overflow) }
-        const reuse = Array.isArray(doc.reuseTargets)
-        const discard = () => send({event:'review',ok:true,reused:false})
         if (reuse && stringify(targets) !== stringify(doc.reuseTargets)) return discard()
         const probeStart = performance.now()
         let exercise

@@ -205,6 +205,36 @@ class WebAdmissionTest {
     assertEquals("15.12|7.69 L|5|x|…||3",shown(JSONObject(card.toString()).put("state",state)))
   }
 
+  @Test fun anEffectOutsideTheCardIsRefusedWhereverItIsCalled() {
+    fun acts(body: String, attach: String = "") = counter().put("script","export default async function attach(t){$attach;t.actions.on('go',async()=>{$body})}")
+    for (call in listOf("alert('x')","open('https://example.com')","navigator.vibrate(200)","new Audio().play()","new AudioContext().createOscillator().start()"))
+      reject(acts(call),"卡片做不到的效果")
+    reject(acts("try{if(navigator.vibrate)navigator.vibrate(1)}catch{}"),"卡片做不到的效果")
+    // What a press has scheduled comes due, also when another press would have cancelled it.
+    val later = "await t.time.schedule('k',Date.now()+9e5)"
+    reject(acts(later,"t.time.onDue(()=>alert('x'))"),"卡片做不到的效果")
+    reject(acts("if(on)await t.time.cancel('k');else $later;on=!on","let on=false;t.time.onDue(()=>alert('x'))"),"卡片做不到的效果")
+    reject(acts(later,"t.time.onDue(()=>{throw Error()})"),"连接后检查失败")
+    assertTrue(review(acts(later,"t.time.onDue(({key})=>{document.querySelector('output').value=key})")).getBoolean("ok"))
+    assertTrue(review(acts("await t.time.cancel('k')","t.time.onDue(()=>{throw Error()})")).getBoolean("ok"))
+  }
+
+  @Test fun whatAControlShowsIsInTheState() {
+    val shown = listOf("<input name=n value=4>","<input type=range name=n>","<textarea name=n>4</textarea>","<select name=n><option>4</option></select>",
+      "<input type=checkbox name=n checked>","<input type=radio name=n value=4 checked><input type=radio name=n value=5>")
+    for (html in shown) {
+      reject(doc(html),"不在状态里")
+      assertTrue(html,review(doc(html).put("initial",JSONObject().put("n",if ("checkbox" in html) true else "4"))).getBoolean("ok"))
+    }
+    for (html in listOf("<input name=n>","<input name=n placeholder=4>","<input type=checkbox name=n>","<textarea name=n></textarea>","<select name=n><option value=''>…</option><option>4</option></select>"))
+      assertTrue(html,review(doc(html)).getBoolean("ok"))
+    // One value chooses the radio button that has it and leaves the values of the others alone.
+    RendererPage(doc("<input type=radio name=n value=4><input type=radio name=n value=5>").put("size","large").put("initial",JSONObject().put("n","5"))).use { page ->
+      page.hear("ready")
+      assertEquals("4false|5true",page.eval("[...document.querySelectorAll('main input')].map(e=>e.value+e.checked).join('|')"))
+    }
+  }
+
   @Test fun aReplyIsReadByTheParserThatShowsIt() {
     fun read(reply: String) = RendererPage(JSONObject().put("read",reply)).use { it.hear("review") }
     val rest = """{"format":"taku-web-1","title":"</main>","initial":{"n":0}}"""

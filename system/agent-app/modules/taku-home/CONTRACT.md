@@ -572,7 +572,9 @@ need names a directory source, its args and optionally snapshot:true. A sized ca
 module exporting a default (observations,root) function for formatting or lists. A script
 action requests a module with a default attach(taku) export. `feed/write` with id, base
 and script attaches one; the same file can carry the script on first publication.
-The review gate reads fixture observations, never user data. Neither browser text
+The review gate reads fixture observations, never user data. A control that shows a value
+from the start has it in `initial`, and a call to a dialog, window, vibration, sound, share
+or clipboard function is refused, because a card has none of them. Neither browser text
 nor script return values are receipts for system effects. The host keeps the
 document in live_cards and its state, bounded pending events and deadlines in
 card_states in FeedStore. The Agent can read them with feed/get.
