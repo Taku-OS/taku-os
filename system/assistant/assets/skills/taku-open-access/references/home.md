@@ -465,7 +465,7 @@ Use `{"enabled":true}` to show them. False hides web cards and restores the lega
 In web mode send `feed/write {"placement":"page","open":true,"card":{"format":"taku-web-1","title":"方向","html":"<output name=heading data-field=/degrees>等待读取</output>","css":"output{font-size:48px}","initial":{},"actions":{},"regions":{},"unmet":[],"needs":{"heading":{"source":"sensor.heading"}}}}`.
 Use `feed/get {"id":"ID"}` for revision, state, in-memory native source ledger (sources/last for the persisted observation) and mount timings. `feed/state` returns current values.
 For a mounted Feed card, long-press the card or call `feed/select {"id":"ID","base":"REV","selected":true}`.
-Tap the consent capsule or the provenance line to manage access, or call `feed/manageSources {"id":"ID"}` on a mounted card with sources. Use false to clear selection. `feed/get` exposes visibleFeed and selected. Selection expires on unmount.
+Tap the consent capsule or the provenance line to manage access, or call `feed/manageSources {"id":"ID"}` on a mounted card with sources. Use false to clear selection. feed/manageSources returns NOT_VISIBLE for an unmounted card and NO_SOURCES for a mounted card without needs. `feed/get` exposes visibleFeed and selected. Selection expires on unmount.
 NOT_VISIBLE means the card must be visible in the stream. With multiple visible web cards select one before voice edits.
 Raw web submission returns submitted. A mounted author request reports applied after readiness. Unmounted cards can report phase unmounted. Pass id and base revision with feed/write to edit, feed/place with placement page or feed to move, feed/remove to hide,
 feed/restore to show, feed/undo to restore the previous version. WEB_DISABLED, NOT_FOUND, CONFLICT and NO_HISTORY leave the card unchanged.
@@ -477,7 +477,7 @@ Read `feed/get` for status after acceptance. Use verb place with placement, remo
 Never treat "accepted" as a successful change. Use `feed/input {"id":"ID","values":{"note":"文字"}}` for a named web input.
 Use `feed/write {"id":"ID","base":"REV","script":"export default async function attach(taku){...}"}` for a skeleton with declared script actions.
 `feed/action {"id":"ID","actionId":"up","requestId":"EVENT_ID"}` queues local script actions until attached. Offscreen state-only handlers run in a disposable renderer with no system access. Source-dependent or unsupported handlers stay pending until visible. Inspect pending and completed by requestId.
-Use open-app args.label for a unique launchable app through the granted apps.installed source, or args.package for an explicit installed package. HTTPS targets need a host and browser handler, no credentials or fragment. Unresolved targets appear in unmet with actionId and reason, disable their button and report blocked. Edit to recheck. Navigation targets and assistant drafts are fixed by the declared capability. Pay and send without a trusted confirmation flow return CONFIRMATION_REQUIRED.
+Use open-app args.label for a unique launchable app through the granted apps.installed source, or args.package for an explicit installed package. HTTPS targets need a host and browser handler, no credentials or fragment. Grant apps.installed through sources/consent before label resolution. Unresolved targets appear in unmet with actionId and reason, disable their button and report blocked. Edit to recheck. Navigation targets and assistant drafts are fixed by the declared capability. Pay and send without a trusted confirmation flow return CONFIRMATION_REQUIRED.
 
 `feed/review {"card":DOCUMENT}` returns text and computed layout in an isolated fixture view without publishing.
 Do not provide personal data in the file. An invalid preview returns INVALID_CARD and a visually unchanged edit returns NO_CHANGE.
@@ -536,7 +536,7 @@ No automatic delivery. Pay returns CONFIRMATION_REQUIRED with no payment.
 For one application pass args {"window":"today","package":"PACKAGE"} to usage.apps.
 The value contains just that row, foregroundMs and fractional foregroundMinutes. A missing session gives unavailable, never an inferred zero.
 
-Use behavior=true for passive logic (clocks, totals) without buttons.
+For passive logic without a button, submit a complete file including script through feed/write. A layout with script actions waits for handlers. Plain inputs and source observations work immediately.
 The default script export receives taku. Use state.get(), state.set(values,version)
 and state.watch(fn), data.read(alias), data.watch(alias,fn),
 time.schedule(key,at), time.cancel(key), time.onDue(fn) and
