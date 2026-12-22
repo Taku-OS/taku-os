@@ -59,7 +59,7 @@ export function GoalPanel({threadId}: {threadId: string}) {
         change('thread/goal/set', {status: 'active', objective: goalText.trim(), tokenBudget: budgetText ? budgetNumber : null})}/>
       {goal && <>
         <Button label="Pause goal" disabled={busy || goal.status === 'paused'} onPress={() => change('thread/goal/set', {status: 'paused'})}/>
-        <Button label="Clear goal" disabled={busy} onPress={() => confirm('Clear goal?', 'Remove the current conversation goal.', () => change('thread/goal/clear'), true)}/>
+        <Button label="Clear goal" destructive disabled={busy} onPress={() => confirm('Clear goal?', 'Remove the current conversation goal.', () => change('thread/goal/clear'), true)}/>
       </>}
       <Button label="Refresh goal" disabled={busy} onPress={() => void run(refresh)}/>
     </Card>
@@ -108,7 +108,7 @@ export function QueuePanel({threadId}: {threadId: string}) {
           [order[index - 1], order[index]] = [order[index], order[index - 1]];
           change('thread/queue/reorder', {queuedSubmissionIds: order});
         }}/>}
-        <Button label="Remove from queue" disabled={busy} onPress={() => confirm('Remove queued task?', 'The task is removed from this conversation’s queue.', () => change('thread/queue/delete', {queuedSubmissionId: id}), true)}/>
+        <Button label="Remove from queue" destructive disabled={busy} onPress={() => confirm('Remove queued task?', 'The task is removed from this conversation’s queue.', () => change('thread/queue/delete', {queuedSubmissionId: id}), true)}/>
       </Card>;
     })}
     {data?.nextCursor && <Button label="Load more queued tasks" disabled={busy} onPress={() => void run(async () => {
@@ -259,7 +259,7 @@ export function ConversationCleanupPanel({threadId}: {threadId?: string}) {
     <Card>
       {threadId ? <>
         <Button label="Archive conversation" disabled={!data || busy || !!selected} onPress={() => submit(threadId, 'archive')}/>
-        <Button label="Delete conversation" disabled={!data || busy || selected?.target === 'delete'} onPress={() => submit(threadId, 'delete')}/>
+        <Button label="Delete conversation" destructive disabled={!data || busy || selected?.target === 'delete'} onPress={() => submit(threadId, 'delete')}/>
       </> : <Copy muted>Open a conversation to archive or delete it.</Copy>}
       <Button label="Refresh cleanup progress" disabled={busy} onPress={() => void run(refresh)}/>
     </Card>
@@ -270,7 +270,7 @@ export function ConversationCleanupPanel({threadId}: {threadId?: string}) {
         ? (row.targetReached ? 'Cleanup complete.' : 'No matching conversation was found.')
         : `Cleanup ${row.phase} · ${row.cleanedCount}/${row.resourceCount} resources`}</Copy>
       {row.threadId !== threadId && row.target === 'archive' &&
-        <Button label="Delete archived conversation" disabled={busy} onPress={() => submit(row.threadId, 'delete')}/>}
+        <Button label="Delete archived conversation" destructive disabled={busy} onPress={() => submit(row.threadId, 'delete')}/>}
     </Card>)}
   </>;
 }

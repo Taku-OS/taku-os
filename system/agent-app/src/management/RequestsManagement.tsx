@@ -1,10 +1,9 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {Linking, StyleSheet, View} from 'react-native';
+import {Linking, View} from 'react-native';
 import {callAgent, holdSecureScreen, submitSecretFields} from '../native/agent';
-import {newSecretFieldId, SecretField} from '../native/SecretField';
-import {appColors as colors} from '../theme';
-import {themed} from '../chat/chatTheme';
-import {Button, Card, confirm, Copy, Field, Status, useManagementData} from './controls';
+import {newSecretFieldId} from '../native/SecretField';
+import {space} from '../design-system';
+import {Button, Card, confirm, Copy, Field, SecretBox, Status, useManagementData} from './controls';
 
 /** `requests/list`: `inline` requests are the question cards the conversation answers in place. */
 type Pending = {threadId: string; key: string; method: string; secure: boolean; inline: boolean};
@@ -105,12 +104,10 @@ export function RequestsPanel({threadId, requestKey}: {threadId?: string; reques
       {guidance[form.kind] ? <Copy>{guidance[form.kind]}</Copy> : null}
       {form.details.map((detail, index) => <Copy key={index}>{detail}</Copy>)}
       {form.url ? <Button label="Open authorization page" disabled={busy} onPress={() => void Linking.openURL(form.url).catch(() => {})}/> : null}
-      {form.fields.map(field => field.secret ? <View key={field.id} style={styles.field}>
+      {form.fields.map(field => field.secret ? <View key={field.id} style={{gap: space.small}}>
         <Copy muted>{field.required ? field.label : `${field.label} (optional)`}</Copy>
-        <View style={styles.secret}>
-          <SecretField fieldId={secretIds[field.id]} placeholder={field.label} textColor={colors.ink} placeholderColor={colors.secondary} style={styles.secretInput}/>
-        </View>
-      </View> : <View key={field.id} style={styles.field}>
+        <SecretBox fieldId={secretIds[field.id]} placeholder={field.label}/>
+      </View> : <View key={field.id} style={{gap: space.small}}>
         <Field label={field.required ? field.label : `${field.label} (optional)`} value={values[field.id] ?? ''} onChangeText={value => set(field.id, value)}
           editable={!busy} multiline={field.multiline} autoCorrect={false}
           keyboardType={field.type === 'integer' ? 'number-pad' : field.type === 'number' ? 'decimal-pad' : 'default'}/>
@@ -118,14 +115,8 @@ export function RequestsPanel({threadId, requestKey}: {threadId?: string; reques
           label={values[field.id] === option ? `${option} · Selected` : option} disabled={busy} onPress={() => set(field.id, option)}/>)}
       </View>)}
       <Button label={form.fields.length ? 'Submit response' : 'Approve'} disabled={busy || incomplete} onPress={() => submit(form)}/>
-      <Button label={form.fields.length ? 'Cancel request' : 'Decline'} disabled={busy} onPress={() => cancel(form)}/>
+      <Button label={form.fields.length ? 'Cancel request' : 'Decline'} destructive disabled={busy} onPress={() => cancel(form)}/>
       <Button label="All requests" disabled={busy} onPress={close}/>
     </Card>}
   </>;
 }
-
-const styles = themed(() => StyleSheet.create({
-  field: {gap: 6},
-  secret: {minHeight: 48, paddingHorizontal: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 8, justifyContent: 'center'},
-  secretInput: {height: 46},
-}));

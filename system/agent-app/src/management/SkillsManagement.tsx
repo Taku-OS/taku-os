@@ -1,10 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {StyleSheet, View} from 'react-native';
 import {holdSecureScreen} from '../native/agent';
-import {SecretField, type SecretFieldHandle} from '../native/SecretField';
-import {appColors as colors} from '../theme';
-import {themed} from '../chat/chatTheme';
-import {Button, Card, confirm, Copy, Details, Field, manage, Status, useManagementData} from './controls';
+import type {SecretFieldHandle} from '../native/SecretField';
+import {Button, Card, confirm, Copy, Details, Field, manage, SecretBox, Status, useManagementData} from './controls';
 
 type Provenance = {repo?: string; commit?: string; bodySha256?: string};
 type Skill = Provenance & {
@@ -134,7 +131,7 @@ export function SkillsPanel({threadId}: {threadId?: string}) {
             {update?.updateAvailable && update.latest && <Button label="Update skill" disabled={disabled}
               onPress={() => change('skills/community/upgrade', {path, commit: update.latest}, () => setUpdate(undefined))}/>}
             {skill.rollbackAvailable && <Button label="Roll back skill" disabled={disabled} onPress={() => change('skills/community/rollback', {path}, () => setUpdate(undefined))}/>}
-            <Button label="Uninstall skill" disabled={disabled} onPress={() => confirm('Uninstall skill?', 'Remove its files and conversation selections. Existing conversation records remain available.', () => change('skills/community/uninstall', {path}, library), true)}/>
+            <Button label="Uninstall skill" destructive disabled={disabled} onPress={() => confirm('Uninstall skill?', 'Remove its files and conversation selections. Existing conversation records remain available.', () => change('skills/community/uninstall', {path}, library), true)}/>
           </>}
         </> : <Button label="Install skill" disabled={disabled || !skill.commit || !skill.sourceId || !skill.instructions} onPress={() =>
           change('skills/community/install', {sourceId: skill.sourceId, name: skill.name, commit: skill.commit}, library)}/>}
@@ -152,14 +149,11 @@ export function SkillsPanel({threadId}: {threadId?: string}) {
           setConfigured((await manage<{configured: boolean}>('skills/credentials/status', {repo: repo.trim()})).configured))}/>
         {enteringToken ? <>
           <Copy muted>{`GitHub read-only token for ${repo.trim()}`}</Copy>
-          <View style={styles.token}>
-            <SecretField ref={tokenField} placeholder="GitHub token" textColor={colors.ink} placeholderColor={colors.secondary}
-              autoFocus onSubmitEditing={saveToken} style={styles.tokenInput}/>
-          </View>
+          <SecretBox fieldRef={tokenField} placeholder="GitHub token" autoFocus onSubmitEditing={saveToken}/>
           <Button label="Save token" disabled={busy} onPress={saveToken}/>
           <Button label="Cancel token entry" disabled={busy} onPress={closeToken}/>
         </> : <Button label={configured ? 'Replace GitHub token' : 'Enter GitHub token'} disabled={!validRepo || busy} onPress={() => setEnteringToken(true)}/>}
-        <Button label="Clear saved token" disabled={!validRepo || busy} onPress={() => confirm('Clear repository token?', 'Browsing this private repository needs a token.', () =>
+        <Button label="Clear saved token" destructive disabled={!validRepo || busy} onPress={() => confirm('Clear repository token?', 'Browsing this private repository needs a token.', () =>
           change('skills/credentials/remove', {repo: repo.trim()}, () => setConfigured(false)), true)}/>
       </>}
       <Button label="Save source" disabled={!validRepo || busy || frozen} onPress={() =>
@@ -168,8 +162,3 @@ export function SkillsPanel({threadId}: {threadId?: string}) {
     </Card>}
   </>;
 }
-
-const styles = themed(() => StyleSheet.create({
-  token: {minHeight: 48, paddingHorizontal: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 8, justifyContent: 'center'},
-  tokenInput: {height: 46},
-}));

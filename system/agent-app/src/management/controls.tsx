@@ -1,8 +1,15 @@
-import {useCallback, useEffect, useRef, useState, type ReactNode} from 'react';
-import {ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps} from 'react-native';
+import {Children, createContext, Fragment, isValidElement, useCallback, useContext, useEffect, useRef, useState, type ReactElement, type ReactNode, type Ref} from 'react';
+import {ActivityIndicator, Alert, TextInput, View, type TextInputProps} from 'react-native';
+import {
+  Button as TakuButton, Dialog, ListGroup, ListRow, TakuText, TextField, radius, size, space, textStyle, useTakuTheme,
+} from '../design-system';
 import {callAgent} from '../native/agent';
-import {appColors as colors, appTypography as typography} from '../theme';
-import {themed} from '../chat/chatTheme';
+import {SecretField, type SecretFieldHandle} from '../native/SecretField';
+
+/*
+ * The management pages' building blocks (Settings › Developer › Codex plugins, MCP and Skills, and the
+ * conversation tools the chat opens) on the design system, so they read like the rest of Settings.
+ */
 
 export function manage<T>(operation: string, params: Record<string, unknown> = {}) {
   return callAgent<T>('manageAssistant', {operation, ...params});
@@ -61,57 +68,92 @@ export function useManagementData<T>(load: () => Promise<T>) {
   return {...state, data, setData, refresh};
 }
 
+type Confirmation = {title: string; description: string; execute: () => void; destructive: boolean};
+let presentConfirmation: ((request: Confirmation) => void) | null = null;
+
+/** Asks before something that cannot be undone, in the design-system Dialog of the page's [ConfirmHost]. */
 export function confirm(title: string, description: string, execute: () => void, destructive = false) {
+  if (presentConfirmation) { presentConfirmation({title, description, execute, destructive}); return; }
   Alert.alert(title, description, [{text: 'Cancel', style: 'cancel'}, {text: 'Confirm', style: destructive ? 'destructive' : 'default', onPress: execute}]);
 }
 
+/** Shows [confirm]'s questions; the management page mounts one. */
+export function ConfirmHost() {
+  const [request, setRequest] = useState<Confirmation | null>(null);
+  useEffect(() => {
+    presentConfirmation = setRequest;
+    return () => { if (presentConfirmation === setRequest) presentConfirmation = null; };
+  }, []);
+  return <Dialog visible={request !== null} title={request?.title ?? ''} message={request?.description} confirmLabel="Confirm" cancelLabel="Cancel"
+    destructive={request?.destructive} onCancel={() => setRequest(null)}
+    onConfirm={() => { const asked = request; setRequest(null); asked?.execute(); }} />;
+}
+
+/** Inside a [Card], each piece is a row of the group: text and fields take a row's padding. */
+const InCard = createContext(false);
+
+/** A row's padding inside a card; nothing outside one. */
+function Row({children}: {children: ReactNode}) {
+  return useContext(InCard) ? <View style={{paddingVertical: space.standard, gap: space.small}}>{children}</View> : <>{children}</>;
+}
+
 export function Copy({children, muted = false}: {children: ReactNode; muted?: boolean}) {
-  return <Text selectable style={muted ? styles.secondary : styles.copy}>{children}</Text>;
+  return <Row><TakuText selectable variant={muted ? 'caption/12-compact' : 'body/16-24'} color={muted ? 'secondary' : 'primary'}
+    style={useContext(InCard) ? undefined : {paddingHorizontal: space.tight}}>{children}</TakuText></Row>;
 }
 
+/** Fragments open up, so every piece of a card is its own row with a divider. */
+function rows(children: ReactNode): ReactElement[] {
+  return Children.toArray(children).flatMap(child => !isValidElement(child) ? []
+    : child.type === Fragment ? rows((child.props as {children?: ReactNode}).children) : [child]);
+}
+
+/** A Settings group: its title above a rounded card whose pieces are rows divided like Settings rows. */
 export function Card({title, children}: {title?: string; children: ReactNode}) {
-  return <View style={styles.card}>{title ? <Text style={styles.title}>{title}</Text> : null}{children}</View>;
+  return <InCard.Provider value><ListGroup title={title}>{rows(children)}</ListGroup></InCard.Provider>;
 }
 
-export function Button({label, onPress, disabled = false}: {label: string; onPress: () => void; disabled?: boolean}) {
-  return <Pressable accessibilityRole="button" accessibilityState={{disabled}} disabled={disabled} onPress={onPress}
-    style={({pressed}) => [styles.button, (pressed || disabled) && styles.dim]}>
-    <Text style={styles.buttonText}>{label}</Text>
-  </Pressable>;
+/** An action row (a destructive one in red); outside a card, a button. */
+export function Button({label, onPress, disabled = false, destructive = false}: {label: string; onPress: () => void; disabled?: boolean; destructive?: boolean}) {
+  if (useContext(InCard)) return <ListRow type={destructive ? 'destructive' : 'action'} label={label} disabled={disabled} onPress={onPress} />;
+  return <TakuButton label={label} hierarchy={destructive ? 'destructive' : 'secondary'} fill disabled={disabled} onPress={onPress} style={{flexBasis: 'auto'}} />;
 }
 
-export function Field({label, multiline, ...props}: TextInputProps & {label: string}) {
-  return <View style={styles.field}>
-    <Text style={styles.secondary}>{label}</Text>
-    <TextInput accessibilityLabel={label} multiline={multiline} autoCapitalize="none" placeholderTextColor={colors.secondary}
-      style={[styles.input, multiline && styles.multiline]} {...props}/>
-  </View>;
+export function Field({label, multiline, editable, value, ...props}: TextInputProps & {label: string}) {
+  const {colors} = useTakuTheme();
+  if (!multiline) return <Row><TextField label={label} value={value} disabled={editable === false} autoCapitalize="none" {...props} /></Row>;
+  return <Row><View style={{gap: space.small}}>
+    <TakuText variant="caption/12-compact" color="secondary">{label}</TakuText>
+    <TextInput accessibilityLabel={label} multiline autoCapitalize="none" editable={editable} value={value} placeholderTextColor={colors.labels.placeholder}
+      style={[textStyle('body/16-24', false), {minHeight: 112, borderRadius: radius.cardsAndMenus, backgroundColor: colors.fills.controlBackground,
+        color: colors.labels.primary, paddingHorizontal: space.standard, paddingVertical: space.regular, textAlignVertical: 'top'}]} {...props} />
+  </View></Row>;
+}
+
+/** The pill of the design system around a native secret field (tokens and credentials never pass through JS). */
+export function SecretBox({fieldRef, fieldId, placeholder, autoFocus, onSubmitEditing}: {
+  fieldRef?: Ref<SecretFieldHandle>; fieldId?: string; placeholder: string; autoFocus?: boolean; onSubmitEditing?: () => void;
+}) {
+  const {colors} = useTakuTheme();
+  return <Row><View style={{height: size.field.height, borderRadius: radius.full, backgroundColor: colors.fills.controlBackground,
+    paddingHorizontal: space.standard, justifyContent: 'center'}}>
+    <SecretField ref={fieldRef} fieldId={fieldId} placeholder={placeholder} textColor={colors.labels.primary} placeholderColor={colors.labels.placeholder}
+      autoFocus={autoFocus} onSubmitEditing={onSubmitEditing} style={{flex: 1, height: size.field.height}} />
+  </View></Row>;
 }
 
 export function Status({busy, error}: {busy: boolean; error: string}) {
-  return <>{busy && <ActivityIndicator accessibilityLabel="Working" color={colors.brand}/>}
-    {error ? <Text selectable accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}</>;
+  const {colors} = useTakuTheme();
+  return <>{busy && <ActivityIndicator accessibilityLabel="Working" color={colors.labels.primary}/>}
+    {error ? <TakuText selectable accessibilityLiveRegion="polite" variant="caption/12-compact" color="destructive"
+      style={{paddingHorizontal: space.tight}}>{error}</TakuText> : null}</>;
 }
 
 export function Details({label, value}: {label: string; value: string | object | undefined}) {
   const [open, setOpen] = useState(false);
   if (value === undefined) return null;
-  return <View style={styles.field}>
-    <Button label={open ? `Hide ${label}` : `View ${label}`} onPress={() => setOpen(!open)}/>
-    {open && <Copy>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</Copy>}
-  </View>;
+  return <Row>
+    <TakuButton label={open ? `Hide ${label}` : `View ${label}`} hierarchy="tertiary" size="compact" onPress={() => setOpen(!open)} />
+    {open && <TakuText selectable variant="caption/12-compact" color="secondary">{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</TakuText>}
+  </Row>;
 }
-
-const styles = themed(() => StyleSheet.create({
-  card: {backgroundColor: colors.surface, padding: 16, borderRadius: 16, gap: 12},
-  title: typography('context'),
-  copy: typography(),
-  secondary: {...typography('meta'), color: colors.secondary},
-  button: {minHeight: 48, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, justifyContent: 'center', backgroundColor: colors.control},
-  buttonText: typography('label'),
-  dim: {opacity: 0.5},
-  field: {gap: 6},
-  input: {...typography(), minHeight: 48, padding: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 8},
-  multiline: {minHeight: 110, textAlignVertical: 'top'},
-  error: {...typography('meta'), color: colors.error, backgroundColor: colors.errorSurface, borderRadius: 8, padding: 12},
-}));
