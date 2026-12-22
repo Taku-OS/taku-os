@@ -590,7 +590,8 @@ The committed card only moves forward. Work in progress is shown live and is unm
 work in progress (owner's decision of 2026-12-22).
 
 - On `feat/decision-cards`, prepared parts are tried first: counter, timer, checklist, calculation, and readings and lists of
-  the phone. `choice` picks them and `words` fills them in. A request they do not cover goes to the layout author. They have no
+  the phone. `choice` picks them and `words` fills them in. Each is asked again once after 5 s without an answer, inside the one
+  deadline of the job, and the layout author starts only after the parts give way. A request they do not cover goes to the layout author. They have no
   result on unseen requests. `feed/authors` without `choice` and `words` switches them off. See "Cards made of parts" in
   [the plan](docs/WEB-CARDS-PLAN.md).
 - `card.parts` (`{asked, words}`) says what such a card was made from. Only the parts author writes it. `feed/write` ignores one that
@@ -610,6 +611,9 @@ work in progress (owner's decision of 2026-12-22).
   is written anew from the request, without the refused file and without having to keep what it had.
 - A receipt says `applied` for an edit only when the card looks different, by every pixel the renderer draws of the old and
   the new file with the same readings and saved values, or was moved. Otherwise it says `unchanged` and why.
+  Each file is drawn with the values the card has with it: what a person did stays, and a start value that the edit changed is the new
+  one. The same function decides what is saved. When one of the files cannot be drawn, nothing was compared: the receipt is
+  `applied` with `compared` false and says so.
 - A refusal carries `fault`, a fixed name for what it is about. Messages are for reading and are never taken apart.
 - Sample data answers any argument, so admission checks each need's `args` against the `argsSchema` its source publishes.
   A source cannot be published with a text argument that lacks a pattern or a description.
@@ -624,7 +628,7 @@ work in progress (owner's decision of 2026-12-22).
   the sources are declared. Nothing guesses.
 - The same model writes behavior, with up to three repairs on the same kind of evidence. Without a key the phone's own model is the only author.
 - The whole job has one deadline of 20 s: layout, behavior, checks and repairs. An answer that takes longer than its
-  route's `patienceMs` (6 s for the fast model) is asked for again. A job that runs out says what is missing and can be retried.
+  route's `patienceMs` (6 s for the fast model, 5 s for `choice` and `words`) is asked for again. A job that runs out says what is missing and can be retried.
 - Admission gives the module a frozen `taku` and presses every script action twice, the second time in the state
   the first round left and only where the button is enabled.
 - What is going on is asked of the running job (`CardRun`), never of a stored phase. When a job ends in

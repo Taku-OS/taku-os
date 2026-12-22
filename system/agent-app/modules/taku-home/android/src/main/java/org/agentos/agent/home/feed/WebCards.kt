@@ -165,9 +165,11 @@ internal class WebCards(
     }
     if (receipt.optString("status") !in setOf("submitted","blocked")) return
     val changed = receipt.optJSONArray("changed")?.strings().orEmpty()
+    // Without both pictures nothing was compared, and the receipt says that instead of a result.
+    val compared = receipt.optBoolean("compared",true)
     val result = when (status.optString("phase")) {
-      // Applied is said only of a change that was seen, in the picture or in where the card is.
-      "ready" -> if (receipt.optBoolean("created") || "look" in changed || "placement" in changed) "applied" else "unchanged"
+      // Unchanged is said only of two pictures that are the same.
+      "ready" -> if (receipt.optBoolean("created") || "look" in changed || "placement" in changed || !compared) "applied" else "unchanged"
       "needsConsent","unavailable","blocked" -> "blocked"
       "failed" -> "failed"
       else -> return
@@ -177,7 +179,8 @@ internal class WebCards(
     val detail = when {
       result == "unchanged" -> if (changed.any { it in FUNCTION }) "卡片的功能已更改，外观没有变化 · " else "卡片看起来没有变化 · "
       result != "applied" || receipt.optBoolean("created") -> ""
-      "look" !in changed -> "卡片已移动 · "
+      "look" !in changed && "placement" in changed -> "卡片已移动 · "
+      "look" !in changed -> "修改已保存，没能比较外观有没有变化 · "
       "text" in changed -> "预览文字已更改 · "
       else -> "预览外观已更改 · "
     }
@@ -199,7 +202,7 @@ internal class WebCards(
       update.put("startedElapsedMs",android.os.SystemClock.elapsedRealtime())
     } else {
       val previous = progress[id] ?: return
-      for (key in listOf("startedElapsedMs","mountedMs","firstContentMs","readyMs")) update.put(key,previous.opt(key))
+      for (key in listOf("startedElapsedMs","mountedMs","firstContentMs","readyMs","compared")) update.put(key,previous.opt(key))
     }
     progress[id] = JSONObject(update.toString())
     row(id)?.let { acknowledge(id,it) }
@@ -717,6 +720,7 @@ internal class WebCards(
               throw FeedException("CONFLICT","卡片已连接或无需连接")
             file.put("script",script)
             failures.remove(id)
+            if (author != null) progress[id]?.put("compared",review?.has("look") == true)
             p.optJSONArray("unmet")?.let { extra ->
               val missing = file.getJSONArray("unmet")
               repeat(extra.length()) { i ->
@@ -771,7 +775,7 @@ internal class WebCards(
         repository.commitWeb(row,FeedOperation.DRAFT,origin)
         failures.remove(id)
         if (author != null) {
-          progress[id]?.put("revision",row.getString("revision"))
+          progress[id]?.put("revision",row.getString("revision"))?.put("compared",old == null || different != null)
           drafts[id]?.revision = row.getString("revision")
         }
         JSONObject().put("id",id).put("revision",row.getString("revision")).put("placement",row.getString("placement"))

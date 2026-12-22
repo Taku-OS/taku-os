@@ -44,6 +44,7 @@ class WebCardsTest {
       if (it.optString("html").startsWith("part ")) throw FeedException("INVALID_CARD","组件 a/b："+it.getString("html").split(" ")[1],fault="component")
       if (it.optString("html").startsWith("bad")) throw FeedException("INVALID_CARD","内容超出卡片宽度",fault="width")
       if (it.optString("html") == "tall" && it.optString("size") == "medium") throw FeedException("CARD_OVERFLOW","内容超出 medium 卡片高度")
+      if (it.optBoolean("look") && "undrawn" in it.optString("css")) throw FeedException("INVALID_CARD","卡片没有及时画完")
       if (it.optBoolean("look")) return@FeedRepository JSONObject().put("picture",it.optString("css")+it.getString("html").replace(Regex("<img[^>]*>"),"")+it.optString("script").contains("draws")+
         if ("<output" in it.getString("html")) it.getJSONObject("initial").toString() else "")
       JSONObject().put("text",it.getString("html")).put("targets",JSONArray()).put("reused",it.has("reuseTargets"))
@@ -396,6 +397,13 @@ class WebCardsTest {
     // What the new behavior draws counts too, though the layout alone looked the same.
     val drawn = edit(JSONObject(action.toString()).put("actions",JSONObject(doc).getJSONObject("actions")),"""{"script":"export default function attach(taku){taku.actions.on('add',()=>{}) /* draws */}","unmet":[]}""").first
     assertEquals("applied",drawn.getString("status"))
+    // One that could not be drawn was not compared, with the behavior it had and with a new one.
+    for (file in listOf(JSONObject(doc).put("css","undrawn{}"),JSONObject(doc).put("css","undrawn{ }").put("actions",action.getJSONObject("actions")))) {
+      val blind = edit(file).first
+      assertEquals("applied",blind.getString("status"))
+      assertTrue(blind.getString("reason"),blind.getString("reason").startsWith("修改已保存，没能比较外观有没有变化"))
+      assertFalse(blind.getBoolean("compared"))
+    }
   }
 
   @Test fun fallbackInvalidatesInFlightWorkEvenAfterReenable() = runTest {
