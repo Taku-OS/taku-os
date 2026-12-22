@@ -163,17 +163,17 @@ class WebCardsTest {
     assertEquals("内容超出卡片宽度",miss.getString("rejectionReason"))
   }
 
-  @Test fun invalidBehaviorGetsOneCorrectionBeforeDelivery() = runTest {
-    var attempts = 0
-    val author = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,input ->
-      if (++attempts == 1) """{"script":"broken"}""" else {
-        assertTrue(input.contains("操作没有连接"))
-        logic
-      }
-    }) },backgroundScope) { _,_ -> }
+  @Test fun behaviorIsRepairedByItsAuthorWithEveryRefusalSoFar() = runTest {
+    val inputs = mutableListOf<String>()
+    val replies = listOf("""{"script":"broken"}""","not json",logic)
+    val author = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,input -> inputs += input; replies[inputs.size-1] },
+      CardModel { _,_ -> error("the last resort is not needed") }) },backgroundScope) { _,_ -> }
     val id = author.request("counter",null,CardPlacement.PAGE).getString("id")
     testScheduler.runCurrent()
-    assertEquals(2,attempts)
+    assertEquals(3,inputs.size)
+    assertFalse(inputs[0].contains("Rejection"))
+    assertTrue(inputs[1].contains("Rejection 1: 操作没有连接") && inputs[1].contains("\"script\":\"broken\""))
+    assertTrue(inputs[2].contains("Rejection 1: 操作没有连接") && inputs[2].contains("Rejection 2: 回复不是有效的操作模块") && inputs[2].contains("not json"))
     assertEquals(JSONObject(logic).getString("script"),web.get(id)!!.getJSONObject("card").getString("script"))
   }
 
@@ -528,17 +528,51 @@ class WebCardsTest {
     assertFalse(again.web.unattached(again.web.get(id)!!))
   }
 
-  @Test fun attachingEndsAtItsDeadlineWhateverTheModelsDo() = runTest {
-    val author = WebAuthor(web,{ CardModel { _,_ -> doc } },
-      { List(3) { CardModel { _,_ -> kotlinx.coroutines.delay(15_000); throw java.io.IOException("slow") } } },backgroundScope) { _,_ -> }
+  @Test fun theLastResortIsAskedOnceAndOnlyWhenThereIsTimeForIt() = runTest {
+    for ((spent,expected) in listOf(0L to 1,WebAuthor.JOB_MS-WebAuthor.RESORT_MS+1 to 0)) {
+      var rounds = 0
+      var resort = 0
+      val author = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(
+        CardModel { _,_ -> if (++rounds == 4) org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(spent)); """{"script":"broken"}""" },
+        CardModel { _,input -> resort++; assertTrue(input.contains("Rejection 4")); """{"script":"broken"}""" }) },backgroundScope) { _,_ -> }
+      val id = author.request("counter",null,CardPlacement.FEED).getString("id")
+      testScheduler.runCurrent()
+      assertEquals(1+WebAuthor.REPAIRS,rounds)
+      assertEquals(expected,resort)
+      assertTrue(shown(id)!!.let { it.unattached && it.retry && !it.finalizing })
+      assertTrue(shown(id)!!.failure!!.contains("操作没有连接"))
+    }
+  }
+
+  @Test fun aStalledAnswerIsAskedForAgain() = runTest {
+    var calls = 0
+    val stalls = object : CardModel {
+      override val patienceMs = 6_000L
+      override suspend fun write(instructions: String, prompt: String) = if (++calls == 1) kotlinx.coroutines.awaitCancellation() else logic
+    }
+    val id = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(stalls) },backgroundScope) { _,_ -> }
+      .request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.advanceTimeBy(6_001)
+    testScheduler.runCurrent()
+    assertEquals(2,calls)
+    assertFalse(web.unattached(web.get(id)!!))
+  }
+
+  @Test fun aJobHasOneDeadlineForLayoutAndBehavior() = runTest {
+    val slow = CardModel { _,_ -> kotlinx.coroutines.delay(15_000); doc }
+    val author = WebAuthor(web,{ slow },{ listOf(CardModel { _,_ -> kotlinx.coroutines.awaitCancellation() }) },backgroundScope) { _,_ -> }
+    val never = WebAuthor(web,{ CardModel { _,_ -> kotlinx.coroutines.awaitCancellation() } },{ emptyList() },backgroundScope) { _,_ -> }
     val id = author.request("counter",null,CardPlacement.FEED).getString("id")
-    testScheduler.advanceTimeBy(WebAuthor.ATTACH_MS-1)
+    val unwritten = never.request("counter",null,CardPlacement.FEED).getString("id")
+    testScheduler.advanceTimeBy(WebAuthor.JOB_MS-1)
     assertEquals(true,shown(id)?.finalizing)
     testScheduler.advanceTimeBy(2)
     testScheduler.runCurrent()
     assertTrue(shown(id)!!.failure!!.startsWith("20 秒"))
     assertTrue(shown(id)!!.unattached)
     assertEquals("failed",feed(id).getJSONObject("request").getString("status"))
+    assertEquals("20 秒内没有写好，请重试",shown(unwritten)!!.failure)
+    assertTrue(shown(unwritten)!!.let { it.retry && !it.writing })
   }
 
   private val streamed = "<style>button{height:50px}</style>\n<main data-size=\"medium\"><button name=add>Add</button></main>\n<script type=\"application/json\">"+

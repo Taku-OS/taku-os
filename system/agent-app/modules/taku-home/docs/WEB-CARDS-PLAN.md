@@ -783,7 +783,7 @@ One author repairs its own file for up to three rounds. Every refusal names the 
 
 The owner saw a card say 正在连接操作 for minutes. The page set that phase whenever a card needed behavior, whether or not a job existed, and nothing ended it. Now the state comes from the job (`CardRun`), so it ends with it.
 
-- Deadline: 20 s for the whole step. 217 recorded attaches took 4.7 s in the middle, 9.9 s at p90, 15.5 s at p99 and 19.2 s at most.
+- Deadline: 20 s for the whole step, later replaced by one for the whole job (see "The fast model writes everything"). With Helium as author 217 recorded attaches took 4.7 s in the middle, 9.9 s at p90, 15.5 s at p99 and 19.2 s at most.
 - A page that has behavior and does not connect it within 5 s says so.
 - Unit tests kill the job, start a new repository on the same store, and let the models hang. On emulator-5586 Home was force-stopped while attaching. After the restart the card said it was not connected, and Retry in the capsule connected it.
 
@@ -806,6 +806,31 @@ Measured on emulator-5586 with real models on 22 December:
 | While behavior is written | the card's content stands still for that call, 2 to 10 s. Capsule and aurora move. |
 
 GPT-OSS on Cerebras sends nearly the whole layout at once, after 0.5 to 1.4 s of thinking. Streaming therefore gains little within a layout. What people see sooner is each repair round.
+
+### The fast model writes everything
+
+**Decision of the owner, 2026-12-22.** Speed comes first, and somewhat lower quality is accepted for it. GPT-OSS-120B on Cerebras writes layout, behavior and every repair of both. The change does not wait for its count of admitted but wrong cards to match Helium's. The owner wants to see the picture refresh progressively and quickly, and a correction to finish within a reasonable time.
+
+- Layout: one author and up to three repairs, as before. Behavior: the same author and up to three repairs. Each repair is a new request with every refusal so far, the offending part, the accepted form and the last rejected module. A reply that is not a module is refused the same way.
+- Helium is asked once, only for behavior, only after those rounds, and only with at least 5 s left. Its median answer took 4.9 s. Nothing follows it. Without a key the phone's own model is the only author and there is no last resort.
+- **One deadline of 20 s for the whole job**, layout and behavior and every repair. After it the card says what was not finished and offers Retry. Retrying a card that has its layout only connects its behavior, with a new 20 s.
+- An answer of the fast model that takes more than 6 s counts as stalled and is asked for again. 190 of 199 recorded answers took under 4 s, the stalled ones up to 21 s. After two long waits in one step the rounds stop.
+- Every layout round streams and is painted. A behavior has nothing to paint, so its repair rounds show in the capsule only (第 N 轮修正操作, with the reason) and the card's content stands still.
+
+Two gaps in the gate are closed. The module gets a frozen `taku`, as on the card. Every press is made a second time in the state the first round left, except on buttons that are disabled by then. The limit for this check went from 500 ms to 1 s. All 216 scripts of the behavior experiment went through the gate again: 150 stay admitted, 63 stay refused, and the three newly refused ones were all wrong on the card.
+
+The experiment's 55 cards. Times use recorded answers and are calculated for the new rules, not measured on a phone:
+
+| Behavior by | Admitted | Working | Admitted but wrong | Behavior step p50 / p90 | Request to ready p50 / p90 / p95 |
+|---|---:|---:|---:|---:|---:|
+| Helium, one repair (before) | 53 | 53 | 0 | 5.1 / 11.4 s | 7.0 / 13.7 / 24.7 s |
+| Fast model, old gate | 52 | 48 | 4 | 1.0 / 2.3 s | 2.7 / 7.1 / 14.0 s |
+| Fast model, new gate, Helium last, no deadline | 55 | 52 | 3 | 1.1 / 4.1 s | 2.9 / 10.5 / 15.5 s |
+| The same with the 6 s limit and the 20 s deadline | 54 | 51 | 3 | 1.1 / 3.7 s | 3.2 / 8.4 / 13.0 s |
+
+The slowest card inside the deadline took 15.6 s, so 15 s would have cut off a card that works. Helium was needed for three cards and came too late for one of them. The three that are admitted but wrong: a traffic light whose state changes and is never drawn, a blood pressure log whose entry is never listed, and a stopwatch that failed in one of nine trials, when its own timer changed the state during a press. The first two throw nothing, and the gate does not judge what a press is worth.
+
+On emulator-5586 with real models, four new cards could be used 1.7 to 2.9 s after the request. One of them needed a repair of its behavior.
 
 ### Stage C · report only
 

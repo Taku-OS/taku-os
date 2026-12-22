@@ -2,6 +2,19 @@
 
 The starting point is candidate f96dc065. Its previous held-out score was 17/24 layouts with one retry. All numbers below use only the 24 held entries of [split 51](WEB-CARDS-SPLIT-51.json). The author and behavior instructions came from the installed feed/describe on emulator-5586 and were unchanged throughout. These are repeated measurements on a fixed test set. The previous round already exposed its results. No new prompt wording was selected from these cases. The extra local button experiment followed a tuning-only check where 18 of 24 tuning files had named buttons and empty action maps.
 
+## Models in use
+
+Decision of the owner, 22 December 2026: speed first. Reasons and numbers are in [WEB-CARDS-PLAN.md](WEB-CARDS-PLAN.md) under "The fast model writes everything". It replaces the recommendation at the end of this report.
+
+| Step | Model | Rounds |
+|---|---|---|
+| Layout | `openai/gpt-oss-120b` on Cerebras, low reasoning (`feed/layoutAuthors`) | 1 and up to 3 repairs |
+| Behavior | `openai/gpt-oss-120b` on Cerebras, low reasoning | 1 and up to 3 repairs |
+| Behavior, last resort | `google/gemini-helium`, low reasoning | once, with at least 5 s left |
+| Everything without a key | the phone's own text model | the same, no last resort |
+
+The whole job has one deadline of 20 s.
+
 ## Method
 
 - All authors received the same fixture-only instructions and request. The directory came from sources/list on the isolated AVD. A request builder serialized a strict object schema with required document fields, dynamic maps for actions and needs, enumerated capabilities and an anyOf over 27 exact source IDs paired with their published argument schemas. It requested structured outputs and required provider support. JSON Schema cannot parse the HTML string or compare arbitrary HTML names against map keys. The renderer and a separate HTML and argument check enforced those joins. An output with data-field on a source card must reference a declared alias. A local output can also be an ordinary DOM target. No model had live data.
@@ -44,6 +57,8 @@ Provider evidence is specific to this route and date. Independent validation of 
 Deriving script actions removed a real cross-reference error but left the source directory unused on several requests. On Groq this gave 23 admissions and only 12 behavioral passes. On Cerebras there was no admission gain. A data-source attribute could remove a join for simple scalars but would still need shared arguments, sample delivery and module access for lists. Do not add it or adopt the button variant in production on this evidence. The strict schema, evidence retry, simplified buttons and dispatch experiments stay in the benchmark.
 
 ## Recommendation and limits
+
+Superseded by "Models in use" above. Kept as the record of this experiment.
 
 Race Cerebras GPT-OSS-120B JSON with Google Gemini Helium minimal under the directory schema. If both fail, retry GPT once with the evidence. Keep Helium low for script. Do not race a third author. In the two-way subset the fast model won 13 times and Helium ten. The 18:30 countdown failed on both routes and on retry. The font-scale card stopped reacting after script attachment. In the separate repeat GPT won 14, Helium nine, and the retry recovered the combined battery and network card. The weekly piano counter failed because attachment changed its structure. The usage list followed A then B and C in descending order and cleared on denial. The heading and step card followed 37 to 215 degrees and 312 to 1,749 steps. Only 5/24 repeat requests reached admission in two seconds including the shell and preview. This is not evidence of the Pixel first-paint target.
 

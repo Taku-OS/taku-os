@@ -77,6 +77,13 @@ class WebAdmissionTest {
     reject(counter().put("script",attach+"document.body.querySelector('main').append(document.createElement('p'))}"),"原有结构")
     reject(counter().put("script","throw Error()"),"行为模块")
     reject(counter().put("script","export default function attach(t){t.actions.on('go',()=>{throw Error()})}"),"连接后检查失败")
+    // The object is the frozen one of the card, and a button is pressed again with the state it left.
+    reject(counter().put("script",attach+"t.data={}}"),"行为模块")
+    val state = { body: String -> counter().put("initial",JSONObject().put("n",0)).put("script",
+      "export default async function attach(t){let s=await t.state.get();const b=document.querySelector('button');t.actions.on('go',async()=>{$body})}") }
+    reject(state("await t.state.set({n:1},s.version)"),"连接后检查失败")
+    assertTrue(review(state("s=await t.state.get();await t.state.set({n:s.values.n+1},s.version)")).getBoolean("ok"))
+    assertTrue(review(state("if(b.disabled)throw Error();b.disabled=true")).getBoolean("ok"))
     reject(data("","<output name=x data-field=/percent>…</output>").put("script",
       "export default async function(t){await t.data.watch('x',()=>document.querySelector('output').textContent='stale')}"),"连接后检查失败")
     assertTrue(review(data("","<output name=x data-field=/percent>…</output><output name=x data-field=/charging>…</output>")).getBoolean("ok"))

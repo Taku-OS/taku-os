@@ -17,12 +17,10 @@ internal class CardRun(val id: String) {
   /** What the step is about in the gate's own words. */
   @Volatile var note: String? = null
     private set
-  /** Writing with its repairs is one wait for the person looking, attaching is the next. */
-  @Volatile var since = SystemClock.elapsedRealtime()
-    private set
+  /** The whole job is one wait for the person looking, with one deadline. */
+  val since = SystemClock.elapsedRealtime()
 
   fun enter(next: Step, note: String? = null) {
-    if (next == Step.ATTACHING) since = SystemClock.elapsedRealtime()
     this.note = note
     step = next
   }

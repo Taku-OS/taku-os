@@ -32,13 +32,15 @@ internal class LiveCards(
   private val scope: CoroutineScope,
   private val worker: CoroutineDispatcher = Dispatchers.IO,
   private val settleMs: Long = SETTLE_MS,
+  /** For web cards: the author of behavior, and the one asked once when it has run out of rounds. */
+  private val webBehaviors: () -> List<CardModel> = logicModels,
   private val webLayouts: () -> List<Pair<String,CardModel>> = { listOf("system" to layoutModel()) },
   private val replay: (String, String, JSONObject, FeedOrigin) -> Unit,
 ) {
   /** What became of a request, in words for whoever asked: the Live model relays them to the user. */
   @Volatile var listener: ((id: String, said: String) -> Unit)? = null
 
-  private val author by lazy { WebAuthor(repo.web,layoutModel,logicModels,scope,webLayouts) { id,text -> listener?.invoke(id,text) } }
+  private val author by lazy { WebAuthor(repo.web,layoutModel,webBehaviors,scope,webLayouts) { id,text -> listener?.invoke(id,text) } }
 
   fun panel(p: JSONObject,origin: FeedOrigin): JSONObject {
     val verb = p.getString("verb")
@@ -461,6 +463,11 @@ internal class LiveCards(
             kotlinx.coroutines.runBlocking { org.agentos.agent.home.feed.FeedActions.dispatch(app, id, action, values, origin, replaying = true) }
           },
           layoutModel = { org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)?.let(::OpenRouterCardModel) ?: system },
+          webBehaviors = {
+            val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)
+            if (key == null) listOf(system)
+            else listOf(OpenRouterCardModel(key,route=LayoutRoute.defaults[0]),OpenRouterCardModel(key,model=OpenRouterCardModel.HELIUM))
+          },
           webLayouts = {
             val key = org.agentos.agent.home.assistant.SystemTakuLive.draftKey(app)
             if (key == null) listOf("system" to system)

@@ -395,7 +395,8 @@
           time:{...api.time,schedule:async(key,at)=>({key,at}),cancel:async key=>({key,at:null})},
           actions:{...api.actions,invoke:async()=>({status:'queued'})}
         } : {}
-        await logic.default({...api,...isolated,state:{...api.state,
+        // Frozen like the real one, so a module that writes to it fails here and not on the card.
+        await logic.default(Object.freeze({...api,...isolated,state:{...api.state,
           get:async()=>snapshotState(),
           set:async(values,base)=>{
             if (!executing || base !== version) throw Error('state conflict')
@@ -403,7 +404,7 @@
             version++
             return snapshotState()
           }
-        }})
+        }}))
         if (action) {
           executing = true
           await handlers.get(action.event.name)(action.event)
@@ -412,7 +413,10 @@
         return async () => {
           executing = true
           // Every press reaches its handler and none throws. What a press is worth is not this check's to judge.
-          for (const name of local) {
+          // The second round meets the state the first one left, with the buttons that are enabled in it.
+          const off = name => { const all = buttons.filter(b => b.name === name); return all.length && all.every(b => b.matches(':disabled')) }
+          for (const again of [false,true]) for (const name of local) {
+            if (again && off(name)) continue
             await handlers.get(name)({name,values:snapshotState().values,at:Date.now()})
             for (const fn of changes) await fn(snapshotState())
           }
@@ -530,11 +534,11 @@
           try {
             await Promise.race([
               (async () => { await exercise(); await checkBindings() })(),
-              new Promise((_,reject) => setTimeout(() => reject(Error('检查超时')),500))
+              new Promise((_,reject) => setTimeout(() => reject(Error('检查超时')),1000))
             ])
           } catch (error) {
             if (reuse) return discard()
-            return report('连接后检查失败：'+String(error.message).slice(0,160),error.expected ?? 'No handler throws when its button is pressed with the initial values, and readings still clear when value is null.',error.fragment ?? doc.script)
+            return report('连接后检查失败：'+String(error.message).slice(0,160),error.expected ?? 'No handler throws when its button is pressed, the first time or again with the state it left, and readings still clear when value is null.',error.fragment ?? doc.script)
           }
         }
         const behaviorMs = exercise ? performance.now()-probeStart : 0

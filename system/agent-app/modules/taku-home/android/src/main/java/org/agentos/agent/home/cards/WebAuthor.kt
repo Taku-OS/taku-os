@@ -20,7 +20,8 @@ import java.util.UUID
 internal class WebAuthor(
   private val web: WebCards,
   fast: () -> CardModel,
-  private val heavy: () -> List<CardModel>,
+  /** Who writes behavior, then who is asked once when that one has run out of rounds. */
+  private val behaviors: () -> List<CardModel>,
   private val scope: CoroutineScope,
   private val layouts: () -> List<Pair<String,CardModel>> = { listOf("system" to fast()) },
   private val notify: (String,String) -> Unit,
@@ -73,7 +74,13 @@ internal class WebAuthor(
       result.put("modelCalls",calls)
       var failure: String? = null
       val job = scope.launch(start = CoroutineStart.LAZY) {
-        try { work() }
+        try {
+          // One deadline for the whole job. It can pass while a write is being saved, and what is saved stands.
+          if (withTimeoutOrNull(JOB_MS) { work(); true } == null) {
+            if (!saved()) throw FeedException("DEADLINE","${JOB_MS/1000} 秒内没有"+(if (published == null) "写好" else "连接好操作")+"，请重试")
+            submitted()
+          }
+        }
         catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
           val reason = (error as? FeedException)?.message ?: "生成内容无法验证，请重试"
@@ -104,11 +111,28 @@ internal class WebAuthor(
 
     private fun elapsed() = android.os.SystemClock.elapsedRealtime()-started
 
-    private suspend fun generate(stage: String, stats: JSONObject, call: suspend () -> String): String {
+    /** The card as this job was to leave it is in the store. */
+    private fun saved(): Boolean = web.get(id)?.let {
+      !web.unattached(it) && it.getString("revision").let { now -> now == published || delivering && now != base }
+    } == true
+
+    private var delivering = false
+
+    /** Answers that were waited for in vain in this step. */
+    private var waits = 0
+
+    private suspend fun generate(stage: String, stats: JSONObject, model: CardModel, call: suspend () -> String): String {
       stats.put("stage",stage)
       val start = android.os.SystemClock.elapsedRealtime()
-      try { return call() }
-      catch (cancel: CancellationException) { stats.put("cancelled",true); throw cancel }
+      try {
+        val patience = model.patienceMs ?: return call()
+        return withTimeoutOrNull(patience) { call() } ?: throw java.io.IOException("no answer in time")
+      } catch (cancel: CancellationException) { stats.put("cancelled",true); throw cancel }
+      catch (error: java.io.IOException) {
+        // One that failed at once may come back. One that was waited for may be a stall, and a second one is an outage.
+        if (android.os.SystemClock.elapsedRealtime()-start > UNREACHABLE_MS) synchronized(calls) { waits++ }
+        throw error
+      }
       finally {
         stats.put("elapsedMs",android.os.SystemClock.elapsedRealtime()-start)
         synchronized(calls) { calls.put(stats) }
@@ -120,7 +144,6 @@ internal class WebAuthor(
     suspend fun layout() {
       val routes = layouts()
       var last = FeedException("INVALID_CARD","没有可用的布局模型")
-      var unreachable = false
       val previous = old?.getJSONObject("card")?.let { JSONObject(it.toString()) }?.apply {
         remove("script")
         remove("behavior")
@@ -137,7 +160,7 @@ internal class WebAuthor(
         try {
           val input = if (previous == null) prompt else "$prompt\nEdit this author file. Preserve IDs and action names for existing behavior. Give a changed interaction a new action name.\n"+
             (if (model.streams) written(previous) else plain(previous.toString()))
-          val raw = generate("layout",stats) {
+          val raw = generate("layout",stats,model) {
             if (model.streams) {
               shown?.restart()
               model.stream(instructions(web,true),input+history.evidence(),stats) { shown?.append(it) }
@@ -179,9 +202,8 @@ internal class WebAuthor(
             if (error is java.io.IOException) "布局模型请求失败，请检查网络或模型设置" else "布局文件格式有误，请检查字段与控件")
           if (failure.code !in setOf("INVALID_CARD","NO_CHANGE")) throw failure
           stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
-          // A failed connection says nothing about the file. One that failed at once may come back, one that was waited for will not.
+          // A failed connection says nothing about the file.
           if (error !is java.io.IOException) history.reject(failure,file,stats.has("dropped"))
-          else if (stats.optLong("elapsedMs") > UNREACHABLE_MS) unreachable = true
           synchronized(histories) { last = failure }
           return null
         }
@@ -204,7 +226,7 @@ internal class WebAuthor(
       val winner = web.warmPreview().use {
         var candidate = race()
         var round = 0
-        while (candidate == null && round < REPAIRS && !unreachable) {
+        while (candidate == null && round < REPAIRS && waits < WAITS) {
           round++
           web.enter(run,CardRun.Step.REPAIRING,"第 $round 轮修正："+last.message.orEmpty().take(60))
           candidate = attempt(routes[0].first,routes[0].second,round)
@@ -223,7 +245,7 @@ internal class WebAuthor(
         applied = web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin,admitted=winner.review)
       } catch (e: FeedException) {
         if (e.code != "REQUIRES_SCRIPT") throw e
-        attach(doc,{ web.get(id)?.optString("revision") != base }) {
+        attach(doc) {
           applied = web.call("feed/write",mutation(doc),create=old==null,author=receipt,origin=origin)
         }
       }
@@ -242,7 +264,7 @@ internal class WebAuthor(
       val revision = row.getString("revision")
       published = revision
       val doc = JSONObject(row.getJSONObject("card").toString())
-      attach(doc,{ web.get(id)?.let { it.optString("revision") == revision && !web.unattached(it) } == true }) {
+      attach(doc) {
         web.call("feed/write",JSONObject().put("id",id).put("base",revision)
           .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")),author=receipt,origin=origin)
           .also { result.put("behaviorMs",it.opt("behaviorMs")) }
@@ -256,45 +278,55 @@ internal class WebAuthor(
       report("submitted",if (unmet.length() > 0) "未能满足：$unmet" else "已提交显示，等待卡片确认")
     }
 
-    /** The whole step, model calls and checks and one correction, has one deadline. [done] says whether [write] took effect. */
-    private suspend fun attach(doc: JSONObject, done: () -> Boolean, write: () -> Unit) {
+    private suspend fun attach(doc: JSONObject, write: () -> Unit) {
       web.enter(run,CardRun.Step.ATTACHING)
-      val finished = withTimeoutOrNull(ATTACH_MS) { behavior(doc,write); true }
-      // The deadline can pass while the write is being saved. What is saved stands.
-      if (finished == null && !done()) throw FeedException("ATTACH_TIMEOUT","${ATTACH_MS/1000} 秒内没有连接好操作，请重试")
-    }
-
-    private suspend fun behavior(doc: JSONObject, write: () -> Unit) {
-      val originalUnmet = doc.getJSONArray("unmet").toString()
-      var diagnosis = ""
-      repeat(2) { attempt ->
-        val modelInput = "$prompt\n"+plain(doc.toString())+diagnosis
-        var code: JSONObject? = null
-        for (model in heavy()) {
-          try {
-            val stats = JSONObject()
-            val candidate = JSONObject(generate("behavior",stats) { model.writeJson(LOGIC,modelInput,stats) })
-            val script = candidate.getString("script")
-            require(script.isNotBlank() && script.length <= 48000)
-            code = candidate
-            break
-          } catch (cancel: CancellationException) { throw cancel }
-          catch (_: Exception) { currentCoroutineContext().ensureActive() }
-        }
-        val module = code ?: throw FeedException("ATTACH_FAILED","未能连接操作，请重试")
-        doc.put("script",module.getString("script"))
-        val unmet = JSONArray(originalUnmet)
-        module.optJSONArray("unmet")?.let { extra -> repeat(extra.length()) { unmet.put(extra.get(it)) } }
-        doc.put("unmet",unmet)
-        currentCoroutineContext().ensureActive()
-        try { return runInterruptible { write() } }
-        catch (error: FeedException) {
-          if (attempt != 0 || error.code !in setOf("INVALID_CARD","CARD_OVERFLOW")) throw error
-          result.put("behaviorRetry",true)
-          web.enter(run,CardRun.Step.ATTACHING,"重新连接："+error.message.orEmpty().take(60))
-          diagnosis = "\nReview: "+said(error)+"\nCorrect the behavior module in this file."
+      val unmet = doc.getJSONArray("unmet").toString()
+      val models = behaviors()
+      val problems = mutableListOf<String>()
+      var last = FeedException("ATTACH_FAILED","没有可用的操作模型")
+      suspend fun attempt(model: CardModel, round: Int): Boolean {
+        val stats = JSONObject().put("round",round)
+        try {
+          val evidence = if (problems.isEmpty()) "" else "\n\nThe admission check rejected the earlier behavior modules for this file.\n"+
+            problems.joinToString("\n")+"\n\nCorrect the behavior module in this file. Do not reintroduce an earlier error."
+          val raw = generate("behavior",stats,model) { model.writeJson(LOGIC,"$prompt\n"+plain(doc.toString())+evidence,stats) }
+          val module = try { JSONObject(raw).apply { require(getString("script").let { it.isNotBlank() && it.length <= 48000 }) } }
+            catch (error: Exception) {
+              throw FeedException("INVALID_CARD","回复不是有效的操作模块","Return exactly one complete JSON object {\"script\":\"...\",\"unmet\":[]} and nothing else.",raw.takeLast(300))
+            }
+          doc.put("script",module.getString("script"))
+          doc.put("unmet",JSONArray(unmet).also { all -> module.optJSONArray("unmet")?.let { more -> repeat(more.length()) { all.put(more.get(it)) } } })
+          currentCoroutineContext().ensureActive()
+          delivering = true
+          runInterruptible { write() }
+          return true
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+          currentCoroutineContext().ensureActive()
+          val failure = error as? FeedException ?: FeedException("INVALID_CARD","操作模型请求失败，请检查网络或模型设置")
+          if (failure.code !in setOf("INVALID_CARD","CARD_OVERFLOW")) throw failure
+          stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
+          if (error is FeedException) problems += "Rejection ${problems.size+1}: "+said(failure)
+          last = failure
+          return false
         }
       }
+      val author = models.firstOrNull() ?: throw last
+      waits = 0
+      for (round in 0..REPAIRS) {
+        if (waits >= WAITS) break
+        if (round > 0) web.enter(run,CardRun.Step.ATTACHING,"第 $round 轮修正操作："+last.message.orEmpty().take(60))
+        result.put("behaviorRounds",round)
+        if (attempt(author,round)) return
+      }
+      // Another model is asked once, when there is time for its usual answer.
+      val resort = models.getOrNull(1)
+      if (resort != null && JOB_MS-elapsed() >= RESORT_MS) {
+        web.enter(run,CardRun.Step.ATTACHING,"换一个模型连接操作")
+        result.put("behaviorResort",true)
+        if (attempt(resort,REPAIRS+1)) return
+      }
+      throw last
     }
   }
 
@@ -350,11 +382,15 @@ internal class WebAuthor(
   }
 
   companion object {
-    /** Rounds of repair after a first layout is refused. */
+    /** Rounds of repair after a first layout, and after a first behavior, is refused. */
     const val REPAIRS = 3
     const val UNREACHABLE_MS = 5_000L
-    /** For the whole attach step. 217 measured ones took 4.7 s in the middle, 15.5 s at p99 and 19.2 s at most (2026-12-22). */
-    const val ATTACH_MS = 20_000L
+    /** Waits longer than [UNREACHABLE_MS] in one step before it is given up. */
+    const val WAITS = 2
+    /** For a whole job: layout, behavior and every repair. See "The fast model writes everything" in WEB-CARDS-PLAN.md. */
+    const val JOB_MS = 20_000L
+    /** What the last resort needs to be worth asking: its median answer took 4.9 s (2026-12-22). */
+    const val RESORT_MS = 5_000L
     private const val REST = "<script type=\"application/json\">"
 
     /** A document in the form a streaming author writes it: what can be seen first, in the browser's own format, then the rest. */

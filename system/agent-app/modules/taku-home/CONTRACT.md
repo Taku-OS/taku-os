@@ -596,7 +596,12 @@ work in progress (owner's decision of 2026-12-22).
   it is admitted and Home adds the `unmet` entry.
 - The draft is painted by a renderer page with no way to act: it gets a cleaned copy of the HTML, no
   scripts, no data and no touches. Readings are blank. It is held in memory and never stored.
-- Attaching behavior has one deadline of 20 s, for model calls, checks and one correction together.
+- The same model writes behavior, with up to three repairs on the same kind of evidence. Gemini Helium is asked
+  once after them if at least 5 s are left. Without a key the phone's own model is the only author.
+- The whole job has one deadline of 20 s: layout, behavior, checks and repairs. A fast answer that takes more than
+  6 s is asked for again. A job that runs out says what is missing and can be retried.
+- Admission gives the module a frozen `taku` and presses every script action twice, the second time in the state
+  the first round left and only where the button is enabled.
 - What is going on is asked of the running job (`CardRun`), never of a stored phase. When a job ends in
   any way, including a restart of Home, nothing says it is working. A card whose operations have no
   handler is reported as failed with `canRetry` until `feed/retry` connects it. Presses made before

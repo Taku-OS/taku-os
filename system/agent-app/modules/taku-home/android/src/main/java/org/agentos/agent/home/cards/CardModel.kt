@@ -36,6 +36,9 @@ internal fun interface CardModel {
   /** It answers in free text piece by piece, so a layout can be shown while it is written. Others answer whole, as JSON. */
   val streams: Boolean get() = false
 
+  /** How long an answer may take before it counts as stalled and is asked for again. Null waits for the job's deadline. */
+  val patienceMs: Long? get() = null
+
   /** The whole answer, after telling [piece] every part of it as it arrives. */
   suspend fun stream(instructions: String, prompt: String, stats: JSONObject, piece: (String) -> Unit): String =
     writeJson(instructions,prompt,stats).also(piece)
@@ -74,6 +77,7 @@ internal class OpenRouterCardModel(
   }
 
   override val streams get() = schema == null
+  override val patienceMs get() = PATIENCE_MS.takeIf { model == MODEL }
 
   override suspend fun stream(instructions: String, prompt: String, stats: JSONObject, piece: (String) -> Unit) =
     request(instructions,prompt,{ piece(it) },stats)
@@ -159,6 +163,8 @@ internal class OpenRouterCardModel(
     const val URL = "https://openrouter.ai/api/v1/chat/completions"
     const val HELIUM = "google/gemini-helium"
     const val MODEL = "openai/gpt-oss-120b"
+    /** 190 of 199 recorded answers of [MODEL] took under 4 s. The others stalled for up to 21 s (2026-12-22). */
+    const val PATIENCE_MS = 6_000L
     private val HOSTS = listOf("Cerebras", "Groq")
     private val JSON = "application/json".toMediaType()
     private val CLIENT by lazy {
