@@ -52,6 +52,11 @@ class WebAdmissionTest {
     reject(counter().apply { getJSONObject("actions").getJSONObject("go").put("capability","assistant") },"明确任务")
     reject(doc("<div style='width:900px'>Wide</div>"),"超出")
     reject(data("","<output name=x data-field=/percent>…</output><output name=y data-field=/percent>…</output>"),"来源名称")
+    assertTrue(review(data("","<output data-field=/percent>…</output><output data-field=/charging>…</output>")).getBoolean("ok"))
+    reject(data("","<output data-field=/bad>…</output>"),"标量读数")
+    reject(data("","<output data-field=/percent>…</output>").apply {
+      getJSONObject("needs").put("other",JSONObject().put("source","device.display"))
+    },"来源名称")
     reject(data("","<output name=x data-field=/bad>…</output>"),"标量读数")
     reject(data("root.textContent='static'"),"没有可见变化")
     reject(data("root.textContent=String(x.value?.percent??19)"),"仍显示读数")

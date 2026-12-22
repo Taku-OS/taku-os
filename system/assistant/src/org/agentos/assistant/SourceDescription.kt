@@ -71,6 +71,11 @@ internal class SourceDescription(
         val examples = JSONArray(samples)
         checkContract()
         val value = valueSchema?.let(::JSONObject) ?: schema(examples.getJSONObject(0))
+        if (sensor != null) {
+            value.getJSONObject("properties").getJSONObject("accuracy")
+                .put("type","integer")
+                .put("description","Android sensor status code, unitless: -1 no contact, 0 unreliable, 1 low, 2 medium, 3 high")
+        }
         return JSONObject().put("id",id).put("title",title).put("provider",provider).put("label",label)
             .put("disclosure",disclosure).put("scoped",scoped).put("valueSchema",value).put("examples",examples).put("ttlMs",period)
             .put("argsSchema",JSONObject().put("type","object").put("properties",args).put("required",JSONArray(requiredArgs.toList())).put("additionalProperties",false))

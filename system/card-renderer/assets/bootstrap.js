@@ -165,9 +165,11 @@
       }
       // One subscription may drive several RFC 6901 pointers. Old documents
       // stored the pointer on the need.
-      const bindings = name => [...root.querySelectorAll('output[name]')].filter(el => el.name === name)
+      const aliases = Object.keys(doc.needs)
+      const binding = el => el.getAttribute('name') ?? (aliases.length === 1 ? aliases[0] : null)
+      const bindings = name => [...root.querySelectorAll('output[name],output[data-field]')].filter(el => binding(el) === name)
       function pointed(el,value) {
-        const path = el.dataset.field ?? doc.needs[el.name].field ?? ''
+        const path = el.dataset.field ?? doc.needs[binding(el)].field ?? ''
         if (!/^(\/([^~/]|~[01])*)*$/.test(path)) throw Error('invalid pointer')
         for (const token of path.split('/').slice(1)) {
           const key = token.replaceAll('~1','/').replaceAll('~0','~')
@@ -263,7 +265,7 @@
         // Without a source directory on the card, data attributes belong to its local JS.
         const needs = Object.entries(doc.needs)
         if (needs.length) for (const output of root.querySelectorAll('output[data-field]')) {
-          if (!Object.hasOwn(doc.needs,output.name)) return report('数据绑定缺少已声明的来源名称：'+output.name)
+          if (!binding(output) || !Object.hasOwn(doc.needs,binding(output))) return report('数据绑定缺少已声明的来源名称：'+output.name)
         }
         // Vary one input at a time. A working binding must not mask a stale sibling.
         const sample = (name,status,value=null) => observe(name,{
