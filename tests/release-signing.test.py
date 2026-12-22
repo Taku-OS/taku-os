@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import ssl
 import struct
 import subprocess
 import sys
@@ -424,11 +425,11 @@ class ReleaseSigningTests(unittest.TestCase):
             vendor_store = "VENDOR_BOOT/RAMDISK/" + SIGN.RAMDISK_OTACERTS
             vendor_boot_img = _boot_image(("vendor_ramdisk00", "", _ramdisk(otacerts_buf.getvalue())))
 
-            def write_signed(vendor_boot: bytes = vendor_boot_img) -> None:
+            def write_signed(vendor_boot: bytes = vendor_boot_img, store: bytes = otacerts_buf.getvalue()) -> None:
                 with zipfile.ZipFile(signed, "w") as archive:
                     archive.writestr("SYSTEM/build.prop", "ro.build.tags=release-keys\n")
-                    archive.writestr("SYSTEM/etc/security/otacerts.zip", otacerts_buf.getvalue())
-                    archive.writestr(vendor_store, otacerts_buf.getvalue())
+                    archive.writestr("SYSTEM/etc/security/otacerts.zip", store)
+                    archive.writestr(vendor_store, store)
                     archive.writestr("SYSTEM/framework/framework-res.apk", b"framework")
                     archive.writestr("SYSTEM_EXT/priv-app/TakuAgent/TakuAgent.apk", b"agent")
                     archive.writestr("SYSTEM_EXT/app/TakuInputMethod/TakuInputMethod.apk", b"ime")
@@ -458,6 +459,10 @@ class ReleaseSigningTests(unittest.TestCase):
                 "TAKU_SIGN_TEST_PLATFORM_SHA": certs["platform"],
                 "TAKU_SIGN_TEST_IME_SHA": certs["ime"],
             }
+            # Repeated --verify-only runs must leave what is already in the output directory alone.
+            kept = out_dir / "ramdisk-scratch" / "kept.txt"
+            kept.parent.mkdir()
+            kept.write_text("operator file")
             with mock.patch.dict(os.environ, env_patch):
                 rc = SIGN.main([
                     "--verify-only",
@@ -481,7 +486,8 @@ class ReleaseSigningTests(unittest.TestCase):
             self.assertEqual(vendor_record["file"], "vendor_boot.img")
             self.assertEqual(vendor_record["sha256"], hashlib.sha256(vendor_boot_img).hexdigest())
             self.assertEqual(vendor_record["otacerts"][0]["targetFiles"], vendor_store)
-            self.assertFalse((out_dir / "ramdisk-scratch").exists())
+            self.assertEqual(kept.read_text(), "operator file")
+            self.assertFalse(list(out_dir.glob("taku-ramdisk-verify-*")))
 
             # A signed vendor_boot.img whose ramdisk trust store repeats releasekey fails --verify-only.
             release_pem = (keys / "releasekey.x509.pem").read_text()
@@ -499,6 +505,25 @@ class ReleaseSigningTests(unittest.TestCase):
                     "--source-root", str(source), "--output", str(out_dir),
                 ]), 1)
             self.assertIn("differs from " + vendor_store, stderr.getvalue())
+
+            # A release certificate with an invalid Base64 character fails --verify-only; recovery's
+            # BoringSSL cannot load it although a lenient decoder still yields the release digest.
+            corrupted = release_pem.replace("\n", "\n!", 1)
+            self.assertEqual(hashlib.sha256(ssl.PEM_cert_to_DER_cert(corrupted)).hexdigest(), certs["releasekey"])
+            corrupted_store = _otacerts(("releasekey.x509.pem", corrupted))
+            corrupted_boot = _boot_image(("vendor_ramdisk00", "", _ramdisk(corrupted_store)))
+            write_signed(corrupted_boot, corrupted_store)
+            with zipfile.ZipFile(images, "w") as archive:
+                archive.writestr("vbmeta.img", vbmeta_img)
+                archive.writestr("boot.img", boot_img)
+                archive.writestr("vendor_boot.img", corrupted_boot)
+            stderr = io.StringIO()
+            with mock.patch.dict(os.environ, env_patch), mock.patch.object(sys, "stderr", stderr):
+                self.assertEqual(SIGN.main([
+                    "--verify-only", "--target-files", str(unsigned), "--keys", str(keys),
+                    "--source-root", str(source), "--output", str(out_dir),
+                ]), 1)
+            self.assertIn("not strict Base64", stderr.getvalue())
             write_signed()
             with zipfile.ZipFile(images, "w") as archive:
                 archive.writestr("vbmeta.img", vbmeta_img)
@@ -680,9 +705,32 @@ class ReleaseSigningTests(unittest.TestCase):
 
 
 
-RELEASE_PEM = "-----BEGIN CERTIFICATE-----\nUkVMRUFTRQ==\n-----END CERTIFICATE-----\n"
-LINEAGE_PEM = "-----BEGIN CERTIFICATE-----\nTElORUFHRQ==\n-----END CERTIFICATE-----\n"
-RELEASE_SHA = hashlib.sha256(b"RELEASE").hexdigest()
+# Throwaway self-signed P-256 certificates (their private keys were discarded at creation).
+RELEASE_PEM = """-----BEGIN CERTIFICATE-----
+MIIBqzCCAVCgAwIBAgIUTBZCvOl5cVgOXrgB5l3TNJ/44rwwCgYIKoZIzj0EAwIw
+OzEaMBgGA1UECgwRVGFrdSB0ZXN0IGZpeHR1cmUxHTAbBgNVBAMMFFRha3UgZml4
+dHVyZSByZWxlYXNlMB4XDTI2MTIyMjAzMjgyOFoXDTM2MTIxOTAzMjgyOFowOzEa
+MBgGA1UECgwRVGFrdSB0ZXN0IGZpeHR1cmUxHTAbBgNVBAMMFFRha3UgZml4dHVy
+ZSByZWxlYXNlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEghgcMIKALgLB4ZxB
+V9GT+7tkb9CDY67crAQOPPXbl33hdInFVDsJn5U08amfHBfMhiT2l1fI2vZDeSQm
+litpmqMyMDAwHQYDVR0OBBYEFBMJd+KWG8Ap9xs3PfeyP66cMjMmMA8GA1UdEwEB
+/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIhAM824qHJ4YnEnIsn9uM8nzV5C5v+
+CECJIx+9nRZffNODAiEAlVlMz2z1pxlOoNER1tM0YWSxqDQItXdUk4Ofsq+aaDg=
+-----END CERTIFICATE-----
+"""
+LINEAGE_PEM = """-----BEGIN CERTIFICATE-----
+MIIBqjCCAVCgAwIBAgIUATs0QVOM8d7D6dnuXK6oALRGVSQwCgYIKoZIzj0EAwIw
+OzEaMBgGA1UECgwRVGFrdSB0ZXN0IGZpeHR1cmUxHTAbBgNVBAMMFFRha3UgZml4
+dHVyZSBsaW5lYWdlMB4XDTI2MTIyMjAzMjgyOFoXDTM2MTIxOTAzMjgyOFowOzEa
+MBgGA1UECgwRVGFrdSB0ZXN0IGZpeHR1cmUxHTAbBgNVBAMMFFRha3UgZml4dHVy
+ZSBsaW5lYWdlMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDFBBxvYcTNdb4/m2
+KHU4tIXrWMjNdv45kQDMaf+N3EKi33qQRN9QSX/WijqqXHfjbO9JMzpR7ebdbNCG
+UnTFsKMyMDAwHQYDVR0OBBYEFOhSt1TKbT/gBek2najYqdNVkeuMMA8GA1UdEwEB
+/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgNkGJ7zjUBCDfC5eG2N7xJ0bmh9F4
+CG3y+z32b3SaHOECIQCl+04SciJsNASQ6hNX/zf1H1AQwPAWC6CbTaIEwK/4Xg==
+-----END CERTIFICATE-----
+"""
+RELEASE_SHA = hashlib.sha256(ssl.PEM_cert_to_DER_cert(RELEASE_PEM)).hexdigest()
 VENDOR_STORE = "VENDOR_BOOT/RAMDISK/" + SIGN.RAMDISK_OTACERTS
 FRAGMENT_STORE = "VENDOR_BOOT/RAMDISK_FRAGMENTS/recovery/RAMDISK/" + SIGN.RAMDISK_OTACERTS
 
@@ -710,7 +758,7 @@ class RecoveryTrustStoreTests(unittest.TestCase):
 
     def ramdisks(self, path: Path) -> dict[str, object]:
         return SIGN.verify_recovery_ramdisks(path, RELEASE_SHA, self.tools["unpack_bootimg"], self.tools["lz4"],
-                                             self.base / "ramdisk-scratch", {})
+                                             self.base, {})
 
     def test_extra_trust_keys_are_refused_before_signing(self) -> None:
         for field, keys in (("extra_recovery_keys", ["vendor/lineage/build/target/product/security/lineage"]),
@@ -767,6 +815,33 @@ class RecoveryTrustStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(SIGN.SigningError, "Missing OTA certificates"):
             self.stores(self.target({VENDOR_STORE: self.good}))
 
+    def test_certificates_are_parsed_as_strictly_as_recovery(self) -> None:
+        # Recovery loads each entry with BoringSSL PEM_read_bio_X509; anything it refuses must be refused here.
+        der = ssl.PEM_cert_to_DER_cert(RELEASE_PEM)
+
+        def pem(data: bytes) -> str:
+            return ssl.DER_cert_to_PEM_cert(data)
+
+        invalid_character = RELEASE_PEM.replace("\nMIIB", "\n!MIIB", 1)
+        self.assertEqual(hashlib.sha256(ssl.PEM_cert_to_DER_cert(invalid_character)).hexdigest(), RELEASE_SHA)
+        cases = {
+            "not strict Base64": invalid_character,
+            "not an X.509 certificate.*overruns": pem(b"RELEASE"),
+            "not an X.509 certificate.*single DER SEQUENCE": pem(der + b"\0"),
+            "not an X.509 certificate.*tbsCertificate, signatureAlgorithm": pem(b"\x30\x03\x02\x01\x00"),
+            "exactly one CERTIFICATE block": RELEASE_PEM + LINEAGE_PEM,
+            "exactly one CERTIFICATE block ": RELEASE_PEM + "trailing",
+            "empty line": RELEASE_PEM.replace("\nMIIB", "\n\nMIIB", 1),
+        }
+        for message, certificate in cases.items():
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(SIGN.SigningError, message.strip()):
+                    SIGN.certificate_sha256(certificate)
+                with self.assertRaisesRegex(SIGN.SigningError, "invalid PEM certificate releasekey.x509.pem"):
+                    self.stores(self.target({SIGN.SYSTEM_OTACERTS: self.good,
+                                             VENDOR_STORE: _otacerts(("releasekey.x509.pem", certificate))}))
+        self.assertEqual(SIGN.certificate_sha256(RELEASE_PEM.replace("\n", "\r\n")), RELEASE_SHA)
+
     def test_vendor_boot_without_a_trust_store_is_refused(self) -> None:
         for extra in ({"VENDOR_BOOT/RAMDISK/init": b"init"}, {"IMAGES/vendor_boot.img": b"image"}):
             with self.subTest(extra=sorted(extra)):
@@ -787,7 +862,7 @@ class RecoveryTrustStoreTests(unittest.TestCase):
         self.assertEqual(record["otacerts"], [{"ramdisk": "vendor_ramdisk01", "fragment": "recovery",
                                                "sha256": hashlib.sha256(self.good).hexdigest(),
                                                "targetFiles": FRAGMENT_STORE}])
-        self.assertFalse((self.base / "ramdisk-scratch").exists())
+        self.assertFalse(list(self.base.glob("taku-ramdisk-verify-*")))
 
         # boot.img / recovery.img are checked when their tree carries a store; v3 vendor_ramdisk and raw cpio work.
         result = self.ramdisks(self.target(

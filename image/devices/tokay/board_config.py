@@ -37,9 +37,9 @@ PRODUCT_BLOCK_BEGIN = "# BEGIN Taku tokay recovery trust (image/devices/tokay/bo
 PRODUCT_BLOCK_END = "# END Taku tokay recovery trust"
 CLEAR_RECOVERY_KEYS_LINE = "PRODUCT_EXTRA_RECOVERY_KEYS :="
 EXTRA_TRUST_KEY_BUILD_VARS = ("PRODUCT_EXTRA_RECOVERY_KEYS", "PRODUCT_EXTRA_OTA_KEYS")
-_INHERIT_RE = re.compile(r"^\s*\$\(call\s+inherit-product(?:-if-exists)?\s*,", re.MULTILINE)
+_INHERIT_RE = re.compile(r"^[ \t]*\$\(call\s+inherit-product(?:-if-exists)?\s*,", re.MULTILINE)
 _EXTRA_TRUST_KEY_RE = re.compile(
-    r"^\s*(?:export\s+|override\s+)?(?:PRODUCT_EXTRA_RECOVERY_KEYS|PRODUCT_EXTRA_OTA_KEYS)\s*(?:[:?+!]{0,2}=)",
+    r"^[ \t]*(?:export\s+|override\s+)?(?:PRODUCT_EXTRA_RECOVERY_KEYS|PRODUCT_EXTRA_OTA_KEYS)\s*(?:[:?+!]{0,2}=)",
     re.MULTILINE,
 )
 

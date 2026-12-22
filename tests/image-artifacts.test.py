@@ -418,6 +418,25 @@ class ArtifactBoundary(unittest.TestCase):
         p,r=self.invoke(certificate=AOSP_TEST_CERTIFICATE,extra_entries={store:memory.getvalue()})
         self.assertNotEqual(p.returncode,0);self.assertIn('Duplicate OTA certificate entries in '+store,p.stderr)
         self.assertFalse((r/'baseline-receipt.json').exists())
+    def test_repeated_trust_store_paths_are_rejected(self):
+        # A reader by name sees only the last copy; the first, broken one could still reach the image.
+        def store(*names):
+            memory=io.BytesIO()
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore',UserWarning)
+                with zipfile.ZipFile(memory,'w') as nested:
+                    for name in names:nested.writestr(name,AOSP_TEST_CERTIFICATE)
+            return memory.getvalue()
+        path='VENDOR_BOOT/RAMDISK/system/etc/security/otacerts.zip'
+        product,results=self.fixture(certificate=AOSP_TEST_CERTIFICATE,
+                                     extra_entries={path:store('releasekey.x509.pem','releasekey.x509.pem')})
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore',UserWarning)
+            with zipfile.ZipFile(product/'obj/PACKAGING/target_files_intermediates/target.zip','a') as target:
+                target.writestr(path,store('releasekey.x509.pem'))
+        p=subprocess.run([sys.executable,str(ROOT/'image/verify-artifacts.py'),str(product),str(results)],capture_output=True,text=True)
+        self.assertNotEqual(p.returncode,0);self.assertIn('Duplicate OTA certificate stores in target-files: '+path,p.stderr)
+        self.assertFalse((results/'baseline-receipt.json').exists())
     def test_declared_extra_trust_keys_are_rejected(self):
         for field in ('extra_recovery_keys','extra_ota_keys'):
             with self.subTest(field=field):

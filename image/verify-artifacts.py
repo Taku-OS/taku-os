@@ -172,7 +172,11 @@ with zipfile.ZipFile(packages[0]) as archive:
         'otaPackageSignatureVerified':False,'payloadSignatureVerified':False,
         'avbSignatureVerified':False,
     }
-    for entry in sorted(n for n in names if n.endswith('/etc/security/otacerts.zip')):
+    trust_stores=[n for n in archive.namelist() if n.endswith('/etc/security/otacerts.zip')]
+    # A repeated path would be read as its last copy only, hiding a broken store the image may hold.
+    repeated_stores=sorted({n for n in trust_stores if trust_stores.count(n)>1})
+    if repeated_stores:raise SystemExit('Duplicate OTA certificate stores in target-files: '+', '.join(repeated_stores))
+    for entry in sorted(trust_stores):
         try:
             with zipfile.ZipFile(io.BytesIO(archive.read(entry))) as certificates:
                 # Recovery's libziparchive refuses a trust store with a repeated entry (kDuplicateEntry).

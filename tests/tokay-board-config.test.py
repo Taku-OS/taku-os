@@ -120,6 +120,16 @@ class TokayBoardConfigTests(unittest.TestCase):
                          "$(call inherit-product, \\\n    vendor/lineage/config/common_full_phone.mk)\n"
                          + BC.managed_product_block() + "PRODUCT_NAME := x\n")
 
+        # A blank line before the last, continued inherit-product is not part of that statement.
+        spaced = ("$(call inherit-product, device/google/caimito/aosp_tokay.mk)\n\n"
+                  "$(call inherit-product, \\\n    vendor/lineage/config/common_full_phone.mk)\nPRODUCT_NAME := x\n")
+        spaced_patched = BC.apply_product_config(spaced)
+        self.assertEqual(spaced_patched,
+                         "$(call inherit-product, device/google/caimito/aosp_tokay.mk)\n\n"
+                         "$(call inherit-product, \\\n    vendor/lineage/config/common_full_phone.mk)\n"
+                         + BC.managed_product_block() + "PRODUCT_NAME := x\n")
+        BC.verify_product_config(spaced_patched)
+
     def test_product_block_survives_the_release_variant_block(self):
         for hardened in (False, True):
             with self.subTest(hardened=hardened):

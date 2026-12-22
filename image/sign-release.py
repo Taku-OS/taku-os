@@ -21,6 +21,8 @@ The tool:
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import importlib.util
 import io
@@ -28,7 +30,6 @@ import json
 import os
 import re
 import shutil
-import ssl
 import stat
 import struct
 import subprocess
@@ -58,6 +59,13 @@ SYSTEM_OTACERTS = "SYSTEM/etc/security/otacerts.zip"
 RAMDISK_OTACERTS = "system/etc/security/otacerts.zip"
 # Images whose ramdisk recovery loads its OTA trust store from, with their target-files tree.
 RECOVERY_IMAGE_TREES = {"vendor_boot.img": "VENDOR_BOOT", "boot.img": "BOOT", "recovery.img": "RECOVERY"}
+PEM_CERTIFICATE_BEGIN = "-----BEGIN CERTIFICATE-----"
+PEM_CERTIFICATE_END = "-----END CERTIFICATE-----"
+DER_INTEGER, DER_BIT_STRING, DER_SEQUENCE = 0x02, 0x03, 0x30
+TBS_VERSION = 0xA0
+# Optional tbsCertificate fields after subjectPublicKeyInfo, in their required order (RFC 5280 section 4.1):
+# issuerUniqueID, subjectUniqueID, extensions.
+TBS_OPTIONAL_TRAILING_FIELDS = (0x81, 0x82, 0xA3)
 
 
 def _load_adjacent(name: str):
@@ -197,8 +205,78 @@ def check_key_directory(keys: Path, forbidden_roots: list[Path], plan: dict[str,
                     f"Private key {name} must not be readable by group or others (chmod 600)")
 
 
+def der_element(data: bytes, offset: int, end: int) -> tuple[int, int, int]:
+    """(tag, content start, content end) of the DER element at offset, which must end by end."""
+    require(offset + 2 <= end, "truncated DER element")
+    tag, length, start = data[offset], data[offset + 1], offset + 2
+    require(tag & 0x1F != 0x1F, "multi-byte DER tags do not occur in X.509")
+    if length & 0x80:
+        count = length & 0x7F
+        require(1 <= count <= 4 and start + count <= end, "indefinite or oversized DER length")
+        length = int.from_bytes(data[start:start + count], "big")
+        require(data[start] != 0 and length >= 0x80, "non-minimal DER length")
+        start += count
+    require(start + length <= end, "DER element overruns its container")
+    return tag, start, start + length
+
+
+def der_children(data: bytes, start: int, end: int) -> list[tuple[int, int, int]]:
+    children = []
+    while start < end:
+        children.append(der_element(data, start, end))
+        start = children[-1][2]
+    return children
+
+
+def check_x509_structure(der: bytes) -> None:
+    """Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue BIT STRING }, nothing after."""
+    tag, start, end = der_element(der, 0, len(der))
+    require(tag == DER_SEQUENCE and end == len(der), "not a single DER SEQUENCE")
+    fields = der_children(der, start, end)
+    require([field[0] for field in fields] == [DER_SEQUENCE, DER_SEQUENCE, DER_BIT_STRING],
+            "not tbsCertificate, signatureAlgorithm and signatureValue")
+    tbs, algorithm, signature = fields
+    require(signature[2] > signature[1] and der[signature[1]] == 0, "signatureValue is not a whole-byte BIT STRING")
+    tbs_fields = der_children(der, tbs[1], tbs[2])
+    if tbs_fields and tbs_fields[0][0] == TBS_VERSION:
+        tbs_fields = tbs_fields[1:]
+    tags = [field[0] for field in tbs_fields]
+    # serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo
+    require(tags[:6] == [DER_INTEGER] + [DER_SEQUENCE] * 5, "tbsCertificate lacks its required fields")
+    trailing = tags[6:]
+    require(set(trailing) <= set(TBS_OPTIONAL_TRAILING_FIELDS) and trailing == sorted(set(trailing)),
+            "tbsCertificate has unexpected trailing fields")
+    tbs_algorithm = tbs_fields[1]
+    require(der[tbs_algorithm[1]:tbs_algorithm[2]] == der[algorithm[1]:algorithm[2]],
+            "tbsCertificate signature algorithm differs from signatureAlgorithm")
+
+
+def certificate_der(pem: str) -> bytes:
+    """DER of a PEM text that is exactly one X.509 certificate.
+
+    Recovery loads otacerts.zip with BoringSSL PEM_read_bio_X509, which refuses malformed Base64
+    and non-certificate DER. ssl.PEM_cert_to_DER_cert skips invalid Base64 characters and never
+    parses the DER, so a store recovery cannot load would still yield a matching digest.
+    """
+    lines = [line.removesuffix("\r") for line in pem.strip().split("\n")]
+    require(pem.count(PEM_CERTIFICATE_BEGIN) == 1 and pem.count(PEM_CERTIFICATE_END) == 1 and len(lines) >= 3
+            and lines[0] == PEM_CERTIFICATE_BEGIN and lines[-1] == PEM_CERTIFICATE_END,
+            "PEM must be exactly one CERTIFICATE block with only whitespace around it")
+    body = lines[1:-1]
+    require(all(body), "PEM certificate body has an empty line")
+    try:
+        der = base64.b64decode("".join(body), validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise SigningError(f"PEM certificate body is not strict Base64: {error}") from error
+    try:
+        check_x509_structure(der)
+    except SigningError as error:
+        raise SigningError(f"PEM certificate is not an X.509 certificate: {error}") from error
+    return der
+
+
 def certificate_sha256(pem: str) -> str:
-    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+    return hashlib.sha256(certificate_der(pem)).hexdigest()
 
 
 def check_not_development_keys(keys: Path, source_root: Path, plan: dict[str, object]) -> dict[str, str]:
@@ -291,7 +369,7 @@ def otacerts_digests(data: bytes, label: str) -> list[str]:
                     f"{label} holds a non-certificate entry: {entry.filename}")
             try:
                 digests.append(certificate_sha256(otacerts.read(entry).decode("ascii")))
-            except (UnicodeDecodeError, ValueError) as error:
+            except (UnicodeDecodeError, SigningError) as error:
                 raise SigningError(f"{label} holds an invalid PEM certificate {entry.filename}: {error}") from error
     return digests
 
@@ -323,14 +401,15 @@ def ramdisk_store(tree: str, fragment: str | None) -> str:
 
 
 def verify_recovery_ramdisks(signed_target_files: Path, release: str, unpack_bootimg: Path, lz4: Path,
-                             scratch: Path, env: dict[str, str]) -> dict[str, object]:
+                             work_root: Path, env: dict[str, str]) -> dict[str, object]:
     """Unpack the signed recovery-bearing images and check the trust stores recovery really loads.
 
     vendor_boot.img is always checked; boot.img and recovery.img when their target-files tree
     holds an otacerts.zip. Each ramdisk copy must equal its target-files entry byte-for-byte.
+    Images are unpacked in a new directory under work_root, so nothing already there is touched.
     """
-    scratch.mkdir(parents=True, exist_ok=True)
-    try:
+    with tempfile.TemporaryDirectory(prefix="taku-ramdisk-verify-", dir=work_root) as scratch_dir:
+        scratch = Path(scratch_dir)
         with zipfile.ZipFile(signed_target_files) as archive:
             names = set(archive.namelist())
             stores = {name: archive.read(name) for name in names if name.endswith("/otacerts.zip")}
@@ -363,8 +442,6 @@ def verify_recovery_ramdisks(signed_target_files: Path, release: str, unpack_boo
             evidence.append(file_record(scratch / image) | {"otacerts": [found[store] | {"targetFiles": store}
                                                                           for store in expected]})
         return {"images": evidence}
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def verify_signed_target_files(path: Path, certificates: dict[str, str], development: set[str],
@@ -771,7 +848,7 @@ def main(argv: list[str] | None = None) -> int:
                                                       independent_presigned=plan.get("independentPresigned", {}),
                                                       aapt2=tools.get("aapt2")),
             "recoveryRamdisks": verify_recovery_ramdisks(signed, certificates["releasekey"], tools["unpack_bootimg"],
-                                                         tools["lz4"], args.output / "ramdisk-scratch", env),
+                                                         tools["lz4"], args.output, env),
             "ota": verify_ota(ota, certificates, args.keys / "releasekey.x509.pem",
                               tools["check_ota_package_signature"], env),
             "avb": avb_evidence,
