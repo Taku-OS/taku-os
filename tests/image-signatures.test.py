@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 import zipfile
 
 
@@ -20,6 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "image/verify-signatures.py"
 PUBLIC_CERT = runpy.run_path(str(ROOT / "tests/image-artifacts.test.py"))["AOSP_TEST_CERTIFICATE"]
 ROOT_PUBLIC = b"contract-fixture-root-public-key"
+RECOVERY_STORE = "VENDOR_BOOT/RAMDISK/system/etc/security/otacerts.zip"
 CHILD_PUBLIC = b"contract-fixture-child-public-key"
 
 FAKE_TOOL = '''#!{python}
@@ -121,13 +123,16 @@ class SignatureBoundary(unittest.TestCase):
         self.seal()
 
     def write_target(self, root_algorithm=1, root_key=ROOT_PUBLIC, child_key=CHILD_PUBLIC,
-                     chain_key=CHILD_PUBLIC, child_algorithm=1, child_footer=False, chain=True, nested=False, cycle=False):
+                     chain_key=CHILD_PUBLIC, child_algorithm=1, child_footer=False, chain=True, nested=False, cycle=False,
+                     recovery_store=None):
         memory = io.BytesIO()
         with zipfile.ZipFile(memory, "w") as certificates:
             certificates.writestr("testkey.x509.pem", PUBLIC_CERT)
         with zipfile.ZipFile(self.target, "w") as archive:
             archive.writestr("META/misc_info.txt", "".join(k + "=" + v + "\n" for k, v in self.misc.items()))
             archive.writestr("SYSTEM/etc/security/otacerts.zip", memory.getvalue())
+            if recovery_store is not None:
+                archive.writestr(RECOVERY_STORE, recovery_store)
             archive.writestr("IMAGES/vbmeta.img", vbmeta(root_key, [("vbmeta_system", chain_key)] if chain else [], root_algorithm, 3))
             child_chains = [("vbmeta", ROOT_PUBLIC)] if cycle else [("boot", CHILD_PUBLIC)] if nested else []
             archive.writestr("IMAGES/vbmeta_system.img", vbmeta(child_key, child_chains, algorithm=child_algorithm, footer=child_footer))
@@ -146,12 +151,12 @@ class SignatureBoundary(unittest.TestCase):
     def artifact(self, path):
         return {"path": str(path.relative_to(self.source)), "bytes": path.stat().st_size, "sha256": sha(path)}
 
-    def seal(self):
+    def seal(self, trusted=None):
         (self.results / "run-input.json").write_text(json.dumps(self.inputs))
         with zipfile.ZipFile(self.target) as archive:
             misc_hash = hashlib.sha256(archive.read("META/misc_info.txt")).hexdigest()
         trusted = [{"archive": "SYSTEM/etc/security/otacerts.zip", "certificate": "testkey.x509.pem",
-                    "derSha256": hashlib.sha256(ssl.PEM_cert_to_DER_cert(PUBLIC_CERT)).hexdigest()}]
+                    "derSha256": hashlib.sha256(ssl.PEM_cert_to_DER_cert(PUBLIC_CERT)).hexdigest()}] + (trusted or [])
         self.receipt = {"schema": "taku.image-baseline/1", "buildIdentity": self.identity, "buildInput": self.inputs,
                         "runInputSha256": sha(self.results / "run-input.json"), "targetFiles": self.artifact(self.target),
                         "fullOtas": [self.artifact(p) | {"metadata": self.metadata} for p in (self.ota, self.alias)],
@@ -320,6 +325,20 @@ class SignatureBoundary(unittest.TestCase):
     def test_missing_image_trust_certificate_is_rejected(self):
         self.cert.write_text(PUBLIC_CERT.replace("MIIEqD", "NIIEqD"))
         self.assert_failed(self.invoke(), "not trusted by candidate image")
+
+    def test_duplicate_recovery_trust_store_entries_are_rejected(self):
+        memory = io.BytesIO()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(memory, "w") as certificates:
+                certificates.writestr("releasekey.x509.pem", PUBLIC_CERT)
+                certificates.writestr("releasekey.x509.pem", PUBLIC_CERT)
+        self.write_target(recovery_store=memory.getvalue())
+        # The receipt a verifier without duplicate rejection would have written for this image.
+        entry = {"archive": RECOVERY_STORE, "certificate": "releasekey.x509.pem",
+                 "derSha256": hashlib.sha256(ssl.PEM_cert_to_DER_cert(PUBLIC_CERT)).hexdigest()}
+        self.seal(trusted=[entry, entry])
+        self.assert_failed(self.invoke(), "Duplicate OTA certificate entries in " + RECOVERY_STORE)
 
     def test_existing_log_tampering_prevents_report_reuse(self):
         self.assertEqual(self.invoke().returncode, 0)
