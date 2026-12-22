@@ -2,6 +2,7 @@ package android.app;
 import android.content.Context;
 import android.graphics.drawable.Icon;
 public class Notification {
+    public static int smallIcon;
     public static class Action {
         public static class Builder {
             public Builder(Icon icon, CharSequence title, PendingIntent intent) {}
@@ -10,7 +11,7 @@ public class Notification {
     }
     public static class Builder {
         public Builder(Context context, String id) {}
-        public Builder setSmallIcon(int icon) { return this; }
+        public Builder setSmallIcon(int icon) { smallIcon = icon; return this; }
         public Builder setContentText(CharSequence text) { return this; }
         public Builder setContentTitle(CharSequence title) { return this; }
         public Builder setForegroundServiceBehavior(int behavior) { return this; }
