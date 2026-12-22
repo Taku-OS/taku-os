@@ -2,6 +2,7 @@
 package org.agentos.setupwizard
 
 import android.app.Activity
+import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -49,6 +50,23 @@ internal class AndroidSetup(private val activity: Activity) : SetupSystem {
 
     override fun completeUser() = Settings.Secure.putInt(resolver, "user_setup_complete", 1)
 
+    override fun restrictNavigation(restricted: Boolean) {
+        // The manager owns the binder token. Keep it through rotation and external Settings
+        // screens. A completed OTA that never acquired a token needs no status bar call.
+        val manager = setupBars ?: if (restricted) {
+            checkNotNull(activity.applicationContext.getSystemService(StatusBarManager::class.java))
+                .also { setupBars = it }
+        } else return
+        try {
+            // @SystemApi, absent from the public android.jar used for the development APK.
+            StatusBarManager::class.java.getMethod("setDisabledForSetup", Boolean::class.javaPrimitiveType)
+                .invoke(manager, restricted)
+        } catch (failure: ReflectiveOperationException) {
+            throw IllegalStateException("Could not change setup navigation", failure)
+        }
+        if (!restricted) setupBars = null
+    }
+
     override fun releaseHome() {
         // Priority order is Taku Setup (9), Google Setup (5), Taku Home (2). Retire just
         // the setup entry points for this user, never the Google package or its services.
@@ -59,5 +77,9 @@ internal class AndroidSetup(private val activity: Activity) : SetupSystem {
         val changes = mutableListOf(disable(activity.componentName))
         if (hasGoogleHome()) changes.add(disable(google))
         pm.setComponentEnabledSettings(changes)
+    }
+
+    private companion object {
+        var setupBars: StatusBarManager? = null
     }
 }

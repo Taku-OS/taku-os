@@ -15,6 +15,9 @@ private class FakeSystem(
     var writeDevice = true
     var writeUser = true
     var persistUser = true
+    var restricted = false
+    var failRestore = false
+    var failHandoff = false
     override fun verificationRequired() = protected
     override fun deviceProvisioned() = provisioned
     override fun userComplete() = complete
@@ -29,8 +32,16 @@ private class FakeSystem(
         complete = writeUser && persistUser
         return writeUser
     }
+    override fun restrictNavigation(restricted: Boolean) {
+        if (!restricted) {
+            check(provisioned && complete && !protected)
+            check(!failRestore)
+        }
+        this.restricted = restricted
+    }
     override fun releaseHome() {
-        check(provisioned && complete && !protected)
+        check(provisioned && complete && !protected && !restricted)
+        check(!failHandoff)
         calls += "home"
     }
 }
@@ -40,6 +51,7 @@ fun main() {
     checkSettings()
     testFinishGesture()
     testSetupTiming()
+    checkNavigationHandoff()
     val fresh = FakeSystem()
     repeat(3) { check(fresh.advance(false) == SetupStep.FINISH && fresh.calls.isEmpty()) }
     check(fresh.advance(true) == SetupStep.HOME)
@@ -48,7 +60,7 @@ fun main() {
     // A locked reboot with incomplete setup must not run routing or partial writes.
     for (flags in listOf(false to false, true to false, false to true)) {
         val reboot = FakeSystem(flags.first, flags.second, unlocked = false)
-        check(reboot.advance(false) == SetupStep.WAIT_UNLOCK)
+        check(reboot.advance(false) == SetupStep.WAIT_UNLOCK && reboot.restricted)
         check(reboot.advance(true) == SetupStep.WAIT_UNLOCK && reboot.calls.isEmpty())
         reboot.unlocked = true
         check(reboot.advance(false) == SetupStep.FINISH && reboot.calls.isEmpty())
@@ -61,7 +73,7 @@ fun main() {
     check(upgraded.advance(false) == SetupStep.HOME && upgraded.calls == listOf("home"))
 
     val lockedFrp = FakeSystem(protected = true, unlocked = false)
-    check(lockedFrp.advance(true) == SetupStep.VERIFY && lockedFrp.calls.isEmpty())
+    check(lockedFrp.advance(true) == SetupStep.VERIFY && lockedFrp.calls.isEmpty() && lockedFrp.restricted)
     val frp = FakeSystem()
     check(frp.advance(false) == SetupStep.FINISH)
     frp.protected = true
@@ -72,7 +84,7 @@ fun main() {
 
     val partial = FakeSystem()
     partial.writeDevice = false
-    check(partial.advance(true) == SetupStep.RETRY && partial.calls == listOf("device"))
+    check(partial.advance(true) == SetupStep.RETRY && partial.calls == listOf("device") && partial.restricted)
     partial.writeDevice = true
     partial.writeUser = false
     check(partial.advance(true) == SetupStep.RETRY)
@@ -84,6 +96,22 @@ fun main() {
     check(partial.advance(true) == SetupStep.HOME)
     check(partial.calls == listOf("device", "device", "user", "user", "user", "home"))
     println("Setup flow: routing, optional pages, home gestures, fresh, resume, locked reboot, upgrade, FRP, interrupted write and failed readback passed")
+}
+
+private fun checkNavigationHandoff() {
+    val setup = FakeSystem()
+    // Includes resuming after a credential screen and recreating the temporary HOME.
+    repeat(2) { check(setup.advance(false) == SetupStep.FINISH && setup.restricted) }
+    setup.failRestore = true
+    check(runCatching { setup.advance(true) }.exceptionOrNull() is IllegalStateException)
+    check(setup.restricted && setup.calls == listOf("device", "user"))
+    setup.failRestore = false
+    setup.failHandoff = true
+    check(runCatching { setup.advance(false) }.exceptionOrNull() is IllegalStateException)
+    check(setup.restricted && setup.calls == listOf("device", "user"))
+    setup.failHandoff = false
+    check(setup.advance(false) == SetupStep.HOME && !setup.restricted)
+    check(setup.calls == listOf("device", "user", "home"))
 }
 
 private fun checkPages() {

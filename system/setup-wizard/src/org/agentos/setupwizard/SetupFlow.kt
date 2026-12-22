@@ -9,16 +9,21 @@ internal interface SetupSystem {
     fun userUnlocked(): Boolean
     fun provisionDevice(): Boolean
     fun completeUser(): Boolean
+    fun restrictNavigation(restricted: Boolean)
     fun releaseHome()
 }
 
 internal enum class SetupStep { WAIT_UNLOCK, FINISH, VERIFY, HOME, RETRY }
 
 internal fun SetupSystem.advance(confirmed: Boolean): SetupStep {
-    if (verificationRequired()) return SetupStep.VERIFY
+    if (verificationRequired()) {
+        restrictNavigation(true)
+        return SetupStep.VERIFY
+    }
     val provisioned = deviceProvisioned()
     val complete = userComplete()
     if (!provisioned || !complete) {
+        restrictNavigation(true)
         // Direct Boot can report a previously available SIM or biometric step as absent.
         // Don't resolve that step or write the user's progress until credential unlock.
         if (!userUnlocked()) return SetupStep.WAIT_UNLOCK
@@ -27,8 +32,15 @@ internal fun SetupSystem.advance(confirmed: Boolean): SetupStep {
         if (!complete && !completeUser()) return SetupStep.RETRY
         if (!deviceProvisioned() || !userComplete()) return SetupStep.RETRY
     }
-    // Also runs after an OTA or a process death following the last successful write.
-    releaseHome()
+    // Restore navigation while HOME can still show Retry. If retiring HOME fails,
+    // keep Quickstep out of the recovery screen until the next handoff attempt.
+    restrictNavigation(false)
+    try {
+        releaseHome()
+    } catch (failure: RuntimeException) {
+        restrictNavigation(true)
+        throw failure
+    }
     return SetupStep.HOME
 }
 

@@ -95,6 +95,7 @@ def migrate_legacy_version(source_root, manifest_path, manifest, name, expected_
 
 def migrate_legacy(source_root, manifest_path, manifest):
     for name, checksum in (
+        ("previous-setup-gestures-manifest.json", "185feb71062fc103ace8aefb23b680fcf4392ebebcb54da6f33131c345eb0282"),
         ("previous-setup-manifest.json", "5e2479166b1c800df27785655f17f2791b3966ff12418ce8783a25f182c8db85"),
         ("previous-home-manifest.json", "1028e79e36fe20a353f66b0725c220e0bb8185495748a3366d31ade490d8d2e9"),
         ("legacy-manifest.json", "1b3bd205a78dddc0fac9001f96d30ad62bc5f9cce0e064cfd990e00561a9e76f"),

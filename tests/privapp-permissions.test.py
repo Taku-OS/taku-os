@@ -101,7 +101,7 @@ class PrivilegedPermissions(unittest.TestCase):
         requests = [node.attrib[name] for node in manifest.findall('uses-permission')]
         required = ['android.permission.' + key for key in (
             'CHANGE_COMPONENT_ENABLED_STATE', 'CHANGE_CONFIGURATION', 'CHANGE_OVERLAY_PACKAGES',
-            'MODIFY_DAY_NIGHT_MODE', 'SET_TIME', 'SET_TIME_ZONE', 'WRITE_SECURE_SETTINGS')]
+            'MODIFY_DAY_NIGHT_MODE', 'SET_TIME', 'SET_TIME_ZONE', 'STATUS_BAR', 'WRITE_SECURE_SETTINGS')]
         other = ['com.stevesoltys.seedvault.RESTORE_BACKUP', 'lineageos.permission.WRITE_SECURE_SETTINGS']
         ordinary = ['android.permission.' + key for key in (
             'ACCESS_NETWORK_STATE', 'ACCESS_WIFI_STATE', 'BIND_EUICC_SERVICE', 'CHANGE_WIFI_STATE',

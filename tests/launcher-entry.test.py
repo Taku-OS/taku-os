@@ -52,6 +52,11 @@ class LauncherEntry(unittest.TestCase):
     def apply(self):
         return policy.apply(self.source, self.source / 'results')
 
+    def run_java(self, harness):
+        jdk = Path(os.environ.get('JAVA_HOME', '/Applications/Android Studio.app/Contents/jbr/Contents/Home'))
+        java = str(jdk / 'bin/java') if (jdk / 'bin/java').is_file() else 'java'
+        subprocess.run([java, '-ea', str(harness)], check=True)
+
     def test_clean_and_idempotent(self):
         report = self.apply()
         before = report.read_bytes()
@@ -121,9 +126,64 @@ class SystemProperties {
     static String get(String key, String fallback) { return "org.agentos.agent"; }
 }
 """)
-        jdk = Path(os.environ.get('JAVA_HOME', '/Applications/Android Studio.app/Contents/jbr/Contents/Home'))
-        java = str(jdk / 'bin/java') if (jdk / 'bin/java').is_file() else 'java'
-        subprocess.run([java, '-ea', str(harness)], check=True)
+        self.run_java(harness)
+
+    def test_bottom_swipe_stays_in_the_unfinished_setup_wizard(self):
+        self.apply()
+        handler = (self.repository / 'quickstep/src/com/android/quickstep/TouchInteractionHandler.java').read_text()
+        # Exercise the exact DOWN predicates. The real two-flag check is tested above.
+        down = handler[handler.index('boolean navHandleDown ='):handler.index('BubbleControllers bubbleControllers =')]
+        choice = handler[handler.index('TopTaskTracker.CachedTaskInfo topTask ='):
+                         handler.index('inputResource.consumer = setupOwnsSwipe')]
+        self.assertIn('inputResource.consumer = setupOwnsSwipe ? createNoOpInputConsumer(displayId) : newConsumer(',
+                      handler)
+        self.assertIn('inputResource.uncheckedConsumer = inputResource.consumer;', handler)
+        self.assertIn('mNavHandleDoubleTap.onDown(this, event, navHandleDown && !setupOwnsSwipe)', handler)
+        self.assertLess(handler.index('setupOwnsSwipe = navHandleDown'), handler.index('// Other events'))
+        self.assertNotIn('setupOwnsSwipe', handler[handler.index('// Other events'):])
+        harness = self.source / 'com/android/launcher3/SwipeCheck.java'
+        harness.parent.mkdir(parents=True)
+        harness.write_text("""
+package com.android.launcher3;
+class SwipeCheck {
+    static final int DEFAULT_DISPLAY = 0, ACTION_DOWN = 0;
+    static final String WIZARD = "org.agentos.setupwizard";
+    record DeviceState(boolean isFullyGesturalNavMode) {}
+    static class TopTaskTracker { record CachedTaskInfo(String getPackageName) {} }
+    record GestureState(TopTaskTracker.CachedTaskInfo getRunningTask) {}
+    static class TakuNavHandleBridge {
+        static boolean isSetupComplete(SwipeCheck self) { return self.ready; }
+    }
+    boolean ready;
+    String getString(int id) { return WIZARD; }
+    boolean isTrackpadMotionEvent(boolean trackpad) { return trackpad; }
+    boolean wizardSwipe(int action, int displayId, boolean isOneHandedModeActive,
+            boolean isInSwipeUpTouchRegion, boolean gestural, boolean event, String task) {
+        DeviceState deviceState = new DeviceState(gestural);
+        GestureState newGestureState = new GestureState(task == null
+                ? null : new TopTaskTracker.CachedTaskInfo(task));
+        """ + down + choice + """
+        return setupOwnsSwipe;
+    }
+    public static void main(String[] args) {
+        SwipeCheck h = new SwipeCheck();
+        assert h.wizardSwipe(0, 0, false, true, true, false, WIZARD);
+        for (String pkg : new String[]{null, "com.android.settings", "org.agentos.agent"}) {
+            assert !h.wizardSwipe(0, 0, false, true, true, false, pkg);
+        }
+        assert !h.wizardSwipe(9, 0, false, true, true, false, WIZARD); // hover
+        assert !h.wizardSwipe(0, 1, false, true, true, false, WIZARD); // external display
+        assert !h.wizardSwipe(0, 0, true, true, true, false, WIZARD);  // one-handed
+        assert !h.wizardSwipe(0, 0, false, false, true, false, WIZARD); // outside handle
+        assert !h.wizardSwipe(0, 0, false, true, false, false, WIZARD); // three buttons
+        assert !h.wizardSwipe(0, 0, false, true, true, true, WIZARD); // trackpad
+        h.ready = true;
+        assert !h.wizardSwipe(0, 0, false, true, true, false, WIZARD);
+    }
+}
+class R { static class string { static final int setup_wizard_pkg = 1; } }
+""")
+        self.run_java(harness)
 
     def test_quickstep_checks_setup_before_both_assistant_gestures(self):
         self.apply()
@@ -142,11 +202,15 @@ class SystemProperties {
         self.assertIn('"PHONE_NOT_READY"', bridge)
 
     def test_upgrade_reviewed_predecessors(self):
-        for name in ['previous-setup-manifest.json', 'previous-home-manifest.json', 'legacy-manifest.json']:
+        for name in ['previous-setup-gestures-manifest.json', 'previous-setup-manifest.json',
+                     'previous-home-manifest.json', 'legacy-manifest.json']:
             with self.subTest(name=name):
                 old = json.loads((ROOT / 'image/launcher' / name).read_text())
                 subprocess.run(['git', '-C', str(self.repository), 'apply',
                                 str(ROOT / 'image/launcher' / old['patch'])], check=True)
+                with self.assertRaises(ValueError):
+                    policy.apply(self.source, self.source / 'results', verify_only=True)
+                self.assertTrue(policy.inspect_sources(self.source, old)[1])
                 self.apply()
                 self.assertTrue(policy.inspect_sources(self.source, self.manifest)[1])
                 subprocess.run(['git', '-C', str(self.repository), 'apply', '--reverse',

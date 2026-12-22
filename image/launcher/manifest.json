@@ -3,7 +3,7 @@
   "upstreamCommit": "818f72b74e6f914cbca2b465776d6d20f960ee87",
   "repository": "packages/apps/Launcher3",
   "patch": "nav-handle-double-tap.patch",
-  "patchSha256": "d832e7d8db944a65bfeb6a7869094fb140c589ba9a0fc1bf5455879b91dfcca4",
+  "patchSha256": "e66d31ebdfd10d2bfe2e2c4be00e644d2d50840752630dba92c83047c29c6efd",
   "purpose": "Taku Agent owns assistant entry and HOME; Quickstep retains real overview/gesture services with an explicit new-home target.",
   "files": [
     {
@@ -19,7 +19,7 @@
     {
       "path": "quickstep/src/com/android/quickstep/TouchInteractionHandler.java",
       "beforeSha256": "84fee597d301e24e2237a58329aa3ed25fedc104e1fc77d36e0192518b282df2",
-      "afterSha256": "71422b6f650efa9ed5d60d8ffe64f4f9fe54066e91433434e6cc1c6cd28d5efe"
+      "afterSha256": "ca8cdd1757701a170c65e8421f3c2e93bc2075b7f7ea3e20a84cb9319711e813"
     },
     {
       "path": "quickstep/src/com/android/quickstep/inputconsumers/NavHandleLongPressInputConsumer.java",

@@ -274,7 +274,7 @@ index 0000000..78cc7ea
 +    }
 +}
 diff --git a/quickstep/src/com/android/quickstep/TouchInteractionHandler.java b/quickstep/src/com/android/quickstep/TouchInteractionHandler.java
-index d46eaf8..a902ddc 100644
+index d46eaf8..9360f46 100644
 --- a/quickstep/src/com/android/quickstep/TouchInteractionHandler.java
 +++ b/quickstep/src/com/android/quickstep/TouchInteractionHandler.java
 @@ -196,6 +196,9 @@ public class TouchInteractionHandler extends ContextWrapper {
@@ -287,28 +287,52 @@ index d46eaf8..a902ddc 100644
      private final PostUnlockObject<OverviewComponentObserver> mOverviewComponentObserver;
  
      private final AllAppsActionManager mAllAppsActionManager;
-@@ -575,6 +578,9 @@ public class TouchInteractionHandler extends ContextWrapper {
+@@ -575,6 +578,10 @@ public class TouchInteractionHandler extends ContextWrapper {
  
              boolean isOneHandedModeActive = deviceState.isOneHandedModeActive();
              boolean isInSwipeUpTouchRegion = rotationTouchHelper.isInSwipeUpTouchRegion(event);
-+            mNavHandleDoubleTap.onDown(this, event, action == ACTION_DOWN
-+                    && displayId == DEFAULT_DISPLAY && !isOneHandedModeActive
-+                    && isInSwipeUpTouchRegion && deviceState.isFullyGesturalNavMode());
++            boolean navHandleDown = action == ACTION_DOWN && displayId == DEFAULT_DISPLAY
++                    && !isOneHandedModeActive && isInSwipeUpTouchRegion
++                    && deviceState.isFullyGesturalNavMode();
++            boolean setupOwnsSwipe = false;
              BubbleControllers bubbleControllers = tac != null ? tac.getBubbleControllers() : null;
              boolean isOnBubbles = bubbleControllers != null
                      && BubbleBarInputConsumer.isEventOnBubbles(tac, event);
-@@ -664,6 +670,11 @@ public class TouchInteractionHandler extends ContextWrapper {
+@@ -611,7 +618,14 @@ public class TouchInteractionHandler extends ContextWrapper {
+                         displayId, inputResource.gestureState, getTrackpadGestureType(event));
+                 inputResource.consumer.onConsumerAboutToBeSwitched();
+                 inputResource.gestureState = newGestureState;
+-                inputResource.consumer = newConsumer(
++                // Decide once on DOWN. Let the wizard receive the entire stream, including
++                // the final UP that can complete setup, without starting fallback Recents.
++                TopTaskTracker.CachedTaskInfo topTask = newGestureState.getRunningTask();
++                setupOwnsSwipe = navHandleDown && !isTrackpadMotionEvent(event) && topTask != null
++                        && getString(com.android.launcher3.R.string.setup_wizard_pkg)
++                                .equals(topTask.getPackageName())
++                        && !TakuNavHandleBridge.isSetupComplete(this);
++                inputResource.consumer = setupOwnsSwipe ? createNoOpInputConsumer(displayId) : newConsumer(
+                         this,
+                         mUserUnlocked,
+                         mOverviewComponentObserver.get(),
+@@ -656,12 +670,18 @@ public class TouchInteractionHandler extends ContextWrapper {
+             } else {
+                 inputResource.uncheckedConsumer = InputConsumer.createNoOpInputConsumer(displayId);
              }
-         }
- 
++            mNavHandleDoubleTap.onDown(this, event, navHandleDown && !setupOwnsSwipe);
+         } else {
+             // Other events
+             if (inputResource.uncheckedConsumer.getType() != InputConsumer.TYPE_NO_OP) {
+                 // Only transform the event if we are handling it in a proper consumer
+                 rotationTouchHelper.setOrientationTransformIfNeeded(event);
+             }
++        }
++
 +        if (action != ACTION_DOWN && mNavHandleDoubleTap.onEvent(this, event)
 +                && TakuNavHandleBridge.canStart(this)) {
 +            mSystemUiProxy.startAssistant(NavHandleDoubleTap.assistantArgs());
-+        }
-+
+         }
+ 
          if (inputResource.uncheckedConsumer.getType() != InputConsumer.TYPE_NO_OP) {
-             switch (action) {
-                 case ACTION_DOWN:
 diff --git a/quickstep/src/com/android/quickstep/inputconsumers/NavHandleLongPressInputConsumer.java b/quickstep/src/com/android/quickstep/inputconsumers/NavHandleLongPressInputConsumer.java
 index 9db9abe..d1dbbe9 100644
 --- a/quickstep/src/com/android/quickstep/inputconsumers/NavHandleLongPressInputConsumer.java

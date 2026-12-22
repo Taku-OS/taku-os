@@ -24,7 +24,11 @@ code alone cannot prove enrollment or restore success. Diagnostic opt-in default
 stays local. There is no telemetry sender.
 
 Resume and final confirmation both check factory reset protection. Google’s system setup
-activity owns pending verification. After both device and user completion flags read back as 1,
+activity owns pending verification. While setup is pending, Android's setup mode disables
+Home and Recents, including during system subpages. Back stays available. The wizard uses
+one application-scoped status bar token across activity recreation and restores navigation
+before retiring its HOME. A failed handoff reinstates the restriction for retry.
+After both device and user completion flags read back as 1,
 the wizard disables its own HOME and the Google setup HOME (when present) for this user in one
 synchronous package-manager operation. Finishing the task lets Android resolve the next HOME,
 including its locked-user fallback. Taku Home owns account onboarding.
@@ -82,10 +86,17 @@ sets `persist.sys.timezone` from `vendor.qemu.timezone` on boot, even with autom
    capture. A long press on the navigation bar should also be silent. A saved wake preference
    must remain inactive. After handoff, check the desktop card and listener. Finish or dismiss
    the card before testing assistant gestures again with the appropriate role and permissions.
-4. On the ready page check that a short or sideways drag settles without finishing. Check
-   that three-button navigation ignores swipes. Finish by tap or upward swipe in gesture mode.
-   Check both flags,
-   resolved HOME and foreground activity, then reboot and check again. An upgrade with both
-   flags already set must hand off without prompting.
-5. On a protected test device, verification must remain mandatory. A host state-machine test or
+4. On the lock selection page, swipe up from the bottom edge and try to open Recents.
+   The wizard must retain focus. Repeat while a system credential screen is open and use
+   Back to return. On the ready page check that a short or sideways drag settles without
+   finishing and that three-button navigation ignores swipes. Finish by tap or upward swipe
+   in gesture mode. Check both flags, resolved HOME and foreground activity. Confirm Home
+   and Recents work again, then reboot and check again. An upgrade with both flags already
+   set must hand off without prompting.
+5. Check that Discover Trust remains in the notification shade without a heads-up banner
+   over the first Home card. The [Trust integration](../../image/apply-trust-onboarding.py)
+   silences only the introduction. Do not mark it as read or change warning preferences.
+   On the LineageOS 24 image, inspect notification 89 in `dumpsys notification` and confirm
+   that the shared TrustInterface channel retains its original high importance.
+6. On a protected test device, verification must remain mandatory. A host state-machine test or
    a competing Google HOME on an unprotected emulator cannot validate real account verification.
