@@ -6,7 +6,8 @@ import {holdSecureScreen} from '../native/agent';
 import {agyView, type AgyStatus} from '../model/agyGemini';
 import {accountFailure} from './accountErrors';
 import {confirm, InlineDialog, Note, SecretDialog, useOverlay, useSettings} from './kit';
-import {officialPage, planName} from './model';
+import {officialPage, planName, preferredName} from './model';
+import {createReadQueue, type ReadQueue} from './readQueue';
 
 /** `accounts/read`: `code` and `url` are present only while a sign-in is pending. */
 type AccountStatus = {connected: boolean; phase: string; kind: string; plan: string; code: string; url: string};
@@ -279,21 +280,31 @@ export function ProfileName() {
   const overlay = useOverlay();
   const [name, setName] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const reads = useRef<ReadQueue | null>(null);
   useEffect(() => {
-    let alive = true;
-    void device.memoryName<{userName?: string}>({}).then(status => { if (alive) setName(status.userName ?? ''); }, () => { if (alive) setUnavailable(true); });
-    return () => { alive = false; };
+    // Onboarding and Memory can change the name while this page is in the background.
+    const queue = createReadQueue(() => device.memoryName<{userName?: string}>({}), result => {
+      if ('value' in result) {
+        setName(preferredName(result.value.userName));
+        setUnavailable(false);
+      } else setUnavailable(true);
+    });
+    reads.current = queue;
+    void queue.read();
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') void queue.read();
+    });
+    return () => { subscription.remove(); queue.invalidate(); reads.current = null; };
   }, [device]);
-  if (unavailable) return null;
-  // Memory stores "我" until a name is set.
-  const shown = name && name !== '我' ? name : '';
-  const edit = () => overlay.present(<NameDialog initial={shown} onSave={async next => {
+  if (unavailable && name === null) return null;
+  const edit = () => overlay.present(<NameDialog initial={name ?? ''} onSave={async next => {
     const saved = await device.memoryName<{userName?: string}>({userName: next});
-    setName(saved.userName ?? next);
+    reads.current?.invalidate();
+    setName(preferredName(saved.userName ?? next));
     toast(t('updated'));
   }} />);
   return <ListGroup title={t('groupProfile')}>
-    {name === null ? <SkeletonRow /> : <ListRow label={t('callYou')} note={t('callYouNote')} value={shown || t('notSet')} onPress={edit} />}
+    {name === null ? <SkeletonRow /> : <ListRow label={t('callYou')} value={name || t('notSet')} onPress={edit} />}
   </ListGroup>;
 }
 

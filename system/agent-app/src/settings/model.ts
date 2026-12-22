@@ -19,6 +19,12 @@ export type TakuAccountSummary = {
   relayGeneration?: string | null;
 };
 
+/** Match OnboardingRules.isNameSet: Memory uses 我 for an unset name. */
+export function preferredName(userName?: string | null): string {
+  const name = userName?.trim() ?? '';
+  return name === '我' ? '' : name;
+}
+
 /** The native balance is memory-only. Don't turn the three-second Settings poll into a network poll. */
 export function createCreditsRefresh() {
   let last: {session: string; at: number} | undefined;

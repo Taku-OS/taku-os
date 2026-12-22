@@ -131,13 +131,13 @@ function SettingsFrame({language, call, device, permissions: givenPermissions, i
   useEffect(() => {
     if (preview || !focused || !foreground.current || (top.name !== 'account' && top.name !== 'usage')) return;
     // Re-read the current native account after the request, even on failure (offline indicator).
-    // Keep the last known balance visible and leave manual retries available.
+    // Keep the last known balance visible while refreshing.
     void refreshCredits(system?.takuAccount, Date.now(), async () => {
       setLoadingCredits(true);
       try {
         await call('takuAccountRefresh');
       } catch {
-        // Automatic checks are silent. An explicit refresh reports its error on the account page.
+        // The next eligible foreground poll retries without interrupting the user.
       } finally {
         if (mounted.current) {
           setLoadingCredits(false);

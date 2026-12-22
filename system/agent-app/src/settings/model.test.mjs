@@ -3,11 +3,17 @@ import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {
   bindingView, callReason, callSections, compatible, createCreditsRefresh, directCredential, groupName, initials, latestCredits, limitWindows, modelName, move,
-  officialPage, readingLanguages, runtimeDownload, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
+  officialPage, preferredName, readingLanguages, runtimeDownload, runtimeStatus, settingsScrollPosition, settingsStack, tokenRows, validBridgeId, validGroupId, validSceneId, windowLabel,
 } from './model.ts';
 
 const t = settingsTextFor('en');
 const zh = settingsTextFor('zh');
+
+test('Account displays the name set in Memory or onboarding and ignores the unset marker', () => {
+  for (const value of [undefined, null, ' ', '我', ' 我 ']) assert.equal(preferredName(value), '');
+  assert.equal(preferredName('  Alex  '), 'Alex');
+  assert.equal(preferredName('小明'), '小明');
+});
 
 test('Credits: a restored session with no balance loads once across page changes and polls', async () => {
   const check = createCreditsRefresh();

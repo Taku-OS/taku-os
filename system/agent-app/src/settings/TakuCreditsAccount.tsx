@@ -3,7 +3,6 @@ import {AppState, View, type TextInput} from 'react-native';
 import {Button, ListGroup, ListRow, SkeletonRow, TakuText, TextField, space} from '../design-system';
 import {holdSecureScreen} from '../native/agent';
 import type {SecretFieldHandle} from '../native/SecretField';
-import type {AccountTextKey} from '../i18n/accounts';
 import {accountFailure} from './accountErrors';
 import {latestCredits, type TakuAccountSummary} from './model';
 import {confirm, FormCard, Note, SecretInput, useOverlay, useSettings} from './kit';
@@ -127,11 +126,9 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
   const secure = signedOut && (passwordForm || !!codeSentTo);
   useEffect(() => (secure ? holdSecureScreen() : undefined), [secure]);
 
-  const command = (action: 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountClearExpired', done?: AccountTextKey) =>
+  const command = (action: 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountClearExpired') =>
     void work(async () => {
       show(await call<TakuAccountState>(action, action === 'takuAccountGoogle' && fromConnectors ? {fromConnectors} : {}));
-      if (action === 'takuAccountRefresh') changed.current?.();
-      if (done && mounted.current) toast(t(done));
     });
   const signIn = () => {
     const field = password.current;
@@ -221,10 +218,9 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
         <ListRow type="info" label={account.email || t('takuAccountTitle')} status={{tone: 'active', label: t('phaseConnected')}} />
         <ListRow type="info" label={t('takuTitle')} value={balance} note={availability}
           noteTone={credits?.transientOffline ? 'destructive' : 'secondary'} />
-        <ListRow type="action" label={t('takuRefresh')} disabled={busy || loadingCredits} onPress={() => command('takuAccountRefresh', 'takuRefreshed')} />
         {onSignOut ? null : <ListRow type="destructive" label={t('takuSignOut')} disabled={signOutDisabled} onPress={signOut} />}
       </ListGroup>
-      {groupNote ?? <Note>{t('takuIntro')}</Note>}
+      {groupNote}
     </View>;
   }
   if (account.authState === 'oauth_pending') {
