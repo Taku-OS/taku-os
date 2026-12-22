@@ -91,6 +91,7 @@ final class InvitationConflicts {
         String version,zone,token,input,state="pending",model;
         final HashSet<String> contentKeys = new HashSet<>();
         Invitation invitation;
+        Ticket route;
         // A local comparison works even when the bus has no subscribers or dedupe log.
         // Keep only normalized versions for this notification's lifetime, never bodies.
         final LinkedHashSet<String> recent=new LinkedHashSet<>();
@@ -104,10 +105,44 @@ final class InvitationConflicts {
             version=candidate;
         }
     }
+    enum Route { MESSAGE, STALE }
+
+    // Capture and bus receipts run on different workers. Adjacent reservations of
+    // the same Android key share only the row ID, never the notification text.
+    private static final class CaptureLink { String row; }
     final class Ticket implements Runnable {
+        // The receipt identifies one notification version. Only the corresponding capture
+        // waits for this outcome. Other apps and unrelated messages are never serialized.
+        final java.util.concurrent.CompletableFuture<Route> outcome=new java.util.concurrent.CompletableFuture<>();
+        private volatile boolean cancelled;
+        private boolean bound;
+        private final CaptureLink capture;
+        // Serialized by MemoryStore.ingest. Only a duplicate of the displaced
+        // capture can reattach its reminder to the replacement reservation.
+        boolean attach(String row,boolean inserted){
+            if(inserted)capture.row=row;
+            return row.equals(capture.row);
+        }
+        void cancel(){
+            cancelled=true;
+            outcome.complete(Route.STALE);
+        }
+        boolean mayRemind(){
+            synchronized(store){
+                synchronized(InvitationConflicts.this){
+                    if(cancelled || outcome.getNow(null)!=Route.MESSAGE || reservations.containsKey(key)
+                            || !access() || !source().equals(selectedApp))return false;
+                    Entry e=active.get(key);
+                    return bound ? e!=null && e.route==this : e==null && removed.get(key)==declined;
+                }
+            }
+        }
+        private final String selectedApp=source();
+        private Removed declined;
         final String key,zone;
         final long observedAt,deadline;
-        Ticket(String key,long observedAt){
+        Ticket(String key,long observedAt,Ticket displaced){
+            capture=displaced==null?new CaptureLink():displaced.capture;
             this.key=key;
             this.observedAt=observedAt;
             zone=ZoneId.systemDefault().getId();
@@ -156,14 +191,18 @@ final class InvitationConflicts {
     }
 
     private void clear(){
-        for(Ticket ticket:reservations.values())timer.removeCallbacks(ticket);
+        for(Ticket ticket:reservations.values()){timer.removeCallbacks(ticket);ticket.cancel();}
+        for(Entry e:active.values())if(e.route!=null)e.route.cancel();
         reservations.clear();
         active.clear();
         removed.clear();
     }
 
     private void retire(String key,long at){
-        active.remove(key);
+        Entry old=active.remove(key);
+        if(old!=null && old.route!=null)old.route.cancel();
+        Ticket pending=reservations.get(key);
+        if(pending!=null)pending.cancel();
         release(key);
         // Keep only the key and ordering information for one pending-input lifetime.
         Removed marker=new Removed(at,elapsed.getAsLong()+INPUT_TTL);
@@ -176,7 +215,11 @@ final class InvitationConflicts {
     synchronized void remove(String key,long postedAt){
         Ticket waiting=reservations.get(key);
         Entry e=active.get(key);
-        if(waiting==null && e==null)return;
+        if(waiting==null && e==null){
+            Removed old=removed.get(key);
+            if(old!=null && postedAt>=old.postTime)retire(key,postedAt);
+            return;
+        }
         if(postedAt<(waiting!=null?waiting.observedAt:e.lastPost))return;
         retire(key,postedAt);
         store.decisions.signal();
@@ -205,8 +248,8 @@ final class InvitationConflicts {
         Ticket waiting=reservations.get(key);
         Entry e=active.get(key);
         if((waiting!=null && at<waiting.observedAt) || (e!=null && at<e.lastPost))return null;
-        if(waiting!=null)release(key);
-        Ticket ticket=new Ticket(key,at);
+        if(waiting!=null){waiting.cancel();release(key);}
+        Ticket ticket=new Ticket(key,at,waiting);
         reservations.put(key,ticket);
         timer.postDelayed(ticket,RECEIPT_TTL);
         return ticket;
@@ -224,7 +267,10 @@ final class InvitationConflicts {
 
     synchronized void rejected(Ticket ticket){
         if(reservations.get(ticket.key)==ticket){
+            release(ticket.key);
             retire(ticket.key,ticket.observedAt);
+            ticket.declined=removed.get(ticket.key);
+            ticket.outcome.complete(Route.MESSAGE);
             store.decisions.signal();
         }
     }
@@ -262,27 +308,41 @@ final class InvitationConflicts {
               // protection belongs to the notification lifecycle below.
               // A partially redacted invitation could change meaning. Invalidate it
               // rather than classifying a time stripped of its surrounding context.
-              boolean eligible=ScheduleMemory.hasActive(store) && !text.isBlank()
-                      && store.forgotten.capture(text,false).equals(text.strip());
+              boolean permitted=!text.isBlank() && store.forgotten.capture(text,false).equals(text.strip());
+              boolean compare=permitted && ScheduleMemory.hasActive(store);
               synchronized(this) {
                 if(reservations.get(ticket.key)!=ticket)return;
-                if(!eligible || !access() || elapsed.getAsLong()>=ticket.deadline){rejected(ticket);return;}
+                // A revoked or partially forgotten message must never be handed to
+                // the ordinary model. No schedule or a transport failure is different.
+                if(!permitted || !access()){
+                    retire(ticket.key,ticket.observedAt);
+                    store.decisions.signal();
+                    return;
+                }
+                if(!compare || elapsed.getAsLong()>=ticket.deadline){rejected(ticket);return;}
                 Entry e=active.get(ticket.key);
                 if(e==null){
-                    if(!makeRoom(store.now())){release(ticket.key);return;}
+                    if(!makeRoom(store.now())){rejected(ticket);return;}
                     e=new Entry(ticket.key);
                     active.put(ticket.key,e);
                 }
                 release(ticket.key);
                 released=true;
                 removed.remove(ticket.key);
-                if(e.replay(version,ticket.observedAt))return;
+                if(e.replay(version,ticket.observedAt)){ticket.cancel();return;}
                 e.lastPost=ticket.observedAt;
                 if(version.equals(e.version)){
                     // If the worker reached the handoff during a repost, replace its
                     // cancelled reservation without shifting relative dates or the revision.
+                    ticket.cancel();
                     if(!"superseded".equals(e.state))return;
                 } else {
+                    if(e.route!=null)e.route.cancel();
+                    ticket.bound=true;
+                    e.route=ticket;
+                    // The receipt establishes ownership. A read-only comparison
+                    // neither delays nor replaces an ordinary message reminder.
+                    ticket.outcome.complete(Route.MESSAGE);
                     e.remember(version);
                     e.revision++;
                     e.invitation=null;
@@ -321,6 +381,7 @@ final class InvitationConflicts {
     }
     private static void finish(Entry e,String state){
         e.input=null; e.token=null; e.state=state;
+        if(e.route!=null && "withdrawn".equals(state))e.route.cancel();
     }
     private Entry pending(String token){
         if(token.isEmpty())return null;

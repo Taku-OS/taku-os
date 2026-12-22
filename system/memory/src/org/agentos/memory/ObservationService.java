@@ -42,6 +42,9 @@ public final class ObservationService extends AccessibilityService {
  }
  /** Notifications from user-selected apps: title and text only, skipping ongoing, secret and one-time-code ones. */
  void notification(String pkg,AccessibilityEvent e){
+  // The accessibility mirror has no notification key. Let the listener own the
+  // selected app so this mirror cannot win capture deduplication without its receipt.
+  if(NotificationTap.ownsNotifications() && pkg.equals(store.invitations.source()))return;
   if(android.util.Log.isLoggable("TakuMemory",android.util.Log.DEBUG))android.util.Log.d("TakuMemory","Notification event "+pkg+" observing="+store.observing(pkg)+" data="+(e.getParcelableData()==null?"null":e.getParcelableData().getClass().getSimpleName())+" text="+e.getText().size());
   if(current!=this||!store.observing(pkg)||pkg.equals(getPackageName())||pkg.equals("org.agentos.assistant")||!getSystemService(UserManager.class).isUserUnlocked())return;
   if(!(e.getParcelableData() instanceof android.app.Notification))return;android.app.Notification n=(android.app.Notification)e.getParcelableData();

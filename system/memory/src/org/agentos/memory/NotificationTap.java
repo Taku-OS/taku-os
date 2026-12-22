@@ -12,6 +12,9 @@ import java.util.concurrent.*;
  */
 public final class NotificationTap extends NotificationListenerService {
  final ExecutorService io=Executors.newSingleThreadExecutor();
+ private static volatile NotificationTap connected;
+ static boolean ownsNotifications(){return connected!=null;}
+ @Override public void onListenerConnected(){super.onListenerConnected();connected=this;}
  @Override public void onNotificationPosted(StatusBarNotification sbn){
   boolean reserved=false;
   try{
@@ -36,7 +39,8 @@ public final class NotificationTap extends NotificationListenerService {
    publishEvent(sbn,n,x,pkg,t,b,ticket);
    if(b.isEmpty()||!store.observing(pkg)||pkg.equals(getPackageName())||pkg.equals("org.agentos.assistant"))return;
    long generation=store.prefs.getLong("generation",0);String label=t.isEmpty()?pkg:t;
-   io.execute(()->{try{store.ingest(pkg,"notification",label,body,generation);}catch(Exception e){store.failed("Notification",e);}});
+   var route=ticket;
+   io.execute(()->{try{store.ingest(pkg,"notification",label,body,generation,route);}catch(Exception e){store.failed("Notification",e);}});
   }catch(Exception e){try{MemoryStore.get(this).failed("Notification",e);}catch(Exception ignored){}}
   finally{if(!reserved && MemoryStore.instance!=null)MemoryStore.instance.invitations.remove(sbn.getKey(),sbn.getPostTime());}
  }
@@ -69,10 +73,12 @@ public final class NotificationTap extends NotificationListenerService {
   if(MemoryStore.instance!=null)MemoryStore.instance.invitations.remove(sbn.getKey(),sbn.getPostTime());
  }
  @Override public void onListenerDisconnected(){
+  if(connected==this)connected=null;
   if(MemoryStore.instance!=null)MemoryStore.instance.invitations.disconnect();
   super.onListenerDisconnected();
  }
  @Override public void onDestroy(){
+  if(connected==this)connected=null;
   if(MemoryStore.instance!=null)MemoryStore.instance.invitations.disconnect();
   io.shutdown();super.onDestroy();
  }

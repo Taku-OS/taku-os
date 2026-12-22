@@ -6,6 +6,10 @@ A decision describes an overlap between a confirmed, currently shared plan and a
 
 Notifications enter through the existing [proactive event bus](proactive-event-bus.md). Only a receipt carrying the normalized notification version can start classification. The broker requests the eligible text once, after opening the model session. The selected app, notification permission, pending version, model choice and availability of shared plans are checked at handoff. Local capture and ordinary message reminders have independent settings.
 
+When the selected app also supplies ordinary reminders, the connected notification listener owns capture for that app. An identical repost before the receipt inherits the original capture. Once a receipt establishes the current version, the reminder can proceed independently of classification. Losing the comparison service still permits a current, authorized reminder. Forgetting the source or revoking its access cancels pending work.
+
+Memory rechecks the captured record and its permissions when the broker reads the message or review prompt and when the reminder is delivered. The job table holds a token and an empty input for these prompts. The text is held only for the lifetime of the in-process job. If a Home write completes after cancellation, Memory requests retraction and removes the cancelled reminder.
+
 Memory remembers the last 32 normalized versions for each active notification key. If an older version reappears with the current posting timestamp, the current version wins even when no conversation subscribes to the event. An edit with a later posting time may restore earlier wording.
 
 A comparison reservation starts when Android posts the notification. Its 12-second deadline includes time in the publication queue. Memory withdraws the previous decision if the current receipt never arrives and ignores late callbacks. The publisher waits up to 10 seconds for a provider call, with at most two outstanding Binder calls and no automatic retry. The two-minute input lease starts only after the receipt is accepted.
