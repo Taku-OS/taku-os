@@ -31,7 +31,6 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import java.io.ByteArrayInputStream;
@@ -58,15 +57,22 @@ public final class NotebookLibraryActivity extends Activity {
     private static final int REMINDER_PERMISSIONS = 61;
     private static final String HOST = "notebook.invalid";
     private static final String LIBRARY_URL = "https://" + HOST + "/library.html";
-    private static final Map<String, String> ASSET_TYPES = Map.of(
-            "/library.html", "text/html", "/library.css", "text/css",
-            "/library.js", "text/javascript", "/hanken-grotesk.woff2", "font/woff2",
-            "/space-grotesk.woff2", "font/woff2");
+    private static final Map<String, Asset> ASSETS = Map.of(
+            "/library.html", new Asset("library/library.html", "text/html"),
+            "/library.css", new Asset("library/library.css", "text/css"),
+            "/library.js", new Asset("library/library.js", "text/javascript"),
+            // Both builds package system/design-system/generated/tokens.css itself; there is no Notebook copy.
+            "/tokens.css", new Asset("tokens.css", "text/css"));
+    /** The shared faces library.css names; they are resources, so the page and native views read one copy. */
+    private static final Set<String> FONTS = Set.of("hanken_grotesk_regular", "hanken_grotesk_medium",
+            "hanken_grotesk_semibold", "noto_sans_sc_regular", "noto_sans_sc_medium");
     private static final Set<String> MUTATIONS = Set.of("createList", "updateList", "editEntry", "batchEntries", "retrySource");
     private static final Set<String> SAVED_ACTIONS = Set.of("go_to_notebook", "change_list", "add_note");
     private static final long LIBRARY_REFRESH_DELAY_MS = 200;
 
     private enum SourceAction { OPEN, COPY, ATTACH }
+
+    private record Asset(String file, String type) {}
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final NotebookPlaceReminderSettings reminderSettings = new NotebookPlaceReminderSettings(this);
@@ -96,6 +102,7 @@ public final class NotebookLibraryActivity extends Activity {
     private boolean settingsRead;
     private boolean openingSettings;
     private int pendingPermission;
+    private String pendingNotice;
     private String insets = "{}";
     private int refreshVersion;
 
@@ -531,7 +538,8 @@ public final class NotebookLibraryActivity extends Activity {
     }
 
     private void notice(String message) {
-        if (!isDestroyed()) Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        if (ready) evaluate("notice(" + JSONObject.quote(message) + ")", null);
+        else pendingNotice = message;
     }
 
     private void loadPoseAction(String id, int request) {
@@ -578,6 +586,8 @@ public final class NotebookLibraryActivity extends Activity {
                 ready = true;
                 evaluate("insets(" + insets + ")", null);
                 applyAppearance();
+                if (pendingNotice != null) notice(pendingNotice);
+                pendingNotice = null;
                 refresh();
             });
         }
@@ -661,14 +671,13 @@ public final class NotebookLibraryActivity extends Activity {
             Uri uri = request.getUrl();
             if (!"https".equals(uri.getScheme()) || !HOST.equals(uri.getHost())
                     || !"GET".equals(request.getMethod())) return missingResource();
-            String path = uri.getPath();
-            String type = ASSET_TYPES.get(path);
+            Asset asset = ASSETS.get(uri.getPath());
             try {
-                if (type != null) {
-                    return new WebResourceResponse(type, type.startsWith("font/") ? null : "UTF-8",
-                            getAssets().open("library" + path));
+                if (asset != null) {
+                    return new WebResourceResponse(asset.type(), "UTF-8", getAssets().open(asset.file()));
                 }
                 List<String> segments = uri.getPathSegments();
+                if (segments.size() == 2 && "font".equals(segments.get(0))) return font(segments.get(1));
                 if (segments.size() == 3 && "image".equals(segments.get(0))
                         && NotebookStore.validId(segments.get(2))) {
                     return image(segments.get(1), segments.get(2));
@@ -677,6 +686,14 @@ public final class NotebookLibraryActivity extends Activity {
                 return missingResource();
             }
             return missingResource();
+        }
+
+        private WebResourceResponse font(String file) {
+            String name = file.endsWith(".ttf") ? file.substring(0, file.length() - ".ttf".length()) : "";
+            if (!FONTS.contains(name)) return missingResource();
+            // By name, as the shared components load them: the design system's resources merge into this package.
+            int id = getResources().getIdentifier(name, "font", getPackageName());
+            return new WebResourceResponse("font/ttf", null, getResources().openRawResource(id));
         }
 
         private WebResourceResponse image(String variant, String id) throws IOException {
