@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.hardware.display.DisplayManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.net.Uri;
 import android.os.*;
 import android.view.*;
@@ -14,7 +16,9 @@ import androidx.webkit.WebViewAssetLoader;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 import org.json.JSONObject;
 
@@ -156,6 +160,19 @@ public final class CardService extends Service {
             } catch (IOException ignored) { }
             return denied();
         }
+        /** The answer with a digest of every pixel the page has drawn, or as it was when it has none. */
+        String pictured(String answer) {
+            Bitmap picture = Bitmap.createBitmap(view.getWidth(),view.getHeight(),Bitmap.Config.ARGB_8888);
+            try {
+                view.draw(new Canvas(picture));
+                ByteBuffer pixels = ByteBuffer.allocate(picture.getByteCount());
+                picture.copyPixelsToBuffer(pixels);
+                JSONObject body = new JSONObject(answer);
+                if (body.optBoolean("ok")) body.put("picture",HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(pixels.array())));
+                return body.toString();
+            } catch (org.json.JSONException | java.security.GeneralSecurityException unreadable) { return answer; }
+            finally { picture.recycle(); }
+        }
         void create(Message m) throws Exception {
             JSONObject doc = new JSONObject(m.getData().getString("json"));
             behavior = doc.isNull("script") ? null : doc.optString("script");
@@ -244,6 +261,14 @@ public final class CardService extends Service {
                                 view.postVisualStateCallback(now,new WebView.VisualStateCallback() {
                                     @Override public void onComplete(long ignored) {
                                         if (!closed) reply(client,MESSAGE,body);
+                                    }
+                                });
+                            } else if (doc.optBoolean("look") && "review".equals(event)) {
+                                view.postVisualStateCallback(now,new WebView.VisualStateCallback() {
+                                    @Override public void onComplete(long ignored) {
+                                        if (closed) return;
+                                        body.putString("json",pictured(data));
+                                        reply(client,MESSAGE,body);
                                     }
                                 });
                             } else reply(client,MESSAGE,body);

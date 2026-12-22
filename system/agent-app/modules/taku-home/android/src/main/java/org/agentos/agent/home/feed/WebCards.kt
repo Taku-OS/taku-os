@@ -164,20 +164,22 @@ internal class WebCards(
       if (!receipt.has("readyMs")) receipt.put("readyMs",elapsed)
     }
     if (receipt.optString("status") !in setOf("submitted","blocked")) return
+    val changed = receipt.optJSONArray("changed")?.strings().orEmpty()
     val result = when (status.optString("phase")) {
-      "ready" -> "applied"
+      // Applied is said only of a change that was seen, in the picture or in where the card is.
+      "ready" -> if (receipt.optBoolean("created") || "look" in changed || "placement" in changed) "applied" else "unchanged"
       "needsConsent","unavailable","blocked" -> "blocked"
       "failed" -> "failed"
       else -> return
     }
     if (receipt.optString("status") == result) return
     val missing = receipt.optJSONArray("unmet")
-    val changed = receipt.optJSONArray("changed")?.strings().orEmpty()
     val detail = when {
+      result == "unchanged" -> if (changed.any { it in FUNCTION }) "卡片的功能已更改，外观没有变化 · " else "卡片看起来没有变化 · "
       result != "applied" || receipt.optBoolean("created") -> ""
-      "layout" in changed -> "预览布局已更改 · "
+      "look" !in changed -> "卡片已移动 · "
       "text" in changed -> "预览文字已更改 · "
-      else -> "预览外观没有变化 · "
+      else -> "预览外观已更改 · "
     }
     val reason = detail + status.getString("message") + if (missing != null && missing.length() > 0) " · 未能满足：$missing" else ""
     receipt.put("status",result).put("reason",reason)
@@ -240,7 +242,7 @@ internal class WebCards(
   fun knows(source: String) = source in directory
 
   fun source(id: String) = directory[id] ?: throw FeedException("INVALID_CARD","此数据源尚不可用：$id",
-    "Source IDs are exactly: "+directory.keys.joinToString()+". A card that uses only its own inputs, buttons, random numbers or a timer needs no source: \"needs\":{} and outputs with an id instead of data-field.",id)
+    "Source IDs are exactly: "+directory.keys.joinToString()+". A card that uses only its own inputs, buttons, random numbers or a timer needs no source: \"needs\":{} and outputs with an id instead of data-field.",id,"source")
 
   fun sourceMode(need: JSONObject): String {
     val modes = source(need.getString("source")).getJSONArray("modes").strings()
@@ -265,23 +267,25 @@ internal class WebCards(
 
   fun layoutSchema() = org.agentos.agent.home.cards.AuthorRoute.schema(directory.values)
 
-  fun sources() = directory.values.joinToString("\n") { spec ->
+  /** What an author needs of each source. That args takes nothing else is said once, in front of the list. */
+  fun sources() = "args takes the properties of argsSchema and no others.\n"+directory.values.joinToString("\n") { spec ->
     JSONObject().put("id",spec.getString("id")).put("title",spec.getString("title"))
-      .put("argsSchema",spec.getJSONObject("argsSchema")).put("valueSchema",bare(spec.getJSONObject("valueSchema")))
+      .put("argsSchema",undecorated(spec.getJSONObject("argsSchema")).apply { remove("additionalProperties") })
+      .put("valueSchema",undecorated(spec.getJSONObject("valueSchema")))
       .put("examples",spec.getJSONArray("examples")).toString()
   }
 
-  /**
-   * The types of a value alone. Its names for people and the words for its codes are for the parts, which show values
-   * without an author. An author of HTML reads the whole directory with every request and names things itself.
-   */
-  private fun bare(schema: JSONObject): JSONObject = JSONObject().also { out ->
-    for (key in schema.keys()) when (key) {
-      "title","oneOf","prefixItems" -> {}
-      "description" -> if (!schema.has("title")) out.put(key,schema.get(key))
-      "properties" -> out.put(key,schema.getJSONObject(key).let { all -> JSONObject().also { o -> all.keys().forEach { o.put(it,bare(all.getJSONObject(it))) } } })
-      "items" -> out.put(key,bare(schema.getJSONObject(key)))
-      else -> out.put(key,schema.get(key))
+  /** A schema without the names it gives fields and codes for display. A property may itself be called title. */
+  private fun undecorated(schema: JSONObject): JSONObject = JSONObject().also { copy ->
+    schema.keys().forEach { key ->
+      val part = schema.get(key)
+      when {
+        // The description of a value with a name is for the parts too. One without a name was written for authors.
+        key in listOf("title","oneOf","prefixItems") || key == "description" && schema.opt("title") is String -> Unit
+        key == "properties" && part is JSONObject -> copy.put(key,JSONObject().also { all -> part.keys().forEach { all.put(it,undecorated(part.getJSONObject(it))) } })
+        key == "items" && part is JSONObject -> copy.put(key,undecorated(part))
+        else -> copy.put(key,part)
+      }
     }
   }
 
@@ -361,26 +365,41 @@ internal class WebCards(
     val wrong = if (given == null) "args" else schema.getJSONArray("required").strings().firstOrNull { !given.has(it) }
       ?: given.keys().asSequence().firstOrNull { !fields.has(it) || !accepted(fields.getJSONObject(it),given.get(it)) } ?: return
     throw FeedException("INVALID_CARD","数据源 ${source.getString("id")} 的参数不对：$wrong",
-      if (fields.length() == 0) "This source takes no arguments: \"args\":{}." else "args matches this schema: $schema",JSONObject().put(alias,need).toString())
+      if (fields.length() == 0) "This source takes no arguments: \"args\":{}." else "args matches this schema: $schema",JSONObject().put(alias,need).toString(),"source-args:"+source.getString("id"))
   }
 
-  private fun preview(doc: JSONObject, old: JSONObject? = null): JSONObject {
+  /**
+   * Whether [after] looks different from [before], by every pixel of both with the same readings and the values that are
+   * [saved]. Null when one of them could not be drawn, which is no evidence of a change.
+   */
+  private fun looksDifferent(before: JSONObject, after: JSONObject, saved: JSONObject?): Boolean? {
+    if (CardSize.of(before) != CardSize.of(after)) return true
+    fun picture(doc: JSONObject) = java.util.concurrent.CompletableFuture.supplyAsync {
+      runCatching {
+        val initial = JSONObject(doc.getJSONObject("initial").toString())
+        saved?.keys()?.forEach { if (initial.has(it)) initial.put(it,saved.get(it)) }
+        val input = drawable(doc).put("initial",initial).put("look",true)
+        // A large card is as tall as its content, so the picture is as tall as such a card can be.
+        input.optJSONObject("viewport")?.takeUnless { CardSize.of(doc).square }?.put("height",720)
+        reviewDocument(input).getString("picture")
+      }.getOrNull()
+    }
+    val first = picture(before)
+    val second = picture(after).join() ?: return null
+    return first.join()?.let { it != second }
+  }
+
+  /** The file with sample readings and the room its size has. */
+  private fun drawable(doc: JSONObject): JSONObject {
     val needs = doc.getJSONObject("needs")
     val samples = JSONObject()
     needs.keys().forEach { alias ->
       val need = needs.getJSONObject(alias)
       val source = source(need.getString("source"))
       if (sourceMode(need) !in source.getJSONArray("modes").strings())
-        throw FeedException("INVALID_CARD","数据源不支持这种读取方式")
+        throw FeedException("INVALID_CARD","数据源不支持这种读取方式",fault="source-mode")
       checkArgs(alias,need,source)
       samples.put(alias,source.optJSONArray("examples") ?: throw FeedException("UNAVAILABLE","请更新数据源服务"))
-    }
-    val targets = navigation(doc)
-    val unmet = JSONArray(doc.getJSONArray("unmet").toString())
-    targets.keys().forEach { key ->
-      val reason = targets.getJSONObject(key).optString("reason")
-      if (reason.isNotBlank()) unmet.put(JSONObject().put("actionId",key)
-        .put("request",doc.getJSONObject("actions").getJSONObject(key).getString("label")).put("reason",reason))
     }
     val input = JSONObject(doc.toString()).put("samples",samples)
     // A document from before sizes is checked on the page it was made for.
@@ -392,11 +411,29 @@ internal class WebCards(
       input.put("viewport",JSONObject().put("width",room).put("height",if (size.square) room-under else 400))
     }
     input.remove("reuseTargets")
+    return input
+  }
+
+  private fun preview(doc: JSONObject, old: JSONObject? = null): JSONObject {
+    val input = drawable(doc)
+    val targets = navigation(doc)
+    val unmet = JSONArray(doc.getJSONArray("unmet").toString())
+    targets.keys().forEach { key ->
+      val reason = targets.getJSONObject(key).optString("reason")
+      if (reason.isNotBlank()) unmet.put(JSONObject().put("actionId",key)
+        .put("request",doc.getJSONObject("actions").getJSONObject(key).getString("label")).put("reason",reason))
+    }
     if (old != null && canReuseBehavior(old,doc)) {
       input.put("script",old.getJSONObject("card").getString("script"))
         .put("reuseTargets",old.getJSONObject("review").getJSONArray("targets"))
     }
-    return reviewDocument(input).put("navigation",targets).put("unmet",unmet)
+    val report = reviewDocument(input).put("navigation",targets).put("unmet",unmet)
+    if (old != null) {
+      val shown = JSONObject(doc.toString())
+      if (report.optBoolean("reused")) shown.put("script",input.get("script"))
+      report.put("look",looksDifferent(old.getJSONObject("card"),shown,old.optJSONObject("state")))
+    }
+    return report
   }
 
   fun reveal(id: String) = org.agentos.agent.home.assistant.TakuLivePanels.opener(context)(id)
@@ -575,11 +612,9 @@ internal class WebCards(
         val report = admitted ?: preview(doc,existing)
         if (author != null && existing != null && method == "feed/review") {
           val before = existing.getJSONObject("card")
-          val comparable = JSONObject(report.toString()).apply { remove("reused"); remove("behaviorMs") }
-          if (same(existing.optJSONObject("review"),comparable) &&
-            listOf("needs","actions","presentation","regions").all { same(before.opt(it),doc.opt(it)) } &&
-            (report.optBoolean("reused") || same(before.opt("script"),doc.opt("script"))))
-            throw FeedException("NO_CHANGE","预览没有可见变化，保留了原版")
+          if (report.opt("look") == false && FUNCTION.all { it == "script" && report.optBoolean("reused") || same(before.opt(it),doc.opt(it)) })
+            throw FeedException("NO_CHANGE","预览没有可见变化，保留了原版",
+              "An edit changes what the card shows. Every pixel is as it was. Pictures from the network are not loaded: draw with CSS or an inline SVG, or say in unmet what cannot be done.")
         }
         if (method != "feed/review" && existing != null && needsLogic(doc) && doc.isNull("script")) {
           if (!report.optBoolean("reused")) throw FeedException("REQUIRES_SCRIPT","需要重新连接操作")
@@ -592,7 +627,10 @@ internal class WebCards(
         if (row.getString("revision") != p.getString("base")) throw FeedException("CONFLICT","卡片已更改")
         val doc = row.getJSONObject("card").put("script",p.getString("script"))
         validate(doc)
-        admitted ?: preview(doc)
+        val report = admitted ?: preview(doc)
+        // The layout was written before its behavior, so what the edit changed is known only now. A first version is all new.
+        val before = row.optJSONObject("previous")
+        report.put("look",if (before == null) true else looksDifferent(before.getJSONObject("card"),doc,row.optJSONObject("state")))
       }
       else -> null
     }
@@ -624,6 +662,8 @@ internal class WebCards(
           }
         }
         if (create && (old != null || store.liveCards().any { it.first == id })) throw FeedException("CONFLICT","卡片已存在")
+        /** For an edit: whether its picture is another one, when both could be drawn. */
+        var different: Boolean? = null
         val row = old ?: JSONObject().put("id",id).put("created",System.currentTimeMillis()).put("placement","page")
         if (p.has("base") && p.getString("base") != row.optString("revision")) throw FeedException("CONFLICT","卡片已更改")
         when (method) {
@@ -674,7 +714,7 @@ internal class WebCards(
             resumeLocal(id)
             signal(id,rev,JSONObject().put("event","attach").put("script",script))
             return JSONObject().put("id",id).put("revision",rev).put("status","attaching")
-              .put("behaviorMs",review?.opt("behaviorMs"))
+              .put("behaviorMs",review?.opt("behaviorMs")).put("look",review?.opt("look"))
           }
           "feed/state" -> return JSONObject().put("state",(old ?: missing()).getJSONObject("state"))
           "feed/write" -> {
@@ -686,11 +726,10 @@ internal class WebCards(
             if (old?.optBoolean("removed") == true) throw FeedException("CARD_REMOVED","请先恢复卡片")
             review?.remove("reused")
             review?.remove("behaviorMs")
+            different = review?.remove("look") as? Boolean
             val previous = old?.optJSONObject("card")
-            if (previous != null && same(old.optJSONObject("review"),review) &&
-              listOf("needs","actions","script","presentation","regions").all { same(previous.opt(it),doc.opt(it)) }) {
+            if (previous != null && different == false && FUNCTION.all { same(previous.opt(it),doc.opt(it)) })
               throw FeedException("NO_CHANGE","预览没有可见变化，保留了原版")
-            }
             row.put("review",review)
             doc.put("unmet",checkNotNull(review).getJSONArray("unmet"))
             val values = JSONObject(doc.getJSONObject("initial").toString())
@@ -719,8 +758,9 @@ internal class WebCards(
         fun difference(before: JSONObject?,after: JSONObject?,vararg fields: String) =
           fields.filter { before?.optString(it) != after?.optString(it) }
         val changedFields = difference(original,row,"placement","removed") +
-          difference(original?.optJSONObject("review"),row.optJSONObject("review"),"layout","text") +
-          difference(original?.optJSONObject("card"),row.optJSONObject("card"),"actions","needs","regions","script","presentation")
+          listOfNotNull("look".takeIf { different == true }) +
+          difference(original?.optJSONObject("review"),row.optJSONObject("review"),"text") +
+          difference(original?.optJSONObject("card"),row.optJSONObject("card"),*FUNCTION.toTypedArray())
         repository.commitWeb(row,FeedOperation.DRAFT,origin)
         failures.remove(id)
         if (author != null) {
@@ -743,6 +783,8 @@ internal class WebCards(
     /** The page is loading the behavior the card already has. */
     const val CONNECTING = "connecting"
     const val UNATTACHED = "操作还没有连接，请重试"
+    /** What a card can do, apart from how it looks. */
+    private val FUNCTION = listOf("needs","actions","presentation","regions","script")
     val RUNTIME = listOf("pending","deadlines","completed","lastEvent","shareDecision")
     private fun missing(): Nothing = throw FeedException("NOT_FOUND","找不到卡片")
     fun needsLogic(doc: JSONObject) = !doc.isNull("script") && doc.optString("script").isNotBlank() || doc.getJSONObject("actions").let { actions ->
@@ -757,66 +799,66 @@ internal class WebCards(
     /** What a button can do. The author's schema, this check and the refusal's wording all read this list. */
     val CAPABILITIES = listOf("script","open-app","open-url","assistant","send")
 
-    private inline fun expect(ok: Boolean, message: String, form: String, part: () -> Any?) {
-      if (!ok) throw FeedException("INVALID_CARD",message,form,part()?.toString()?.take(1200))
+    private inline fun expect(fault: String, ok: Boolean, message: String, form: String, part: () -> Any?) {
+      if (!ok) throw FeedException("INVALID_CARD",message,form,part()?.toString()?.take(1200),fault)
     }
 
     fun validate(doc: JSONObject) {
       fun map(name: String, form: String): JSONObject {
-        expect(doc.opt(name) is JSONObject,"$name 应为对象",form) { JSONObject().put(name,doc.opt(name)) }
+        expect(name,doc.opt(name) is JSONObject,"$name 应为对象",form) { JSONObject().put(name,doc.opt(name)) }
         return doc.getJSONObject(name)
       }
       fun JSONObject.text(name: String) = opt(name) as? String ?: ""
-      expect(doc.opt("format") == "taku-web-1","format 不正确","format is \"taku-web-1\".") { doc.opt("format") }
-      expect(doc.toString().toByteArray().size <= 128*1024,"卡片过大","The whole file is at most 128 KiB.") { null }
-      expect(doc.text("title").isNotBlank() && doc.text("title").length <= 80,"title 缺失或过长","title is a string of 1 to 80 characters.") { doc.opt("title") }
-      expect(doc.text("html").isNotBlank(),"html 缺失","html is a non-empty string.") { doc.opt("html") }
-      expect(doc.opt("unmet") is JSONArray,"unmet 应为数组","unmet is an array of {request,reason}, [] when everything is met.") { doc.opt("unmet") }
+      expect("format",doc.opt("format") == "taku-web-1","format 不正确","format is \"taku-web-1\".") { doc.opt("format") }
+      expect("bytes",doc.toString().toByteArray().size <= 128*1024,"卡片过大","The whole file is at most 128 KiB.") { null }
+      expect("title",doc.text("title").isNotBlank() && doc.text("title").length <= 80,"title 缺失或过长","title is a string of 1 to 80 characters.") { doc.opt("title") }
+      expect("html",doc.text("html").isNotBlank(),"html 缺失","html is a non-empty string.") { doc.opt("html") }
+      expect("unmet",doc.opt("unmet") is JSONArray,"unmet 应为数组","unmet is an array of {request,reason}, [] when everything is met.") { doc.opt("unmet") }
       val initial = map("initial","initial is an object from input name to starting value, {} when there is none.")
       val actions = map("actions","actions is an object from button name to {capability,label,args}, {} when there is none.")
       val needs = map("needs","needs is an object from alias to {source,args}, {} when the card reads no source.")
-      expect(!doc.has("size") || CardSize.entries.any { it.wire == doc.opt("size") },"size 只能是 large、medium 或 small",
+      expect("size",!doc.has("size") || CardSize.entries.any { it.wire == doc.opt("size") },"size 只能是 large、medium 或 small",
         "size is \"large\", \"medium\" or \"small\".") { doc.opt("size") }
       if (doc.has("regions") && !doc.isNull("regions")) {
         val form = "regions maps an element id to {kind:\"widget\",provider:\"package/class\"} or {kind:\"workspace\",workspaceId:\"ID\"}, at most two. Use {} when the request supplies no native ID."
         val regions = map("regions",form)
-        expect(regions.length() <= 2,"原生区域过多",form) { regions }
+        expect("regions",regions.length() <= 2,"原生区域过多",form) { regions }
         regions.keys().forEach { key ->
           val spec = regions.optJSONObject(key) ?: JSONObject()
-          expect(key.matches(Regex("[a-zA-Z][a-zA-Z0-9_-]{0,39}")) && when (spec.text("kind")) {
+          expect("region:$key",key.matches(Regex("[a-zA-Z][a-zA-Z0-9_-]{0,39}")) && when (spec.text("kind")) {
             "widget" -> "/" in spec.text("provider")
             "workspace" -> spec.text("workspaceId").isNotBlank()
             else -> false
           },"无法识别原生区域 $key",form) { JSONObject().put(key,regions.opt(key)) }
         }
       }
-      expect(actions.length() <= 32,"操作过多","At most 32 actions.") { null }
+      expect("actions",actions.length() <= 32,"操作过多","At most 32 actions.") { null }
       actions.keys().forEach { key ->
         val part = { JSONObject().put(key,actions.opt(key)) }
-        expect(actions.opt(key) is JSONObject,"操作 $key 应为对象","An action is {capability,label,args}.",part)
+        expect("action:$key",actions.opt(key) is JSONObject,"操作 $key 应为对象","An action is {capability,label,args}.",part)
         val action = actions.getJSONObject(key)
         val capability = action.text("capability")
-        expect(capability in CAPABILITIES,"操作 $key 的 capability 不受支持","capability is one of ${CAPABILITIES.joinToString()}.",part)
-        expect(action.text("label").length in 1..80,"操作 $key 缺少 label","label is a string of 1 to 80 characters.",part)
+        expect("capability:$key",capability in CAPABILITIES,"操作 $key 的 capability 不受支持","capability is one of ${CAPABILITIES.joinToString()}.",part)
+        expect("label:$key",action.text("label").length in 1..80,"操作 $key 缺少 label","label is a string of 1 to 80 characters.",part)
         val args = action.optJSONObject("args") ?: JSONObject()
-        if (capability == "assistant") expect(args.text("prompt").isNotBlank(),"委托助理需要明确任务","assistant takes args {\"prompt\":\"explicit task\"}.",part)
-        if (capability == "send") expect(runCatching { Intent.ShareText(args.getString("package"),args.getString("text")) }.isSuccess,
+        if (capability == "assistant") expect("prompt",args.text("prompt").isNotBlank(),"委托助理需要明确任务","assistant takes args {\"prompt\":\"explicit task\"}.",part)
+        if (capability == "send") expect("send",runCatching { Intent.ShareText(args.getString("package"),args.getString("text")) }.isSuccess,
           "发送操作缺少应用或文字","send takes args {\"package\":\"${Intent.ShareText.PACKAGE}\",\"text\":\"message\"}.",part)
       }
       val size = CardSize.of(doc)
       val most = when (size) { CardSize.LARGE -> 32; CardSize.MEDIUM -> 1; CardSize.SMALL -> 0 }
       if (hostActions(doc).size > most) throw FeedException("CARD_OVERFLOW","${size.wire} 卡片放不下这些系统操作，请改用更大的尺寸",
-        "A medium card holds one system action and a small card none. Use \"size\":\"large\".",hostActions(doc).toString())
-      expect(needs.length() <= 4,"数据源过多","At most four needs.") { needs }
+        "A medium card holds one system action and a small card none. Use \"size\":\"large\".",hostActions(doc).toString(),"size")
+      expect("needs",needs.length() <= 4,"数据源过多","At most four needs.") { needs }
       needs.keys().forEach { name ->
         val part = { JSONObject().put(name,needs.opt(name)) }
-        expect(name.matches(Regex("[a-zA-Z][a-zA-Z0-9_]{0,39}")),"数据源名称 $name 无效","An alias is letters, digits and _, starts with a letter and has at most 40 characters.",part)
-        expect(!initial.has(name),"$name 同时出现在 needs 和 initial","An alias of needs is not also a key of initial.",part)
-        expect(needs.opt(name) is JSONObject,"数据源 $name 应为对象","A need is {source,args}.",part)
+        expect("alias:$name",name.matches(Regex("[a-zA-Z][a-zA-Z0-9_]{0,39}")),"数据源名称 $name 无效","An alias is letters, digits and _, starts with a letter and has at most 40 characters.",part)
+        expect("alias:$name",!initial.has(name),"$name 同时出现在 needs 和 initial","An alias of needs is not also a key of initial.",part)
+        expect("need:$name",needs.opt(name) is JSONObject,"数据源 $name 应为对象","A need is {source,args}.",part)
         val need = needs.getJSONObject(name)
-        if (need.has("field")) expect(Regex("(/([^~/]|~[01])*)*").matches(need.text("field")),"field 不是有效的 JSON Pointer","field starts with /.",part)
-        expect(need.text("source").isNotBlank(),"数据源 $name 缺少 source","A need is {source,args} with a source ID from the directory.",part)
-        expect(!need.has("snapshot") || need.opt("snapshot") is Boolean,"snapshot 应为 true 或 false","snapshot is true or false.",part)
+        if (need.has("field")) expect("field",Regex("(/([^~/]|~[01])*)*").matches(need.text("field")),"field 不是有效的 JSON Pointer","field starts with /.",part)
+        expect("need:$name",need.text("source").isNotBlank(),"数据源 $name 缺少 source","A need is {source,args} with a source ID from the directory.",part)
+        expect("snapshot",!need.has("snapshot") || need.opt("snapshot") is Boolean,"snapshot 应为 true 或 false","snapshot is true or false.",part)
       }
     }
   }

@@ -995,6 +995,18 @@ Neither new path was needed in those 20, so both were provoked. With components 
 
 **Another author, prepared and not switched.** Muse Ember is chosen with `feed/authors` alone. home.md has the list to paste. The owner stopped the paid runs before it was tried on the emulator, so how its layout fills in while it streams is not measured. The default is unchanged.
 
+### A pressed card that is replaced
+
+Home ended with `LayoutNode should be attached to an owner` when a card was pressed, changed, pressed again and changed again. The page of a pressed card holds the focus, and Compose went on placing its node after the card was gone. The card that is replaced now gives up the focus first (4cb857c2, found while building the parts route). `homeOutlivesPressedCardsThatAreReplaced` in WebAdmissionTest presses and replaces a card four times. After such a crash Android also forgets which app is Home, so the Home key asks when another launcher is installed.
+
+### After the sixth review
+
+Range a32fe4de..55510e1e.
+
+1. **Applied now means a visible change.** The renderer draws the old and the new file and Home compares the two pictures. This replaces the list of boxes, font sizes and two colours (`layout`), which saw neither a gradient nor a missing photo. An edit whose picture is the same ends as `unchanged`, in the receipt and in what voice is told. If only the function changed, the card is kept and the reason says so. When the author says in `unmet` what cannot be done and the picture is the same, the job ends there instead of asking again. The comparison runs only on edits. Its limits: a change that shows only after a press, or only with other readings, counts as not visible, and a card that draws the time or random numbers can count as changed.
+2. **Weather for the wrong place.** Coordinates came from the author's memory. `weather.current` now takes the name as the request says it and the same place in English to search for. The source looks the place up, accepts only a result whose own name and region account for the name that was asked for, and returns the place it found, which is what the card shows. Without such a result there is no reading. This replaces the `resourceId` argument described above. Cards stored with coordinates are still read, but changing one needs the name. The phone's own position stays refused. No model has filled in the two arguments yet. Names a schema gives fields and codes for display are not sent to the author, and that args takes nothing else is said once instead of with each source, so the author's prompt is no longer than before.
+3. **A fault has a name.** Each refusal by the gate and by Home carries `fault`. "The same thing twice" compares those names, which replaces cutting the message at the colon. Components stay one fault, whatever is wrong with them.
+
 ### Cards made of parts
 
 Branch `feat/decision-cards`, 22 December 2026. **No result on unseen requests exists for this version.** An earlier prototype outside the repo was right on 12 of 36 requests it had not seen, 15 of 36 with HTML for those it sent back, against 19 of 36 for HTML alone. Those 36 have been looked at since, so they can no longer show whether the version here is better. That report advised keeping calculations on HTML. They are on here for the owner to try, not because a test supports it.

@@ -41,10 +41,11 @@ class WebCardsTest {
     repo = FeedRepository(context,emptyList(),reviewDocument = {
       if (it.has("read")) return@FeedRepository page(it.getString("read"))
       if (it.optString("script") == "broken") throw FeedException("INVALID_CARD","操作没有连接")
-      if (it.optString("html").startsWith("part ")) throw FeedException("INVALID_CARD","组件 a/b："+it.getString("html").split(" ")[1])
-      if (it.optString("html").startsWith("bad")) throw FeedException("INVALID_CARD","内容超出卡片宽度")
+      if (it.optString("html").startsWith("part ")) throw FeedException("INVALID_CARD","组件 a/b："+it.getString("html").split(" ")[1],fault="component")
+      if (it.optString("html").startsWith("bad")) throw FeedException("INVALID_CARD","内容超出卡片宽度",fault="width")
       if (it.optString("html") == "tall" && it.optString("size") == "medium") throw FeedException("CARD_OVERFLOW","内容超出 medium 卡片高度")
-      JSONObject().put("layout",it.getString("css")).put("targets",JSONArray()).put("reused",it.has("reuseTargets"))
+      if (it.optBoolean("look")) return@FeedRepository JSONObject().put("picture",it.optString("css")+it.getString("html").replace(Regex("<img[^>]*>"),"")+it.optString("script").contains("draws"))
+      JSONObject().put("text",it.getString("html")).put("targets",JSONArray()).put("reused",it.has("reuseTargets"))
     },loadSources = { sources })
     web = repo.web
     mode(true)
@@ -61,18 +62,6 @@ class WebCardsTest {
 
   private fun mode(enabled: Boolean) = web.call("feed/webMode",JSONObject().put("enabled",enabled))
   @After fun end() { store.close() }
-
-  @Test fun theAuthorsReadTheTypesOfAValueAndNotItsDisplay() {
-    sources = JSONArray().put(JSONObject("""{"id":"w","title":"天气","modes":["live"],"examples":[{}],"display":{"main":["/title"]},"argsSchema":{"type":"object","properties":{},"additionalProperties":false},
-      "valueSchema":{"type":"object","properties":{"title":{"type":"string","description":"Kept"},"t":{"type":"number","title":"气温","description":"shown"},
-      "code":{"type":"integer","oneOf":[{"const":1,"title":"晴"}]},"days":{"type":"array","items":{"type":"object","properties":{"h":{"type":"number","title":"最高"}}},"prefixItems":[{"title":"今天"}]}}}}"""))
-    val value = JSONObject(web.sources()).also { assertEquals(setOf("id","title","argsSchema","valueSchema","examples"),it.keys().asSequence().toSet()) }.getJSONObject("valueSchema")
-    val at = { path: String -> path.split("/").fold(value) { o,k -> o.getJSONObject(k) }.keys().asSequence().toSet() }
-    assertEquals(setOf("title","t","code","days"),at("properties"))
-    assertEquals("a value may be called title",setOf("type","description"),at("properties/title"))
-    for (path in listOf("properties/t","properties/code","properties/days/items/properties/h")) assertEquals(path,setOf("type"),at(path))
-    assertEquals(setOf("type","items"),at("properties/days"))
-  }
 
   /** Sample data answers any argument. The source on the phone does not, so its schema decides here, for every kind of field it can publish. */
   @Test fun argumentsTheSourceWouldRefuseAreRefusedWithWhatItAccepts() {
@@ -94,6 +83,18 @@ class WebCardsTest {
     }
     assertEquals("数据源 place 的参数不对：args",refusal("place","25,121")?.message)
     assertTrue(refusal("none",JSONObject().put("at","x"))!!.expected!!.contains("no arguments"))
+  }
+
+  /** Names for display are Home's to use. They would only make every prompt longer. */
+  @Test fun anAuthorIsNotSentWhatIsOnlyForDisplay() {
+    sources = JSONArray().put(JSONObject("""{"id":"music","title":"Music","label":"Shown","provider":"P","examples":[1,2],
+      "argsSchema":{"type":"object","properties":{},"required":[],"additionalProperties":false},
+      "valueSchema":{"type":"object","title":"正在播放","properties":{"title":{"type":"string","description":"As found"},"name":{"type":"string","title":"歌名","description":"for parts"},
+        "list":{"type":"array","items":{"type":"object","properties":{"state":{"type":"number","title":"状态","oneOf":[{"const":3,"title":"播放中"}]}}},"prefixItems":[{"title":"第一"}]}},"required":["title"]}}"""))
+    val said = JSONObject(web.sources().lines().last())
+    assertEquals(setOf("id","title","argsSchema","valueSchema","examples"),said.keys().asSequence().toSet())
+    assertEquals("""{"type":"object","properties":{"title":{"type":"string","description":"As found"},"name":{"type":"string"},"list":{"type":"array","items":{"type":"object","properties":{"state":{"type":"number"}}}}},"required":["title"]}""".let { JSONObject(it).toString() },said.getJSONObject("valueSchema").toString())
+    for (word in listOf("歌名","for parts","播放中","第一","正在播放","Shown","additionalProperties")) assertFalse(word,web.sources().contains(word))
   }
 
   /** The two roles have the same last resort. */
@@ -361,6 +362,39 @@ class WebCardsTest {
     assertEquals(12345,row.getJSONObject("deadlines").getInt("finish"))
     assertEquals(attached.getString("script"),row.getJSONObject("card").getString("script"))
     assertFalse(web.canReuseBehavior(row,update.put("needs",JSONObject().put("n",true))))
+  }
+
+  /** Applied is said only of a change that can be seen. What a card does may change without one. */
+  @Test fun aReceiptSaysAppliedOnlyWhenTheCardLooksDifferent() = runTest {
+    val first = web.call("feed/write",JSONObject().put("card",JSONObject(doc).put("script",JSONObject(logic).getString("script"))))
+    val id = first.getString("id")
+    fun now() = web.get(id)!!.getString("revision")
+    suspend fun edit(file: JSONObject, behavior: String = logic): Pair<JSONObject,Int> {
+      var calls = 0
+      WebAuthor(web,{ CardModel { _,_ -> calls++; file.toString() } },{ listOf(CardModel { _,_ -> behavior }) },backgroundScope) { _,_ -> }.request("edit",id,null)
+      testScheduler.runCurrent()
+      web.record(id,now(),"status",JSONObject().put("phase","ready").put("message","可用"))
+      return web.call("feed/get",JSONObject().put("id",id)).getJSONObject("request") to calls
+    }
+    val gradient = JSONObject(doc).put("css","main{background:linear-gradient(red,blue)}")
+    assertEquals("applied",edit(gradient).first.getString("status"))
+    // A photo from the network is never loaded. Saying so ends the job, and the card stays as it is.
+    val before = now()
+    val photo = JSONObject(gradient.toString()).put("html","<img src=x><button name=add>Add</button>").put("unmet",JSONArray("""[{"request":"星空照片","reason":"没有图片"}]"""))
+    val (receipt,calls) = edit(photo)
+    assertEquals("unchanged",receipt.getString("status"))
+    assertTrue(receipt.getString("reason").contains("星空照片"))
+    assertEquals(1,calls)
+    assertEquals(before,now())
+    // Another action behind the same picture.
+    val action = JSONObject(gradient.toString()).put("actions",JSONObject("""{"add":{"label":"Add","capability":"script","args":{"by":2}}}"""))
+    val other = edit(action).first
+    assertEquals("unchanged",other.getString("status"))
+    assertTrue(other.getString("reason"),other.getString("reason").startsWith("卡片的功能已更改，外观没有变化"))
+    assertNotEquals(before,now())
+    // What the new behavior draws counts too, though the layout alone looked the same.
+    val drawn = edit(JSONObject(action.toString()).put("actions",JSONObject(doc).getJSONObject("actions")),"""{"script":"export default function attach(taku){taku.actions.on('add',()=>{}) /* draws */}","unmet":[]}""").first
+    assertEquals("applied",drawn.getString("status"))
   }
 
   @Test fun fallbackInvalidatesInFlightWorkEvenAfterReenable() = runTest {

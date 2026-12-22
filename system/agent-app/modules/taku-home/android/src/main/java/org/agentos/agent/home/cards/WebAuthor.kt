@@ -270,13 +270,13 @@ internal class WebAuthor(
           val generated = android.os.SystemClock.elapsedRealtime()
           val reading = try { runInterruptible { read(raw) } } catch (error: org.json.JSONException) {
             throw FeedException("INVALID_CARD","回复不是有效的 JSON 对象",if (model.streams) FORM
-              else "Return exactly one complete JSON object and nothing else.",raw.takeLast(300))
+              else "Return exactly one complete JSON object and nothing else.",raw.takeLast(300),"form")
           }
           file = reading
           val layout = reading.doc
           if (!model.streams) draft?.show(layout)
           if (!layout.isNull("script")) throw FeedException("INVALID_CARD","布局不能包含行为脚本",
-            "The layout has no script field. Behavior is written later: declare its actions with capability script.",layout.optString("script").take(600))
+            "The layout has no script field. Behavior is written later: declare its actions with capability script.",layout.optString("script").take(600),"layout-script")
           suspend fun review() = runInterruptible {
             web.call("feed/review",mutation(layout),create=old==null,author=receipt,origin=origin)
           }
@@ -301,9 +301,13 @@ internal class WebAuthor(
         catch (error: Exception) {
           currentCoroutineContext().ensureActive()
           val failure = error as? FeedException ?: if (error is java.io.IOException) unreachable()
-            else FeedException("INVALID_CARD","布局文件格式有误，请检查字段与控件")
+            else FeedException("INVALID_CARD","布局文件格式有误，请检查字段与控件",fault="form")
           if (failure.code !in setOf("INVALID_CARD","NO_CHANGE",UNREACHABLE)) throw failure
-          stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
+          // The author said what cannot be done and changed nothing. Asking again does not make it possible.
+          val missing = file?.doc?.optJSONArray("unmet")
+          if (failure.code == "NO_CHANGE" && missing != null && missing.length() > 0)
+            throw FeedException("NO_CHANGE","卡片没有变化。未能满足：$missing")
+          stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message).put("rejectionFault",failure.fault)
           // A failed connection says nothing about the file.
           if (error !is java.io.IOException) history.reject(failure,file,stats.has("dropped"))
           last = failure
@@ -345,7 +349,11 @@ internal class WebAuthor(
       attach(doc) {
         web.call("feed/write",JSONObject().put("id",id).put("base",revision)
           .put("script",doc.getString("script")).put("unmet",doc.getJSONArray("unmet")),author=receipt,origin=origin)
-          .also { result.put("behaviorMs",it.opt("behaviorMs")) }
+          .also { attached ->
+            result.put("behaviorMs",attached.opt("behaviorMs"))
+            val changed = (result.optJSONArray("changed") ?: JSONArray()).let { all -> List(all.length()) { all.getString(it) } } - "look"
+            result.put("changed",JSONArray(changed + listOfNotNull("look".takeIf { attached.opt("look") == true })))
+          }
       }
       submitted()
     }
@@ -381,7 +389,7 @@ internal class WebAuthor(
           currentCoroutineContext().ensureActive()
           val failure = error as? FeedException ?: unreachable()
           if (failure.code !in REFUSED+UNREACHABLE) throw failure
-          stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
+          stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message).put("rejectionFault",failure.fault)
           if (error is FeedException) problems += "Rejection ${problems.size+1}: "+said(failure)
           last = failure
           null
@@ -431,16 +439,16 @@ internal class WebAuthor(
     private var file: Reading? = null
     /** The latest file that still had everything its predecessors had. */
     private var whole: Reading? = null
-    /** What the latest file was refused for. The gate names it before the colon and says what is wrong with it after. */
-    private var part: String? = null
+    /** What the latest file was refused for. */
+    private var fault: String? = null
     private var stuck = false
 
     fun reject(failure: FeedException, rejected: Reading?, dropped: Boolean) {
       problems += "Rejection ${problems.size+1}: "+said(failure)
       // Leaving something out is refused for what is missing, which is not a part to do without.
-      val before = part
-      part = failure.message?.substringBefore('：')?.takeIf { rejected != null && !dropped }
-      stuck = part != null && part == before
+      val before = fault
+      fault = failure.fault?.takeIf { rejected != null && !dropped }
+      stuck = fault != null && fault == before
       if (stuck) { file = null; whole = null }
       else if (rejected != null) {
         file = rejected
@@ -451,7 +459,7 @@ internal class WebAuthor(
     fun evidence(): String = if (problems.isEmpty()) "" else "\n\nThe admission check rejected the earlier files for this request.\n" +
       problems.joinToString("\n") + "\n\n" + (file?.let {
         "Correct the latest rejected file and return the complete "+(if (streams) "file in the same form" else "JSON object")+". Do not reintroduce an earlier error, and keep every control, source and action. Latest rejected file: "+(if (streams) written(it.doc) else plain(it.doc.toString()))
-      } ?: ((if (stuck) "Two files in a row were refused over the same thing: $part. Leave the approach that led to it. Write the card anew from the request, in another way the rules allow. " else "")+
+      } ?: ((if (stuck) "The last two files were refused over the same thing. Leave the approach that led to it. Write the card anew from the request, in another way the rules allow. " else "")+
         if (streams) "Return the complete file." else "Return the complete JSON object."))
 
     /** What [next] no longer has although the file it corrects did, unless it says so in unmet. */

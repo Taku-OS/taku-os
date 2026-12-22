@@ -608,6 +608,9 @@ work in progress (owner's decision of 2026-12-22).
   that drops a control, source or action without an `unmet` entry is refused too. In the last round
   it is admitted and Home adds the `unmet` entry. When two files in a row are refused over the same thing, the next one
   is written anew from the request, without the refused file and without having to keep what it had.
+- A receipt says `applied` for an edit only when the card looks different, by every pixel the renderer draws of the old and
+  the new file with the same readings and saved values, or was moved. Otherwise it says `unchanged` and why.
+- A refusal carries `fault`, a fixed name for what it is about. Messages are for reading and are never taken apart.
 - Sample data answers any argument, so admission checks each need's `args` against the `argsSchema` its source publishes.
   A source cannot be published with a text argument that lacks a pattern or a description.
 - The place of a card that was not admitted never shows the request. While a job runs it says so, with the aurora
