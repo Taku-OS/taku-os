@@ -458,7 +458,8 @@ final class MemoryValidityTests {
                     "only the selected session is suppressed");
         test.check(!store.suppressed("board").toString().contains("studio"),"no free-form state in the rule");
         rows.getJSONObject(0).put("state","12月23日 9:00");
-        store.saveBoard(store.now()+1,new JSONObject().put("active",rows).put("done",new JSONArray()));
+        // A future snapshot could overtake the next board between its write and delete.
+        store.saveBoard(store.now(),new JSONObject().put("active",rows).put("done",new JSONArray()));
         test.check(Privacy.suppressBoard(new JSONObject().put("active",rows),store.suppressed("board"))
                 .getJSONArray("active").length()==2,"normalized clock survives a board rewrite");
 
