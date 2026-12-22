@@ -74,6 +74,30 @@ class WebAdmissionTest {
     throw AssertionError("Home does not show the card")
   }
 
+  /** Two files are compared by the pixels the renderer draws of them. */
+  @Test fun onlyAVisibleEditIsAChange() {
+    val html = "<h2>星空</h2><p>今晚</p>"
+    fun card(css: String, body: String = html) = doc(body).put("size","medium").put("css",css)
+    val moving = "h2{animation:turn 1s infinite}@keyframes turn{from{color:red}to{color:blue}}"
+    val made = call("write",args(card(moving))).getJSONObject("result")
+    val id = made.getString("id")
+    var base = made.getString("revision")
+    fun edit(card: JSONObject) = call("write",args(card).put("id",id).put("base",base))
+    try {
+      for ((css,body) in listOf("$moving .none{color:red}" to html,"$moving main{background-image:url(https://example.invalid/stars.jpg)}" to html,moving to "<h2>星空</h2><p title=x>今晚</p>")) {
+        val same = edit(card(css,body))
+        assertFalse(same.toString(),same.getBoolean("ok"))
+        assertEquals("NO_CHANGE",same.getString("code"))
+      }
+      for (css in listOf("$moving main{background-image:linear-gradient(#001,#336)}","$moving main{background-image:linear-gradient(#001,#337)}","$moving main{background-image:linear-gradient(#001,#337);border-radius:9px}")) {
+        val next = edit(card(css))
+        assertTrue(next.toString(),next.getBoolean("ok"))
+        assertTrue(next.toString(),next.getJSONObject("result").getJSONArray("changed").toString().contains("look"))
+        base = next.getJSONObject("result").getString("revision")
+      }
+    } finally { call("remove",JSONObject().put("id",id)) }
+  }
+
   /** The page of a pressed card holds the focus. Home used to end when such a card was replaced, pressed and replaced again. */
   @Test fun homeOutlivesPressedCardsThatAreReplaced() {
     fun card(n: Int) = doc("<label style='display:block;height:${if (n % 2 == 0) 240 else 300}px'><input type=checkbox name=a>$n</label>").put("title","Pressed").put("size","large")

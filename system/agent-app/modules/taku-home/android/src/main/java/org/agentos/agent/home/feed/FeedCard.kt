@@ -5,7 +5,8 @@ import org.json.JSONObject
 
 /** Thrown for any contract violation; [code] is returned verbatim to Agent callers. */
 /** [expected] is the form that would be accepted and [fragment] the part refused, for a writer to correct. */
-class FeedException(val code: String, message: String, val expected: String? = null, val fragment: String? = null) : Exception(message)
+/** [fault] names what a web card was refused for, so two refusals can be compared. The message is for reading. */
+class FeedException(val code: String, message: String, val expected: String? = null, val fragment: String? = null, val fault: String? = null) : Exception(message)
 
 /** Columns of the six in a feed row. */
 enum class CardSpan(val columns: Int) { FULL(6), HALF(3), THIRD(2) }

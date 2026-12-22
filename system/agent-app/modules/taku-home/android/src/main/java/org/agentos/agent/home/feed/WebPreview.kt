@@ -80,10 +80,10 @@ internal object WebPreview {
       android.util.Log.i("TakuLiveCards","preview bindMs="+(connection.connected-started)+
         " renderMs="+(SystemClock.elapsedRealtime()-connection.connected)+" behaviorMs="+report.optDouble("behaviorMs",0.0))
       if (!report.getBoolean("ok")) throw FeedException(if (report.optBoolean("overflow")) "CARD_OVERFLOW" else "INVALID_CARD",report.getString("reason"),
-        report.optString("expected"),report.optString("fragment"))
+        report.optString("expected"),report.optString("fragment"),report.optString("fault").ifEmpty { null })
       return report
     } catch (failure: FeedException) { throw failure }
-    catch (_: Exception) { throw FeedException("INVALID_CARD","预览未通过，已保留之前的卡片") }
+    catch (_: Exception) { throw FeedException("INVALID_CARD","预览未通过，已保留之前的卡片",fault="preview") }
     finally {
       runCatching { connection.channel?.send(Message.obtain().apply { what = CLOSE; replyTo = sink }) }
       context.unbindService(connection)

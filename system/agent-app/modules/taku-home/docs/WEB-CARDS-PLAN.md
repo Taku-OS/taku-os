@@ -999,6 +999,14 @@ Neither new path was needed in those 20, so both were provoked. With components 
 
 Home ended with `LayoutNode should be attached to an owner` when a card was pressed, changed, pressed again and changed again. The page of a pressed card holds the focus, and Compose went on placing its node after the card was gone. The card that is replaced now gives up the focus first (4cb857c2, found while building the parts route). `homeOutlivesPressedCardsThatAreReplaced` in WebAdmissionTest presses and replaces a card four times. After such a crash Android also forgets which app is Home, so the Home key asks when another launcher is installed.
 
+### After the sixth review
+
+Range a32fe4de..55510e1e.
+
+1. **Applied now means a visible change.** The renderer draws the old and the new file and Home compares the two pictures. This replaces the list of boxes, font sizes and two colours (`layout`), which saw neither a gradient nor a missing photo. An edit whose picture is the same ends as `unchanged`, in the receipt and in what voice is told. If only the function changed, the card is kept and the reason says so. When the author says in `unmet` what cannot be done and the picture is the same, the job ends there instead of asking again. The comparison runs only on edits. Its limits: a change that shows only after a press, or only with other readings, counts as not visible, and a card that draws the time or random numbers can count as changed.
+2. **Weather for the wrong place.** Taken over from feat/decision-cards once it is there.
+3. **A fault has a name.** Each refusal by the gate and by Home carries `fault`. "The same thing twice" compares those names, which replaces cutting the message at the colon. Components stay one fault, whatever is wrong with them.
+
 ### Stage C · report only
 
 - Rail and pinning: Home has no rail. Ten components that pass are pills and would become usable with one. Pinning needs every card to name its pill, which HTML cards cannot do.
