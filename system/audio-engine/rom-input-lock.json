@@ -131,7 +131,7 @@
   "assets": [
     {
       "path": "system/audio-engine/prebuilt/TakuAudioEngine.apk",
-      "sha256": "0618042817bf9bf561c663e7516022b951079a7c1f141bde497d93f2a730501e",
+      "sha256": "03df454785fc837b959f14933b7e4273f5d50409dddecdb64fe34a37f8dc33ae",
       "bytes": 34945082
     },
     {
@@ -2106,7 +2106,7 @@
     }
   ],
   "apkEntries": {
-    "AndroidManifest.xml": "98b8241e2026ecc21167d66878b817a77c67132c8dffa8c20aade4eb91114c96",
+    "AndroidManifest.xml": "c1d200c52999a4992d56a15f17d53c6004701b55355b0ab2b755b14bebf1fca3",
     "res/drawable/audio_dropdown.xml": "e264f67600326bfd7e95fbfd0f975fe9436d2aa00bf86391b59610b8e7ffcf9f",
     "res/drawable/taku_audio_icon.xml": "8b6ee68da0f5d66b3009eabb48b757ed6225f7722a047fb2a66fd55657786419",
     "res/drawable/taku_brand_mark.xml": "7c8f32d7719ad6076394e72df96cdd4e489c7dc83bd56f3197e4b8059f8896a8",
