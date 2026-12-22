@@ -2,7 +2,7 @@
 package org.agentos.shopping;
 
 import android.app.Activity;
-import android.content.ComponentName;
+import android.net.Uri;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
@@ -120,7 +120,8 @@ public final class MainActivity extends Activity {
             ui.reminders.setValue(switch (reminderState) {
                 case "ready" -> "Allowed";
                 case "connecting" -> "Connecting…";
-                case "pending_approval" -> "Pending approval";
+                case "quiet_hours" -> "Quiet hours";
+                case "cooldown" -> "Cooling down";
                 case "not_authorized" -> "Not allowed";
                 case "notifications_disabled", "channel_disabled" -> "Notifications off";
                 default -> "Unavailable";
@@ -193,9 +194,8 @@ public final class MainActivity extends Activity {
 
     private void reminderSettings() {
         try {
-            startActivity(new Intent().setComponent(new ComponentName("org.agentos.proactivity",
-                "org.agentos.proactivity.ProactivityActivity")).putExtra("observerId", ReminderConnection.ID));
-        } catch (RuntimeException unavailable) { toast("Install the Taku Proactivity component first."); }
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("taku-agent://proactive-events?source=" + ReminderConnection.SOURCE)));
+        } catch (RuntimeException unavailable) { toast("Install or update Taku Agent and the system Assistant."); }
     }
 
     private void aiSettings() {

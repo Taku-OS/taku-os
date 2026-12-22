@@ -64,18 +64,6 @@ public class IslandPublisher {
 }''',
 'org/agentos/shopping/MainActivity.java':'''package org.agentos.shopping; class MainActivity {}''',
 'org/agentos/shopping/ReminderConnection.java':'''package org.agentos.shopping; class ReminderConnection {String stateCode="ready";static final String CONSENT_SUMMARY="LIVE image + camera video · Cloud AI";}''',
-'org/agentos/proactivity/api/ProactivityClient.java':'''package org.agentos.proactivity.api;
-import android.content.Context;import org.json.JSONObject;import java.util.*;
-public class ProactivityClient implements AutoCloseable {
- public interface Listener {void onConnected();void onMessage(JSONObject message);default void onDisconnected(){}}
- public record Request(String id,String operation,JSONObject arguments){}
- public static boolean autoConnect=true;public static final List<ProactivityClient> clients=new ArrayList<>();
- public final List<Request> requests=new ArrayList<>();public final Listener listener;public boolean closed;
- public ProactivityClient(Context context,Listener listener){this.listener=listener;clients.add(this);}
- public void connect(){if(autoConnect)listener.onConnected();}
- public String request(String operation,JSONObject arguments){String id="request-"+(requests.size()+1);requests.add(new Request(id,operation,arguments));return id;}
- public void close(){closed=true;}
-}''',
 }
 # Compile the service's actual failure transitions against the same notification fake.
 service=(sources/'ShoppingObserverService.java').read_text()
@@ -482,65 +470,15 @@ main_test=main_test.replace('// SERVICE_METHODS','\n'.join(service_method(sig) f
     'executeCommand(', 'reply(', 'liveFrameFailureText(')))
 main_test=main_test.replace('// SELECTION_PHASE',next(line for line in service.splitlines()
     if 'private static final String CHECKING_SELECTION' in line))
-pixel_test=r'''package org.agentos.shopping;
-import android.content.Context;import android.os.SystemClock;import java.util.*;import org.json.*;import org.agentos.proactivity.api.ProactivityClient;
-public final class PixelProgressHostTest {
- static int checks;static final String TOKEN="A".repeat(43),ID="00112233-4455-6677-8899-aabbccddeeff";
- static final PixelProgressHost.Factory factory=new PixelProgressHost.Factory();
- static void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
- static void invalid(JSONObject receipt){boolean invalid=false;try{factory.session(receipt);}catch(IllegalArgumentException expected){invalid=true;}check(invalid,"invalid or partial session rejected");}
- static JSONObject receipt(){return new JSONObject().put("presentationToken",TOKEN).put("presentationId",ID).put("presentationExpiresAt",100000L);}
- static JSONObject event(String type,String id,long revision,String action){return new JSONObject().put("ok",true).put("type",type).put("result",new JSONObject().put("presentationId",id).put("revision",revision).put("actionId",action));}
- static final class Listener implements LiveFrameProgressHost.Listener {final List<String> actions=new ArrayList<>(),events=new ArrayList<>();public void action(String id){actions.add(id);}public void event(String type){events.add(type);}}
- static ProactivityClient client(){return ProactivityClient.clients.get(ProactivityClient.clients.size()-1);}
- static LiveFrameProgressHost.Card card(boolean working){return new LiveFrameProgressHost.Card("Matching…","Matching…","Checking the presenter's top.",working,List.of(new LiveFrameProgressHost.Action("cancel","Cancel",true)));}
- public static void main(String[] ignored){
-  check(factory.session(new JSONObject())==null,"missing optional lease remains normal notification");
-  invalid(new JSONObject().put("presentationToken",TOKEN));invalid(receipt().put("presentationId","bad"));invalid(receipt().put("presentationToken","bad"));
-  invalid(new JSONObject().put("presentationExpiresAt",100000L));invalid(new JSONObject().put("presentationToken",TOKEN).put("presentationId",ID));
-  invalid(receipt().put("presentationExpiresAt",999L));invalid(receipt().put("presentationExpiresAt","100000"));
-  LiveFrameProgressHost.Session session=factory.session(receipt());check(!session.toString().contains(TOKEN)&&!session.toString().contains(ID),"opaque session string contains no capability");
-  Listener listener=new Listener();LiveFrameProgressHost host=factory.create(new Context(),session,listener);ProactivityClient client=client();
-  host.show(card(true));JSONObject wire=client.requests.get(0).arguments();
-  check(client.requests.size()==1&&client.requests.get(0).operation().equals("present_action")&&wire.size()==6&&wire.optLong("revision",0)==1&&wire.optString("status").equals("working"),"working presentation uses exact existing raw IPC shape");
-  check(wire.optString("presentationToken").equals(TOKEN)&&wire.optString("title").equals("Matching…")&&((JSONArray)wire.opt("actions")).size()==1,"actual received lease and original text/actions are forwarded");
-  host.show(card(true));check(client.requests.size()==1,"identical updates do not allocate revisions");
-  client.listener.onMessage(event("presentation_action","wrong",1,"cancel"));client.listener.onMessage(event("presentation_action",ID,2,"cancel"));client.listener.onMessage(event("presentation_action",ID,1,"start"));
-  check(listener.actions.isEmpty(),"wrong session/revision/unoffered action cannot execute");
-  client.listener.onMessage(event("presentation_action",ID,1,"cancel"));client.listener.onMessage(event("presentation_action",ID,1,"cancel"));
-  check(listener.actions.equals(List.of("cancel")),"authenticated current action is one-use");
-  host.show(card(false));wire=client.requests.get(1).arguments();check(wire.size()==5&&!wire.has("status")&&wire.optLong("revision",0)==2,"needs_action preserves legacy five-field protocol");
-  client.listener.onMessage(event("presentation_action",ID,1,"cancel"));check(listener.actions.size()==1,"superseded revision cannot execute newer card");
-  client.listener.onMessage(new JSONObject().put("type","present_action").put("requestId","unrelated").put("ok",false));check(listener.events.isEmpty(),"unrelated failure receipt is ignored");
-  client.listener.onMessage(new JSONObject().put("type","present_action").put("requestId",client.requests.get(1).id()).put("ok",false));check(listener.events.equals(List.of("presentation_error")),"matching rejection reaches cancellation path");
-  host.close();check(client.closed&&client.requests.size()==3&&client.requests.get(2).operation().equals("dismiss_action_presentation")&&client.requests.get(2).arguments().optLong("revision",0)==2,"close dismisses only its own latest revision");
-  host.close();client.listener.onMessage(event("presentation_action",ID,2,"cancel"));check(client.requests.size()==3&&listener.actions.size()==1,"close is idempotent and fences queued events");
-  Listener nextListener=new Listener();LiveFrameProgressHost next=factory.create(new Context(),session,nextListener);ProactivityClient nextClient=client();next.show(card(true));
-  check(nextClient.requests.get(0).arguments().optLong("revision",0)==3,"same session shares revision across progress/failure/retry handoff");
-  next.show(new LiveFrameProgressHost.Card("Select an outfit","Select an outfit","Choose an outfit",false,List.of(new LiveFrameProgressHost.Action("select","Select outfit",true),new LiveFrameProgressHost.Action("retry","Try again",false),new LiveFrameProgressHost.Action("close","Close",false))));
-  check(((JSONArray)nextClient.requests.get(1).arguments().opt("actions")).size()==2,"legacy selection preserves original two-button layout");
-  next.close();
-  ProactivityClient.autoConnect=false;Listener queuedListener=new Listener();LiveFrameProgressHost queued=factory.create(new Context(),factory.session(receipt()),queuedListener);ProactivityClient queuedClient=client();
-  queued.show(card(true));queued.show(card(false));check(queuedClient.requests.isEmpty(),"unconnected transport never submits work");queuedClient.listener.onConnected();
-  check(queuedClient.requests.size()==1&&!queuedClient.requests.get(0).arguments().has("status"),"connect sends only latest pending presentation");
-  SystemClock.now=100001;queued.show(card(true));check(queuedClient.requests.size()==1&&queuedListener.events.contains("presentation_error"),"expired lease cannot publish or mint a replacement");queued.close();
-  System.out.println("Pixel raw presentation protocol checks: "+checks);
- }
-}'''
-
 if __name__ == '__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('--pixel-adapter',type=Path)
     args=parser.parse_args()
     home=os.environ.get('JAVA_HOME');javac=str(Path(home)/'bin/javac') if home else 'javac';java=str(Path(home)/'bin/java') if home else 'java'
     with tempfile.TemporaryDirectory(prefix='taku-live-progress-') as temporary:
         target=Path(temporary);files=[]
         stubs['org/agentos/shopping/LiveFrameProgressTest.java']=main_test
-        if args.pixel_adapter:stubs['org/agentos/shopping/PixelProgressHostTest.java']=pixel_test
         for name,source in stubs.items():
             path=target/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(source);files.append(str(path))
         files.extend(map(str,progress_sources))
-        if args.pixel_adapter:files.append(str(args.pixel_adapter.resolve(strict=True)))
         subprocess.run([javac,'--release','17','-encoding','UTF-8','-d',temporary,*files],check=True)
         subprocess.run([java,'-cp',temporary,'org.agentos.shopping.LiveFrameProgressTest'],check=True,timeout=15)
-        if args.pixel_adapter:subprocess.run([java,'-cp',temporary,'org.agentos.shopping.PixelProgressHostTest'],check=True,timeout=15)

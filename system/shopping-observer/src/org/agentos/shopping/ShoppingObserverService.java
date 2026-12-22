@@ -36,12 +36,6 @@ public final class ShoppingObserverService extends AccessibilityService {
     public static boolean connected() { return instance != null && !instance.destroyed; }
     public static String status() { return displayStatus; }
 
-    /** Used on the main thread by the compatibility client for hosts without setup-only registration. */
-    public static boolean hasReminderPeer() {
-        ShoppingObserverService service = instance;
-        return service != null && (service.reminders != null || service.acceptedReminder != null);
-    }
-
     static Bundle command(String method, Bundle args) {
         ShoppingObserverService service = instance;
         if (service == null || service.destroyed) return reply(false, "service_not_connected");
@@ -401,7 +395,6 @@ public final class ShoppingObserverService extends AccessibilityService {
                 phase="needs_progress_notifications";displayStatus="Enable Live Try-On notifications first";return;
             }
             phase = "watching"; displayStatus = page.hostName() + (page.hasProduct() ? " · Viewing a product" : " · No readable product title");
-            if (ObservationHistory.suppressed(this)) return;
             if (!page.hasProduct() && ObservationHistory.visionCoolingDown(this)) return;
             if (page.hasProduct()) {
                 if (!classification) {
@@ -673,7 +666,7 @@ public final class ShoppingObserverService extends AccessibilityService {
                 if (type.equals("published")) {
                     if (!refreshDisplayedOffer(offer)) { withdraw(); return; }
                     if (policy.published(offer, now())) {
-                        ObservationHistory.published(ShoppingObserverService.this); published++; phase = "suggesting";
+                        published++; phase = "suggesting";
                         displayStatus = policy.classificationResult() == ProductTypeAnswer.Result.UNKNOWN
                             ? "Product type is uncertain. An outfit suggestion is shown." : "Clothing detected. A try-on suggestion is shown.";
                     }
@@ -1532,7 +1525,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         LivePage page = policy.currentPage();
         out.println("live=" + (page != null) + " hasProduct=" + (page != null && page.hasProduct()) + " generation=" + policy.generation());
         out.println("verifiedLiveWindowId=" + lastVerifiedLiveWindowId + " verifiedLiveWindowRemoved=" + verifiedLiveWindowRemoved);
-        out.println("historySuppressed=" + (page != null && ObservationHistory.suppressed(this)));
+        out.println("reminderState=" + (reminders == null ? "not_connected" : reminders.stateCode));
         out.println("reads=" + reads + " captures=" + captures + " visionRequests=" + visionRequests + " referenceCaptures=" + referenceCaptures);
         out.println("classificationRequests=" + classificationRequests + " classificationCacheHits=" + classificationCacheHits
             + " classificationStatus=" + classificationStatus + " modelCallActive=" + MODEL_CALL_ACTIVE.get());
