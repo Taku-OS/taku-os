@@ -261,7 +261,8 @@ fun FeedCardItem(card: FeedCard, controller: HomeController, backdrop: Backdrop?
       controller.openMenu(card.id)
     },
     live = live, attention = Attention.on(live, focused = controller.shaping.focus == card.id),
-    solid = web && card.json.optJSONObject("document")?.has("size") != false,
+    solid = web && card.json.optJSONObject("document")?.has("size") == true,
+    absence = if (web && !card.json.has("document")) org.agentos.agent.home.ui.cards.CardStatus.absence(live,words).title else null,
     inset = inset,
     content = if (web) ({ WebCardItem(card,controller,live,inset) }) else null)
 }
@@ -307,6 +308,8 @@ fun CardFrame(
   /** The body brings its own opaque page, so the shell is opaque too instead of glass. */
   solid: Boolean = false,
   inset: Dp = cardPadding(card.surface),
+  /** There is no card here yet, or none came. Said before what was asked for, so that is not heard as the card. */
+  absence: String? = null,
   content: (@Composable () -> Unit)? = null,
 ) {
   var origin by remember { mutableStateOf(Offset.Zero) }
@@ -348,7 +351,7 @@ fun CardFrame(
         }
       }
       .then(if (onLongPress != null) Modifier.longPressOver(enabled = !leaving, onTap = onTap) { onLongPress() } else Modifier)
-      .semantics { contentDescription = "${card.app}: ${card.summary}" }
+      .semantics { contentDescription = listOfNotNull(card.app, absence, card.summary).joinToString(": ") }
       .padding(inset),
   ) {
     val body = if (live == null) Modifier else Modifier.graphicsLayer { alpha = material.body }

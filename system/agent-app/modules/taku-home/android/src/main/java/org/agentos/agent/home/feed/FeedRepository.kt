@@ -591,7 +591,9 @@ class FeedRepository internal constructor(
     synchronized(lock) {
       val card = live[id] ?: return
       // Preserve a failed first request with its explanation until dismissed or retried.
-      if (!writing && !card.stored && failure == null) live.remove(id) else live[id] = card.copy(writing = writing, failure = if (writing) null else failure)
+      if (!writing && !card.stored && failure == null) live.remove(id) else live[id] = card.copy(writing = writing, failure = if (writing) null else failure,
+        // The size was chosen for a card that does not come. What is said instead takes the row.
+        pending = card.pending?.let { if (writing) it else it.copy(span = CardSpan.FULL) })
       revision++
     }
     _changes.tryEmit(id)

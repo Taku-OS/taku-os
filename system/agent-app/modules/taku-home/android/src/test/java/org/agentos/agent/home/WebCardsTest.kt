@@ -7,6 +7,8 @@ import org.agentos.agent.home.cards.AuthorRoute
 import org.agentos.agent.home.cards.CardModel
 import org.agentos.agent.home.cards.WebAuthor
 import org.agentos.agent.home.feed.*
+import org.agentos.agent.home.ui.cards.*
+import org.agentos.agent.home.ui.cards.CardAction
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -87,6 +89,30 @@ class WebCardsTest {
       testScheduler.runCurrent()
       assertEquals(expected,web.get(id)!!.getJSONObject("card").getString("title"))
     }
+  }
+
+  /** The words of a request in the place of a card pass for a card. */
+  @Test fun theRequestIsNeverShownAsACard() = runTest {
+    val asked = "做一个加一计数器"
+    val gate = CompletableDeferred<Unit>()
+    val bad = Streaming(listOf(streamed.replace("<button name=add>","bad <button name=add>")),gate)
+    val id = WebAuthor(web,{ bad },{ emptyList() },backgroundScope) { _,_ -> }.request(asked,null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val words = CardWords.zh
+    assertEquals(CardAbsence(words.writing,null,emptyList()),CardStatus.absence(shown(id),words))
+    web.sized(id,"small")
+    assertEquals(CardSpan.THIRD,repo.live(id)!!.shown.span)
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    val absence = CardStatus.absence(shown(id),words)
+    assertEquals(words.notWritten,absence.title)
+    assertEquals("内容超出卡片宽度",absence.reason)
+    assertEquals(listOf(CardAction.Remove,CardAction.Retry),absence.actions)
+    assertEquals("a refusal has room for its words and buttons",CardSpan.FULL,repo.live(id)!!.shown.span)
+    // Not after half a minute either: it stands until somebody retries or removes it.
+    assertEquals(absence,CardStatus.absence(repo.state.value.live[id],words))
+    repo.remove(id,FeedOrigin.AGENT)
+    assertNull(shown(id))
   }
 
   @Test fun aTileTooSmallForItsContentIsPublishedLargeWithoutAnotherModelCall() = runTest {

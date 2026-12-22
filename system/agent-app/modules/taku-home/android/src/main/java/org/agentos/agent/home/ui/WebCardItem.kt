@@ -12,7 +12,14 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.widget.LinearLayout
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
+import org.agentos.agent.home.ui.cards.CardAbsence
+import org.agentos.agent.home.ui.cards.CardAction
+import org.agentos.agent.home.ui.cards.CardStatus
+import org.agentos.agent.home.ui.cards.rememberCardWords
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.clickable
@@ -57,9 +64,12 @@ private fun CommittedCard(card: FeedCard, controller: HomeController, modifier: 
   var height by rememberSaveable(card.id, card.json.getString("revision"), size) {
     mutableIntStateOf(if (!doc.has("size")) doc.optInt("height",360).coerceIn(160,720) else fitting(card.json.optInt("contentHeight",240)))
   }
+  // A pressed card holds the focus. Removing it with the focus still inside leaves Compose placing a node that is gone,
+  // which ends Home, so the card that is replaced gives the focus up before the next one takes its place.
+  val shown = remember(card.id) { arrayOfNulls<View>(1) }
   key(card.id, card.json.getString("revision"), size, colors.canvas) {
     val context = LocalContext.current
-    val view = remember(context) { WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) { if (doc.has("size") && !size.square) height = fitting(it) } }
+    val view = remember(context) { shown[0]?.clearFocus(); WebCardView(context,card,controller,colors.canvas.toArgb(),colors.textPrimary.toArgb()) { if (doc.has("size") && !size.square) height = fitting(it) }.also { shown[0] = it } }
     Column(if (size.square) modifier.fillMaxSize() else modifier.fillMaxWidth()) {
       if (card.json.optBoolean("nativeOnly")) {
         Box {
@@ -76,7 +86,7 @@ private fun CommittedCard(card: FeedCard, controller: HomeController, modifier: 
 }
 
 /**
- * A web card's place. The committed card, or its title while there is none yet, and in front of it what an author is
+ * A web card's place. The committed card, or [CardAbsence] while there is none, and in front of it what an author is
  * writing, for as long as [LiveStatus.preview] says there is something. [inset] is the frame's padding, which the
  * draft covers because it brings its own.
  */
@@ -89,7 +99,7 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, live: LiveS
   val tile = card.span != org.agentos.agent.home.feed.CardSpan.FULL
   Box(Modifier.fillMaxWidth().then(if (tile) Modifier.fillMaxSize() else Modifier.heightIn(min=(height ?: 0).dp - inset*2))) {
     if (card.json.has("document")) CommittedCard(card,controller,Modifier)
-    else BasicText(card.summary,style=TakuTheme.type.headingLg,modifier=Modifier.heightIn(min=72.dp).padding(if (inset == 0.dp) TakuSpacing.md else 0.dp))
+    else Absent(card.id,CardStatus.absence(live,rememberCardWords()),controller)
     val draft = if (preview) controller.repo.web.draft(card.id) else null
     if (draft != null) key(draft) {
       val context = LocalContext.current
@@ -101,6 +111,25 @@ internal fun WebCardItem(card: FeedCard, controller: HomeController, live: LiveS
         // takes presses until then. Even a transparent surface in front would hide the one behind it.
         layout(room.maxWidth,room.maxHeight) { placed.place(if (drawn) -more/2 else ASIDE,-more/2) }
       })
+    }
+  }
+}
+
+@Composable
+private fun Absent(id: String, absence: CardAbsence, controller: HomeController) {
+  val words = rememberCardWords()
+  val type = TakuTheme.type
+  val muted = TakuTheme.colors.textSecondary
+  if (absence.actions.isEmpty()) return BasicText(absence.title,style=type.bodySm.copy(color=muted),modifier=Modifier.heightIn(min=72.dp))
+  Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(TakuSpacing.xs)) {
+    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(TakuSpacing.xs)) {
+      TakuIcon(TakuIcons.Close,TakuSize.iconSm,tint=muted)
+      BasicText(absence.title,style=type.bodyLg)
+    }
+    absence.reason?.let { BasicText(it,style=type.bodySm.copy(color=muted)) }
+    Row(Modifier.fillMaxWidth().padding(top=TakuSpacing.xs),horizontalArrangement=Arrangement.spacedBy(TakuSpacing.sm,Alignment.End)) {
+      for (action in absence.actions) TakuButton(words.action(action),{ if (action == CardAction.Retry) controller.shaping.retry(id) else controller.remove(id) },
+        style=if (action == CardAction.Retry) ButtonStyle.Primary else ButtonStyle.Secondary)
     }
   }
 }
