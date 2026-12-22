@@ -238,7 +238,11 @@
         if (controls.some(el => !el.name)) return report('控件缺少名稱')
         const names = Object.keys(doc.actions)
         if (names.some(name => !buttons.some(b => b.name === name))) return report('操作与按钮不匹配')
+        // Without a source directory on the card, data attributes belong to its local JS.
         const needs = Object.entries(doc.needs)
+        if (needs.length) for (const output of root.querySelectorAll('output[data-field]')) {
+          if (!Object.hasOwn(doc.needs,output.name)) return report('数据绑定缺少已声明的来源名称：'+output.name)
+        }
         // Vary one input at a time. A working binding must not mask a stale sibling.
         const sample = (name,status,value=null) => observe(name,{
           status,value,observedAt:value ? 1700000000000 : null,source:{id:doc.needs[name].source}
