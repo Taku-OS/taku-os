@@ -66,8 +66,9 @@ export interface ListRowProps {
   value?: string;
   /** Toggle: on or off. Select: whether this row is the selected one. */
   selected?: boolean;
+  /** Toggle rows with [onValueChange] too: the row opens its detail here and only the switch flips. */
   onPress?: () => void;
-  /** Toggle rows: called with the new value; the whole row takes the tap. */
+  /** Toggle rows: called with the new value; the whole row takes the tap unless [onPress] is set as well. */
   onValueChange?: (value: boolean) => void;
   /** Secret rows: reveal or hide the value (a tap anywhere on the row). */
   onReveal?: () => void;
@@ -83,8 +84,10 @@ export interface ListRowProps {
 export function ListRow({type = 'nav', label, note, value, selected = false, onPress, onValueChange, onReveal, revealed = false, disabled = false,
   status, noteTone = 'secondary'}: ListRowProps) {
   const {colors} = useTakuTheme();
-  // The whole row takes the tap: a toggle flips, a secret reveals or hides its value.
-  const press = type === 'toggle' ? () => onValueChange?.(!selected) : type === 'secret' ? onReveal ?? onPress : onPress;
+  // The whole row takes the tap: a toggle flips, a secret reveals or hides its value. A toggle row that also
+  // opens a detail page splits: the row opens it, and the switch takes its own tap.
+  const split = type === 'toggle' && !!onPress && !!onValueChange;
+  const press = split ? onPress : type === 'toggle' ? () => onValueChange?.(!selected) : type === 'secret' ? onReveal ?? onPress : onPress;
   const badge = status ? <StatusIndicator tone={status.tone} label={status.label} /> : null;
   const trailing = (() => {
     switch (type) {
@@ -94,7 +97,8 @@ export function ListRow({type = 'nav', label, note, value, selected = false, onP
       case 'info':
         return badge || value ? <>{badge}{value ? <TakuText variant="body/16-24" color="secondary" numberOfLines={1} style={{flexShrink: 1}}>{value}</TakuText> : null}</> : null;
       case 'toggle':
-        return <View pointerEvents="none"><Toggle value={selected} size="medium" /></View>;
+        return split ? <Toggle value={selected} size="medium" disabled={disabled} accessibilityLabel={label} onValueChange={onValueChange} />
+          : <View pointerEvents="none"><Toggle value={selected} size="medium" /></View>;
       case 'select':
         return <View style={{width: size.listRow.selectIcon, height: size.listRow.selectIcon}}>
           {selected ? <TakuIcon name="check" size={size.listRow.selectIcon} color={colors.icons.primary} /> : null}</View>;
@@ -108,10 +112,10 @@ export function ListRow({type = 'nav', label, note, value, selected = false, onP
         return null;
     }
   })();
-  const role = type === 'toggle' ? 'switch' : type === 'select' ? 'radio' : type === 'external' ? 'link' : type === 'info' ? 'text' : 'button';
+  const role = split ? 'button' : type === 'toggle' ? 'switch' : type === 'select' ? 'radio' : type === 'external' ? 'link' : type === 'info' ? 'text' : 'button';
   return (
     <Pressable onPress={press} disabled={disabled || !press} accessibilityRole={role}
-      accessibilityState={{disabled, ...(type === 'toggle' ? {checked: selected} : type === 'select' ? {selected} : {})}}
+      accessibilityState={{disabled, ...(type === 'toggle' && !split ? {checked: selected} : type === 'select' ? {selected} : {})}}
       accessibilityValue={value && (type !== 'secret' || revealed) ? {text: value} : undefined}
       accessibilityHint={type === 'secret' ? (revealed ? 'Hides the value' : 'Shows the value') : undefined}
       style={({pressed}) => ({minHeight: size.listRow.minHeight, paddingVertical: space.standard, flexDirection: 'row',
