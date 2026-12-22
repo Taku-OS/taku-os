@@ -48,6 +48,8 @@ class WebAdmissionTest {
     reject(doc("<article></article>"),"卡片内容为空")
     reject(doc("<p>X</p>").put("regions",JSONObject("""{"a":{"kind":"workspace","workspaceId":"1"}}""")),"缺少原生区域")
     reject(doc("<input>"),"控件缺少")
+    reject(doc("<input type=checkbox name=a><input type=checkbox name=a>"),"名称重复")
+    assertTrue(review(doc("<label><input type=radio name=a value=1>1</label><label><input type=radio name=a value=2>2</label>")).getBoolean("ok"))
     reject(counter(output),"操作与按钮")
     reject(counter().apply { getJSONObject("actions").getJSONObject("go").put("capability","assistant") },"明确任务")
     reject(doc("<div style='width:900px'>Wide</div>"),"超出")

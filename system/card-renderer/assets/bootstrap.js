@@ -87,18 +87,18 @@
         return entry ? 'data is one object with these fields: '+stringify(entry.fields) : 'type is one of: '+entries.map(e => e.id).join(', ')
       }
       get text() { return this.#value === null ? '暂无数据' : leaves(this.#value).join(' ') }
-      /** Why this element cannot be admitted, from its box and its catalog entry alone. */
+      /** Why this element cannot be admitted and what would be, from its box and its catalog entry alone. */
       problem(local) {
-        if (this.#value === undefined) return this.#fault ?? '没有设置 data'
+        if (this.#value === undefined) return [this.#fault ?? '没有设置 data',this.expected]
         const press = this.#box.querySelector(PRESS), name = this.getAttribute('name')
-        if (press && !local.includes(name)) return '它的按钮需要 name 指向一个 script 操作'
-        if (!press && name && this.#view) return '它没有按钮，不能有 name'
+        if (press && !local.includes(name)) return ['它的按钮需要 name 指向一个 script 操作','This design draws its own button. The element says which action that button runs: name="'+(local[0] ?? 'ACTION')+'"'+(local.length ? ', one of '+local.join(', ') : ', with ACTION declared in actions as capability script')+'. A text in data is only what is written on it.']
+        if (!press && name && this.#view) return ['它没有按钮，不能有 name','This design has no button. Leave out the name attribute, and put an action on a <button> of your own.']
         const edge = this.getBoundingClientRect(), range = document.createRange()
         const walker = document.createTreeWalker(this.#box,NodeFilter.SHOW_TEXT)
         while (walker.nextNode()) {
           range.selectNodeContents(walker.currentNode)
           const r = range.getBoundingClientRect()
-          if (r.width && (r.left < edge.left-1 || r.right > edge.right+1)) return '文字太长，放不下：'+walker.currentNode.data.slice(0,30)
+          if (r.width && (r.left < edge.left-1 || r.right > edge.right+1)) return ['文字太长，放不下：'+walker.currentNode.data.slice(0,30),'Texts about as long as their form. '+this.expected]
         }
       }
     })
@@ -381,6 +381,10 @@
         const controls = elements().filter(el => el.matches('button,input,textarea,select'))
         const nameless = controls.filter(el => !el.name)
         if (nameless.length) return report('控件缺少名稱','Every button, input, textarea and select has a name.',nameless.map(el => el.outerHTML).join('\n'))
+        // A name is one saved value, so two inputs with one name would always say the same.
+        const inputs = controls.filter(el => el.matches('input:not([type=radio],[type=button]),textarea,select'))
+        const twins = inputs.filter(el => inputs.some(other => other !== el && other.name === el.name))
+        if (twins.length) return report('控件名称重复：'+[...new Set(twins.map(el => el.name))].join('、'),'Every input, textarea and select has a name of its own, because the name is the key of its saved value. Only radio buttons of one choice share a name.',twins.map(el => el.outerHTML).join('\n'))
         const names = Object.keys(doc.actions)
         const has = name => buttons.some(b => b.name === name) || components().some(el => el.getAttribute('name') === name)
         const idle = names.filter(name => !has(name))
@@ -449,7 +453,7 @@
         }
         for (const el of components()) {
           const problem = el.problem(local)
-          if (problem) return report('组件 '+el.getAttribute('type')+'：'+problem,el.expected,el.outerHTML)
+          if (problem) return report('组件 '+el.getAttribute('type')+'：'+problem[0],problem[1],el.outerHTML)
         }
         const layout = elements().slice(0,100).map(el => {
           const r = el.getBoundingClientRect(), style = getComputedStyle(el)

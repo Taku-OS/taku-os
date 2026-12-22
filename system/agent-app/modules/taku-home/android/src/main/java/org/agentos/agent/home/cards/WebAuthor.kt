@@ -56,7 +56,7 @@ internal class WebAuthor(
           remove("behavior")
           remove("unmet")
         }
-        val input = if (previous == null) prompt else "$prompt\nEdit this author file. Preserve IDs and action names for existing behavior. Give a changed interaction a new action name.\n$previous"
+        val input = if (previous == null) prompt else "$prompt\nEdit this author file. Preserve IDs and action names for existing behavior. Give a changed interaction a new action name.\n"+plain(previous.toString())
         val instructions = instructions(web)
         var last = FeedException("INVALID_CARD","没有可用的布局模型")
         val calls = JSONArray()
@@ -151,7 +151,7 @@ internal class WebAuthor(
           val originalUnmet = doc.getJSONArray("unmet").toString()
           var diagnosis = ""
           repeat(2) { attempt ->
-            val modelInput = "$prompt\n$doc$diagnosis"
+            val modelInput = "$prompt\n"+plain(doc.toString())+diagnosis
             var code: JSONObject? = null
             for (model in heavy()) {
               try {
@@ -174,7 +174,7 @@ internal class WebAuthor(
             } catch (error: FeedException) {
               if (attempt != 0 || error.code !in setOf("INVALID_CARD","CARD_OVERFLOW")) throw error
               result.put("behaviorRetry",true)
-              diagnosis = "\nReview: "+error.message+"\nCorrect the behavior module in this file."
+              diagnosis = "\nReview: "+said(error)+"\nCorrect the behavior module in this file."
               ensureActive()
             }
           }
@@ -227,9 +227,7 @@ internal class WebAuthor(
     private var whole: JSONObject? = null
 
     fun reject(failure: FeedException, rejected: JSONObject?, dropped: Boolean) {
-      problems += "Rejection ${problems.size+1}: ${failure.message}" +
-        failure.fragment?.ifBlank { null }?.let { "\nOffending part: $it" }.orEmpty() +
-        failure.expected?.ifBlank { null }?.let { "\nExpected: $it" }.orEmpty()
+      problems += "Rejection ${problems.size+1}: "+said(failure)
       if (rejected == null) return
       file = JSONObject(rejected.toString())
       if (!dropped) whole = file
@@ -237,7 +235,7 @@ internal class WebAuthor(
 
     fun evidence(): String = if (problems.isEmpty()) "" else "\n\nThe admission check rejected the earlier files for this request.\n" +
       problems.joinToString("\n") + "\n\n" + (file?.let {
-        "Correct the latest rejected file and return the complete JSON object. Do not reintroduce an earlier error, and keep every control, source and action. Latest rejected file: $it"
+        "Correct the latest rejected file and return the complete JSON object. Do not reintroduce an earlier error, and keep every control, source and action. Latest rejected file: "+plain(it.toString())
       } ?: "Return the complete JSON object.")
 
     /** What [next] no longer has although the file it corrects did, unless it says so in unmet. */
@@ -280,30 +278,37 @@ internal class WebAuthor(
       return doc
     }
 
-    fun instructions(web: WebCards) = "Source directory. Examples describe types and are synthetic. Never display examples or guess identifiers.\n"+web.sources()+"\n"+AUTHOR+components(web.components)
+    fun instructions(web: WebCards) = "Source directory. Examples describe types and are synthetic. Never display examples or guess identifiers.\n"+plain(web.sources())+"\n"+AUTHOR+components(web.components)
+
+    /** A refusal as a model reads it: what is wrong, where, and what is accepted there. */
+    private fun said(failure: FeedException) = failure.message +
+      failure.fragment?.ifBlank { null }?.let { "\nOffending part: $it" }.orEmpty() +
+      failure.expected?.ifBlank { null }?.let { "\nExpected: $it" }.orEmpty()
+
+    /** Android writes every / as \/. That is valid JSON, but a model copies it into names and HTML. */
+    fun plain(json: String) = json.replace("\\/","/")
 
     /** The library's catalog as the renderer ships it, after the one rule for using any of it. */
     fun components(catalog: JSONArray): String {
       if (catalog.length() == 0) return ""
       val lines = (0 until catalog.length()).joinToString("\n") { i ->
         val entry = catalog.getJSONObject(i)
-        JSONObject().put("type",entry.getString("id")).put("name",entry.getString("name")).put("width",entry.getInt("width"))
+        JSONObject().put("type",entry.getString("id")).put("design",entry.getString("name")).put("width",entry.getInt("width"))
           .put("height",entry.getInt("height")).put("fields",entry.getJSONObject("fields")).toString()
       }
-      return "\n"+COMPONENTS+"\n"+lines
+      return "\n"+COMPONENTS+"\n"+plain(lines)
     }
 
-    private const val DESIGN = """One clear focal point, confident size hierarchy, one chromatic accent, contrast, 40px action height, 8px between actions with the primary on the right, no duplicate title. Keep each number and its unit together on one line. Use Chinese unless asked otherwise. Never invent facts. Only local DOM, no network, forms submission, images, imports, inline handlers or external assets."""
     private const val AUTHOR = """Write the layout and data display of a mobile card as one concise JSON object:
 {"format":"taku-web-1","title":"...","size":"large","html":"...","css":"","initial":{},"actions":{},"needs":{},"regions":{},"presentation":"","unmet":[]}
-Pick the smallest size that keeps content readable. large is 380px wide and as tall as its content, for a complete task, list, chart or several controls. medium is a 182px square for one summary or compact task. small is a 116px square for one glanceable value or one direct action. Default to large. The card surface already has 12px padding and rounded corners, do not add another card shell. Avoid viewport height units.
-Write a script-free HTML fragment inside main. Standard elements have Taku styling, use minimal CSS. Named inputs bind to initial state. Stable IDs identify dynamic elements.
+Pick the smallest size that keeps content readable. large is 380px wide and as tall as its content, for a complete task, list, chart or several controls. medium is a 182px square for one summary or compact task. small is a 116px square for one glanceable value or one direct action.
+Write a script-free HTML fragment inside main. Standard elements have Taku styling, use minimal CSS. Named inputs bind to initial state.
 Actions are the interactions requested by the user, empty for a display. Map each <button type="button" name="ID"> to actions[ID] and put a card's main buttons in <footer>. For local behavior including calculations use {"capability":"script","label":"...","args":{}} and display targets with IDs. Another model implements behavior.
 Native effects use the same action shape with capability and args paired as follows. {"capability":"open-app","label":"Open","args":{"label":"exact app name from request"}}, open-url {"url":"HTTPS destination"}, assistant {"prompt":"explicit task delegated to assistant"}, send {"package":"${Intent.ShareText.PACKAGE}","text":"..."} with OS confirmation. Report unsupported requests as {request,reason} in unmet.
-Declare a live external source once in needs as alias:{source,args:{}}. Bind scalar fields with <output name="alias" data-field="/PROPERTY">等待读取</output>, a JSON Pointer into that observation's value.
+Declare a live external source once in needs as alias:{source,args:{}}. Bind scalar fields with <output name="alias" data-field="/PROPERTY"></output>, a JSON Pointer into that observation's value.
 For source lists, formatting or graphics, presentation is an ES module exporting a default function (observations,root). Each observations[alias] is {status,value,observedAt,source}. When an observation's value is null, set each of its readings to 暂无数据 and return, never show an empty or zero result. Render visible values using DOM methods and textContent without effects or listeners.
-For supplied native IDs use regions[slot]={kind:"widget",provider:"package/class"} or {kind:"workspace",workspaceId:"allocation ID"} with a matching block taku-widget or taku-workspace element, id=slot and min-height 160px. """ + DESIGN
+For supplied native IDs use regions[slot]={kind:"widget",provider:"package/class"} or {kind:"workspace",workspaceId:"allocation ID"} with a matching block taku-widget or taku-workspace element, id=slot and min-height 160px. Use Chinese unless asked otherwise. Never invent facts. Only local DOM, no network, forms submission, images, imports, inline handlers or external assets."""
     private const val COMPONENTS = """Component library. <taku-component type="TYPE"></taku-component> draws a finished design at its fixed size, including its own surface, title and button. Use one when the request is what the design is for and every field can be filled truthfully from the request or an observation, otherwise write HTML. Never fill a field just to use a component. Data is one object with all listed fields. Without a source write its starting value in the HTML as data='{...}' in JSON, and behavior sets the element's data property again when local state changes. With a source, presentation sets root.querySelector('taku-component').data = {...} from the observation and to null when there is no reading. form shows how a text is written, 9 for any digit. An image field names the symbol already drawn. Omit the field to keep it, and avoid the design if that symbol would mislead, or give {"light":"data:image/svg+xml,..."}. A design with an action field has one button: put name="ACTION" on the element for a script action, and avoid the design when there is no such action."""
-    const val LOGIC = """Return only JSON {script,unmet:[]}. script is JS module 'export default async function attach(taku){...}' to add behavior to the provided existing DOM. Never replace, move or relabel elements on attach. Only actions with capability script accept a handler. Register every script action with taku.actions.on('ID',async ({values,at})=>{...}). For automatic recalculation on named input changes use taku.state.watch(({values})=>{...}) and calculate once from state.get() on attach. Use textContent on existing outputs. A taku-component is drawn by setting its data property to the same complete object shape as in the file. Do not write state on attach. No imports, framework, DOM listeners, state writes during startup, or handlers for undeclared buttons. If actions is empty, register no actions. Keep the initial nodes and output text until needed. const {values,version}=await taku.state.get(); await taku.state.set({key:value},version) merges and returns {values,version}. Re-read before updates. Named inputs are saved automatically. await taku.data.read(alias) returns the latest declared envelope. await taku.data.watch(alias,fn) subscribes to that need's updates and returns unsubscribe. await taku.actions.invoke(name,values) queues a declared local action only. await taku.time.schedule(key,epochMs) persists a deadline, await taku.time.cancel(key) removes it. taku.time.onDue(({key,at})=>{...}) runs only while visible, including overdue delivery. Action at is original press time. No unsupported side effects."""
+    const val LOGIC = """Return only JSON {script,unmet:[]}. script is JS module 'export default async function attach(taku){...}' to add behavior to the provided existing DOM. Never replace, move or relabel elements on attach. Only actions with capability script accept a handler. Register every script action with taku.actions.on('ID',async ({values,at})=>{...}). For automatic recalculation on named input changes use taku.state.watch(({values})=>{...}) and calculate once from state.get() on attach. Use textContent on existing outputs. A taku-component is drawn by setting its data property to the same complete object shape as in the file. No imports, framework, DOM listeners, or handlers for undeclared buttons. const {values,version}=await taku.state.get(); await taku.state.set({key:value},version) merges and returns {values,version}. Re-read before updates. Named inputs are saved automatically. await taku.data.read(alias) returns the latest declared envelope. await taku.data.watch(alias,fn) subscribes to that need's updates and returns unsubscribe. await taku.actions.invoke(name,values) queues a declared local action only. await taku.time.schedule(key,epochMs) persists a deadline, await taku.time.cancel(key) removes it. taku.time.onDue(({key,at})=>{...}) runs only while visible, including overdue delivery. Action at is original press time. No unsupported side effects."""
   }
 }
