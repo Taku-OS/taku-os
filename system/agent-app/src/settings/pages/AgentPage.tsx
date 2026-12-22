@@ -152,20 +152,18 @@ export function AgentPage() {
       })}
     </ListGroup>
     <ListGroup title={t('groupAiAccess')}>
-      {system.apps.map(app => {
+      {system.apps.flatMap(app => {
         const label = hasSettingsText(`app.${app.id}`) ? t(`app.${app.id}` as 'app.ime') : app.name;
         const note = hasSettingsText(`app.${app.id}.note`) ? t(`app.${app.id}.note` as 'app.ime.note') : t('app.other.note');
         const row = <ListRow key={app.id} type="toggle" label={label} note={note} selected={app.enabled} disabled={busy}
           onValueChange={enabled => void run(() => withUndo('manageSystemAi', {operation: 'setApp', app: app.id, enabled}))} />;
-        if (app.id !== 'agent-ui') return row;
-        // Photos in cards sits under Interactive cards, the only feature it affects.
-        return <React.Fragment key={app.id}>{row}
-          <ListRow type="toggle" label={t('cardPhotos')} note={t('cardPhotosNote')} selected={cardPhotos}
-            onValueChange={value => {
-              const saved = saveCardImageFetch(value);
-              if (saved === null) toast(t('cardPhotosFailed'), 'error'); else setCardPhotos(saved);
-            }} />
-        </React.Fragment>;
+        if (app.id !== 'agent-ui') return [row];
+        // Photos in cards sits under Interactive cards, the only feature it affects. Separate rows, so the group divides them.
+        return [row, <ListRow key="card-photos" type="toggle" label={t('cardPhotos')} note={t('cardPhotosNote')} selected={cardPhotos}
+          onValueChange={value => {
+            const saved = saveCardImageFetch(value);
+            if (saved === null) toast(t('cardPhotosFailed'), 'error'); else setCardPhotos(saved);
+          }} />];
       })}
     </ListGroup>
     <ListGroup>
