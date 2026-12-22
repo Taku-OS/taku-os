@@ -824,6 +824,18 @@ class WebCardsTest {
     assertFalse("nor can an author of HTML claim it",feed(id).getJSONObject("card").has("parts"))
   }
 
+  /** fafab1a2 and 04d1bc89 store the record they do not know with the file they changed. */
+  @Test fun aRecordOfPartsThatAnOlderBuildCarriedAlongSaysNothing() = runTest {
+    val made = JSONObject("""{"asked":["数喝水"],"words":{"title":"水"}}""")
+    val card = JSONObject(doc).also { it.put("parts",org.agentos.agent.home.cards.PartsAuthor.sealed(made,it)) }
+    fun record(change: JSONObject.() -> Unit) = org.agentos.agent.home.cards.PartsAuthor.record(JSONObject(card.toString()).apply(change))
+    assertEquals("数喝水",record { put("size","large").put("unmet",JSONArray().put("x")) }!!.getJSONArray("asked").getString(0))
+    assertNotNull("the order of keys says nothing",record { val html = remove("html"); put("html",html) })
+    for (key in listOf("html","css","title")) assertNull(key,record { put(key,getString(key)+" ") })
+    assertNull(record { put("needs",JSONObject().put("w",JSONObject())) })
+    assertNull(record { getJSONObject("parts").remove("of") })
+  }
+
   @Test fun aBrokenRecordOfPartsLeavesTheEditToTheAuthorOfHtml() = runTest {
     for (broken in listOf("""{}""","""{"asked":"x"}""","""{"asked":[{"a":1}],"words":7}""","""{"asked":["数喝水"],"words":{"numbers":7}}""")) {
       val html = mutableListOf<String>()

@@ -721,7 +721,6 @@ internal class WebCards(
             if (!create && p.has("id") && old == null) missing()
             val doc = JSONObject(p.getJSONObject("card").toString())
             doc.remove(org.agentos.agent.home.cards.PartsAuthor.MADE)
-            if (made != null) doc.put(org.agentos.agent.home.cards.PartsAuthor.MADE,made)
             validate(doc)
             if (old?.optBoolean("removed") == true) throw FeedException("CARD_REMOVED","请先恢复卡片")
             review?.remove("reused")
@@ -732,6 +731,7 @@ internal class WebCards(
               throw FeedException("NO_CHANGE","预览没有可见变化，保留了原版")
             row.put("review",review)
             doc.put("unmet",checkNotNull(review).getJSONArray("unmet"))
+            if (made != null) doc.put(org.agentos.agent.home.cards.PartsAuthor.MADE,org.agentos.agent.home.cards.PartsAuthor.sealed(made,doc))
             val values = JSONObject(doc.getJSONObject("initial").toString())
             // What a person did to the card stays. A value that now starts as something else was asked for anew.
             val began = previous?.optJSONObject("initial")

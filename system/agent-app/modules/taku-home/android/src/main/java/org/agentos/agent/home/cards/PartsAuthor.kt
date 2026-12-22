@@ -158,6 +158,25 @@ internal class PartsAuthor(
      * see `made` of WebCards.call. Any other write drops it, because the document is then no longer what the parts would make.
      */
     const val MADE = "parts"
+    /** Of [MADE]: what the document was when it was made, see [record]. */
+    private const val OF = "of"
+    /** [made] as it is stored in [doc]. */
+    fun sealed(made: JSONObject, doc: JSONObject): JSONObject = JSONObject(made.toString()).put(OF,seal(doc))
+    /**
+     * What [doc] was made from, or null. A build from before there were parts keeps a record it does not know when it changes
+     * the card, so one that is of another document says nothing.
+     */
+    fun record(doc: JSONObject): JSONObject? = doc.optJSONObject(MADE)?.takeIf { it.optString(OF) == seal(doc) }
+    private fun seal(doc: JSONObject): String {
+      fun write(value: Any?): String = when (value) {
+        is JSONObject -> value.keys().asSequence().sorted().joinToString(",","{","}") { JSONObject.quote(it)+":"+write(value.get(it)) }
+        is JSONArray -> (0 until value.length()).joinToString(",","[","]") { write(value.get(it)) }
+        is String -> JSONObject.quote(value)
+        else -> value.toString()
+      }
+      val file = JSONObject(doc.toString()).apply { listOf(MADE,"size","unmet").forEach(::remove) }
+      return java.security.MessageDigest.getInstance("SHA-256").digest(write(file).toByteArray()).joinToString("") { "%02x".format(it) }
+    }
     /** Of [MADE]: the options that stay on, see [Part.Option]. */
     private const val STAYS = "stays"
     private const val WORDS = "Fill in the words and numbers of a card on a phone. The user message is what the person asked for. Reply with one JSON object of the given schema. "+

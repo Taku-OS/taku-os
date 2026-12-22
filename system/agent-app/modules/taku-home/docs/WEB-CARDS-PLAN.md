@@ -1020,7 +1020,7 @@ Branch `feat/decision-cards`, 22 December 2026. **No result on unseen requests e
 - A place is found by the source, never by a model. See below.
 - A formula is checked to be arithmetic over known names and becomes a JavaScript function in the card's module. The gate runs it, so a malformed one is refused there.
 - The library's counter tile is not used. It shows three digits and no fractions, and a count has no upper limit.
-- `card.parts` records what a card was made from. Only the parts author's own write can set it. Any other write drops it, and the card is then edited as HTML.
+- `card.parts` records what a card was made from. Only the parts author's own write can set it. Any other write drops it, and the card is then edited as HTML. It carries the SHA-256 of the document (`of`) and counts only while that is right: older builds keep a record they do not know when they change a card, and an edit after coming forward again would have undone their change.
 
 **Where the cut-offs come from.** They were all set by hand on 22 December, for `google/gemini-decision-2` alone. None was measured on a separate set, and they do not carry over to another model.
 

@@ -184,7 +184,7 @@ internal class WebAuthor(
     private suspend fun assemble(): Candidate? {
       val card = old?.getJSONObject("card")
       // A card that somebody wrote as HTML is changed as HTML.
-      val made = card?.let { it.optJSONObject(PartsAuthor.MADE) ?: return null }
+      val made = card?.let { PartsAuthor.record(it) ?: return null }
       val author = parts() ?: return null
       var stats = JSONObject()
       try {
