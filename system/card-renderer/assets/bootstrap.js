@@ -93,15 +93,22 @@
         time: {onDue: fn => subscribe(deadlines,fn),schedule: (key,at) => call('time.schedule',{key,at}),cancel: key => call('time.cancel',{key})}
       })
       if (!doc.preview && !doc.localAction && doc.size === 'large') {
-        // The card is as tall as its content. Growth caused only by our own resize (viewport units) is not followed.
-        let height = 0, width = innerWidth, own = false, frame = 0
-        addEventListener('resize',() => { own = innerWidth === width; width = innerWidth; setTimeout(() => { own = false }) })
-        new ResizeObserver(() => {
+        // The card is as tall as its content. A height that moves only because we resized the card (viewport units) is
+        // not followed; one that moves with the document or the width is.
+        let height = 0, width = 0, edited = true, frame = 0
+        const measure = () => {
           const next = Math.ceil(root.getBoundingClientRect().height)
-          if (own || next === height) return
+          if (next === height || !edited && innerWidth === width) return
           height = next
+          width = innerWidth
+          edited = false
           if (!frame) frame = requestAnimationFrame(() => { frame = 0; send({event:'size',height}) })
-        }).observe(root)
+        }
+        new MutationObserver(() => { edited = true; measure() }).observe(root,{childList:true,subtree:true,attributes:true,characterData:true})
+        root.addEventListener('input',() => { edited = true })
+        root.addEventListener('toggle',() => { edited = true },true)
+        document.fonts.ready.then(() => { edited = true; measure() })
+        new ResizeObserver(measure).observe(root)
       }
       if (!doc.preview && !doc.localAction) {
         const slots = Object.entries(doc.regions || {})
