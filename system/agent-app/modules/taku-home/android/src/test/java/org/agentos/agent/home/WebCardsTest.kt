@@ -61,6 +61,21 @@ class WebCardsTest {
     assertFalse(row.getBoolean("canUndo"))
   }
 
+  @Test fun rejectedCandidateKeepsDiagnosticWhenAnotherWins() = runTest {
+    val rejected = CardModel { _,_ -> JSONObject(doc).put("html","bad").toString() }
+    val valid = CardModel { _,_ -> kotlinx.coroutines.delay(1); doc }
+    val author = WebAuthor(web,{rejected},{listOf(CardModel { _,_ -> logic })},backgroundScope,
+      { listOf("a" to rejected,"b" to valid) }) { _,_ -> }
+    val id = author.request("counter",null,CardPlacement.PAGE).getString("id")
+    testScheduler.runCurrent()
+    testScheduler.advanceTimeBy(2)
+    val request = web.call("feed/get",JSONObject().put("id",id)).getJSONObject("request")
+    assertEquals("b",request.getString("winner"))
+    val miss = request.getJSONArray("modelCalls").getJSONObject(0)
+    assertEquals("INVALID_CARD",miss.getString("rejectionCode"))
+    assertEquals("内容超出卡片宽度",miss.getString("rejectionReason"))
+  }
+
   @Test fun invalidBehaviorGetsOneCorrectionBeforeDelivery() = runTest {
     var attempts = 0
     val author = WebAuthor(web,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,input ->

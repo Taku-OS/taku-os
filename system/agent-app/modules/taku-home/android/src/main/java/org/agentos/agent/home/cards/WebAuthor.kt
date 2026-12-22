@@ -95,6 +95,7 @@ internal class WebAuthor(
                 val failure = error as? FeedException ?: FeedException("INVALID_CARD",
                   if (error is java.io.IOException) "布局模型请求失败，请检查网络或模型设置" else "布局文件格式有误，请检查字段与控件")
                 if (failure.code !in setOf("INVALID_CARD","NO_CHANGE")) throw failure
+                stats.put("rejectionCode",failure.code).put("rejectionReason",failure.message)
                 synchronized(replies) {
                   last = failure
                   file?.let { rejected ->
