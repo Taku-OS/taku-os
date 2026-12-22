@@ -94,6 +94,7 @@ internal class PartsAuthor(
       val claimed = said.claimed(words)
       val numbers = said.unused(words,Clock in parts)
       val empty = parts.filter { certain(it) && !it.idle(words.getJSONObject(it.id)) && !it.given(chosen,words.getJSONObject(it.id)) }
+      val times = if (Clock in parts) Clock.passed(words.getJSONObject(Clock.id),said,parts.size == 1 && !read.any) else emptyList()
       val invented = if (Calculation in parts) Calculation.invented(words.getJSONObject(Calculation.id),said) else emptyList()
       val sums = if (Calculation in parts) words.getJSONObject(Calculation.id) else null
       val units = sums?.let { Calculation.mismatch(it,said,read.fields) }
@@ -101,6 +102,7 @@ internal class PartsAuthor(
       return listOfNotNull(
         units?.let { "In an earlier answer the units did not come to that of the result. $it. Either an input is missing or a unit or conversion is wrong. Add the input with nothing in given, and do not change a unit only to make them fit." },
         if (misfits.isEmpty()) null else "An earlier answer put "+misfits.joinToString { "${said.spoken(it.getString("given").trim().toDouble())} in ${it.getString("label")} with the unit ${it.getString("unit").ifEmpty { "of a plain number" }}" }+". That is not what it was said in. Put it in an input of its own unit, with the other inputs that then are needed.",
+        if (times.isEmpty()) null else "The request says these times, in seconds, and an earlier answer did not use them for the timer: ${times.joinToString(transform=Part::write)}.",
         if (invented.isEmpty()) null else "An earlier answer calculated with ${invented.joinToString()}, which nobody said, or which is not marked in numbers. A conversion of units is written by its name. Any other such number is an input: one the card fills in, or typed, with a usual value or nothing in given.",
         if (claimed.isEmpty()) null else "An earlier answer wrote ${claimed.joinToString()} in a text, which nobody said. Leave it out.",
         if (numbers.isEmpty()) null else "An earlier answer left out these numbers of the request: ${numbers.joinToString { Part.write(it) }}. Each belongs in one of the fields.",
@@ -180,6 +182,6 @@ internal class PartsAuthor(
     /** Of [MADE]: the options that stay on, see [Part.Option]. */
     private const val STAYS = "stays"
     private const val WORDS = "Fill in the words and numbers of a card on a phone. The user message is what the person asked for. Reply with one JSON object of the given schema. "+
-      "Write in the language of the request, briefly. Take every number from the request, use every number it gives, and invent none."
+      "Write in the language of the request, briefly. Take every number from the request, use every number it gives, and invent none, except where a field asks for a usual value."
   }
 }

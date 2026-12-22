@@ -62,35 +62,62 @@ internal object Tally : Part("tally","counters with buttons that add, subtract o
     .put("buttons",JSONObject().also { all -> buttons.forEach { (name,changes) -> all.put(name,JSONObject().also { o -> changes.forEach { (key,add) -> o.put(key,add ?: JSONObject.NULL) } }) } }).toString()
 }
 
-internal object Clock : Part("timer","a countdown or a stopwatch with start, pause, restart and a button that adds time","The card needs running time that the user starts and stops: a countdown or a stopwatch. False when a length of time is only calculated or read.") {
+internal object Clock : Part("timer","a countdown or a stopwatch with start, pause, restart and buttons that add time or take time away","The card needs running time that the user starts and stops: a countdown or a stopwatch. False when a length of time is only calculated or read.") {
   override val options = listOf(
-    Option("way","If there is running time, does it count down or up?",mapOf("down" to "down from a set time","up" to "up from zero, a stopwatch")),
+    Option("way","If there is running time, does it count down or up?",mapOf("down" to "down from a set time, also when the request does not say how long","up" to "up from zero, a stopwatch")),
     Option("more","There should be a button that adds more time to the timer."),
+    Option("less","There should be a button that takes time away from the timer."),
   )
+  private const val LENGTH = "seconds"
 
   private fun down(chosen: Choices) = chosen.value("way") == "down"
 
   override fun words(chosen: Choices, readings: List<Readings.Field>, parts: List<Part>) = JSONObject().apply {
-    if (down(chosen)) put("seconds",number("the time the request sets, in seconds, 0 if it sets none"))
-    if (down(chosen) && chosen.option("more")) put("more",number("the time one press adds, in seconds, 0 if the request does not say"))
+    if (!down(chosen)) return@apply
+    put(LENGTH,number("how long it runs, in seconds: the time the request sets. If it sets none, the usual time for what is timed, such as 1500 for a 番茄钟, or 300 when nothing says what it is for. The card shows that as an assumption to change"))
+    if (chosen.option("more")) put("more",number("the time one press adds, in seconds, 0 if the request does not say"))
+    if (chosen.option("less")) put("less",number("the time one press takes away, in seconds, 0 if the request does not say"))
   }
 
-  override fun given(chosen: Choices, words: JSONObject) = !down(chosen) || words.getDouble("seconds") > 0
+  override fun given(chosen: Choices, words: JSONObject) = !down(chosen) || words.getDouble(LENGTH) > 0
+
+  /** The times of the request that the timer does not run, when it is the only thing they can be for. A usual length is only for a request that names none. */
+  fun passed(words: JSONObject, said: Said, alone: Boolean): List<Double> {
+    if (!words.has(LENGTH)) return emptyList()
+    val length = words.getDouble(LENGTH)
+    val used = listOf(length,words.optDouble("more",0.0),words.optDouble("less",0.0))
+    val times = if (!said.lasts(length)) said.times(said.asked) else if (alone) said.times(listOf(said.latest)) else return emptyList()
+    return times.filter { time -> used.none { it == time } }
+  }
+
+  /** What one press changes when nobody said it: a step that suits the length. */
+  private fun step(seconds: Double) = when { seconds >= 1200 -> 300.0; seconds >= 180 -> 60.0; else -> 10.0 }
+  private fun span(seconds: Double) = if (seconds % 60 == 0.0) write(seconds/60)+" 分钟" else write(seconds)+" 秒"
 
   override fun build(brief: Brief): Piece {
+    val words = brief.words
     val down = down(brief.chosen)
-    val seconds = if (down) brief.words?.getDouble("seconds") ?: 0.0 else 0.0
-    val more = if (down) brief.words?.optDouble("more",0.0) ?: 0.0 else 0.0
-    if (down && brief.words != null && (seconds !in 1.0..359_999.0 || !brief.said.lasts(seconds))) throw Unfit("countdown of $seconds s is not in the request")
-    if (more > 0 && !brief.said.lasts(more)) throw Unfit("added time of $more s is not in the request")
-    val add = more > 0
-    val span = if (more % 60 == 0.0) write(more/60)+" 分钟" else write(more)+" 秒"
-    val start = if (down && brief.words == null) "" else written(seconds.toLong())
-    val html = "<section>${head(brief.title,"<small id=\"timer-note\"></small>")}<output id=\"timer-clock\" class=\"part-number\">$start</output><footer>"+
-      button("timer_reset","重置")+(if (add) button("timer_more","加 $span") else "")+button("timer_pause","暂停"," hidden")+button("timer_start","开始")+"</footer></section>"
-    return Piece(html,mapOf("timer_used" to 0,"timer_since" to 0,"timer_more" to 0),
-      listOfNotNull("timer_reset" to "重置",("timer_more" to "加 $span").takeIf { add },"timer_pause" to "暂停","timer_start" to "开始").toMap(),
-      JSONObject().put("seconds",seconds).put("more",more).toString(),compact=!add)
+    val seconds = if (down) words?.getDouble(LENGTH) ?: 0.0 else 0.0
+    if (down && words != null) {
+      if (seconds !in 1.0..359_999.0 || seconds % 1 != 0.0) throw Unfit("a countdown of $seconds s")
+      passed(words,brief.said,brief.alone).firstOrNull()?.let { throw Unfit("the countdown runs $seconds s and the request says $it s") }
+    }
+    // A length nobody said is shown as what it is, with the means to change it.
+    val assumed = down && words != null && !brief.said.lasts(seconds)
+    fun change(name: String) = if (!down || !assumed && !brief.chosen.option(name)) 0.0
+      else words?.optDouble(name,0.0)?.takeIf { it > 0 && brief.said.lasts(it) } ?: step(seconds)
+    val more = change("more")
+    val less = change("less")
+    val changes = listOf("timer_less" to if (less > 0) "减 ${span(less)}" else "","timer_more" to if (more > 0) "加 ${span(more)}" else "").filter { it.second.isNotEmpty() }
+    val note = if (assumed) "常用 ${span(seconds)}，可调" else ""
+    val start = if (down && words == null) "" else written(seconds.toLong())
+    val html = "<section>${head(brief.title,"<small id=\"timer-note\">$note</small>")}<output id=\"timer-clock\" class=\"part-number\">$start</output>"+
+      (if (changes.isEmpty()) "" else changes.joinToString("","<footer class=\"part-quiet\">","</footer>") { (name,label) -> button(name,if (words == null) "" else label) })+
+      "<footer>${button("timer_reset","重置")}${button("timer_pause","暂停"," hidden")}${button("timer_start","开始")}</footer></section>"
+    // The length is saved, because a press can change it. One that is asked for anew starts anew.
+    return Piece(html,mapOf("timer_used" to 0,"timer_since" to 0,"timer_more" to 0)+(if (down) mapOf("timer_length" to seconds.toLong()) else emptyMap()),
+      (listOf("timer_reset" to "重置")+changes+listOf("timer_pause" to "暂停","timer_start" to "开始")).toMap(),
+      JSONObject().put("seconds",seconds).put("more",more).put("less",less).put("note",note).toString(),compact=changes.isEmpty())
   }
 
   private fun written(s: Long) = (if (s >= 3600) "${s/3600}:" else "")+"%02d:%02d".format(java.util.Locale.ROOT,s%3600/60,s%60)

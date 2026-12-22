@@ -77,7 +77,7 @@ class PartsTest {
     val down = answers("part_timer",picks=mapOf("timer_way" to "down"))
     val words = """{"title":"泡面","numbers":["三分半"],"timer":{"seconds":210}}"""
     assertTrue("03:30" in card("泡面三分半",down,words).getString("html"))
-    refused("泡面三分半",down,"""{"title":"泡面","timer":{"seconds":210}}""")
+    assertTrue("a time with its unit needs no mark","常用" !in card("泡面三分半",down,"""{"title":"泡面","timer":{"seconds":210}}""").getString("html"))
     refused("泡面三分半",down,"""{"title":"泡面","numbers":["三分半"],"timer":{"seconds":180}}""")
     val later = author().Plan(Said(listOf("泡面三分半","标题改成午饭")),down,JSONObject().put("words",JSONObject(words)))
     assertTrue("03:30" in later.document(JSONObject("""{"title":"午饭","numbers":[],"timer":{"seconds":210}}""")).getString("html"))
@@ -131,13 +131,27 @@ class PartsTest {
     val card = card("泡面三分半",down,"""{"title":"泡面","numbers":["三分半"],"timer":{"seconds":210}}""")
     assertTrue("03:30" in card.getString("html"))
     assertEquals("medium",card.getString("size"))
-    assertEquals("the saved state says nothing of the length, so a change of it is not undone by it",mapOf("timer_used" to 0,"timer_since" to 0,"timer_more" to 0),
-      card.getJSONObject("initial").let { all -> all.keys().asSequence().associateWith(all::get) })
+    assertEquals("the length starts as what was said, so one that is asked for anew is not undone by the saved one",mapOf("timer_used" to "0","timer_since" to "0","timer_more" to "0","timer_length" to "210"),
+      card.getJSONObject("initial").let { all -> all.keys().asSequence().associateWith { all.get(it).toString() } })
     refused("泡面三分半",down,"""{"title":"泡面","timer":{"seconds":180}}""")
     refused("倒计时",down,"""{"title":"倒计时","timer":{"seconds":0}}""")
     val more = answers("part_timer","timer_more",picks=mapOf("timer_way" to "down"))
     assertTrue("加 5 分钟" in card("25 分钟倒计时，能加 5 分钟",more,"""{"title":"专注","timer":{"seconds":1500,"more":300}}""").getString("html"))
+    // 休息五分钟 is not something this timer does, so it is not passed over.
+    refused("专注 25 分钟，休息 5 分钟",down,"""{"title":"专注","timer":{"seconds":1500}}""")
     assertTrue(card("秒表",answers("part_timer",picks=mapOf("timer_way" to "up")),"""{"title":"秒表","timer":{}}""").getString("html").contains("00:00"))
+  }
+
+  @Test fun aTimeNobodySaidIsAnAssumptionToChange() {
+    val down = answers("part_timer",picks=mapOf("timer_way" to "down"))
+    val card = card("番茄钟",down,"""{"title":"番茄钟","timer":{"seconds":1500}}""")
+    assertTrue(card.getString("html"),listOf("25:00","常用 25 分钟，可调","减 5 分钟","加 5 分钟").all { it in card.getString("html") })
+    assertEquals(setOf("timer_reset","timer_less","timer_more","timer_pause","timer_start"),card.names("actions"))
+    val both = answers("part_timer","timer_more","timer_less",picks=mapOf("timer_way" to "down"))
+    val said = card("25 分钟番茄钟，能加时间和减时间，每次减 1 分钟",both,"""{"title":"番茄钟","timer":{"seconds":1500,"more":0,"less":60}}""").getString("html")
+    assertTrue(said,"减 1 分钟" in said && "加 5 分钟" in said && "常用" !in said)
+    refused("25 分钟番茄钟",down,"""{"title":"番茄钟","timer":{"seconds":1800}}""")
+    assertTrue("a step is not the length","常用 25 分钟" in card("番茄钟，每次加 5 分钟",both,"""{"title":"番茄钟","timer":{"seconds":1500,"more":300,"less":0}}""").getString("html"))
   }
 
   @Test fun aChecklistKeepsItsTicksByNameAndHasRoomWhenItIsOpen() {
@@ -329,7 +343,7 @@ class PartsTest {
     val card = card("30 元能喝几杯 8 元的咖啡",both,"""{"title":"咖啡","timer":{"seconds":0,"more":0},"calculation":{"inputs":[
       {"id":"money","label":"钱","unit":"元","from":"typed","given":"30"},{"id":"cup","label":"一杯","unit":"元","from":"typed","given":"8"}],"results":[{"label":"能喝","expr":"floor(money/cup)","unit":"杯"}]}}""")
     assertFalse("timer" in card.getString("html"))
-    assertFalse("a button nobody gave a time for","timer_more\"" in card("泡面三分半",answers("part_timer","timer_more",picks=mapOf("timer_way" to "down")),"""{"title":"泡面","numbers":["三分半"],"timer":{"seconds":210,"more":0}}""").getString("html"))
+    assertTrue("a button nobody gave a time for has a usual one","加 1 分钟" in card("泡面三分半",answers("part_timer","timer_more",picks=mapOf("timer_way" to "down")),"""{"title":"泡面","numbers":["三分半"],"timer":{"seconds":210,"more":0}}""").getString("html"))
   }
 
   @Test fun aReadingAloneIsASquareAndSeveralAreNot() {

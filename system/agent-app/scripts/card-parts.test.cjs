@@ -42,7 +42,7 @@ test('a count adds what its button says, never goes below zero and starts again'
 test('a countdown survives a reload, a pause, more time and its end', async t => {
   t.mock.timers.enable({apis: ['Date', 'setInterval'], now: 1_000_000});
   const names = ['timer_start', 'timer_pause', 'timer_reset', 'timer_more'], ids = ['timer-clock', 'timer-note'], config = {seconds: 60, more: 30};
-  const c = card({timer_used: 0, timer_since: 0, timer_more: 0}, ids, names), clock = c.byId['timer-clock'];
+  const c = card({timer_used: 0, timer_since: 0, timer_more: 0, timer_length: 60}, ids, names), clock = c.byId['timer-clock'];
   await load('timer', c)(c.taku, config);
   assert.equal(clock.textContent, '01:00');
   await c.handlers.timer_start();
@@ -67,6 +67,34 @@ test('a countdown survives a reload, a pause, more time and its end', async t =>
   assert.equal(again.byId['timer-clock'].textContent, '00:30');
   await again.handlers.timer_reset();
   assert.equal(again.byId['timer-clock'].textContent, '01:00');
+});
+
+test('a length can be changed before the start, and time taken away later', async t => {
+  t.mock.timers.enable({apis: ['Date', 'setInterval'], now: 1_000_000});
+  const names = ['timer_start', 'timer_pause', 'timer_reset', 'timer_more', 'timer_less'], ids = ['timer-clock', 'timer-note'];
+  const c = card({timer_used: 0, timer_since: 0, timer_more: 0, timer_length: 120}, ids, names), clock = c.byId['timer-clock'];
+  await load('timer', c)(c.taku, {seconds: 120, more: 60, less: 60, note: '常用 2 分钟，可调'});
+  assert.equal(c.byId['timer-note'].textContent, '常用 2 分钟，可调');
+  await c.handlers.timer_more();
+  assert.equal(clock.textContent, '03:00');
+  assert.equal(c.byId['timer-note'].textContent, '', 'a changed length is no assumption');
+  await c.handlers.timer_start();
+  t.mock.timers.tick(30_000);
+  await c.handlers.timer_less();
+  assert.equal(clock.textContent, '01:30');
+  await c.handlers.timer_less();
+  assert.equal(clock.textContent, '00:30');
+  assert.equal(c.byName.timer_less.disabled, true);
+  await c.handlers.timer_less();
+  assert.equal(clock.textContent, '00:30', 'it does not go below zero');
+  await c.handlers.timer_reset();
+  assert.equal(clock.textContent, '03:00', 'the chosen length stays');
+});
+
+test('time added by the build before this one keeps its meaning after an edit', async () => {
+  const c = card({timer_used: 0, timer_since: 0, timer_more: 300_000, timer_length: 1500}, ['timer-clock', 'timer-note'], ['timer_start', 'timer_pause', 'timer_reset', 'timer_more', 'timer_less']);
+  await load('timer', c)(c.taku, {seconds: 1500, more: 300, less: 300, note: ''});
+  assert.equal(c.byId['timer-clock'].textContent, '30:00');
 });
 
 test('a stopwatch counts up', async t => {

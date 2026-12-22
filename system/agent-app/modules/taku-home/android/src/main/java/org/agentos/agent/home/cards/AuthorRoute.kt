@@ -25,8 +25,11 @@ internal data class AuthorRoute(val role: String, val model: String, val provide
     const val WORDS = "words"
     /** 190 of 199 recorded answers of the fast model took under 4 s. The others stalled for up to 21 s (2026-12-22). */
     private const val PATIENCE_MS = 6_000L
-    /** A usual answer about parts takes well under a second. One that does not come by then is asked for again, once. */
-    const val PARTS_MS = 1_800L
+    /**
+     * An answer about parts that does not come by then is asked for again, once. Over the owner's phone three of four choices took
+     * more than 1.8 s, and the answers of the other authors up to 4.4 s (2026-12-22, few of them). On a fast network it is under a second.
+     */
+    const val PARTS_MS = 5_000L
 
     /**
      * In the order they are asked. The first of a role writes and repairs its own files. The second is asked once, when

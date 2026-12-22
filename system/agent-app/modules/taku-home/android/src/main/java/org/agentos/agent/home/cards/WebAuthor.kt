@@ -232,7 +232,7 @@ internal class WebAuthor(
     private suspend fun timed(stage: String, stats: JSONObject, patience: Long, call: suspend () -> Unit) {
       val start = android.os.SystemClock.elapsedRealtime()
       try {
-        // A usual answer takes well under a second. One that does not come is a stall, and asking again is quicker than waiting.
+        // One that does not come in time is a stall, and asking again is quicker than waiting on.
         for (turn in 1..2) {
           if (withTimeoutOrNull(patience) { call(); true } == true) return
           stats.put("stalled",turn)

@@ -105,9 +105,7 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
       var end = -1
       var sum = 0.0
       for (found in stated(SPAN,text)) {
-        val (amount,before,unit,after) = found.destructured
-        val seconds = ((if (amount == "半") .5 else number(amount))+(if (before.isEmpty() && after.isEmpty()) 0.0 else .5))*
-          when (unit[0]) { '小','钟','鐘' -> 3600; '分' -> 60; '刻' -> 900; else -> 1 }
+        val seconds = seconds(found)
         sum = if (found.range.first == end+1) sum+seconds else seconds
         end = found.range.last
         all += seconds
@@ -162,8 +160,23 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
   /** [number] as it was said. */
   fun spoken(number: Double): String = said(number).firstOrNull()?.first ?: Part.write(number)
 
+  /**
+   * The lengths of time in [texts], in seconds, each as a whole: 1 小时 30 分 is one. A numeral with a unit of time is one without a
+   * mark too, except 十分, which mostly means very.
+   */
+  fun times(texts: List<String>): List<Double> = texts.flatMap { text ->
+    val all = mutableListOf<Double>()
+    var end = -1
+    val marked = stated(SPAN,text).map { it.range }
+    for (found in SPAN.findAll(text).filter { it.range in marked || it.value.trim() != "十分" }) {
+      if (all.isNotEmpty() && found.range.first == end+1) all[all.lastIndex] += seconds(found) else all += seconds(found)
+      end = found.range.last
+    }
+    all+CLOCK.findAll(text).map { it.groupValues[1].toDouble()*60+it.groupValues[2].toDouble() }
+  }
+
   /** Whether a time of that many seconds is said. */
-  fun lasts(seconds: Double) = spans.any { near(it,seconds) }
+  fun lasts(seconds: Double) = (spans+times(asked)).any { near(it,seconds) }
 
   /** How many rows of a list are asked for, when that is the only thing a number can mean. 一个 is mostly grammar. */
   val rows: Int? get() = numbers(latest).filter { it.digits || it.value >= 2 }.singleOrNull()?.value?.takeIf { it % 1 == 0.0 && it in 1.0..20.0 }?.toInt()
@@ -219,6 +232,13 @@ internal class Said(val asked: List<String>, marks: Collection<String> = emptyLi
     private val CLOCK = Regex("(\\d{1,3}):(\\d{2})")
 
     private val PER = Regex("[每一]([^\\d，,。；;、每]{1,12})$")
+
+    /** What a match of [SPAN] comes to. */
+    private fun seconds(found: MatchResult): Double {
+      val (amount,before,unit,after) = found.destructured
+      return ((if (amount == "半") .5 else number(amount))+(if (before.isEmpty() && after.isEmpty()) 0.0 else .5))*
+        when (unit[0]) { '小','钟','鐘' -> 3600; '分' -> 60; '刻' -> 900; else -> 1 }
+    }
 
     private fun near(a: Double, b: Double) = (a-b).absoluteValue < 1e-9
 
