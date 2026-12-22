@@ -1577,93 +1577,157 @@ class NightlyPipelineTests(unittest.TestCase):
         finally:
             srv.close()
 
-    def test_build_tokay_sign_check_failure_is_redacted_and_saved_locally(self):
+    def _build_tokay_until_sign_check(self, root: Path, *, installed_tools, docker_run_checked):
+        """Run build_tokay_target against a fake overlay until its sign-release --check fails."""
         import zipfile
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            repo = root / "repo"
-            (repo / "image").mkdir(parents=True)
-            (repo / "image/source-lock.json").write_text(json.dumps({"platform": "android17"}), encoding="utf-8")
-            (repo / "image/mixed_build.py").write_bytes((ROOT / "image/mixed_build.py").read_bytes())
-            (repo / "image/devices/tokay").mkdir(parents=True)
-            (repo / "image/devices/tokay/mixed-build").symlink_to(ROOT / "image/devices/tokay/mixed-build")
-            snap_src = root / "snap_src"
-            snap_src.mkdir()
-            (snap_src / "input-manifest.json").write_text(json.dumps({"digest": "a" * 64, "files": []}), encoding="utf-8")
+        repo = root / "repo"
+        (repo / "image").mkdir(parents=True)
+        (repo / "image/source-lock.json").write_text(json.dumps({"platform": "android17"}), encoding="utf-8")
+        (repo / "image/mixed_build.py").write_bytes((ROOT / "image/mixed_build.py").read_bytes())
+        (repo / "image/devices/tokay").mkdir(parents=True)
+        (repo / "image/devices/tokay/mixed-build").symlink_to(ROOT / "image/devices/tokay/mixed-build")
+        snap_src = root / "snap_src"
+        snap_src.mkdir()
+        (snap_src / "input-manifest.json").write_text(json.dumps({"digest": "a" * 64, "files": []}), encoding="utf-8")
 
-            keys_dir = root / "keys"
-            keys_dir.mkdir()
-            (keys_dir / "ime.x509.pem").write_text("dummy", encoding="utf-8")
-            work_dir = root / "work"
-            base_dir = root / "base"
+        keys_dir = root / "keys"
+        keys_dir.mkdir()
+        (keys_dir / "ime.x509.pem").write_text("dummy", encoding="utf-8")
+        work_dir = root / "work"
+        base_dir = root / "base"
 
-            @contextmanager
-            def fake_overlay(bdir: Path, name: str):
-                merged = bdir / name / "merged"
-                tf_dir = merged / "out/target/product/tokay/obj/PACKAGING/target_files_intermediates"
-                tf_dir.mkdir(parents=True, exist_ok=True)
-                tf_zip = tf_dir / "tokay-target_files.zip"
-                with zipfile.ZipFile(tf_zip, "w") as zf:
-                    zf.writestr("META/misc_info.txt", "virtual_ab=true\nsuper_partition_alignment=1048576\n")
-                    zf.writestr(
-                        "META/dynamic_partitions_info.txt",
-                        "use_dynamic_partitions=true\nvirtual_ab=true\nsuper_partition_alignment=1048576\n"
-                        "dynamic_partition_list=product system system_dlkm system_ext vendor vendor_dlkm\n"
-                        "super_partition_groups=google_dynamic_partitions\n"
-                        "super_google_dynamic_partitions_group_size=8527020032\n"
-                        "super_google_dynamic_partitions_partition_list=product system system_dlkm system_ext vendor vendor_dlkm\n"
-                        "super_partition_size=8531214336\nsuper_partition_error_limit=8006926336\n",
-                    )
-                    for part in ("product", "system", "system_dlkm", "system_ext", "vendor", "vendor_dlkm", "system_other"):
-                        zf.writestr(f"IMAGES/{part}.img", b"x" * 4096)
-                host_bin = merged / "out/host/linux-x86/bin"
-                host_bin.mkdir(parents=True, exist_ok=True)
-                for tool in NP.REQUIRED_OTA_HOST_TOOLS:
-                    p = host_bin / tool
-                    p.write_text("#!/bin/sh\n", encoding="utf-8")
-                    p.chmod(0o755)
-                yield merged
-
-            def fake_check_output(cmd, **kw):
-                if cmd[0] == sys.executable:
-                    return json.dumps({"path": str(snap_src), "digest": "a" * 64})
-                return COMMIT_A
-
-            def fake_subproc_run(cmd, **kw):
-                return subprocess.CompletedProcess(
-                    cmd, 2, stdout="", stderr="SENSITIVE_KEY_DIAG_NEVER_PUBLIC"
+        @contextmanager
+        def fake_overlay(bdir: Path, name: str):
+            merged = bdir / name / "merged"
+            tf_dir = merged / "out/target/product/tokay/obj/PACKAGING/target_files_intermediates"
+            tf_dir.mkdir(parents=True, exist_ok=True)
+            tf_zip = tf_dir / "tokay-target_files.zip"
+            with zipfile.ZipFile(tf_zip, "w") as zf:
+                zf.writestr("META/misc_info.txt", "virtual_ab=true\nsuper_partition_alignment=1048576\n")
+                zf.writestr(
+                    "META/dynamic_partitions_info.txt",
+                    "use_dynamic_partitions=true\nvirtual_ab=true\nsuper_partition_alignment=1048576\n"
+                    "dynamic_partition_list=product system system_dlkm system_ext vendor vendor_dlkm\n"
+                    "super_partition_groups=google_dynamic_partitions\n"
+                    "super_google_dynamic_partitions_group_size=8527020032\n"
+                    "super_google_dynamic_partitions_partition_list=product system system_dlkm system_ext vendor vendor_dlkm\n"
+                    "super_partition_size=8531214336\nsuper_partition_error_limit=8006926336\n",
                 )
+                for part in ("product", "system", "system_dlkm", "system_ext", "vendor", "vendor_dlkm", "system_other"):
+                    zf.writestr(f"IMAGES/{part}.img", b"x" * 4096)
+            host_bin = merged / "out/host/linux-x86/bin"
+            host_bin.mkdir(parents=True, exist_ok=True)
+            for tool in installed_tools:
+                p = host_bin / tool
+                p.write_text("#!/bin/sh\n", encoding="utf-8")
+                p.chmod(0o755)
+            yield merged
 
-            with mock.patch.object(NP.subprocess, "check_output", side_effect=fake_check_output), \
-                 mock.patch.object(NP, "seal_tokay_extra_inputs", return_value="a" * 64), \
-                 mock.patch.object(NP, "resolve_google_services_mount", return_value=(root / "gms", {})), \
-                 mock.patch.object(NP, "cert_der_sha256", return_value="b" * 64), \
-                 mock.patch.object(NP, "overlay_mount", side_effect=fake_overlay), \
-                 mock.patch.object(NP, "_reset_patched_aosp_repos"), \
-                 mock.patch.object(NP, "docker_run_checked"), \
-                 mock.patch.object(NP.subprocess, "run", side_effect=fake_subproc_run):
-                with self.assertRaises(NP.NightlyError) as ctx:
-                    NP.build_tokay_target(
-                        repo=repo,
-                        base_dir=base_dir,
-                        work_dir=work_dir,
-                        keys_dir=keys_dir,
-                        build_number="20261221080000",
-                        builder_image="img:1",
-                        asset_cache=root / "cache",
-                        appkit_archive="",
-                        sub_env={},
-                        status_cb=lambda *_a, **_k: None,
-                    )
+        def fake_check_output(cmd, **kw):
+            if cmd[0] == sys.executable:
+                return json.dumps({"path": str(snap_src), "digest": "a" * 64})
+            return COMMIT_A
 
-            self.assertNotIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", ctx.exception.public_message or "")
-            self.assertNotIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", str(ctx.exception))
-            self.assertIn("Sensitive stage sign-release-check", ctx.exception.public_message or "")
+        def fake_subproc_run(cmd, **kw):
+            return subprocess.CompletedProcess(
+                cmd, 2, stdout="", stderr="SENSITIVE_KEY_DIAG_NEVER_PUBLIC"
+            )
+
+        with mock.patch.object(NP.subprocess, "check_output", side_effect=fake_check_output), \
+             mock.patch.object(NP, "seal_tokay_extra_inputs", return_value="a" * 64), \
+             mock.patch.object(NP, "resolve_google_services_mount", return_value=(root / "gms", {})), \
+             mock.patch.object(NP, "cert_der_sha256", return_value="b" * 64), \
+             mock.patch.object(NP, "overlay_mount", side_effect=fake_overlay), \
+             mock.patch.object(NP, "_reset_patched_aosp_repos"), \
+             mock.patch.object(NP, "docker_run_checked", side_effect=docker_run_checked), \
+             mock.patch.object(NP.subprocess, "run", side_effect=fake_subproc_run):
+            with self.assertRaises(NP.NightlyError) as ctx:
+                NP.build_tokay_target(
+                    repo=repo,
+                    base_dir=base_dir,
+                    work_dir=work_dir,
+                    keys_dir=keys_dir,
+                    build_number="20261221080000",
+                    builder_image="img:1",
+                    asset_cache=root / "cache",
+                    appkit_archive="",
+                    sub_env={},
+                    status_cb=lambda *_a, **_k: None,
+                )
+        return ctx.exception, work_dir
+
+    def test_build_tokay_sign_check_failure_is_redacted_and_saved_locally(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            error, work_dir = self._build_tokay_until_sign_check(
+                Path(tmp), installed_tools=NP.REQUIRED_OTA_HOST_TOOLS, docker_run_checked=None)
+
+            self.assertNotIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", error.public_message or "")
+            self.assertNotIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", str(error))
+            self.assertIn("Sensitive stage sign-release-check", error.public_message or "")
             local_log = work_dir / "tokay/results/sign-check.log"
             self.assertTrue(local_log.is_file())
             self.assertEqual(local_log.stat().st_mode & 0o777, 0o600)
             self.assertIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", local_log.read_text(encoding="utf-8"))
 
+    def test_required_ota_host_tools_cover_release_signing(self):
+        spec = importlib.util.spec_from_file_location("sign_release_tools", ROOT / "image/sign-release.py")
+        sign = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sign)
+        self.assertEqual(set(NP.REQUIRED_OTA_HOST_TOOLS),
+                         {*sign.SIGNING_TOOLS, *sign.VERIFICATION_TOOLS, "avbtool", "aapt2"})
+        self.assertEqual(len(NP.REQUIRED_OTA_HOST_TOOLS), len(set(NP.REQUIRED_OTA_HOST_TOOLS)))
+        self.assertTrue({"unpack_bootimg", "lz4"} <= set(NP.REQUIRED_OTA_HOST_TOOLS))
+
+    def test_build_tokay_builds_missing_ramdisk_tools_and_rechecks_them(self):
+        old_tools = [t for t in NP.REQUIRED_OTA_HOST_TOOLS if t not in ("unpack_bootimg", "lz4")]
+        for builds_tools in (False, True):
+            with self.subTest(builds_tools=builds_tools), tempfile.TemporaryDirectory() as tmp:
+                calls = []
+
+                def fake_docker(**kw):
+                    calls.append(kw["container_name"])
+                    if builds_tools and "-ota-" in kw["container_name"]:
+                        host_bin = kw["mounts"][0][0] / "out/host/linux-x86/bin"
+                        for tool in ("unpack_bootimg", "lz4"):
+                            (host_bin / tool).write_text("#!/bin/sh\n", encoding="utf-8")
+                            (host_bin / tool).chmod(0o755)
+
+                error, _work = self._build_tokay_until_sign_check(
+                    Path(tmp), installed_tools=old_tools, docker_run_checked=fake_docker)
+                self.assertTrue(any("-ota-" in name for name in calls), calls)
+                if builds_tools:
+                    self.assertIn("Sensitive stage sign-release-check", error.public_message or "")
+                else:
+                    self.assertIn("m otatools did not provide host tools: unpack_bootimg, lz4", str(error))
+
+    def test_delivered_vendor_boot_must_be_the_verified_signed_image(self):
+        verified = "a" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp) / "release-signing.json"
+            delivered = [{"file": "boot.img", "bytes": 1, "sha256": "b" * 64},
+                         {"file": "vendor_boot.img", "bytes": 1, "sha256": verified}]
+            with self.assertRaisesRegex(NP.NightlyError, "Missing release signing evidence"):
+                NP.verify_delivered_recovery_images(delivered, evidence)
+            evidence.write_text(json.dumps({"recoveryRamdisks": {"images": [
+                {"file": "vendor_boot.img", "bytes": 1, "sha256": verified}]}}), encoding="utf-8")
+            NP.verify_delivered_recovery_images(delivered, evidence)
+
+            tampered = [dict(r, sha256="c" * 64) if r["file"] == "vendor_boot.img" else r for r in delivered]
+            with self.assertRaisesRegex(NP.NightlyError, "Delivered vendor_boot.img differs"):
+                NP.verify_delivered_recovery_images(tampered, evidence)
+            with self.assertRaisesRegex(NP.NightlyError, "lack vendor_boot.img"):
+                NP.verify_delivered_recovery_images(delivered[:1], evidence)
+            evidence.write_text(json.dumps({"targetFiles": {}}), encoding="utf-8")
+            with self.assertRaisesRegex(NP.NightlyError, "lacks the verified vendor_boot.img"):
+                NP.verify_delivered_recovery_images(delivered, evidence)
+
+    def test_build_tokay_binds_packaged_recovery_images_before_release(self):
+        source = (ROOT / "scripts/nightly_pipeline.py").read_text(encoding="utf-8")
+        body = source[source.index("def build_tokay_target("):source.index("def _seal_emulator_input(")]
+        binding = body.index("verify_delivered_recovery_images(packaged[\"manifest\"][\"recoveryImages\"]")
+        self.assertLess(body.index("packaged = pub.package_release("), binding)
+        self.assertLess(binding, body.index("src_recovery.replace(recovery_out)"))
+        self.assertIn('signed_dir / "release-signing.json"', body[binding:binding + 200])
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,4 +8,6 @@
     <string name="live_island_unmute">取消静音</string>
     <string name="live_island_stop">挂断</string>
     <string name="live_screen_share_disabled">请先在系统设置中开启屏幕共享权限</string>
+    <string name="live_island_open_failed">无法打开对话，通话仍在继续。</string>
+    <string name="live_island_retry">重试</string>
 </resources>

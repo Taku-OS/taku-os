@@ -63,7 +63,7 @@ final class MediaDownload {
                 && !(first == 0x20 && second == 2)
                 && !(first == 0x3f && second == 0xff && (third & 0xf0) == 0);
     }
-    private static List<InetAddress> publicAddresses(URL url, Resolver resolver) throws IOException {
+    static List<InetAddress> publicAddresses(URL url, Resolver resolver) throws IOException {
         InetAddress[] addresses = resolver.resolve(url.getHost());
         if (addresses.length == 0) throw new UnknownHostException();
         for (InetAddress address : addresses) {

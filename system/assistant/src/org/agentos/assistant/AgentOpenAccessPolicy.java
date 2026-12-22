@@ -16,7 +16,7 @@ public final class AgentOpenAccessPolicy {
             // Reads another App's visible controls, as capture/ reads screen content.
             "workspaces/inspectUi");
     private static final Set<String> CONTROL_READS = Set.of(
-            "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
+            "song/capabilities", "requests/list", "requests/read", "accounts/read", "accounts/keys", "accounts/agyRead",
             "taku_account/status", "taku_account_status",
             "taku_relay/status", "taku_relay/regions", "taku_relay/quota", "taku_relay/machines", "taku_relay/client-keys",
             "composer/read", "composer/receipt", "composer/options/read",
@@ -52,7 +52,7 @@ public final class AgentOpenAccessPolicy {
         // Draft/option writes can alter a later GUI submission; protect those as well as submit.
         boolean sensitiveFamily = method.startsWith("requests/") || method.startsWith("accounts/")
                 || method.startsWith("composer/") || method.startsWith("skills/")
-                || method.startsWith("capture/") || method.startsWith("jev/")
+                || method.startsWith("song/") || method.startsWith("capture/") || method.startsWith("jev/")
                 || method.startsWith("account/login/") || method.startsWith("dining/poll/")
                 || method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/")
                 // Trusted callers only (see denial); the root scope is what is left if that check is ever bypassed.
@@ -86,6 +86,8 @@ public final class AgentOpenAccessPolicy {
         // Connectors reach the phone owner's accounts in other services: their mail, files and
         // calendar, and which accounts are connected. No app's grant extends to them.
         if (method.startsWith("connectors/")) return trusted ? null : "PERMISSION_DENIED";
+        // Recognition can spend the owner’s quota and access a conversation attachment.
+        if (method.startsWith("song/") && !CONTROL_READS.contains(method)) return trusted ? null : "PERMISSION_DENIED";
         // Taku Proxy services spend the phone owner's Taku credits and read/write workspace files.
         if (method.startsWith("taku_service/")) return trusted ? null : "PERMISSION_DENIED";
         // A reply or composer change represents the user, even when an app has a root scope.

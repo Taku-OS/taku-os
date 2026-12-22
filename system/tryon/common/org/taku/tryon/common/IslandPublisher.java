@@ -37,6 +37,12 @@ public final class IslandPublisher {
     /** Quiet ongoing updates show progress. Alerting ongoing updates ask the user to choose an action. */
     public boolean post(String id, String compact, String title, String body, boolean ongoing,
             List<Action> actions, String primaryActionId, PendingIntent open, boolean alert) {
+        return post(id, compact, title, body, ongoing, actions, primaryActionId, open, alert, null);
+    }
+
+    /** Swiping away a LIVE reminder may dismiss the attempt, never start or retry it. */
+    public boolean post(String id, String compact, String title, String body, boolean ongoing,
+            List<Action> actions, String primaryActionId, PendingIntent open, boolean alert, String deleteActionId) {
         if (id == null || id.isBlank() || id.length() > 160 || actions == null || actions.size() > 4)
             throw new IllegalArgumentException("invalid_notification");
         List<String> actionIds = new ArrayList<>();
@@ -45,6 +51,9 @@ public final class IslandPublisher {
             requireOwnIntent(action.intent());
             actionIds.add(action.id());
         }
+        if (deleteActionId != null && (!actionIds.contains(deleteActionId)
+                || !("cancel".equals(deleteActionId) || "close".equals(deleteActionId))))
+            throw new IllegalArgumentException("invalid_dismiss_action");
         if (open != null) requireOwnIntent(open);
         String wire = null;
         if (ongoing) wire = IslandPayloadV2.build(compact, title, body, actionIds, primaryActionId,
@@ -69,6 +78,7 @@ public final class IslandPublisher {
             for (Action action : actions) {
                 Notification.Action nativeAction = new Notification.Action.Builder((Icon) null, action.label(), action.intent()).build();
                 builder.addAction(nativeAction);
+                if (action.id().equals(deleteActionId)) builder.setDeleteIntent(action.intent());
                 actionBundle.putParcelable(action.id(), nativeAction);
             }
             if (ongoing) {

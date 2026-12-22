@@ -243,16 +243,16 @@ class IslandPublisherService : Service() {
       // The lock as the system reports it now: Live Talk's own flag follows it only on its next check, and
       // a card posted in between must not offer screen sharing on the lock screen.
       locked = live.lockScreenMode || !org.agentos.agent.home.ScreenState.usable(this),
-      canOpen = live.threadId != null,
+      canOpen = AssistantSession.get(this).canOpenLiveConversation(live.sessionId),
       labels = labels,
     )
     val payload = LiveIslandCard.payload(view)
     val actionIds = LiveIslandCard.actions(view)
     val value = payload.toString() + "|" + live.sessionId + "|" + live.threadId
     if (value == liveFingerprint) return
-    val open = PendingIntent.getActivity(this, ID + 10, Intent().setClassName(packageName, "org.agentos.agent.MainActivity")
-      .putExtra("threadId", live.threadId)
-      .putExtra("openLive", true)
+    val open = PendingIntent.getActivity(this, ID + 10, Intent(this, LiveOpenActivity::class.java)
+      .setData(Uri.parse("taku-island://live-open/${live.sessionId}"))
+      .putExtra(LiveIslandCard.EXTRA_SESSION, live.sessionId)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     // Bound to this session; Mute carries the state its label offers, so a tap never toggles a newer state.

@@ -5,6 +5,8 @@ output=../../out/island-host-tests
 mkdir -p "$output"
 task_javac="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
 task_java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
+"$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandLiveWaveform.java tests/IslandLiveWaveformTest.java
+"$task_java" -cp "$output" com.android.systemui.taku.island.IslandLiveWaveformTest
 "$task_javac" --release 17 -d "$output" src/com/android/systemui/taku/island/IslandStore.java tests/IslandStoreTest.java src/com/android/systemui/taku/island/IslandSourcePolicy.java tests/IslandSourcePolicyTest.java
 "$task_java" -cp "$output" IslandStoreTest
 "$task_java" -cp "$output" IslandSourcePolicyTest

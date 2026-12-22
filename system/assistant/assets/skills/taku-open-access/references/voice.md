@@ -116,6 +116,7 @@ taku_call "$A" assistant/live-set-mic '{"sessionId":"SESSION_ID","muted":true}'
 taku_call "$A" assistant/live-set-video '{"sessionId":"SESSION_ID","source":"screen"}'
 taku_call "$A" assistant/live-text '{"sessionId":"SESSION_ID","text":"Describe what is on screen"}'
 taku_call "$A" assistant/live-get
+taku_call "$A" assistant/live-open '{"sessionId":"SESSION_ID"}'
 taku_call "$A" assistant/live-stop
 taku_call "$A" assistant/voice-finish     # release: finalize and submit once
 # Legacy operation without a button on 1-1:
@@ -172,6 +173,13 @@ sharing dynamically resizes on orientation/resolution changes (such as full-scre
 after Taku Audio accepted it; otherwise it fails with the engine's code (`INVALID_PARAMS`,
 `SESSION_CHANGED`, `TIMEOUT`, or `LIVE_CONNECTING` while connecting or reconnecting: send the text
 again once `connection.phase` is `connected`). Call it off the main thread.
+`live-open` opens the unlocked call in chat. Pass the current `result.liveTalk.sessionId`
+from `live-get`. For a Hey Taku call this creates the conversation if needed, even before
+speech. A simultaneous first utterance and tap share one `threadId`. On `THREAD_UNAVAILABLE`
+the call continues. Retry with the same ID. `DEVICE_LOCKED` requires unlocking first.
+`SESSION_CHANGED` means the call ended, changed, or has no eligible conversation.
+A missing or non-string ID returns `INVALID_ARGUMENT`.
+
 `live-get` returns the same snapshot without changing anything, including `result.liveTalk.connection`
 (`phase`, `attempt`, `maxAttempts`, `rttMs`, `quality`, `uploadQueueBytes`, and `timings`), `error`, and `lastError`
 (retained across `closed`). `connection.timings` is the breakdown of the latest connect attempt, kept after a

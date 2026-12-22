@@ -21,6 +21,8 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/src/org/agentos/assistant/GatewayAdmission.kt \
  system/assistant/src/org/agentos/assistant/FigurinePackage.java \
  system/assistant/src/org/agentos/assistant/LegacyMenuFrame.kt \
+ system/assistant/src/org/agentos/assistant/SongFailure.java \
+ system/assistant/src/org/agentos/assistant/SongAttachment.java \
  system/assistant/src/org/agentos/assistant/ComposerDelivery.kt \
  system/assistant/src/org/agentos/assistant/PanelNativeServices.kt \
  system/assistant/src/org/agentos/assistant/ComposerState.kt \

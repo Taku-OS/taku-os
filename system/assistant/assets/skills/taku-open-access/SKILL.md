@@ -1,6 +1,6 @@
 ---
 name: taku-open-access
-description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, Audio, Surf browser, workspaces, Panels, Feed, widgets, the phone photo library, daily app usage reminders, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
+description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, song identification (听歌识曲), Audio, Surf browser, workspaces, Panels, Feed, widgets, the phone photo library, daily app usage reminders, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
 ---
 
 # TakuOS open access
@@ -33,6 +33,7 @@ Start with the caller rules and shell helpers in this file. Open **only the rele
 | Walk the setup cards, replay onboarding or check ChatGPT and Jev connections | [First-run onboarding](references/home.md#first-run-onboarding) · [Onboarding accounts and Jev](references/home.md#onboarding-accounts-and-jev) |
 | Read or change Feed cards, app placement, folders, widgets, weather, alarms and media | [Home feed](references/home.md#home-feed) · [Home layout](references/home.md#home-apps-layout-and-widgets) · [Android App Widgets](references/home.md#standard-android-app-widgets) |
 | Pin or open a Panel, act on a matter, edit card state or read a large result URI | [Panels](references/home.md#panels) |
+| Identify a song from nearby audio, an attachment or a local file | [Song identification](references/song-recognition.md) |
 | Configure audio, Live Talk privacy, dictation or reply playback | [Taku Audio](references/voice.md#taku-audio-settings) · [Live Talk privacy](references/voice.md#live-talk-privacy-choices) · [Chat voice](references/voice.md#full-chat-dictation-and-reply-playback) |
 | Use the Home Assistant, gesture handle, temporary voice, Dynamic Island or handoff to chat | [Assistant gestures](references/voice.md#assistant-gestures) · [Home AI and Dynamic Island](references/voice.md#home-ai-entry-and-dynamic-island) · [Card dismissal](references/voice.md#native-assistant-card-dismissal) |
 | Respond to “Change me to this character” in TikTok or preview an outfit in a LIVE stream | [Character confirmation](references/voice.md#tiktok-character-try-on) · [LIVE outfit preview](references/device.md#optional-tiktok-live-outfit-preview) |
