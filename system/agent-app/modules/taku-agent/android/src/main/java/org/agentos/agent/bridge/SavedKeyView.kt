@@ -1,30 +1,43 @@
 package org.agentos.agent.bridge
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
-import android.view.Gravity
+import android.util.TypedValue
 import android.view.View
 import android.view.WindowManager
 import android.widget.HorizontalScrollView
-import android.widget.TextView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.io.DataInputStream
 import java.util.concurrent.Executors
+import kotlin.math.ceil
 
 /** Mounted only while the user is looking at a saved key. Never register it as an input field. */
 class SavedKeyView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val onConceal by EventDispatcher()
-  private val label = TextView(context).apply {
-    textSize = 16f
-    gravity = Gravity.CENTER_VERTICAL
-    setSingleLine()
-    isSaveEnabled = false
-    setTextIsSelectable(false)
+  // Draw only inside the protected window. A TextView can return its text to
+  // accessibility searches even when the parent hides its descendants.
+  private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, context.resources.displayMetrics)
+  }
+  private val label = object : View(context) {
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+      val width = displayed?.let { ceil(ink.measureText(it, 0, it.size)).toInt() } ?: 0
+      setMeasuredDimension(resolveSize(width, widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+      val chars = displayed ?: return
+      if (!protectedWindow()) return
+      val baseline = (height - ink.ascent() - ink.descent()) / 2f
+      canvas.drawText(chars, 0, chars.size, 0f, baseline, ink)
+    }
   }
   private val scroll = HorizontalScrollView(context).apply {
     isHorizontalScrollBarEnabled = false
@@ -51,7 +64,10 @@ class SavedKeyView(context: Context, appContext: AppContext) : ExpoView(context,
     addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
   }
 
-  fun textColor(value: String) = label.setTextColor(Color.parseColor(value))
+  fun textColor(value: String) {
+    ink.color = Color.parseColor(value)
+    label.invalidate()
+  }
 
   override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
     scroll.measure(MeasureSpec.makeMeasureSpec(r-l, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(b-t, MeasureSpec.EXACTLY))
@@ -98,7 +114,8 @@ class SavedKeyView(context: Context, appContext: AppContext) : ExpoView(context,
           } else {
             pending = null
             displayed = chars
-            label.setText(chars, 0, chars.size)
+            label.requestLayout()
+            label.invalidate()
           }
         }
       }
@@ -107,9 +124,10 @@ class SavedKeyView(context: Context, appContext: AppContext) : ExpoView(context,
 
   private fun conceal(failed: Boolean = false) {
     generation++
-    label.text = ""
     displayed?.fill('\u0000')
     displayed = null
+    label.requestLayout()
+    label.invalidate()
     runCatching { pending?.close() }
     pending = null
     if (requested && isAttachedToWindow) onConceal(mapOf("failed" to failed))
