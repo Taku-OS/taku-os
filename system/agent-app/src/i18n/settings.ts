@@ -203,7 +203,6 @@ const en = {
 
   // Usage
   plan: 'Plan',
-  accountType: 'Account',
   takuCredits: 'Taku Credits',
   groupLimits: 'Limits',
   groupTokens: 'Token usage',
@@ -715,7 +714,6 @@ const zh: Record<keyof typeof en, string> = {
   invalidConnection: '请选择可用的连接和模型。',
 
   plan: '套餐',
-  accountType: '账号',
   takuCredits: 'Taku Credits',
   groupLimits: '限额',
   groupTokens: 'Token 用量',

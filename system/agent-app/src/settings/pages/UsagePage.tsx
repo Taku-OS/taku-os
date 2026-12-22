@@ -4,8 +4,6 @@ import {NotedGroup, Page, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {limitWindows, chatGptAccountPage, planName, tokenRows, windowLabel, type Limits} from '../model';
 
-const accountTypes: Record<string, string> = {chatgpt: 'ChatGPT', apiKey: 'API key', apikey: 'API key'};
-
 type Account = {connected: boolean; type: string; planType: string; requiresOpenaiAuth: boolean};
 
 /**
@@ -27,10 +25,9 @@ export function UsagePage() {
 
   return <Page title={t('usage')}>
     <ListGroup title={t('plan')}>
-      {account.value ? <>
-        <ListRow type="info" label={t('plan')} value={planName(account.value.planType) || t('notSet')} />
-        {account.value.type ? <ListRow type="info" label={t('accountType')} value={accountTypes[account.value.type] ?? planName(account.value.type)} /> : null}
-      </> : account.failed ? <ListRow type="info" label={t('plan')} value={t('notSet')} /> : <SkeletonRow />}
+      {/* One row each, so the group draws the divider between Plan and Taku Credits. */}
+      {account.value ? <ListRow type="info" label={t('plan')} value={planName(account.value.planType) || t('notSet')} />
+        : account.failed ? <ListRow type="info" label={t('plan')} value={t('notSet')} /> : <SkeletonRow />}
       {credits ? <ListRow type="info" label={t('takuCredits')} value={credits} /> : null}
     </ListGroup>
     <NotedGroup title={t('groupLimits')} note={t('limitsOther')}>
