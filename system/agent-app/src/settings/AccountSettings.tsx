@@ -117,7 +117,7 @@ export function ChatGptAccount({onChanged}: {onChanged?: () => void}) {
   const cancel = <StepLink label={t('cancel')} icon="chevronLeft" disabled={busy} onPress={() => command('accounts/cancel')} />;
   if (challenge?.code) {
     return <SignInStep title={title} line={t('codeOnOtherDevice')}>
-      <CodeTile code={challenge.code} hint={t('tapToCopy')} onCopy={() => copy(challenge.code, 'codeCopied')} />
+      <CodeTile code={challenge.code} copyLabel={t('copyCode')} onCopy={() => copy(challenge.code, 'codeCopied')} />
       {errorLine}
       <StepButton label={t('copyLink')} icon="copy" hierarchy="primary" disabled={busy || !page} onPress={() => page && copy(page, 'linkCopied')} />
       <StepLinks left={cancel} right={page ? <StepLink label={t('openHere')} disabled={busy} onPress={open} /> : null} />

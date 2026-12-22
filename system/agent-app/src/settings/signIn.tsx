@@ -1,6 +1,6 @@
 import React, {useEffect, type ReactNode} from 'react';
-import {Pressable, View} from 'react-native';
-import {Button, SmoothSurface, TakuText, opacity, radius, space, useTakuTheme, type ButtonProps} from '../design-system';
+import {View} from 'react-native';
+import {Button, IconButton, SmoothSurface, TakuText, radius, space, useTakuTheme, type ButtonProps} from '../design-system';
 import {holdSecureScreen} from '../native/agent';
 import {FormCard} from './kit';
 
@@ -38,18 +38,16 @@ export function StepLinks({left, right}: {left?: ReactNode; right?: ReactNode}) 
 }
 
 /**
- * A one-time code to type on another page: large, spaced, and copied with a tap. It is kept out of
- * screenshots and the recents preview while it shows ([holdSecureScreen]).
+ * A one-time code to type on another page: large and spaced, with a copy button beside it. It is
+ * kept out of screenshots and the recents preview while it shows ([holdSecureScreen]).
  */
-export function CodeTile({code, hint, onCopy}: {code: string; hint: string; onCopy?: () => void}) {
+export function CodeTile({code, copyLabel, onCopy}: {code: string; copyLabel: string; onCopy?: () => void}) {
   const {colors} = useTakuTheme();
   useEffect(() => holdSecureScreen(), []);
-  return <Pressable onPress={onCopy} disabled={!onCopy} accessibilityRole={onCopy ? 'button' : undefined}
-    accessibilityLabel={`${code.split('').join(' ')}. ${hint}`} style={({pressed}) => ({opacity: pressed ? opacity.pressed : 1})}>
-    <SmoothSurface fill={colors.fills.controlBackground} radius={radius.compactCards}
-      style={{paddingVertical: space.standard, paddingHorizontal: space.standard, alignItems: 'center', gap: space.tight}}>
-      <TakuText variant="title/24-compact" selectable={!onCopy} style={{letterSpacing: 3}}>{code}</TakuText>
-      <TakuText variant="caption/12-compact" color="secondary">{hint}</TakuText>
-    </SmoothSurface>
-  </Pressable>;
+  return <SmoothSurface fill={colors.fills.controlBackground} radius={radius.compactCards}
+    style={{flexDirection: 'row', alignItems: 'center', gap: space.tight, paddingVertical: space.tight, paddingLeft: space.standard, paddingRight: space.tight}}>
+    <TakuText variant="title/24-compact" selectable accessibilityLabel={code.split('').join(' ')}
+      style={{flex: 1, letterSpacing: 3}}>{code}</TakuText>
+    {onCopy ? <IconButton icon="copy" hierarchy="tertiary" accessibilityLabel={copyLabel} onPress={onCopy} /> : null}
+  </SmoothSurface>;
 }

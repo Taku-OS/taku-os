@@ -166,7 +166,7 @@ function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
       <ListRow type="info" label={name} status={{tone: 'active',
         label: subscription.plan ? t('runtimeSignedInPlan', {plan: planName(subscription.plan)}) : t('runtimeSignedIn')}} />
     </ListGroup> : pending && code ? <SignInStep title={label} line={t('rtCodeLine')}>
-      <CodeTile code={code} hint={t('tapToCopy')} onCopy={() => copy(code, t('codeCopied'))} />
+      <CodeTile code={code} copyLabel={t('copyCode')} onCopy={() => copy(code, t('codeCopied'))} />
       <StepButton label={t('openPage')} icon="arrowTopRight" iconPosition="right" hierarchy="primary" disabled={busy || !page} onPress={openPage} />
       <StepLinks left={cancel} right={page ? <StepLink label={t('copyLink')} disabled={busy} onPress={() => copy(page, t('linkCopied'))} /> : null} />
     </SignInStep> : pending ? <SignInStep title={label} line={t('rtBrowserLine')}>
