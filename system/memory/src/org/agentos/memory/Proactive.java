@@ -53,10 +53,29 @@ final class Proactive {
  // Event trigger: a new message touches remembered content.
  /** A new capture starts at revision 1. A correction, removal, exclusion or
   * permission change invalidates all queued uses of the original wording. */
- record Capture(String source,String id,InvitationConflicts.Ticket ticket){
+ record Capture(String source,String id,InvitationConflicts.Ticket ticket,Object grant){
+  Capture(MemoryStore store,String source,String id,InvitationConflicts.Ticket ticket){
+   this(source,id,ticket,store.reminderGrant(source));
+  }
+  java.util.concurrent.CompletableFuture<InvitationConflicts.Route> pendingReceipt(){
+   return ticket.pendingReceipt();
+  }
+  boolean defer(java.util.concurrent.Executor queue,Runnable resume){
+   var receipt=pendingReceipt();
+   if(receipt==null)return false;
+   receipt.thenRunAsync(resume,queue);
+   return true;
+  }
+  // Only for workers outside the store monitor. The UI and event dispatcher
+  // use continuations so that the receipt can still be processed.
+  boolean ready(MemoryStore s){
+   for(var receipt=pendingReceipt();receipt!=null;receipt=pendingReceipt())receipt.join();
+   return current(s);
+  }
   boolean current(MemoryStore s){
    synchronized(s){
-    if(!enabled(s)||!s.observing(source)||ticket!=null&&!ticket.mayRemind())return false;
+    if(!enabled(s)||!s.observing(source)||s.reminderGrant(source)!=grant
+            ||!ticket.mayRemind())return false;
     try(var row=s.getReadableDatabase().rawQuery("SELECT 1 FROM memories WHERE id=? AND source=?"
         +" AND revision=1 AND first_seen>=? AND NOT EXISTS(SELECT 1 FROM recall_exclusions WHERE id=memories.id)",
         new String[]{id,source,Long.toString(s.retentionStartMillis())})){
@@ -67,11 +86,10 @@ final class Proactive {
  }
  static void captured(Context c,MemoryStore s,String source,String title,String text,long now,String id,InvitationConflicts.Ticket ticket){
   if(!enabled(s)||text==null||text.trim().length()<6)return;
-  var capture=new Capture(source,id,ticket);
-  var route=ticket==null?java.util.concurrent.CompletableFuture.completedFuture(InvitationConflicts.Route.MESSAGE):ticket.outcome;
-  route.thenAcceptAsync(destination->{
+  var capture=new Capture(s,source,id,ticket);
+  ticket.outcome.thenAcceptAsync(destination->{
    try{
-    if(destination!=InvitationConflicts.Route.MESSAGE || !capture.current(s) || !budget(s,now))return;
+    if(destination!=InvitationConflicts.Route.MESSAGE || !capture.ready(s) || !budget(s,now))return;
     JSONObject r=message(s,title,text,now,false);if(!r.optBoolean("wake"))return;
     String anchor=r.optString("anchor");if(recentlySaid(s,anchor,now))return;
     JSONObject g=s.generate("nudge",r.getString("input"),capture);s.addProactiveUsage("nudge",g);JSONObject out=new JSONObject(g.getString("final"));

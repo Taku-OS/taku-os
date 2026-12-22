@@ -27,12 +27,34 @@ final class ProactiveNotice {
    Context app=c.getApplicationContext();
    FEED.execute(()->feed(app,s,id,kind,title,body,now,extra,capture));
   }
-  if(capture!=null&&!capture.current(s)){s.discardNudge(id);return -1;}
+  Display display=new Display(c,s,id,capture);
+  if(!display.current())return -1;
   String heading=heading(c,kind,title);
-  if(ObservationService.nudge("nudge-"+id,heading,body))return id;   // Use the island-style hint when system surfaces are available.
+  if(ObservationService.nudge(display,heading,body))return id;
   NotificationManager nm=c.getSystemService(NotificationManager.class);if(nm==null)return id;
-  nm.notify("nudge",(int)id,build(c,id,heading,body,true));
+  Notification notification=build(c,id,heading,body,true);
+  display.publish(Proactive.io,()->nm.notify("nudge",(int)id,notification));
   return id;
+ }
+
+ // A queued hint and a notification built through system calls can both outlive
+ // the message. Check at the last step, then reconcile a racing cancellation.
+ record Display(Context context,MemoryStore store,long id,Proactive.Capture capture){
+  boolean current(){
+   if(capture==null || capture.current(store))return true;
+   store.discardNudge(id);
+   settle(context,id);
+   return false;
+  }
+  void publish(java.util.concurrent.Executor queue,Runnable send){
+   if(capture!=null && capture.defer(queue,()->publish(queue,send)))return;
+   if(!current())return;
+   try{send.run();}
+   finally{checkResult(queue);}
+  }
+  private void checkResult(java.util.concurrent.Executor queue){
+   if(capture!=null && !capture.defer(queue,()->checkResult(queue)))current();
+  }
  }
  /**
   * The `memory_nudge` proactive event source: a reminder that just became due, as a structured summary keyed by its kind
@@ -42,7 +64,7 @@ final class ProactiveNotice {
   try{
    org.json.JSONObject fields=new org.json.JSONObject().put("nudgeId",id).put("kind",kind).put("title",title==null?"":title)
     .put("body",body==null?"":body.length()>4000?body.substring(0,4000):body).put("anchor",anchor==null?"":anchor).put("createdAt",now);
-   EventSourceClient.publish(c,"memory_nudge",fields,null,()->capture==null || capture.current(s));
+   EventSourceClient.publish(c,"memory_nudge",fields,null,capture,()->capture==null || capture.current(s));
   }catch(Exception e){android.util.Log.w("TakuMemory","Reminder event not published",e);}
  }
  static Notification build(Context c,long id,String heading,String body,boolean ask){
@@ -84,7 +106,7 @@ final class ProactiveNotice {
    if(!allowed(s,capture))return;
    if(cardId==null){
     org.json.JSONObject card=evening?FeedCards.evening(c,"memory.brief."+id,title,items,now):FeedCards.message(c,"memory.nudge."+id,title,message,body,type,pkg,now);
-    if(!allowed(s,capture))return;
+    if(!readyToPublish(s,capture))return;
     cardId=card.getString("id");
     FeedCards.publish(c,card);
     expiring(s,cardId,card.getLong("expiresAt"));
@@ -102,7 +124,7 @@ final class ProactiveNotice {
   finally{
    // No store lock across Home IPC. A publish or generated layout can succeed
    // after the source was revoked, even if its acknowledgement was lost.
-   if(!allowed(s,capture)){
+   if(!readyToPublish(s,capture)){
     if(cardId!=null)retractStale(c,s,cardId);
     if(capture!=null&&!capture.current(s)){
      settle(c,id);
@@ -110,6 +132,9 @@ final class ProactiveNotice {
     }
    }
   }
+ }
+ private static boolean readyToPublish(MemoryStore s,Proactive.Capture capture){
+  return capture==null || (capture.ready(s) && s.feedOn());
  }
  private static boolean allowed(MemoryStore s,Proactive.Capture capture){
   return capture==null || (s.feedOn() && capture.current(s));
@@ -132,7 +157,7 @@ final class ProactiveNotice {
   */
  static String described(Context c,MemoryStore s,FeedCards.Ask ask,Proactive.Capture capture)throws Exception{
   for(int attempt=1;attempt<=2;attempt++){
-   if(!allowed(s,capture))return null;
+   if(!readyToPublish(s,capture))return null;
    String id;long started=System.currentTimeMillis();
    try{id=FeedCards.generate(c,ask.prompt).getString("id");}
    catch(FeedCards.Refused no){

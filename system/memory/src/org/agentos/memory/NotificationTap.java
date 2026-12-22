@@ -28,19 +28,24 @@ public final class NotificationTap extends NotificationListenerService {
    String body=(t.isEmpty()?"":t+"\n")+b;
    if(Privacy.SECRET.matcher(body).find())return;
    MemoryStore store=MemoryStore.get(this);
-   boolean compare=pkg.equals(store.invitations.source());
-   InvitationConflicts.Ticket ticket=null;
-   if(compare && !b.isBlank() && !ChatTurn.sensitive(body) && !Privacy.instruction(body)
-           && !Privacy.link(body) && !x.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION,false)
-           && sbn.getUser().equals(android.os.Process.myUserHandle())) {
-    ticket=store.invitations.posted(sbn.getKey(),pkg,sbn.getPostTime());
-    reserved=ticket!=null;
-   }
-   publishEvent(sbn,n,x,pkg,t,b,ticket);
-   if(b.isEmpty()||!store.observing(pkg)||pkg.equals(getPackageName())||pkg.equals("org.agentos.assistant"))return;
+   boolean compare=pkg.equals(store.invitations.source()) && !b.isBlank() && !ChatTurn.sensitive(body)
+           && !Privacy.instruction(body) && !Privacy.link(body)
+           && !x.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION,false)
+           && sbn.getUser().equals(android.os.Process.myUserHandle());
+   boolean capture=!b.isEmpty() && store.observing(pkg) && !pkg.equals(getPackageName())
+           && !pkg.equals("org.agentos.assistant");
+   // The Android post owns its reminder even when no schedule comparison is allowed.
+   // A rejected reservation is an older post and must not become an untracked job.
+   reserved=compare || capture;
+   var ticket=reserved?store.invitations.posted(sbn.getKey(),pkg,sbn.getPostTime(),compare):null;
+   publishEvent(sbn,n,x,pkg,t,b,compare?ticket:null);
+   if(!capture || ticket==null)return;
    long generation=store.prefs.getLong("generation",0);String label=t.isEmpty()?pkg:t;
-   var route=ticket;
-   io.execute(()->{try{store.ingest(pkg,"notification",label,body,generation,route);}catch(Exception e){store.failed("Notification",e);}});
+   io.execute(()->{
+    try{store.ingest(pkg,"notification",label,body,generation,ticket);}
+    catch(Exception e){store.failed("Notification",e);}
+    finally{ticket.endCapture();}
+   });
   }catch(Exception e){try{MemoryStore.get(this).failed("Notification",e);}catch(Exception ignored){}}
   finally{if(!reserved && MemoryStore.instance!=null)MemoryStore.instance.invitations.remove(sbn.getKey(),sbn.getPostTime());}
  }

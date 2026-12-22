@@ -30,7 +30,7 @@ On a disposable emulator with the default deny policy and an ungranted fixture a
 
 ### Message reminders from notifications
 
-When a notification is eligible for both invitation comparison and message reminders, Memory associates the capture with its notification version. Reposting the same notification while the event receipt is pending preserves one reminder opportunity. Ordinary reminders can proceed before the schedule model responds. Forgetting the record, removing the notification or revoking source access cancels pending work. Memory requests retraction if Home confirms a write after cancellation.
+Ordinary reminders track the Android notification version even for apps outside invitation comparison. Removal or replacement cancels queued work. A repeated receipt for the same version lets the original job resume once. A missing plan, a changed comparison model or expiry of a replay marker does not cancel an ordinary reminder. Revoking source access invalidates existing work permanently. System hints, Android notifications and Home writes recheck eligibility at publication and request withdrawal if cancellation races a write.
 
 On an isolated emulator without the full Home app, build with `bash system/memory/build.sh` and `bash system/memory/build-tests.sh`, install the matching Memory APK and run `bash system/memory/tests/notification-delivery/run.sh emulator-5594`. The fixture occupies the Home provider authority. It controls the timing of fixed and generated card writes to verify cancellation and late acknowledgements.
 

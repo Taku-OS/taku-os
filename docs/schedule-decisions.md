@@ -6,9 +6,11 @@ A decision describes an overlap between a confirmed, currently shared plan and a
 
 Notifications enter through the existing [proactive event bus](proactive-event-bus.md). Only a receipt carrying the normalized notification version can start classification. The broker requests the eligible text once, after opening the model session. The selected app, notification permission, pending version, model choice and availability of shared plans are checked at handoff. Local capture and ordinary message reminders have independent settings.
 
-When the selected app also supplies ordinary reminders, the connected notification listener owns capture for that app. An identical repost before the receipt inherits the original capture. Once a receipt establishes the current version, the reminder can proceed independently of classification. Losing the comparison service still permits a current, authorized reminder. Forgetting the source or revoking its access cancels pending work.
+The notification listener owns ordinary reminders for all observed apps. A comparison uses the event bus version. Other posts use the captured record ID. A keyless accessibility observation cannot initiate a reminder. An older post or removal cannot replace a newer one. During a repost, pending model reads wait outside the store lock. The same version releases the original work once. A different version invalidates it.
 
-Memory rechecks the captured record and its permissions when the broker reads the message or review prompt and when the reminder is delivered. The job table holds a token and an empty input for these prompts. The text is held only for the lifetime of the in-process job. If a Home write completes after cancellation, Memory requests retraction and removes the cancelled reminder.
+A comparison may stop because the last plan disappeared or its model changed. Ordinary reminder eligibility survives those changes and the expiry of comparison replay markers. Removing the notification, forgetting its record or revoking source access cancels pending work. Regranting access cannot revive an earlier job.
+
+Memory checks the record and source grant at model input and delivery. A captured prompt lives only in process memory. System hints, Android notifications and Home writes recheck eligibility immediately before publishing and settle a late write if cancellation races publication.
 
 Memory remembers the last 32 normalized versions for each active notification key. If an older version reappears with the current posting timestamp, the current version wins even when no conversation subscribes to the event. An edit with a later posting time may restore earlier wording.
 

@@ -48,7 +48,7 @@ public final class DeliveryChecks extends Instrumentation {
         flow.input(token,flow.prepare(token).getString("model"));
         flow.complete(token,new JSONObject().put("selection",slot("12:00","13:00").put("intent","invite_self")));
         store.prefs.edit().putBoolean("nudges",true).apply();
-        var capture=new Proactive.Capture(SOURCE,record.getString("id"),ticket);
+        var capture=new Proactive.Capture(store,SOURCE,record.getString("id"),ticket);
         check(capture.current(store),"capture was not eligible");
         var started=new CountDownLatch(1);
         var release=new CountDownLatch(1);
@@ -96,6 +96,93 @@ public final class DeliveryChecks extends Instrumentation {
         }
         ProactiveNotice.settle(context,id);
     }
+    // Exercise the real main-handler post and SurfaceClient Messenger. Only the
+    // receiving service is replaced, so the test can observe every publish.
+    private void displayChecks()throws Exception{
+        store.configure(new JSONObject().put("feedCards",false).put("nudges",true));
+        var sends=new java.util.concurrent.atomic.AtomicInteger();
+        var dismissals=new java.util.concurrent.atomic.AtomicInteger();
+        var main=new android.os.Handler(android.os.Looper.getMainLooper(),message->{
+            if(message.what==1)sends.incrementAndGet();
+            if(message.what==2)dismissals.incrementAndGet();
+            return true;
+        });
+        var sink=new android.os.Messenger(main);
+        var binding=new ContextWrapper(context){
+            @Override public Context getApplicationContext(){return this;}
+            @Override public boolean bindService(android.content.Intent intent,android.content.ServiceConnection connection,int flags){
+                connection.onServiceConnected(intent.getComponent(),sink.getBinder());
+                return true;
+            }
+            @Override public void unbindService(android.content.ServiceConnection connection){}
+        };
+        var service=new ObservationService();
+        var previous=ObservationService.current;
+        runOnMainSync(()->{
+            service.store=store;
+            service.surfaces=new org.agentos.surfaces.client.SurfaceClient(binding,
+                    new org.agentos.surfaces.client.SurfaceClient.Listener(){
+                        public void onConnected(){service.connected=true;}
+                        public void onEvent(String type,String id,long revision,String value){}
+                    });
+            service.surfaces.connect();
+            ObservationService.current=service;
+        });
+        try{
+            for(String change:new String[]{"keep","regrant","remove","forget","during-send","before-notify"}){
+                String key="display-"+change;
+                store.prefs.edit().putBoolean("nudges",false).apply();
+                var ticket=flow.posted(key,SOURCE,store.now(),false);
+                var record=store.ingest(SOURCE,"notification","Colleague","Colleague\n"+key,
+                        store.config().getLong("generation"),ticket);
+                ticket.endCapture();
+                store.prefs.edit().putBoolean("nudges",true).apply();
+                var capture=new Proactive.Capture(store,SOURCE,record.getString("id"),ticket);
+                check(capture.current(store),"display fixture must start authorized");
+                long now=store.now();
+                int before=sends.get(),withdrawals=dismissals.get();
+                if(change.equals("during-send") || change.equals("before-notify")){
+                    long id=store.saveNudge("message","Test",key,key,"",now);
+                    var display=new ProactiveNotice.Display(context,store,id,capture);
+                    boolean beforeNotify=change.equals("before-notify");
+                    ProactiveNotice.build(context,id,"Test",key,true);
+                    if(beforeNotify)flow.remove(key,now);
+                    display.publish(Runnable::run,()->{
+                        sends.incrementAndGet();
+                        flow.remove(key,now);
+                    });
+                    waitForIdleSync();
+                    check(sends.get()==before+(beforeNotify?0:1) && dismissals.get()>withdrawals,
+                            "notification boundary did not settle "+change);
+                }else{
+                    // The main queue is paused until this action returns.
+                    var error=new java.util.concurrent.atomic.AtomicReference<Exception>();
+                    runOnMainSync(()->{
+                        try{
+                            ProactiveNotice.deliver(context,store,"message","Test",key,key,"",now,null,capture);
+                            switch(change){
+                                case "regrant" -> {
+                                    store.configure(new JSONObject().put("sources",new JSONArray()));
+                                    store.configure(new JSONObject().put("sources",new JSONArray().put(SOURCE)));
+                                }
+                                case "remove" -> flow.remove(key,now);
+                                case "forget" -> store.forget(record.getString("id"));
+                            }
+                        }catch(Exception failure){error.set(failure);}
+                    });
+                    if(error.get()!=null)throw error.get();
+                    waitForIdleSync();
+                    check(sends.get()==before+(change.equals("keep")?1:0),"unexpected system hint "+change);
+                }
+                check(store.nudges(0,100).toString().contains(key)==change.equals("keep"),
+                        "incorrect local reminder after "+change);
+                cases++;
+            }
+        }finally{
+            runOnMainSync(()->{ObservationService.current=previous;service.surfaces.close();});
+        }
+    }
+
     @Override public void onCreate(Bundle args){super.onCreate(args);start();}
     @Override public void onStart(){
         var result=new Bundle();
@@ -127,6 +214,7 @@ public final class DeliveryChecks extends Instrumentation {
             store.prefs.edit().putString("invitationSource",SOURCE).apply();
             exercise("replace",false,false);
             call("reset");
+            displayChecks();
             result.putInt("passed",cases);
             finish(-1,result);
         }catch(Throwable e){result.putString("failure",android.util.Log.getStackTraceString(e));finish(0,result);}

@@ -229,6 +229,12 @@ final class MemoryStore extends SQLiteOpenHelper {
    default:throw new IllegalArgumentException("Unknown memory query: "+method);
   }
  }
+ // Live prompts never survive a process restart. Dropping a source token
+ // makes revocation permanent even if the user immediately grants access again.
+ private final Map<String,Object> reminderGrants=new HashMap<>();
+ synchronized Object reminderGrant(String source){
+  return reminderGrants.computeIfAbsent(source,key->new Object());
+ }
  synchronized JSONObject configure(JSONObject input)throws Exception{
   SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn(),chatsWere=chatsOn();lastPrune=0;   // Retention may have changed: prune before the next search.
   for(String key:new String[]{"enabled","takuChats","analysisEnabled","queryEnabled","proactive","nudges","feedCards","feedDescribe"})if(input.has(key))e.putBoolean(key,input.getBoolean(key));
@@ -248,7 +254,10 @@ final class MemoryStore extends SQLiteOpenHelper {
   for(String key:List.of("queryEnabled","agentProfile","agentBoard"))
    if(input.has(key) && !input.getBoolean(key) && prefs.getBoolean(key,!key.equals("queryEnabled"))) withdrewRead=true;
   if(revoke)e.putLong("analysisGeneration",prefs.getLong("analysisGeneration",0)+1);
-  e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
+  e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));
+  if(!Proactive.enabled(this))reminderGrants.clear();
+  else reminderGrants.keySet().removeIf(source->!observing(source));
+  if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
   if(input.has("queryEnabled") && !input.getBoolean("queryEnabled")) explicit.revokeAll();
   if(withdrewRead)markRevoked();
   if(input.has("retentionDays"))decisions.signal();
@@ -359,8 +368,9 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(r.fresh.isEmpty())return null;   // Every page line is already stored.
   embedLater(id,Recall.evidenceText(title,r.head,r.show),now);changed();requestAnalysis();
   // Proactive speech defaults off and currently uses only notifications with one clear sender. Multi-person page captures caused replay false positives.
-  if(note){
-   if(ticket!=null)ticket.attach(id,true);
+  // A keyless accessibility observation may be stored but cannot track Android removal.
+  if(note && ticket!=null){
+   ticket.attach(id,true);
    Proactive.captured(context,this,source,title,body,now(),id,ticket);
   }
   return read(id,false);
@@ -901,7 +911,19 @@ final class MemoryStore extends SQLiteOpenHelper {
   livePrompts.remove(token);
   getWritableDatabase().delete("gen_jobs","token=?",new String[]{token});
  }
- synchronized JSONObject jobInput(String token)throws Exception{
+ JSONObject jobInput(String token)throws Exception{
+  // A receipt is resolved under the store lock. Never hold it while waiting.
+  while(true){
+   java.util.concurrent.CompletableFuture<InvitationConflicts.Route> receipt;
+   synchronized(this){
+    PendingPrompt prompt=livePrompts.get(token);
+    receipt=prompt==null?null:prompt.capture.pendingReceipt();
+    if(receipt==null)return readJobInput(token);
+   }
+   receipt.get();
+  }
+ }
+ private JSONObject readJobInput(String token)throws Exception{
   try(Cursor c=getReadableDatabase().rawQuery("SELECT kind,input,state FROM gen_jobs WHERE token=?",new String[]{token})){
    if(!c.moveToFirst()||!(c.getString(2).equals("queued")||c.getString(2).equals("running")))
     throw new IllegalStateException(context.getString(R.string.error_organize_batch_expired));

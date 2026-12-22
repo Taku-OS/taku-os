@@ -54,17 +54,24 @@ final class EventSourceClient {
 
     /** Complete a local reservation even if the provider is unreachable (empty receipt). */
     static void publish(Context context, String source, JSONObject fields, Done done) {
-        publish(context,source,fields,done,()->true);
+        publish(context,source,fields,done,null,()->true);
     }
 
     static void publish(Context context, String source, JSONObject fields, Done done,
-                        java.util.function.BooleanSupplier allowed) {
+                        Proactive.Capture capture, java.util.function.BooleanSupplier allowed) {
         Context app = context.getApplicationContext();
         IO.execute(() -> {
             JSONObject answer;
             try {
-                Bundle out = await(() -> allowed.getAsBoolean() ? app.getContentResolver().call(PROVIDER, "publish",
-                        new JSONObject().put("source", source).put("fields", fields).toString(), null) : null, 10_000);
+                Bundle out = await(() -> {
+                    // The same queue receives notification receipts. Defer only
+                    // before the provider call so a sent event is never retried.
+                    if(capture!=null && capture.defer(IO,()->publish(app,source,fields,done,capture,allowed)))return null;
+                    if(!allowed.getAsBoolean())return null;
+                    return app.getContentResolver().call(PROVIDER, "publish",
+                            new JSONObject().put("source", source).put("fields", fields).toString(), null);
+                }, 10_000);
+                if(out==null && capture!=null)return;
                 answer = new JSONObject(out == null ? "{}" : out.getString("result", "{}"));
                 if (!answer.optBoolean("ok")) Log.w("TakuMemory", "Proactive event not published: " + answer.optString("code", "SOURCE_UNAVAILABLE"));
             } catch (Exception unavailable) {
