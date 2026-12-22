@@ -40,6 +40,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
  system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
  system/assistant/broker/org/agentos/lab/TurnMedia.java \
+ system/assistant/broker/org/agentos/lab/SongAccess.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
@@ -129,6 +130,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/MemoryChoice.java \
  system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
  system/assistant/broker/org/agentos/lab/TurnMedia.java \
+ system/assistant/broker/org/agentos/lab/SongAccess.java \
  system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \

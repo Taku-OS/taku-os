@@ -53,6 +53,12 @@ public final class ComposerDeliveryTest {
                 case "turn/steer" -> {
                     steerParams.set(params);
                     steerUserWords.set(request.optBoolean("userWords"));
+                    check(!params.has("songFiles") && !params.has("songMessage"), "grants stay outside model parameters");
+                    if (agentUi) {
+                        check(input.getString("requestId").equals(request.opt("songMessage"))
+                                && request.getJSONArray("songFiles").getString(0).equals("menu.jpg"),
+                                "signed steer carries exactly the selected file identifiers in the private envelope");
+                    } else check(!request.has("songMessage") && !request.has("songFiles"), "no OpenAccess grant");
                     yield new JSONObject().put("turnId", "turn-a");
                 }
                 default -> throw new AssertionError(request);
