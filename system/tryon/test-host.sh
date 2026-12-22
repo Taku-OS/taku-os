@@ -10,22 +10,25 @@ OUT=$(mktemp -d "${TMPDIR:-/tmp}/taku-tryon-host.XXXXXX")
 trap 'rm -rf -- "$OUT"' EXIT
 APP="$MODULE_ROOT/app/src/org/taku/tryon"
 SOURCES=("$APP/api/ApiArguments.java" "$APP/api/CredentialWriteGate.java"
-  "$APP/realtime/ShoppingIslandGeometry.java" "$APP/realtime/ShoppingPreviewLayout.java"
   "$APP/realtime/RtcPixelConversion.java"
-  "$APP/realtime/TryOnStep.java" "$APP/realtime/TryOnFeedback.java"
   "$MODULE_ROOT/contract/org/taku/cosplay/api/CosplayContract.java")
 "$JDK/bin/javac" --release 17 -encoding UTF-8 -d "$OUT" "${SOURCES[@]}" \
-  "$MODULE_ROOT"/tests/host/{api,realtime}/*.java
+  "$MODULE_ROOT"/tests/host/api/*.java "$MODULE_ROOT/tests/host/realtime/RtcPixelConversionTest.java"
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.api.ApiArgumentsTest
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.api.CredentialWriteGateTest
-"$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.TryOnStepTest
-"$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.TryOnFeedbackTest
-"$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.ShoppingPreviewLayoutTest
+if [[ ${1:-} == --extended ]]; then
+  "$JDK/bin/javac" --release 17 -encoding UTF-8 -cp "$OUT" -d "$OUT" \
+    "$APP"/realtime/{ShoppingIslandGeometry,ShoppingPreviewLayout,TryOnStep,TryOnFeedback}.java \
+    "$MODULE_ROOT"/tests/host/realtime/{ShoppingPreviewLayout,TryOnStep,TryOnFeedback}Test.java
+  "$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.TryOnStepTest
+  "$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.TryOnFeedbackTest
+  "$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.ShoppingPreviewLayoutTest
+  python3 "$MODULE_ROOT/tests/presentation/test-video-diagnostics.py"
+fi
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.RtcPixelConversionTest
 
 python3 "$MODULE_ROOT/tests/check-boundaries.py"
 python3 "$MODULE_ROOT/tests/presentation/test-editor-actions.py"
-python3 "$MODULE_ROOT/tests/presentation/test-video-diagnostics.py"
 python3 "$MODULE_ROOT/tests/api-pipes/test-credential-pipes.py"
 python3 "$MODULE_ROOT/tests/presentation/test-system-host.py"
 python3 "$MODULE_ROOT/tests/presentation/test-host-failure.py"

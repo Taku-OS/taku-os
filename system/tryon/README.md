@@ -26,9 +26,11 @@ From repository root, with JDK 17+:
 
 ```sh
 bash system/tryon/test-host.sh
+# Manual UI matrices and transport diagnostics
+bash system/tryon/test-host.sh --extended
 ```
 
-The host suite checks all 512 combinations of preview prerequisites and session flags, including
+The extended host suite checks all 512 combinations of preview prerequisites and session flags, including
 stop and retry availability, and verifies that unknown errors never echo service responses.
 It also covers the API argument and credential-write gates, credential pipes, manifest and source
 boundaries, and the system preview host and its failure path with deterministic Android doubles.
