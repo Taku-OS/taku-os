@@ -1,4 +1,4 @@
-/* Low specificity keeps document CSS in control. The enclosing native surface owns the card edge. */
+/* Cards with a size; the native card supplies their 12px padding. Reset and Surface defaults over the design system's tokens. In a layer, so document CSS always wins. */
 @layer taku {
   *, *::before, *::after { box-sizing: border-box }
   :root {
@@ -11,36 +11,38 @@
     -webkit-tap-highlight-color: transparent;
   }
   body { margin: 0 }
-  body > main { padding: var(--taku-space-standard); overflow-wrap: anywhere }
-  :where(h1,h2,h3,h4,p,ul,ol,dl,dd) { margin: 0 }
+  main { overflow-wrap: anywhere }
+  :where(h1,h2,h3,h4,p,ul,ol,dl,dd,figure) { margin: 0 }
   :where(main,section,article,form,header) > * + * { margin-block-start: var(--taku-space-regular) }
   article {
-    padding: var(--taku-space-standard);
+    padding: var(--taku-space-regular);
     background: var(--taku-fills-inset-content-background);
-    border-radius: var(--taku-radius-compact-cards);
+    border-radius: var(--taku-radius-medium-elements);
   }
-  h1 { font: var(--taku-font-title-28), system-ui, sans-serif }
-  h2 { font: var(--taku-font-title-20), system-ui, sans-serif }
+  h1,h2 { font: var(--taku-font-title-20-compact), system-ui, sans-serif }
   h3,h4 { font: var(--taku-font-title-16), system-ui, sans-serif }
-  small,dt { font: var(--taku-font-body-14), system-ui, sans-serif; color: var(--taku-labels-tertiary) }
+  small,dt { font: var(--taku-font-label-14), system-ui, sans-serif; color: var(--taku-labels-tertiary) }
   output,time { font-variant-numeric: tabular-nums }
   ul,ol { padding-inline-start: var(--taku-space-section) }
   li { padding-block: var(--taku-space-tight) }
-  li::marker { color: var(--taku-accents-brand) }
   input,select,textarea,button { max-width: 100%; font: inherit; color: inherit; touch-action: manipulation }
   input:not([type=checkbox],[type=radio],[type=range]),select,textarea,button {
     border: 0;
     border-radius: var(--taku-radius-medium-elements);
-    padding: var(--taku-space-intermediate) var(--taku-space-standard);
-    min-height: var(--taku-size-touch-target);
+    padding: var(--taku-space-small) var(--taku-space-regular);
+    min-height: var(--taku-size-button-default);
     background: var(--taku-fills-control-background);
   }
   button {
-    font-weight: 600;
-    min-width: var(--taku-size-touch-target);
-    color: var(--taku-backgrounds-primary);
-    background: var(--taku-labels-solid);
+    font: var(--taku-font-label-16), system-ui, sans-serif;
+    border-radius: var(--taku-radius-full);
+    color: var(--taku-actions-primary-foreground);
+    background: var(--taku-actions-primary-background);
   }
+  /* A card's actions: equal widths, 8px apart, the primary last on the right. A single action spans the row. */
+  footer { display: flex; gap: var(--taku-space-small) }
+  footer > button { flex: 1; min-width: 0 }
+  footer > button:not(:last-of-type) { color: var(--taku-labels-primary); background: var(--taku-fills-control-background) }
   :is(button,summary,label) { user-select: none }
   :is(button,summary,label):active { opacity: var(--taku-opacity-pressed) }
   :disabled { opacity: var(--taku-opacity-disabled) }

@@ -92,6 +92,17 @@
         },watch: listen},
         time: {onDue: fn => subscribe(deadlines,fn),schedule: (key,at) => call('time.schedule',{key,at}),cancel: key => call('time.cancel',{key})}
       })
+      if (!doc.preview && !doc.localAction && doc.size === 'large') {
+        // The card is as tall as its content. Growth caused only by our own resize (viewport units) is not followed.
+        let height = 0, width = innerWidth, own = false, frame = 0
+        addEventListener('resize',() => { own = innerWidth === width; width = innerWidth; setTimeout(() => { own = false }) })
+        new ResizeObserver(() => {
+          const next = Math.ceil(root.getBoundingClientRect().height)
+          if (own || next === height) return
+          height = next
+          if (!frame) frame = requestAnimationFrame(() => { frame = 0; send({event:'size',height}) })
+        }).observe(root)
+      }
       if (!doc.preview && !doc.localAction) {
         const slots = Object.entries(doc.regions || {})
         const report = () => {
@@ -247,6 +258,8 @@
       if (doc.localAction) return await runIsolated(doc.localAction)
       if (doc.preview) {
         const report = reason => send({event:'review',ok:false,reason})
+        root.getBoundingClientRect()
+        await document.fonts.ready
         const text = () => root.innerText.trim()
         if (!text() && !buttons.length && !root.querySelector('input,button,textarea,select,canvas,progress,taku-widget,taku-workspace') && !doc.script) return report('卡片内容为空')
         for (const [slot,spec] of Object.entries(doc.regions || {})) {
@@ -321,6 +334,8 @@
           return [el.tagName,Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height),style.fontSize,style.color,style.backgroundColor]
         })
         if (document.documentElement.scrollWidth > innerWidth+2) return report('内容超出卡片宽度')
+        const height = Math.ceil(root.getBoundingClientRect().height)
+        if (['medium','small'].includes(doc.size) && height > innerHeight+2) return report('内容超出 '+doc.size+' 卡片高度')
         const nativeOnly = !before && buttons.length>0 && buttons.every(b=>b.hidden) &&
           !root.querySelector('input:not([type=button]),select,textarea,canvas,progress,taku-widget,taku-workspace') &&
           !Object.keys(doc.needs).length && !doc.script && !doc.presentation
@@ -338,7 +353,7 @@
           }
         }
         const behaviorMs = exercise ? performance.now()-probeStart : 0
-        send({event:'review',ok:true,behaviorMs,text:before.slice(0,800),layout,nativeOnly,targets,reused:reuse})
+        send({event:'review',ok:true,behaviorMs,text:before.slice(0,800),layout,height,nativeOnly,targets,reused:reuse})
         return
       }
       const displayed = new Set()

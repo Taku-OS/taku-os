@@ -120,18 +120,22 @@ public final class CardService extends Service {
 
         WebResourceResponse resource(String path, JSONObject doc) {
             String csp = org.agentos.webpreview.WebSandbox.POLICY +
-                "; script-src 'nonce-"+nonce+"' 'strict-dynamic'; img-src data: blob:";
-            String html = "<!doctype html><html data-taku-theme=light><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
-                "<link rel=stylesheet href=/tokens.css><link rel=stylesheet href=/base.css><link rel=stylesheet href=/card.css>"+
+                "; script-src 'nonce-"+nonce+"' 'strict-dynamic'; img-src data: blob:; font-src 'self'";
+            String size = doc.optString("size");
+            // A card saved before sizes keeps the page it was made for: its own stylesheet and the system fonts.
+            boolean sized = size.matches("large|medium|small");
+            String html = "<!doctype html><html data-taku-theme=light"+(sized ? " data-theme=light data-size="+size : "")+"><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1,user-scalable=no'>"+
+                "<link rel=stylesheet href=/tokens.css>"+(sized ? "<link rel=stylesheet href=/fonts.css><link rel=stylesheet href=/base.css>" : "<link rel=stylesheet href=/base-unsized.css>")+"<link rel=stylesheet href=/card.css>"+
                 "<body><main></main><script nonce='"+nonce+"' src=/bootstrap.js></script>";
             Map<String,String> headers = Map.of("Content-Security-Policy",csp,"Cache-Control","no-store",
                 "X-Content-Type-Options","nosniff","Permissions-Policy",
                 "accelerometer=(), gyroscope=(), magnetometer=(), camera=(), microphone=(), geolocation=(), clipboard-read=(), clipboard-write=(), payment=()");
             try {
-                String type = path.endsWith(".css") ? "text/css" : path.endsWith(".js") ? "text/javascript" : "text/html";
+                String type = path.endsWith(".css") ? "text/css" : path.endsWith(".js") ? "text/javascript" : path.endsWith(".ttf") ? "font/ttf" : "text/html";
+                if (path.matches("fonts/[a-z_]+\\.ttf")) return new WebResourceResponse(type,null,200,"OK",headers,getAssets().open(path));
                 InputStream bytes = switch (path) {
                     case "index.html" -> text(html);
-                    case "tokens.css", "base.css", "bootstrap.js" -> getAssets().open(path);
+                    case "tokens.css", "fonts.css", "base.css", "base-unsized.css", "bootstrap.js" -> getAssets().open(path);
                     case "card.css" -> text(doc.optString("css"));
                     case "presentation.js" -> text(doc.optString("presentation"));
                     case "behavior.js" -> behavior == null ? null : text(behavior);
@@ -238,8 +242,10 @@ public final class CardService extends Service {
                 }
             });
             if (m.what != MOUNT) {
-                int width = (int)(340*getResources().getDisplayMetrics().density);
-                int height = (int)(400*getResources().getDisplayMetrics().density);
+                JSONObject room = doc.optJSONObject("viewport");
+                float density = getResources().getDisplayMetrics().density;
+                int width = Math.round((room == null ? 340 : room.getInt("width"))*density);
+                int height = Math.round((room == null ? 400 : room.getInt("height"))*density);
                 view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY));
                 view.layout(0,0,width,height);
