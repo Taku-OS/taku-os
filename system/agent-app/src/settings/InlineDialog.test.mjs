@@ -111,12 +111,12 @@ function mount(element) {
   return screen;
 }
 
-/** The first node that matches, with the types of its ancestors. */
+/** The first node that matches, with its ancestors, outermost first. */
 function find(node, match, path = []) {
   if (match(node)) return {node, path};
   const children = Array.isArray(node) ? node : node && typeof node === 'object' ? [node.props.children] : [];
   for (const child of children) {
-    const found = find(child, match, Array.isArray(node) ? path : [...path, node.type]);
+    const found = find(child, match, Array.isArray(node) ? path : [...path, node]);
     if (found) return found;
   }
   return null;
@@ -132,8 +132,13 @@ function layOut(screen, {hostHeight, keyboardTop, viewport}) {
   screen.act(() => dialogHost(screen).props.onLayout(layout(hostHeight)));
   if (viewport !== undefined) screen.act(() => dialogScroller(screen).props.onLayout(layout(viewport)));
 }
+/** A tap on the first [type] that matches: like a native touch, it reaches the element and everything around it. */
+function tap(screen, type, match = () => true) {
+  const {node, path} = find(screen.tree, found => found?.type === type && match(found.props));
+  for (const element of [node, ...path.toReversed()]) if (element.props.onTouchEnd) screen.act(element.props.onTouchEnd);
+}
 const scrollTo = (screen, y) => dialogScroller(screen).props.onScroll({nativeEvent: {contentOffset: {y}}});
-const buttonsScroll = screen => find(screen.tree, node => node?.type === 'Button').path.includes('ScrollView');
+const buttonsScroll = screen => find(screen.tree, node => node?.type === 'Button').path.some(node => node.type === 'ScrollView');
 
 const roomy = {hostHeight: 914, keyboardTop: null}, landscape = {hostHeight: 411, keyboardTop: 411 - 220};
 const dialog = children => ({type: InlineDialog, props: {title: 'Title', children, confirmLabel: 'Save', cancelLabel: 'Cancel'}});
@@ -180,18 +185,15 @@ test('a field is scrolled into view when it is focused', () => {
   const screen = mount(dialog(field()));
   layOut(screen, {...roomy, viewport: 200});
   screen.field = {top: 300, height: 72};
-  const view = find(screen.tree, node => node?.props?.onFocus).node;
-  for (const event of ['onFocus', 'onTouchEnd']) {
-    screen.scrolls = [];
-    screen.act(view.props[event]);
-    assert.deepEqual(screen.scrolls, [300 + 72 + 8 - 200]);
-  }
+  screen.scrolls = [];
+  screen.act(find(screen.tree, node => node?.props?.onFocus).node.props.onFocus);
+  assert.deepEqual(screen.scrolls, [300 + 72 + 8 - 200]);
 });
 
 /** Whether the last scroll left [top] to [bottom] of the content inside a [viewport]. */
 const shows = (screen, viewport, top, bottom) => screen.scrolls.at(-1) <= top && bottom <= screen.scrolls.at(-1) + viewport;
 
-test('where the key and a long error do not fit together, a rejection shows the error and tapping the key shows the key', async () => {
+test('where the key and a long error do not fit together, a rejection shows the error until the key itself is tapped', async () => {
   const screen = mount(secretDialog({onSubmit: async () => { throw new Error('INVALID_CONNECTION'); }}));
   layOut(screen, {...landscape, viewport: 96});
   screen.find('SecretField').props.ref.current = {};
@@ -203,8 +205,15 @@ test('where the key and a long error do not fit together, a rejection shows the 
     await new Promise(setImmediate);
     screen.act(() => {});
     assert.deepEqual(screen.scrolls, [272 - 96], `attempt ${attempt}`);
+    screen.act(() => scrollTo(screen, 272 - 96));
+    // Only the error is visible. A tap on it does not focus the key, so the error stays, also when the keyboard changes.
+    screen.scrolls = [];
+    tap(screen, 'TakuText', props => props.children === 'invalidConnection');
+    assert.deepEqual(screen.scrolls, [], `attempt ${attempt}`);
+    screen.act(() => { runtime.keyboardTop += 10; });
+    assert.deepEqual(screen.scrolls, [272 - 96], `attempt ${attempt}`);
     screen.act(() => scrollTo(screen, 100));
-    screen.act(find(screen.tree, node => node?.props?.onTouchEnd).node.props.onTouchEnd);
+    tap(screen, 'SecretField');
     assert.ok(shows(screen, 96, 104, 152), `attempt ${attempt}`);
     // The keyboard that the tap opens keeps the key in view, not the error.
     screen.scrolls = [];
@@ -225,6 +234,11 @@ test('where a scene ID and a long error do not fit together, focusing or correct
   screen.field = wrong;
   save();
   assert.equal(screen.scrolls.at(-1), 272 - 96);
+  // A tap that does not focus the input, such as one on its error, leaves the error in view.
+  screen.act(() => scrollTo(screen, 272 - 96));
+  screen.scrolls = [];
+  tap(screen, 'TextField');
+  assert.deepEqual(screen.scrolls, []);
   screen.act(() => scrollTo(screen, 100));
   screen.act(view().props.onFocus);
   assert.ok(shows(screen, 96, 104, 152));
@@ -241,13 +255,13 @@ test('where a scene ID and a long error do not fit together, focusing or correct
   assert.ok(shows(screen, 96, 104, 152));
 });
 
-test('where the field and its error fit together, a failure and a tap both show all of it', () => {
+test('where the field and its error fit together, a failure and focusing it both show all of it', () => {
   const screen = mount(dialog(field({failure: {message: 'Wrong'}})));
   screen.field = {top: 300, height: 48 + 8 + 16};
   layOut(screen, {...roomy, viewport: 200});
   assert.ok(shows(screen, 200, 300, 372));
   screen.act(() => scrollTo(screen, 340));
-  screen.act(find(screen.tree, node => node?.props?.onTouchEnd).node.props.onTouchEnd);
+  screen.act(find(screen.tree, node => node?.props?.onFocus).node.props.onFocus);
   assert.ok(shows(screen, 200, 300, 372));
 });
 

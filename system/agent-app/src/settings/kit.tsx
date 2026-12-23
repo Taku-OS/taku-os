@@ -264,6 +264,8 @@ export function SelectSheet({visible, title, note, options, empty, onClose}: {
 type DialogView = React.ComponentRef<typeof View>;
 /** Scrolls a field into view and keeps it there when the keyboard or the dialog's layout changes. */
 const ShowDialogField = createContext<(field: DialogView | null, align: RevealAlign) => void>(() => undefined);
+/** Shows the input of the surrounding [DialogField], for an input that sends no focus event. */
+const ShowDialogInput = createContext<() => void>(() => undefined);
 
 /** Why a dialog did not save. Every failed attempt makes a new one, even with the same message. */
 export type DialogFailure = {message: string};
@@ -282,9 +284,10 @@ export function DialogField({failure, autoFocus = false, children}: {failure?: D
     if (failure) show(field.current, 'end');
     else if (focused.current) showInput();
   }, [failure, show, showInput]);
-  // The native credential field sends no focus event to JavaScript; the tap that focuses it stands in.
-  return <View ref={field} style={{gap: space.small}} onTouchEnd={showInput}
-    onFocus={() => { focused.current = true; showInput(); }} onBlur={() => { focused.current = false; }}>{children}</View>;
+  return <View ref={field} style={{gap: space.small}}
+    onFocus={() => { focused.current = true; showInput(); }} onBlur={() => { focused.current = false; }}>
+    <ShowDialogInput.Provider value={showInput}>{children}</ShowDialogInput.Provider>
+  </View>;
 }
 
 /**
@@ -410,7 +413,9 @@ export function SecretInput({fieldRef, fieldId, placeholder, revealed = false, a
 }) {
   const {colors} = useTakuTheme();
   const {preview} = useSettings();
-  return <View style={{height: size.field.height, borderRadius: radius.full, backgroundColor: colors.fills.controlBackground,
+  const showInput = useContext(ShowDialogInput);
+  // The native field sends no focus event to JavaScript; the tap that focuses it stands in.
+  return <View onTouchEnd={showInput} style={{height: size.field.height, borderRadius: radius.full, backgroundColor: colors.fills.controlBackground,
     paddingHorizontal: space.standard, justifyContent: 'center'}}>
     {preview ? <TakuText variant="body/16-24" color="placeholder">{placeholder}</TakuText>
       : <SecretField ref={fieldRef} fieldId={fieldId} placeholder={placeholder} textColor={colors.labels.primary} placeholderColor={colors.labels.placeholder}
