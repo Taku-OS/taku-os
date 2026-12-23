@@ -90,6 +90,28 @@ class TakuLiveTasksTest {
     assertTrue(delivered.isEmpty())
   }
 
+  @Test fun aMainConversationThatCannotBeReadIsReadAgainNotReplaced() = check { tasks ->
+    agent.main = "taku"
+    agent.threads["taku"] = null
+    saved.id = "thread-old"
+    agent.threads["thread-old"] = TITLE
+    agent.failNext("readMainThread", "GATEWAY_UNAVAILABLE")
+    tasks.send("one")
+    advanceTimeBy(1_000)
+    assertEquals("taku", agent.published.single().thread)
+    assertEquals(2, agent.count("readMainThread"))
+    assertEquals(0, agent.count("createThread"))
+  }
+
+  @Test fun aMainConversationThatStaysUnreadableRefusesTheTaskInsteadOfMovingIt() = check { tasks ->
+    agent.failAlways("readMainThread", "BUSY")
+    tasks.send("one")
+    advanceTimeBy(60_000)
+    assertTrue(agent.published.isEmpty())
+    assertEquals(0, agent.count("createThread"))
+    assertTrue(updates.single().text, "not answering" in updates.single().text)
+  }
+
   @Test fun aDeletedOrArchivedConversationIsReplacedButAFailedReadIsNotADeletion() = check { tasks ->
     saved.id = "thread-old"
     agent.threads["thread-old"] = TITLE

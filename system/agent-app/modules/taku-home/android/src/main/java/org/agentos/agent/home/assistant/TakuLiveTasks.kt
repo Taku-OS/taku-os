@@ -198,15 +198,12 @@ internal class TakuLiveTasks internal constructor(
   }
 
   /**
-   * TAKU's conversation (gateway `readMainThread`), or null when it has none or cannot be read. What is asked by voice
-   * belongs there: it is the one conversation that keeps the assistant's memory of the user, and the one the island
-   * follows. Its name is TAKU's own and is never set from here.
+   * TAKU's conversation (gateway `readMainThread`), or null when it has none. What is asked by voice belongs there: it
+   * is the one conversation that keeps the assistant's memory of the user, and the one the island follows. Its name is
+   * TAKU's own and is never set from here. A failed read throws, for [deliver] to try again: it does not mean "none".
    */
-  private fun mainConversation(): String? {
-    val result = try { call("readMainThread", JSONObject()) } catch (_: Exception) { return null }
-    if (result.isNull("threadId")) return null
-    return result.optString("threadId").takeIf { it.isNotEmpty() && it != "null" }
-  }
+  private fun mainConversation(): String? =
+    HomeComposer.mainThread(call("readMainThread", JSONObject()))?.takeIf(String::isNotEmpty)
 
   private fun findOrCreate(): String {
     mainConversation()?.let { shownTitle = MAIN_TITLE; return it }
