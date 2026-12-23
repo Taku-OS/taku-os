@@ -72,6 +72,7 @@ class TakuNetguardTests(unittest.TestCase):
         failed_lookups=0,
         failed_lookup_rc=20,
         starts=1,
+        proxy_removed_after_first_start=False,
     ):
         """Run the script `starts` times on one device state and return the commands it issued."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,7 +150,10 @@ class TakuNetguardTests(unittest.TestCase):
             script.write_text(rewritten, encoding='utf-8')
             script.chmod(0o755)
 
-            for _ in range(starts):
+            for start in range(starts):
+                if start == 1 and proxy_removed_after_first_start:
+                    for name in ('network-proxy', 'network-proxy.auto'):
+                        (agentos_dir / name).unlink(missing_ok=True)
                 result = subprocess.run(
                     ['sh', str(script)],
                     env={**os.environ, 'FAKE_PACKAGES': packages_stdout, 'TAKU_NETGUARD_RETRY_DELAYS': '0 0'},
@@ -205,12 +209,12 @@ class TakuNetguardTests(unittest.TestCase):
             ],
         )
 
-    def test_non_proxy_build_does_not_block_port_7890_and_cleans_stale_chain(self):
+    def test_non_proxy_build_does_not_block_port_7890_and_removes_the_temporary_chain(self):
         lines = self.run_netguard(packages_stdout='package:org.agentos.agent uid:10120\n', auto_proxy=False)
         for tool in TOOLS:
             self.assertTrue(allows(lines, tool, '--sport 7890', 10999))
-        self.assertIn('/system/bin/iptables -w 2 -D OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_proxy', lines)
-        self.assertIn('/system/bin/iptables -w 2 -X oem_taku_proxy', lines)
+            self.assertIn(f'{tool} -w 2 -D OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_flclash', lines)
+            self.assertIn(f'{tool} -w 2 -X oem_taku_flclash', lines)
 
     def test_magpie_internal_port_3427_locked_to_magpie_primary_gid(self):
         lines = self.run_netguard(packages_stdout='package:org.agentos.agent uid:10120\n', auto_proxy=False)
@@ -356,6 +360,37 @@ class TakuNetguardTests(unittest.TestCase):
         second_run = restarted[len(lines):]
         self.assertFalse([line for line in second_run if ' -F ' in line or line in (DONE, RETRY)])
         self.assertIn('setprop sys.taku.netguard_retry 0', second_run)
+
+    def test_proxy_cleanup_between_runs_keeps_the_ports_magpie_may_have_read(self):
+        # The broker removes the automatic FlClash proxy after an OTA drops FlClash, while Magpie,
+        # released by the first run, still sends its traffic to the port it read at startup.
+        for url, auto_proxy, port in (
+            ('http://127.0.0.1:7890\n', True, 7890),
+            ('http://127.0.0.1:8888\n', False, 8888),
+        ):
+            lines = self.run_netguard(
+                'package:org.agentos.agent uid:10120\n',
+                auto_proxy=auto_proxy,
+                network_proxy=url,
+                failed_lookups=3,
+                starts=2,
+                proxy_removed_after_first_start=True,
+            )
+            self.assertEqual(lines.count(LOOKUP), 4)
+            for tool in TOOLS:
+                with self.subTest(tool=tool, port=port):
+                    callers = (0, 1000, 2000, 10120, 10145, 10999)
+                    self.assertEqual(
+                        {uid for uid in callers if allows(lines, tool, f'--sport {port}', uid)}, {0, 1000})
+
+    def test_unconfigured_flclash_port_is_released_by_the_run_that_finds_it_absent(self):
+        packages = 'package:org.agentos.agent uid:10120\n'
+        exhausted = self.run_netguard(packages, failed_lookups=3)
+        restarted = self.run_netguard(packages, failed_lookups=3, starts=2)
+        for tool in TOOLS:
+            with self.subTest(tool=tool):
+                self.assertFalse(allows(exhausted, tool, '--sport 7890', 10999))
+                self.assertTrue(allows(restarted, tool, '--sport 7890', 10999))
 
     def test_absent_packages_are_denied_without_retrying(self):
         lines = self.run_netguard('package:android uid:1000\npackage:org.taku.acphost.evil uid:10999\n')

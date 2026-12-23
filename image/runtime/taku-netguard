@@ -206,16 +206,23 @@ install_loopback_guards() {
     # checks sk_socket->file != NULL (skipping kernel ctl_sk) while skb_to_full_sk()
     # resolves SYN-ACK request sockets to the listener UID, rejecting unauthorized
     # userspace impostors before handshake.
-    "$ipt" -w 2 -N oem_taku_proxy 2>/dev/null || true
-    "$ipt" -w 2 -F oem_taku_proxy
-    "$ipt" -w 2 -A oem_taku_proxy -m owner --uid-owner 0 -j RETURN
-    "$ipt" -w 2 -A oem_taku_proxy -m owner --uid-owner 1000 -j RETURN
-    "$ipt" -w 2 -A oem_taku_proxy -p tcp -m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset
-    # FlClash's 7890 stays guarded until the package lookup shows that FlClash is not installed.
-    for port in $proxy_ports 7890; do
+    #
+    # oem_taku_proxy holds the ports configured when the guards go in. Magpie reads that
+    # configuration once at startup, so these guards outlive a later cleanup of the files.
+    # oem_taku_flclash holds 7890 only until the package lookup shows whether FlClash is installed.
+    for chain in oem_taku_proxy oem_taku_flclash; do
+        "$ipt" -w 2 -N "$chain" 2>/dev/null || true
+        "$ipt" -w 2 -F "$chain"
+        "$ipt" -w 2 -A "$chain" -m owner --uid-owner 0 -j RETURN
+        "$ipt" -w 2 -A "$chain" -m owner --uid-owner 1000 -j RETURN
+        "$ipt" -w 2 -A "$chain" -p tcp -m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset
+    done
+    for port in $proxy_ports; do
         "$ipt" -w 2 -C OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_proxy 2>/dev/null || \
             "$ipt" -w 2 -I OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_proxy
     done
+    "$ipt" -w 2 -C OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_flclash 2>/dev/null || \
+        "$ipt" -w 2 -I OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_flclash
 }
 
 admit_app_uid() {
@@ -230,11 +237,9 @@ release_unused_flclash_port() {
     case " $proxy_ports " in
         *" 7890 "*) return 0 ;;
     esac
-    while "$ipt" -w 2 -D OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_proxy 2>/dev/null; do :; done
-    if [ -z "$proxy_ports" ]; then
-        "$ipt" -w 2 -F oem_taku_proxy 2>/dev/null || true
-        "$ipt" -w 2 -X oem_taku_proxy 2>/dev/null || true
-    fi
+    while "$ipt" -w 2 -D OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_flclash 2>/dev/null; do :; done
+    "$ipt" -w 2 -F oem_taku_flclash 2>/dev/null || true
+    "$ipt" -w 2 -X oem_taku_flclash 2>/dev/null || true
 }
 
 # Runs as an `if` condition, where set -e does not apply: every step has to report its failure.
@@ -249,6 +254,7 @@ admit_system_packages() {
         admit_app_uid "$ipt" oem_taku_ai_web "$agent_uid" || return 1
         if is_app_uid "$clash_uid"; then
             admit_app_uid "$ipt" oem_taku_proxy "$clash_uid" || return 1
+            admit_app_uid "$ipt" oem_taku_flclash "$clash_uid" || return 1
         else
             release_unused_flclash_port "$ipt"
         fi
