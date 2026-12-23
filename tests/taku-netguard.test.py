@@ -9,11 +9,35 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / 'image/runtime/taku-netguard').read_text(encoding='utf-8')
+BROKER = ROOT / 'system/assistant/broker/org/agentos/lab'
 # Subset of AOSP system/netd/netutils_wrappers/NetUtilsWrapper-1.0.cpp EXPECTED_REGEXPS for iptables.
 WRAPPER_ALLOWED = (
     re.compile(r'^/system/bin/ip6?tables -w.* (-A|-C|-D|-F|-I|-N|-X) (oem_.*|nm_.*|qcom_.*)'),
     re.compile(r'^/system/bin/ip6?tables -w .* -j (oem_.*|nm_.*|qcom_.*)'),
 )
+
+
+def default_port(source):
+    return int(re.search(r'\bDEFAULT_PORT = (\d+)', (BROKER / source).read_text(encoding='utf-8')).group(1))
+
+
+def allows(lines, tool, match, uid):
+    """Walk the emitted rules as the kernel would for a loopback TCP packet sent by `uid`."""
+    jump = f'{tool} -w 2 -I OUTPUT -o lo -p tcp {match} -j '
+    chains = [line[len(jump):] for line in lines if line.startswith(jump)]
+    for chain in chains:
+        for line in lines:
+            if not line.startswith(f'{tool} -w 2 -A {chain} '):
+                continue
+            owner = re.search(r'--uid-owner (\d+)(?:-(\d+))?', line)
+            if owner and not int(owner[1]) <= uid <= int(owner[2] or owner[1]):
+                continue
+            if '--gid-owner' in line:  # Magpie's own group, which no caller modeled here runs in.
+                continue
+            if '-j REJECT' in line:
+                return False
+            break
+    return bool(chains)
 
 
 class TakuNetguardTests(unittest.TestCase):
@@ -224,6 +248,32 @@ class TakuNetguardTests(unittest.TestCase):
             self.assertIn(f'{tool} -w 2 -A oem_taku_broker_srv -m owner --uid-owner 1000 -j RETURN', lines)
             for port in (3426, 3428):
                 self.assertIn(f'{tool} -w 2 -I OUTPUT -o lo -p tcp --sport {port} -j oem_taku_broker_srv', lines)
+
+    def test_mcp_bridge_and_worker_relay_ports_admit_only_their_callers(self):
+        agent, host, other = 10120, 10155, 10999
+        relay, mcp = default_port('MagpieWorkerRelay.java'), default_port('TakuMcpBridge.kt')
+        self.assertNotEqual(relay, mcp)
+        packages = (
+            'package:org.agentos.agent uid:10120\n'
+            f'package:org.taku.acphost.evil uid:{other}\n'
+        )
+        callers = (0, 1000, 2000, agent, host, other)
+        for installed in (True, False):
+            lines = self.run_netguard(
+                packages_stdout=packages + (f'package:org.taku.acphost uid:{host}\n' if installed else ''))
+            for tool in ('/system/bin/iptables', '/system/bin/ip6tables'):
+                with self.subTest(tool=tool, host_installed=installed):
+                    def admitted(match):
+                        return {uid for uid in callers if allows(lines, tool, match, uid)}
+
+                    self.assertEqual(admitted(f'--dport {mcp}'), {0, 1000, host} if installed else {0, 1000})
+                    self.assertEqual(admitted(f'--dport {relay}'), {0, 1000})
+                    # The runtime host gets the phone tools and no other Taku loopback service.
+                    for port in (3425, 3426, 3427, 3430):
+                        self.assertNotIn(host, admitted(f'--dport {port}'))
+                    # Only the broker may answer on either port, the runtime host included.
+                    for port in (relay, mcp):
+                        self.assertEqual(admitted(f'--sport {port}'), {0, 1000})
 
 
 if __name__ == '__main__':
