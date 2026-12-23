@@ -28,11 +28,11 @@ EXISTING_GUARD = '''        // Re-enabling a retained package for a user also re
 '''
 
 
-# LineageOS 24 frameworks/base at 7f6de40b6429462d47ba9ba351b99943269c8067
+# LineageOS 24 frameworks/base at a13cf5bff16adc794aabde96c1855f2851fcbd4f
 # (image/manifests/platform.xml). Android 16 r1 lacks InstallSource.mOriginalInstallerUid.
 PATCHES = (
     (TARGET, SOURCE, ANCHOR, GUARD),
-    (EXISTING, 'f9c83556d2ffc4f47dafd3a0db4d44eb288e5ba26bc7269c46db51bb45777fe3',
+    (EXISTING, 'fc89e5d5607c20bb13e2f40555abe6a782fb9de00a13581cbe07826e46ed9aaf',
      EXISTING_ANCHOR, EXISTING_GUARD),
 )
 
