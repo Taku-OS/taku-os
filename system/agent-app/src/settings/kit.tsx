@@ -14,6 +14,7 @@ import {
   BottomSheet, Button, Header, ListGroup, ListRow, Scrim, SmoothSurface, TakuIcon, TakuText, Toast, blur, overColor, radius, size, space,
   useTakuTheme, type ToastTone,
 } from '../design-system';
+import {useImeBottom} from '../chat/useImeBottom';
 import {EdgeBlur} from '../native/EdgeBlur';
 import type {AgentAction} from '../native/agent';
 import {holdSecureScreen} from '../native/agent';
@@ -23,6 +24,7 @@ import type {AppPermissionsRepository} from '../model/appPermissions';
 import type {AccountText} from '../i18n/accounts';
 import type {Language} from '../i18n';
 import type {SettingsText, SettingsTextKey} from '../i18n/settings';
+import {dialogSpace, pinsDialogActions, revealOffset} from './dialogLayout';
 import {settingsScrollPosition, type SystemAiState} from './model';
 
 export type PageName = 'home' | 'account' | 'runtime' | 'gemini' | 'agent' | 'model' | 'usage' | 'calls' | 'developer' | 'routing' | 'group' | 'bridge'
@@ -259,30 +261,94 @@ export function SelectSheet({visible, title, note, options, empty, onClose}: {
   </BottomSheet>;
 }
 
+type DialogView = React.ComponentRef<typeof View>;
+/** [focus]: the field being typed in, kept in view as the keyboard opens. [reveal]: show a field now. */
+const DialogScroll = createContext<{focus(field: DialogView | null): void; reveal(field: DialogView | null): void}>(
+  {focus: () => undefined, reveal: () => undefined});
+
+/** A dialog's input with its label and error, scrolled into view together: while typing, and when [error] appears. */
+export function DialogField({error, autoFocus = false, children}: {error?: string; autoFocus?: boolean; children: ReactNode}) {
+  const {focus, reveal} = useContext(DialogScroll);
+  const field = useRef<DialogView>(null);
+  useEffect(() => { if (autoFocus) focus(field.current); }, [autoFocus, focus]);
+  useEffect(() => { if (error) reveal(field.current); }, [error, reveal]);
+  const focused = () => focus(field.current);
+  // The native credential field sends no focus event to JavaScript; the tap that focuses it stands in.
+  return <View ref={field} style={{gap: space.small}} onFocus={focused} onTouchEnd={focused}>{children}</View>;
+}
+
 /**
  * A centered dialog drawn in the activity's window: the scrim, then the popup card with a title, an
  * optional message, content and two buttons. Inputs that take secrets use it (see the file comment).
+ * The card fits between the status bar and the keyboard; its content scrolls between the title and the
+ * buttons, or all of it does where that is too little room (`dialogLayout`).
  */
 export function InlineDialog({title, message, children, confirmLabel, cancelLabel, onConfirm, onCancel, destructive = false, busy = false}: {
   title: string; message?: string; children?: ReactNode; confirmLabel: string; cancelLabel: string;
   onConfirm: () => void; onCancel: () => void; destructive?: boolean; busy?: boolean;
 }) {
   const {colors} = useTakuTheme();
-  const {width} = useWindowDimensions();
-  return <View style={[StyleSheet.absoluteFill, {alignItems: 'center', justifyContent: 'center', padding: space.standard}]} accessibilityViewIsModal>
+  const window = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const keyboard = useImeBottom();
+  const [hostHeight, setHostHeight] = useState(window.height);
+  const [titleHeight, setTitleHeight] = useState(0);
+  const [actionsHeight, setActionsHeight] = useState(0);
+  const scroller = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const focused = useRef<DialogView | null>(null);
+  const offset = useRef(0);
+  const viewport = useRef(0);
+  const scroll = useMemo(() => {
+    const reveal = (field: DialogView | null) => {
+      // After the native layout that made the field move.
+      requestAnimationFrame(() => {
+        const content = scroller.current?.getInnerViewRef();
+        if (!field || !content) return;
+        field.measureLayout(content, (_left, top, _width, height) => {
+          const y = revealOffset({offset: offset.current, viewport: viewport.current, top, height, margin: space.small});
+          if (y !== offset.current) scroller.current?.scrollTo({y, animated: false});
+        });
+      });
+    };
+    return {focus: (field: DialogView | null) => { focused.current = field; }, reveal};
+  }, []);
+
+  const {maxHeight, ...padding} = dialogSpace({hostHeight, keyboard, insetTop: insets.top, insetBottom: insets.bottom, margin: space.standard});
+  const pinned = !!(message || children) && pinsDialogActions({maxHeight, title: titleHeight, actions: actionsHeight,
+    frame: 4 * space.standard, minBody: 2 * size.field.height});
+  const heading = <View onLayout={event => setTitleHeight(event.nativeEvent.layout.height)}>
+    <TakuText variant="label/16-tall" accessibilityRole="header" style={{textAlign: 'center'}}>{title}</TakuText>
+  </View>;
+  const actions = <View style={{flexDirection: 'row', gap: space.small, paddingTop: space.small}}
+    onLayout={event => setActionsHeight(event.nativeEvent.layout.height)}>
+    <Button label={cancelLabel} hierarchy="secondary" fill disabled={false} onPress={onCancel} />
+    <Button label={confirmLabel} hierarchy={destructive ? 'destructive' : 'primary'} fill disabled={busy} onPress={onConfirm} />
+  </View>;
+  const inset = {paddingVertical: space.standard, gap: space.standard};
+  return <View style={[StyleSheet.absoluteFill, {alignItems: 'center', justifyContent: 'center', paddingHorizontal: space.standard}, padding]}
+    onLayout={event => setHostHeight(event.nativeEvent.layout.height)} accessibilityViewIsModal>
     <Scrim onPress={busy ? undefined : onCancel} />
-    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'position'}>
-      <SmoothSurface fill={overColor(colors.overlays.popupSurface, colors.fills.controlBackground)} radius={radius.sheets}
-        style={{width: Math.min(size.dialog.width, width - 2 * space.standard), padding: space.standard, gap: space.standard}}>
-        <TakuText variant="label/16-tall" accessibilityRole="header" style={{textAlign: 'center'}}>{title}</TakuText>
+    <SmoothSurface fill={overColor(colors.overlays.popupSurface, colors.fills.controlBackground)} radius={radius.sheets}
+      style={[{width: Math.min(size.dialog.width, window.width - 2 * space.standard), maxHeight, paddingHorizontal: space.standard, overflow: 'hidden'},
+        pinned && inset]}>
+      {pinned ? heading : null}
+      {/* Only the title and buttons move in and out: remounting the content would empty a credential field. */}
+      <ScrollView ref={scroller} style={{flexGrow: 0, flexShrink: 1}} contentContainerStyle={pinned ? {gap: space.standard} : inset}
+        keyboardShouldPersistTaps="handled" scrollEventThrottle={16}
+        onScroll={event => { offset.current = event.nativeEvent.contentOffset.y; }}
+        onLayout={event => {
+          const {height} = event.nativeEvent.layout;
+          const shrunk = height < viewport.current;
+          viewport.current = height;
+          if (shrunk) scroll.reveal(focused.current);
+        }}>
+        {pinned ? null : heading}
         {message ? <TakuText variant="body/16-24" color="secondary">{message}</TakuText> : null}
-        {children ? <View style={{gap: space.small}}>{children}</View> : null}
-        <View style={{flexDirection: 'row', gap: space.small, marginTop: space.small}}>
-          <Button label={cancelLabel} hierarchy="secondary" fill disabled={false} onPress={onCancel} />
-          <Button label={confirmLabel} hierarchy={destructive ? 'destructive' : 'primary'} fill disabled={busy} onPress={onConfirm} />
-        </View>
-      </SmoothSurface>
-    </KeyboardAvoidingView>
+        {children ? <DialogScroll.Provider value={scroll}><View style={{gap: space.small}}>{children}</View></DialogScroll.Provider> : null}
+        {pinned ? null : actions}
+      </ScrollView>
+      {pinned ? actions : null}
+    </SmoothSurface>
   </View>;
 }
 
@@ -374,8 +440,10 @@ export function SecretDialog({title, message, placeholder, confirmLabel, reveale
   return <InlineDialog title={title} message={message} confirmLabel={confirmLabel} cancelLabel={t('cancel')} busy={busy}
     onCancel={overlay.dismiss} onConfirm={submit}>
     {children}
-    <SecretInput fieldRef={field} fieldId={fieldId} placeholder={placeholder} revealed={revealed} autoFocus onSubmitEditing={submit} />
-    {error ? <TakuText variant="caption/12-compact" color="destructive" accessibilityLiveRegion="polite">{error}</TakuText> : null}
+    <DialogField error={error} autoFocus>
+      <SecretInput fieldRef={field} fieldId={fieldId} placeholder={placeholder} revealed={revealed} autoFocus onSubmitEditing={submit} />
+      {error ? <TakuText variant="caption/12-compact" color="destructive" accessibilityLiveRegion="polite">{error}</TakuText> : null}
+    </DialogField>
     {footer}
   </InlineDialog>;
 }

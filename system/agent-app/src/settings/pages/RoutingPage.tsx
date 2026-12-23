@@ -1,6 +1,6 @@
 import React, {useState} from 'react';
 import {ListGroup, ListRow, TakuText, TextField} from '../../design-system';
-import {InlineDialog, NotedGroup, Page, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
+import {DialogField, InlineDialog, NotedGroup, Page, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
 import {boundGroup, builtInScenes, groupName, membersLine, sceneName, validSceneId, type ModelGroup} from '../model';
 
 /**
@@ -71,8 +71,10 @@ function SceneDialog({groups, onBind}: {groups: ModelGroup[]; onBind: (scene: st
     onBind(id, group);
   };
   return <InlineDialog title={t('addScene')} confirmLabel={t('save')} cancelLabel={t('cancel')} onCancel={overlay.dismiss} onConfirm={submit}>
-    <TextField label={t('sceneId')} value={scene} onChangeText={value => { setScene(value); setError(''); }} placeholder={t('sceneIdPlaceholder')}
-      autoCapitalize="none" autoCorrect={false} error={error || undefined} />
+    <DialogField error={error}>
+      <TextField label={t('sceneId')} value={scene} onChangeText={value => { setScene(value); setError(''); }} placeholder={t('sceneIdPlaceholder')}
+        autoCapitalize="none" autoCorrect={false} error={error || undefined} />
+    </DialogField>
     <TakuText variant="caption/12-compact" color="secondary">{t('chooseGroup')}</TakuText>
     <ListGroup>
       {groups.map(item => <ListRow key={item.id} type="select" label={item.name?.trim() || item.id} selected={group?.id === item.id}

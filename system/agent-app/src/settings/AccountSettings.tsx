@@ -4,7 +4,7 @@ import {ListGroup, ListRow, SkeletonRow, TextField, space} from '../design-syste
 import {holdSecureScreen} from '../native/agent';
 import {agyView, type AgyStatus} from '../model/agyGemini';
 import {accountFailure} from './accountErrors';
-import {HIDDEN_KEY, InlineDialog, Note, SavedKeyDialog, SecretDialog, useOverlay, useSettings} from './kit';
+import {DialogField, HIDDEN_KEY, InlineDialog, Note, SavedKeyDialog, SecretDialog, useOverlay, useSettings} from './kit';
 import {officialPage, planName, preferredName} from './model';
 import {GoogleMark} from './SignInMarks';
 import {CodeTile, ErrorLine, SignInStep, StepButton, StepLink, StepLinks, useCopy} from './signIn';
@@ -402,7 +402,9 @@ function NameDialog({initial, onSave}: {initial: string; onSave: (name: string) 
     void onSave(next).then(overlay.dismiss, () => { setBusy(false); setError(t('updateFailed')); });
   };
   return <InlineDialog title={t('callYou')} confirmLabel={t('save')} cancelLabel={t('cancel')} busy={busy} onCancel={overlay.dismiss} onConfirm={save}>
-    <TextField value={value} onChangeText={next => { setValue(next); setError(''); }} autoFocus maxLength={20} returnKeyType="done"
-      onSubmitEditing={save} error={error || undefined} />
+    <DialogField error={error}>
+      <TextField value={value} onChangeText={next => { setValue(next); setError(''); }} autoFocus maxLength={20} returnKeyType="done"
+        onSubmitEditing={save} error={error || undefined} />
+    </DialogField>
   </InlineDialog>;
 }
