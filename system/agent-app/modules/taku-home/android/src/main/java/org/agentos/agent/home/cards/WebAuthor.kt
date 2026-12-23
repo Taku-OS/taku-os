@@ -51,6 +51,11 @@ internal class WebAuthor(
   }
 
   private fun write(prompt: String, id: String, exists: Boolean, destination: String?, origin: FeedOrigin): JSONObject {
+    // More about a card that is still on its way: it is written once, from all that was said. Held so that it cannot arrive meanwhile.
+    if (exists) synchronized(web) {
+      val first = asked[id]
+      if (web.arriving(id) && first != null) return write(first.prompt+"\n"+prompt,id,false,destination ?: first.placement,origin)
+    }
     val old = web.get(id)
     if (exists && old == null) throw FeedException("NOT_FOUND","没有这个卡片")
     val place = destination ?: old?.getString("placement") ?: "feed"

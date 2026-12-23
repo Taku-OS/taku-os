@@ -915,6 +915,70 @@ class WebCardsTest {
     assertEquals("模型没有写出卡片，请重试",shown(id)!!.failure)
   }
 
+  /** 23 December, 12:14: "make X", and at once "change it". The change went to the older card, the only one in view. */
+  @Test fun whatIsSaidRightAfterANewCardIsAboutThatCard() = runTest {
+    val model = Streaming(listOf(counter))
+    val cards = org.agentos.agent.home.cards.LiveCards(repo,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,_ -> logic }) },{ it },{},backgroundScope,
+      kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),webPage = { PageAuthor(model,emptyList()) { "[$it]" } },webPages = { true },replay = { _,_,_,_ -> })
+    val panels = org.agentos.agent.home.assistant.TakuLivePanels(cards,repo,{},{},{ null })
+    fun id(answer: String) = JSONObject(answer).getString("id")
+    val old = id(panels.operation("create","旧的","feed"))
+    testScheduler.runCurrent()
+    val before = web.get(old)!!.getString("revision")
+    val view = web.mount(old,before) {}
+    assertEquals(setOf(old),web.visibleFeed())
+    val made = id(panels.operation("create","新的","feed"))
+    testScheduler.runCurrent()
+    assertNotNull(web.get(made))
+    // Still on its way: one card, from all that was said, and the older one is not touched.
+    val gate = CompletableDeferred<Unit>()
+    val slow = Streaming(listOf(counter),gate,model.inputs)
+    val late = org.agentos.agent.home.cards.LiveCards(repo,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,_ -> logic }) },{ it },{},backgroundScope,
+      kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),webPage = { PageAuthor(slow,emptyList()) { "[$it]" } },webPages = { true },replay = { _,_,_,_ -> })
+    val live = org.agentos.agent.home.assistant.TakuLivePanels(late,repo,{},{},{ null })
+    val next = id(live.operation("create","番茄钟","feed"))
+    testScheduler.runCurrent()
+    assertTrue(web.arriving(next))
+    assertEquals(next,id(live.operation("edit","改成蓝色")))
+    testScheduler.runCurrent()
+    assertEquals("番茄钟\n改成蓝色",model.inputs.last())
+    assertTrue(live.done().contains("still being written"))
+    assertThrows(org.agentos.live.skydive.SkydiveRejected::class.java) { live.operation("place","page") }
+    gate.complete(Unit)
+    testScheduler.runCurrent()
+    assertEquals("accepted once and written once",1,store.liveCards().count { it.first == next })
+    assertEquals("submitted",feed(next).getJSONObject("request").getString("status"))
+    assertEquals(before,web.get(old)!!.getString("revision"))
+    // It is there: the order is the one there was, the card in view.
+    assertEquals(old,id(live.operation("edit","放大")))
+    testScheduler.runCurrent()
+    view.close()
+  }
+
+  @Test fun aNamedCardIsMeantEvenWhileANewOneIsBeingWritten() = runTest {
+    val gate = CompletableDeferred<Unit>()
+    var model = Streaming(listOf(counter))
+    val cards = org.agentos.agent.home.cards.LiveCards(repo,{ CardModel { _,_ -> doc } },{ listOf(CardModel { _,_ -> logic }) },{ it },{},backgroundScope,
+      kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),webPage = { PageAuthor(model,emptyList()) { "[$it]" } },webPages = { true },replay = { _,_,_,_ -> })
+    val shaping = CardShaping(RuntimeEnvironment.getApplication(),repo,backgroundScope)
+    val panels = org.agentos.agent.home.assistant.TakuLivePanels(cards,repo,{},{},{ null })
+    val old = JSONObject(panels.operation("create","旧的","feed")).getString("id")
+    testScheduler.runCurrent()
+    model = Streaming(listOf(counter),gate)
+    val next = JSONObject(panels.operation("create","番茄钟","feed")).getString("id")
+    testScheduler.runCurrent()
+    assertEquals(old,JSONObject(panels.operation("edit","放大",named="计数")).getString("id"))
+    testScheduler.runCurrent()
+    assertTrue(web.arriving(next))
+    assertNull(shaping.notice)
+    // Undo right after "make X" stops X, and the screen says so.
+    panels.undo()
+    testScheduler.runCurrent()
+    assertNull(repo.card(next))
+    assertEquals(CardWords.of(RuntimeEnvironment.getApplication()).stopped,shaping.notice)
+    assertNotNull(web.run(old))
+  }
+
   /** What happened on the phone on 23 December at 12:14: "undo" while an edit was still being written. */
   @Test fun aRequestThatIsStoppedSaysSoInItsReceipt() = runTest {
     fun receipt(id: String) = feed(id).let { it.optJSONObject("request") ?: it }.getString("status")

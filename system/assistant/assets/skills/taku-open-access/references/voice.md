@@ -635,7 +635,8 @@ Use one explicit operation per utterance. Live understands `@taku panel create R
 `edit REQUEST`, `place feed`, `place page`, `remove`, `undo`, `action ID`, `done`
 and `close` with that same prefix. Close navigates home. Only remove hides the card.
 `--card="TITLE"` right after edit, place, remove, undo, action or done names the card, which need not be on screen or selected.
-Without it the command is about the card in view. When neither says which card, or the title fits none or several, the
+Without it the command is about the new card of this session that is still being written, else the card in view.
+A change to a card that is still being written is written together with the first request. place and action are refused until it is there. When neither says which card, or the title fits none or several, the
 request is refused with the titles, and no card is made instead. Never infer permission or success from
 an accepted request. Report missing data and pending consent. Never include private screen
 contents or observations in a model prompt. For the Agent equivalent see home.md,

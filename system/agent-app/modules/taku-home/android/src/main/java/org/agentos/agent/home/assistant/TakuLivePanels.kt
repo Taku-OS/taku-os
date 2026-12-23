@@ -61,6 +61,7 @@ internal class TakuLivePanels(
       "undo" -> removed?.takeIf { named == null || same(it.second,named) }?.first ?: target(named)
       else -> target(named)
     }
+    if ((verb == "place" || verb == "action") && id != null && repo.web.arriving(id)) throw FeedException("BUSY","还在写，请稍候")
     val title = id?.let { repo.liveTitles()[it] }.orEmpty()
     val p = JSONObject().put("verb",verb).put("id",id).put("placement",placement)
     when (verb) {
@@ -69,13 +70,14 @@ internal class TakuLivePanels(
       "action" -> p.put("actionId",value)
     }
     val response = cards.panel(p,FeedOrigin.GUI)
-    removed = if (verb == "remove" && id != null) id to title else null
+    // Nothing is left of a card that was still being written.
+    removed = if (verb == "remove" && id != null && repo.card(id) != null) id to title else null
     if (verb == "create" || verb == "edit") {
       val next = response.getString("id")
       shaped += next
       if (repo.card(next)?.placement == CardPlacement.PAGE) open(next)
     }
-    if ((verb == "place" || verb == "undo") && id != null) open(id)
+    if ((verb == "place" || verb == "undo") && id != null && repo.card(id) != null) open(id)
     if (verb == "remove") open(HOME)
     response.toString()
   }
@@ -95,6 +97,7 @@ internal class TakuLivePanels(
 
   fun done(named: String? = null): String = guarded {
     val id = target(named)
+    if (repo.web.arriving(id)) return@guarded "The card is still being written."
     repo.web.get(id)?.let { return@guarded it.optJSONObject("status")?.toString() ?: "pending" }
     cards.settle(listOf(id), FeedOrigin.GUI)
     "Attaching any pending logic now."
@@ -139,8 +142,10 @@ internal class TakuLivePanels(
   private fun list(titles: Collection<String>) = if (titles.isEmpty()) "There are no cards yet." else
     "The cards are: " + titles.take(TITLES).joinToString { "\"${it.take(40)}\"" } + if (titles.size > TITLES) ", and ${titles.size-TITLES} older ones." else "."
 
-  /** The card on the page in view, else the one the user pointed into. */
+  /** The new card of this session that is still being written, else the one on the page in view, else the one the user pointed into. */
   private fun current(): String? {
+    // What is said right after "make X" is about X, though another card is still the one in view.
+    shaped.lastOrNull(repo.web::arriving)?.let { return it }
     val live = repo.state.value.live
     shown()?.takeIf { repo.card(it) != null && repo.state.value.pages.any { page -> page.id == it } }?.let { return it }
     repo.web.selectedFeed()?.let { return it }

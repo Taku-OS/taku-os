@@ -39,6 +39,10 @@ internal class WebCards(
 
   fun run(id: String): CardRun? = runs[id]
   fun draft(id: String): CardDraft? = drafts[id]
+  /** A new card that is being written and is not there yet. */
+  fun arriving(id: String) = id in runs && row(id) == null
+  /** The last request about [id] was stopped before it was done. */
+  @Synchronized fun stopped(id: String) = progress[id]?.optString("status") == "cancelled"
   fun failure(id: String): String? = failures[id]
 
   /** [run] takes the card over from whatever was changing it. [draft] is what it will write, if it writes a layout. */

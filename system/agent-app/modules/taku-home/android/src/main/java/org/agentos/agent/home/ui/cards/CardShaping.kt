@@ -66,6 +66,8 @@ internal class CardShaping(private val context: Context, private val repo: FeedR
     if (next.failed != null && (next.failed != before.failed || live[next.failed]?.failure != before.last[next.failed]?.failure)) {
       failedJob = expire(failedJob, CardStatus.failedMs(live[next.failed])) { if (memory.failed == next.failed) memory = memory.copy(failed = null) }
     }
+    // However it was asked for: by hand, by voice or by an Agent.
+    if (before.last.any { (id, was) -> (was.writing || was.finalizing) && live[id]?.run { writing || finalizing } != true && repo.web.stopped(id) }) say(words.stopped)
     // A first draft that never arrives takes its card away with it, and the reason too: say at least that much.
     awaited?.let { id ->
       val status = live[id]
