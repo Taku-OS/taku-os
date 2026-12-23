@@ -256,7 +256,11 @@ public final class ConnectorFeedTest {
             return new JSONObject().put("id", id);
         }
 
+        /** The event stream queries, in order. */
+        final List<String> queries = new ArrayList<>();
+
         @Override public String events(String query) {
+            queries.add(query);
             StringBuilder out = new StringBuilder("{\"type\":\"ready\",\"through\":\"db:" + cursor + "\"}\n");
             for (String line : stream) out.append(line).append('\n');
             stream.clear();
@@ -451,11 +455,12 @@ public final class ConnectorFeedTest {
             for (String[] pair : new String[][] {{"gmail", "cr_gmail"}, {"slack", "cr_slack"}, {"googlecalendar", "cr_cal"}, {"notion", "cr_notion"}, {"googledocs", "cr_docs"}})
                 gateway.connected(pair[0], pair[1]);
             gateway.missing.add("GOOGLECALENDAR_ATTENDEE_RESPONSE_CHANGED_TRIGGER");
+            gateway.connected("youtube", "cr_yt");
 
             // The default list: fifteen triggers, inside the gateway's twenty, and six polled apps.
             int defaults = 0;
             for (List<Connectors.DefaultTrigger> list : Connectors.DEFAULT_TRIGGERS.values()) defaults += list.size();
-            check(defaults == 15 && defaults <= Connectors.MAX_TRIGGERS && Connectors.DEFAULT_TRIGGERS.size() == 8 && Connectors.POLLS.size() == 6, "15 default triggers over 8 apps, 6 polled apps");
+            check(defaults == 15 && defaults <= Connectors.MAX_TRIGGERS && Connectors.DEFAULT_TRIGGERS.size() == 8 && Connectors.POLLS.size() == 5 && !Connectors.POLLS.containsKey("google-photos"), "15 default triggers over 8 apps, 5 polled apps (no Google Photos: its shared-album tool is not offered)");
             for (String app : Connectors.DEFAULT_TRIGGERS.keySet()) check(Connectors.find(app) != null && !Connectors.POLLS.containsKey(app), app + " is a catalog app with triggers");
             for (String app : Connectors.POLLS.keySet()) check(Connectors.find(app) != null, app + " is a catalog app");
 
@@ -465,6 +470,8 @@ public final class ConnectorFeedTest {
             check(row(list, "apps", "id", "gmail").getString("remindersSource").equals("triggers") && row(list, "apps", "id", "reddit").getString("remindersSource").equals("polling")
                     && row(list, "apps", "id", "figma").getString("remindersSource").equals("none") && !row(list, "apps", "id", "figma").has("reminders"),
                     "the list says how each app is followed; only connected apps have a switch");
+            check(row(list, "apps", "id", "youtube").getString("state").equals("connected") && !row(list, "apps", "id", "youtube").getBoolean("reminders")
+                    && row(list, "apps", "id", "youtube").getString("remindersSource").equals("none"), "a connected app with nothing to follow reports reminders off");
             check(connectors.takeReconcileSoon() && !connectors.takeReconcileSoon(), "a change of connected apps asks for a reconcile once");
             Set<String> on = connectors.reconcile();
             check(on.equals(Set.of("gmail", "slack", "google-calendar", "notion", "google-docs")), "every connected app is on: " + on);
@@ -555,6 +562,10 @@ public final class ConnectorFeedTest {
             now[0] += Connectors.POLL_MS;
             check(connectors.poll(Set.of("google-docs"), heard::add) == 0 && gateway.exact("POST /v1/tools/execute") == reads, "an app switched off is not polled");
             connectors.control(new JSONObject().put("action", "reminders").put("id", "google-docs").put("enabled", true));
+            // Google Meet answers {} when there are no meeting records: no items, not a broken answer.
+            check(Connectors.pollItems("{}").isEmpty() && Connectors.pollItems(new JSONObject().put("response_data", new JSONObject())).isEmpty()
+                    && Connectors.pollItems(new JSONObject().put("nextPageToken", "").put("data", JSONObject.NULL)).isEmpty()
+                    && Connectors.pollItems(new JSONObject().put("name", "a record")) == null, "an answer without records is an empty list; one with other content is not");
             check(Connectors.pollItems("{\"data\":{\"children\":[]}}").isEmpty() && Connectors.pollItems("not json") == null
                     && Connectors.pollIdentity(new JSONObject().put("kind", "t4").put("data", new JSONObject().put("name", "t4_1").put("created_utc", 1.7e9)))[0].equals("t4_1"),
                     "an empty list is no items; Reddit's listing items are read inside data");
@@ -702,6 +713,18 @@ public final class ConnectorFeedTest {
                 && "claude-haiku-5".equals(FeedAgent.economyModel(new JSONArray().put(new JSONObject().put("id", "claude-opus-5")).put(new JSONObject().put("id", "claude-haiku-5"))))
                 && FeedAgent.economyModel(new JSONArray().put(new JSONObject().put("model", "gpt-6")).put(new JSONObject().put("model", "gpt-6-luna").put("hidden", true))) == null
                 && FeedAgent.economyModel(new JSONArray().put(new JSONObject().put("id", "terminal"))) == null, "the cheaper model by its tier name; none, the default");
+
+        // A header shows the app's own logo or none: a generic glyph drew as empty space (TAKU-583).
+        JSONObject glyph = card("gmail:header-glyph", 0.5, "Header glyph");
+        glyph.getJSONObject("spec").getJSONObject("elements").getJSONObject("header").getJSONObject("props").put("icon", "asset:feed/icons/sparkle-8.svg");
+        JSONObject logo = card("slack:header-logo", 0.5, "Header logo");
+        logo.getJSONObject("spec").getJSONObject("elements").getJSONObject("header").getJSONObject("props").put("icon", "asset:feed/slack/logo.svg");
+        String glyphId = agent.tool(thread, glyph).getString("cardId"), logoId = agent.tool(thread, logo).getString("cardId");
+        check(!feed.cards.get(glyphId).getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("header").getJSONObject("props").has("icon")
+                && feed.cards.get(logoId).getJSONObject("ui").getJSONObject("spec").getJSONObject("elements").getJSONObject("header").getJSONObject("props").getString("icon").equals("asset:feed/slack/logo.svg"),
+                "a generic header icon is dropped; an app's own logo stays");
+        agent.tool(thread, new JSONObject().put("action", "retract").put("item", "gmail:header-glyph"));
+        agent.tool(thread, new JSONObject().put("action", "retract").put("item", "slack:header-logo"));
 
         // The design example, published as the agent would, is a card the Home Feed takes.
         JSONObject exampleCard = agent.tool(thread, new JSONObject(example.toString()).put("item", "gmail:design-example"));
@@ -897,7 +920,11 @@ public final class ConnectorFeedTest {
                 .getString("code").equals("REMOVED_BY_USER"), "a removed card does not come back in the same state");
         check(agent.tool(thread, card("gmail:18f0a1b2c3d4e5f6", 0.9, "A new reply").put("state", "18f0a1b2c3d4e5f6m3")).getBoolean("shown"), "a new state may");
         String updateId = update.getString("cardId");
+        check(feed.queries.get(0).startsWith("after=0&cardIdPrefix=rec.connector."),
+                "the first read of the Feed's events starts at the beginning, so actions before it are not lost: " + feed.queries.get(0));
         feed.user("action", updateId, "open-url", clock.get());
+        check(agent.status(account).getJSONObject("counts").getJSONObject("actionsToday").optInt("opened") == 1,
+                "the status read records what the user did since the last tend");
         feed.user("action", updateId, "dismiss", clock.get());
         agent.tend(events);
         JSONArray actions = cards.actions(account, 20);

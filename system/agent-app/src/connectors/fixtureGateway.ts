@@ -23,7 +23,7 @@ const tools: [name: string, risk: ConnectorTool['risk']][] = [
 
 /** How automatic reminders follow each app (Connectors.DEFAULT_TRIGGERS and Connectors.POLLS in the broker). */
 const triggerApps = new Set(['gmail', 'slack', 'notion', 'google-calendar', 'google-drive', 'google-tasks', 'zoom', 'github']);
-const polledApps = new Set(['google-sheets', 'google-docs', 'google-meet', 'instagram', 'reddit', 'google-photos']);
+const polledApps = new Set(['google-sheets', 'google-docs', 'google-meet', 'instagram', 'reddit']);
 const remindersSource = (id: string): 'triggers' | 'polling' | 'none' => triggerApps.has(id) ? 'triggers' : polledApps.has(id) ? 'polling' : 'none';
 
 export type FixtureConnectorVariant = 'connected' | 'single' | 'many' | 'new' | 'signed-out' | 'unavailable';
@@ -53,7 +53,7 @@ export function createFixtureConnectorGateway(variant: FixtureConnectorVariant =
   return {
     async list(): Promise<ConnectorList> {
       return {signedIn, ...(signedIn ? {} : {code: 'SIGN_IN_REQUIRED'}), ...(variant === 'unavailable' ? {code: 'GATEWAY_ERROR', statesKnown: false} : {}),
-        apps: apps.map(app => ({...app, ...(app.state === 'connected' ? {reminders: !remindersOff.has(app.id)} : {}), remindersSource: remindersSource(app.id)}))};
+        apps: apps.map(app => ({...app, ...(app.state === 'connected' ? {reminders: remindersSource(app.id) !== 'none' && !remindersOff.has(app.id)} : {}), remindersSource: remindersSource(app.id)}))};
     },
     async connect(id) {
       if (faults.connect) throw faults.connect();

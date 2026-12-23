@@ -385,6 +385,7 @@ final class ConnectorFeed {
         if (spec == null) throw new Rejected("MISSING_SPEC", "spec is the card body: {root, elements} of taku-feed-1 components");
         List<String> issues = check(spec, uiState, actions);
         if (!issues.isEmpty()) throw new Rejected("INVALID_CARD", String.join("; ", issues.subList(0, Math.min(issues.size(), 8))));
+        headerLogos(spec);
         JSONObject pin = args.optJSONObject("pin");
         if (pin == null) pin = new JSONObject().put("label", cut(appName, 24)).put("detail", cut(title, 32))
                 .put("icon", new JSONObject().put("kind", "pixel").put("glyph", glyph));
@@ -485,6 +486,23 @@ final class ConnectorFeed {
         String subject = intent.optString("subject"), text = intent.optString("text");
         if (subject.isBlank() || subject.length() > 200) issues.add(name + ": reply-email subject is 1 to 200 characters");
         if (text.isBlank() || text.length() > Connectors.MAX_REPLY_CHARS) issues.add(name + ": reply-email text is the suggested reply, 1 to " + Connectors.MAX_REPLY_CHARS + " characters");
+    }
+
+    /** The apps whose own logo the Home Feed carries ({@code asset:feed/<app>/logo.svg}); other headers show their title alone. */
+    static final Set<String> HEADER_LOGOS = Set.of("asset:feed/slack/logo.svg", "asset:feed/instagram/logo.svg");
+
+    /**
+     * An AppHeader's icon stays only when it is one of {@link #HEADER_LOGOS}: a generic glyph there
+     * (the 8 dp sparkle) drew as empty space before the app's name on Gmail and Calendar cards.
+     */
+    private static void headerLogos(JSONObject spec) {
+        JSONObject elements = spec.optJSONObject("elements");
+        if (elements == null) return;
+        for (Iterator<String> ids = elements.keys(); ids.hasNext(); ) {
+            JSONObject element = elements.optJSONObject(ids.next());
+            JSONObject props = element == null || !element.optString("type").equals("AppHeader") ? null : element.optJSONObject("props");
+            if (props != null && props.has("icon") && !HEADER_LOGOS.contains(props.optString("icon"))) props.remove("icon");
+        }
     }
 
     /** Props that point at a remote resource are refused; a link the user taps is an action, not a prop. */
@@ -614,6 +632,9 @@ final class ConnectorFeed {
     synchronized JSONObject status(String account) throws Exception {
         long now = clock.now();
         JSONObject root = load(account);
+        // Today's actions as they are now, not as the last tend (every few minutes) saw them.
+        readActions(root, now);
+        save();
         int shown = 0, waiting = 0;
         JSONObject cards = root.getJSONObject("cards");
         for (String id : keys(cards)) {
@@ -633,13 +654,16 @@ final class ConnectorFeed {
     /**
      * Reads the Home Feed's event stream for connector cards since the last cursor: a removal and an
      * action ({@code dismiss} is "done") are recorded, and a removed or done card's state is kept so
-     * the same card does not come back. The first read starts at the stream's current head.
+     * the same card does not come back. The first read starts at the stream's beginning, not its
+     * head: the first card may have been published, and acted on, minutes before the first read
+     * (TAKU-583: opened and asked were lost that way). Only events of cards this account still holds
+     * are kept, so older history adds nothing.
      */
     private void readActions(JSONObject root, long now) {
         String text;
         try {
             String after = root.optString("cursor");
-            text = feed.events("after=" + java.net.URLEncoder.encode(after.isEmpty() ? "now" : after, StandardCharsets.UTF_8) + "&cardIdPrefix=" + PREFIX);
+            text = feed.events("after=" + java.net.URLEncoder.encode(after.isEmpty() ? "0" : after, StandardCharsets.UTF_8) + "&cardIdPrefix=" + PREFIX);
         } catch (Exception unavailable) {
             return;
         }
@@ -651,7 +675,6 @@ final class ConnectorFeed {
             JSONObject frame;
             try { frame = new JSONObject(line.trim()); } catch (Exception partial) { continue; }
             String type = frame.optString("type");
-            if (type.equals("ready") && cursor.isEmpty()) cursor = frame.optString("through", cursor);
             if (type.equals("checkpoint")) cursor = frame.optString("through", cursor);
             if (!type.equals("event")) continue;
             cursor = frame.optString("cursor", cursor);

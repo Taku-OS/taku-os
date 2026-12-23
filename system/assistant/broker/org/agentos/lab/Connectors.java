@@ -288,6 +288,15 @@ final class Connectors {
         return value != null && value.length() <= 254 && value.matches("[^\\s@<>\",;]+@[^\\s@<>\",;]+\\.[^\\s@<>\",;]+");
     }
 
+    /**
+     * Whether automatic reminders can follow {@code app} at all (its default triggers or a poll). An
+     * app with nothing to follow reports {@code reminders:false} whatever its switch says, with
+     * {@code remindersSource:"none"}, so a reader needs no second check of the source.
+     */
+    static boolean followed(App app) {
+        return DEFAULT_TRIGGERS.containsKey(app.id) || POLLS.containsKey(app.id);
+    }
+
     static App find(String id) {
         for (App app : CATALOG) if (app.id.equals(id)) return app;
         return null;
@@ -395,7 +404,7 @@ final class Connectors {
                 changed = true;
             }
             if (connected.containsKey(app.toolkit)) {
-                entry.put("state", "connected").put("reminders", !contains(remindersOff, app.id));
+                entry.put("state", "connected").put("reminders", followed(app) && !contains(remindersOff, app.id));
                 connections.put(app.id, connected.get(app.toolkit).optString("connectionRef"));
                 String label = connected.get(app.toolkit).optString("accountLabel");
                 if (!label.isEmpty()) {
@@ -976,7 +985,8 @@ final class Connectors {
             POLLS.put("instagram", new Poll("INSTAGRAM_LIST_ALL_CONVERSATIONS", new JSONObject().put("limit", 10),
                     new Detail("INSTAGRAM_LIST_ALL_MESSAGES", List.of("conversation_id", "conversationId", "thread_id", "id"), new JSONObject().put("limit", DETAIL_ENTRIES))));
             POLLS.put("reddit", new Poll("REDDIT_LIST_INBOX_MESSAGES", new JSONObject().put("limit", 10)));
-            POLLS.put("google-photos", new Poll("GOOGLEPHOTOS_LIST_SHARED_ALBUMS", new JSONObject().put("pageSize", 10)));
+            // Google Photos is not polled: the gateway offers no GOOGLEPHOTOS_LIST_SHARED_ALBUMS (Google retired shared
+            // album listing for other apps), so it has nothing to follow (remindersSource "none").
         } catch (Exception impossible) {
             throw new IllegalStateException(impossible);
         }
@@ -1045,7 +1055,7 @@ final class Connectors {
         // The reader's view of which apps are on (polling, the Feed subscriptions) follows at its next look, not in a quarter hour.
         reconcileSoon = true;
         String connection = connections().get(app.id);
-        JSONObject result = new JSONObject().put("id", app.id).put("reminders", enabled).put("connected", connection != null);
+        JSONObject result = new JSONObject().put("id", app.id).put("reminders", followed(app) && enabled).put("connected", connection != null);
         if (connection != null) {
             JSONArray failed = new JSONArray();
             try {
@@ -1078,7 +1088,8 @@ final class Connectors {
         JSONArray active = null;
         for (App app : CATALOG) {
             boolean want = connections.containsKey(app.id) && remindersOn(account, app.id);
-            if (want) on.add(app.id);
+            // An app with nothing to follow (no default trigger, no poll) is connected but not on: nothing to read for it.
+            if (want && followed(app)) on.add(app.id);
             if (!DEFAULT_TRIGGERS.containsKey(app.id) || connections.get(app.id) == null) continue;
             if (active == null) active = activeTriggers(account);
             reconcileApp(account, app, want, connections.get(app.id), active, new JSONArray());
@@ -1256,7 +1267,9 @@ final class Connectors {
 
     /**
      * The items of a read tool's answer: the first array of objects in it (the answer may be JSON
-     * text), breadth first; an empty list when its only arrays are empty; null when it has none.
+     * text), breadth first; an empty list when its only arrays are empty, or when it has no array and
+     * nothing else but paging fields (Google Meet answers {@code {}} when there are no records); null
+     * when it has none but other content.
      */
     static List<JSONObject> pollItems(Object data) {
         Object root = data;
@@ -1283,7 +1296,19 @@ final class Connectors {
                 for (java.util.Iterator<String> keys = object.keys(); keys.hasNext(); ) queue.add(object.opt(keys.next()));
             }
         }
-        return empty ? new ArrayList<>() : null;
+        return empty || blank(root) ? new ArrayList<>() : null;
+    }
+
+    /** Nothing but empty objects, nulls, empty text and paging fields ({@code nextPageToken}, {@code cursor}). */
+    private static boolean blank(Object value) {
+        if (value == null || JSONObject.NULL.equals(value)) return true;
+        if (value instanceof String text) return text.isBlank();
+        if (!(value instanceof JSONObject object)) return false;
+        for (java.util.Iterator<String> keys = object.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            if (!key.toLowerCase(Locale.ROOT).matches(".*(page_?token|cursor|next_?page).*") && !blank(object.opt(key))) return false;
+        }
+        return true;
     }
 
     /** An item's ID and the time it last changed (or an empty state), or null without an ID. */
@@ -1350,7 +1375,7 @@ final class Connectors {
         for (App app : CATALOG) {
             JSONArray triggers = new JSONArray();
             for (DefaultTrigger trigger : DEFAULT_TRIGGERS.getOrDefault(app.id, List.of())) triggers.put(trigger.slug());
-            JSONObject row = new JSONObject().put("id", app.id).put("reminders", !contains(state.getJSONArray("off"), app.id))
+            JSONObject row = new JSONObject().put("id", app.id).put("reminders", followed(app) && !contains(state.getJSONArray("off"), app.id))
                     .put("connected", connections.containsKey(app.id)).put("defaultTriggers", triggers)
                     .put("source", triggers.length() > 0 ? "triggers" : POLLS.containsKey(app.id) ? "polling" : "none");
             JSONObject poll = state.getJSONObject("polls").optJSONObject(app.id);

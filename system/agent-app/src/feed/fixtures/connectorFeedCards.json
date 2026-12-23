@@ -101,8 +101,7 @@
             "children": [],
             "type": "AppHeader",
             "props": {
-              "trailing": "Due today",
-              "icon": "asset:feed/icons/sparkle-8.svg",
+              "trailing": "Today 5:00 PM",
               "title": "Gmail"
             }
           },
@@ -216,10 +215,7 @@
           "header": {
             "children": [],
             "type": "AppHeader",
-            "props": {
-              "icon": "asset:feed/icons/sparkle-8.svg",
-              "title": "Gmail"
-            }
+            "props": {"title": "Gmail"}
           },
           "title": {
             "children": [],
