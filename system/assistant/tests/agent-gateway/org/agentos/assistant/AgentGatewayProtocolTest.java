@@ -199,6 +199,31 @@ public final class AgentGatewayProtocolTest {
         check(!full.getPending() && !full.getState().getBoolean("ready"));
     }
 
+    /** A Feed card's reply: the Taku app's page may send it; an Agent's open access may not. */
+    private static void connectorReplies() throws Exception {
+        String card = "rec.connector.gmail.0123456789abcdef0123";
+        JSONObject reply = new JSONObject().put("id", "gmail").put("cardId", card).put("text", "Thanks, will do.")
+                .put("cc", new JSONArray().put("grace@example.com"));
+        JSONObject request = ConnectorsRequest.request("reply", reply, true);
+        check(request.getString("action").equals("reply") && request.getString("cardId").equals(card) && request.getString("text").equals("Thanks, will do.")
+                && request.getJSONArray("cc").length() == 1 && !request.has("to") && !request.has("threadId"));
+        // An Agent cannot send as the user confirmed: open access has no reply.
+        rejectsWithCode("UNSUPPORTED_CONNECTOR_ACTION", () -> ConnectorsRequest.request("reply", reply));
+        check(!ConnectorsRequest.OPERATIONS.contains("reply") && ConnectorsRequest.PAGE_OPERATIONS.contains("reply"));
+        // The thread and the recipient come from the card in the broker, never from the caller.
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("to", "eve@example.com"), true));
+        rejectsWithCode("UNSUPPORTED_PARAMETER", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("threadId", "x"), true));
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("cardId", "card-1"), true));
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("text", " "), true));
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("text", "a".repeat(4001)), true));
+        JSONArray many = new JSONArray();
+        for (int i = 0; i < 11; i++) many.put("p" + i + "@example.com");
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("cc", many), true));
+        rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("cc", "grace@example.com"), true));
+        // The page's other operations stay what they were.
+        check(ConnectorsRequest.request("list", new JSONObject()).getString("action").equals("list"));
+    }
+
     public static void main(String[] args) throws Exception {
         // The system broker's legacy endpoint must stay out of the signed UI protocol.
         for (String action : new String[]{"evaluate", "set_budget", "clear_budget"}) {
@@ -207,6 +232,7 @@ public final class AgentGatewayProtocolTest {
             rejects(() -> AgentGatewayProtocol.request("nativeContentWellbeing", budget.toString()));
         }
         cachedAndStreamedMailPrivacy();
+        connectorReplies();
         lanes();
         openingReads();
         JSONArray speech = new JSONArray();

@@ -9,7 +9,8 @@ import {validateFeedSpec} from './feedCatalog.ts';
 // Feed's own validator, which the task service cannot run.
 const cards = JSON.parse(readFileSync(new URL('./fixtures/connectorFeedCards.json', import.meta.url), 'utf8'));
 const ID = /^rec\.connector\.[a-z][a-z0-9-]{1,39}\.[0-9a-f]{20}$/;
-const INTENTS = {'ask-taku': ['prompt'], 'open-url': ['url'], 'open-app': ['package'], dismiss: [], none: []};
+// reply-email is the Home's FeedCard.Intent.ReplyEmail: Taku's reply sheet, only on these cards (CONTRACT.md).
+const INTENTS = {'ask-taku': ['prompt'], 'open-url': ['url'], 'open-app': ['package'], 'reply-email': ['app', 'threadId', 'to', 'subject', 'text'], dismiss: [], none: []};
 
 test('the fixture holds the design example and a published card', () => {
   assert.equal(cards.length, 2);
@@ -35,6 +36,11 @@ for (const card of cards) {
       assert.ok(fields, `${id}: ${action.intent.type}`);
       for (const field of fields) assert.equal(typeof action.intent[field], 'string', `${id}.${field}`);
       if (action.intent.type === 'open-url') assert.ok(action.intent.url.startsWith('https://'), id);
+      if (action.intent.type === 'reply-email') {
+        assert.deepEqual(Object.keys(action.intent).sort(), ['app', 'subject', 'text', 'threadId', 'to', 'type'], id);
+        assert.equal(action.intent.app, 'gmail', id);
+        assert.match(action.intent.to, /^[^\s@]+@[^\s@]+\.[^\s@]+$/, id);
+      }
     }
     // The task service's own fields stay out of the Feed's card.
     for (const field of ['score', 'kind', 'showAt']) assert.equal(field in card, false, field);

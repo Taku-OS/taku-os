@@ -168,6 +168,7 @@ internal class FeedEvent private constructor(private val fields: JSONObject, val
         is Intent.OpenApp -> "open-app"
         is Intent.OpenUrl -> "open-url"
         is Intent.ShareText -> "share-text"
+        is Intent.ReplyEmail -> Intent.ReplyEmail.TYPE
         Intent.ConfirmDiningShare -> {
           if (values.json().length() != 0) throw FeedException("INVALID_ARGUMENT", "Dining share confirmation takes no values")
           if (origin == FeedOrigin.AGENT) phase = "requested"

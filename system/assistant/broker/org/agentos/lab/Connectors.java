@@ -177,7 +177,21 @@ final class Connectors {
 
         /** The Feed side of {@code connectors/feed}. */
         JSONObject status(String account) throws Exception;
+
+        /**
+         * The reply {@code cardId} offers for {@code app} (its {@code reply-email} action as the card was
+         * published: {@code threadId}, {@code to}, {@code subject}); {@link Failure} {@code NO_REPLY} when
+         * the card is gone or offers none.
+         */
+        JSONObject replyTarget(String account, String cardId, String app) throws Exception;
+
+        /** The user replied from {@code cardId}: it goes, as when they mark it done. */
+        void replied(String account, String cardId) throws Exception;
     }
+
+    /** The tool that replies in an app's thread, for the apps whose Feed cards may offer a reply ({@code reply-email}). */
+    static final Map<String, String> REPLY_TOOLS = Map.of("gmail", "GMAIL_REPLY_TO_THREAD");
+    static final int MAX_REPLY_CHARS = 4000, MAX_REPLY_CC = 10;
 
     private volatile Reminders reminders;
     /** Set when the connected apps changed (or at start), so automatic reminders are brought in line at once. */
@@ -211,7 +225,8 @@ final class Connectors {
     /**
      * {@code list [refresh]}, {@code connect id}, {@code disconnect id}, {@code tools id [query] [limit]},
      * {@code execute id tool arguments [confirmed] [target]}, {@code triggers id}, {@code trigger id trigger enabled [config]},
-     * {@code reminders id enabled}, {@code feed}. Failures are {@link Failure} with a code.
+     * {@code reminders id enabled}, {@code feed}, {@code reply id cardId text [cc]}. Failures are
+     * {@link Failure} with a code.
      */
     JSONObject control(JSONObject input) throws Exception {
         String action = input.optString("action", "list");
@@ -226,6 +241,7 @@ final class Connectors {
             case "trigger": return trigger(find(input), text(input, "trigger", 160), input.optBoolean("enabled"), input.optJSONObject("config"));
             case "reminders": return setReminders(find(input), input.optBoolean("enabled", true));
             case "feed": return feedStatus();
+            case "reply": return reply(find(input), text(input, "cardId", 200), text(input, "text", MAX_REPLY_CHARS), input.optJSONArray("cc"));
             case "execute": {
                 JSONObject arguments = input.optJSONObject("arguments");
                 return execute(find(input), text(input, "tool", 160), arguments == null ? new JSONObject() : arguments,
@@ -233,6 +249,43 @@ final class Connectors {
             }
             default: throw new Failure("UNSUPPORTED_CONNECTOR_ACTION", "Unknown connectors action");
         }
+    }
+
+    /**
+     * Sends the user's reply from a Feed card: the thread, the recipient and the subject come from the
+     * card as it was published ({@link Reminders#replyTarget}), never from the caller, who gives only
+     * the text and any Cc. The Taku app sends this only when the user taps Send on its reply sheet,
+     * which shows all of it, so the reply runs as confirmed; agents reply through {@code execute},
+     * where the conversation asks them. The card then goes, as when the user marks it done.
+     */
+    private JSONObject reply(App app, String cardId, String text, JSONArray cc) throws Exception {
+        String slug = REPLY_TOOLS.get(app.id);
+        Reminders feed = reminders;
+        if (slug == null || feed == null) throw new Failure("NO_REPLY", app.name + " cards offer no reply");
+        String account = requireAccount();
+        JSONObject target = feed.replyTarget(account, cardId, app.id);
+        JSONArray copies = new JSONArray();
+        for (int index = 0; cc != null && index < cc.length(); index++) {
+            String address = cc.optString(index).trim();
+            if (!email(address)) throw new Failure("INVALID_ARGUMENT", "Cc " + (index + 1) + " is not an email address");
+            copies.put(address);
+        }
+        if (copies.length() > MAX_REPLY_CC) throw new Failure("INVALID_ARGUMENT", "At most " + MAX_REPLY_CC + " Cc addresses");
+        JSONObject arguments = new JSONObject().put("thread_id", target.getString("threadId")).put("recipient_email", target.getString("to"))
+                .put("message_body", text).put("is_html", false);
+        if (copies.length() > 0) arguments.put("cc", copies);
+        JSONObject result = execute(app, slug, arguments, true, "");
+        if (!result.optBoolean("successful")) {
+            Failure failure = new Failure("REPLY_FAILED", app.name + " did not send the reply" + (result.has("error") ? ": " + clipped(result.optString("error"), 200) : ""));
+            throw failure;
+        }
+        feed.replied(account, cardId);
+        return new JSONObject().put("sent", true).put("id", app.id).put("cardId", cardId).put("to", target.getString("to")).put("cc", copies);
+    }
+
+    /** One email address as a person types it: no spaces, one @, a dot in the domain. */
+    static boolean email(String value) {
+        return value != null && value.length() <= 254 && value.matches("[^\\s@<>\",;]+@[^\\s@<>\",;]+\\.[^\\s@<>\",;]+");
     }
 
     static App find(String id) {
@@ -869,7 +922,28 @@ final class Connectors {
     record DefaultTrigger(String slug, JSONObject config) {}
 
     /** One read tool polled for an app that has no trigger usable without the user choosing a target. */
-    record Poll(String tool, JSONObject arguments) {}
+    /**
+     * An app read every {@link #POLL_MS}: its read tool and arguments, and an optional {@link Detail}
+     * read for each item that changed, when the list alone does not say what happened.
+     */
+    record Poll(String tool, JSONObject arguments, Detail detail) {
+        Poll(String tool, JSONObject arguments) {
+            this(tool, arguments, null);
+        }
+    }
+
+    /**
+     * What a changed poll item holds: {@code tool} lists its newest entries (an Instagram
+     * conversation's messages), called with the item's ID as the first of {@code idArguments} the
+     * tool's schema names, plus {@code arguments}. Up to {@link #DETAIL_ENTRIES} entries, each cut to
+     * a few short fields, are added to the item as {@code latestMessages}, before the privacy checks
+     * the whole event goes through ({@link #deliver}). When the tool is missing, names none of the
+     * arguments or fails, the item goes on as it is.
+     */
+    record Detail(String tool, List<String> idArguments, JSONObject arguments) {}
+
+    static final int DETAIL_ENTRIES = 3, DETAIL_TEXT = 1000;
+    private static final List<String> DETAIL_FIELDS = List.of("id", "created_time", "timestamp", "from", "to", "message", "text");
 
     /**
      * The triggers automatic reminders switch on per app (fifteen in all, inside the gateway's twenty).
@@ -898,7 +972,9 @@ final class Connectors {
             POLLS.put("google-sheets", new Poll("GOOGLESHEETS_SEARCH_SPREADSHEETS", new JSONObject().put("shared_with_me", true).put("max_results", 10)));
             POLLS.put("google-docs", new Poll("GOOGLEDOCS_SEARCH_DOCUMENTS", new JSONObject().put("shared_with_me", true).put("max_results", 10)));
             POLLS.put("google-meet", new Poll("GOOGLEMEET_LIST_CONFERENCE_RECORDS", new JSONObject().put("page_size", 10)));
-            POLLS.put("instagram", new Poll("INSTAGRAM_LIST_ALL_CONVERSATIONS", new JSONObject().put("limit", 10)));
+            // A conversation in the list has only its ID and when it changed: its newest messages say what was sent (TAKU-583).
+            POLLS.put("instagram", new Poll("INSTAGRAM_LIST_ALL_CONVERSATIONS", new JSONObject().put("limit", 10),
+                    new Detail("INSTAGRAM_LIST_ALL_MESSAGES", List.of("conversation_id", "conversationId", "thread_id", "id"), new JSONObject().put("limit", DETAIL_ENTRIES))));
             POLLS.put("reddit", new Poll("REDDIT_LIST_INBOX_MESSAGES", new JSONObject().put("limit", 10)));
             POLLS.put("google-photos", new Poll("GOOGLEPHOTOS_LIST_SHARED_ALBUMS", new JSONObject().put("pageSize", 10)));
         } catch (Exception impossible) {
@@ -1109,9 +1185,10 @@ final class Connectors {
                 if (identity == null) continue;
                 next.put(identity[0], identity[1]);
                 if (baseline || known.has(identity[0]) && known.optString(identity[0]).equals(identity[1])) continue;
+                JSONObject payload = entry.getValue().detail() == null ? item : detailed(app, entry.getValue().detail(), identity[0], item);
                 JSONObject report = new JSONObject().put("app", app.id).put("appName", app.name).put("trigger", entry.getValue().tool())
                         .put("eventId", "poll:" + app.id + ":" + sha256(identity[0] + "\n" + identity[1]).substring(0, 32))
-                        .put("eventType", "taku.poll").put("occurredAt", now).put("receivedAt", now).put("payload", item);
+                        .put("eventType", "taku.poll").put("occurredAt", now).put("receivedAt", now).put("payload", payload);
                 if (deliver(account, app, report, sink)) handed++;
             }
             // What was there before and is not in this page stays known, so it does not come back as new.
@@ -1122,6 +1199,49 @@ final class Connectors {
             storePoll(account, id, new JSONObject().put("at", now).put("seen", next));
         }
         return handed;
+    }
+
+    /** {@code item} with its newest entries ({@link Detail}) as {@code latestMessages}, or {@code item} itself when they cannot be read. */
+    private JSONObject detailed(App app, Detail detail, String id, JSONObject item) {
+        try {
+            JSONObject schema = tool(app, detail.tool()).optJSONObject("inputParameters");
+            JSONObject properties = schema == null ? null : schema.optJSONObject("properties");
+            String name = null;
+            for (String candidate : detail.idArguments()) if (properties != null && properties.has(candidate)) { name = candidate; break; }
+            if (name == null) return item;
+            JSONObject arguments = new JSONObject();
+            for (java.util.Iterator<String> keys = detail.arguments().keys(); keys.hasNext(); ) {
+                String key = keys.next();
+                if (properties.has(key)) arguments.put(key, detail.arguments().get(key));
+            }
+            JSONObject result = execute(app, detail.tool(), arguments.put(name, id), false, "");
+            List<JSONObject> entries = result.optBoolean("successful") ? pollItems(result.opt("data")) : null;
+            if (entries == null || entries.isEmpty()) return item;
+            JSONArray latest = new JSONArray();
+            for (JSONObject entry : entries.subList(0, Math.min(DETAIL_ENTRIES, entries.size()))) latest.put(brief(entry));
+            return new JSONObject(item.toString()).put("latestMessages", latest);
+        } catch (Exception unavailable) {
+            return item;
+        }
+    }
+
+    /** An entry's few fields worth judging it by (who, when, what), each text cut to {@link #DETAIL_TEXT}. */
+    private static JSONObject brief(JSONObject entry) throws Exception {
+        JSONObject out = new JSONObject();
+        for (String field : DETAIL_FIELDS) {
+            Object value = entry.opt(field);
+            if (value == null || JSONObject.NULL.equals(value)) continue;
+            if (value instanceof JSONObject person) {
+                JSONObject kept = new JSONObject();
+                for (String key : new String[] {"id", "username", "name"}) if (person.opt(key) instanceof String text) kept.put(key, clipped(text, 120));
+                if (kept.length() > 0) out.put(field, kept);
+            } else if (value instanceof String text) {
+                out.put(field, clipped(text, DETAIL_TEXT));
+            } else if (value instanceof Number) {
+                out.put(field, value);
+            }
+        }
+        return out;
     }
 
     /** Keeps {@code app}'s last read, unless its reminders were switched off while it was read. */

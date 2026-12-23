@@ -22,22 +22,6 @@
       "spec": {
         "root": "card",
         "elements": {
-          "quoted": {
-            "children": [
-              "from",
-              "body"
-            ],
-            "type": "Column",
-            "props": {
-              "padding": 12,
-              "gap": 4
-            }
-          },
-          "quote": {
-            "children": ["quoted"],
-            "type": "Inset",
-            "props": {}
-          },
           "buttons": {
             "children": [
               "open",
@@ -46,6 +30,14 @@
             "type": "Row",
             "props": {"gap": 8}
           },
+          "suggestion": {
+            "children": [
+              "suggestionLabel",
+              "suggestionText"
+            ],
+            "type": "Column",
+            "props": {"gap": 4}
+          },
           "go": {
             "children": [],
             "type": "Button",
@@ -53,29 +45,20 @@
               "flex": 1,
               "variant": "primary",
               "icon": "sparkle",
-              "label": "Draft a reply"
+              "label": "Reply"
             },
             "on": {"press": {
               "action": "dispatch",
               "params": {"actionId": "go"}
             }}
           },
-          "header": {
-            "children": [],
-            "type": "AppHeader",
-            "props": {
-              "trailing": "Due today",
-              "icon": "asset:feed/icons/sparkle-8.svg",
-              "title": "Gmail"
-            }
-          },
-          "from": {
+          "suggestionLabel": {
             "children": [],
             "type": "Text",
             "props": {
               "tone": "tertiary",
               "variant": "body-sm-medium",
-              "text": "Ada Lovelace"
+              "text": "Suggested reply"
             }
           },
           "title": {
@@ -98,11 +81,46 @@
               "lines": 4
             }
           },
+          "quoted": {
+            "children": [
+              "from",
+              "body"
+            ],
+            "type": "Column",
+            "props": {
+              "padding": 12,
+              "gap": 4
+            }
+          },
+          "quote": {
+            "children": ["quoted"],
+            "type": "Inset",
+            "props": {}
+          },
+          "header": {
+            "children": [],
+            "type": "AppHeader",
+            "props": {
+              "trailing": "Due today",
+              "icon": "asset:feed/icons/sparkle-8.svg",
+              "title": "Gmail"
+            }
+          },
+          "from": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "tertiary",
+              "variant": "body-sm-medium",
+              "text": "Ada Lovelace"
+            }
+          },
           "card": {
             "children": [
               "header",
               "title",
               "quote",
+              "suggestion",
               "buttons"
             ],
             "type": "Column",
@@ -120,6 +138,16 @@
               "action": "dispatch",
               "params": {"actionId": "open"}
             }}
+          },
+          "suggestionText": {
+            "children": [],
+            "type": "Text",
+            "props": {
+              "tone": "primary",
+              "variant": "body-md",
+              "text": "Hi Ada, I'll send the revised quote by 4pm today.",
+              "lines": 3
+            }
           }
         }
       }
@@ -133,10 +161,14 @@
     "id": "rec.connector.gmail.646473819d1a75e989ac",
     "actions": {
       "go": {
-        "label": "Draft a reply",
+        "label": "Reply",
         "intent": {
-          "type": "ask-taku",
-          "prompt": "Read the latest message in Gmail thread 18f0a1b2c3d4e5f6 and draft a reply for me to review."
+          "app": "gmail",
+          "threadId": "18f0a1b2c3d4e5f6",
+          "subject": "Re: Acme: revised quote today?",
+          "to": "ada@example.com",
+          "text": "Hi Ada, I'll send the revised quote by 4pm today.",
+          "type": "reply-email"
         }
       },
       "done": {

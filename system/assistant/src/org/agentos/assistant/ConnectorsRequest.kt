@@ -11,16 +11,22 @@ internal object ConnectorsRequest {
     /**
      * What the Connector page does: the list, connecting, one app's sheet with its tool permissions,
      * the app's triggers (what it reports to Taku when it happens there) with their switches, and
-     * its automatic reminders switch.
+     * its automatic reminders switch. `reply` sends the user's reply from a Home Feed card's reply
+     * sheet: only the Taku app's own UI reaches it, and the broker takes the thread and the recipient
+     * from the card itself.
      */
-    @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit", "triggers", "trigger", "reminders")
+    @JvmField val PAGE_OPERATIONS: Set<String> = setOf("list", "connect", "disconnect", "detail", "permit", "triggers", "trigger", "reminders", "reply")
     /**
      * What an Agent can also do: find a connected app's tools and run one, and read which Home Feed
      * cards were made from the apps' events (`feed`; the cards themselves are the Home Feed's). A
      * caller cannot say the user confirmed: a tool whose permission is `ask` runs only from a
-     * conversation, where the broker shows the confirmation card itself.
+     * conversation, where the broker shows the confirmation card itself. So `reply`, which sends as
+     * the user confirmed, is the page's alone; an Agent replies with `execute`.
      */
-    @JvmField val OPERATIONS: Set<String> = PAGE_OPERATIONS + setOf("tools", "execute", "feed")
+    @JvmField val OPERATIONS: Set<String> = PAGE_OPERATIONS - "reply" + setOf("tools", "execute", "feed")
+    /** The page's operations, including those an Agent cannot call. */
+    @JvmField val ALL_OPERATIONS: Set<String> = PAGE_OPERATIONS + OPERATIONS
+    private val CARD = Regex("rec\\.connector\\.[a-z][a-z0-9-]{1,39}\\.[0-9a-f]{20}")
     private val ID = Regex("[a-z][a-z0-9-]{1,39}")
     private val TOOL = Regex("[A-Za-z0-9_]{2,160}")
     private val RISKS = setOf("read", "write", "high_risk")
@@ -28,9 +34,10 @@ internal object ConnectorsRequest {
 
     /** The request for the broker, or the code of what is wrong with [input]. */
     @JvmStatic
+    @JvmOverloads
     @Throws(IOException::class)
-    fun request(operation: String, input: JSONObject): JSONObject {
-        if (operation !in OPERATIONS) throw IOException("UNSUPPORTED_CONNECTOR_ACTION")
+    fun request(operation: String, input: JSONObject, page: Boolean = false): JSONObject {
+        if (operation !in (if (page) ALL_OPERATIONS else OPERATIONS)) throw IOException("UNSUPPORTED_CONNECTOR_ACTION")
         val allowed = when (operation) {
             "list", "feed" -> emptySet()
             "connect", "disconnect", "detail", "triggers" -> setOf("id")
@@ -38,6 +45,7 @@ internal object ConnectorsRequest {
             "reminders" -> setOf("id", "enabled")
             "permit" -> setOf("id", "risk", "policy")
             "tools" -> setOf("id", "query", "limit")
+            "reply" -> setOf("id", "cardId", "text", "cc")
             else -> setOf("id", "tool", "arguments")
         }
         for (key in input.keys()) if (key !in allowed) throw IOException("UNSUPPORTED_PARAMETER")
@@ -67,6 +75,21 @@ internal object ConnectorsRequest {
                 val config = input.opt("config") as? JSONObject ?: throw IOException("INVALID_ARGUMENT")
                 if (!enabled || config.toString().length > 8_000) throw IOException("INVALID_ARGUMENT")
                 request.put("config", config)
+            }
+        }
+        if (operation == "reply") {
+            val card = input.opt("cardId") as? String ?: throw IOException("INVALID_ARGUMENT")
+            val text = input.opt("text") as? String ?: throw IOException("INVALID_ARGUMENT")
+            if (!CARD.matches(card) || text.isBlank() || text.length > 4000) throw IOException("INVALID_ARGUMENT")
+            request.put("cardId", card).put("text", text)
+            if (input.has("cc")) {
+                val cc = input.opt("cc") as? org.json.JSONArray ?: throw IOException("INVALID_ARGUMENT")
+                if (cc.length() > 10) throw IOException("INVALID_ARGUMENT")
+                for (index in 0 until cc.length()) {
+                    val address = cc.opt(index) as? String ?: throw IOException("INVALID_ARGUMENT")
+                    if (address.isBlank() || address.length > 254) throw IOException("INVALID_ARGUMENT")
+                }
+                request.put("cc", cc)
             }
         }
         if (operation == "tools") {

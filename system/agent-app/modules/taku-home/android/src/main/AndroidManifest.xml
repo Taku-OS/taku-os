@@ -85,6 +85,10 @@
       android:windowSoftInputMode="adjustNothing" android:theme="@style/Theme.TakuAssistantOverlay" />
     <activity android:name="org.agentos.agent.home.feed.DiningShareConfirmationActivity"
       android:exported="false" android:excludeFromRecents="true" android:theme="@style/Theme.TakuAssistantOverlay" />
+    <!-- Sends a Feed card's suggested email reply only after the user edits it and taps Send. -->
+    <activity android:name="org.agentos.agent.home.feed.EmailReplyActivity"
+      android:exported="false" android:excludeFromRecents="true" android:windowSoftInputMode="adjustResize"
+      android:theme="@style/Theme.TakuAssistantOverlay" />
     <activity android:name="org.agentos.agent.home.widgets.WidgetSetupActivity" android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     <!-- TakuOS home. Holds android.app.role.HOME once selected (see README). -->
     <activity

@@ -399,7 +399,7 @@ internal class AgentGatewayProtocol private constructor() {
                 "runtime/account/login", "runtime/account/cancel", "runtime/account/auth" -> return input
                 "manageAssistant", "requests/list", "requests/read", "requests/respond", "requests/submit", "requests/cancel" -> return input
                 "pluginManager" -> java.util.Set.of("operation", "argument", "name", "arguments")
-                "connectors" -> java.util.Set.of("operation", "id", "risk", "policy", "trigger", "enabled")
+                "connectors" -> java.util.Set.of("operation", "id", "risk", "policy", "trigger", "enabled", "cardId", "text", "cc")
                 "decide" -> java.util.Set.of("state", "questions")
                 "generateUi" -> java.util.Set.of("requestId", "instructions", "prompt", "catalogVersion")
                 "panels", "cardView", "events" -> java.util.Set.of("operation", "args")

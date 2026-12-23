@@ -78,7 +78,7 @@ final class ConnectorFeed {
             "MessageQuote", "Button", "IconButton", "Tags", "Segmented", "ProductImage", "Image", "Avatar", "Checklist", "ProgressBar",
             "ArcGauge", "MapRoute", "OptionRow", "MediaStack", "SlideToAct", "Pager", "Cover", "Chip", "Switch", "LevelTrack", "Timeline",
             "FlightRoute", "Link", "Dots");
-    static final Set<String> INTENTS = Set.of("ask-taku", "open-app", "open-url", "dismiss", "none");
+    static final Set<String> INTENTS = Set.of("ask-taku", "open-app", "open-url", "reply-email", "dismiss", "none");
     static final String PREFIX = "rec.connector.", ICON = "asset:feed/icons/sparkle-8.svg";
     static final int MAX_ELEMENTS = 96, MAX_CARD_CHARS = 100_000, MAX_ACTIONS_KEPT = 500, MAX_ITEMS = 1000;
     /** An item with no live card that has not changed for this long is forgotten. */
@@ -186,6 +186,13 @@ final class ConnectorFeed {
             throw new Rejected("REMOVED_BY_USER", "the user removed this item's card in this state; publish again only when the item changes");
         long[] window = window(args, now);
         String app = key.substring(0, key.indexOf(':'));
+        JSONObject declared = args.optJSONObject("actions");
+        for (Iterator<String> ids = declared == null ? java.util.Collections.emptyIterator() : declared.keys(); ids.hasNext(); ) {
+            String id = ids.next();
+            JSONObject intent = declared.optJSONObject(id) == null ? null : declared.getJSONObject(id).optJSONObject("intent");
+            if (intent != null && intent.optString("type").equals("reply-email") && !intent.optString("app").equals(app))
+                throw new Rejected("INVALID_CARD", "actions." + id + ": a reply-email card replies in its own item's app (" + app + ")");
+        }
         String cardId = PREFIX + app + "." + digest(key);
         JSONObject card = envelope(cardId, appName(app), "bolt", args, window, now);
         JSONObject trackArgs = new JSONObject(args.toString()).put("disposition", "card").put("state", stateValue);
@@ -214,6 +221,9 @@ final class ConnectorFeed {
             if (!items.has(key)) throw new Rejected("UNKNOWN_ITEM", key + " is not tracked; track it first");
             keys.add(key);
         }
+        JSONObject declared = args.optJSONObject("actions");
+        if (declared != null && declared.toString().contains("\"reply-email\""))
+            throw new Rejected("INVALID_CARD", "the digest offers no reply; reply-email belongs on an item's own card");
         long[] window = digestWindow(now);
         String cardId = PREFIX + "digest." + day(now).replace("-", "");
         JSONObject card = envelope(cardId, "Taku", "list", args, window, now);
@@ -257,7 +267,42 @@ final class ConnectorFeed {
         return new JSONArray(rows);
     }
 
-    /** What happened to the cards, newest first: {@code published}, {@code opened}, {@code asked}, {@code done}, {@code removed}, {@code pinned}. */
+    /**
+     * The reply {@code cardId} offers, as the card was published: its {@code reply-email} intent
+     * ({@code app}, {@code threadId}, {@code to}, {@code subject}, {@code text}) when the card is still
+     * live and belongs to {@code app}; {@code NO_REPLY} otherwise.
+     */
+    synchronized JSONObject replyTarget(String account, String cardId, String app) throws Exception {
+        long now = clock.now();
+        JSONObject entry = load(account).getJSONObject("cards").optJSONObject(cardId);
+        if (entry == null || entry.optString("pending").equals("retract") || entry.optLong("expiresAt") <= now || !entry.optString("app").equals(app))
+            throw new Rejected("NO_REPLY", "this card is gone or is not one of " + app + "'s");
+        JSONObject actions = entry.getJSONObject("card").optJSONObject("actions");
+        for (Iterator<String> ids = actions == null ? java.util.Collections.emptyIterator() : actions.keys(); ids.hasNext(); ) {
+            JSONObject intent = actions.getJSONObject(ids.next()).optJSONObject("intent");
+            if (intent != null && intent.optString("type").equals("reply-email") && intent.optString("app").equals(app)) return new JSONObject(intent.toString());
+        }
+        throw new Rejected("NO_REPLY", "this card offers no reply");
+    }
+
+    /** The user replied from {@code cardId}: recorded ({@code replied}), and the card goes as when they mark it done. */
+    synchronized void replied(String account, String cardId) throws Exception {
+        long now = clock.now();
+        JSONObject root = load(account), entry = root.getJSONObject("cards").optJSONObject(cardId);
+        if (entry == null) return;
+        record(now, cardId, entry.optString("item"), entry.optString("app"), "replied");
+        JSONObject item = root.getJSONObject("items").optJSONObject(entry.optString("item"));
+        if (item != null) {
+            JSONArray removed = item.optJSONArray("removedStates") == null ? new JSONArray() : item.getJSONArray("removedStates");
+            if (!contains(removed, entry.optString("state"))) removed.put(entry.optString("state"));
+            while (removed.length() > 20) removed.remove(0);
+            item.put("removedStates", removed).put("disposition", "ignore");
+        }
+        withdraw(cardId);
+        save();
+    }
+
+    /** What happened to the cards, newest first: {@code published}, {@code opened}, {@code asked}, {@code done}, {@code replied}, {@code removed}, {@code pinned}. */
     synchronized JSONArray actions(String account, int limit) throws Exception {
         JSONArray actions = load(account).getJSONArray("actions");
         JSONArray out = new JSONArray();
@@ -417,9 +462,29 @@ final class ConnectorFeed {
             if (type.equals("ask-taku") && intent.optString("prompt").isBlank()) issues.add("actions." + id + ": ask-taku needs prompt");
             if (type.equals("open-app") && intent.optString("package").isBlank()) issues.add("actions." + id + ": open-app needs package");
             if (type.equals("open-url") && !intent.optString("url").startsWith("https://")) issues.add("actions." + id + ": open-url needs an https url");
+            if (type.equals("reply-email")) replyIssues("actions." + id, intent, issues);
         }
         if (uiState == null) issues.add("uiState is an object");
         return issues;
+    }
+
+    /**
+     * A {@code reply-email} intent: the user's reply to one email thread, sent only after they review
+     * and edit it on the Taku app's reply sheet and tap Send. {@code app} (a connector whose cards may
+     * offer a reply, {@link Connectors#REPLY_TOOLS}), {@code threadId} (the app's own ID of the thread),
+     * {@code to} (the address the reply goes to), {@code subject}, and {@code text}, the suggested reply.
+     */
+    private static void replyIssues(String name, JSONObject intent, List<String> issues) {
+        for (Iterator<String> keys = intent.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            if (!Set.of("type", "app", "threadId", "to", "subject", "text").contains(key)) issues.add(name + ": reply-email has no field " + key);
+        }
+        if (!Connectors.REPLY_TOOLS.containsKey(intent.optString("app"))) issues.add(name + ": reply-email app is one of " + Connectors.REPLY_TOOLS.keySet());
+        if (!intent.optString("threadId").matches("[A-Za-z0-9_-]{1,128}")) issues.add(name + ": reply-email threadId is the app's thread ID");
+        if (!Connectors.email(intent.optString("to"))) issues.add(name + ": reply-email to is the email address the reply goes to");
+        String subject = intent.optString("subject"), text = intent.optString("text");
+        if (subject.isBlank() || subject.length() > 200) issues.add(name + ": reply-email subject is 1 to 200 characters");
+        if (text.isBlank() || text.length() > Connectors.MAX_REPLY_CHARS) issues.add(name + ": reply-email text is the suggested reply, 1 to " + Connectors.MAX_REPLY_CHARS + " characters");
     }
 
     /** Props that point at a remote resource are refused; a link the user taps is an action, not a prop. */

@@ -42,10 +42,14 @@ public final class ConnectorFeedTest {
         final List<String> requests = new ArrayList<>();
         final List<JSONObject> bodies = new ArrayList<>();
         final JSONArray items = new JSONArray(), active = new JSONArray(), events = new JSONArray(), docs = new JSONArray();
+        /** Instagram's conversation list and one conversation's messages, newest first. */
+        final JSONArray conversations = new JSONArray(), messages = new JSONArray();
+        /** The messages tool's schema names no conversation argument. */
+        boolean bareMessagesSchema;
         String expectedToken;
         long seq = 100, acked;
         int nextTrigger = 1;
-        boolean quotaExceeded, rateLimited;
+        boolean quotaExceeded, rateLimited, replyFails;
         /** Trigger slugs the gateway does not list (deprecated or blocked upstream). */
         final Set<String> missing = new java.util.HashSet<>();
 
@@ -167,9 +171,25 @@ public final class ConnectorFeedTest {
                     } else if (path.startsWith("/v1/tools?toolkit=")) {
                         String toolkit = path.substring(path.indexOf('=') + 1);
                         JSONArray tools = new JSONArray();
+                        if (toolkit.equals("instagram")) {
+                            tools.put(new JSONObject().put("slug", "INSTAGRAM_LIST_ALL_CONVERSATIONS").put("name", "List conversations").put("description", "list")
+                                    .put("toolkit", "instagram").put("risk", "read").put("inputParameters", new JSONObject().put("type", "object")));
+                            JSONObject properties = bareMessagesSchema ? new JSONObject().put("page", new JSONObject())
+                                    : new JSONObject().put("conversation_id", new JSONObject().put("type", "string")).put("limit", new JSONObject().put("type", "integer"));
+                            tools.put(new JSONObject().put("slug", "INSTAGRAM_LIST_ALL_MESSAGES").put("name", "List messages").put("description", "list")
+                                    .put("toolkit", "instagram").put("risk", "read").put("inputParameters", new JSONObject().put("type", "object").put("properties", properties)));
+                        }
+                        if (toolkit.equals("gmail")) tools.put(new JSONObject().put("slug", "GMAIL_REPLY_TO_THREAD").put("name", "Reply to thread")
+                                .put("description", "reply").put("toolkit", "gmail").put("risk", "high_risk").put("inputParameters", new JSONObject().put("type", "object")));
                         if (toolkit.equals("googledocs")) tools.put(new JSONObject().put("slug", "GOOGLEDOCS_SEARCH_DOCUMENTS").put("name", "Search documents")
                                 .put("description", "search").put("toolkit", "googledocs").put("risk", "read").put("inputParameters", new JSONObject().put("type", "object")));
                         answer = ok(new JSONObject().put("toolkit", toolkit).put("tools", tools));
+                    } else if (path.equals("/v1/tools/execute") && new JSONObject(body).optString("toolSlug").startsWith("INSTAGRAM_")) {
+                        boolean list = new JSONObject(body).getString("toolSlug").equals("INSTAGRAM_LIST_ALL_CONVERSATIONS");
+                        answer = ok(new JSONObject().put("successful", true).put("data", new JSONObject().put("data", list ? conversations : messages)).put("error", JSONObject.NULL));
+                    } else if (path.equals("/v1/tools/execute") && new JSONObject(body).optString("toolSlug").equals("GMAIL_REPLY_TO_THREAD")) {
+                        answer = ok(replyFails ? new JSONObject().put("successful", false).put("error", "Thread not found")
+                                : new JSONObject().put("successful", true).put("data", new JSONObject().put("id", "msg_reply_1")).put("error", JSONObject.NULL));
                     } else if (path.equals("/v1/tools/execute")) {
                         // Composio answers a search in its own shape, here as JSON text inside data.
                         answer = ok(new JSONObject().put("successful", true).put("data", new JSONObject().put("response_data", new JSONObject().put("files", docs)).toString()).put("error", JSONObject.NULL));
@@ -424,6 +444,8 @@ public final class ConnectorFeedTest {
         connectors.attach(new Connectors.Reminders() {
             @Override public void forget(String account, String app) { forgotten.add(app); }
             @Override public JSONObject status(String account) throws Exception { return new JSONObject().put("agent", new JSONObject().put("turnsToday", 3)); }
+            @Override public JSONObject replyTarget(String account, String cardId, String app) throws Exception { throw new Connectors.Failure("NO_REPLY", "none here"); }
+            @Override public void replied(String account, String cardId) { }
         });
         try {
             for (String[] pair : new String[][] {{"gmail", "cr_gmail"}, {"slack", "cr_slack"}, {"googlecalendar", "cr_cal"}, {"notion", "cr_notion"}, {"googledocs", "cr_docs"}})
@@ -536,6 +558,48 @@ public final class ConnectorFeedTest {
             check(Connectors.pollItems("{\"data\":{\"children\":[]}}").isEmpty() && Connectors.pollItems("not json") == null
                     && Connectors.pollIdentity(new JSONObject().put("kind", "t4").put("data", new JSONObject().put("name", "t4_1").put("created_utc", 1.7e9)))[0].equals("t4_1"),
                     "an empty list is no items; Reddit's listing items are read inside data");
+
+            // Instagram: a conversation in the list has only its ID and time, so a changed one comes with its newest messages (TAKU-583).
+            gateway.connected("instagram", "cr_ig");
+            gateway.conversations.put(new JSONObject().put("id", "conv_1").put("updated_time", "2026-12-17T03:00:00+0000"));
+            now[0] += Connectors.POLL_MS;
+            heard.clear();
+            int listed = gateway.exact("POST /v1/tools/execute");
+            check(connectors.poll(Set.of("instagram"), heard::add) == 0 && gateway.exact("POST /v1/tools/execute") == listed + 1, "the first read only notes the conversations");
+            JSONObject kristen = new JSONObject().put("id", "u2").put("username", "kristen").put("profile_pic", "https://cdn.example/p.jpg");
+            gateway.messages.put(new JSONObject().put("id", "m3").put("created_time", "2026-12-17T04:05:00+0000").put("from", kristen)
+                    .put("message", "The review moved to Friday 3pm, can you still make it?").put("attachments", new JSONObject().put("data", new JSONArray().put(new JSONObject().put("url", "https://cdn.example/a.jpg")))));
+            gateway.messages.put(new JSONObject().put("id", "m2").put("created_time", "2026-12-17T04:00:00+0000").put("from", kristen).put("message", "x".repeat(5000)));
+            gateway.messages.put(new JSONObject().put("id", "m1").put("from", kristen).put("message", "Hi"));
+            gateway.messages.put(new JSONObject().put("id", "m0").put("message", "older"));
+            gateway.conversations.getJSONObject(0).put("updated_time", "2026-12-17T04:05:00+0000");
+            now[0] += Connectors.POLL_MS;
+            check(connectors.poll(Set.of("instagram"), heard::add) == 1, "a changed conversation is an event");
+            JSONObject read = gateway.lastBody("/v1/tools/execute");
+            JSONArray latest = heard.get(0).getJSONObject("payload").getJSONArray("latestMessages");
+            JSONObject newest = latest.getJSONObject(0);
+            check(read.getString("toolSlug").equals("INSTAGRAM_LIST_ALL_MESSAGES") && read.getJSONObject("arguments").getString("conversation_id").equals("conv_1")
+                    && read.getJSONObject("arguments").getInt("limit") == Connectors.DETAIL_ENTRIES, "its messages are read with the argument the tool's schema names: " + read);
+            check(heard.get(0).getJSONObject("payload").getString("id").equals("conv_1") && latest.length() == Connectors.DETAIL_ENTRIES
+                    && newest.getString("message").startsWith("The review moved to Friday") && newest.getJSONObject("from").getString("username").equals("kristen")
+                    && !newest.getJSONObject("from").has("profile_pic") && !newest.has("attachments")
+                    && latest.getJSONObject(1).getString("message").length() == Connectors.DETAIL_TEXT, "the three newest, cut to who, when and what: " + latest);
+            // The whole event, messages included, goes through the privacy checks before any model sees it.
+            gateway.messages.put(0, new JSONObject().put("id", "m4").put("from", kristen).put("message", "Your verification code is 482913"));
+            gateway.conversations.getJSONObject(0).put("updated_time", "2026-12-17T04:30:00+0000");
+            now[0] += Connectors.POLL_MS;
+            check(connectors.poll(Set.of("instagram"), heard::add) == 0 && heard.size() == 1, "a code in a message keeps the event from the model");
+            // A messages tool without a conversation argument: the conversation goes on as it was.
+            gateway.bareMessagesSchema = true;
+            connectors.control(new JSONObject().put("action", "disconnect").put("id", "instagram"));
+            gateway.connected("instagram", "cr_ig");
+            Connectors fresh = new Connectors(gateway.base(), force -> TakuProxyRelay.TokenResult.ok(token[0]), new File(directory, "bare-schema"), () -> now[0]);
+            fresh.poll(Set.of("instagram"), heard::add);
+            gateway.conversations.getJSONObject(0).put("updated_time", "2026-12-17T05:00:00+0000");
+            now[0] += Connectors.POLL_MS;
+            check(fresh.poll(Set.of("instagram"), heard::add) == 1 && !heard.get(1).getJSONObject("payload").has("latestMessages"),
+                    "without a conversation argument the event goes on without messages");
+            gateway.bareMessagesSchema = false;
 
             // Disconnecting: the gateway drops the triggers, the cards go, nothing is polled.
             connectors.control(new JSONObject().put("action", "disconnect").put("id", "google-docs"));
@@ -726,6 +790,73 @@ public final class ConnectorFeedTest {
         check(edge[0] == t + ConnectorFeed.MAX_LIFE && edge[1] == t + 2 * ConnectorFeed.MAX_LIFE, "exactly 48 hours ahead, for exactly 48 hours, is within the limits");
         check(agent.tool(thread, card("gmail:x", 1.5, "x")).getString("code").equals("INVALID_SCORE")
                 && agent.tool(thread, card("not an item", 0.5, "x")).getString("code").equals("INVALID_ITEM"), "score and item are checked");
+
+        // A suggested reply: the user sends it from Taku's reply sheet, which reaches Connectors as `reply`.
+        Gateway gateway = new Gateway();
+        String replyToken = jwt("user-1");
+        gateway.expectedToken = replyToken;
+        gateway.connected("gmail", "cr_gmail");
+        Connectors connectors = new Connectors(gateway.base(), force -> TakuProxyRelay.TokenResult.ok(replyToken), new File(directory, "reply-gateway"), clock::get);
+        connectors.attach(agent);
+        try {
+            java.util.function.Function<String, JSONObject> replyIntent = threadId -> {
+                try {
+                    return new JSONObject().put("type", "reply-email").put("app", "gmail").put("threadId", threadId).put("to", "ada@example.com")
+                            .put("subject", "Re: The quote").put("text", "Hi Ada, by 4pm today.");
+                } catch (Exception impossible) { throw new IllegalStateException(impossible); }
+            };
+            java.util.function.BiFunction<String, JSONObject, JSONObject> withReply = (item, intent) -> {
+                try {
+                    JSONObject args = card(item, 0.8, "Ada asks for the quote").put("state", item + "-m1");
+                    args.getJSONObject("actions").put("reply", new JSONObject().put("label", "Reply").put("intent", intent));
+                    return args;
+                } catch (Exception impossible) { throw new IllegalStateException(impossible); }
+            };
+            JSONObject offered = agent.tool(thread, withReply.apply("gmail:thread_77", replyIntent.apply("thread_77")));
+            String replyId = offered.getString("cardId");
+            check(offered.getBoolean("shown") && feed.cards.get(replyId).getJSONObject("actions").getJSONObject("reply").getJSONObject("intent").getString("type").equals("reply-email"),
+                    "a card offers a suggested reply");
+            JSONObject sent = connectors.control(new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", replyId)
+                    .put("text", "Hi Ada, I'll send it by 4pm.").put("cc", new JSONArray().put("grace@example.com")));
+            JSONObject executed = gateway.lastBody("/v1/tools/execute");
+            JSONObject arguments = executed.getJSONObject("arguments");
+            check(sent.getBoolean("sent") && sent.getString("to").equals("ada@example.com") && executed.getString("toolSlug").equals("GMAIL_REPLY_TO_THREAD")
+                    && executed.getString("connectionRef").equals("cr_gmail") && executed.getBoolean("confirm")
+                    && arguments.getString("thread_id").equals("thread_77") && arguments.getString("recipient_email").equals("ada@example.com")
+                    && arguments.getString("message_body").equals("Hi Ada, I'll send it by 4pm.") && arguments.getJSONArray("cc").getString(0).equals("grace@example.com")
+                    && !arguments.getBoolean("is_html"), "the user's text goes to the card's thread and sender, as confirmed: " + executed);
+            check(!feed.cards.containsKey(replyId) && cards.actions(account, 1).getJSONObject(0).getString("action").equals("replied"), "replied: the card goes, and it is recorded");
+            check(agent.tool(thread, withReply.apply("gmail:thread_77", replyIntent.apply("thread_77"))).getString("code").equals("REMOVED_BY_USER"),
+                    "the same state does not come back after a reply");
+            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", replyId).put("text", "again"))).equals("NO_REPLY"),
+                    "a card that has gone cannot reply again");
+
+            // What the caller cannot change: the thread and recipient are the card's; Cc must be addresses.
+            String other = agent.tool(thread, withReply.apply("gmail:thread_78", replyIntent.apply("thread_78"))).getString("cardId");
+            int executions = gateway.exact("POST /v1/tools/execute");
+            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", other).put("text", "x")
+                    .put("cc", new JSONArray().put("not an address")))).equals("INVALID_ARGUMENT") && gateway.exact("POST /v1/tools/execute") == executions, "a wrong Cc sends nothing");
+            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "slack").put("cardId", other).put("text", "x"))).equals("NO_REPLY"),
+                    "only the card's own app replies");
+            gateway.replyFails = true;
+            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", other).put("text", "x"))).equals("REPLY_FAILED")
+                    && feed.cards.containsKey(other), "a reply the app did not send keeps the card");
+            gateway.replyFails = false;
+            check(code(() -> connectors.control(new JSONObject().put("action", "reply").put("id", "gmail").put("cardId", update.getString("cardId")).put("text", "x"))).equals("NO_REPLY"),
+                    "a card without a suggested reply offers none");
+            agent.tool(thread, new JSONObject().put("action", "retract").put("item", "gmail:thread_78"));
+
+            // The intent itself is checked when the card is published.
+            JSONObject wrongApp = new JSONObject(replyIntent.apply("t1").toString()).put("app", "slack");
+            check(agent.tool(thread, withReply.apply("gmail:thread_79", wrongApp)).getString("code").equals("INVALID_CARD"), "reply-email apps are the reply tools'");
+            check(agent.tool(thread, withReply.apply("google-drive:file_9", replyIntent.apply("t1"))).getString("code").equals("INVALID_CARD"), "a reply belongs to its own item's app");
+            check(agent.tool(thread, withReply.apply("gmail:thread_79", new JSONObject(replyIntent.apply("t1").toString()).put("to", "Ada"))).getString("code").equals("INVALID_CARD")
+                    && agent.tool(thread, withReply.apply("gmail:thread_79", new JSONObject(replyIntent.apply("t1").toString()).put("text", ""))).getString("code").equals("INVALID_CARD")
+                    && agent.tool(thread, withReply.apply("gmail:thread_79", new JSONObject(replyIntent.apply("t1").toString()).put("bcc", "eve@example.com"))).getString("code").equals("INVALID_CARD"),
+                    "a recipient, a text and nothing else");
+        } finally {
+            gateway.server.stop(0);
+        }
 
         // The card body is checked before the Feed sees it; nothing is published in its place.
         int calls = feed.calls.size();
