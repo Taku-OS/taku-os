@@ -8,6 +8,8 @@ from pathlib import Path
 
 IMAGE = Path(__file__).resolve().parents[1] / 'image'
 PATCH = 'apply-trust-onboarding.py'
+# Exact upstream source from the current lineage-sdk pin. License in the fixture.
+PINNED_SERVICE = Path(__file__).resolve().parent / 'fixtures/trust-onboarding/TrustInterfaceService.java'
 SERVICE = b'''        mNotificationManager.notify(feature, notification.build());
         createNotificationChannelIfNeeded();
         mNotificationManager.notify(ONBOARDING_NOTIFCATION_ID, notification.build());
@@ -43,6 +45,28 @@ class TrustOnboardingTest(unittest.TestCase):
             self.path.write_bytes(changed)
             with self.assertRaisesRegex(ValueError, 'Unexpected Trust'):
                 self.apply(self.root, None)
+            self.assertEqual(self.path.read_bytes(), changed)
+
+    def test_current_pin_already_has_no_onboarding(self):
+        module = runpy.run_path(str(IMAGE / PATCH))
+        apply = module['apply']
+        source = PINNED_SERVICE.read_bytes()
+        self.assertEqual(hashlib.sha256(source).hexdigest(), module['SOURCE_WITHOUT_ONBOARDING'])
+        self.assertNotIn(b'ONBOARDING_NOTIFCATION_ID', source)
+        warning = b'mNotificationManager.notify(feature, notification.build());'
+        self.assertIn(warning, source)
+        self.path.write_bytes(source)
+        apply(self.root, None, verify_only=True)
+        apply(self.root, None)
+        apply(self.root, None)
+        apply(self.root, None, verify_only=True)
+        self.assertEqual(self.path.read_bytes(), source)
+
+        changed = source.replace(warning, b'notification.setSilent(true); ' + warning)
+        self.path.write_bytes(changed)
+        for verify_only in (False, True):
+            with self.assertRaisesRegex(ValueError, 'Unexpected Trust'):
+                apply(self.root, None, verify_only=verify_only)
             self.assertEqual(self.path.read_bytes(), changed)
 
 

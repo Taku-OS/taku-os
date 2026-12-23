@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Validate the exact boot archive that the product installs, without a device."""
 import io
+from pathlib import Path
 import struct
+import tempfile
 import unittest
 import zipfile
 import zlib
 
 import generate
+import invalidate
 
 
 class BootAnimationTest(unittest.TestCase):
@@ -64,6 +67,70 @@ class BootAnimationTest(unittest.TestCase):
         self.assertEqual([x for x, r in enumerate(rows[10][::3]) if r > 12],
                          [*range(3, 61), *range(119, 177)])
         self.assertEqual([y for y, row in enumerate(rows) if row[32 * 3] > 12], list(range(3, 17)))
+
+
+class IncrementalBootAnimationTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.expected = (generate.HERE / 'bootanimation.zip').read_bytes()
+        source = self.root / 'vendor/taku/image/bootanimation/bootanimation.zip'
+        source.parent.mkdir(parents=True)
+        source.write_bytes(self.expected)
+        intermediates = self.root / 'out/soong/.intermediates/vendor/lineage/bootanimation'
+        self.generated = intermediates / 'gen-bootanimation.zip/gen/bootanimation.zip'
+        self.prebuilt = intermediates / 'bootanimation.zip/android_common/bootanimation.zip'
+        self.unrelated = intermediates / 'unrelated/android_common/bootanimation.zip'
+
+    def write(self, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def test_fresh_build(self):
+        self.assertEqual(invalidate.invalidate(self.root), [])
+
+    def test_stale_outputs_are_regenerated_selectively(self):
+        self.write(self.generated, b'old genrule output')
+        self.write(self.prebuilt, b'old prebuilt output')
+        self.write(self.unrelated, b'other module')
+        self.assertCountEqual(invalidate.invalidate(self.root), [self.generated, self.prebuilt])
+        self.assertFalse(self.generated.exists())
+        self.assertFalse(self.prebuilt.exists())
+        self.assertEqual(self.unrelated.read_bytes(), b'other module')
+        self.assertEqual(invalidate.invalidate(self.root), [])
+
+    def test_matching_outputs_are_preserved(self):
+        self.write(self.generated, self.expected)
+        self.write(self.prebuilt, self.expected)
+        self.assertEqual(invalidate.invalidate(self.root), [])
+        self.assertEqual(self.generated.read_bytes(), self.expected)
+        self.assertEqual(self.prebuilt.read_bytes(), self.expected)
+
+        self.write(self.prebuilt, b'old prebuilt output')
+        self.assertEqual(invalidate.invalidate(self.root), [self.prebuilt])
+        self.assertEqual(self.generated.read_bytes(), self.expected)
+
+    def test_symlink_is_not_removed(self):
+        self.write(self.unrelated, b'other module')
+        self.generated.parent.mkdir(parents=True)
+        self.generated.symlink_to(self.unrelated)
+        with self.assertRaisesRegex(ValueError, 'Unexpected boot animation intermediate'):
+            invalidate.invalidate(self.root)
+        self.assertTrue(self.generated.is_symlink())
+        self.assertEqual(self.unrelated.read_bytes(), b'other module')
+
+    def test_full_builds_invalidate_before_compiling(self):
+        image = generate.HERE.parent
+        command = 'python3 /taku/image/bootanimation/invalidate.py --source-root /src'
+        for script, compile_command in (
+            ('devices/emu64a/build.sh', 'droid apksigner'),
+            ('devices/tokay/build.sh', 'target-files-package bacon'),
+            ('gsi/build.sh', 'droid checkvintf simg2img debugfs'),
+        ):
+            with self.subTest(script=script):
+                build = (image / script).read_text()
+                self.assertLess(build.index(command), build.index(compile_command))
 
 
 if __name__ == '__main__':

@@ -3,7 +3,13 @@
 set -eo pipefail
 cd /src
 export GIT_OPTIONAL_LOCKS=0
-test "$(git -C frameworks/base rev-parse HEAD)" = 7f6de40b6429462d47ba9ba351b99943269c8067
+base_revision=$(python3 - <<'PY'
+from xml.etree import ElementTree
+manifest = ElementTree.parse('/taku/image/manifests/platform.xml')
+print(manifest.find('project[@path="frameworks/base"]').attrib['revision'])
+PY
+)
+test "$(git -C frameworks/base rev-parse HEAD)" = "$base_revision"
 test -f /taku/emulator-input.json
 # WITH_ADB_INSECURE is allowed only here, so this product can never be release-preview.
 if [ "${TAKU_RELEASE_HARDENED:-false}" != "false" ]; then
@@ -88,6 +94,7 @@ source vendor/lineage/vars/aosp_target_release
 TARGET_PRODUCT="$target_product" TARGET_RELEASE="$aosp_target_release" TARGET_BUILD_VARIANT=userdebug \
     build/soong/soong_ui.bash --dumpvar-mode TARGET_PRODUCT
 lunch "${target_product}-${aosp_target_release}-userdebug"
+python3 /taku/image/bootanimation/invalidate.py --source-root /src
 m -j"${TAKU_EMULATOR_JOBS:-24}" droid apksigner
 product="out/target/product/$target_device"
 python3 /taku/image/privapp_permissions.py --product "$product" \

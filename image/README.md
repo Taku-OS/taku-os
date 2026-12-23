@@ -106,8 +106,9 @@ When checking this transition on an emulator, leave boot animation enabled.
 Regenerate with `python3 image/bootanimation/generate.py` and check the archive using
 `python3 -B image/bootanimation/test_bootanimation.py`. Both commands use the Python standard library.
 Commit the generator and archive together. Lineage's genrule copies by path and may reuse a stale
-`out/soong/.intermediates/vendor/lineage/bootanimation/` on incremental builds. Invalidate that
-intermediate before rebuilding a changed archive.
+`out/soong/.intermediates/vendor/lineage/bootanimation/` on incremental builds. The image build scripts
+automatically invalidate mismatched ZIPs in the genrule and prebuilt module before compilation.
+The artifact verifier still checks that the installed ZIP matches the sealed input byte for byte.
 
 Default navigation is gesture navigation (the single horizontal gesture bar in Figma 1-6): `taku-core.mk` sets `ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural`. OverlayManager enables it at boot only when the navigation-bar category has no enabled overlay. Fresh flashes and OTA devices without a manually selected mode therefore switch; three-button navigation selected in Settings is preserved. Development devices that previously selected three buttons can switch with `adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural`. [verify-artifacts.py](verify-artifacts.py) requires gesture navigation in product properties and both `NavigationBarModeGesturalOverlay` and `TakuGestureOverlay` in the image. This proves artifact contents only; actual navigation mode still needs device verification with the next complete build.
 
