@@ -1,0 +1,289 @@
+package org.agentos.assistant;
+
+import android.content.ContentProviderOperation;
+import android.content.ContentProviderResult;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.Context;
+import android.database.Cursor;
+import android.provider.ContactsContract;
+import android.provider.ContactsContract.Contacts;
+import android.provider.ContactsContract.Data;
+import android.provider.ContactsContract.RawContacts;
+import android.provider.ContactsContract.CommonDataKinds.Email;
+import android.provider.ContactsContract.CommonDataKinds.Note;
+import android.provider.ContactsContract.CommonDataKinds.Organization;
+import android.provider.ContactsContract.CommonDataKinds.Phone;
+import android.provider.ContactsContract.CommonDataKinds.StructuredName;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** The Contacts app's authoritative store. No private address book or sync-adapter impersonation. */
+final class ContactsStore {
+    private static final String DATA_ORDER = Data.IS_SUPER_PRIMARY + " DESC, " + Data.IS_PRIMARY + " DESC, " + Data._ID + " ASC";
+    private record Raw(long id, long version) {}
+
+    static JSONObject call(Context context, String method, JSONObject input) throws Exception {
+        try {
+            ContentResolver resolver = context.getContentResolver();
+            return switch (method == null ? "" : method) {
+                case "search" -> search(resolver, input);
+                case "get" -> item(get(resolver, contactId(input.opt("contactId"))), true);
+                case "create" -> create(resolver, patch(input, true));
+                case "update" -> update(resolver, contactId(input.opt("contactId")), patch(input, false));
+                case "delete" -> delete(resolver, contactId(input.opt("contactId")));
+                default -> throw new IllegalArgumentException("CONTACTS_ACTION_UNSUPPORTED");
+            };
+        } catch (SecurityException denied) { throw new SecurityException("CONTACTS_PERMISSION_DENIED"); }
+    }
+
+    private static JSONObject search(ContentResolver resolver, JSONObject input) throws Exception {
+        String query = input.has("query") ? ContactsLogic.text(input.opt("query"), 256, false, false, "INVALID_QUERY") : "";
+        int limit = NativeAppAccess.parseLimit(input, 20, 50), offset = NativeAppAccess.parseOffset(input);
+        ContactsLogic.Page page = ContactsLogic.search(read(resolver, null), query, limit, offset);
+        JSONArray items = new JSONArray();
+        for (ContactsLogic.Contact contact : page.items()) items.put(item(contact, false).put("ambiguousName", page.ambiguous(contact)));
+        return new JSONObject().put("items", items).put("total", page.total()).put("limit", limit).put("offset", offset)
+                .put("nextOffset", page.nextOffset() == null ? JSONObject.NULL : page.nextOffset())
+                .put("duplicateNames", new JSONArray(page.duplicateNames()));
+    }
+
+    private static ContactsLogic.Contact get(ContentResolver resolver, long id) {
+        List<ContactsLogic.Contact> contacts = read(resolver, id);
+        if (contacts.isEmpty()) throw new IllegalArgumentException("CONTACT_NOT_FOUND");
+        return contacts.get(0);
+    }
+
+    /** Fixed table scans, not one resolver query per contact; get restricts every scan to its ID. */
+    private static List<ContactsLogic.Contact> read(ContentResolver resolver, Long id) {
+        Map<Long, Row> rows = new LinkedHashMap<>();
+        String[] args = id == null ? null : new String[]{id.toString()};
+        try (Cursor cursor = resolver.query(Contacts.CONTENT_URI, new String[]{Contacts._ID, Contacts.DISPLAY_NAME_PRIMARY, Contacts.STARRED},
+                id == null ? null : Contacts._ID + "=?", args, Contacts._ID + " ASC")) {
+            requireCursor(cursor);
+            while (cursor.moveToNext()) rows.put(cursor.getLong(0), new Row(cursor.getLong(0), text(cursor, 1), cursor.getInt(2) != 0));
+        }
+        if (rows.isEmpty()) return List.of();
+        String selection = id == null ? null : Data.CONTACT_ID + "=?";
+        try (Cursor cursor = resolver.query(Phone.CONTENT_URI, new String[]{Phone.CONTACT_ID, Phone.NUMBER, Phone.TYPE}, selection, args, DATA_ORDER)) {
+            requireCursor(cursor);
+            while (cursor.moveToNext()) {
+                Row row = rows.get(cursor.getLong(0));
+                if (row != null) row.phones.add(new ContactsLogic.Phone(text(cursor, 1), cursor.getInt(2)));
+            }
+        }
+        try (Cursor cursor = resolver.query(Email.CONTENT_URI, new String[]{Email.CONTACT_ID, Email.ADDRESS, Email.TYPE}, selection, args, DATA_ORDER)) {
+            requireCursor(cursor);
+            while (cursor.moveToNext()) {
+                Row row = rows.get(cursor.getLong(0));
+                if (row != null) row.emails.add(new ContactsLogic.Email(text(cursor, 1), cursor.getInt(2)));
+            }
+        }
+        String dataSelection = Data.MIMETYPE + (id == null ? "=?" : " IN (?,?) AND " + selection);
+        String[] dataArgs = id == null ? new String[]{Organization.CONTENT_ITEM_TYPE}
+                : new String[]{Organization.CONTENT_ITEM_TYPE, Note.CONTENT_ITEM_TYPE, id.toString()};
+        try (Cursor cursor = resolver.query(Data.CONTENT_URI, new String[]{Data.CONTACT_ID, Data.MIMETYPE, Data.DATA1, Data.DATA4}, dataSelection, dataArgs, DATA_ORDER)) {
+            requireCursor(cursor);
+            while (cursor.moveToNext()) {
+                Row row = rows.get(cursor.getLong(0));
+                if (row == null) continue;
+                if (Organization.CONTENT_ITEM_TYPE.equals(cursor.getString(1)) && row.organization == null) {
+                    row.organization = text(cursor, 2); row.title = text(cursor, 3);
+                } else if (Note.CONTENT_ITEM_TYPE.equals(cursor.getString(1)) && row.note == null) row.note = text(cursor, 2);
+            }
+        }
+        if (id != null) rows.get(id).rawCount = raws(resolver, id).size();
+        return rows.values().stream().map(Row::contact).toList();
+    }
+
+    private static final class Row {
+        final long id; final String name; final boolean starred;
+        final List<ContactsLogic.Phone> phones = new ArrayList<>();
+        final List<ContactsLogic.Email> emails = new ArrayList<>();
+        String organization, title, note; int rawCount;
+        Row(long id, String name, boolean starred) { this.id = id; this.name = name; this.starred = starred; }
+        ContactsLogic.Contact contact() { return new ContactsLogic.Contact(id, name, starred, phones, emails, organization, title, note, rawCount); }
+    }
+
+    private static List<Raw> raws(ContentResolver resolver, long id) {
+        List<Raw> rows = new ArrayList<>();
+        try (Cursor cursor = resolver.query(RawContacts.CONTENT_URI,
+                new String[]{RawContacts._ID, RawContacts.VERSION},
+                RawContacts.CONTACT_ID + "=? AND " + RawContacts.DELETED + "=0", new String[]{Long.toString(id)}, RawContacts._ID + " ASC")) {
+            requireCursor(cursor);
+            while (cursor.moveToNext()) rows.add(new Raw(cursor.getLong(0), cursor.getLong(1)));
+        }
+        return rows;
+    }
+
+    private static JSONObject create(ContentResolver resolver, Map<String, Object> patch) throws Exception {
+        ArrayList<ContentProviderOperation> ops = new ArrayList<>();
+        // SUSPENDED creates a visible standalone aggregate; DISABLED would hide the raw contact.
+        // Keep an intentionally new local person distinct from existing same-name contacts.
+        ops.add(ContentProviderOperation.newInsert(RawContacts.CONTENT_URI).withValue(RawContacts.ACCOUNT_TYPE, null)
+                .withValue(RawContacts.ACCOUNT_NAME, null).withValue(RawContacts.AGGREGATION_MODE, RawContacts.AGGREGATION_MODE_SUSPENDED)
+                .withValue(RawContacts.STARRED, Boolean.TRUE.equals(patch.get("starred")) ? 1 : 0).build());
+        insertFields(ops, null, patch);
+        ContentProviderResult[] result = resolver.applyBatch(ContactsContract.AUTHORITY, ops);
+        if (result.length == 0 || result[0].uri == null) throw new IllegalStateException("CONTACT_CREATE_NOT_VERIFIED");
+        long id;
+        try (Cursor cursor = resolver.query(result[0].uri, new String[]{RawContacts.CONTACT_ID}, null, null, null)) {
+            requireCursor(cursor);
+            if (!cursor.moveToFirst() || (id = cursor.getLong(0)) <= 0) throw new IllegalStateException("CONTACT_CREATE_NOT_VERIFIED");
+        }
+        ContactsLogic.Contact saved = get(resolver, id);
+        verify(saved, patch, "CONTACT_CREATE_NOT_VERIFIED");
+        JSONArray duplicates = new JSONArray();
+        for (ContactsLogic.Contact contact : read(resolver, null))
+            if (contact.contactId() != id && ContactsLogic.normalized(contact.displayName()).equals(ContactsLogic.normalized(saved.displayName())))
+                duplicates.put(contact.contactId());
+        return item(saved, true).put("possibleDuplicates", duplicates);
+    }
+
+    private static JSONObject update(ContentResolver resolver, long id, Map<String, Object> patch) throws Exception {
+        get(resolver, id);
+        List<Raw> raws = raws(resolver, id);
+        if (raws.isEmpty()) throw new IllegalArgumentException("CONTACT_NOT_WRITABLE");
+        Raw target = raws.get(0);
+        List<String> mimes = new ArrayList<>();
+        for (String field : patch.keySet()) if (!field.equals("starred")) {
+            String mime = mime(field); if (!mimes.contains(mime)) mimes.add(mime);
+        }
+        boolean hasOrganization = false;
+        try (Cursor cursor = resolver.query(Data.CONTENT_URI, new String[]{Data.MIMETYPE},
+                Data.CONTACT_ID + "=? AND " + Data.MIMETYPE + "=?",
+                new String[]{Long.toString(id), Organization.CONTENT_ITEM_TYPE}, null)) {
+            requireCursor(cursor);
+            hasOrganization = cursor.moveToFirst();
+        }
+        ArrayList<ContentProviderOperation> ops = assertions(raws);
+        for (String mime : mimes) {
+            String selection = Data.CONTACT_ID + "=? AND " + Data.MIMETYPE + "=?";
+            String[] args = {Long.toString(id), mime};
+            if (mime.equals(Organization.CONTENT_ITEM_TYPE)) {
+                // Organization and title share a data row: change columns, never replace the sibling.
+                if (hasOrganization) {
+                    ContentProviderOperation.Builder op = ContentProviderOperation.newUpdate(Data.CONTENT_URI).withSelection(selection, args);
+                    if (patch.containsKey("organization")) op.withValue(Organization.COMPANY, patch.get("organization"));
+                    if (patch.containsKey("title")) op.withValue(Organization.TITLE, patch.get("title"));
+                    ops.add(op.build());
+                }
+            } else ops.add(ContentProviderOperation.newDelete(Data.CONTENT_URI).withSelection(selection, args).build());
+        }
+        Map<String, Object> inserts = new LinkedHashMap<>(patch);
+        if (hasOrganization) { inserts.remove("organization"); inserts.remove("title"); }
+        insertFields(ops, target.id(), inserts);
+        if (patch.containsKey("starred")) for (Raw raw : raws)
+            ops.add(ContentProviderOperation.newUpdate(ContentUris.withAppendedId(RawContacts.CONTENT_URI, raw.id()))
+                    .withValue(RawContacts.STARRED, Boolean.TRUE.equals(patch.get("starred")) ? 1 : 0).withExpectedCount(1).build());
+        resolver.applyBatch(ContactsContract.AUTHORITY, ops);
+        ContactsLogic.Contact saved = get(resolver, id);
+        verify(saved, patch, "CONTACT_UPDATE_NOT_VERIFIED");
+        return item(saved, true);
+    }
+
+    private static JSONObject delete(ContentResolver resolver, long id) throws Exception {
+        ContactsLogic.Contact existing = get(resolver, id);
+        List<Raw> raws = raws(resolver, id);
+        if (raws.isEmpty()) throw new IllegalArgumentException("CONTACT_NOT_WRITABLE");
+        ArrayList<ContentProviderOperation> ops = assertions(raws);
+        for (Raw raw : raws) ops.add(ContentProviderOperation.newDelete(ContentUris.withAppendedId(RawContacts.CONTENT_URI, raw.id()))
+                .withExpectedCount(1).build());
+        resolver.applyBatch(ContactsContract.AUTHORITY, ops);
+        if (!read(resolver, id).isEmpty()) throw new IllegalStateException("CONTACT_DELETE_NOT_VERIFIED");
+        return new JSONObject().put("deleted", true).put("contactId", id).put("displayName", existing.displayName());
+    }
+
+    private static ArrayList<ContentProviderOperation> assertions(List<Raw> raws) {
+        ArrayList<ContentProviderOperation> ops = new ArrayList<>();
+        for (Raw raw : raws) ops.add(ContentProviderOperation.newAssertQuery(ContentUris.withAppendedId(RawContacts.CONTENT_URI, raw.id()))
+                .withValue(RawContacts.VERSION, raw.version()).withExpectedCount(1).build());
+        return ops;
+    }
+
+    private static ContentProviderOperation.Builder insert(Long rawId, String mime) {
+        ContentProviderOperation.Builder op = ContentProviderOperation.newInsert(Data.CONTENT_URI).withValue(Data.MIMETYPE, mime);
+        return rawId == null ? op.withValueBackReference(Data.RAW_CONTACT_ID, 0) : op.withValue(Data.RAW_CONTACT_ID, rawId);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void insertFields(ArrayList<ContentProviderOperation> ops, Long raw, Map<String, Object> patch) {
+        if (patch.containsKey("displayName")) ops.add(insert(raw, StructuredName.CONTENT_ITEM_TYPE)
+                .withValue(StructuredName.DISPLAY_NAME, patch.get("displayName")).withValue(Data.IS_SUPER_PRIMARY, 1).build());
+        if (patch.containsKey("phones")) for (ContactsLogic.Phone phone : (List<ContactsLogic.Phone>) patch.get("phones"))
+            ops.add(insert(raw, Phone.CONTENT_ITEM_TYPE).withValue(Phone.NUMBER, phone.number()).withValue(Phone.TYPE, phone.type()).build());
+        if (patch.containsKey("emails")) for (ContactsLogic.Email email : (List<ContactsLogic.Email>) patch.get("emails"))
+            ops.add(insert(raw, Email.CONTENT_ITEM_TYPE).withValue(Email.ADDRESS, email.address()).withValue(Email.TYPE, email.type()).build());
+        if (patch.containsKey("organization") || patch.containsKey("title")) ops.add(insert(raw, Organization.CONTENT_ITEM_TYPE)
+                .withValue(Organization.COMPANY, patch.getOrDefault("organization", "")).withValue(Organization.TITLE, patch.getOrDefault("title", ""))
+                .withValue(Organization.TYPE, Organization.TYPE_WORK).build());
+        if (patch.containsKey("note")) ops.add(insert(raw, Note.CONTENT_ITEM_TYPE).withValue(Note.NOTE, patch.get("note")).build());
+    }
+
+    private static String mime(String field) {
+        return switch (field) {
+            case "displayName" -> StructuredName.CONTENT_ITEM_TYPE; case "phones" -> Phone.CONTENT_ITEM_TYPE;
+            case "emails" -> Email.CONTENT_ITEM_TYPE; case "organization", "title" -> Organization.CONTENT_ITEM_TYPE;
+            case "note" -> Note.CONTENT_ITEM_TYPE; default -> throw new IllegalArgumentException("INVALID_ARGUMENT");
+        };
+    }
+
+    static void verify(ContactsLogic.Contact saved, Map<String, Object> patch, String code) {
+        Map<String, Object> actual = Map.of("displayName", saved.displayName(), "phones", saved.phones(), "emails", saved.emails(),
+                "organization", saved.organization(), "title", saved.title(), "note", saved.note(), "starred", saved.starred());
+        for (String field : patch.keySet()) {
+            Object expected = patch.get(field), value = actual.get(field);
+            boolean equal = expected instanceof List<?> list && value instanceof List<?> read
+                    ? counts(list).equals(counts(read)) : expected.equals(value);
+            if (!equal) throw new IllegalStateException(code);
+        }
+    }
+
+    private static Map<Object, Integer> counts(List<?> values) {
+        Map<Object, Integer> counts = new HashMap<>(); for (Object value : values) counts.merge(value, 1, Integer::sum); return counts;
+    }
+
+    static JSONObject item(ContactsLogic.Contact contact, boolean full) throws Exception {
+        JSONArray phones = new JSONArray(), emails = new JSONArray();
+        for (ContactsLogic.Phone phone : contact.phones()) phones.put(new JSONObject().put("type", ContactsLogic.phoneTypeName(phone.type()))
+                .put("number", phone.number()).put("suffix", NativeAppAccess.phoneSuffix(phone.number())));
+        for (ContactsLogic.Email email : contact.emails()) emails.put(new JSONObject().put("type", ContactsLogic.emailTypeName(email.type())).put("address", email.address()));
+        JSONObject item = new JSONObject().put("contactId", contact.contactId()).put("displayName", contact.displayName()).put("starred", contact.starred())
+                .put("phones", phones).put("emails", emails).put("organization", contact.organization()).put("title", contact.title());
+        if (full) item.put("note", contact.note()).put("rawContactCount", contact.rawContactCount());
+        return item;
+    }
+
+    static long contactId(Object value) {
+        long id = NativeAppAccess.integer(value, "INVALID_CONTACT_ID");
+        if (id <= 0) throw new IllegalArgumentException("INVALID_CONTACT_ID");
+        return id;
+    }
+
+    static Map<String, Object> patch(JSONObject input, boolean create) throws Exception {
+        Map<String, Object> values = new LinkedHashMap<>();
+        for (String field : ContactsLogic.FIELDS) if (input.has(field)) values.put(field, javaValue(input.get(field)));
+        return ContactsLogic.patch(values, create);
+    }
+
+    private static Object javaValue(Object value) throws Exception {
+        if (value instanceof JSONArray array) {
+            List<Object> list = new ArrayList<>(); for (int i = 0; i < array.length(); i++) list.add(javaValue(array.get(i))); return list;
+        }
+        if (value instanceof JSONObject object) {
+            Map<String, Object> map = new HashMap<>();
+            var keys = object.keys(); while (keys.hasNext()) { String key = keys.next(); map.put(key, javaValue(object.get(key))); }
+            return map;
+        }
+        return value;
+    }
+
+    private static String text(Cursor cursor, int column) { String value = cursor.getString(column); return value == null ? "" : value; }
+    private static void requireCursor(Cursor cursor) { if (cursor == null) throw new IllegalStateException("CONTACTS_PROVIDER_UNAVAILABLE"); }
+    private ContactsStore() {}
+}

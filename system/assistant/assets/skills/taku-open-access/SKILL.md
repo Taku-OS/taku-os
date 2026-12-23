@@ -1,6 +1,6 @@
 ---
 name: taku-open-access
-description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, song identification (听歌识曲), Audio, Surf browser, workspaces, Panels, Feed, widgets, the phone photo library, phone call logs, missed calls and dial preparation (always use taku_phone.calls or CLI, never screenshot/scroll the Dialer), daily app usage reminders, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
+description: Use Android commands to inspect and operate Taku OS conversations, drafts, accounts, approvals, skills, plugins, Notebook, Memory, song identification (听歌识曲), Audio, Surf browser, workspaces, Panels, Feed, widgets, the phone photo library, contacts (always use taku_phone.contacts or CLI for search/view/save/edit/delete, never tap or screenshot Contacts), phone call logs, missed calls and dial preparation (always use taku_phone.calls or CLI, never screenshot/scroll the Dialer), daily app usage reminders, automatic Camera Menu Scan and the Dynamic Island. Also use it whenever the user asks to react to, like or put an emoji on their chat message (a reaction badge on the bubble, such as "add a 🎉 reaction" or "给这条消息点个赞") — reactions/set does that, so never just type the emoji or refuse. Also use this for TikTok character or outfit try-on requests, including “Change me to this character” and “帮我换成这个角色”.
 ---
 
 # TakuOS open access
@@ -13,6 +13,7 @@ Start with the caller rules and shell helpers in this file. Open **only the rele
 | --- | --- |
 | Install an aligned unsigned local APK, check the installer or diagnose a rejected install | [Local app installation](references/device.md#local-app-installation) |
 | Read call logs or missed calls, mark calls read, or prepare the dialer with `taku_phone.calls` / CLI; never screenshot or scroll the Dialer | [Phone calls](references/calls.md) |
+| Search, view, save, edit or delete contacts with `taku_phone.contacts` / CLI; disambiguate duplicate names and approve every mutation | [Phone contacts](references/contacts.md) |
 | Identify the default desktop, inspect Quickstep recent tasks or check hardware and ROM support | [Desktop](references/device.md#default-desktop-on-taku-images) · [Recents](references/device.md#taku-recent-tasks-quickstep-presentation) · [Capabilities](references/device.md#device-capabilities) |
 | <a name="photo-library"></a>Scan a menu, locate a published photo in MediaStore or deliver a video | [Camera Menu Scan](references/device.md#automatic-camera-menu-scan) · [Photo library](references/device.md#photo-library) · [Video delivery](references/device.md#native-video-delivery) |
 | <a name="taku-surf"></a>Open a URL, manage the browser or interact with a page using the native Surf tool | [Taku Surf](references/device.md#taku-surf) |

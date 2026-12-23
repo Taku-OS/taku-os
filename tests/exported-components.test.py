@@ -178,6 +178,17 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
             'finally { Binder.restoreCallingIdentity(identity); }',
         ),
     },
+    # Shared contacts data stays trusted-only, before parsing or Binder identity changes.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.ContactsProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/ContactsProvider.java',
+        'authorities': 'org.agentos.assistant.contacts',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(context, Binder.getCallingUid(), "CONTACTS_PERMISSION_DENIED"); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+        ),
+    },
     # Media delivery enforces taku.control by Binder UID. The native submit/cancel
     # aliases additionally require root, system, or shell before accepting an internal thread/ID.
     ('system/assistant/AndroidManifest.xml', 'provider', '.MediaDeliveryProvider'): {
@@ -404,7 +415,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 39)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 40)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):

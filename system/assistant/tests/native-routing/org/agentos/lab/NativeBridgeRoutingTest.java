@@ -1036,6 +1036,48 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);
     }
 
+    private static void contactsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="contacts-thread",turn="contacts-turn";start(thread,turn);
+        int id=19900,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"search","get","create","update","delete","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("displayName","New Alice");
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.contacts",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==ContactsBridge.observation(args),"Contacts read-only gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+2,"Only contacts reads dispatch in read-only mode");
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            for(String action:new String[]{"create","update","delete"}){
+                JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("displayName","New Alice");
+                int request=id++;
+                NativeBridge.request(server,call(request,thread,turn,"taku_phone__contacts",args));
+                check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Every contacts mutation asks in "+mode+": "+action);
+                JSONObject visible=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                String details=visible.getJSONArray("approvalDetails").toString();
+                check(action.equals("create")?details.contains("New Alice"):details.contains("Alice")&&details.contains("0123"),"Contacts approval uses exact/current data");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success"),"Cancelled contacts mutation stays blocked");
+                request=id++;
+                NativeBridge.request(server,call(request,thread,turn,"taku_phone/contacts",args));
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+                awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Approved contacts mutation dispatches: "+action);
+            }
+        }
+        int direct=id++;
+        JSONObject args=new JSONObject().put("action","delete").put("contactId",42);
+        NativeBridge.executePhone(server,direct,call(direct,thread,turn,"contacts",args).getJSONObject("params"));
+        awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass mandatory contacts approval");
+        int changed=id++;
+        NativeBridge.request(server,call(changed,thread,turn,"contacts",args));
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,changed);check(!server.replies.get(changed).getBoolean("success"),"Read-only transition blocks an already queued contacts write");
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+8,"Only contacts reads and six accepted mutations dispatched");
+        complete(thread,turn);
+    }
+
     private static void calendarPhonePermissions(CodexAppServer server) throws Exception {
         String thread="calendar-thread",turn="calendar-turn";start(thread,turn);
         NativeBridge.setPhonePermission(thread,"readOnly");int id=9700,before=PhoneNativeTools.executions.get();
@@ -2082,6 +2124,7 @@ public final class NativeBridgeRoutingTest {
             acpTurnImages();
             cropHolders();
             callsPhonePermissions(server);
+            contactsPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }
