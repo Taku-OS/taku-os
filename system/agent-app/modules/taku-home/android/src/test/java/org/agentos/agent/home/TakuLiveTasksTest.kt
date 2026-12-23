@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.agentos.agent.home.assistant.GatewayException
 import org.agentos.agent.home.assistant.TakuLiveTasks
+import org.agentos.agent.home.assistant.TaskRefusal
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -21,10 +22,11 @@ class TakuLiveTasksTest {
   private val agent = FakeAgent()
   private val saved = object : TakuLiveTasks.SavedConversation { override var id: String? = null }
   private val updates = ArrayList<TakuLiveTasks.Update>()
+  private val refusedLate = ArrayList<Pair<String, TaskRefusal>>()
 
   private fun TestScope.tasks(): TakuLiveTasks {
     val dispatcher = StandardTestDispatcher(testScheduler)
-    return TakuLiveTasks(agent::call, saved, TITLE, dispatcher, dispatcher) { updates += it }
+    return TakuLiveTasks(agent::call, saved, TITLE, dispatcher, dispatcher, { request, why -> refusedLate += request to why }) { updates += it }
   }
 
   private fun check(body: TestScope.(TakuLiveTasks) -> Unit) = runTest {
@@ -91,6 +93,38 @@ class TakuLiveTasksTest {
     assertTrue(agent.published.isEmpty())
     assertEquals(0, agent.count("createThread"))
     assertTrue(updates.single().text, "not answering" in updates.single().text)
+    assertEquals("the voice session said it already", 0, refusedLate.size)
+  }
+
+  @Test fun aTaskRefusedAfterCloseIsStillReportedWithItsReason() {
+    val cases = listOf<Pair<TaskRefusal, () -> Unit>>(
+      TaskRefusal.NoAnswer to { agent.failAlways("readMainThread", "BUSY") },
+      TaskRefusal.Rejected to { agent.failAlways("sendMessage", "INVALID_REQUEST") },
+      TaskRefusal.SignInNeeded to { agent.account = JSONObject().put("installed", true).put("state", "needs_login") },
+      TaskRefusal.AgentMissing to { agent.account = JSONObject().put("installed", false) },
+    )
+    for ((why, arrange) in cases) runTest {
+      agent.account = JSONObject().put("installed", true).put("state", "ready")
+      agent.recover()
+      arrange()
+      refusedLate.clear()
+      val tasks = tasks()
+      assertNull(tasks.send("one"))
+      tasks.close()
+      advanceTimeBy(60_000)
+      assertEquals(listOf("one" to why), refusedLate)
+      assertEquals(0, updates.size)
+    }
+  }
+
+  @Test fun aTaskOfUnknownOutcomeAfterCloseIsNotCalledRefused() = runTest {
+    agent.loseReply("sendMessage")
+    agent.failAlways("composer/receipt", "GATEWAY_UNAVAILABLE")
+    val tasks = tasks()
+    tasks.send("one")
+    tasks.close()
+    advanceTimeBy(60_000)
+    assertEquals(listOf("one" to TaskRefusal.Unconfirmed), refusedLate)
   }
 
   @Test fun aDeletedOrArchivedConversationIsReplacedButAFailedReadIsNotADeletion() = check { tasks ->
@@ -438,6 +472,7 @@ class TakuLiveTasksTest {
     fun before(action: String, run: () -> Unit) { before[action] = run }
     fun failNext(action: String, code: String) = before(action) { throw GatewayException(code, code) }
     fun failAlways(action: String, code: String) { failing[action] = code }
+    fun recover() = failing.clear()
     fun loseReply(action: String) { lost += action }
 
     fun publish(thread: String, text: String, how: String): Message {

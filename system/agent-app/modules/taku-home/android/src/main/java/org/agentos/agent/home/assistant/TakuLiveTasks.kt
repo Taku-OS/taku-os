@@ -18,6 +18,18 @@ import org.agentos.live.skydive.LOCAL_COMMAND
 import org.json.JSONObject
 import java.util.UUID
 
+/** Why the agent never started a task. [code] is the session error the island explains. */
+internal enum class TaskRefusal(val code: String) {
+  NoAnswer("LIVE_TASK_NO_ANSWER"),
+  /** It may have arrived after all, so it must not be sent again unseen. */
+  Unconfirmed("LIVE_TASK_UNCONFIRMED"),
+  AgentMissing("LIVE_TASK_AGENT_MISSING"),
+  SignInNeeded("LIVE_TASK_SIGN_IN_NEEDED"),
+  Rejected("LIVE_TASK_REJECTED");
+
+  companion object { fun of(code: String?) = entries.firstOrNull { it.code == code } }
+}
+
 /**
  * `@taku task`: hands what the user said to one standing agy conversation on this phone and reports its answer.
  *
@@ -27,7 +39,9 @@ import java.util.UUID
  * it. When the turn has just ended, the gateway publishes the request as the next task instead.
  *
  * Main thread only, callbacks included; gateway calls run on [worker]. An accepted request is delivered and worked on
- * even after [close]. The island needs nothing from here: it follows the agent's own turns (`AssistantSession.watchAgent`).
+ * even after [close]. The island needs nothing from here for a task the agent took: it follows the agent's own turns
+ * (`AssistantSession.watchAgent`). A task refused after [close] has no turn, and nobody listens any more: it goes to
+ * [onRefusedLate], which the island shows (`AssistantSession.showRefusedTask`).
  */
 internal class TakuLiveTasks internal constructor(
   private val call: (String, JSONObject) -> JSONObject,
@@ -35,11 +49,13 @@ internal class TakuLiveTasks internal constructor(
   private val title: String,
   main: CoroutineDispatcher,
   private val worker: CoroutineDispatcher,
+  private val onRefusedLate: (request: String, why: TaskRefusal) -> Unit,
   onUpdate: (Update) -> Unit,
 ) {
   constructor(context: Context, onUpdate: (Update) -> Unit) : this(
     { action, params -> AgentGateway(context.applicationContext.contentResolver).call(action, params) },
-    PreferenceConversation(context.applicationContext), title(context), Dispatchers.Main, Dispatchers.IO, onUpdate,
+    PreferenceConversation(context.applicationContext), title(context), Dispatchers.Main, Dispatchers.IO,
+    { request, why -> AssistantSession.get(context).showRefusedTask(request, why) }, onUpdate,
   )
 
   /** [final]: nothing more follows for the requests the text names. */
@@ -74,7 +90,7 @@ internal class TakuLiveTasks internal constructor(
   private sealed interface Delivered
   private class Joined(val thread: String) : Delivered
 
-  private class Refused(val reason: String) : Exception(reason)
+  private class Refused(val why: TaskRefusal, val reason: String) : Exception(reason)
   private class Receipt(val state: State, val taskId: String? = null, val code: String? = null)
   /** [Joined]: a steer was taken into the running turn, which has no task of this request. */
   private enum class State { Accepted, Joined, NotSent, Missing, Unknown }
@@ -122,7 +138,8 @@ internal class TakuLiveTasks internal constructor(
             }
           }
         } catch (refused: Refused) {
-          emit("The background agent did not start this task: ${quoted(listOf(request))}. ${refused.reason}", final = true)
+          if (closed) onRefusedLate(request, refused.why)
+          else emit("The background agent did not start this task: ${quoted(listOf(request))}. ${refused.reason}", final = true)
         } finally {
           sending--
         }
@@ -131,7 +148,7 @@ internal class TakuLiveTasks internal constructor(
     return null
   }
 
-  /** Stops following and reporting. Delivered work goes on; its answers stay in the conversation. */
+  /** Stops following and reporting. Delivered work goes on; its answers stay in the conversation. See [onRefusedLate]. */
   fun close() {
     closed = true
     onUpdate = null
@@ -166,11 +183,11 @@ internal class TakuLiveTasks internal constructor(
           return Task(checkNotNull(thread), checkNotNull(receipt.taskId), request, turn)
         receipt.state == State.Joined && turn != null -> return Joined(checkNotNull(thread))
         receipt.state != State.NotSent ->
-          throw Refused("It is not confirmed whether the agent got it. Do not send it again; the user can check the chat \"$shownTitle\".")
+          throw Refused(TaskRefusal.Unconfirmed, "It is not confirmed whether the agent got it. Do not send it again; the user can check the chat \"$shownTitle\".")
         receipt.code in GONE -> thread = null
-        receipt.code !in TRANSIENT -> throw Refused("The agent service refused it (${receipt.code}).")
+        receipt.code !in TRANSIENT -> throw Refused(TaskRefusal.Rejected, "The agent service refused it (${receipt.code}).")
       }
-      if (waited >= BUSY_LIMIT_MS) throw Refused("The agent service on the phone is not answering. Ask again in a moment.")
+      if (waited >= BUSY_LIMIT_MS) throw Refused(TaskRefusal.NoAnswer, "The agent service on the phone is not answering. Ask again in a moment.")
       delay(BUSY_RETRY_MS)
       waited += BUSY_RETRY_MS
     }
@@ -185,9 +202,9 @@ internal class TakuLiveTasks internal constructor(
   private fun requireAgent() {
     val agy = try { call("accounts/agyRead", JSONObject()) } catch (_: Exception) { return }
     if (!agy.optBoolean("active", true)) return
-    if (!agy.optBoolean("installed", true)) throw Refused("Its program, agy (the Antigravity CLI), is not installed on this phone.")
+    if (!agy.optBoolean("installed", true)) throw Refused(TaskRefusal.AgentMissing, "Its program, agy (the Antigravity CLI), is not installed on this phone.")
     if (agy.optString("state") == "needs_login")
-      throw Refused("It is not signed in to Gemini. The user has to sign in under Taku AI, Accounts and model services, and then ask again.")
+      throw Refused(TaskRefusal.SignInNeeded, "It is not signed in to Gemini. The user has to sign in under Taku AI, Accounts and model services, and then ask again.")
   }
 
   /**
@@ -215,7 +232,7 @@ internal class TakuLiveTasks internal constructor(
     // createThread takes no request ID, so a lost reply is not retried: each call makes another conversation.
     val created = try {
       call("createThread", JSONObject()).optJSONObject("thread")?.optString("id")?.takeIf(String::isNotEmpty)
-    } catch (_: Exception) { null } ?: throw Refused("Its conversation could not be created. Ask again in a moment.")
+    } catch (_: Exception) { null } ?: throw Refused(TaskRefusal.Rejected, "Its conversation could not be created. Ask again in a moment.")
     conversation.id = created
     setTitle(created)
     return created

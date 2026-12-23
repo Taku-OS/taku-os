@@ -10,6 +10,7 @@ fun assistantCardListening(s: AssistantState, v: VoiceState): Boolean =
 
 /** Status line for the island and its collapsed pill; never invented beyond what the session reports. */
 fun assistantCardHeadline(s: AssistantState, v: VoiceState, zh: Boolean = false): String = when {
+  TaskRefusal.of(s.error) != null -> refusedTask(TaskRefusal.of(s.error)!!, s.failedText.orEmpty(), zh)
   s.error != null -> errorText(s.error)
   s.needsUser -> "Taku needs your confirmation to continue."
   v.target == VoiceTarget.Hold && v.phase == VoicePhase.Finalizing -> "Taku is finishing that, one moment."
@@ -21,6 +22,25 @@ fun assistantCardHeadline(s: AssistantState, v: VoiceState, zh: Boolean = false)
   s.working -> s.pending?.let { "“$it”" } ?: s.turn?.userText?.let { "“$it”" } ?: "Taku is working"
   s.entry == EntryMode.Voice -> "Taku is listening..."
   else -> "Taku is here, how can I help you?"
+}
+
+/** A task from Taku Live that the agent never started: which one, and why. */
+private fun refusedTask(why: TaskRefusal, request: String, zh: Boolean): String {
+  val line = request.replace(Regex("\\s+"), " ")
+  val task = if (line.codePointCount(0, line.length) <= 80) line else line.substring(0, line.offsetByCodePoints(0, 79)) + "…"
+  return if (zh) "“$task”" + when (why) {
+    TaskRefusal.NoAnswer -> "没有开始：手机上的 Agent 服务没有响应。请稍后再说一次。"
+    TaskRefusal.Unconfirmed -> "不确定有没有送到。请先看看对话，再决定要不要重说。"
+    TaskRefusal.AgentMissing -> "没有开始：这台手机没有安装 agy（Antigravity CLI）。"
+    TaskRefusal.SignInNeeded -> "没有开始：还没有登录 Gemini。请在 Taku AI 的“账号与模型服务”里登录，再说一次。"
+    TaskRefusal.Rejected -> "没有开始：Agent 服务没有接受。请稍后再说一次。"
+  } else "“$task” " + when (why) {
+    TaskRefusal.NoAnswer -> "didn’t start: the agent service on this phone isn’t answering. Ask again in a moment."
+    TaskRefusal.Unconfirmed -> "may not have arrived. Check the conversation before you ask again."
+    TaskRefusal.AgentMissing -> "didn’t start: agy (the Antigravity CLI) isn’t installed on this phone."
+    TaskRefusal.SignInNeeded -> "didn’t start: Gemini isn’t signed in. Sign in under Taku AI, Accounts and model services, then ask again."
+    TaskRefusal.Rejected -> "didn’t start: the agent service didn’t accept it. Ask again in a moment."
+  }
 }
 
 // The chat card's names for the app kinds, with the figurine reminder's "is ready".

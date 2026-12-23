@@ -14,6 +14,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -132,8 +135,12 @@ data class AssistantState(
   /** Closing temporary input must not dismiss its pending result, reply or error. */
   val overlayVisible: Boolean get() = entry != EntryMode.None || characterTryOn != null || optionsVisible || share != null
 
-  /** What "Try again" sends: the draft (restored or edited), else the failed request. */
-  val retryText: String? get() = draft.ifBlank { failedText }?.takeIf { it.isNotBlank() }
+  /**
+   * What "Try again" sends: the draft (restored or edited), else the failed request. Nothing for a refused Live task:
+   * it was for the agent's own conversation, and one that may have arrived must not be sent twice.
+   */
+  val retryText: String? get() = if (TaskRefusal.of(error) != null) null
+    else draft.ifBlank { failedText }?.takeIf { it.isNotBlank() }
 
   /**
    * Marks [text] as failed with [code]: it becomes the draft unless the user already typed a
@@ -195,6 +202,14 @@ class AssistantSession private constructor(private val context: Context, private
   private var reminderJob: Job? = null
   /** Turns of the agent's conversation that are not news any more; see [watchAgent]. */
   private val knownTurns = KnownTurns()
+  /**
+   * Since when (`elapsedRealtime`) the agent's conversation may have worked with nobody here watching: since Home
+   * started, or since Home last read that another conversation was the agent's.
+   */
+  private var unwatchedSince = android.os.SystemClock.elapsedRealtime()
+  private val refusedTasks = Channel<Pair<String, TaskRefusal>>(Channel.UNLIMITED)
+  /** The card of a refused task is up, or about to be: the agent's turns wait for it ([takeOver]). */
+  private val refusalUp = MutableStateFlow(false)
   /** Raised when the agent may have got another conversation: the chat closed, or a voice task made one. */
   private val agentThreadCheck = MutableStateFlow(0)
   private val voiceTasks = TakuLiveTasks.store(context)
@@ -282,7 +297,7 @@ class AssistantSession private constructor(private val context: Context, private
   }, if (gesturePrefs.getInt("boot", -2) == boot) gesturePrefs.getLong("start", -1) else -1)
 
   init {
-    watchVoice(); watchNetwork(); watchHandoff(); watchAgent()
+    watchVoice(); watchNetwork(); watchHandoff(); watchAgent(); watchRefusedTasks()
     // A very fast completed reply may arrive before its send receipt. Present only once
     // both the canonical candidate and the settled delivery are visible in the same state.
     androidx.core.content.ContextCompat.registerReceiver(context, object : android.content.BroadcastReceiver() {
@@ -372,34 +387,102 @@ class AssistantSession private constructor(private val context: Context, private
     val news = MutableStateFlow<AgentTurn?>(null)
     val followed = flow.map { it.threadId }.distinctUntilChanged()
     voiceTasks.registerOnSharedPreferenceChangeListener(voiceTasksListener)
+    var checked = unwatchedSince
     scope.launch {
       combine(agentThreadCheck, followed, usableScreen) { check, id, usable -> Triple(check, id, usable) }.collectLatest {
         var retry = 400L
         while (true) {
+          val asked = android.os.SystemClock.elapsedRealtime()
           // A failed read is no answer: whatever was followed stays, and it is asked again.
           val read = runCatching { withContext(Dispatchers.IO) { agentThread() } }
           (read.exceptionOrNull() as? kotlinx.coroutines.CancellationException)?.let { throw it }
-          if (read.isSuccess) { target.value = read.getOrNull(); delay(AGENT_THREAD_CHECK_MS) }
-          else { delay(retry); retry = (retry * 2).coerceAtMost(30_000L) }
+          if (read.isSuccess) {
+            val thread = read.getOrNull()
+            if (thread?.id != target.value?.id) unwatchedSince = checked
+            checked = asked
+            target.value = thread
+            delay(AGENT_THREAD_CHECK_MS)
+          } else { delay(retry); retry = (retry * 2).coerceAtMost(30_000L) }
         }
       }
     }
     scope.launch {
       combine(target, followed) { thread, id -> thread?.takeIf { it.id != id } }.distinctUntilChanged().collectLatest { thread ->
         news.value = null
-        if (thread != null) followTurns(gateway, thread) { ids, active ->
-          // A turn that ends before it could be taken over still gets its one chance, as a finished one.
-          news.value = knownTurns.news(thread, ids, active)
-            ?: news.value?.takeIf { it.turnId == ids.lastOrNull() }?.copy(active = false)
+        if (thread != null) coroutineScope {
+          var dating: Job? = null
+          followTurns(gateway, thread) { seen ->
+            dating?.cancel()
+            val first = !knownTurns.knows(thread.id)
+            // A turn that ends before it could be taken over still gets its one chance, as a finished one.
+            news.value = knownTurns.news(thread, seen.ids, seen.active)
+              ?: news.value?.takeIf { it.turnId == seen.ids.lastOrNull() }?.copy(active = false)
+            // Finished at first sight: history, unless it ended while Home was up but not subscribed yet.
+            if (first && seen.answered && news.value == null) dating = launch {
+              if (endedUnwatched(thread.id, seen.at)) news.value = AgentTurn(thread.id, seen.ids.last(), active = false)
+            }
+          }
         }
       }
     }
     scope.launch {
-      combine(news, flow, SystemIslandBridge.snapshots) { turn, _, _ -> turn }.collect { turn ->
+      combine(news, flow, SystemIslandBridge.snapshots, refusalUp) { turn, _, _, _ -> turn }.collect { turn ->
         // A running turn waits for Home to be free; an answer that came while Home was busy stays in the chat.
         if (turn != null && (takeOver(turn) || !turn.active)) news.compareAndSet(turn, null)
       }
     }
+  }
+
+  /**
+   * Whether the answer seen finished at [seenAt] came after [unwatchedSince]. One from before is history; a later one
+   * than [seenAt] belongs to a newer turn, which the stream reports itself.
+   */
+  private suspend fun endedUnwatched(threadId: String, seenAt: Long): Boolean {
+    // As the clock stands now: it may have been set since.
+    val since = System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtime() - unwatchedSince)
+    var retry = 400L
+    while (true) {
+      try {
+        return withContext(Dispatchers.IO) { answeredUnread(gateway, threadId, since..seenAt) }
+      } catch (failure: Exception) {
+        if (failure is kotlinx.coroutines.CancellationException) throw failure
+      }
+      delay(retry)
+      retry = (retry * 2).coerceAtMost(30_000L)
+    }
+  }
+
+  /**
+   * A task Taku Live handed over was refused after the voice session had ended, so no turn and no voice will ever tell.
+   * The island's ordinary error card does, once Home is free.
+   */
+  internal fun showRefusedTask(request: String, why: TaskRefusal) { refusedTasks.trySend(request to why) }
+
+  private fun watchRefusedTasks() {
+    scope.launch {
+      for ((request, why) in refusedTasks) {
+        combine(flow, SystemIslandBridge.snapshots) { s, _ -> s }.first(::freeForRefusal)
+        val activity = UUID.randomUUID().toString()
+        refusalUp.value = true
+        // A card of its own: nothing of the conversation Home followed belongs on it.
+        reset()
+        flow.update { it.copy(error = why.code, failedText = request, island = IslandMode.Expanded, revealPending = true,
+          activityId = activity, expansionRequest = ++expansionSequence) }
+        // Up until the user puts it away, or moves on. SystemUI only shows that in its snapshots.
+        flow.first { it.activityId != activity || !it.revealPending }
+        val card = combine(flow, SystemIslandBridge.snapshots) { s, _ ->
+          if (s.activityId != activity) null else SystemIslandBridge.presentation(context) == "expanded"
+        }
+        if (withTimeoutOrNull(REFUSAL_CARD_WAIT_MS) { card.first { it != false } } == true) card.first { it != true }
+        refusalUp.value = false
+      }
+    }
+  }
+
+  private fun freeForRefusal(s: AssistantState): Boolean {
+    val home = homeNow(s)
+    return !(home.working || home.needsUser || home.cardExpanded || home.entryOpen || home.microphoneBusy ||
+      home.liveTalk || home.preparingSubmission || s.handoff != null || s.revealPending || s.overlayVisible)
   }
 
   /** TAKU's conversation, or the voice-task one while TAKU has none; null when there is neither. Throws when it cannot be read. */
@@ -412,7 +495,7 @@ class AssistantSession private constructor(private val context: Context, private
   private fun takeOver(turn: AgentTurn): Boolean {
     val s = flow.value
     if (s.threadId == turn.threadId || chatVisible(turn.threadId)) return false
-    if (s.working || s.needsUser || s.handoff != null || s.revealPending || s.overlayVisible) return false
+    if (s.working || s.needsUser || s.handoff != null || s.revealPending || s.overlayVisible || refusalUp.value) return false
     return try {
       handoff(turn.threadId, turn.turnId, null)
       true
@@ -467,7 +550,7 @@ class AssistantSession private constructor(private val context: Context, private
   private fun adopt(s: AssistantState, fresh: Boolean) {
     val turn = s.turn ?: return
     val thread = s.threadId ?: return
-    if (!turn.active && !fresh || turn.turnId == quietTurn || isCallRecord(turn.turnId)) return
+    if (!turn.active && !fresh || turn.turnId == quietTurn) return
     if (s.island != IslandMode.Hidden || s.sending || s.abandoned || s.revealPending || chatVisible(thread)) return
     flow.update { current ->
       // Other fields may have moved on since [s]; only these decide.
@@ -537,14 +620,7 @@ class AssistantSession private constructor(private val context: Context, private
    * and open the card once when it has a result. See docs/dynamic-island-chat-handoff-spec.md.
    */
   fun handoff(threadId: String, turnId: String?, taskId: String?, knownTurnIds: Set<String>? = null): JSONObject {
-    val s = flow.value
-    val shown = org.agentos.agent.home.island.SystemIslandBridge.presentation(context)
-    val admission = IslandHandoff.admit(IslandHandoff.Home(
-      threadId = s.threadId, islandRequested = s.island != IslandMode.Hidden,
-      cardExpanded = s.island != IslandMode.Hidden && shown == "expanded",
-      working = s.working, needsUser = s.needsUser, entryOpen = s.entry != EntryMode.None,
-      microphoneBusy = gesture.held || voice.state.value.listening || s.voiceContinuous,
-      liveTalk = live.snapshot?.open == true, preparingSubmission = editor.stagingMenu), threadId)
+    val admission = IslandHandoff.admit(homeNow(flow.value), threadId)
     val result = JSONObject().put("handedOff", admission == IslandHandoff.Admission.HANDED_OFF).put("reason", admission.name)
     if (admission == IslandHandoff.Admission.ALREADY_SHOWN) return result
     quietTurn = null
@@ -557,6 +633,13 @@ class AssistantSession private constructor(private val context: Context, private
     refreshDraft()
     return result
   }
+
+  private fun homeNow(s: AssistantState) = IslandHandoff.Home(
+    threadId = s.threadId, islandRequested = s.island != IslandMode.Hidden,
+    cardExpanded = s.island != IslandMode.Hidden && SystemIslandBridge.presentation(context) == "expanded",
+    working = s.working, needsUser = s.needsUser, entryOpen = s.entry != EntryMode.None,
+    microphoneBusy = gesture.held || voice.state.value.listening || s.voiceContinuous,
+    liveTalk = live.snapshot?.open == true, preparingSubmission = editor.stagingMenu)
 
   /**
    * The full chat shows [threadId] again: nothing is revealed for it, and a card or capsule for the
@@ -2257,6 +2340,13 @@ class AssistantSession private constructor(private val context: Context, private
   /** Continues this conversation in the full chat (the island's expand button). */
   fun openConversation() {
     if (openingConversation) return
+    if (TaskRefusal.of(flow.value.error) != null) {
+      // A refused Live task has no conversation here, and none is made for it: the chat opens on its own.
+      context.startActivity(Intent().setClassName(context.packageName, CHAT_ACTIVITY)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+      reset()
+      return
+    }
     releaseLiveHost()
     liveLaunchJob?.cancel(); liveLaunchJob = null
     revokeVoice()
@@ -2390,12 +2480,14 @@ class AssistantSession private constructor(private val context: Context, private
       while (isActive && flow.value.threadId == threadId) {
         var subscription = ""
         var input: InputStream? = null
+        var closer: Job? = null
         try {
           val params = JSONObject().put("threadId", threadId)
           synchronized(streamLock) { stream?.cursor() }?.let { (epoch, seq) -> params.put("brokerEpoch", epoch).put("afterSeq", seq) }
           val lease = gateway.call("subscribeSession", params)
           subscription = lease.optString("subscriptionId")
           input = gateway.openStream(lease.getString("streamUri"))
+          closer = closeWhenCancelled(input)
           backoff = 400L
           input.bufferedReader(StandardCharsets.UTF_8).use { reader ->
             while (isActive) {
@@ -2420,6 +2512,7 @@ class AssistantSession private constructor(private val context: Context, private
           if (!isActive) break
           Log.w(TAG, "session stream: ${(e as? GatewayException)?.code ?: e.message}")
         } finally {
+          closer?.cancel()
           runCatching { input?.close() }
           if (subscription.isNotEmpty()) runCatching { gateway.call("unsubscribeSession", JSONObject().put("subscriptionId", subscription)) }
         }
@@ -2558,6 +2651,8 @@ class AssistantSession private constructor(private val context: Context, private
   companion object {
     /** How long Home relies on an answer to "which conversation is the agent's" when nothing hints at a change. */
     private const val AGENT_THREAD_CHECK_MS = 300_000L
+    /** SystemUI accepted a refused task's card but never showed it: it does not hold the island any longer than this. */
+    private const val REFUSAL_CARD_WAIT_MS = 5_000L
     private const val CHAT_ACTIVITY = "org.agentos.agent.MainActivity"
     /** Retain active, disconnected and failed sessions across chat focus changes so errors stay inspectable and actionable. */
     private val DETACHABLE = setOf("active", "disconnected", "failed")

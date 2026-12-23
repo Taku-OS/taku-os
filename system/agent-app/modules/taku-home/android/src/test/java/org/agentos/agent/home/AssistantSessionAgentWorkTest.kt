@@ -24,7 +24,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.io.InputStream
-import java.io.InterruptedIOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -43,7 +42,7 @@ class AssistantSessionAgentWorkTest {
 
   @Before fun connect() {
     broker = Robolectric.setupContentProvider(Broker::class.java, AgentGateway.AUTHORITY)
-    broker.turn(MAIN, "old", "completed", "Old answer")
+    broker.turn(MAIN, "old", "completed", "Old answer", at = System.currentTimeMillis() - 3_600_000)
     broker.main = MAIN
   }
 
@@ -124,6 +123,154 @@ class AssistantSessionAgentWorkTest {
     settle()
     assertNull("the same answer never opens again", state.threadId)
     assertEquals(IslandMode.Hidden, state.island)
+  }
+
+  @Test fun aTurnThatRanAndFinishedBeforeTheFirstSubscriptionStillOpensOnce() {
+    broker.refuseStreams = true
+    start()
+    settle()
+    broker.turn(MAIN, "quick", "completed", "Quick answer")
+    // The record that dates it cannot be read at first either.
+    broker.failListReads = 2
+    broker.refuseStreams = false
+    awaitAnswer("Quick answer")
+    session.revealShown()
+    session.reset()
+    await { broker.watching(MAIN) }
+    settle()
+    assertNull("the same answer never opens again", state.threadId)
+  }
+
+  @Test fun anAnswerFromBeforeHomeStartedStaysClosedThoughTheFirstSubscriptionIsLate() {
+    broker.refuseStreams = true
+    start()
+    settle()
+    broker.refuseStreams = false
+    await { broker.watching(MAIN) }
+    settle()
+    assertNull(state.threadId)
+    assertEquals(IslandMode.Hidden, state.island)
+  }
+
+  @Test fun anAnswerAlreadyReadInTheChatBeforeTheFirstSubscriptionStaysClosed() {
+    broker.refuseStreams = true
+    start()
+    settle()
+    broker.turn(MAIN, "quick", "completed", "Quick answer")
+    broker.unread = false
+    broker.refuseStreams = false
+    await { broker.watching(MAIN) }
+    settle()
+    assertNull(state.threadId)
+  }
+
+  @Test fun aTurnStoppedBeforeTheFirstSubscriptionOpensNothing() {
+    broker.refuseStreams = true
+    start()
+    settle()
+    broker.turn(MAIN, "answered", "completed", "Answer")
+    broker.turn(MAIN, "stopped", "interrupted")
+    broker.refuseStreams = false
+    await { broker.watching(MAIN) }
+    settle()
+    assertNull(state.threadId)
+  }
+
+  /** Home checks every five minutes; another conversation becomes the agent's between the second check and the third. */
+  private fun anotherMainConversationAnswered(secondsAgo: Long) {
+    startAtRest()
+    shadowOf(Looper.getMainLooper()).idleFor(301, TimeUnit.SECONDS)
+    settle()
+    broker.turn(OTHER, "theirs", "completed", "Their answer", at = System.currentTimeMillis() - secondsAgo * 1_000)
+    broker.main = OTHER
+    shadowOf(Looper.getMainLooper()).idleFor(301, TimeUnit.SECONDS)
+    await { broker.watching(OTHER) }
+  }
+
+  @Test fun anAnswerFromBeforeItsConversationBecameTheAgentsStaysClosed() {
+    anotherMainConversationAnswered(secondsAgo = 400)
+    settle()
+    assertNull(state.threadId)
+  }
+
+  @Test fun anAnswerSinceTheLastCheckOpensWhenItsConversationBecameTheAgents() {
+    anotherMainConversationAnswered(secondsAgo = 100)
+    awaitAnswer("Their answer")
+  }
+
+  @Test fun aCallRecordAfterTheRunningTurnDoesNotHideIt() {
+    startAtRest()
+    broker.turn(MAIN, "new", "inProgress")
+    broker.turn(MAIN, "live-call:xyz", "completed")
+    awaitCapsule("new")
+    settle()
+    assertEquals("new", state.turn?.turnId)
+    broker.turn(MAIN, "new", "completed", "Done")
+    awaitAnswer("Done")
+  }
+
+  @Test fun aTaskRefusedAfterTheVoiceSessionEndedSaysSoOnTheIsland() {
+    startAtRest()
+    broker.agentMissing = true
+    val live = TakuLiveTasks(app) { fail("a closed voice session reports nothing: $it") }
+    assertNull(live.send("look up the weather"))
+    live.close()
+    await { state.revealPending }
+    assertEquals(IslandMode.Expanded, state.island)
+    assertEquals("LIVE_TASK_AGENT_MISSING", state.error)
+    assertEquals("look up the weather", state.failedText)
+    assertNull("a new conversation must not be made for it", state.retryText)
+    assertEquals(0, broker.count("sendMessage") + broker.count("createThread"))
+  }
+
+  @Test fun aRefusedTaskWaitsForTheTaskThatIsRunning() {
+    startAtRest()
+    broker.turn(MAIN, "new", "inProgress")
+    awaitCapsule("new")
+    broker.agentMissing = true
+    val live = TakuLiveTasks(app) {}
+    live.send("look up the weather")
+    live.close()
+    settle()
+    assertEquals("new", state.turn?.turnId)
+    assertNull(state.error)
+    broker.turn(MAIN, "new", "completed", "Done")
+    awaitAnswer("Done")
+    session.revealShown()
+    session.reset()
+    await { state.error == "LIVE_TASK_AGENT_MISSING" && state.revealPending }
+    // And its card is not replaced by the next task before it could be read.
+    broker.turn(MAIN, "next", "inProgress")
+    settle()
+    assertEquals("LIVE_TASK_AGENT_MISSING", state.error)
+    session.dismiss()
+    awaitCapsule("next")
+  }
+
+  @Test fun openingARefusedTaskShowsTheChatWithoutMakingAConversation() {
+    startAtRest()
+    broker.agentMissing = true
+    val live = TakuLiveTasks(app) {}
+    live.send("look up the weather")
+    live.close()
+    await { state.revealPending }
+    session.openConversation()
+    settle()
+    assertNull(shadowOf(app).nextStartedActivity.getStringExtra("threadId"))
+    assertEquals(0, broker.count("createThread"))
+    assertEquals(IslandMode.Hidden, state.island)
+    assertNull(state.error)
+  }
+
+  @Test fun leavingAConversationGivesItsStreamBackAtOnce() {
+    startAtRest()
+    session.resume(OTHER)
+    await { broker.watching(OTHER) }
+    session.reset()
+    // Nothing is sent on either stream: a blocked read must not hold the lease until the next event.
+    await { !broker.watching(OTHER) && broker.leases.size == 1 }
+    session.resume(MAIN)
+    await { broker.leases.size == 1 && broker.subscribed(MAIN) == 2 }
   }
 
   @Test fun anAnswerThatIsAlreadyFinishedAlsoOpensWhenHomeFollowsTheConversation() {
@@ -216,7 +363,7 @@ class AssistantSessionAgentWorkTest {
       override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (closed) return -1
         if (at == line.size) {
-          line = try { lines.take() } catch (_: InterruptedException) { throw InterruptedIOException() }
+          line = next()
           at = 0
           if (line.isEmpty()) { closed = true; return -1 }
         }
@@ -225,12 +372,26 @@ class AssistantSessionAgentWorkTest {
         at += n
         return n
       }
-      override fun close() { closed = true }
+      /** As on a pipe: an interrupt does not end a blocked read, closing the stream does. */
+      private fun next(): ByteArray {
+        var interrupted = false
+        try {
+          while (true) try { return lines.take() } catch (_: InterruptedException) { interrupted = true }
+        } finally { if (interrupted) Thread.currentThread().interrupt() }
+      }
+      override fun close() { closed = true; end() }
     }
 
     @Volatile var main: String? = null
     @Volatile var failMainReads = 0
+    @Volatile var failListReads = 0
+    @Volatile var unread = true
+    /** Every task is refused at once. */
+    @Volatile var agentMissing = false
     @Volatile var refuseStreams = false
+    /** Subscriptions not given back yet. */
+    val leases = CopyOnWriteArrayList<String>()
+    private val finishedAt = HashMap<String, Long>()
     /** When set, a sent message is answered before anyone can see it run. */
     @Volatile var answersAtOnce: String? = null
     private val threads = LinkedHashMap<String, LinkedHashMap<String, JSONObject>>()
@@ -242,8 +403,10 @@ class AssistantSessionAgentWorkTest {
     fun count(action: String) = calls.count { it == action }
     fun watching(thread: String) = streams.any { it.thread == thread && !it.closed }
     fun wasWatched(thread: String) = thread in watched
+    fun subscribed(thread: String) = watched.count { it == thread }
 
-    @Synchronized fun turn(thread: String, id: String, status: String, answer: String? = null) {
+    @Synchronized fun turn(thread: String, id: String, status: String, answer: String? = null, at: Long = System.currentTimeMillis()) {
+      if (status == "completed" && !id.startsWith("live-call:")) finishedAt[thread] = at
       val items = JSONArray().put(JSONObject("""{"id":"q-$id","type":"userMessage","text":"Question"}"""))
       if (answer != null) items.put(JSONObject().put("id", "a-$id").put("type", "agentMessage").put("text", answer))
       threads.getOrPut(thread) { LinkedHashMap() }[id] = JSONObject().put("id", id).put("status", status).put("items", items)
@@ -265,8 +428,12 @@ class AssistantSessionAgentWorkTest {
       watched += thread
       val uri = "content://${AgentGateway.AUTHORITY}/events/${watched.size}"
       shadowOf(context!!.contentResolver).registerInputStream(Uri.parse(uri), events)
-      return JSONObject().put("streamUri", uri).put("subscriptionId", "")
+      leases += "lease-${watched.size}"
+      return JSONObject().put("streamUri", uri).put("subscriptionId", "lease-${watched.size}")
     }
+
+    @Synchronized private fun rows() = JSONArray(threads.keys.map { id ->
+      JSONObject().put("id", id).put("unread", unread).also { row -> finishedAt[id]?.let { row.put("lastReplyAt", it) } } })
 
     override fun onCreate() = true
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
@@ -278,7 +445,12 @@ class AssistantSessionAgentWorkTest {
           if (failMainReads > 0) { failMainReads--; return failure("BUSY") }
           JSONObject().put("threadId", main ?: JSONObject.NULL)
         }
+        "listThreads" -> {
+          if (failListReads > 0) { failListReads--; return failure("BUSY") }
+          JSONObject().put("data", rows())
+        }
         "subscribeSession" -> subscribe(thread)
+        "unsubscribeSession" -> { leases -= params.getString("subscriptionId"); JSONObject().put("closed", true) }
         "createThread" -> JSONObject().put("thread", JSONObject().put("id", "created-1"))
         "sendMessage" -> {
           turn(thread, "sent-1", if (answersAtOnce == null) "inProgress" else "completed", answersAtOnce)
@@ -286,7 +458,8 @@ class AssistantSessionAgentWorkTest {
         }
         "readSession" -> JSONObject().put("native", JSONObject().put("activeTurnId", JSONObject.NULL))
         "composer/read" -> JSONObject("""{"threadId":"$thread","revision":"1","text":"","attachments":[],"pendingReceipts":[]}""")
-        "manageAssistant", "accounts/agyRead" -> JSONObject()
+        "accounts/agyRead" -> JSONObject().put("installed", !agentMissing)
+        "manageAssistant" -> JSONObject()
         else -> return failure("UNKNOWN_METHOD")
       }
       return Bundle().apply { putString("result", JSONObject().put("ok", true).put("result", result).toString()) }

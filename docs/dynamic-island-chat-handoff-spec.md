@@ -7,15 +7,18 @@ Status: implemented on `vela/dynamic-island`, not yet compiled or verified on an
 ## Summary
 
 When the user leaves the full chat (Home, Back or Recents) while a turn is running, the chat hands
-that thread to Home's island session **silently**. Nothing is drawn while Taku works. When the turn
-finishes, the expanded island card opens with the reply, over whatever app the user is in. The
-island only appears when it has something for the user to read or act on.
+that thread to Home's island session. While Taku works, Home keeps the thread on a collapsed island
+and never opens the card by itself. When the turn finishes, the expanded island card opens once with
+the reply, over whatever app the user is in.
 
 - **Bug:** BUG-0027, P1, module 对话. Steps: open the full chat from the launcher icon, start a
   long task, press Home without Collapse; the result never appears in the island.
 - **Fix in this spec:** a compact status on leave, and a one-time reveal of the expanded card when
   the turn finishes, needs the user, or fails.
-- **No working capsule.** The rule that only app builds show a Taku capsule stays unchanged.
+- **While the turn runs:** Home requests a collapsed island and posts its activity for every running
+  task (`IslandMode.Collapsed`), not only for app builds. What the capsule draws is the publisher's:
+  `IslandPublisherService` fills it (`compact`) only for an app build ("Building..."), so for any other
+  task SystemUI has the activity but no capsule to draw at the camera.
 - **Out of scope:** an island driven by every running broker session (PRD Appendix B).
 
 ## Current behaviour
@@ -244,10 +247,23 @@ its message; none of them tells the island about it.
   follows the voice-task conversation instead. A failed read is retried and never counts as "none".
 - A running turn there is taken over through the same `handoff` as in §2. So is a turn that is
   already finished when first seen: turns are told apart by the ones known before, as with
-  `knownTurnIds`. Finished turns found when Home starts are history and open nothing.
+  `knownTurnIds`. The first time Home sees a conversation nothing is known yet, so a finished newest
+  turn is dated by the gateway's activity record (`listThreads`: `lastReplyAt`, `unread`). It opens only
+  when it ended after Home started, or after Home last read that another conversation was the agent's,
+  and nobody has read it. Older answers are history and open nothing.
+- Call records (`live-call:`) listed among the turns are not the agent's work and never count as its
+  newest turn.
 - While Home is busy, a running turn waits. An answer that finished meanwhile stays in the chat.
 - When Home already follows the conversation, `watchHandoff` adopts such a turn itself. Capsule and
   reveal are decided there in every case. A turn the chat is showing, or took back, is left alone.
+
+A task Taku Live handed over can also be refused before it has a turn (the agent service does not
+answer for 30 s, agy is missing or signed out). While the voice session is open it says so itself. Once
+that has ended, Home opens its error card with the task and the reason (`error` = `LIVE_TASK_*`,
+`failedText` = the task) as soon as it is free, and the agent's next turn waits until that card is put
+away. The card offers no retry: the task was meant for the agent's own conversation, and one of
+unknown outcome (`LIVE_TASK_UNCONFIRMED`) must not be sent twice. The refusal lives in Home's process
+only.
 
 This covers one conversation only; other broker sessions still do not reach the island by themselves.
 
