@@ -1,5 +1,6 @@
 package org.agentos.lab;
 
+import android.util.Log;
 import org.json.*;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -43,22 +44,25 @@ final class HarnessEnvironment {
             return "1".equals(value)?"Enforcing":"0".equals(value)?"Permissive":"unknown";
         } catch(Exception unavailable) { return "unknown"; }
     }
-    /** Every toolchain file by path, size and change time, which a write cannot set back. */
-    private static String toolchainFiles() throws Exception {
+    /** Every toolchain file by path, size and change time, which a write cannot set back; null when they cannot be listed. */
+    private static String toolchainFiles() {
         StringBuilder files=new StringBuilder();
         try(Stream<Path> paths=Files.walk(toolchain.toPath().toRealPath())) {
             for(Path path:(Iterable<Path>)paths.sorted()::iterator) {
                 Map<String,Object> state=Files.readAttributes(path,"unix:size,ctime",LinkOption.NOFOLLOW_LINKS);
                 files.append(path).append(' ').append(state.get("size")).append(' ').append(state.get("ctime")).append('\n');
             }
+            return files.toString();
+        } catch(Exception unreadable) {
+            Log.w("TakuHarness","toolchain files cannot be listed, checking it every time: "+unreadable);
+            return null;
         }
-        return files.toString();
     }
-    /** The preflight hashes the whole toolchain and starts a VM, so a success stands until a file changes. */
-    private static boolean nativeCompilerPrepared() throws InterruptedException {
+    /** The preflight hashes the whole toolchain and starts a VM, so a success stands until a file changes; a second caller waits for it. */
+    private static synchronized boolean nativeCompilerPrepared() throws InterruptedException {
         try {
             String files=toolchainFiles();
-            if(files.equals(verifiedToolchain))return true;
+            if(files!=null&&files.equals(verifiedToolchain))return true;
             String status = TaskBroker.command("/system/bin/sh", "/system_ext/etc/taku/app-kit/build-native.sh", "--check-env");
             boolean ready=status.trim().endsWith("APP_KIT_STATUS=ready");
             verifiedToolchain=ready?files:null;

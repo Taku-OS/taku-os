@@ -476,6 +476,16 @@ public final class NativeTurnSkillsTest {
                     && edited.getString("bodySha256").equals(HarnessStore.hash(TaskBroker.read(note))), "edited skill");
             Files.delete(note.toPath());
             check(!lists(newConversation(rig), "my-note"), "removed skill");
+            File unreadable = new File(rig.body.getParentFile(), "references/extra.md");
+            TaskBroker.write(unreadable, "x");
+            check(unreadable.setReadable(false), "unreadable fixture");
+            for (int i = 0; i < 2; i++) {
+                newConversation(rig);
+                var asked = rig.requests("skills/list");
+                check(asked.get(asked.size() - 1).getJSONObject("params").getBoolean("forceReload"), "files that cannot be compared are reloaded");
+            }
+            check(android.util.Log.lines.size() == 2, "and the log says why");
+            Files.delete(unreadable.toPath());
             rig.bundle(V3);
             check(find(newConversation(rig)).getString("bodySha256").equals(HarnessStore.hash(V3)), "updated assistant APK");
             SkillUninstall.deleteTree(rig.body.getParentFile().toPath());

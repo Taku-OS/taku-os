@@ -13,14 +13,16 @@ import org.json.JSONObject;
 final class TaskBroker {
     static final Map<String, String> properties = new HashMap<>();
     static final Set<String> denied = new HashSet<>();
-    static final List<String> commands = new ArrayList<>();
+    static final List<String> commands = java.util.Collections.synchronizedList(new ArrayList<>());
     static boolean interrupt;
+    static int compilerMs;
     static String compilerStatus = "APP_KIT_STATUS=ready";
 
     static String command(String... argv) throws Exception {
         commands.add(argv[0]);
         if (interrupt) throw new InterruptedException("cancelled");
         if (java.util.Arrays.equals(argv, new String[]{"/system/bin/sh", "/system_ext/etc/taku/app-kit/build-native.sh", "--check-env"})) {
+            Thread.sleep(compilerMs);
             if (compilerStatus == null) throw new IOException("preflight failed");
             return compilerStatus;
         }

@@ -3,6 +3,7 @@ package org.agentos.lab;
 import android.os.Process;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -318,8 +319,13 @@ public final class TaskBroker {
         MagpieSettings.start();
         // Checking the toolchain hashes all of it and starts a VM. Do that before anyone opens a conversation.
         Thread environment = new Thread(() -> {
-            try { HarnessEnvironment.device(); }
-            catch (Exception unavailable) { System.err.println("environment check: " + unavailable); }
+            long started = System.nanoTime();
+            try {
+                boolean compiler = HarnessEnvironment.device().getJSONObject("capabilities").getBoolean("nativeCompilerPrepared");
+                Log.i("TakuHarness", "environment checked in " + (System.nanoTime() - started) / 1_000_000 + " ms, native compiler prepared: " + compiler);
+            } catch (Throwable unavailable) {
+                Log.w("TakuHarness", "environment not checked in advance: " + unavailable);
+            }
         }, "harness-environment");
         environment.setDaemon(true);
         environment.start();

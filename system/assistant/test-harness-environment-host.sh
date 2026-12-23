@@ -11,6 +11,7 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/HarnessEnvironment.java \
  system/assistant/broker/org/agentos/lab/HarnessTime.java \
  system/assistant/tests/harness-environment/android/os/Process.java \
+ system/assistant/tests/harness-environment/android/util/Log.java \
  system/assistant/tests/harness-environment/org/agentos/lab/HarnessEnvironmentDoubles.java \
  system/assistant/tests/harness-environment/org/agentos/lab/HarnessEnvironmentTest.java
 "$JDK/bin/java" -cp "$task_out/classes:$task_json" org.agentos.lab.HarnessEnvironmentTest
