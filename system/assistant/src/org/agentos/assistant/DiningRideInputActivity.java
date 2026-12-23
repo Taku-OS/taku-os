@@ -36,7 +36,9 @@ import org.agentos.design.TakuTextField;
 import org.agentos.design.TakuTheme;
 import org.json.JSONObject;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Set;
 
@@ -47,6 +49,7 @@ public final class DiningRideInputActivity extends Activity {
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm");
     private final Handler main = new Handler(Looper.getMainLooper());
     private String watchId, key;
+    private ZoneId restaurantZone;
     private TakuTextField pickupField, departureField;
     private TextView destinationView, zoneView, status;
     private TakuButton submit, cancel, choose;
@@ -99,7 +102,8 @@ public final class DiningRideInputActivity extends Activity {
         backButton.setSize(TakuButtonSize.DEFAULT);
         backButton.setIcon(TakuIcon.ARROW_LEFT);
         backButton.setContentDescription(getString(R.string.dining_ride_back));
-        backButton.setOnClickListener(v -> cancel());
+        backButton.setOnClickListener(
+                v -> handleExit(DiningRideInputForm.ExitTrigger.HEADER_BACK));
         header.addView(backButton);
 
         TextView heading = label(getString(R.string.dining_ride_title), TakuText.TITLE_20, colors.labelsPrimary);
@@ -205,7 +209,7 @@ public final class DiningRideInputActivity extends Activity {
         cancel.setHierarchy(TakuButtonHierarchy.SECONDARY);
         cancel.setSize(TakuButtonSize.COMFORTABLE);
         cancel.setText(getString(R.string.dining_ride_cancel));
-        cancel.setOnClickListener(v -> cancel());
+        cancel.setOnClickListener(v -> handleExit(DiningRideInputForm.ExitTrigger.CANCEL_BUTTON));
         LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
         cancelLp.setMarginEnd(dp(TakuSpace.INTERMEDIATE));
         footer.addView(cancel, cancelLp);
@@ -243,6 +247,7 @@ public final class DiningRideInputActivity extends Activity {
                                     destinationView.setText(form.optString("restaurant"));
                                     TakuTheme.text(destinationView, TakuText.LABEL_16, colors.labelsPrimary);
                                     String zoneText = form.optString("zone");
+                                    restaurantZone = DiningRideInputForm.parseZone(zoneText);
                                     if (!zoneText.isBlank()) {
                                         zoneView.setText(getString(R.string.dining_ride_zone_note, zoneText));
                                         TakuTheme.text(zoneView, TakuText.BODY_14, colors.labelsSecondary);
@@ -476,12 +481,23 @@ public final class DiningRideInputActivity extends Activity {
         }
     }
 
+    private void handleExit(DiningRideInputForm.ExitTrigger trigger) {
+        switch (DiningRideInputForm.exitAction(trigger, busy, finished, inputCommitted)) {
+            case IGNORE -> {}
+            case FINISH -> finish();
+            case SAVE_AND_FINISH -> {
+                if (pendingSave != null) main.removeCallbacks(pendingSave);
+                saveDraft();
+                finished = true;
+                finish();
+            }
+            case SAVE_AND_CANCEL -> cancel();
+        }
+    }
+
     @Override
     public void onBackPressed() {
-        if (!busy) {
-            saveDraft();
-            finish();
-        }
+        handleExit(DiningRideInputForm.ExitTrigger.SYSTEM_BACK);
     }
 
     @Override
@@ -511,15 +527,11 @@ public final class DiningRideInputActivity extends Activity {
     }
 
     private void chooseTime() {
-        LocalDateTime value;
-        try {
-            value = LocalDateTime.parse(departureField.editText.getText().toString().trim());
-        } catch (Exception invalid) {
-            // Fall back to a sensible upcoming departure instead of blocking the picker.
-            LocalDateTime fallback = LocalDateTime.now().plusMinutes(45).withSecond(0).withNano(0);
-            int rem = fallback.getMinute() % 5;
-            value = rem == 0 ? fallback : fallback.plusMinutes(5 - rem);
-        }
+        LocalDateTime value =
+                DiningRideInputForm.pickerSeed(
+                        departureField.editText.getText().toString(),
+                        restaurantZone,
+                        Instant.now());
         final int hour = value.getHour(), minute = value.getMinute();
         new DatePickerDialog(
                         this,
