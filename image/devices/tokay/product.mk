@@ -23,7 +23,7 @@ endif
 # Optional LIVE preview is development-only and retains the hardened release default.
 ifneq ($(filter userdebug eng,$(TARGET_BUILD_VARIANT)),)
 ifeq ($(TAKU_PREINSTALL_LIVE_TRYON),true)
-PRODUCT_PACKAGES_DEBUG += TakuProactivity TakuShoppingObserver
+PRODUCT_PACKAGES_DEBUG += TakuShoppingObserver
 ifneq ($(TAKU_PREINSTALL_TRYON),true)
 $(call soong_config_set,taku_tryon,preinstall,true)
 PRODUCT_PACKAGES_DEBUG += TakuTryOn

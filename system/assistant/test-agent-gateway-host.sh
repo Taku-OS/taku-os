@@ -118,5 +118,6 @@ JAVACMD="$JDK/bin/java" "$KOTLINC" -jvm-target 17 -no-stdlib -no-reflect -Xfrien
  -classpath "$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" -d "$sweep_classes" \
  system/assistant/src/org/agentos/assistant/ComposerAttachments.kt
 "$JDK/bin/javac" --release 17 -cp "$sweep_classes:$delivery_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" \
- -d "$sweep_classes" system/assistant/tests/composer-delivery/org/agentos/assistant/ComposerAttachmentsSweepTest.java
+ -d "$sweep_classes" system/assistant/tests/claw-web/android/graphics/{Bitmap,BitmapFactory}.java \
+ system/assistant/tests/composer-delivery/org/agentos/assistant/ComposerAttachmentsSweepTest.java
 "$JDK/bin/java" -cp "$sweep_classes:$delivery_classes:$task_out/classes:$task_json:$ANDROID_JAR:$KOTLIN_LIB/kotlin-stdlib.jar" org.agentos.assistant.ComposerAttachmentsSweepTest

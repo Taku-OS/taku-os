@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# Explicit compatibility target for the recorded Pixel Proactivity 8 host. Build only.
+# Pixel target using the same mainline event bus and notification cards. Build only.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
@@ -9,10 +9,8 @@ source "$ROOT/scripts/android-env.sh"
 source "$APP/build-common.sh"
 OUT="$ROOT/out/shopping-observer-pixel-compat"
 python3 "$HERE/generate.py"
-find "$APP/core" "$APP/src" "$ROOT/system/proactivity/client/org" "$ROOT/system/proactivity/contract/org" \
- "$ROOT/system/tryon/common/org" "$ROOT/system/tryon/contract/org" \( -name '*.java' -o -name '*.kt' \) \
- ! -path '*/org/agentos/proactivity/api/ProactivityClient.java' ! -path '*/org/agentos/shopping/ReminderConnection.java' > "$OUT/sources.txt"
-find "$HERE/src" "$OUT/src" \( -name '*.java' -o -name '*.kt' \) >> "$OUT/sources.txt"
+find "$APP/core" "$APP/src" "$ROOT/system/tryon/common/org" "$ROOT/system/tryon/contract/org" \
+ \( -name '*.java' -o -name '*.kt' \) > "$OUT/sources.txt"
 build_observer_apk "$ROOT" "$OUT" "$OUT/AndroidManifest.xml"
 if [ -n "${TAKU_OBSERVER_KEYSTORE:-}" ]; then
   task_store_pass="${TAKU_OBSERVER_STORE_PASS:?Set TAKU_OBSERVER_STORE_PASS for the supplied development keystore}"

@@ -397,8 +397,10 @@ internal object ComposerState {
         return JSONArray().put(entry)
     }
 
-    fun move(prefs: SharedPreferences, expected: String, target: String): JSONObject = synchronized(monitor) {
-        val source = ""
+    /** Moves the whole draft of [source], a conversation without a thread, into the fresh thread [target]. */
+    @JvmOverloads
+    fun move(prefs: SharedPreferences, expected: String, target: String, source: String = ""): JSONObject = synchronized(monitor) {
+        if (!ComposerPreferences.isUnsent(source) || ComposerPreferences.isUnsent(target)) throw IOException("INVALID_ARGUMENT")
         checkRevision(prefs, source, expected)
         val current = ComposerPreferences.draft(prefs, target)
         if (current.revision.isNotEmpty() || current.text.isNotEmpty() || !current.bare ||
