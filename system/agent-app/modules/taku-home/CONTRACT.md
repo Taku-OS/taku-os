@@ -593,9 +593,12 @@ work in progress (owner's decision of 2026-12-22).
   script, the renderer sanitises it, and Home shows it. No parts, gate, repair or picture comparison. `feed/authors {"route":"parts"}`
   switches new cards to the route below and `{"route":"page"}` back. A stored card is edited in the format it has. The page
   reaches the phone through `taku.watch/read/open/ask/share`; Home accepts an effect only right after a touch it forwarded to
-  that card. `ask` and the Ask Taku actions share one path: while a card's question is being opened a second one is `BUSY`, and the
-  status capsule and `feed/get` `ask` (`{status:"opening"|"failed", reason}`) say what became of it. The consent sheet lists every
-  source a card waits for and grants them with one press, through `sources/consent` once per source, then restarts the card once.
+  that card. A page's `ask` and the `assistant` actions of web cards share one path: while a card's question is being opened a second
+  one is `BUSY`, and the status capsule and `feed/get` `ask` (`{status:"opening"|"failed", reason}`) say what became of it. Ask Taku
+  in the long-press menu and `feed/ask-taku` open the same draft without that guard and without that report. The consent sheet lists every
+  source a card waits for and grants them with one press, through `sources/consent` once per source, then restarts the card once,
+  300 ms after the last grant. Every other card that reads those sources does the same. Grants further apart than that, as from
+  separate shell commands of an agent, restart the cards each time.
   It opens by itself once for each version that was just asked for. Agents cannot press or fill in such a page yet (`NOT_AVAILABLE`), and `feed/write` does not accept one.
 - On `feat/decision-cards`, prepared parts are tried first: counter, timer, checklist, calculation, and readings and lists of
   the phone. `choice` picks them and `words` fills them in. A request they do not cover goes to the layout author. They have no

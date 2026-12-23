@@ -44,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.withPermit
 import org.agentos.agent.home.feed.CardDraft
 import org.agentos.agent.home.feed.CardSize
 import org.agentos.agent.home.feed.WebPreview
@@ -146,12 +145,11 @@ private const val PRESS_MS = 2_000L
 private const val SAVE_MS = 1_000L
 /** The consent sheet for everything a card waits for. No source has this name. */
 private const val ALL = "*"
-/** Not a limit a card should meet, the directory holds fewer: it stops a page that asks without end. The oldest gives way. */
+/** Not a limit a card should meet, the directory holds fewer: it stops a page that asks without end.
+ * A single reading that is done gives way first, then the oldest. */
 private const val SOURCES = 64
 /** Every open source holds a thread that waits for its next line, so they are not taken from those that all of Home works with. */
 private val streams = Dispatchers.IO.limitedParallelism(128)
-/** The assistant makes three single readings at once and refuses more, see GatewayAdmission. The others wait here. */
-private val readings = kotlinx.coroutines.sync.Semaphore(3)
 
 /** How long a page may take to connect the behavior a card already has. Measured mounts take under a second. */
 private const val CONNECT_MS = 5_000L
@@ -312,15 +310,22 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   private val labels = linkedMapOf<String,String>()
   private val grants = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
     override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
-      // The sheet restarts the card itself, once, after the last of its grants.
-      if (granting) return
       val source = uri?.lastPathSegment
       if (isAttachedToWindow && sources.keys().asSequence().any { sources.getJSONObject(it).optString("source") == source }) {
-        // Tear down the JS context, including values from one-shot reads and any buffered samples.
-        stop()
-        provenance = "正在核对授权…"
+        // Sources are often allowed one after another. The card starts again once, after the last.
+        removeCallbacks(restart)
+        postDelayed(restart,300)
       }
     }
+  }
+  private val restart = Runnable {
+    val open = sheet
+    val left = refused
+    // Tear down the JS context, including values from one-shot reads and any buffered samples.
+    stop()
+    // The sheet stays while it is still allowing and to say what it could not allow.
+    if (granting || left.isNotEmpty()) { refused = left; consent = open }
+    provenance = "正在核对授权…"
   }
   private val bounds = Rect()
   private var made = false
@@ -339,7 +344,9 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
       val resumed = findViewTreeLifecycleOwner()?.lifecycle?.currentState == Lifecycle.State.RESUMED
       val target = if (nativeOnly) this@WebCardView else surface
       val now = (nativeOnly || made) && resumed && windowVisibility == View.VISIBLE && target.getGlobalVisibleRect(bounds) &&
-        bounds.width() > target.width / 2 && bounds.height() > 20
+        bounds.width() > target.width / 2 && bounds.height() > 20 &&
+        // Home resumes a moment before the phone counts as unlocked. Until then no source may be read.
+        (visible || !context.getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked)
       if (!now) retryAt = 0L
       if (now != visible && (!now || SystemClock.elapsedRealtime() >= retryAt)) {
         visible = now
@@ -389,7 +396,8 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
         if (!store.knows(message.getString("source"))) return true
         val name = message.getString("name")
         if (sources.length() >= SOURCES && !sources.has(name)) {
-          val oldest = sources.keys().next()
+          val names = sources.keys().asSequence().toList()
+          val oldest = names.firstOrNull { sources.getJSONObject(it).optBoolean("snapshot") && following[it]?.isActive != true } ?: names.first()
           send(MESSAGE,JSONObject().put("event","observation").put("name",oldest).put("value",unavailable(sources.getJSONObject(oldest).getString("source"))))
           forget(oldest)
         }
@@ -644,12 +652,9 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
         asked.mapValues { (_,need) -> JSONObject().put("source",need.opt("source")).put("provider",need.opt("provider"))
           .put("args",need.opt("args")).put("reason","没有允许成功：${error.message ?: error.javaClass.simpleName}") }
       }
-      // The last notice of these grants arrives after its call has returned.
-      delay(300)
       post {
         granting = false
         if (!isAttachedToWindow) return@post
-        if (failed.size < asked.size) stop()
         refused = failed
         consent = if (failed.isEmpty()) null else ALL
       }
@@ -657,10 +662,12 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   }
 
   /** Opens the sheet by itself, for a card that was just asked for, once. */
-  private val offer = Runnable {
+  private val offer: Runnable = object : Runnable { override fun run() {
+    // Another card's sheet is open. This one comes after it.
+    if (controller.shaping.consenting.let { it != null && it != card.id }) { postDelayed(this,400); return }
     if (visible && consent == null && waiting.keys.any { ledger.optJSONObject(it)?.optString("status") == "needsConsent" } &&
       store.offersConsent(card.id,revision)) consent = ALL
-  }
+  } }
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
@@ -716,6 +723,7 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
     waiting = emptyMap()
     refused = emptyMap()
     removeCallbacks(offer)
+    removeCallbacks(restart)
     if (unsaved.length() > 0) {
       removeCallbacks(save)
       save.run()
@@ -881,7 +889,7 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
         val method = "sources/"+store.sourceMode(request)
         val spec = store.source(request.getString("source"))
         if (method == "sources/stream" && !request.has("hz")) request.put("hz",spec.getInt("defaultHz"))
-        val result = if (method == "sources/read") readings.withPermit { gateway.call(method,request) } else gateway.call(method,request)
+        val result = if (method == "sources/read") gateway.read(request) else gateway.call(method,request)
         if (!result.has("streamUri")) {
           withContext(Dispatchers.Main) { deliver(name,result) }
           break
@@ -932,7 +940,8 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
         }.isSuccess
         post {
           if (!isAttachedToWindow) return@post
-          if (ok) stop() else fail("无法更新授权")
+          // The notice of it restarts every card that reads this source, this one too.
+          if (!ok) fail("无法更新授权")
         }
       }
     }

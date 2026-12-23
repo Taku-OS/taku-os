@@ -1232,6 +1232,66 @@ class WebCardsTest {
     assertTrue(view.following.isEmpty())
   }
 
+  @Test fun aReadingThatIsDoneGivesWayBeforeAWatch() = runTest {
+    val (_,view) = watching(65,backgroundScope) { testScheduler.runCurrent() }
+    (1..64).forEach { view.watch(it,once = it == 5) }
+    soon("all read") { view.heard().size == 64 && view.following["s5"]?.isActive != true }
+    view.watch(65)
+    assertFalse("s5" in view.following)
+    assertEquals(64,view.following.size)
+    view.stop()
+  }
+
+  /** The sheet and an agent both allow sources one after another, and every card on screen hears of each. */
+  @Test fun grantsInARowRestartACardOnceAfterTheLast() = runTest {
+    val (_,view) = watching(3,backgroundScope) { testScheduler.runCurrent() }
+    fun wait(ms: Long) = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+    (1..3).forEach { view.watch(it) }
+    soon("open") { view.heard().size == 3 }
+    for (n in 1..3) {
+      RuntimeEnvironment.getApplication().contentResolver.notifyChange(android.net.Uri.parse("content://org.agentos.assistant.agent-gateway/sources/grants/s$n"),null)
+      wait(200)
+      assertEquals("still running after grant $n",3,view.following.size)
+    }
+    wait(150)
+    assertTrue(view.following.isEmpty())
+  }
+
+  @Test fun everyoneWhoReadsASourceOnceTakesTurns() {
+    Sources().also { org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("org.agentos.assistant.agent-gateway",it) }
+    val gateway = org.agentos.agent.home.assistant.AgentGateway(RuntimeEnvironment.getApplication().contentResolver)
+    val all = (1..12).map { n -> java.util.concurrent.CompletableFuture.supplyAsync { kotlinx.coroutines.runBlocking { gateway.read(JSONObject().put("source","s$n")) } } }
+    assertEquals(setOf("ok"),all.map { it.get().getString("status") }.toSet())
+  }
+
+  @Test fun aCardMayNeedAnyNumberOfSources() {
+    sources = JSONArray((1..9).map { JSONObject().put("id","s$it").put("provider","Android").put("modes",JSONArray(listOf("watch","read"))).put("examples",JSONArray("[{},{}]"))
+      .put("argsSchema",JSONObject().put("type","object").put("properties",JSONObject()).put("required",JSONArray()).put("additionalProperties",false)) })
+    val needs = JSONObject().also { all -> (1..9).forEach { all.put("n$it",JSONObject().put("source","s$it").put("args",JSONObject())) } }
+    web.call("feed/review",JSONObject().put("card",JSONObject(doc).put("needs",needs)))
+  }
+
+  @Test fun aPageThatIsReplacedHandsOverWhatItStoredLast() = runTest {
+    val model = Streaming(listOf(counter))
+    val author = pageAuthor(model,backgroundScope)
+    val id = author.request("计数器",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    fun revision() = web.get(id)!!.getString("revision")
+    val first = revision()
+    model.pieces = listOf(counter.replace("<b>","<b title=\"2\">"))
+    author.request("大一点",id,null)
+    testScheduler.runCurrent()
+    val second = revision()
+    assertNotEquals(first,second)
+    web.state(id,first,JSONObject().put("n","7"))
+    assertEquals("7",web.state(id,second).getJSONObject("values").getString("n"))
+    assertThrows("it reads nothing any more",FeedException::class.java) { web.state(id,first) }
+    model.pieces = listOf(counter.replace("<b>","<b title=\"3\">"))
+    author.request("再大一点",id,null)
+    testScheduler.runCurrent()
+    assertThrows("only the one just replaced",FeedException::class.java) { web.state(id,first,JSONObject().put("n","8")) }
+  }
+
   @Test fun aPageThatAsksWithoutEndIsToldWhatItLost() = runTest {
     val (_,view) = watching(65,backgroundScope) { testScheduler.runCurrent() }
     val told = mutableListOf<JSONObject>()
