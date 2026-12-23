@@ -9,6 +9,94 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SEPOLICY_DIR = ROOT / 'image/sepolicy'
+# Both SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS of image/core/taku-core.mk.
+POLICY_DIRS = (ROOT / 'image/home/sepolicy', SEPOLICY_DIR)
+# Unmodified AOSP macros (source.json pins the commit), in the order the platform build loads them.
+MACRO_FILES = [
+    ROOT / 'tests/fixtures/sepolicy-macros' / name for name in ('global_macros', 'neverallow_macros', 'te_macros')
+]
+BUILD_VARIANTS = ('user', 'userdebug')
+HARD_LINK_GRANTS = {'taku_data_file': {'taku_broker'}, 'taku_secret_file': set()}
+
+
+def policy_source():
+    return '\n'.join(path.read_text(encoding='utf-8') for root in POLICY_DIRS for path in sorted(root.glob('*.te')))
+
+
+def strip_comments(policy):
+    return re.sub(r'#[^\n]*', '', policy)
+
+
+def expand_policy(source, variant):
+    """Expand macros with m4, as the platform build does before it compiles the policy."""
+    flags = {
+        'target_build_variant': variant,
+        'target_full_treble': 'true',
+        'target_compatible_property': 'true',
+        'target_with_dexpreopt': 'true',
+    }
+    expanded = strip_comments(subprocess.run(
+        ['m4', *(f'-D{name}={value}' for name, value in flags.items()), *map(str, MACRO_FILES), '-'],
+        input=source, text=True, capture_output=True, check=True,
+    ).stdout)
+    # An unknown macro could hide a grant, so it must not pass as plain text.
+    unresolved = re.findall(r'\b\w+\s*\(|\b\w+_(?:perms|class_set)\b', expanded)
+    if unresolved:
+        raise ValueError(f'unresolved policy macros: {sorted(set(unresolved))}')
+    return expanded
+
+
+def read_set(tokens):
+    """Consume one policy set: a name, `*`, `~set`, or `{ ... -name }`."""
+    token = tokens.pop(0)
+    if token in ('~', '-'):
+        return token, read_set(tokens)
+    if token != '{':
+        return token
+    members = []
+    while tokens[0] != '}':
+        members.append(read_set(tokens))
+    tokens.pop(0)
+    return members
+
+
+def set_contains(policy_set, labels):
+    if isinstance(policy_set, str):
+        return policy_set == '*' or policy_set in labels
+    if isinstance(policy_set, tuple):
+        return not set_contains(policy_set[1], labels)
+    removed = [member[1] for member in policy_set if member[0] == '-']
+    included = [member for member in policy_set if member[0] != '-']
+    return any(set_contains(member, labels) for member in included) and not any(
+        set_contains(member, labels) for member in removed)
+
+
+def hard_link_grants(policy):
+    """Map each protected type to the sources of every allow rule that grants file:link on it."""
+    policy = strip_comments(policy)
+    # A rule may also reach a type through one of its attributes or aliases.
+    labels = {
+        name: {name}.union(*(
+            re.findall(r'\w+', names) for names in re.findall(rf'\b(?:type|typeattribute|typealias)\s+{name}\b([^;]*);', policy)
+        ))
+        for name in HARD_LINK_GRANTS
+    }
+    grants = {name: set() for name in HARD_LINK_GRANTS}
+    for rule in re.findall(r'\ballow\s([^;]*);', policy):
+        tokens = re.findall(r'[\w.$]+|\S', rule)
+        remaining = list(tokens)
+        read_set(remaining)
+        source = ' '.join(tokens[:len(tokens) - len(remaining)])
+        target = read_set(remaining)
+        separator = remaining.pop(0)
+        classes, permissions = read_set(remaining), read_set(remaining)
+        if separator != ':' or remaining:
+            raise ValueError(f'unsupported allow rule: {rule}')
+        if set_contains(classes, {'file'}) and set_contains(permissions, {'link'}):
+            for name in grants:
+                if set_contains(target, labels[name]):
+                    grants[name].add(source)
+    return grants
 
 
 class SepolicyContractTests(unittest.TestCase):
@@ -41,13 +129,50 @@ class SepolicyContractTests(unittest.TestCase):
 
     def test_only_broker_can_hard_link_runtime_data(self):
         """DSH publishes a new session log with link(2); create_file_perms does not include it."""
-        grants = []
-        for path in sorted(SEPOLICY_DIR.glob('*.te')):
-            rules = re.sub(r'#[^\n]*', '', path.read_text(encoding='utf-8'))
-            for rule in re.findall(r'\ballow\s[^;]*;', rules):
-                if re.search(r'\blink\b', rule.rsplit(':', 1)[1]):
-                    grants.append((path.name, ' '.join(rule.split())))
-        self.assertEqual(grants, [('taku_broker.te', 'allow taku_broker taku_data_file:file link;')])
+        source = policy_source()
+        # The unexpanded source names a literal grant even when m4 is missing or a macro is unknown.
+        self.assertEqual(hard_link_grants(source), HARD_LINK_GRANTS)
+        for variant in BUILD_VARIANTS:
+            with self.subTest(variant=variant):
+                self.assertEqual(hard_link_grants(expand_policy(source, variant)), HARD_LINK_GRANTS)
+
+    def test_hard_link_contract_ignores_unrelated_grants(self):
+        for extra in (
+            'type other_file, file_type; allow taku_agent_worker other_file:file link;',
+            "define(`allow_link_macro', `allow $1 $2:file link;') allow_link_macro(taku_magpie, other_file)",
+            'allow taku_magpie taku_secret_file:dir link;',
+            'allow taku_magpie { file_type -taku_data_file -taku_secret_file }:file link;',
+            'allow taku_magpie taku_secret_file:file ~{ link relabelto };',
+            'neverallow taku_magpie taku_secret_file:file link;',
+        ):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.expanded_grants(extra), HARD_LINK_GRANTS)
+
+    def test_hard_link_contract_catches_macro_and_indirect_grants(self):
+        link_macro = "define(`allow_link_macro', `allow $1 $2:file link;')\n"
+        perms_macro = "define(`publish_file_perms', `{ create_file_perms link }')\n"
+        for extra, name, source in (
+            (link_macro + 'allow_link_macro(taku_broker, taku_secret_file)', 'taku_secret_file', 'taku_broker'),
+            (link_macro + 'allow_link_macro(taku_magpie, taku_secret_file)', 'taku_secret_file', 'taku_magpie'),
+            (link_macro + 'allow_link_macro(shell, taku_data_file)', 'taku_data_file', 'shell'),
+            (perms_macro + 'allow taku_broker taku_secret_file:file publish_file_perms;', 'taku_secret_file', 'taku_broker'),
+            (perms_macro + 'allow taku_agent_worker taku_data_file:notdevfile_class_set publish_file_perms;',
+             'taku_data_file', 'taku_agent_worker'),
+            ("userdebug_or_eng(`allow shell taku_data_file:file link;')", 'taku_data_file', 'shell'),
+            ('allow { taku_broker shell } taku_data_file:file link;', 'taku_data_file', '{ taku_broker shell }'),
+            ('allow taku_magpie { file_type -taku_data_file }:file link;', 'taku_secret_file', 'taku_magpie'),
+            ('allow taku_magpie taku_secret_file:file ~{ relabelto };', 'taku_secret_file', 'taku_magpie'),
+            ('typeattribute taku_secret_file linkable; allow taku_magpie linkable:file link;', 'taku_secret_file', 'taku_magpie'),
+        ):
+            with self.subTest(extra=extra):
+                self.assertEqual(
+                    self.expanded_grants(extra), {**HARD_LINK_GRANTS, name: HARD_LINK_GRANTS[name] | {source}})
+        for unknown in ('undefined_link_macro(shell, taku_data_file)', 'allow shell taku_data_file:file undefined_file_perms;'):
+            with self.subTest(unknown=unknown), self.assertRaisesRegex(ValueError, 'unresolved policy macros'):
+                self.expanded_grants(unknown)
+
+    def expanded_grants(self, extra):
+        return hard_link_grants(expand_policy(policy_source() + '\n' + extra + '\n', 'userdebug'))
 
     def test_no_permissive_or_su_domains_in_sepolicy_or_init_rc(self):
         for path in sorted(SEPOLICY_DIR.glob('*.te')):

@@ -1,0 +1,11 @@
+{
+  "repository": "https://android.googlesource.com/platform/system/sepolicy",
+  "branch": "android17-release",
+  "commit": "e066568e98d86db31a9346d30977f3632fa7073c",
+  "files": {
+    "NOTICE": "NOTICE",
+    "global_macros": "public/global_macros",
+    "neverallow_macros": "public/neverallow_macros",
+    "te_macros": "public/te_macros"
+  }
+}
