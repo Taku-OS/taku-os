@@ -315,6 +315,8 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
         // Sources are often allowed one after another. The card starts again once, after the last.
         removeCallbacks(restart)
         postDelayed(restart,300)
+        // What it waits for is out of date until then. The page asks again, and that brings the sheet.
+        removeCallbacks(offer)
       }
     }
   }

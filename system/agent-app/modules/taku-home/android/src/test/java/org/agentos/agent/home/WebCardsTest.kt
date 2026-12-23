@@ -1199,10 +1199,15 @@ class WebCardsTest {
     sources = JSONArray((1..count).map { JSONObject().put("id","s$it").put("provider","Android").put("label","S$it").put("modes",JSONArray(listOf("watch","read"))) })
     val phone = Sources().also { org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("org.agentos.assistant.agent-gateway",it) }
     val view = mounted(scope,run).second
-    org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get().setContentView(view)
+    org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get().setContentView(view)
     return phone to view
   }
   private fun org.agentos.agent.home.ui.WebCardView.field(name: String) = javaClass.getDeclaredField(name).apply { isAccessible = true }
+  /** Lets a card start: Robolectric hides the window, and without the renderer only a card without a page starts. */
+  private fun org.agentos.agent.home.ui.WebCardView.show() {
+    rootView.parent.let { it.javaClass.getMethod("dispatchAppVisibility",Boolean::class.java).invoke(it,true) }
+    field("nativeOnly").set(this,true)
+  }
   private fun org.agentos.agent.home.ui.WebCardView.watch(n: Int, once: Boolean = false) =
     page(JSONObject().put("event","watch").put("name","s$n").put("source","s$n").put("args",JSONObject()).put("once",once))
   private fun org.agentos.agent.home.ui.WebCardView.heard(): Map<String,String> =
@@ -1259,6 +1264,51 @@ class WebCardsTest {
     }
     wait(150)
     assertTrue(view.following.isEmpty())
+  }
+
+  @Test fun aCardStartsOnlyUnlockedAndAgainAfterAGrantWithItsRefusals() = runTest {
+    val keyguard = org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication().getSystemService(android.app.KeyguardManager::class.java))
+    keyguard.setIsDeviceLocked(true)
+    val (_,view) = watching(1,backgroundScope) { testScheduler.runCurrent() }
+    fun wait(ms: Long) = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+    fun started() = view.field("started").getLong(view)
+    view.show()
+    wait(1000)
+    assertEquals("locked",0L,started())
+    keyguard.setIsDeviceLocked(false)
+    wait(300)
+    val first = started()
+    assertTrue("unlocked",first > 0)
+
+    view.watch(1)
+    soon("open") { view.heard().size == 1 }
+    val left = mapOf("s2" to JSONObject().put("source","s2").put("reason","no"))
+    @Suppress("UNCHECKED_CAST") val refused = view.field("refused\$delegate").get(view) as androidx.compose.runtime.MutableState<Map<String,JSONObject>>
+    refused.value = left
+    RuntimeEnvironment.getApplication().contentResolver.notifyChange(android.net.Uri.parse("content://org.agentos.assistant.agent-gateway/sources/grants/s1"),null)
+    wait(700)
+    assertTrue("runs again",started() > first)
+    assertEquals(left,refused.value)
+  }
+
+  @Test fun aGrantPutsOffTheSheetUntilTheCardHasAskedAgain() = runTest {
+    val (phone,view) = watching(1,backgroundScope) { testScheduler.runCurrent() }
+    phone.status = "needsConsent"
+    fun wait(ms: Long) = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+    fun sheet() = (view.field("sheet\$delegate").get(view) as androidx.compose.runtime.State<*>).value
+    fun ask() { view.watch(1); soon("refused") { view.heard().size == 1 } }
+    view.show()
+    wait(300)
+    ask()
+    repeat(3) {
+      RuntimeEnvironment.getApplication().contentResolver.notifyChange(android.net.Uri.parse("content://org.agentos.assistant.agent-gateway/sources/grants/s1"),null)
+      wait(200)
+      assertNull(sheet())
+    }
+    wait(300)
+    ask()
+    wait(450)
+    assertEquals("*",sheet())
   }
 
   @Test fun everyoneWhoReadsASourceOnceTakesTurns() {

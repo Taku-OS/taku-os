@@ -911,7 +911,7 @@ internal class WebCards(
     /** The format of a plain page: title, size, html, css and script as its author wrote them. What it stored is the state. */
     const val PAGE = "taku-page-1"
     const val APPS = "apps.installed"
-    /** A press answers in this time or says it could not. Nothing opens long after it. */
+    /** How long opening an app by its name waits for the list of apps. After it the press fails and nothing opens later. */
     private const val PRESS_WAIT_MS = 2_000L
     fun plain(doc: JSONObject) = doc.optString("format") == PAGE
     fun needsLogic(doc: JSONObject) = !plain(doc) && (!doc.isNull("script") && doc.optString("script").isNotBlank() || doc.getJSONObject("actions").let { actions ->
