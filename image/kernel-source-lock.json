@@ -1,7 +1,7 @@
 {
   "schema": "taku.kernel-source-lock/1",
-  "manifestCommit": "f23d585a01fed93f9bfea5f95a0135cb88f42fbf",
-  "kernelManifestSha256": "ae9075d74e972e0c4aeb7f72ce46a5df405457edd65b76eff31ffd5c1bd27f99",
+  "manifestCommit": "136dceb3137503e6169acdca8625f2910a68a826",
+  "kernelManifestSha256": "4d7736a7cfc6ea4d9d247cc838b21460b10c26a303c79a31a2ec6917129aa8a3",
   "device": "caimito / tokay",
   "kernelVersion": "6.1",
   "branch": "lineage-24.0",
@@ -16,16 +16,16 @@
     {
       "name": "kernel/build",
       "path": "build/kernel",
-      "revision": "120ee136dc3b65275b400d51f7292163bb4cb3cd",
+      "revision": "8d85f3153a14cf38afdec1fc6346eb3dc0a34aea",
       "remote": "aosp",
       "upstream": "refs/heads/main-kernel-build-2023"
     },
     {
       "name": "kernel/common",
       "path": "common/gki",
-      "revision": "b3d4cdadf33987734d971192fa729768e3a0501d",
+      "revision": "2728c769a566e796c292c20ed761fd168cc176dc",
       "remote": "aosp",
-      "upstream": "refs/tags/android14-6.1-2025-12_r30"
+      "upstream": "refs/tags/android14-6.1-2026-03_r26"
     },
     {
       "name": "platform/external/bazel-skylib",
@@ -114,41 +114,41 @@
     {
       "name": "LineageOS/android_kernel_google_gs-6.1_manifest",
       "path": "manifest",
-      "revision": "f23d585a01fed93f9bfea5f95a0135cb88f42fbf",
+      "revision": "136dceb3137503e6169acdca8625f2910a68a826",
       "remote": "github",
       "upstream": "refs/heads/lineage-24.0"
     },
     {
       "name": "LineageOS/android_kernel_google_gs-6.1_devices",
       "path": "private/devices",
-      "revision": "e4f297e053c1b4bbf78e4127a8763157d04e4886",
+      "revision": "ba698eb0f2346c989675398171b045d486534f60",
       "remote": "github",
       "upstream": "refs/heads/lineage-24.0"
     },
     {
       "name": "LineageOS/android_kernel_google_gs-6.1_google-modules",
       "path": "private/google-modules",
-      "revision": "3c852dc8f07d632e80d31cf47bacc9820cae064b",
+      "revision": "25a95e4a29816368c4877c42d7c6865a75236164",
       "remote": "github",
       "upstream": "refs/heads/lineage-24.0"
     }
   ],
-  "resolvedOn": "2026-10-20",
+  "resolvedOn": "2026-12-23",
   "source": "anonymous public upstream refs resolved to commits; no credentials",
   "upstreamManifest": {
-    "url": "https://raw.githubusercontent.com/LineageOS/android_kernel_google_gs-6.1_manifest/f23d585a01fed93f9bfea5f95a0135cb88f42fbf/default.xml",
-    "sha256": "478cd6fdb8a5f2a1205eb9bf95e8e2dd9a31d4f2e62a4a71087d3141877dc612",
-    "revision": "f23d585a01fed93f9bfea5f95a0135cb88f42fbf"
+    "url": "https://raw.githubusercontent.com/LineageOS/android_kernel_google_gs-6.1_manifest/136dceb3137503e6169acdca8625f2910a68a826/default.xml",
+    "sha256": "6041d941d853a32d7b8b9beb9c4afc115a4430434d3ee6f6478c5c58969f2a11",
+    "revision": "136dceb3137503e6169acdca8625f2910a68a826"
   },
   "build": {
     "entrypoint": "./build_caimito.sh",
     "distribution": "out/caimito/dist",
     "gkiSourcePath": "common/gki",
-    "gkiSourceTag": "android14-6.1-2025-12_r30",
+    "gkiSourceTag": "android14-6.1-2026-03_r26",
     "mode": "source-built device modules against upstream fixed signed GKI; prebuilt FIPS module"
   },
   "prebuiltInputs": {
-    "signedGkiBuild": "16160610",
+    "signedGkiBuild": "16965227",
     "signedGkiTargets": [
       "kernel_aarch64",
       "kernel_aarch64_16k"
@@ -158,11 +158,11 @@
     "source": "declared by pinned upstream device.bazelrc and root.WORKSPACE",
     "declarations": [
       {
-        "url": "https://raw.githubusercontent.com/LineageOS/android_kernel_google_gs-6.1_devices/e4f297e053c1b4bbf78e4127a8763157d04e4886/google/common/device.bazelrc",
-        "sha256": "d3bfbf6770e11480bb8b1af6146ccdadda79b98806d44966dabf6941a6bd8213"
+        "url": "https://raw.githubusercontent.com/LineageOS/android_kernel_google_gs-6.1_devices/ba698eb0f2346c989675398171b045d486534f60/google/common/device.bazelrc",
+        "sha256": "1d421a0ba543f3203324528816c1fac9a49c34c342ec8880c5f3b861c18773fa"
       },
       {
-        "url": "https://raw.githubusercontent.com/LineageOS/android_kernel_google_gs-6.1_devices/e4f297e053c1b4bbf78e4127a8763157d04e4886/google/common/workspace/root.WORKSPACE",
+        "url": "https://raw.githubusercontent.com/LineageOS/android_kernel_google_gs-6.1_devices/ba698eb0f2346c989675398171b045d486534f60/google/common/workspace/root.WORKSPACE",
         "sha256": "0af5374e19cd1d522caa1fb2b054ca8417cfa0bd0624ff9d5dcdcf059c11ebad"
       }
     ],

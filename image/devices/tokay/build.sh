@@ -166,7 +166,8 @@ python3 /taku/image/prepare-reference-cache.py --source-root /src --reference-ro
 timing sync
 phase source-sync
 # Let all in-flight checkouts finish on an error; fail-fast can leave Git locks.
-repo sync --detach -c -j4 --optimized-fetch --no-clone-bundle
+# --force-sync allows pinned manifest updates to switch upstream remotes (e.g. AOSP to LineageOS forks).
+repo sync --detach --force-sync -c -j4 --optimized-fetch --no-clone-bundle
 repo manifest -r -o /results/resolved-manifest.xml
 
 timing kernel

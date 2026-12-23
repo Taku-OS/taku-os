@@ -1,10 +1,9 @@
 diff --git a/services/core/java/com/android/server/audio/AudioService.java b/services/core/java/com/android/server/audio/AudioService.java
-index 7f9555c7..d77f8ca4 100644
 --- a/services/core/java/com/android/server/audio/AudioService.java
 +++ b/services/core/java/com/android/server/audio/AudioService.java
-@@ -12808,6 +12808,14 @@ public class AudioService extends IAudioService.Stub
+@@ -12810,6 +12810,14 @@ public class AudioService extends IAudioService.Stub
                  || isCallerTelecom(Binder.getCallingUid(), callingPackageName);
-
+ 
          mmi.record();
 +        // Let a silent media player advance without taking focus from audible apps.
 +        if (focusEnvToken == null && !isForCall && pcb == null
