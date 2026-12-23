@@ -77,6 +77,8 @@ public final class NativeTurnSkillsTest {
             if (!body.isFile()) continue;
             rows.put(AgentSkills.metadata(body).put("path", body.getPath()).put("enabled", true));
         }
+        File own = new File(home, "my-note/SKILL.md"); // The user's own skill, installed as plain files.
+        if (own.isFile()) rows.put(AgentSkills.metadata(own).put("path", own.getPath()).put("enabled", true));
         return rows;
     }
     private static final class Rig implements AutoCloseable {
@@ -111,7 +113,7 @@ public final class NativeTurnSkillsTest {
                 row.put("bodySha256", HarnessStore.hash(TaskBroker.read(new File(row.getString("path")))));
             }
             field(AgentSkills.class, "discovered", old);
-            field(AgentSkills.class, "discoveredReferences", Map.of());
+            field(AgentSkills.class, "discoveredFiles", Map.of());
             if (existingBase) HarnessContext.started(thread, HarnessContext.seed());
             bundle(V1, newBuiltin);
             server = new CodexAppServer(root, event -> {
@@ -446,6 +448,40 @@ public final class NativeTurnSkillsTest {
                     "already-running session keeps its confirmed context snapshot");
         }
     }
+    /** The skills the next new conversation is told about, from the background it started with. */
+    private static JSONArray newConversation(Rig rig) throws Exception {
+        CodexAppServer.control(rig.root, new JSONObject().put("method", "thread/start"));
+        JSONObject response = new JSONObject(TaskBroker.read(new File(rig.root, "response.json")));
+        check(response.getBoolean("ok"), "new conversation opens: " + response);
+        JSONArray modules = HarnessContext.read(response.getJSONObject("result").getJSONObject("thread").getString("id")).getJSONArray("modules");
+        return modules.getJSONObject(modules.length() - 1).getJSONObject("data").getJSONArray("skills");
+    }
+    private static boolean lists(JSONArray skills, String name) {
+        for (int i = 0; i < skills.length(); i++) if (skills.getJSONObject(i).getString("name").equals(name)) return true;
+        return false;
+    }
+    /** Whatever changed since the last conversation, the very next one sees it. */
+    private static void newConversationSeesChanges() throws Exception {
+        try (Rig rig = new Rig(false, "")) {
+            File note = new File(rig.home, "my-note/SKILL.md");
+            String text = "---\nname: my-note\ndescription: First.\n---\n";
+            check(!lists(newConversation(rig), "my-note"), "no skill yet");
+            newConversation(rig);
+            check(!rig.requests("skills/list").get(1).getJSONObject("params").getBoolean("forceReload"), "nothing changed, nothing rescanned");
+            TaskBroker.write(note, text);
+            check(find(newConversation(rig), "my-note").getString("description").equals("First."), "added skill");
+            TaskBroker.write(note, text.replace("First.", "Second."));
+            JSONObject edited = find(newConversation(rig), "my-note");
+            check(edited.getString("description").equals("Second.")
+                    && edited.getString("bodySha256").equals(HarnessStore.hash(TaskBroker.read(note))), "edited skill");
+            Files.delete(note.toPath());
+            check(!lists(newConversation(rig), "my-note"), "removed skill");
+            rig.bundle(V3);
+            check(find(newConversation(rig)).getString("bodySha256").equals(HarnessStore.hash(V3)), "updated assistant APK");
+            SkillUninstall.deleteTree(rig.body.getParentFile().toPath());
+            check(find(newConversation(rig)).getString("bodySha256").equals(HarnessStore.hash(V3)), "deleted built-in skill is back");
+        }
+    }
     private static void legacyEntrypoints() throws Exception {
         try (Rig rig = new Rig(false, "")) {
             CodexAppServer.control(rig.root, new JSONObject().put("method", "thread/start"));
@@ -698,6 +734,7 @@ public final class NativeTurnSkillsTest {
             migrateReceipts();
             immediateMemory();
             concurrentPreparation();
+            newConversationSeesChanges();
             legacyEntrypoints();
             try (Rig rig = new Rig(false, "")) {
                 File dir = rig.root;

@@ -128,8 +128,9 @@ final class HarnessCatalog {
     }
 }
 final class HarnessEnvironment {
+    static JSONObject device() { return new JSONObject().put("os", new JSONObject()).put("capabilities", new JSONObject()); }
     static JSONObject collect(JSONObject request) {
-        return new JSONObject().put("os", new JSONObject()).put("capabilities", new JSONObject())
+        return device()
                 .put("current", new JSONObject().put("backgroundDisplayId", request.optString("displayId")));
     }
 }

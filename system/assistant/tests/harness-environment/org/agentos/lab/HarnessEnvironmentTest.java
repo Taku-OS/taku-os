@@ -17,6 +17,10 @@ public final class HarnessEnvironmentTest {
         File dir = Files.createTempDirectory("harness-environment").toFile();
         File enforce = new File(dir, "enforce");
         HarnessEnvironment.enforceFile = enforce;
+        File compiler = new File(dir, "toolchain/ecj.jar");
+        compiler.getParentFile().mkdir();
+        Files.write(compiler.toPath(), new byte[]{1});
+        HarnessEnvironment.toolchain = compiler.getParentFile();
         TaskBroker.properties.put("ro.build.version.release", "17");
         TaskBroker.properties.put("ro.product.model", "Pixel 9");
         TaskBroker.properties.put("ro.lineage.version", "24.0");
@@ -33,9 +37,26 @@ public final class HarnessEnvironmentTest {
         JSONObject request = new JSONObject().put("omitAppCatalog", true);
         check(HarnessEnvironment.collect(request).getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"),
                 "Permissive development image passes the actual builder preflight");
+        TaskBroker.commands.clear();
+        JSONObject again = HarnessEnvironment.device();
+        check(TaskBroker.commands.isEmpty(), "Nothing changed, so a new conversation runs no process");
+        check(again.toString().equals(new JSONObject().put("os", ok.getJSONObject("os"))
+                .put("capabilities", again.getJSONObject("capabilities")).toString()), "Remembered facts are the observed ones");
         TaskBroker.compilerStatus = null;
+        var modified = Files.getLastModifiedTime(compiler.toPath());
+        Thread.sleep(20);
+        Files.write(compiler.toPath(), new byte[]{2});
+        Files.setLastModifiedTime(compiler.toPath(), modified);
         check(!HarnessEnvironment.collect(request).getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"),
-                "Failed preflight disables native routing");
+                "A changed tool is checked again, and a failed preflight disables native routing");
+        TaskBroker.compilerStatus = "APP_KIT_STATUS=ready";
+        check(HarnessEnvironment.device().getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"),
+                "A failure is not remembered");
+        Files.delete(compiler.toPath());
+        compiler.getParentFile().delete();
+        check(!HarnessEnvironment.device().getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"),
+                "A removed toolchain is not prepared");
+        HarnessEnvironment.fixed.clear(); // As after a restart.
 
         // Enforcing device regression: selinuxfs unreadable and Lineage/attestation props denied.
         enforce.delete();

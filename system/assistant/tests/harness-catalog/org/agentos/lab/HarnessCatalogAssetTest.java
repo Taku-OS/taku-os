@@ -1,5 +1,6 @@
 package org.agentos.lab;
 
+import android.app.ActivityThread;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -26,7 +27,7 @@ public final class HarnessCatalogAssetTest {
 
         Path apk = Files.createTempFile("harness-catalog-", ".apk");
         try {
-            TaskBroker.apk = apk.toString();
+            ActivityThread.apk = apk.toString();
             try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(apk))) {
                 for (Path file : files) entry(out, assetPath(skills, file), Files.readAllBytes(file));
                 entry(out, "assets/skills/boundary/SKILL.md", new byte[SKILL_LIMIT]);
@@ -56,6 +57,8 @@ public final class HarnessCatalogAssetTest {
             reject(cabinet);
             reject("assets/skills/other/scripts/game/shell.html");
 
+            updatedApk(apk);
+
             // The main reply suite also supplies its generated contract. The skill gate needs only a JDK.
             if (args.length == 2) {
                 byte[] contract = Files.readAllBytes(Path.of(args[1]));
@@ -68,6 +71,32 @@ public final class HarnessCatalogAssetTest {
             }
         } finally {
             Files.deleteIfExists(apk);
+        }
+    }
+
+    /** An app update moves the APK. Both the contract and the assets then come from the new one. */
+    private static void updatedApk(Path first) throws Exception {
+        Path second = Files.createTempFile("harness-catalog-", ".apk");
+        try {
+            for (Path apk : List.of(first, second)) {
+                String version = apk.equals(first) ? "one" : "two";
+                try (ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(apk))) {
+                    entry(out, CONTRACT, new JSONObject().put("schema", "taku.reply-contract/1").put("protocol", "taku.reply/1")
+                            .put("contractHash", "fixture").put("components", new JSONObject()).put("actions", new JSONObject())
+                            .put("prompt", version).put("layoutGuide", version).toString().getBytes(StandardCharsets.UTF_8));
+                    entry(out, "version", version.getBytes(StandardCharsets.UTF_8));
+                }
+                ActivityThread.apk = apk.toString();
+                if (!HarnessCatalog.asset("version").equals(version)
+                        || !HarnessCatalog.replyContract().getString("prompt").equals(version))
+                    throw new AssertionError("Stale assistant APK after an update");
+                if (HarnessCatalog.replyContract() != HarnessCatalog.replyContract())
+                    throw new AssertionError("An unchanged APK parses its contract once");
+            }
+            System.out.println("PASS: an updated assistant APK is used at once");
+        } finally {
+            ActivityThread.apk = first.toString();
+            Files.deleteIfExists(second);
         }
     }
 
@@ -91,6 +120,5 @@ public final class HarnessCatalogAssetTest {
     }
 }
 
-final class TaskBroker {static String apk;static String command(String... args){return "package:"+apk;}}
-final class MainReplyStream {static String manifestHash(JSONObject value){throw new UnsupportedOperationException();}}
+final class MainReplyStream {static String manifestHash(JSONObject value){return "fixture";}}
 final class HarnessStore {static String hash(String value){throw new UnsupportedOperationException();}static String canonical(JSONObject value){throw new UnsupportedOperationException();}}

@@ -12,7 +12,7 @@ final class AgentSkills {
             "taku-open-access","taku-google-maps","taku-reddit","taku-plugin-creator","taku-figma-motion","taku-libtv","taku-capcut-editing","taku-higgsfield",
             "taku-music-widgets","taku-calendar","taku-tiktok","taku-hyper3d","taku-figurine-3d","taku-3d-printer","taku-sticker-claw", "taku-venmo", "taku-spotify", "taku-slack", "taku-gmail", "taku-instagram");
     private static JSONArray discovered=new JSONArray();
-    private static Map<String,String> discoveredReferences=Map.of();
+    private static Map<String,String> discoveredFiles=Map.of();
     static File staging() throws Exception {
         File parent=new File(HOME.getParentFile(),"taku-skill-staging");parent.mkdirs();
         android.system.Os.chmod(parent.getPath(),0700);
@@ -147,25 +147,24 @@ final class AgentSkills {
                 .put("repo","assistant-apk").put("commit","builtin-1").put("bodySha256",HarnessStore.hash(text)));
         if(!receipt.exists()||!desired.equals(TaskBroker.read(receipt)))TaskBroker.write(receipt,desired);
     }
-    private static boolean builtinChanged(Map<String,String> references) throws Exception {
-        if(!references.equals(discoveredReferences))return true;
-        Map<String,String> cached=new HashMap<>();
-        for(int i=0;i<discovered.length();i++) {
-            JSONObject row=discovered.getJSONObject(i);
-            cached.put(row.optString("path"),row.optString("bodySha256"));
+    /** Instructions of every installed or last listed skill, and the open-access references, as they are on disk now. */
+    private static Map<String,String> files() throws Exception {
+        Map<String,String> files=BuiltinSkillUpdate.references(new File(HOME,BuiltinSkillUpdate.NAME));
+        Set<String> paths=new HashSet<>();
+        File[] installed=HOME.listFiles();
+        if(installed!=null)for(File directory:installed)paths.add(new File(directory,"SKILL.md").getPath());
+        for(int i=0;i<discovered.length();i++)paths.add(discovered.getJSONObject(i).optString("path"));
+        for(String path:paths) {
+            File file=new File(path);
+            if(file.isFile()&&file.canRead())files.put(path,HarnessStore.hash(file));
         }
-        for(String name:BUILTINS) {
-            File builtin=new File(HOME,name+"/SKILL.md");
-            String digest=builtin.isFile()&&builtin.getCanonicalPath().equals(builtin.getAbsolutePath())
-                    ?HarnessStore.hash(TaskBroker.read(builtin)):"";
-            if(!digest.equals(cached.getOrDefault(builtin.getPath(),"")))return true;
-        }
-        return false;
+        return files;
     }
     static JSONArray refresh(CodexAppServer server,boolean force) throws Exception {
         ensureBuiltin();
-        Map<String,String> references=BuiltinSkillUpdate.references(new File(HOME,BuiltinSkillUpdate.NAME));
-        JSONObject response=server.call("skills/list",new JSONObject().put("cwds",new JSONArray().put("/data/local/agentos/work")).put("forceReload",force||builtinChanged(references)));
+        // The runtime keeps its own catalog; have it look again whenever a skill was added, edited or removed.
+        Map<String,String> files=files();
+        JSONObject response=server.call("skills/list",new JSONObject().put("cwds",new JSONArray().put("/data/local/agentos/work")).put("forceReload",force||!files.equals(discoveredFiles)));
         JSONArray all=response.getJSONArray("data"),result=new JSONArray();
         for(int i=0;i<all.length();i++) {
             JSONArray skills=all.getJSONObject(i).optJSONArray("skills");if(skills==null)continue;
@@ -195,7 +194,7 @@ final class AgentSkills {
         }
         List<JSONObject> ordered=new ArrayList<>();for(int i=0;i<result.length();i++)ordered.add(result.getJSONObject(i));
         ordered.sort(Comparator.comparing(row->row.optString("path")));result=new JSONArray();for(JSONObject row:ordered)result.put(row);
-        discovered=result;discoveredReferences=references;return result;
+        discovered=result;discoveredFiles=files;return result;
     }
     static JSONArray manifest() throws Exception {
         JSONArray output=new JSONArray();

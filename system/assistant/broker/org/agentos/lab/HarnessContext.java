@@ -59,8 +59,7 @@ final class HarnessContext {
         return state;
     }
     static JSONObject seed() throws Exception {
-        JSONArray modules=HarnessCatalog.modules();JSONObject observed=HarnessEnvironment.collect(new JSONObject().put("omitAppCatalog",true));
-        JSONObject data=new JSONObject().put("os",observed.getJSONObject("os")).put("capabilities",observed.getJSONObject("capabilities"));
+        JSONArray modules=HarnessCatalog.modules();JSONObject data=HarnessEnvironment.device();
         JSONObject environment=new JSONObject().put("id","os-environment").put("title","OS and runtime environment").put("version","observed-1")
                 .put("placement","session-developer").put("source","public-device-probes").put("content","Environment observed when this session started; subsequent environment updates take precedence.").put("data",data);
         environment.put("hash",HarnessStore.hash(HarnessStore.canonical(environment)));modules.put(environment);

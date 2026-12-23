@@ -4,9 +4,14 @@ import org.json.*;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.DateTimeException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 /**
  * Explicit public environment facts only; no serial numbers, auth files, config or home scans.
@@ -16,8 +21,19 @@ import java.time.DateTimeException;
 final class HarnessEnvironment {
     /** Read in process; forking getenforce costs a process and is denied by policy on some builds. */
     static File enforceFile=new File("/sys/fs/selinux/enforce");
+    static File toolchain=new File("/data/local/agentos/toolchain");
+    /** Answers that hold until the next boot (ro.*); a failed read is asked again. */
+    static final Map<String,String> fixed=new ConcurrentHashMap<>();
+    /** The toolchain files the last successful preflight verified. */
+    static volatile String verifiedToolchain;
     private static String property(String key) throws InterruptedException {
-        try { return TaskBroker.command("/system/bin/getprop",key).trim(); }
+        String known=fixed.get(key);
+        if(known!=null)return known;
+        try {
+            String value=TaskBroker.command("/system/bin/getprop",key).trim();
+            if(key.startsWith("ro."))fixed.put(key,value);
+            return value;
+        }
         catch(InterruptedException cancelled){Thread.currentThread().interrupt();throw cancelled;}
         catch(Exception unavailable){ return ""; }
     }
@@ -27,10 +43,26 @@ final class HarnessEnvironment {
             return "1".equals(value)?"Enforcing":"0".equals(value)?"Permissive":"unknown";
         } catch(Exception unavailable) { return "unknown"; }
     }
+    /** Every toolchain file by path, size and change time, which a write cannot set back. */
+    private static String toolchainFiles() throws Exception {
+        StringBuilder files=new StringBuilder();
+        try(Stream<Path> paths=Files.walk(toolchain.toPath().toRealPath())) {
+            for(Path path:(Iterable<Path>)paths.sorted()::iterator) {
+                Map<String,Object> state=Files.readAttributes(path,"unix:size,ctime",LinkOption.NOFOLLOW_LINKS);
+                files.append(path).append(' ').append(state.get("size")).append(' ').append(state.get("ctime")).append('\n');
+            }
+        }
+        return files.toString();
+    }
+    /** The preflight hashes the whole toolchain and starts a VM, so a success stands until a file changes. */
     private static boolean nativeCompilerPrepared() throws InterruptedException {
         try {
+            String files=toolchainFiles();
+            if(files.equals(verifiedToolchain))return true;
             String status = TaskBroker.command("/system/bin/sh", "/system_ext/etc/taku/app-kit/build-native.sh", "--check-env");
-            return status.trim().endsWith("APP_KIT_STATUS=ready");
+            boolean ready=status.trim().endsWith("APP_KIT_STATUS=ready");
+            verifiedToolchain=ready?files:null;
+            return ready;
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
             throw cancelled;
@@ -43,7 +75,8 @@ final class HarnessEnvironment {
         if(!id.isEmpty())try { return ZoneId.of(id); } catch(DateTimeException invalid) { /* Use Android's default below. */ }
         return ZoneId.systemDefault();
     }
-    static JSONObject collect(JSONObject request) throws Exception {
+    /** The device itself, without anything about the current moment. */
+    static JSONObject device() throws Exception {
         String lineage=property("ro.lineage.version");
         JSONObject os=new JSONObject().put("family","Android").put("distribution",lineage.isEmpty()?"AOSP":"LineageOS")
                 .put("release",property("ro.build.version.release")).put("api",property("ro.build.version.sdk"))
@@ -57,13 +90,16 @@ final class HarnessEnvironment {
                 .put("nativeCompilerPrepared",nativeCompilerPrepared())
                 .put("lightAppKitPrepared",new File("/data/local/agentos/light-app-lab/free-app-kit/runtime/esbuild").canExecute())
                 .put("productionIsolationVerified",false);
+        return new JSONObject().put("os",os).put("capabilities",capabilities);
+    }
+    static JSONObject collect(JSONObject request) throws Exception {
         JSONObject current=HarnessTime.current(Instant.now(),deviceTimeZone(),request.optLong("createdAt",0))
                 .put("backgroundDisplayId",request.optString("displayId"))
                 .put("foreground",request.optString("foreground"))
                 .put("includeScreenshot",!request.has("conversationId")||request.optBoolean("includeScreenshot",false))
                 .put("responseStyle",request.optString("responseStyle","concise"))
                 .put("outputMode",request.has("conversationId")?"conversation":"task-schema");
-        JSONObject result=new JSONObject().put("os",os).put("capabilities",capabilities).put("current",current);
+        JSONObject result=device().put("current",current);
         if(!request.optBoolean("omitAppCatalog")){
             try{result.put("apps",PhoneAppCatalog.summary().put("available",true));}
             catch(InterruptedException cancelled){Thread.currentThread().interrupt();throw cancelled;}
