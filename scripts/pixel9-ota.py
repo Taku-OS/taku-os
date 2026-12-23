@@ -381,6 +381,8 @@ def main():
     plan_command = commands.add_parser("plan", help="Validate two exported full-image baselines; no device operations")
     plan_command.add_argument("--from-baseline", type=pathlib.Path, required=True)
     plan_command.add_argument("--to-baseline", type=pathlib.Path, required=True)
+    plan_command.add_argument("--allow-baseline-upgrade", action="store_true",
+                              help="Allow source/kernel lock changes across baselines (e.g. CP2A -> CP3A) with strict ARB monotonicity checks")
     plan_command.add_argument("--output", type=pathlib.Path, required=True)
     baseline_command=commands.add_parser("bind-baseline",help="Seal one verified export for initial USB installation")
     baseline_command.add_argument("--baseline",type=pathlib.Path,required=True)
@@ -453,7 +455,11 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "plan":
-            plan = create_plan(load_baseline(args.from_baseline), load_baseline(args.to_baseline))
+            plan = create_plan(
+                load_baseline(args.from_baseline),
+                load_baseline(args.to_baseline),
+                allow_baseline_upgrade=args.allow_baseline_upgrade,
+            )
             result = write_json(args.output, plan)
         elif args.action=="bind-baseline":
             result=write_json(args.output,create_baseline_binding(load_baseline(args.baseline)))

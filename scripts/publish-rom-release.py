@@ -55,11 +55,12 @@ FULL_FILENAME_RE = re.compile(
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
-PARTIAL_AB_PARTITIONS = frozenset({
+LEGACY_PARTIAL_AB_PARTITIONS = frozenset({
     "boot", "dtbo", "init_boot", "product", "system", "system_dlkm",
     "system_ext", "vbmeta", "vbmeta_system", "vbmeta_vendor", "vendor",
     "vendor_boot", "vendor_dlkm", "vendor_kernel_boot",
 })
+PARTIAL_AB_PARTITIONS = LEGACY_PARTIAL_AB_PARTITIONS | frozenset({"pvmfw"})
 FULL_TOKAY_AB_PARTITIONS = frozenset(
     "abl bl1 bl2 bl31 boot dtbo gcf gsa gsa_bl1 init_boot ldfw modem pbl "
     "product pvmfw system system_dlkm system_ext tzsw vbmeta vbmeta_system "
@@ -678,6 +679,150 @@ def discover_canary_candidates(
     return [discovered[k] for k in sorted(discovered)]
 
 
+def validate_iso_security_patch(value: object, label: str) -> str:
+    require(
+        isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) is not None,
+        f"Missing or invalid {label}: {value!r}",
+    )
+    assert isinstance(value, str)
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError as error:
+        raise ReleasePublishError(f"Invalid calendar date for {label}: {value!r}") from error
+    return value
+
+
+def _validate_rollback_indices(raw_map: object, label: str) -> dict[str, int]:
+    require(isinstance(raw_map, dict) and len(raw_map) > 0, f"Missing or empty {label}")
+    assert isinstance(raw_map, dict)
+    cleaned: dict[str, int] = {}
+    for name, rollback in raw_map.items():
+        require(isinstance(name, str) and bool(name), f"Invalid AVB partition name in {label}: {name!r}")
+        require(
+            type(rollback) is int and rollback >= 0,
+            f"Invalid AVB rollbackIndex in {label}[{name}]: {rollback!r}",
+        )
+        cleaned[name] = rollback
+    return dict(sorted(cleaned.items()))
+
+
+def load_release_signing_arb(path: Path) -> dict[str, object]:
+    require(path.is_file(), f"release-signing.json not found: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ReleasePublishError(f"Invalid release-signing.json: {error}") from error
+    require(isinstance(data, dict), "release-signing.json must be a JSON object")
+
+    nodes_map: dict[str, int] | None = None
+    explicit_map: dict[str, int] | None = None
+    avb = data.get("avb")
+    if avb is not None:
+        require(isinstance(avb, dict) and isinstance(avb.get("nodes"), list) and len(avb["nodes"]) > 0,
+                "release-signing.json has invalid avb.nodes")
+        raw_nodes: dict[str, object] = {}
+        for node in avb["nodes"]:
+            require(isinstance(node, dict), "release-signing.json has malformed AVB node")
+            part = node.get("partition")
+            require(isinstance(part, str) and bool(part) and part not in raw_nodes,
+                    f"release-signing.json has invalid or duplicate AVB partition: {part!r}")
+            raw_nodes[part] = node.get("rollbackIndex")
+        nodes_map = _validate_rollback_indices(raw_nodes, "release-signing.json avb.nodes")
+    if data.get("avbRollbackIndices") is not None:
+        explicit_map = _validate_rollback_indices(data["avbRollbackIndices"], "release-signing.json avbRollbackIndices")
+    if nodes_map is not None and explicit_map is not None:
+        require(nodes_map == explicit_map, "release-signing.json avbRollbackIndices disagrees with avb.nodes")
+
+    platform_spl = data.get("platformSecurityPatch")
+    if platform_spl is not None:
+        platform_spl = validate_iso_security_patch(platform_spl, "release-signing.json platformSecurityPatch")
+    vendor_spl = data.get("vendorSecurityPatch")
+    if vendor_spl is not None:
+        vendor_spl = validate_iso_security_patch(vendor_spl, "release-signing.json vendorSecurityPatch")
+    bootloader = data.get("bootloaderVersion")
+    if bootloader is not None:
+        require(isinstance(bootloader, str) and bootloader.strip(), "Invalid release-signing.json bootloaderVersion")
+        bootloader = bootloader.strip()
+
+    return {
+        "platformSecurityPatch": platform_spl,
+        "vendorSecurityPatch": vendor_spl,
+        "avbRollbackIndices": nodes_map if nodes_map is not None else explicit_map,
+        "minBootloaderVersion": bootloader,
+    }
+
+
+def verify_arb_manifest_complete(manifest: dict[str, object], label: str = "release manifest") -> dict[str, object]:
+    arb = manifest.get("arb")
+    require(isinstance(arb, dict), f"{label} is missing structured arb block")
+    assert isinstance(arb, dict)
+    spl = validate_iso_security_patch(arb.get("platformSecurityPatch"), f"{label} arb.platformSecurityPatch")
+    vspl = validate_iso_security_patch(arb.get("vendorSecurityPatch"), f"{label} arb.vendorSecurityPatch")
+    rollbacks = _validate_rollback_indices(arb.get("avbRollbackIndices"), f"{label} arb.avbRollbackIndices")
+    return {"platformSecurityPatch": spl, "vendorSecurityPatch": vspl, "avbRollbackIndices": rollbacks}
+
+
+def verify_arb_against_previous_manifest(
+    previous_manifest: dict[str, object],
+    current_manifest: dict[str, object],
+) -> dict[str, object]:
+    """Fail-closed ARB comparison between a previous latest.json and a candidate manifest.
+
+    Historical manifests generated before the structured `arb` block existed only carry
+    top-level `platformSecurityPatch`; when `arb` IS present on the previous manifest,
+    platform SPL, vendor SPL, and avbRollbackIndices must all be present and non-regressing.
+    """
+    curr = verify_arb_manifest_complete(current_manifest, "candidate manifest")
+    prev_arb = previous_manifest.get("arb")
+    if isinstance(prev_arb, dict):
+        prev_spl = validate_iso_security_patch(
+            prev_arb.get("platformSecurityPatch"), "previous arb.platformSecurityPatch"
+        )
+        prev_vspl = validate_iso_security_patch(
+            prev_arb.get("vendorSecurityPatch"), "previous arb.vendorSecurityPatch"
+        )
+        prev_rb = _validate_rollback_indices(
+            prev_arb.get("avbRollbackIndices"), "previous arb.avbRollbackIndices"
+        )
+    else:
+        prev_spl = validate_iso_security_patch(
+            previous_manifest.get("platformSecurityPatch"), "previous platformSecurityPatch"
+        )
+        prev_vspl = None
+        prev_rb = None
+
+    require(
+        curr["platformSecurityPatch"] >= prev_spl,
+        f"ARB violation: platformSecurityPatch regressed ({prev_spl} -> {curr['platformSecurityPatch']})",
+    )
+    if prev_vspl is not None:
+        require(
+            curr["vendorSecurityPatch"] >= prev_vspl,
+            f"ARB violation: vendorSecurityPatch regressed ({prev_vspl} -> {curr['vendorSecurityPatch']})",
+        )
+    if prev_rb is not None:
+        curr_rb = curr["avbRollbackIndices"]
+        assert isinstance(curr_rb, dict)
+        missing_parts = sorted(set(prev_rb) - set(curr_rb))
+        require(
+            not missing_parts,
+            f"ARB violation: candidate dropped AVB partitions: {', '.join(missing_parts)}",
+        )
+        for name in sorted(prev_rb):
+            require(
+                curr_rb[name] >= prev_rb[name],
+                f"ARB violation: AVB rollbackIndex decreased for {name} ({prev_rb[name]} -> {curr_rb[name]})",
+            )
+    return {
+        "previousPlatformSecurityPatch": prev_spl,
+        "platformSecurityPatch": curr["platformSecurityPatch"],
+        "previousVendorSecurityPatch": prev_vspl,
+        "vendorSecurityPatch": curr["vendorSecurityPatch"],
+        "avbPartitionsChecked": sorted(prev_rb) if prev_rb is not None else [],
+        "monotonic": True,
+    }
+
+
 def package_release(
     *,
     full_url: str,
@@ -692,6 +837,12 @@ def package_release(
     preextracted_dir: Path | None = None,
     verify_full_sha256: bool = False,
     include_full_ota: bool = False,
+    allow_legacy_partial_14: bool = False,
+    release_signing_json: Path | None = None,
+    vendor_security_patch: str | None = None,
+    min_bootloader_version: str | None = None,
+    previous_manifest: dict[str, object] | None = None,
+    enforce_arb: bool = False,
 ) -> dict[str, object]:
     url_parts = validate_full_ota_url(full_url)
     build = url_parts["build"]
@@ -767,8 +918,7 @@ def package_release(
         f"Metadata post-build-incremental {meta_props.get('post-build-incremental')} != {build}",
     )
     sdk_level = int(meta_props.get("post-sdk-level", "37"))
-    sec_patch = meta_props.get("post-security-patch-level", "")
-    require(re.fullmatch(r"\d{4}-\d{2}-\d{2}", sec_patch) is not None, f"Invalid security patch: {sec_patch}")
+    sec_patch = validate_iso_security_patch(meta_props.get("post-security-patch-level", ""), "security patch")
     post_build = meta_props.get("post-build", "")
     fw_match = re.search(r":(?P<rel>\d+)/(?P<fw>[A-Z0-9.]+)/", post_build)
     require(fw_match is not None, f"Cannot parse firmware baseline from post-build: {post_build}")
@@ -792,10 +942,77 @@ def package_release(
     actual_parts = frozenset(partitions.keys())
     valid_full_contract = (actual_parts == FULL_TOKAY_AB_PARTITIONS and parsed_manifest["partialUpdate"] is False)
     valid_partial_contract = (actual_parts == PARTIAL_AB_PARTITIONS and parsed_manifest["partialUpdate"] is True)
+    valid_legacy_partial_contract = (
+        allow_legacy_partial_14
+        and actual_parts == LEGACY_PARTIAL_AB_PARTITIONS
+        and parsed_manifest["partialUpdate"] is True
+    )
+    if (
+        not allow_legacy_partial_14
+        and actual_parts == LEGACY_PARTIAL_AB_PARTITIONS
+        and parsed_manifest["partialUpdate"] is True
+    ):
+        raise ReleasePublishError(
+            "Refusing OTA: legacy 14-partition preserved-firmware package is missing pvmfw "
+            "(pass --allow-legacy-partial-14 to allow historical packages)"
+        )
     require(
-        valid_full_contract or valid_partial_contract,
+        valid_full_contract or valid_partial_contract or valid_legacy_partial_contract,
         "Refusing OTA: partition set does not match tokay full or preserved-firmware A/B contract",
     )
+    if valid_full_contract:
+        partition_contract = "full-26"
+    elif valid_partial_contract:
+        partition_contract = "partial-15"
+    else:
+        partition_contract = "legacy-partial-14"
+
+    signing_arb = load_release_signing_arb(release_signing_json) if release_signing_json is not None else None
+    if signing_arb is not None and signing_arb["platformSecurityPatch"] is not None:
+        require(
+            signing_arb["platformSecurityPatch"] == sec_patch,
+            f"release-signing.json platformSecurityPatch {signing_arb['platformSecurityPatch']} != OTA {sec_patch}",
+        )
+    meta_vendor_spl = meta_props.get("post-vendor-security-patch-level") or None
+    if meta_vendor_spl is not None:
+        meta_vendor_spl = validate_iso_security_patch(meta_vendor_spl, "post-vendor-security-patch-level")
+    resolved_vendor_spl = (
+        validate_iso_security_patch(vendor_security_patch, "--vendor-security-patch")
+        if vendor_security_patch is not None
+        else (signing_arb["vendorSecurityPatch"] if signing_arb and signing_arb["vendorSecurityPatch"] else meta_vendor_spl)
+    )
+    if (
+        vendor_security_patch is not None
+        and signing_arb is not None
+        and signing_arb["vendorSecurityPatch"] is not None
+    ):
+        require(
+            resolved_vendor_spl == signing_arb["vendorSecurityPatch"],
+            "--vendor-security-patch disagrees with release-signing.json vendorSecurityPatch",
+        )
+    meta_bootloader = (
+        meta_props.get("post-bootloader-version")
+        or meta_props.get("require-version-bootloader")
+        or None
+    )
+    resolved_min_bootloader = (
+        min_bootloader_version.strip()
+        if isinstance(min_bootloader_version, str) and min_bootloader_version.strip()
+        else (signing_arb["minBootloaderVersion"] if signing_arb and signing_arb["minBootloaderVersion"] else meta_bootloader)
+    )
+    resolved_avb_rollbacks = signing_arb["avbRollbackIndices"] if signing_arb is not None else None
+    arb_block: dict[str, object] = {
+        "partitionContract": partition_contract,
+        "firmwareBaseline": firmware_baseline,
+        "platformSecurityPatch": sec_patch,
+        "vendorSecurityPatch": resolved_vendor_spl,
+        "avbRollbackIndices": resolved_avb_rollbacks,
+        "minBootloaderVersion": resolved_min_bootloader,
+    }
+    if enforce_arb:
+        verify_arb_manifest_complete({"arb": arb_block}, "candidate release")
+        if previous_manifest is not None:
+            verify_arb_against_previous_manifest(previous_manifest, {"arb": arb_block})
 
     blob_base = payload_off + 24 + manifest_len + sig_len
     images_dir = output_dir / f"images-{build}"
@@ -853,6 +1070,7 @@ def package_release(
         "androidSdk": sdk_level,
         "platformSecurityPatch": sec_patch,
         "firmwareBaseline": firmware_baseline,
+        "arb": arb_block,
         "releaseType": "development-preview",
         "githubReleaseTag": tag,
         "fullOta": {
@@ -997,11 +1215,22 @@ def publish_to_github(
     return out
 
 
-def write_repo_manifests(releases_dir: Path, manifest: dict[str, object]) -> tuple[Path, Path]:
+def write_repo_manifests(
+    releases_dir: Path,
+    manifest: dict[str, object],
+    *,
+    enforce_arb: bool = False,
+) -> tuple[Path, Path]:
     releases_dir.mkdir(parents=True, exist_ok=True)
     build = str(manifest["build"])
     versioned = releases_dir / f"tokay-{build}.json"
     latest = releases_dir / "latest.json"
+    if enforce_arb:
+        verify_arb_manifest_complete(manifest, "candidate manifest")
+        if latest.is_file():
+            prev = json.loads(latest.read_text(encoding="utf-8"))
+            require(isinstance(prev, dict), f"Invalid previous manifest: {latest}")
+            verify_arb_against_previous_manifest(prev, manifest)
     serialized = json.dumps(manifest, indent=2) + "\n"
     versioned.write_text(serialized, encoding="utf-8")
 
@@ -1028,6 +1257,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preextracted-dir", type=Path, help="Optional directory with pre-extracted .img files (verified against payload manifest)")
     parser.add_argument("--verify-full-sha256", action="store_true", help="Download/stream entire full.zip and verify its outer SHA-256")
     parser.add_argument("--include-full-ota", action="store_true", help="Verify and attach full OTA ZIP (+ TakuOS-tokay-full.zip alias) when within GitHub 2 GiB asset limit")
+    parser.add_argument("--allow-legacy-partial-14", action="store_true", help="Allow historical 14-partition preserved-firmware packages without pvmfw")
+    parser.add_argument("--release-signing-json", type=Path, help="Optional release-signing.json to populate vendorSecurityPatch, bootloaderVersion, and avbRollbackIndices")
+    parser.add_argument("--vendor-security-patch", help="Optional vendor SPL override (YYYY-MM-DD)")
+    parser.add_argument("--min-bootloader-version", help="Optional minimum bootloader version string")
+    parser.add_argument("--previous-manifest", type=Path, help="Previous release manifest (defaults to <releases-dir>/latest.json when --enforce-arb is set)")
+    parser.add_argument("--enforce-arb", action="store_true", help="Require complete arb fields and verify SPL and AVB rollbackIndices do not regress against previous latest.json")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "out/rom-releases", help="Ignored output directory for generated ZIPs and notes")
     parser.add_argument("--releases-dir", type=Path, default=ROOT / "docs/releases", help="Tracked releases manifest directory")
     parser.add_argument("--write-repo-manifests", action="store_true", help="Write docs/releases/tokay-<build>.json and latest.json")
@@ -1039,6 +1274,20 @@ def main(argv: list[str] | None = None) -> int:
 
     output_dir = args.output_dir if args.output_dir.is_absolute() else (ROOT / args.output_dir)
     releases_dir = args.releases_dir if args.releases_dir.is_absolute() else (ROOT / args.releases_dir)
+
+    previous_manifest: dict[str, object] | None = None
+    if args.previous_manifest is not None:
+        prev_path = args.previous_manifest if args.previous_manifest.is_absolute() else (ROOT / args.previous_manifest)
+        require(prev_path.is_file(), f"Previous manifest not found: {prev_path}")
+        loaded_prev = json.loads(prev_path.read_text(encoding="utf-8"))
+        require(isinstance(loaded_prev, dict), f"Previous manifest must be a JSON object: {prev_path}")
+        previous_manifest = loaded_prev
+    elif args.enforce_arb:
+        default_prev = releases_dir / EVERGREEN_MANIFEST_FILENAME
+        if default_prev.is_file():
+            loaded_prev = json.loads(default_prev.read_text(encoding="utf-8"))
+            require(isinstance(loaded_prev, dict), f"Previous manifest must be a JSON object: {default_prev}")
+            previous_manifest = loaded_prev
 
     targets: list[dict[str, object]] = []
     if args.from_canary:
@@ -1082,9 +1331,15 @@ def main(argv: list[str] | None = None) -> int:
             preextracted_dir=args.preextracted_dir,
             verify_full_sha256=args.verify_full_sha256,
             include_full_ota=args.include_full_ota,
+            allow_legacy_partial_14=args.allow_legacy_partial_14,
+            release_signing_json=args.release_signing_json,
+            vendor_security_patch=args.vendor_security_patch,
+            min_bootloader_version=args.min_bootloader_version,
+            previous_manifest=previous_manifest,
+            enforce_arb=args.enforce_arb,
         )
         if args.write_repo_manifests:
-            write_repo_manifests(releases_dir, packaged["manifest"])  # type: ignore[arg-type]
+            write_repo_manifests(releases_dir, packaged["manifest"], enforce_arb=args.enforce_arb)  # type: ignore[arg-type]
         release_url = None
         if args.publish_github:
             release_url = publish_to_github(

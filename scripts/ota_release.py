@@ -4,6 +4,7 @@
 This reads existing cryptographic evidence; it does not claim to re-sign images
 or to prove that a phone has installed them. No private signing inputs are read.
 """
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -39,6 +40,24 @@ def require(condition, message):
 def read_json(path):
     value = json.loads(pathlib.Path(path).read_text())
     require(isinstance(value, dict), "Expected a JSON object: " + str(path))
+    return value
+
+
+def parse_iso_date(value, label):
+    require(isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) is not None,
+            f"Missing or invalid {label}: {value!r}")
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError as error:
+        raise ReleaseError(f"Invalid calendar date for {label}: {value!r}") from error
+    return value
+
+
+def read_rollback_index(node, name):
+    require(isinstance(node, dict), "Malformed AVB node: " + str(name))
+    value = node.get("rollbackIndex")
+    require(type(value) is int and value >= 0,
+            f"Missing or invalid AVB rollbackIndex for {name}: {value!r}")
     return value
 
 
@@ -178,6 +197,17 @@ def load_baseline(directory):
                     "ro.build.date.utc": str(identity["buildTimestamp"]),
                     "ro.build.version.security_patch": identity["platformSecurityPatch"]}
         require(all(props.get(k) == v for k, v in expected.items()), "Target-files build identity differs")
+        baseline_identity = dict(identity)
+        if "VENDOR/build.prop" in archive.namelist():
+            vendor_props = SIGNATURES.properties(archive.read("VENDOR/build.prop"))
+            vendor_spl = (vendor_props.get("ro.vendor.build.security_patch") or "").strip()
+            if vendor_spl:
+                parse_iso_date(vendor_spl, "VENDOR ro.vendor.build.security_patch")
+                if "vendorSecurityPatch" in baseline_identity:
+                    require(baseline_identity["vendorSecurityPatch"] == vendor_spl,
+                            "Target-files vendor security patch differs from receipt")
+                else:
+                    baseline_identity["vendorSecurityPatch"] = vendor_spl
         branded=inputs.get('integrationProfile')=='taku-branding-v1'
         if branded:
             brand=receipt.get('productBranding',{})
@@ -353,7 +383,7 @@ def load_baseline(directory):
             and proof["certificate"]["derSha256"] in certificates
             and proof["signingInputs"]["certificate"]["derSha256"] == proof["certificate"]["derSha256"],
             "Verified OTA signing certificate is not trusted")
-    baseline = {"directory": str(root), "identity": identity,
+    baseline = {"directory": str(root), "identity": baseline_identity,
             "receiptSha256": binding["baselineReceiptSha256"], "runInputSha256": binding["runInputSha256"],
             "signatureReportSha256": digest(proof_path), "snapshotDigest": snapshot_hash,
             "sourceLockSha256": locks["source-lock.json"], "kernelSourceLockSha256": locks["kernel-source-lock.json"],
@@ -402,37 +432,74 @@ def load_baseline_binding(path, expected_hash):
     return value["baseline"]
 
 
-def create_plan(source, target):
+def create_plan(source, target, *, allow_baseline_upgrade=False):
+    require(type(allow_baseline_upgrade) is bool, "allow_baseline_upgrade must be boolean")
     check_product_upgrade(source, target)
     for label, baseline in (("source", source), ("target", target)):
-        require_measurable_boot(baseline,label)
+        require_measurable_boot(baseline, label)
     old, new = source["identity"], target["identity"]
     require(int(new["buildNumber"]) > int(old["buildNumber"])
             and new["buildTimestamp"] > old["buildTimestamp"], "OTA target must be a newer build")
-    require(new["platformSecurityPatch"] >= old["platformSecurityPatch"], "Security patch downgrade is unsupported")
+    old_spl = parse_iso_date(old.get("platformSecurityPatch"), "source platformSecurityPatch")
+    new_spl = parse_iso_date(new.get("platformSecurityPatch"), "target platformSecurityPatch")
+    require(new_spl >= old_spl, "Security patch downgrade is unsupported")
+    old_vspl_raw = old.get("vendorSecurityPatch")
+    new_vspl_raw = new.get("vendorSecurityPatch")
+    if allow_baseline_upgrade:
+        old_vspl = parse_iso_date(old_vspl_raw, "source vendorSecurityPatch")
+        new_vspl = parse_iso_date(new_vspl_raw, "target vendorSecurityPatch")
+        require(new_vspl >= old_vspl, "Vendor security patch downgrade is unsupported")
+    elif old_vspl_raw is not None or new_vspl_raw is not None:
+        old_vspl = parse_iso_date(old_vspl_raw, "source vendorSecurityPatch")
+        new_vspl = parse_iso_date(new_vspl_raw, "target vendorSecurityPatch")
+        require(new_vspl >= old_vspl, "Vendor security patch downgrade is unsupported")
     require(source["targetFiles"]["sha256"] != target["targetFiles"]["sha256"], "Identical target-files")
     require(source["vbmetaDigest"] != target["vbmetaDigest"], "A and B must have distinct AVB measurements")
-    for key in ("sourceLockSha256", "kernelSourceLockSha256", "abPartitions",
-                "trustedOtaCertificates", "signingCertificate"):
+    for key in ("trustedOtaCertificates", "signingCertificate"):
         require(source[key] == target[key], "First OTA demo requires unchanged " + key)
+    if allow_baseline_upgrade:
+        require(set(source["abPartitions"]) <= set(target["abPartitions"]),
+                "Baseline upgrade cannot drop A/B partitions")
+    else:
+        for key in ("sourceLockSha256", "kernelSourceLockSha256", "abPartitions"):
+            require(source[key] == target[key], "First OTA demo requires unchanged " + key)
     before = {n["partition"]: n for n in source["avbNodes"]}
     after = {n["partition"]: n for n in target["avbNodes"]}
-    require(before.keys() == after.keys(), "AVB partition graph changed")
+    require(bool(before) and bool(after), "Missing AVB nodes for rollback check")
+    require(len(before) == len(source["avbNodes"]) and len(after) == len(target["avbNodes"]),
+            "Duplicate AVB partition node")
+    if allow_baseline_upgrade:
+        require(before.keys() <= after.keys(), "AVB partition dropped during baseline upgrade")
+        for extra_name in sorted(after.keys() - before.keys()):
+            read_rollback_index(after[extra_name], extra_name)
+    else:
+        require(before.keys() == after.keys(), "AVB partition graph changed")
     for name, node in before.items():
         newer = after[name]
         for key in ("algorithmId", "publicKeySha256", "chains", "flags", "rollbackIndexLocation"):
             require(node.get(key) == newer.get(key), "AVB signing/chain configuration changed: " + name)
-        require(newer["rollbackIndex"] >= node["rollbackIndex"], "AVB rollback index decreased: " + name)
+        old_rb = read_rollback_index(node, name)
+        new_rb = read_rollback_index(newer, name)
+        require(new_rb >= old_rb, "AVB rollback index decreased: " + name)
     pair = {"sourceTargetFilesSha256": source["targetFiles"]["sha256"],
             "targetTargetFilesSha256": target["targetFiles"]["sha256"]}
     identifier = old["buildNumber"] + "-to-" + new["buildNumber"] + "-" + hashlib.sha256(
         json.dumps(pair, sort_keys=True).encode()).hexdigest()[:16]
-    return {"schema": "taku.ota-plan/1", "id": identifier, "source": source, "target": target,
+    plan = {"schema": "taku.ota-plan/1", "id": identifier, "source": source, "target": target,
             "physicalDeviceVerified": False, "dataPreservationVerified": False,
             "remainingValidation": ["Observe the exact source build and initialize the probe on Pixel 9",
                                     "Generate and verify the incremental OTA", "Install OTA without a data wipe",
                                     "Observe target boot, snapshot merge and probe data preservation",
                                     "Run Taku functionality and upgrade recovery acceptance"]}
+    if allow_baseline_upgrade:
+        plan["allowBaselineUpgrade"] = True
+        plan["baselineTransition"] = {
+            "sourceLockChanged": source["sourceLockSha256"] != target["sourceLockSha256"],
+            "kernelSourceLockChanged": source["kernelSourceLockSha256"] != target["kernelSourceLockSha256"],
+            "addedAbPartitions": sorted(set(target["abPartitions"]) - set(source["abPartitions"])),
+            "addedAvbPartitions": sorted(after.keys() - before.keys()),
+        }
+    return plan
 
 
 def load_plan(path, expected_hash, *, revalidate=False):
@@ -440,7 +507,9 @@ def load_plan(path, expected_hash, *, revalidate=False):
     require(sha(expected_hash) and digest(path) == expected_hash, "OTA plan SHA-256 differs")
     plan = read_json(path)
     require(plan.get("schema") == "taku.ota-plan/1", "Unsupported OTA plan")
-    expected = create_plan(plan["source"], plan["target"])
+    allow_upgrade = plan.get("allowBaselineUpgrade", False)
+    require(type(allow_upgrade) is bool, "Invalid allowBaselineUpgrade flag")
+    expected = create_plan(plan["source"], plan["target"], allow_baseline_upgrade=allow_upgrade)
     require(plan == expected, "OTA plan fields differ")
     if revalidate:
         for name in ("source", "target"):
