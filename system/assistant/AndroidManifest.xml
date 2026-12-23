@@ -124,6 +124,7 @@
   </activity>
   <activity android:name=".PanelActivity" android:exported="true" android:theme="@android:style/Theme.NoDisplay" android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true"/>
   <activity android:name=".DiningRideInputActivity" android:exported="false"
-      android:label="Prepare a ride to dinner" android:windowSoftInputMode="adjustResize"/>
+      android:label="@string/dining_ride_title" android:theme="@style/Theme.Taku.DiningRideForm"
+      android:windowSoftInputMode="adjustResize|stateHidden"/>
  </application>
 </manifest>
