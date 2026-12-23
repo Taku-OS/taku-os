@@ -21,12 +21,12 @@ test('a missing fal key is its own failure, from the engine or from Home', () =>
 
 test('a denied microphone asks for the permission, not for the voice input switch', () => {
   const hint = (code, language) => chatText(language)(dictationFailureText[failureOf(code)]);
-  assert.equal(hint('PERMISSION_DENIED', 'zh'), '缺少麦克风权限，请前往「设置 › 语音 › 允许使用麦克风」。');
-  assert.equal(hint('PERMISSION_DENIED', 'en'), 'Microphone permission is required. Go to Settings › Voice › Allow microphone.');
+  assert.equal(hint('PERMISSION_DENIED', 'zh'), '设置 › 语音 › 允许使用麦克风（需要麦克风权限）');
+  assert.equal(hint('PERMISSION_DENIED', 'en'), 'Settings › Voice › Allow microphone (permission needed)');
   for (const language of ['zh', 'en']) {
-    // The toast cannot open the page, so its path must match the labels Settings shows.
+    // The toast cannot open the page and Android cuts it to two lines, so it leads with the path Settings shows.
     const label = settingsTextFor(language);
-    assert.ok(hint('PERMISSION_DENIED', language).includes(['title', 'voice', 'microphoneAllow'].map(key => label(key)).join(' › ')));
+    assert.ok(hint('PERMISSION_DENIED', language).startsWith(['title', 'voice', 'microphoneAllow'].map(key => label(key)).join(' › ')));
     assert.doesNotMatch(hint('PERMISSION_DENIED', language), /Taku Audio/, 'Taku Audio has no launcher entry');
   }
   for (const code of ['POLICY_DISABLED', 'POLICY_REVOKED', 'CONSUMER_NOT_AUTHORIZED']) {
