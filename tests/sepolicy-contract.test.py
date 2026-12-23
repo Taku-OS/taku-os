@@ -39,6 +39,16 @@ class SepolicyContractTests(unittest.TestCase):
         self.assertIn('allow taku_display surfaceflinger:unix_stream_socket { read write };', display)
         self.assertNotRegex(display, r'allow taku_display surfaceflinger:unix_stream_socket[^;]*(?:connectto|create)')
 
+    def test_only_broker_can_hard_link_runtime_data(self):
+        """DSH publishes a new session log with link(2); create_file_perms does not include it."""
+        grants = []
+        for path in sorted(SEPOLICY_DIR.glob('*.te')):
+            rules = re.sub(r'#[^\n]*', '', path.read_text(encoding='utf-8'))
+            for rule in re.findall(r'\ballow\s[^;]*;', rules):
+                if re.search(r'\blink\b', rule.rsplit(':', 1)[1]):
+                    grants.append((path.name, ' '.join(rule.split())))
+        self.assertEqual(grants, [('taku_broker.te', 'allow taku_broker taku_data_file:file link;')])
+
     def test_no_permissive_or_su_domains_in_sepolicy_or_init_rc(self):
         for path in sorted(SEPOLICY_DIR.glob('*.te')):
             text = path.read_text(encoding='utf-8')
