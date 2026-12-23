@@ -2,6 +2,7 @@ package org.agentos.assistant;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Base64;
@@ -11,6 +12,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -62,6 +64,9 @@ public final class TakuSignInSyncTest {
         final List<String> balanceRequests = new CopyOnWriteArrayList<>();
         volatile RuntimeException balanceCrash;
         volatile IOException balanceFailure;
+        /** Whose session each token refresh was for. */
+        final List<String> refreshes = new CopyOnWriteArrayList<>();
+        volatile IOException refreshFailure = new TransientAuthException("ERR_TRANSIENT_OFFLINE");
         volatile double aliceCredits = ALICE_CREDITS;
 
         @Override public String authUrl() { return "https://auth.invalid"; }
@@ -72,7 +77,11 @@ public final class TakuSignInSyncTest {
         @Override public SessionResult verifyEmailCode(String email, String code) { return session(email); }
 
         @Override public SessionResult refreshSession(String refreshToken) throws IOException {
-            throw new TransientAuthException("ERR_TRANSIENT_OFFLINE");
+            String email = refreshToken.substring("refresh-".length());
+            refreshes.add(email);
+            IOException failure = refreshFailure;
+            if (failure != null) throw failure;
+            return session(email);
         }
 
         @Override public UserInfo verifyUser(String accessToken) {
@@ -178,6 +187,13 @@ public final class TakuSignInSyncTest {
             awaitPublished("Bob's sign-in completes", () -> registered() && credits() == BOB_CREDITS);
         }
 
+        /** Every sign-in balance released so far has been handled, without starting another. */
+        void awaitSignInBalances() throws Exception {
+            Field worker = TakuAuthManager.class.getDeclaredField("balanceWorker");
+            worker.setAccessible(true);
+            ((ExecutorService) worker.get(manager)).submit(() -> {}).get(5, TimeUnit.SECONDS);
+        }
+
         @Override public void close() throws Exception {
             store.clear();
             Files.deleteIfExists(directory.toPath());
@@ -190,7 +206,9 @@ public final class TakuSignInSyncTest {
         signOutDiscardsWorkInFlight();
         anotherAccountReplacesWorkInFlight();
         refreshCannotCrossAccounts();
+        rejectedBalanceCannotRefreshAnotherAccount();
         newerBalanceWins();
+        olderBalanceCannotHideANewerFailure();
         failuresKeepTheSignIn();
         System.out.println("TakuSignInSyncTest: PASS");
     }
@@ -324,7 +342,7 @@ public final class TakuSignInSyncTest {
                     try {
                         refresh.get(5, TimeUnit.SECONDS);
                         check(!fails, "a failed refresh is reported to its caller");
-                    } catch (java.util.concurrent.ExecutionException failure) {
+                    } catch (ExecutionException failure) {
                         check(fails && "ERR_TRANSIENT_OFFLINE".equals(failure.getCause().getMessage()), "refresh failure: " + failure);
                     }
                     JSONObject status = f.manager.status();
@@ -347,6 +365,73 @@ public final class TakuSignInSyncTest {
             first.release.countDown();
             f.signInAsBobAndFinish();
             check(!f.everShowedCredits(ALICE_CREDITS), "the older answer is dropped");
+        }
+    }
+
+    /** A 401 to an old account's balance request must not refresh, mark or expire the next account. */
+    private static void rejectedBalanceCannotRefreshAnotherAccount() throws Exception {
+        for (IOException refreshFailure : List.of(
+                new TakuAccountClient.TransientAuthException("ERR_TRANSIENT_OFFLINE"),
+                new TakuAccountClient.PermanentAuthException("ERR_TOKEN_EXPIRED"))) {
+            for (boolean signOutFirst : new boolean[] {true, false}) {
+                try (Fixture f = new Fixture()) {
+                    String scenario = refreshFailure.getMessage() + ", signed out first: " + signOutFirst;
+                    f.manager.loginWithPassword(ALICE, "pw");
+                    f.awaitPublished("first balance", () -> f.registered() && f.credits() == ALICE_CREDITS);
+                    f.accounts.refreshFailure = refreshFailure;
+                    Gate balance = new Gate();
+                    f.accounts.balanceGates.put(ALICE, balance);
+                    f.accounts.balanceFailure = new TakuAccountClient.UnauthorizedException("ERR_UNAUTHORIZED");
+                    Future<JSONObject> refresh = callers.submit(f.manager::refreshAccount);
+                    balance.awaitEntered("refresh in flight");
+                    f.accounts.balanceFailure = null;
+                    if (signOutFirst) f.manager.logout();
+                    f.signInAsBobAndFinish();
+                    int shownBefore = f.published.size();
+
+                    balance.release.countDown();
+                    check("ERR_SESSION_REPLACED".equals(failureCode(refresh)), "the old refresh ends: " + scenario);
+                    JSONObject status = f.manager.status();
+                    check("signed_in".equals(status.getString("authState")) && BOB.equals(status.getString("email"))
+                            && f.store.exists(), "the new account stays signed in: " + scenario + " " + status);
+                    check(status.getDouble("creditsBalance") == BOB_CREDITS && !status.getBoolean("transientOffline")
+                            && status.getBoolean("providerRegistered"), "and unchanged: " + scenario + " " + status);
+                    check(f.accounts.refreshes.isEmpty(), "no token was refreshed: " + f.accounts.refreshes);
+                    check(f.published.size() == shownBefore, "Settings never showed a change: " + scenario);
+                }
+            }
+        }
+    }
+
+    /** Whichever step of the newer refresh failed, an older answer does not bring the account back online. */
+    private static void olderBalanceCannotHideANewerFailure() throws Exception {
+        for (IOException balanceFailure : List.of(
+                new TakuAccountClient.TransientAuthException("ERR_TRANSIENT_OFFLINE"),
+                new TakuAccountClient.UnauthorizedException("ERR_UNAUTHORIZED"))) {
+            for (boolean tokenRefreshes : new boolean[] {false, true}) {
+                try (Fixture f = new Fixture()) {
+                    String scenario = balanceFailure.getMessage() + ", token refreshes: " + tokenRefreshes;
+                    if (tokenRefreshes) f.accounts.refreshFailure = null;
+                    Gate first = new Gate();
+                    f.accounts.balanceGates.put(ALICE, first);
+                    f.manager.loginWithPassword(ALICE, "pw");
+                    first.awaitEntered("sign-in balance in flight");
+                    f.accounts.balanceFailure = balanceFailure;
+                    check("ERR_TRANSIENT_OFFLINE".equals(failureCode(callers.submit(f.manager::refreshAccount))),
+                            "the newer refresh fails: " + scenario);
+                    check(f.manager.status().getBoolean("transientOffline"), "and marks the account offline: " + scenario);
+                    f.accounts.balanceFailure = null;
+
+                    first.release.countDown();
+                    f.awaitSignInBalances();
+                    JSONObject status = f.manager.status();
+                    check(status.getBoolean("transientOffline") && status.isNull("creditsBalance"),
+                            "the older answer is dropped: " + scenario + " " + status);
+                    status = f.manager.refreshAccount();
+                    check(!status.getBoolean("transientOffline") && status.getDouble("creditsBalance") == ALICE_CREDITS,
+                            "the next refresh brings it back: " + scenario + " " + status);
+                }
+            }
         }
     }
 
@@ -376,6 +461,15 @@ public final class TakuSignInSyncTest {
             return callers.submit(call).get(3, TimeUnit.SECONDS);
         } catch (TimeoutException blocked) {
             throw new AssertionError(what + " waited for a slow service", blocked);
+        }
+    }
+
+    private static String failureCode(Future<?> future) throws Exception {
+        try {
+            future.get(5, TimeUnit.SECONDS);
+            return "";
+        } catch (ExecutionException failure) {
+            return failure.getCause().getMessage();
         }
     }
 

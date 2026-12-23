@@ -208,7 +208,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 ### 已验证成立的 7 条安全不变量（All Rules Hold）
 1. `TypeOK`：状态集合与布尔标志始终处于合法域内。
 2. `NoDecryptBeforeUserUnlocked`：`userUnlocked = FALSE` 时必为 `locked_boot` 且 `providerRegistered = FALSE`（FBE 未解锁绝不解封或暴露）。
-3. `ProviderRequiresActiveSession`：`taku-credits` 在 Magpie 已注册当且仅当处于 `signed_in` 或 `refreshing`、已解锁且持有有效刷新令牌。
+3. `ProviderRequiresActiveSession`：`providerRegistered = TRUE` 时必处于 `signed_in` 或 `refreshing`、已解锁且持有刷新令牌。反向不成立：登录在会话落盘后即返回，注册在后台完成，因此 `signed_in` 而 `providerRegistered = FALSE` 是合法状态（Broker 确认前或不可用时）。
 4. `TransientErrorNeverDropsSession`：发生离线或 `5xx` 瞬态错误后，`refresh_token` 与 `taku-credits` 注册状态绝不丢失。
 5. `LogoutLeavesNoCredential`：登出及未登录态下，`providerRegistered`、`refreshTokenStored` 与 `transientOffline` 全清零。
 6. `ExpiredDisablesProvider`：进入 `expired`（`400 invalid_grant`）时同步清除残留刷新令牌并注销 `taku-credits`。
@@ -234,7 +234,7 @@ stateDiagram-v2
   s0: 重启待解锁
   s1: 未登录
   s2: 单飞刷新令牌中
-  s3: 已登录 taku-credits 就绪
+  s3: 已登录 taku-credits 后台注册
   s4: 凭证失效需重登
   s5: Google 授权中
   [*] --> s0
@@ -294,7 +294,7 @@ stateDiagram-v2
 | `taku_account_login_password` | `email`、`password`（或 shell/root 的 `passwordFile`，仅接受 ≤4096 字节的普通文件） | 触发校验并登录、写 Keystore 后立即返回；注册 `taku-credits` 与首次余额在后台完成，以 `taku_account_status` 为准 | `PERMISSION_DENIED`、`ERR_USER_LOCKED`、`ERR_INVALID_ARGUMENT`、`ERR_INVALID_CREDENTIALS`、`ERR_TRANSIENT_OFFLINE` |
 | `taku_account_login_oauth_start` | 可选 `redirect_uri`、`launchBrowser` | 生成并启动 Google PKCE 授权 URL（供机上 Agent 或用户接管浏览器完成最后 OAuth 授权同意） | `PERMISSION_DENIED`、`ERR_USER_LOCKED`、`ERR_ALREADY_SIGNED_IN` |
 | `taku_account_cancel_oauth` | 无 | 取消待完成的 Google 登录（`oauth_pending` → `signed_out`） | `ERR_USER_LOCKED` |
-| `taku_account_refresh` | 无 | 触发单飞令牌健康检查并刷新 Credits 余额 | `ERR_NOT_SIGNED_IN`、`ERR_TRANSIENT_OFFLINE`、`ERR_TOKEN_EXPIRED` |
+| `taku_account_refresh` | 无 | 触发单飞令牌健康检查并刷新 Credits 余额；期间换了账号则作废，不影响新账号 | `ERR_NOT_SIGNED_IN`、`ERR_TRANSIENT_OFFLINE`、`ERR_TOKEN_EXPIRED`、`ERR_SESSION_REPLACED` |
 | `taku_account_logout` | 无 | 清除 Keystore `session.enc`、注销 `taku-credits` Provider、置空状态 | `PERMISSION_DENIED`、`ERR_USER_LOCKED` |
 | `taku_account_clear_expired` | 无 | 确认过期提示（`expired` → `signed_out`），以便重新登录 | `ERR_USER_LOCKED` |
 

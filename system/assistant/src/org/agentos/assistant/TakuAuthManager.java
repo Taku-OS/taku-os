@@ -209,10 +209,12 @@ final class TakuAuthManager {
     /** Numbers balance requests in the order they start. */
     private long lastBalanceRequest;
     /**
-     * Balance requests up to this number are settled: a later one answered, or the session they
-     * were made for ended. Their results are dropped, so no balance outlives its account.
+     * Balance requests up to this number are settled: one of them or a later one answered or
+     * failed, or the session they were made for ended. Their results are dropped, so no balance
+     * outlives its account and no older answer hides a newer failure.
      */
     private long settledBalanceRequest;
+    /** Names the current session: every sign-in, sign-out and expiry starts another. */
     private long sessionGeneration;
     private java.util.function.Consumer<TakuAccountStore.Session> relayRetirement = session -> {};
 
@@ -641,60 +643,81 @@ final class TakuAuthManager {
 
     String getValidAccessToken(boolean forceRefresh) throws Exception {
         requireUnlocked();
-        CompletableFuture<String> flight;
+        CompletableFuture<String> token;
         synchronized (lock) {
-            if (currentSession == null) {
-                if (STATE_EXPIRED.equals(authState)) {
-                    throw new IOException("ERR_TOKEN_EXPIRED");
-                }
-                throw new IOException("ERR_NOT_SIGNED_IN");
-            }
-            if (!forceRefresh && !needsRefreshLocked(currentSession)) {
-                // Broker IPC never runs on a token request: the relay is waiting on this answer.
-                if (brokerDirty) reconcileBrokerAsync();
-                return currentSession.accessToken;
-            }
-            if (refreshInFlight != null) {
-                flight = refreshInFlight;
-            } else {
-                authState = STATE_REFRESHING;
-                publishStateLocked();
-                flight = startRefreshFlightLocked();
-            }
+            token = accessTokenLocked(forceRefresh);
         }
-        return awaitRefresh(flight);
+        return awaitRefresh(token);
+    }
+
+    /**
+     * The access token for work begun under session [generation]. Once that session has ended this
+     * fails, so work left over from one account neither uses nor refreshes the next one's session.
+     */
+    private String sessionAccessToken(long generation, boolean forceRefresh) throws Exception {
+        CompletableFuture<String> token;
+        synchronized (lock) {
+            requireSignedInLocked();
+            if (generation != sessionGeneration) throw new IOException("ERR_SESSION_REPLACED");
+            token = accessTokenLocked(forceRefresh);
+        }
+        return awaitRefresh(token);
+    }
+
+    private void requireSignedInLocked() throws IOException {
+        if (currentSession != null) return;
+        throw new IOException(STATE_EXPIRED.equals(authState) ? "ERR_TOKEN_EXPIRED" : "ERR_NOT_SIGNED_IN");
+    }
+
+    /** The current session's token, or the refresh that will produce it; await it without [lock]. */
+    private CompletableFuture<String> accessTokenLocked(boolean forceRefresh) throws IOException {
+        requireSignedInLocked();
+        if (!forceRefresh && !needsRefreshLocked(currentSession)) {
+            // Broker IPC never runs on a token request: the relay is waiting on this answer.
+            if (brokerDirty) reconcileBrokerAsync();
+            return CompletableFuture.completedFuture(currentSession.accessToken);
+        }
+        if (refreshInFlight != null) return refreshInFlight;
+        authState = STATE_REFRESHING;
+        publishStateLocked();
+        return startRefreshFlightLocked();
     }
 
     JSONObject refreshAccount() throws Exception {
         requireUnlocked();
+        long generation;
         long request;
         synchronized (lock) {
+            requireSignedInLocked();
+            generation = sessionGeneration;
             request = ++lastBalanceRequest;
         }
-        String token = getValidAccessToken(false);
         TakuAccountClient.BalanceInfo balance;
         try {
-            balance = client.fetchBalance(token);
-        } catch (TakuAccountClient.UnauthorizedException unauthorized) {
-            // Upstream worker/proxy returned 401: allow exactly one forced refresh & retry before failing.
-            token = getValidAccessToken(true);
-            try {
-                balance = client.fetchBalance(token);
-            } catch (TakuAccountClient.UnauthorizedException stillUnauthorized) {
-                throw new IOException("ERR_TRANSIENT_OFFLINE");
-            }
-        } catch (IOException transientError) {
+            balance = fetchSessionBalance(generation);
+        } catch (IOException failure) {
             synchronized (lock) {
-                if (request > settledBalanceRequest) {
-                    transientOffline = true;
-                    publishStateLocked();
-                }
+                recordBalanceFailureLocked(request);
             }
-            throw transientError;
+            throw failure;
         }
         synchronized (lock) {
             recordBalanceLocked(request, balance);
             return buildCallerStatusLocked();
+        }
+    }
+
+    private TakuAccountClient.BalanceInfo fetchSessionBalance(long generation) throws Exception {
+        try {
+            return client.fetchBalance(sessionAccessToken(generation, false));
+        } catch (TakuAccountClient.UnauthorizedException unauthorized) {
+            // Upstream worker/proxy returned 401: allow exactly one forced refresh & retry before failing.
+            String refreshed = sessionAccessToken(generation, true);
+            try {
+                return client.fetchBalance(refreshed);
+            } catch (TakuAccountClient.UnauthorizedException stillUnauthorized) {
+                throw new IOException("ERR_TRANSIENT_OFFLINE");
+            }
         }
     }
 
@@ -705,6 +728,17 @@ final class TakuAuthManager {
         cachedCreditsBalance = balance.availableCredits;
         creditsUpdatedAtMs = clock.getAsLong();
         transientOffline = false;
+        publishStateLocked();
+    }
+
+    /**
+     * Marks the account offline because [request] failed, unless that request is already settled.
+     * The end of a session settles its requests, so only the account that asked is ever marked.
+     */
+    private void recordBalanceFailureLocked(long request) {
+        if (request <= settledBalanceRequest) return;
+        settledBalanceRequest = request;
+        transientOffline = true;
         publishStateLocked();
     }
 
