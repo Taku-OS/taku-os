@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 scratch=$(mktemp -d)
 trap 'rm -f "$scratch/progress.jar"; rmdir "$scratch"' EXIT
 "${TAKU_KOTLINC:-kotlinc}" src/restore/RestoreProgressCounter.kt tests/RestoreProgressCounterTest.kt \
+  src/ui/storage/SetupRestoreSources.kt tests/SetupRestoreSourcesTest.kt \
   -include-runtime -d "$scratch/progress.jar"
 java -jar "$scratch/progress.jar"
 python3 -B - <<'PY'

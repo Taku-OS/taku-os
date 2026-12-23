@@ -102,6 +102,9 @@ internal class WifiJoinState {
         return request
     }
 
+    fun cancelWhenRadioOff(wifiState: Int): Attempt? =
+        if (wifiState == WifiManager.WIFI_STATE_DISABLING || wifiState == WifiManager.WIFI_STATE_DISABLED) cancel() else null
+
     fun connected(id: Int?, ssid: String?): Boolean {
         val request = current ?: return false
         if (id == null || id < 0 || id != request.networkId || ssid != request.ap.ssid) return false

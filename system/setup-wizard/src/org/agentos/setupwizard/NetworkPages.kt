@@ -144,7 +144,7 @@ internal fun WizardUi.wifiPage() {
     fun render(initial: Boolean = false) {
         if (!active) return
         val latest = if (initial) state else wifi.connections(cm)
-        join.observe(latest.networkId, latest.connected)
+        join.observe(latest.wifiState, latest.networkId, latest.connected)
         val connecting = join.pending
         if (!initial && pending == connecting && (connecting != null || state == latest)) return
         val animate = fadeWifiMark(state.connected, latest.connected, motionEnabled)
@@ -232,7 +232,7 @@ private fun WizardUi.networkRows(
                     val row = WifiRow(this@networkRows, ssid, R.string.network_connected,
                         TakuIcon.CHECK, selected = true, enabled = pending == null) {
                         confirm(ssid, text(R.string.network_disconnect_hint), text(R.string.network_disconnect),
-                            negative = text(R.string.setup_close)) {
+                            negative = text(R.string.setup_close), adaptiveActions = true) {
                             if (ssid == wifi.connections(cm).connected &&
                                 !runCatching { wifi.disconnect() }.getOrDefault(false)) openNetworks()
                             changed()

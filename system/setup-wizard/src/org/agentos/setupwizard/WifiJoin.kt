@@ -153,12 +153,17 @@ internal class WifiJoin(
         }
     }
 
-    fun observe(id: Int?, ssid: String?) {
-        if (state.connected(id, ssid)) main.removeCallbacksAndMessages(null)
+    fun observe(wifiState: Int, id: Int?, ssid: String?) {
+        val cancelled = state.cancelWhenRadioOff(wifiState)
+        if (cancelled != null) cleanup(cancelled)
+        else if (state.connected(id, ssid)) main.removeCallbacksAndMessages(null)
     }
 
     private fun stop() {
-        val request = state.cancel() ?: return
+        state.cancel()?.let(::cleanup)
+    }
+
+    private fun cleanup(request: WifiJoinState.Attempt) {
         main.removeCallbacksAndMessages(null)
         wifiWrites.execute {
             removeTemporaryNetwork(request.networkId,

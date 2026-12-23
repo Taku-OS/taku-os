@@ -14,6 +14,7 @@ internal fun testWifiJoinRules() {
     check(networkAccess(false, null) == NetworkAccess.DISCONNECTED)
     testTemporaryProfile()
     testWifiCancellation()
+    testRadioLossDuringJoin()
     val psk = WifiInfo.SECURITY_TYPE_PSK
     val sae = WifiInfo.SECURITY_TYPE_SAE
     val open = WifiInfo.SECURITY_TYPE_OPEN
@@ -104,4 +105,24 @@ private fun testWifiCancellation() {
         true
     }
     check(removals == listOf(5, 6, 7, 7, 8, 8))
+}
+
+private fun testRadioLossDuringJoin() {
+    val join = WifiJoinState()
+    val ap = AccessPoint("Studio", WifiSecurity.OPEN)
+    for (radio in listOf(WifiManager.WIFI_STATE_DISABLING, WifiManager.WIFI_STATE_DISABLED)) {
+        val attempt = join.begin(ap)
+        check(join.cancelWhenRadioOff(WifiManager.WIFI_STATE_ENABLED) == null)
+        check(join.current === attempt)
+        check(join.cancelWhenRadioOff(radio) === attempt)
+        check(attempt.cancelled && join.current == null)
+        check(join.cancelWhenRadioOff(WifiManager.WIFI_STATE_DISABLED) == null)
+        // Binder may return the temporary profile after the radio callback. The cancelled
+        // attempt still carries its ID for serialized cleanup without completing a retry.
+        attempt.networkId = 12
+        val retry = join.begin(ap)
+        check(!join.connected(attempt.networkId, ap.ssid) && join.current === retry)
+        retry.networkId = 13
+        check(join.connected(retry.networkId, ap.ssid) && !retry.cancelled)
+    }
 }

@@ -56,6 +56,12 @@ class TakuButton @JvmOverloads constructor(context: Context, attrs: AttributeSet
         set(value) { field = value; refresh() }
     var iconAtEnd = false
         set(value) { field = value; refresh() }
+    internal var wrapLabel = false
+        set(value) {
+            field = value
+            maxLines = if (value) Int.MAX_VALUE else 1
+            requestLayout()
+        }
 
     init {
         gravity = Gravity.CENTER
@@ -92,7 +98,8 @@ class TakuButton @JvmOverloads constructor(context: Context, attrs: AttributeSet
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val height = TakuTheme.dpInt(context, size.height)
-        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        super.onMeasure(widthMeasureSpec, if (wrapLabel) heightMeasureSpec
+            else MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
     }
 
     override fun setEnabled(enabled: Boolean) { super.setEnabled(enabled); refresh() }

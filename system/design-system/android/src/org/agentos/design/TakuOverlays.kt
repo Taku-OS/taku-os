@@ -6,6 +6,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.Layout
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -157,9 +158,35 @@ private fun title(context: Context, text: CharSequence, colors: TakuColors,
 class TakuDialog @JvmOverloads constructor(context: Context, private val flatSurface: Int? = null) : Dialog(context) {
     private val colors = TakuTheme.colors(context)
     private val card = overlayCard(context, colors, glass = null)
-    private val buttons = LinearLayout(context)
     @JvmField val cancelButton = TakuButton(context)
     @JvmField val confirmButton = TakuButton(context)
+    private val actionGap = TakuTheme.dpInt(context, TakuSpace.SMALL)
+    private var adaptiveActions = false
+    private val buttons = object : LinearLayout(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val available = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
+            val half = (available - actionGap) / 2
+            val stack = adaptiveActions && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+                listOf(cancelButton, confirmButton).any { button ->
+                    Layout.getDesiredWidth(button.text, button.paint) +
+                        button.compoundPaddingLeft + button.compoundPaddingRight > half
+                }
+            val axis = if (stack) VERTICAL else HORIZONTAL
+            if (orientation != axis) {
+                orientation = axis
+                for (button in listOf(cancelButton, confirmButton)) {
+                    button.wrapLabel = stack
+                    button.layoutParams = (button.layoutParams as LayoutParams).apply {
+                        width = if (stack) ViewGroup.LayoutParams.MATCH_PARENT else 0
+                        weight = if (stack) 0f else 1f
+                        marginEnd = if (!stack && button === cancelButton) actionGap else 0
+                        bottomMargin = if (stack && button === cancelButton) actionGap else 0
+                    }
+                }
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
+    }
     private var confirmLabel: CharSequence = ""
     private var busyLabel: CharSequence? = null
     private var glass = false
@@ -167,12 +194,17 @@ class TakuDialog @JvmOverloads constructor(context: Context, private val flatSur
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         buttons.orientation = LinearLayout.HORIZONTAL
-        val gap = TakuTheme.dpInt(context, TakuSpace.SMALL)
         cancelButton.hierarchy = TakuButtonHierarchy.SECONDARY
         confirmButton.hierarchy = TakuButtonHierarchy.PRIMARY
-        buttons.addView(cancelButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = gap })
+        buttons.addView(cancelButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = actionGap })
         buttons.addView(confirmButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         cancelButton.setOnClickListener { cancel() }
+    }
+
+    /** Stack actions if either translated or enlarged label cannot fit in a half-width button. */
+    fun setAdaptiveActions(value: Boolean) {
+        adaptiveActions = value
+        buttons.requestLayout()
     }
 
     /** Glass/Light surface with backdrop blur, for dialogs over conversation content. */

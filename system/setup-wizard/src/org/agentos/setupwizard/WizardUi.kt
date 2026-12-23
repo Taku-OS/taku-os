@@ -282,8 +282,9 @@ internal class WizardUi(
     }
 
     fun confirm(title: String, message: String, positive: String,
-                negative: String = text(R.string.setup_cancel), onConfirm: () -> Unit) {
+                negative: String = text(R.string.setup_cancel), adaptiveActions: Boolean = false, onConfirm: () -> Unit) {
         val prompt = newDialog()
+        prompt.setAdaptiveActions(adaptiveActions)
         prompt.setContent(title, message, negative, positive, Runnable {
             prompt.dismiss()
             if (active) onConfirm()

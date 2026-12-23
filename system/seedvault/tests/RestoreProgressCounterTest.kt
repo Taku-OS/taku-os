@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.stevesoltys.seedvault.restore
 
+import com.stevesoltys.seedvault.ui.storage.testSetupRestoreSources
+
 fun main() {
+    testSetupRestoreSources()
     val pm = "@pm@"
     val count = RestoreProgressCounter(listOf(pm, "first", "second", "third", "first"), pm)
     check(count.processed(pm) == null)
