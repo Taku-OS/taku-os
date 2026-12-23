@@ -260,8 +260,9 @@ public final class TakuAuthManagerTest {
             JSONObject oauthStart3 = lockedMgr.startGoogleOAuth(null);
             expectedCodeChallenge.set(queryParam(URI.create(oauthStart3.getString("authorizeUrl")).getRawQuery(), "code_challenge"));
             String validCallback = "taku://auth/callback?code=pkce-good";
-            JSONObject signedIn = lockedMgr.completeGoogleOAuthCallback(validCallback);
-            check("signed_in".equals(signedIn.getString("authState")), "pkce callback signed_in");
+            check("signed_in".equals(lockedMgr.completeGoogleOAuthCallback(validCallback).getString("authState")),
+                    "pkce callback signed_in");
+            JSONObject signedIn = settledSignIn(lockedMgr);
             check(signedIn.getBoolean("providerRegistered"), "pkce callback activates provider");
             check(EMAIL.equals(signedIn.getString("email")), "pkce verified email");
             check(Math.abs(42.5 - signedIn.getDouble("creditsBalance")) < 0.01, "credits balance loaded");
@@ -439,7 +440,7 @@ public final class TakuAuthManagerTest {
             for (int i = 0; i < 100 && refreshResponses.get() < refreshCalls.get(); i++) Thread.sleep(10);
             Thread.sleep(200); // let the refresh thread handle its 400
             refreshMode.set(0);
-            JSONObject afterStale = rebootedMgr.status();
+            JSONObject afterStale = settledSignIn(rebootedMgr);
             check("signed_in".equals(afterStale.getString("authState")), "stale 400 keeps the new session signed in");
             check(afterStale.getBoolean("providerRegistered"), "stale 400 keeps taku-credits registered");
             check(store.exists(), "stale 400 must not delete the new session.enc");
@@ -646,13 +647,15 @@ public final class TakuAuthManagerTest {
         throw new AssertionError("email code attempt did not settle");
     }
 
+    /** Waits for a sign-in and the registration and balance that follow it in the background. */
     private static JSONObject settledSignIn(TakuAuthManager manager) throws Exception {
         for (int i = 0; i < 500; i++) {
             JSONObject status = manager.status();
-            if ("signed_in".equals(status.getString("authState")) && status.getBoolean("providerRegistered")) return status;
+            if ("signed_in".equals(status.getString("authState")) && status.getBoolean("providerRegistered")
+                    && !status.isNull("creditsBalance")) return status;
             Thread.sleep(10);
         }
-        throw new AssertionError("email code sign-in did not complete");
+        throw new AssertionError("sign-in did not complete");
     }
 
     private static String failureCode(Future<?> future) throws InterruptedException {

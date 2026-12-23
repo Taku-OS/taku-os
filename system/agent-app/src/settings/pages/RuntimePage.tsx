@@ -5,7 +5,7 @@ import {holdSecureScreen} from '../../native/agent';
 import * as Clipboard from 'expo-clipboard';
 import {ChatGptAccount} from '../AccountSettings';
 import {CodeTile, SignInStep, StepButton, StepLink, StepLinks, useCopy} from '../signIn';
-import {confirm, failureText, HIDDEN_KEY, Note, NotedGroup, Page, SecretDialog, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
+import {confirm, DialogField, failureText, HIDDEN_KEY, Note, NotedGroup, Page, SecretDialog, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
 import {CODEX, acceptsRuntimeQuote, modelName, planName, runtimeName, runtimeDownload, runtimeStatus, type AgentRuntime, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
 
@@ -210,8 +210,10 @@ function ApiKeyDialog({runtime, onSaved}: {runtime: AgentRuntime; onSaved: (acco
   const [baseUrl, setBaseUrl] = useState(account.baseUrl ?? '');
   return <SecretDialog title={t('apiKeyTitle', {name})} message={t('keySwitchesDirect', {name})}
     placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
-    footer={<TextField value={baseUrl} onChangeText={setBaseUrl} label={t('baseUrl')} placeholder={t('baseUrlPlaceholder')}
-      autoCapitalize="none" autoCorrect={false} keyboardType="url" />}
+    footer={<DialogField>
+      <TextField value={baseUrl} onChangeText={setBaseUrl} label={t('baseUrl')} placeholder={t('baseUrlPlaceholder')}
+        autoCapitalize="none" autoCorrect={false} keyboardType="url" />
+    </DialogField>}
     onSubmit={async field => {
       const next = await field.submit<RuntimeAccount>('runtime/account/save',
         {id: runtime.id, connectionMode: 'direct', authKind: 'api_key', magpieModel: '', baseUrl: baseUrl.trim()});
