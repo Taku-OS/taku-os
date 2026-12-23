@@ -121,8 +121,8 @@ public final class ProactiveDecisionCoordinatorTest {
         expect(decision(e).toString().equals(clash.toString()), "identical repost preserves confirmed decision revision");
         input.set(frame(item(1, "conflict", 2, false).put("evidenceRevision", 2)));
         expect(decision(e).getLong("decisionRevision") > clash.getLong("decisionRevision"), "same count, changed plan");
-        input.set(frame(item(1, "conflict", 1, true).put("validUntil", clock.get())));
-        expect(decision(e).getString("outcome").equals("would_keep_reminder"), "expired evidence cannot win");
+        input.set(frame(item(1, "expired", 0, true)));
+        expect(decision(e).getString("outcome").equals("would_keep_reminder"), "confirmed expiry preserves a reminder");
         input.set(frame(item(2, "unavailable", 0, true)));
         expect(decision(e).getString("outcome").equals("would_keep_reminder"), "comparison error preserves ordinary reminder");
         input.set(frame(item(2, "no_overlap", 0, false)));
@@ -135,6 +135,95 @@ public final class ProactiveDecisionCoordinatorTest {
         input.set(frame(item(3, "pending", 0, false),item(3, "pending", 0, false)));
         expect(!inspect(e).has("decisions"), "malformed snapshot cannot expose previous results");
         rejects("UNSUPPORTED_PARAMETER", ()->e.control(new JSONObject().put("action","shadow").put("execute",true)));
+    }
+
+    private static void expiry(File root) throws Exception {
+        var base = open(root);
+        var calls = new AtomicInteger();
+        var events = new ProactiveEvents(base.bus, base.jobs, clock::get, () -> {
+            if (calls.incrementAndGet() == 1) {
+                JSONObject pair = item(1, "conflict", 2, true).put("validUntil", clock.get() + 10);
+                clock.addAndGet(10); // First plan ends in transit. Only Memory knows which plan survived.
+                return frame(pair);
+            }
+            return frame(item(1, "conflict", 1, true).put("evidenceRevision", 2));
+        });
+        JSONObject result = inspect(events);
+        JSONObject row = result.getJSONArray("decisions").getJSONObject(0);
+        expect(row.getInt("matchCount") == 1 && row.getBoolean("wouldMerge")
+                && row.getString("outcome").equals("would_suggest_conflict"), "keep the second live plan");
+        expect(calls.get() == 2 && result.getInt("transitions") == 1 && row.getInt("decisionRevision") == 1,
+                "refresh once without committing the expired frame");
+
+        var repeated = new AtomicInteger();
+        var expired = new ProactiveEvents(base.bus, base.jobs, clock::get, () -> {
+            repeated.incrementAndGet();
+            return frame(item(1, "conflict", 1, true).put("validUntil", clock.get()));
+        });
+        JSONObject unknown = inspect(expired);
+        expect(repeated.get() == 2 && unknown.getString("state").equals("unavailable") && !unknown.has("decisions"),
+                "a second stale projection cannot authorize a prediction or spin");
+
+        var resume = new CountDownLatch(1);
+        var attempts = new AtomicInteger();
+        var stalled = new ProactiveEvents(base.bus, base.jobs, clock::get, () -> {
+            if (attempts.incrementAndGet() == 1)
+                return frame(item(1, "conflict", 2, true).put("validUntil", clock.get()));
+            if (!resume.await(5, TimeUnit.SECONDS)) throw new AssertionError("refresh was never released");
+            return frame(item(1, "conflict", 1, true));
+        });
+        try {
+            JSONObject timeout = inspect(stalled);
+            expect(attempts.get() == 2 && timeout.getString("state").equals("unavailable") && !timeout.has("decisions"),
+                    "a stalled refresh cannot substitute an ordinary reminder");
+        } finally { resume.countDown(); }
+    }
+
+    private static JSONObject[] window(int size) throws Exception {
+        JSONObject[] rows = new JSONObject[size];
+        for (int i = 0; i < size; i++)
+            rows[i] = item(1, "pending", 0, false).put("occurrenceId", UUID.randomUUID().toString());
+        return rows;
+    }
+
+    private static void truncation(File root) throws Exception {
+        var base = open(root);
+        JSONObject[] original = window(32);
+        var state = new AtomicReference<>(frame(original));
+        var events = new ProactiveEvents(base.bus, base.jobs, clock::get, state::get);
+        inspect(events);
+        original[31].put("comparison", "no_overlap");
+        JSONObject oldest = inspect(events).getJSONArray("decisions").getJSONObject(31);
+        expect(oldest.getInt("decisionRevision") == 2, "oldest has an established revision");
+        JSONObject[] overflow = new JSONObject[32];
+        System.arraycopy(original, 0, overflow, 1, 31);
+        overflow[0] = window(1)[0];
+        state.set(frame(overflow).put("truncated", true));
+        JSONObject clipped = inspect(events);
+        expect(clipped.getJSONArray("decisions").length() == 32 && clipped.getInt("withdrawals") == 0
+                && !clipped.toString().contains(oldest.getString("occurrenceId")), "omission is invisible and unresolved");
+        state.set(frame(original)); // The 33rd ticket was removed.
+        JSONObject restored = inspect(events);
+        JSONObject again = restored.getJSONArray("decisions").getJSONObject(31);
+        expect(again.getString("decisionId").equals(oldest.getString("decisionId"))
+                && again.getInt("decisionRevision") == 2 && restored.getInt("transitions") == 34,
+                "an unchanged ticket returning to the window is not a new transition");
+        expect(restored.getInt("withdrawals") == 1, "only the removed 33rd ticket was withdrawn");
+
+        overflow[0] = window(1)[0];
+        state.set(frame(overflow).put("truncated", true));
+        inspect(events);
+        state.set(frame(overflow)); // This time the hidden ticket was removed.
+        expect(inspect(events).getInt("withdrawals") == 2 && inspect(events).getInt("withdrawals") == 2,
+                "an omitted ticket missing from the next complete frame is withdrawn exactly once");
+        state.set(frame(window(32)).put("truncated", true));
+        inspect(events);
+        state.set(frame(window(32)).put("truncated", true));
+        JSONObject rotated = inspect(events);
+        expect(rotated.getLong("continuityEvictions") == 32 && rotated.getInt("withdrawals") == 2,
+                "bounded history eviction is distinct from withdrawal");
+        state.set(frame());
+        expect(inspect(events).getInt("withdrawals") == 66, "only retained identities can be withdrawn");
     }
 
     private static void concurrent(File root) throws Exception {
@@ -178,6 +267,8 @@ public final class ProactiveDecisionCoordinatorTest {
             replay(new File(root,"other"),B,"immediate");
             replay(new File(root,"silent"),A,"silent_buffer");
             lifecycle(new File(root,"lifecycle"));
+            expiry(new File(root,"expiry"));
+            truncation(new File(root,"truncation"));
             concurrent(new File(root,"concurrent"));
         } finally {delete(root);}
         System.out.println("ProactiveDecisionCoordinatorTest: "+checks+" checks passed");
