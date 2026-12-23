@@ -33,7 +33,11 @@ final class TakuCreditsCatalog {
             "deepseek-v4-pro",
             "deepseek-v4-flash",
             "kimi-k2.7-code",
-            "minimax-m4");
+            "minimax-m4",
+            "muse-ember-1.1",
+            "deepseek-v4-flash-fast",
+            "inkling-2-small",
+            "gpt-6-luna");
 
     /** Legacy vendor-prefixed aliases -> canonical catalog IDs accepted by worker.taku.ai. */
     static final Map<String, String> CATALOG_RESPONSES_ALIAS_TARGETS = buildCatalogAliasTargets();
@@ -51,7 +55,8 @@ final class TakuCreditsCatalog {
     /** Unified worker.taku.ai Model Catalog models served at POST /models/v1/messages. */
     static final Set<String> CATALOG_MESSAGES_MODELS = unmodifiableSet(
             "claude-opus-5",
-            "claude-sonnet-5");
+            "claude-sonnet-5",
+            "claude-haiku-5.5");
 
     /** Legacy models not in the unified Model Catalog, served at POST /openai/v1/responses. */
     static final Set<String> LEGACY_RESPONSES_MODELS = unmodifiableSet(
