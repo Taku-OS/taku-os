@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -1011,25 +1013,45 @@ private fun AllSetStep(userName: String?, hasFeedContent: Boolean, actions: Onbo
 @Composable
 private fun SuggestionsStep(actions: OnboardingActions) {
   Message("Let’s make today a little easier.\nWhat shall we start with?")
-  // Figma 2:11795 / 2:12654. Preserve the three relative widths on narrow screens.
-  // Measuring the tallest wrapped label once keeps all three actions the same height.
-  Row(
-    Modifier.widthIn(max = 356.dp).fillMaxWidth().height(IntrinsicSize.Min),
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    for (suggestion in OnboardingSuggestion.entries) {
-      val width = when (suggestion) {
-        OnboardingSuggestion.CATCH_UP -> 114f
-        OnboardingSuggestion.PLAN_DAY -> 110f
-        OnboardingSuggestion.COMMUTE -> 116f
+  // Keep the design widths when all labels fit. At large font scales a wrapped
+  // label can otherwise run into the rounded ends of the pill.
+  val measurer = rememberTextMeasurer()
+  val style = TakuTheme.type.bodyLgMedium
+  val gap = 8.dp
+  val density = LocalDensity.current
+  val suggestions = OnboardingSuggestion.entries
+  fun weightOf(suggestion: OnboardingSuggestion) = when (suggestion) {
+    OnboardingSuggestion.CATCH_UP -> 114f
+    OnboardingSuggestion.PLAN_DAY -> 110f
+    OnboardingSuggestion.COMMUTE -> 116f
+  }
+  BoxWithConstraints(Modifier.widthIn(max = 356.dp).fillMaxWidth()) {
+    val usable = constraints.maxWidth - (suggestions.size - 1) * with(density) { gap.roundToPx() }
+    val stack = suggestions.any { suggestion ->
+      val label = measurer.measure(suggestion.label, style, softWrap = false)
+      label.size.width + 2 * with(density) { 6.dp.roundToPx() } > usable * weightOf(suggestion) / 340f
+    }
+    if (stack) {
+      Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+        for (suggestion in suggestions) SuggestionPill(Modifier.fillMaxWidth(), suggestion, actions)
       }
-      IslandPill(
-        Modifier.weight(width).fillMaxHeight(), suggestion.label, IslandButtonStyle.Secondary,
-        enabled = !actions.busy, animateEnabled = false, compact = true,
-      ) {
-        actions.perform(OnboardingAction.SUGGEST, suggestion.id)
+    } else {
+      Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(gap)) {
+        for (suggestion in suggestions) {
+          SuggestionPill(Modifier.weight(weightOf(suggestion)).fillMaxHeight(), suggestion, actions)
+        }
       }
     }
+  }
+}
+
+@Composable
+private fun SuggestionPill(modifier: Modifier, suggestion: OnboardingSuggestion, actions: OnboardingActions) {
+  IslandPill(
+    modifier, suggestion.label, IslandButtonStyle.Secondary,
+    enabled = !actions.busy, animateEnabled = false, compact = true,
+  ) {
+    actions.perform(OnboardingAction.SUGGEST, suggestion.id)
   }
 }
 
