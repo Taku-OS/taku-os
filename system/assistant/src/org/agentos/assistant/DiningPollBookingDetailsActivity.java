@@ -3,23 +3,38 @@ package org.agentos.assistant;
 import android.app.Activity;
 import android.app.DatePickerDialog;
 import android.app.TimePickerDialog;
-import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
 import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ArrayAdapter;
 import android.widget.AutoCompleteTextView;
-import android.widget.Button;
-import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.agentos.design.TakuButton;
+import org.agentos.design.TakuButtonHierarchy;
+import org.agentos.design.TakuButtonSize;
+import org.agentos.design.TakuColor;
+import org.agentos.design.TakuColors;
+import org.agentos.design.TakuIcon;
+import org.agentos.design.TakuIcons;
+import org.agentos.design.TakuRadius;
+import org.agentos.design.TakuShapes;
+import org.agentos.design.TakuSize;
+import org.agentos.design.TakuSpace;
+import org.agentos.design.TakuText;
+import org.agentos.design.TakuTextField;
+import org.agentos.design.TakuTheme;
 import org.json.JSONObject;
 
 import java.time.Instant;
@@ -37,11 +52,12 @@ public final class DiningPollBookingDetailsActivity extends Activity {
     private Bundle restoredEdits;
     private LocalDate date;
     private LocalTime time;
-    private Button dateButton, timeButton, book;
+    private TextView dateValue, timeValue;
     private AutoCompleteTextView zone;
-    private EditText people;
+    private TakuTextField people;
     private TextView message;
-    private DrawerTheme theme;
+    private TakuButton cancelButton, book;
+    private TakuColors colors;
     private boolean submitting;
 
     static boolean preserves(String id, String key) {
@@ -61,27 +77,37 @@ public final class DiningPollBookingDetailsActivity extends Activity {
         }
         restoredEdits = state;
 
-        theme = new DrawerTheme(this, true);
+        colors = TakuTheme.colors(this);
         getWindow().setDecorFitsSystemWindows(false);
         getWindow().setStatusBarContrastEnforced(false);
         getWindow().setNavigationBarContrastEnforced(false);
+
         FrameLayout root = new FrameLayout(this);
         root.setOnClickListener(
                 view -> {
                     if (!submitting) finish();
                 });
+
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        int pad = theme.dp(this, 16);
+        int pad = dp(TakuSpace.RELAXED);
         body.setPadding(pad, pad, pad, pad);
         body.setClickable(true);
+
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackground(theme.rounded(this, Color.BLACK, 36, false));
+        int cardFill =
+                TakuTheme.isDark(this)
+                        ? TakuColor.over(colors.overlaysPopupSurface, colors.backgroundsSecondary)
+                        : colors.backgroundsPrimary;
+        scroll.setBackground(
+                TakuShapes.fill(this, cardFill, TakuRadius.CARDS_AND_MENUS, colors.separatorsDefault, 1f));
         scroll.setClipToOutline(true);
+        scroll.setElevation(TakuTheme.dp(this, 12f));
         scroll.addView(body);
+
         int screenWidth = getResources().getDisplayMetrics().widthPixels;
-        int margin = theme.dp(this, 8);
-        int width = Math.min(theme.dp(this, 420), screenWidth - 2 * margin);
+        int margin = dp(TakuSpace.STANDARD);
+        int width = Math.min(dp(TakuSize.SHEET_WIDTH), screenWidth - 2 * margin);
         root.addView(
                 scroll,
                 new FrameLayout.LayoutParams(
@@ -98,24 +124,58 @@ public final class DiningPollBookingDetailsActivity extends Activity {
                     return insets;
                 });
 
-        TextView restaurant = text("Booking details", ChatDesign.Role.HEADING);
-        body.addView(restaurant);
+        TextView eyebrow = label(getString(R.string.dining_booking_eyebrow), TakuText.CAPTION_12_COMPACT, colors.labelsTertiary);
+        body.addView(eyebrow);
+
+        TextView restaurant = label(getString(R.string.dining_booking_title), TakuText.TITLE_20, colors.labelsPrimary);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        titleLp.topMargin = dp(TakuSpace.TIGHT);
+        body.addView(restaurant, titleLp);
+
+        TextView addressView = label("", TakuText.BODY_14, colors.labelsSecondary);
+        addressView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams addrLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        addrLp.topMargin = dp(TakuSpace.TIGHT);
+        body.addView(addressView, addrLp);
+
         LinearLayout fields = new LinearLayout(this);
         fields.setOrientation(LinearLayout.VERTICAL);
-        body.addView(fields);
-        message = text("Loading booking details…", ChatDesign.Role.META);
-        body.addView(message);
+        LinearLayout.LayoutParams fieldsLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        fieldsLp.topMargin = dp(TakuSpace.STANDARD);
+        body.addView(fields, fieldsLp);
+
+        message = label(getString(R.string.dining_booking_loading), TakuText.BODY_14, colors.labelsSecondary);
+        LinearLayout.LayoutParams msgLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        msgLp.topMargin = dp(TakuSpace.REGULAR);
+        body.addView(message, msgLp);
+
         LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.END);
-        body.addView(actions);
-        button(
-                actions,
-                "Cancel",
-                () -> {
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        actionsLp.topMargin = dp(TakuSpace.RELAXED);
+        body.addView(actions, actionsLp);
+
+        cancelButton = new TakuButton(this);
+        cancelButton.setHierarchy(TakuButtonHierarchy.SECONDARY);
+        cancelButton.setSize(TakuButtonSize.COMFORTABLE);
+        cancelButton.setText(getString(R.string.dining_booking_cancel));
+        cancelButton.setOnClickListener(
+                view -> {
                     if (!submitting) finish();
                 });
-        book = button(actions, "Confirm booking", this::submit);
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+        cancelLp.setMarginEnd(dp(TakuSpace.SMALL));
+        actions.addView(cancelButton, cancelLp);
+
+        book = new TakuButton(this);
+        book.setHierarchy(TakuButtonHierarchy.PRIMARY);
+        book.setSize(TakuButtonSize.COMFORTABLE);
+        book.setText(getString(R.string.dining_booking_confirm));
+        book.setOnClickListener(view -> submit());
         book.setEnabled(false);
+        actions.addView(book, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.25f));
+
         body.setFocusableInTouchMode(true);
         body.requestFocus();
         setContentView(root);
@@ -135,22 +195,24 @@ public final class DiningPollBookingDetailsActivity extends Activity {
                                         finish();
                                         return;
                                     }
-                                    restaurant.setText(
-                                            "Book "
-                                                    + details.restaurant()
-                                                    + "\n"
-                                                    + details.address()
-                                                    + "?");
+                                    restaurant.setText(details.restaurant());
+                                    TakuTheme.text(restaurant, TakuText.TITLE_20, colors.labelsPrimary);
+                                    if (details.address() != null && !details.address().isBlank()) {
+                                        addressView.setText(details.address());
+                                        TakuTheme.text(addressView, TakuText.BODY_14, colors.labelsSecondary);
+                                        addressView.setVisibility(View.VISIBLE);
+                                    }
                                     showMissingFields(fields);
                                     restoredEdits = null;
-                                    message.setText("");
+                                    setMessage("", false);
                                     book.setEnabled(true);
                                 });
                     } catch (Exception expired) {
                         runOnUiThread(
                                 () -> {
-                                    if (!isFinishing() && !isDestroyed())
-                                        message.setText("This booking prompt has expired.");
+                                    if (!isFinishing() && !isDestroyed()) {
+                                        setMessage(getString(R.string.dining_booking_expired), true);
+                                    }
                                 });
                     }
                 });
@@ -163,42 +225,128 @@ public final class DiningPollBookingDetailsActivity extends Activity {
         if (date != null) confirmed.add(date.toString());
         if (time != null) confirmed.add(time.toString());
         if (schedule.zone() != null) confirmed.add(schedule.zone().getId());
-        if (schedule.people() != null) confirmed.add("Party of " + schedule.people());
-        if (!confirmed.isEmpty())
-            fields.addView(text(String.join(" · ", confirmed), ChatDesign.Role.META));
+        if (schedule.people() != null)
+            confirmed.add(getString(R.string.dining_booking_party_chip, schedule.people()));
+        if (!confirmed.isEmpty()) {
+            TextView chip = label(String.join(" · ", confirmed), TakuText.LABEL_12, colors.labelsSecondary);
+            chip.setBackground(TakuShapes.fill(this, colors.fillsTagBackground, TakuRadius.FULL));
+            chip.setPadding(dp(TakuSpace.REGULAR), dp(TakuSpace.COMPACT), dp(TakuSpace.REGULAR), dp(TakuSpace.COMPACT));
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+            chipLp.bottomMargin = dp(TakuSpace.REGULAR);
+            fields.addView(chip, chipLp);
+        }
 
+        int fieldGap = dp(TakuSpace.REGULAR);
         for (DiningPollBookingForm.Field field : DiningPollBookingForm.missing(schedule)) {
             switch (field) {
                 case DATE -> {
-                    dateButton = button(fields, "Choose date", this::chooseDate);
+                    dateValue =
+                            addPickerField(
+                                    fields,
+                                    getString(R.string.dining_booking_field_date),
+                                    getString(R.string.dining_booking_choose_date),
+                                    TakuIcon.CLOCK,
+                                    this::chooseDate,
+                                    fieldGap);
                     if (restoredEdits != null && restoredEdits.containsKey(field.key))
                         selectDate(LocalDate.parse(restoredEdits.getString(field.key)));
                 }
                 case TIME -> {
-                    timeButton = button(fields, "Choose local time", this::chooseTime);
+                    timeValue =
+                            addPickerField(
+                                    fields,
+                                    getString(R.string.dining_booking_field_time),
+                                    getString(R.string.dining_booking_choose_time),
+                                    TakuIcon.CLOCK,
+                                    this::chooseTime,
+                                    fieldGap);
                     if (restoredEdits != null && restoredEdits.containsKey(field.key))
                         selectTime(LocalTime.parse(restoredEdits.getString(field.key)));
                 }
-                case ZONE -> showZoneField(fields);
+                case ZONE -> showZoneField(fields, fieldGap);
                 case PEOPLE -> {
-                    fields.addView(text(field.label, ChatDesign.Role.LABEL));
-                    people = new EditText(this);
-                    people.setHint("Number of guests");
-                    people.setInputType(InputType.TYPE_CLASS_NUMBER);
-                    people.setSingleLine(true);
+                    people = new TakuTextField(this);
+                    people.setLabel(getString(R.string.dining_booking_field_people));
+                    people.editText.setHint(getString(R.string.dining_booking_people_hint));
+                    people.editText.setInputType(InputType.TYPE_CLASS_NUMBER);
+                    people.editText.setSingleLine(true);
                     if (restoredEdits != null)
-                        people.setText(restoredEdits.getString(field.key, ""));
-                    fields.addView(people);
+                        people.editText.setText(restoredEdits.getString(field.key, ""));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+                    lp.topMargin = fields.getChildCount() == 0 ? 0 : fieldGap;
+                    fields.addView(people, lp);
                 }
             }
         }
     }
 
-    private void showZoneField(LinearLayout body) {
-        body.addView(text(DiningPollBookingForm.Field.ZONE.label, ChatDesign.Role.LABEL));
+    private TextView addPickerField(
+            LinearLayout parent,
+            String fieldLabel,
+            String placeholder,
+            TakuIcon icon,
+            Runnable onClick,
+            int topGap) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        wrapLp.topMargin = parent.getChildCount() == 0 ? 0 : topGap;
+
+        TextView caption = label(fieldLabel, TakuText.CAPTION_12_COMPACT, colors.labelsSecondary);
+        LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        capLp.bottomMargin = dp(TakuSpace.SMALL);
+        wrap.addView(caption, capLp);
+
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setBackground(TakuShapes.fill(this, colors.fillsControlBackground, TakuRadius.FULL));
+        int side = dp(TakuSpace.STANDARD);
+        pill.setPadding(side, 0, side, 0);
+        pill.setClickable(true);
+        pill.setFocusable(true);
+        pill.setOnClickListener(view -> onClick.run());
+
+        TextView valueView = label(placeholder, TakuText.BODY_16_24, colors.labelsPlaceholder);
+        valueView.setSingleLine(true);
+        pill.addView(valueView, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageView trailing = new ImageView(this);
+        TakuIcons.apply(trailing, icon, colors.iconsSecondary, TakuSize.FIELD_ICON);
+        pill.addView(trailing, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+
+        wrap.addView(pill, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(TakuSize.FIELD_HEIGHT)));
+        parent.addView(wrap, wrapLp);
+        return valueView;
+    }
+
+    private void showZoneField(LinearLayout body, int topGap) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        wrapLp.topMargin = body.getChildCount() == 0 ? 0 : topGap;
+
+        TextView caption = label(getString(R.string.dining_booking_field_zone), TakuText.CAPTION_12_COMPACT, colors.labelsSecondary);
+        LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        capLp.bottomMargin = dp(TakuSpace.SMALL);
+        wrap.addView(caption, capLp);
+
+        LinearLayout pill = new LinearLayout(this);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setBackground(TakuShapes.fill(this, colors.fillsControlBackground, TakuRadius.FULL));
+        int side = dp(TakuSpace.STANDARD);
+        pill.setPadding(side, 0, side, 0);
+
         zone = new AutoCompleteTextView(this);
+        zone.setBackground(null);
+        zone.setPadding(0, 0, 0, 0);
         zone.setSingleLine(true);
-        zone.setHint("Search for a city or time zone");
+        zone.setHint(getString(R.string.dining_booking_zone_hint));
+        TakuTheme.text(zone, TakuText.BODY_16_24, colors.labelsPrimary);
+        zone.setHintTextColor(colors.labelsPlaceholder);
+        zone.setDropDownBackgroundDrawable(
+                TakuShapes.fill(this, colors.backgroundsPrimary, TakuRadius.COMPACT_CARDS, colors.separatorsDefault, 1f));
         zone.setThreshold(1);
         String[] zones =
                 ZoneId.getAvailableZoneIds().stream()
@@ -214,15 +362,25 @@ public final class DiningPollBookingDetailsActivity extends Activity {
                         .sorted()
                         .toArray(String[]::new);
         zone.setAdapter(
-                new ArrayAdapter<>(this, android.R.layout.simple_dropdown_item_1line, zones));
+                new ArrayAdapter<>(this, android.R.layout.simple_dropdown_item_1line, zones) {
+                    @Override
+                    public View getView(int position, View convertView, ViewGroup parent) {
+                        TextView item = (TextView) super.getView(position, convertView, parent);
+                        TakuTheme.text(item, TakuText.BODY_14, colors.labelsPrimary);
+                        return item;
+                    }
+                });
         zone.setOnItemClickListener(
                 (parent, view, position, id) -> {
-                    String label = (String) parent.getItemAtPosition(position);
-                    int separator = label.lastIndexOf(" · ");
-                    zone.setText(separator < 0 ? label : label.substring(separator + 3), false);
+                    String labelText = (String) parent.getItemAtPosition(position);
+                    int separator = labelText.lastIndexOf(" · ");
+                    zone.setText(separator < 0 ? labelText : labelText.substring(separator + 3), false);
                 });
         if (restoredEdits != null) zone.setText(restoredEdits.getString("zone", ""), false);
-        body.addView(zone);
+
+        pill.addView(zone, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        wrap.addView(pill, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(TakuSize.FIELD_HEIGHT)));
+        body.addView(wrap, wrapLp);
     }
 
     @Override
@@ -249,27 +407,38 @@ public final class DiningPollBookingDetailsActivity extends Activity {
             }
             return;
         }
-        if (dateButton != null && date != null) state.putString("date", date.toString());
-        if (timeButton != null && time != null) state.putString("time", time.toString());
+        if (dateValue != null && date != null) state.putString("date", date.toString());
+        if (timeValue != null && time != null) state.putString("time", time.toString());
         if (zone != null) state.putString("zone", zone.getText().toString());
-        if (people != null) state.putString("people", people.getText().toString());
+        if (people != null) state.putString("people", people.editText.getText().toString());
     }
 
-    private TextView text(String value, ChatDesign.Role role) {
+    private int dp(float value) {
+        return TakuTheme.dpInt(this, value);
+    }
+
+    private TextView label(String value, org.agentos.design.TakuTextStyle style, int color) {
         TextView view = new TextView(this);
         view.setText(value);
-        view.setTextColor(theme.ink);
-        ChatDesign.text(view, role);
+        TakuTheme.text(view, style, color);
         return view;
     }
 
-    private Button button(LinearLayout body, String title, Runnable click) {
-        Button button = new Button(this);
-        button.setText(title);
-        button.setAllCaps(false);
-        button.setOnClickListener(view -> click.run());
-        body.addView(button);
-        return button;
+    private void setMessage(String text, boolean isError) {
+        if (text == null || text.isEmpty()) {
+            message.setText("");
+            message.setVisibility(View.GONE);
+            return;
+        }
+        message.setText(text);
+        TakuTheme.text(message, TakuText.BODY_14, isError ? colors.labelsDestructive : colors.labelsSecondary);
+        message.setVisibility(View.VISIBLE);
+    }
+
+    private int pickerTheme() {
+        return TakuTheme.isDark(this)
+                ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
     }
 
     private void chooseDate() {
@@ -281,6 +450,7 @@ public final class DiningPollBookingDetailsActivity extends Activity {
                                 restaurantZone != null ? restaurantZone : ZoneId.systemDefault());
         new DatePickerDialog(
                         this,
+                        pickerTheme(),
                         (picker, year, month, day) ->
                                 selectDate(LocalDate.of(year, month + 1, day)),
                         start.getYear(),
@@ -291,7 +461,8 @@ public final class DiningPollBookingDetailsActivity extends Activity {
 
     private void selectDate(LocalDate value) {
         date = value;
-        dateButton.setText(value.toString());
+        dateValue.setText(value.toString());
+        TakuTheme.text(dateValue, TakuText.BODY_16_24, colors.labelsPrimary);
     }
 
     private void chooseTime() {
@@ -303,6 +474,7 @@ public final class DiningPollBookingDetailsActivity extends Activity {
                                 restaurantZone != null ? restaurantZone : ZoneId.systemDefault());
         new TimePickerDialog(
                         this,
+                        pickerTheme(),
                         (picker, hour, minute) -> selectTime(LocalTime.of(hour, minute)),
                         start.getHour(),
                         start.getMinute(),
@@ -312,42 +484,46 @@ public final class DiningPollBookingDetailsActivity extends Activity {
 
     private void selectTime(LocalTime value) {
         time = value;
-        timeButton.setText(value.toString());
+        timeValue.setText(value.toString());
+        TakuTheme.text(timeValue, TakuText.BODY_16_24, colors.labelsPrimary);
     }
 
     private void submit() {
         if (schedule == null || submitting || !book.isEnabled()) return;
+        if (people != null) people.setError(null);
         if (date == null) {
-            message.setText("Choose a date.");
+            setMessage(getString(R.string.dining_booking_err_date), true);
             return;
         }
         if (time == null) {
-            message.setText("Choose a local time.");
+            setMessage(getString(R.string.dining_booking_err_time), true);
             return;
         }
         var values = new JSONObject();
         try {
-            if (dateButton != null) values.put("date", date.toString());
-            if (timeButton != null) values.put("time", time.toString());
+            if (dateValue != null) values.put("date", date.toString());
+            if (timeValue != null) values.put("time", time.toString());
             if (zone != null) {
                 String zoneId = zone.getText().toString().trim();
                 if (!ZoneId.getAvailableZoneIds().contains(zoneId)) {
-                    message.setText("Select the restaurant’s time zone.");
+                    setMessage(getString(R.string.dining_booking_err_zone), true);
                     return;
                 }
                 values.put("zone", zoneId);
             }
             if (people != null) {
-                int count = Integer.parseInt(people.getText().toString().trim());
+                int count = Integer.parseInt(people.editText.getText().toString().trim());
                 if (count < 1 || count > 99) throw new NumberFormatException();
                 values.put("people", count);
             }
             DiningPollBookingForm.complete(schedule, values, Instant.now());
         } catch (NumberFormatException invalid) {
-            message.setText("Enter a party size from 1 to 99.");
+            String err = getString(R.string.dining_booking_err_people);
+            if (people != null) people.setError(err);
+            else setMessage(err, true);
             return;
         } catch (Exception invalid) {
-            message.setText(formError(invalid));
+            setMessage(formError(invalid), true);
             return;
         }
 
@@ -374,13 +550,12 @@ public final class DiningPollBookingDetailsActivity extends Activity {
                 });
     }
 
-    private static String formError(Exception failure) {
+    private String formError(Exception failure) {
         return switch (failure.getMessage() == null ? "" : failure.getMessage()) {
-            case "MEAL_TIME_AMBIGUOUS" ->
-                    "Choose a time that occurs once in the restaurant’s time zone.";
-            case "MEAL_IN_PAST" -> "Choose a booking time in the future.";
-            case "INVALID_BOOKING_FIELDS" -> "Check the missing booking details and try again.";
-            default -> "Booking could not start. Check the latest poll prompt.";
+            case "MEAL_TIME_AMBIGUOUS" -> getString(R.string.dining_booking_err_ambiguous);
+            case "MEAL_IN_PAST" -> getString(R.string.dining_booking_err_past);
+            case "INVALID_BOOKING_FIELDS" -> getString(R.string.dining_booking_err_fields);
+            default -> getString(R.string.dining_booking_err_generic);
         };
     }
 }

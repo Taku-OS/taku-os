@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {settingsTextFor} from '../i18n/settings.ts';
 import {chatText} from './chatText.ts';
-import {dictationFailureText, insertDictation, dictationResult, failureOf} from './dictationText.ts';
+import {dictationFadingEdge, dictationFailureText, insertDictation, dictationResult, failureOf} from './dictationText.ts';
 
 test('dictation replaces only the captured selection and places the caret after the insert', () => {
   assert.deepEqual(insertDictation('say OLD now', {start: 4, end: 7}, ' new words '), {text: 'say new words now', caret: 13});
@@ -44,4 +44,12 @@ test('only a successful outcome delivers, and it delivers its own complete text'
   assert.deepEqual(dictationResult({kind: 'Failed', code: 'POLICY_DISABLED'}), {reason: 'disabled'});
   assert.equal(dictationResult({kind: 'Cancelled'}), null);
   assert.equal(dictationResult(null), null);
+});
+
+test('dictation fading edge stays off until the transcript overflows, then fades only the clipped start edge', () => {
+  assert.equal(dictationFadingEdge(0, 0, 64), 0, 'unmeasured viewport does not fade');
+  assert.equal(dictationFadingEdge(90, 220, 64), 0, 'short placeholder fits without fading');
+  assert.equal(dictationFadingEdge(220, 220, 64), 0, 'exact fit does not fade');
+  assert.equal(dictationFadingEdge(221, 220, 64), 0, 'sub-pixel/1dp rounding tolerance does not fade');
+  assert.deepEqual(dictationFadingEdge(340, 220, 64), {start: 64, end: 0}, 'overflowing transcript fades only the clipped leading edge');
 });

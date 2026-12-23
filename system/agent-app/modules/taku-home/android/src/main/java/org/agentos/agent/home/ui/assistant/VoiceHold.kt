@@ -197,12 +197,14 @@ fun BoxScope.VoiceHoldOverlay(
   }
 
   // Arc labels, rotated along the circle.
-  val labelStyle = type.bodyXl
-  ArcLabel("Cancel", true, shownZone == HoldZone.Cancel, appear, labelStyle)
-  ArcLabel("Keep talking", false, shownZone == HoldZone.KeepTalking || continuous, appear, labelStyle)
+  val cancelLabel = context.getString(org.agentos.agent.home.R.string.voice_hold_cancel)
+  val keepTalkingLabel = context.getString(org.agentos.agent.home.R.string.voice_hold_keep_talking)
+  val labelStyle = voiceTranscriptStyle(cancelLabel)
+  ArcLabel(cancelLabel, true, shownZone == HoldZone.Cancel, appear, labelStyle)
+  ArcLabel(keepTalkingLabel, false, shownZone == HoldZone.KeepTalking || continuous, appear, voiceTranscriptStyle(keepTalkingLabel))
   if (visible) Box(Modifier.fillMaxSize().semantics {
-    customActions = listOf(CustomAccessibilityAction("Cancel") { cancel(); true },
-      CustomAccessibilityAction("Keep talking") { session.keepTalking(); true })
+    customActions = listOf(CustomAccessibilityAction(cancelLabel) { cancel(); true },
+      CustomAccessibilityAction(keepTalkingLabel) { session.keepTalking(); true })
   }.pointerInput(visible, continuous) {
     detectTapGestures(onPress = { position ->
       val hit = VoiceArcs(size.width.toFloat(), size.height.toFloat(), density).zone(position, 16f * density)
@@ -250,12 +252,12 @@ fun BoxScope.VoiceHoldOverlay(
     }
     if (shownZone == HoldZone.None && !continuous && shownVoice.transcript.isBlank()) {
       val prompt = when {
-        shownVoice.startingHold -> "Starting microphone…"
-        shownVoice.receivingAudio -> "Speak now"
+        shownVoice.startingHold -> context.getString(org.agentos.agent.home.R.string.voice_hold_starting_mic)
+        shownVoice.receivingAudio -> context.getString(org.agentos.agent.home.R.string.voice_hold_speak_now)
         else -> null
       }
       if (prompt != null) {
-        BasicText(prompt, style = type.bodyXl.copy(color = colors.textSecondary, textAlign = TextAlign.Center))
+        BasicText(prompt, style = voiceTranscriptStyle(prompt).copy(color = colors.textSecondary, textAlign = TextAlign.Center))
       }
     }
     if (shownZone == HoldZone.KeepTalking || continuous) {

@@ -13,7 +13,7 @@ import org.json.JSONObject;
 
 /**
  * Ingress for first-party proactive event producers in other Taku APKs (Memory's notification tap and
- * nudges, Location Arrival, Proactivity). The producer identity is the calling package, taken from
+ * nudges, Location Arrival, LIVE try-on and legacy Proactivity). The producer identity is the calling package, taken from
  * Binder and accepted only when it is signed with the platform key, exactly like this app; the event
  * bus then checks that this package may publish the requested source. A request body can never name
  * its own producer.

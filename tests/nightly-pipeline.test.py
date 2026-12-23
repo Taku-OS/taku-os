@@ -2,7 +2,7 @@
 """Unit tests for scripts/nightly_pipeline.py and .github/workflows/taku-nightly.yml."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 import hashlib
 import http.server
 import importlib.util
@@ -10,10 +10,12 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 from unittest import mock
 import urllib.parse
@@ -1434,6 +1436,7 @@ class NightlyPipelineTests(unittest.TestCase):
                     "TAKU_NIGHTLY_R2_SECRET_ACCESS_KEY": secret_val,
                     "TAKU_NIGHTLY_BASE_DIR": str(base_dir),
                     "TAKU_NIGHTLY_PUBLIC_URL": "https://nightly.taku.ai",
+                    "TAKU_NIGHTLY_MIN_FREE_GIB": "0",
                     "LARK_WEBHOOK_URL": "https://open.larksuite.com/open-apis/bot/v2/hook/" + hashlib.sha256(b"hook").hexdigest()[:16],
                 }
                 with mock.patch.dict(os.environ, env_patch, clear=False), \
@@ -1517,6 +1520,7 @@ class NightlyPipelineTests(unittest.TestCase):
                     "TAKU_NIGHTLY_R2_BUCKET": "taku-os-nightly",
                     "TAKU_NIGHTLY_BASE_DIR": str(base_dir),
                     "TAKU_NIGHTLY_PUBLIC_URL": "https://nightly.taku.ai",
+                    "TAKU_NIGHTLY_MIN_FREE_GIB": "0",
                     "LARK_WEBHOOK_URL": "",
                 }
                 with mock.patch.dict(os.environ, env_patch, clear=False), \
@@ -1658,16 +1662,188 @@ class NightlyPipelineTests(unittest.TestCase):
 
     def test_build_tokay_sign_check_failure_is_redacted_and_saved_locally(self):
         with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
             error, work_dir = self._build_tokay_until_sign_check(
-                Path(tmp), installed_tools=NP.REQUIRED_OTA_HOST_TOOLS, docker_run_checked=None)
+                root, installed_tools=NP.REQUIRED_OTA_HOST_TOOLS, docker_run_checked=None)
 
             self.assertNotIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", error.public_message or "")
             self.assertNotIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", str(error))
             self.assertIn("Sensitive stage sign-release-check", error.public_message or "")
-            local_log = work_dir / "tokay/results/sign-check.log"
+            self.assertIn("20261221080000-sign-check.log", error.public_message or "")
+            # Must persist under base_dir/private-logs even after work_dir is removed by run_build_job finally.
+            shutil.rmtree(work_dir, ignore_errors=True)
+            private_dir = root / "base/private-logs"
+            self.assertEqual(private_dir.stat().st_mode & 0o777, 0o700)
+            local_log = private_dir / "20261221080000-sign-check.log"
             self.assertTrue(local_log.is_file())
             self.assertEqual(local_log.stat().st_mode & 0o777, 0o600)
             self.assertIn("SENSITIVE_KEY_DIAG_NEVER_PUBLIC", local_log.read_text(encoding="utf-8"))
+
+    def test_sensitive_stage_docker_log_mode_0600_and_prune(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_dir = Path(tmp) / "base"
+            log_path = NP._private_stage_log_path(base_dir, "20261223120000", "sign-release")
+
+            def fake_run(cmd, **kw):
+                if cmd[0] == "docker" and cmd[1] == "run":
+                    kw["stdout"].write(b"PRIVATE_SIGNING_OUTPUT\n")
+                    kw["stdout"].flush()
+                    return subprocess.CompletedProcess(cmd, 1)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            stderr_buf = io.StringIO()
+            with mock.patch.object(NP.subprocess, "run", side_effect=fake_run), \
+                 redirect_stderr(stderr_buf):
+                with self.assertRaises(NP.NightlyError) as ctx:
+                    NP.docker_run_checked(
+                        container_name="taku-test-sign-priv",
+                        image="img:1",
+                        mounts=[],
+                        env={},
+                        cmd=["true"],
+                        log_path=log_path,
+                        sensitive_stage="sign-release",
+                    )
+
+            self.assertEqual(log_path.stat().st_mode & 0o777, 0o600)
+            self.assertIn("PRIVATE_SIGNING_OUTPUT", log_path.read_text(encoding="utf-8"))
+            self.assertIn("20261223120000-sign-release.log", ctx.exception.public_message or "")
+            self.assertNotIn(str(base_dir), ctx.exception.public_message or "")
+            self.assertNotIn("PRIVATE_SIGNING_OUTPUT", ctx.exception.public_message or "")
+            self.assertNotIn("PRIVATE_SIGNING_OUTPUT", stderr_buf.getvalue())
+
+            for idx in range(5):
+                p = NP._private_stage_log_path(base_dir, f"2026122312000{idx}", "sign-release")
+                p.write_text(f"log-{idx}\n", encoding="utf-8")
+            NP._prune_private_logs(base_dir, keep_count=2)
+            remaining = sorted(p.name for p in (base_dir / "private-logs").glob("*.log"))
+            self.assertEqual(remaining, ["20261223120003-sign-release.log", "20261223120004-sign-release.log"])
+
+    def test_tmpfs_mount_root_lifecycle_and_fallbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mnt = root / "signed-tmpfs"
+            fb = root / "fallback"
+            calls: list[list[str]] = []
+            mounted = False
+
+            def fake_run(cmd, **kw):
+                nonlocal mounted
+                calls.append(cmd)
+                if cmd[0] == "mountpoint":
+                    return subprocess.CompletedProcess(cmd, 0 if mounted else 1)
+                if cmd[0] == "mount":
+                    mounted = True
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if cmd[0] == "umount":
+                    mounted = False
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(NP.os, "geteuid", return_value=0), \
+                 mock.patch.object(NP, "_read_mem_available_gib", return_value=180.0), \
+                 mock.patch.object(NP.subprocess, "run", side_effect=fake_run):
+                with NP.tmpfs_mount(mnt, fallback_dir=fb, size_gib=48) as (out_dir, on_tmpfs):
+                    self.assertTrue(on_tmpfs)
+                    self.assertEqual(out_dir, mnt)
+                    self.assertTrue(mounted)
+            self.assertFalse(mounted)
+            self.assertFalse(mnt.exists())
+            self.assertTrue(any(c[:4] == ["mount", "-t", "tmpfs", "-o"] and "size=48G,mode=0700" in c for c in calls))
+            self.assertTrue(any(c[0] == "umount" for c in calls))
+
+            # Low RAM falls back cleanly without calling mount.
+            calls.clear()
+            with mock.patch.object(NP.os, "geteuid", return_value=0), \
+                 mock.patch.object(NP, "_read_mem_available_gib", return_value=16.0), \
+                 mock.patch.object(NP.subprocess, "run", side_effect=fake_run):
+                with NP.tmpfs_mount(mnt, fallback_dir=fb, size_gib=48) as (out_dir, on_tmpfs):
+                    self.assertFalse(on_tmpfs)
+                    self.assertEqual(out_dir, fb)
+                    self.assertTrue(fb.is_dir())
+            self.assertEqual(calls, [])
+
+            # Mount failure falls back cleanly.
+            def failing_mount(cmd, **kw):
+                if cmd[0] == "mountpoint":
+                    return subprocess.CompletedProcess(cmd, 1)
+                if cmd[0] == "mount":
+                    return subprocess.CompletedProcess(cmd, 32, stdout="", stderr="permission denied")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(NP.os, "geteuid", return_value=0), \
+                 mock.patch.object(NP, "_read_mem_available_gib", return_value=180.0), \
+                 mock.patch.object(NP.subprocess, "run", side_effect=failing_mount):
+                with NP.tmpfs_mount(mnt, fallback_dir=fb, size_gib=48) as (out_dir, on_tmpfs):
+                    self.assertFalse(on_tmpfs)
+                    self.assertEqual(out_dir, fb)
+                    self.assertEqual(fb.stat().st_mode & 0o777, 0o700)
+
+            # Busy stale mount refuses to stack a second mount and falls back cleanly.
+            def busy_stale_mount(cmd, **kw):
+                if cmd[0] == "mountpoint":
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[0] == "umount":
+                    return subprocess.CompletedProcess(cmd, 32, stdout="", stderr="target is busy")
+                if cmd[0] == "mount":
+                    raise AssertionError("Must not stack mount when stale umount fails")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(NP.os, "geteuid", return_value=0), \
+                 mock.patch.object(NP, "_read_mem_available_gib", return_value=180.0), \
+                 mock.patch.object(NP.subprocess, "run", side_effect=busy_stale_mount):
+                with NP.tmpfs_mount(mnt, fallback_dir=fb, size_gib=48) as (out_dir, on_tmpfs):
+                    self.assertFalse(on_tmpfs)
+                    self.assertEqual(out_dir, fb)
+
+            # Symlink fallback dir must be rejected and never traversed/deleted.
+            victim = root / "victim"
+            victim.mkdir()
+            sentinel = victim / "keep.txt"
+            sentinel.write_text("do-not-delete", encoding="utf-8")
+            sym_fb = root / "sym-fallback"
+            sym_fb.symlink_to(victim)
+            with mock.patch.object(NP.os, "geteuid", return_value=1000):
+                with self.assertRaises(NP.NightlyError):
+                    with NP.tmpfs_mount(mnt, fallback_dir=sym_fb, size_gib=48):
+                        pass
+            self.assertTrue(sentinel.is_file())
+
+    def test_move_file_atomic_handles_exdev(self):
+        import errno as _errno
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src.bin"
+            dst = root / "sub/dst.bin"
+            payload = b"signed-ota-payload" * 1024
+            src.write_bytes(payload)
+
+            def raise_exdev(self_path, target):
+                raise OSError(_errno.EXDEV, "Invalid cross-device link")
+
+            with mock.patch.object(Path, "replace", raise_exdev):
+                NP._move_file_atomic(src, dst)
+
+            self.assertFalse(src.exists())
+            self.assertTrue(dst.is_file())
+            self.assertEqual(dst.read_bytes(), payload)
+
+    def test_check_disk_headroom_fails_fast_when_low(self):
+        gib = 1024 ** 3
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            low_usage = types.SimpleNamespace(total=1000 * gib, used=982 * gib, free=18 * gib)
+            with mock.patch.object(NP.shutil, "disk_usage", return_value=low_usage):
+                with self.assertRaises(NP.NightlyError) as ctx:
+                    NP._check_disk_headroom(p, min_free_gib=30.0, stage="preparing")
+            self.assertIn("Insufficient disk space", ctx.exception.public_message or "")
+            self.assertIn("18.0 GiB free < 30.0 GiB required", ctx.exception.public_message or "")
+            self.assertNotIn(str(p), ctx.exception.public_message or "")
+
+            ok_usage = types.SimpleNamespace(total=1000 * gib, used=600 * gib, free=400 * gib)
+            with mock.patch.object(NP.shutil, "disk_usage", return_value=ok_usage):
+                free = NP._check_disk_headroom(p, min_free_gib=30.0, stage="preparing")
+            self.assertAlmostEqual(free, 400.0, places=1)
 
     def test_required_ota_host_tools_cover_release_signing(self):
         spec = importlib.util.spec_from_file_location("sign_release_tools", ROOT / "image/sign-release.py")

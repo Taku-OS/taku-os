@@ -18,7 +18,7 @@ if [ ! -f "$task_keystore" ]; then
   -dname 'CN=Taku Shopping Observer Development' -keystore "$task_keystore" \
   -storepass "$task_store_pass" -keypass "$task_key_pass" >/dev/null 2>&1
 fi
-find core src ../proactivity/client/org ../proactivity/contract/org ../tryon/common/org ../tryon/contract/org \
+find core src ../tryon/common/org ../tryon/contract/org \
  \( -name '*.java' -o -name '*.kt' \) -print > "$task_out/sources.txt"
 build_observer_apk "$(cd ../.. && pwd)" "$task_out" AndroidManifest.xml
 export task_store_pass task_key_pass

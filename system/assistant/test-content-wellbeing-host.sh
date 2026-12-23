@@ -9,6 +9,7 @@ python3 -B scripts/fetch-host-json.py "$task_json"
 "$JDK/bin/javac" --release 17 -cp "$task_json:$ANDROID_JAR" -d "$task_out/classes" \
  system/assistant/broker/org/agentos/lab/{WorkspaceAccess,SensitiveAppPolicy,AppBudgetStore,ContentWellbeingPolicy,ContentSignals,AppUsageWindow,AppUsageProbe}.java \
  system/assistant/src/org/agentos/assistant/{AppBudgetAccess,ContentBudgetManager,AppBudgetClock,AppBudgetNotification,AppBudgetService}.java \
+ system/assistant/tests/song-mic/org/agentos/assistant/R.java \
  system/island/tests/host-shims/android/util/*.java system/island/src/com/android/systemui/taku/island/IslandPayload.java \
  system/assistant/tests/host/{AppBudgetNotificationTest,AppBudgetClockTest,AppBudgetAccessTest}.java \
  system/assistant/tests/org/agentos/lab/{AppUsageRecoveryTest,ContentSignalsTest,ContentWellbeingTest}.java

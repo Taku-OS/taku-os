@@ -48,9 +48,12 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -163,7 +166,11 @@ fun TakuButton(
         else -> Modifier
       })
       .clickable(enabled = enabled, onClick = onClick)
-      .semantics { role = Role.Button }
+      // Keep the label and role on the actionable node in Android's unmerged accessibility tree too.
+      .clearAndSetSemantics {
+        role = Role.Button
+        this.text = AnnotatedString(label)
+      }
       .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
       .padding(horizontal = TakuSpacing.lg),
   ) {
