@@ -23,7 +23,7 @@ final class PhoneNativeTools {
     .put("fields",new JSONObject().put("type","array").put("minItems",1).put("maxItems",8).put("items",field))
     .put("confirmLabel",string(40))
     .put("returnTo",new JSONObject().put("type","string").put("maxLength",300))));
-  tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check.",new JSONObject()
+  tools.put(tool("prepare_foreground_draft","Only when the user explicitly requested an unsent reply draft: set text in the already open original conversation on display 0. Exact foreground package and visible conversation title must match; an existing different draft is preserved. This does not navigate, click Send, press Enter, invoke an IME action, or send a message. Report success only when draftPrepared is true and sent is false. If the conversation cannot be verified, ask the user to open it; do not work around the check. Only for an unsent chat reply: never use it to search or to type into any other screen of an app; for that use request_apps, open_app and type_text on the background screen.",new JSONObject()
     .put("packageName",string(200)).put("conversationTitle",string(160)).put("text",string(4000))));
   tools.put(tool("video_provider_status","Read cloud video provider configuration status without accessing API keys.",new JSONObject()));
   JSONObject understandVideo=tool("understand_video","Analyze a public TikTok, YouTube, Instagram, X or Facebook video using Supadata or configured Gemini for YouTube. Availability and supported duration depend on the provider. If status is pending, wait retryAfterMs and repeat the same call in this conversation to check the existing Supadata job. Never saves local gallery files. Use transcript for speech and extract/auto for visual and audio questions.",new JSONObject()
@@ -514,7 +514,12 @@ final class PhoneNativeTools {
   if(name.equals("prepare_foreground_draft")){
    if (booking != null) throw new IOException("BOOKING_UNSAFE_INPUT");
    PhoneTextInput.AUTOMATION_LOCK.lockInterruptibly();
-   try {String pkg=args.getString("packageName");WorkspacePolicy.requireAppAllowed(pkg);DiningPollInput.requireAutomationAvailable();if(Thread.currentThread().isInterrupted())throw new InterruptedException();PhoneGestures.requireIdle();return text(PhoneDraftHandoff.prepare(pkg,args.getString("conversationTitle"),args.getString("text")).toString());}
+   try {String pkg=args.getString("packageName");WorkspacePolicy.requireAppAllowed(pkg);DiningPollInput.requireAutomationAvailable();if(Thread.currentThread().isInterrupted())throw new InterruptedException();PhoneGestures.requireIdle();try{return text(PhoneDraftHandoff.prepare(pkg,args.getString("conversationTitle"),args.getString("text")).toString());}
+    catch(IOException limit){
+     // A screen too large to check is not a conversation to open again: say what it is and where typing goes instead.
+     if(!"FOREGROUND_UI_TREE_LIMIT".equals(limit.getMessage()))throw limit;
+     return failure("FOREGROUND_UI_TREE_LIMIT: the foreground window has more than "+PhoneDraftHandoff.NODE_LIMIT+" accessibility nodes, so its conversation could not be checked. This tool only fills an unsent chat reply; do not ask the user to reopen the app. To search or type in an app, use request_apps, open_app and type_text on the background screen.");
+    }}
    finally {PhoneTextInput.AUTOMATION_LOCK.unlock();}
   }
   if(name.equals("video_provider_status"))return text(VideoUnderstandClient.configStatus().toString());
