@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import subprocess
 
-UPSTREAM = '7f6de40b6429462d47ba9ba351b99943269c8067'
+UPSTREAM = 'a13cf5bff16adc794aabde96c1855f2851fcbd4f'
 REPOSITORY = 'frameworks/base'
 ROOT = Path(__file__).resolve().parent / 'system-uid-cli'
 

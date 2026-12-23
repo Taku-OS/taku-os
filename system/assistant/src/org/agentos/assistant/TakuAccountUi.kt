@@ -10,7 +10,9 @@ import org.json.JSONObject
 
 /**
  * The Taku AI page's Taku Credits card. Each action is the same [TakuAuthManager] call the
- * on-device Agent makes through `taku_account/` on open access; the password arrives as the
+ * on-device Agent makes through `taku_account/` on open access, except that `takuAccountRefresh`
+ * answers when the balance is in: Settings shows its loading state for as long as the call runs,
+ * and the gateway bounds how many calls may wait ([GatewayAdmission]). The password arrives as the
  * secret field's descriptor and never passes through JavaScript.
  */
 internal object TakuAccountUi {

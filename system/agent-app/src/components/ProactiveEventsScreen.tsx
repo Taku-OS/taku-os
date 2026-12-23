@@ -434,7 +434,8 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
   };
   const stateLabel = (summary: SourceSummary) => t(summary.state === 'on' ? 'stateOn' : summary.state === 'paused' ? 'statePaused' : 'stateOff');
 
-  // Each source switches on and off right here; the row itself opens the source's page (subscriptions, delivery).
+  // The row opens the source's details (why it is paused, delivery, its subscriptions) whenever it
+  // has any, also while off or paused; the switch stays independent. A switch in flight waits.
   // Schedules have nothing to switch on until one exists, so that row only leads to its page.
   const sourceRow = (source: string) => {
     const summary = summaries.get(source) ?? summarizeSource(source, bindings, events, clock);
@@ -443,8 +444,9 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
     if (!switchable) return <ListRow key={source} label={t.source(source)} note={detail || undefined} onPress={() => openSource(source)} />;
     const rowPending = (pending?.kind === 'toggle' || pending?.kind === 'grant') && pending.source === source;
     const on = rowPending ? pending.kind === 'grant' || pending.enabled : summary.state === 'on';
+    const hasDetails = summary.state !== 'off' || summary.bindings.length > 0 || summary.waits.length > 0;
     return <ListRow key={source} type="toggle" label={t.source(source)} note={detail || undefined} selected={on}
-      onValueChange={() => toggleSource(summary)} onPress={() => openSource(source)} />;
+      onValueChange={() => toggleSource(summary)} onPress={!rowPending && hasDetails ? () => openSource(source) : null} />;
   };
 
   const privateRows = SOURCE_ROWS.filter(source => isPrivateSource(source, snapshot.status));

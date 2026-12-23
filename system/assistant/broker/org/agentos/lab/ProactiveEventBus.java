@@ -573,6 +573,26 @@ final class ProactiveEventBus {
         return new JSONObject().put("duplicate", false).put("eventId", eventId).put("deliveries", chosen.size());
     }
 
+    /** Read-only attribution for shadow diagnostics. Never export thread IDs or
+     * treat a silent buffer as a second attempt to wake a conversation. */
+    synchronized boolean sharedWakeTarget(String notification, String reminder) throws Exception {
+        JSONArray rows = state.getJSONArray("deliveries");
+        Set<String> first = new java.util.HashSet<>(), second = new java.util.HashSet<>();
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.getJSONObject(i);
+            String event = row.getString("eventId");
+            if (!event.equals(notification) && !event.equals(reminder)) continue;
+            switch (row.getString("state")) {
+                case "pending", "waking", "proposing", "woken", "proposed", "declined", "expired" -> {
+                    String thread = row.getString("threadId");
+                    (event.equals(notification) ? first : second).add(thread);
+                    if (first.contains(thread) && second.contains(thread)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static long idNumber(String id) {
         int cut = id.lastIndexOf('_');
         try { return Long.parseLong(id.substring(cut + 1)); } catch (Exception other) { return Long.MAX_VALUE; }

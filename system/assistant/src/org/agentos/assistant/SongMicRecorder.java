@@ -20,6 +20,9 @@ final class SongMicRecorder {
     final AtomicReference<SongFailure> failure = new AtomicReference<>();
 
     private volatile AudioRecord reading;
+    private volatile float capturedFraction;
+
+    float capturedFraction() { return capturedFraction; }
 
     // Interrupts cannot necessarily wake a native read. Keep release on the owner thread.
     void stopStuckRead() {
@@ -166,6 +169,7 @@ final class SongMicRecorder {
                 continue;
             }
             filled += count;
+            capturedFraction = (float) filled / raw.length;
             // Neither intermittent empty reads nor a trickle of tiny reads can extend the total limit.
             deadline = now + 800 < end
                     ? new Deadline(now + 800, "capture", "SONG_MIC_STALLED")
