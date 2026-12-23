@@ -21,7 +21,7 @@ internal object ComposerDelivery {
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
         if (!loaded.optBoolean("freshEmpty") || native.optString("activeTurnId").isNotEmpty() || TaskPointers.shown(prefs, target).isNotEmpty())
             throw IOException("DRAFT_TARGET_OCCUPIED")
-        return ComposerState.move(prefs, input.getString("revision"), target)
+        return ComposerState.move(prefs, input.getString("revision"), target, input.getString("threadId"))
     }
 
     /**

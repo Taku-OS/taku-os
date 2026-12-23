@@ -7,6 +7,15 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal object ComposerPreferences {
+    /**
+     * The chat's New task page before its first message creates a thread. Its draft has a slot of its own, under
+     * an ID no thread has, apart from "", the draft TAKU's empty conversation and Home share.
+     */
+    const val NEW_TASK = "6e657774-6173-4b00-8000-000000000001"
+
+    /** Whether [thread] is the draft slot of a conversation that has no thread yet: the only drafts that move into one. */
+    fun isUnsent(thread: String) = thread.isEmpty() || thread == NEW_TASK
+
     fun key(thread: String, field: String) = "composer.$thread.$field"
 
     @JvmStatic

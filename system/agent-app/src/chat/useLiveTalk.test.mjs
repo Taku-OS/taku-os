@@ -23,7 +23,7 @@ const snapshot = (threadId, active = true, revision = ++sequence, sessionId = 'l
   capturing: true, levels: [], playback: {state: 'stopped'}, input: null, output: null, task: null, error: null,
 }});
 
-function environment(t, threadId = '') {
+function environment(t, threadId = '', beforeTaskCall = async () => {}) {
   const actions = [], selected = [], listeners = new Set();
   let current = snapshot(null, false), initialResolve;
   const initial = new Promise(resolve => { initialResolve = resolve; });
@@ -54,7 +54,7 @@ function environment(t, threadId = '') {
     },
     render: function useLiveTalkRender() {
       this.index = 0; this.dirty = false; runtime.current = this;
-      this.result = useLiveTalk(this.threadId, this.loading, select);
+      this.result = useLiveTalk(this.threadId, this.loading, select, beforeTaskCall);
       runtime.current = null;
       for (const effect of this.queued.splice(0)) effect();
     },
@@ -221,4 +221,60 @@ test('New task starts a call without a thread and adopts the one created for it'
   assert.equal(env.host.result.active, true);
   env.emit(snapshot('task-thread')); await env.settle();
   assert.deepEqual(env.selected, ['task-thread']);
+});
+
+const show = async (env, conversation) => { env.host.threadId = conversation; env.host.render(); await env.settle(); };
+
+for (const seen of ['before', 'after']) {
+  test(`a call started on New task and first seen ${seen} leaving it stays New task's when TAKU's empty conversation opens`, async t => {
+    const env = environment(t, NEW_TASK);
+    await env.host.result.start();
+    if (seen === 'before') { env.emit(snapshot(null)); await env.settle(); env.host.result.minimize(); await env.settle(); }
+    await show(env, 'old-thread');
+    if (seen === 'after') { env.emit(snapshot(null)); await env.settle(); }
+    await show(env, '');
+    assert.deepEqual([env.host.result.active, env.host.result.floating], [false, true]);
+    env.emit(snapshot('task-thread')); await env.settle();
+    assert.deepEqual(env.selected, [], 'TAKU does not adopt the task\'s conversation');
+    await show(env, NEW_TASK);
+    assert.deepEqual(env.selected, [], 'nor does the next new task, now that the call has its own');
+    env.host.result.expand(); await env.settle();
+    assert.deepEqual([env.selected, env.host.result.fullscreen], [['task-thread'], true]);
+  });
+}
+
+test('expanding a New task call without a thread from elsewhere goes back to its page', async t => {
+  const env = environment(t, NEW_TASK);
+  await env.host.result.start();
+  env.emit(snapshot(null)); await env.settle();
+  await show(env, 'old-thread');
+  env.host.result.expand(); await env.settle();
+  assert.deepEqual([env.selected, env.host.result.fullscreen], [[NEW_TASK], true]);
+  env.emit(snapshot('task-thread')); await env.settle();
+  assert.deepEqual(env.selected, [NEW_TASK, 'task-thread']);
+});
+
+test('the next call belongs to the empty chat it starts in, once New task\'s has ended', async t => {
+  const env = environment(t, NEW_TASK);
+  await env.host.result.start();
+  env.emit(snapshot(null)); await env.settle();
+  await show(env, '');
+  env.emit(snapshot(null, false)); await env.settle();
+  await env.host.result.start();
+  env.emit(snapshot(null, true, undefined, 'live-2')); await env.settle();
+  assert.equal(env.host.result.active, true);
+  env.emit(snapshot('taku-thread', true, undefined, 'live-2')); await env.settle();
+  assert.deepEqual(env.selected, ['taku-thread']);
+});
+
+test('a New task call starts only after its thread is kept from becoming TAKU; other calls do not wait', async t => {
+  const order = [];
+  const env = environment(t, NEW_TASK, async () => { order.push(env.actions.length); throw new Error('disk full'); });
+  await assert.rejects(env.host.result.start(), /disk full/);
+  assert.deepEqual([order, env.actions], [[0], []]);
+  await show(env, '');
+  await env.host.result.start();
+  assert.deepEqual([order.length, env.actions.length], [1, 1]);
+  env.emit(snapshot(null)); await env.settle();
+  assert.equal(env.host.result.active, true, 'the refused start claims nothing');
 });

@@ -141,6 +141,8 @@ export interface AgentChatScreenProps {
   onStartMainAfresh?: (carry?: string, taskId?: string) => void;
   /** Opens the New task page at once; its thread is created with its first message. */
   onNewTask: () => void;
+  /** Awaited before a Live call starts on the New task page; the call creates that task's thread. */
+  onBeforeTaskCall: () => Promise<void>;
   onRefresh: () => void;
   /** Resolves true once the runtime took the answer. */
   onAnswer: (key: string, response: Json) => Promise<boolean>;
@@ -554,7 +556,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   // Requests the cards cannot answer in place are handled on the pending-requests page.
   const openRequests = (requestKey?: string) => router.push({pathname: '/assistant-management',
     params: {section: 'requests', ...(sessionId ? {threadId: sessionId} : {}), ...(requestKey ? {requestKey} : {})}});
-  const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread);
+  const live = useLiveTalk(props.draftSessionId, props.loading, props.onSelectThread, props.onBeforeTaskCall);
   const pendingSubmission = props.pendingSubmission?.threadId === props.draftSessionId ? props.pendingSubmission : null;
   const viewKey = `${props.conversationKey ?? sessionId}/chat`;
   // Entering Panel editing follows the latest turn, so Taku's question and its suggestions show above

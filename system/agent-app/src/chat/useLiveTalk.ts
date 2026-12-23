@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {requireOptionalNativeModule} from 'expo';
-import {threadOf} from '../model/singleChat';
+import {NEW_TASK, threadOf} from '../model/singleChat';
 
 type Caption = {text: string; final: boolean};
 export type LiveTranscriptEntry = {
@@ -76,8 +76,11 @@ type Bridge = {
 };
 const native = requireOptionalNativeModule<Bridge>('TakuVoice');
 
-/** [conversation] is the open selection: a thread, or a conversation that has none yet (TAKU's empty one, New task). */
-export function useLiveTalk(conversation: string, loading: boolean, selectThread: (id: string) => void) {
+/**
+ * [conversation] is the open selection: a thread, or a conversation that has none yet (TAKU's empty one, New task).
+ * [beforeTaskCall] must succeed before a call starts on the New task page, whose thread the call creates.
+ */
+export function useLiveTalk(conversation: string, loading: boolean, selectThread: (id: string) => void, beforeTaskCall: () => Promise<void>) {
   const threadId = threadOf(conversation);
   const [state, setState] = useState<LiveTalkState | null>(null);
   const [minimized, setMinimized] = useState(false);
@@ -113,18 +116,22 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
     return () => { mounted = false; subscription.remove(); };
   }, [accept]);
   const open = !!state && state.lifecycle !== 'closed';
-  // The session this empty chat hosts: seen here before it had a conversation. Only its lazily created
-  // conversation is adopted; a detached session already running for another conversation never is.
+  // The session without a conversation yet, and the empty chat it belongs to: the one that started it, or
+  // was open as it was first seen. That chat keeps it until it ends or gets its conversation, also while
+  // another one is open, so no other empty chat takes it over. Only the lazily created conversation is
+  // adopted, by its own chat on screen; a detached session already running for another conversation never is.
   // Kept in state (adjusted during render) because `active` below reads it while rendering.
   const [hosted, setHosted] = useState<{sessionId: string; conversation: string} | null>(null);
+  /** The empty chat a call was just started from, until its session, another than [previous], is seen. */
+  const [starting, setStarting] = useState<{conversation: string; previous: string | undefined} | null>(null);
   const sessionId = state?.sessionId;
   const sessionThread = state?.threadId;
-  // Leaving the empty chat ends its claim: a later empty chat never takes over the session.
-  if (threadId) {
-    if (hosted !== null) setHosted(null);
-  } else if (open && sessionId && !sessionThread && hosted?.sessionId !== sessionId) {
+  if (starting && sessionId && sessionId !== starting.previous) {
+    setHosted({sessionId, conversation: starting.conversation});
+    setStarting(null);
+  } else if (!threadId && open && sessionId && !sessionThread && hosted?.sessionId !== sessionId) {
     setHosted({sessionId, conversation});
-  }
+  } else if (hosted !== null && hosted.conversation !== conversation && (!open || sessionThread)) setHosted(null);
   // TAKU's empty conversation and New task are different chats: a call started in one is not the other's.
   const hosting = hosted !== null && hosted.sessionId === sessionId && hosted.conversation === conversation;
   useEffect(() => {
@@ -146,7 +153,14 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
   return {
     state, open, active, minimized, fullscreen, floating,
     minimize, expand,
-    start: () => { setMinimized(false); return action('assistant/live-start', {threadId}); },
+    start: async () => {
+      setMinimized(false);
+      setStarting(threadId ? null : {conversation, previous: latest.current?.sessionId});
+      try {
+        if (conversation === NEW_TASK) await beforeTaskCall();
+        await action('assistant/live-start', {threadId});
+      } catch (failure) { setStarting(null); throw failure; }
+    },
     stop: () => { if (open && state) stopSession(state.sessionId); },
     setVideo: (source: 'none' | 'screen') => state && open
       ? action('assistant/live-set-video', {sessionId: state.sessionId, source}) : Promise.resolve(),

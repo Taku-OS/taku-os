@@ -19,9 +19,6 @@ export type ComposerSnapshot = {
 export type ComposerSubmission = PendingSubmission & {draftRevision?: string; attachmentIds?: string[]; pluginIds?: string[]; quoteId?: string};
 type Edit = {text: string; baseText: string; recoveryId?: string};
 
-/** What can be written into any conversation's draft. Attachments cannot: they only leave the blank draft, with `composer/move`. */
-export type DraftWords = Pick<ComposerSnapshot, 'text' | 'plugins' | 'quote'>;
-
 type ComposerParams = {
   'composer/read': {threadId: string};
   'composer/write': {threadId: string; revision: string; text: string};
@@ -37,7 +34,7 @@ const legacyDraftMatches = (text: string | null, pending: ComposerSubmission | u
 export const isDraftRevisionConflict = (problem: unknown) =>
   problem instanceof AgentGatewayError && problem.code === 'DRAFT_REVISION_CONFLICT';
 
-export async function composerCall<A extends keyof ComposerParams>(
+async function composerCall<A extends keyof ComposerParams>(
   action: A, params: ComposerParams[A],
 ): Promise<ComposerSnapshot> {
   const result = record(await callAgent(action, params));
@@ -62,21 +59,6 @@ export function parseComposerSnapshot(value: unknown, threadId: string): Compose
   // …and one from before quotes, none.
   const quote = parseQuote(result.quote);
   return {threadId, revision: result.revision, text: result.text, attachments: parseAttachments(result.attachments), plugins, quote, recovery, pending};
-}
-
-/** Makes [draft]'s text, plugins and quote those of [words]; its attachments stay. The text goes last, so a refused plugin leaves it untouched. */
-export async function writeWords(draft: ComposerSnapshot, words: DraftWords): Promise<ComposerSnapshot> {
-  const {threadId} = draft;
-  let next = draft;
-  const change = async (action: 'composer/plugin/add' | 'composer/plugin/remove' | 'composer/quote/set' | 'composer/quote/clear', params: object) => {
-    next = parseComposerSnapshot(await callAgent(action, {threadId, expectedRevision: next.revision, ...params}), threadId);
-  };
-  const has = (plugins: readonly ComposerPlugin[], id: string) => plugins.some(plugin => plugin.id === id);
-  for (const {id} of draft.plugins) if (!has(words.plugins, id)) await change('composer/plugin/remove', {pluginId: id});
-  for (const {id} of words.plugins) if (!has(draft.plugins, id)) await change('composer/plugin/add', {pluginId: id});
-  if (words.quote) await change('composer/quote/set', {quote: words.quote});
-  else if (draft.quote) await change('composer/quote/clear', {});
-  return next.text === words.text ? next : composerCall('composer/write', {threadId, revision: next.revision, text: words.text});
 }
 
 function parsePending(value: unknown, threadId: string): ComposerSubmission {
@@ -120,24 +102,24 @@ function parsePlugins(items: unknown[]): ComposerPlugin[] {
   });
 }
 
+const sameIds = (a: readonly {id: string}[], b: readonly {id: string}[]) => a.length === b.length && a.every((item, index) => item.id === b[index].id);
+/** Whether a message sent from [a] and one sent from [b] would be the same. */
+const sameMessage = (a: ComposerSnapshot, b: ComposerSnapshot) =>
+  a.text === b.text && sameIds(a.attachments, b.attachments) && sameIds(a.plugins, b.plugins) && a.quote?.id === b.quote?.id;
+
 export class ComposerDraft {
-  protected saved?: ComposerSnapshot;
+  private saved?: ComposerSnapshot;
   private edit?: Edit;
   private importedLegacy: boolean;
   private operations = Promise.resolve();
   private saving?: Promise<ComposerSnapshot>;
 
-  protected readonly threadId: string;
+  private readonly threadId: string;
   /** [brandNew]: no earlier version of the app can have left a draft here, so none is looked for among all stored keys. */
   constructor(threadId: string, brandNew = false) { this.threadId = threadId; this.importedLegacy = brandNew; }
 
   get text() { return this.edit?.text ?? this.saved?.text ?? ''; }
   get snapshot() { return this.saved; }
-
-  /** Adds or removes attachments: a [mutate] on the native draft that holds them. */
-  mutateAttachments(operation: (snapshot: ComposerSnapshot) => Promise<ComposerSnapshot | null>): Promise<boolean> {
-    return this.mutate(operation);
-  }
 
   mutate(operation: (snapshot: ComposerSnapshot) => Promise<ComposerSnapshot | null>): Promise<boolean> {
     return this.enqueue(async () => {
@@ -163,13 +145,13 @@ export class ComposerDraft {
     });
   }
 
-  protected enqueue<T>(operation: () => Promise<T>): Promise<T> {
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.operations.then(operation);
     this.operations = next.then(() => {}, () => {});
     return next;
   }
 
-  protected read() { return composerCall('composer/read', {threadId: this.threadId}); }
+  private read() { return composerCall('composer/read', {threadId: this.threadId}); }
 
   restore(): Promise<{saveError?: unknown}> {
     return this.enqueue(async () => {
@@ -261,6 +243,19 @@ export class ComposerDraft {
   move(revision: string, targetThreadId: string): Promise<ComposerSnapshot> {
     return this.enqueue(async () => {
       const target = await composerCall('composer/move', {threadId: this.threadId, revision, targetThreadId});
+      this.saved = undefined;
+      return target;
+    });
+  }
+
+  /**
+   * The draft a [move] left in [targetThreadId] although its answer never came, or null when that
+   * thread does not hold it. Only asked before anything else reads or changes this draft.
+   */
+  movedInto(targetThreadId: string): Promise<ComposerSnapshot | null> {
+    return this.enqueue(async () => {
+      const target = await composerCall('composer/read', {threadId: targetThreadId});
+      if (!target.revision || !this.saved || !sameMessage(target, this.saved)) return null;
       this.saved = undefined;
       return target;
     });
