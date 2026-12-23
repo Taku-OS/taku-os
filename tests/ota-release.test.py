@@ -285,6 +285,101 @@ class PlanningGate(unittest.TestCase):
             with self.assertRaisesRegex(release.ReleaseError, key):
                 release.create_plan(self.a, changed)
 
+    def test_cross_baseline_upgrade_requires_explicit_flag_and_strict_arb(self):
+        self.a["identity"]["vendorSecurityPatch"] = "2026-08-05"
+        self.b["identity"]["platformSecurityPatch"] = "2026-12-01"
+        self.b["identity"]["vendorSecurityPatch"] = "2026-10-05"
+        self.b["sourceLockSha256"] = "1" * 64
+        self.b["kernelSourceLockSha256"] = "2" * 64
+        self.b["abPartitions"] = sorted(set(self.a["abPartitions"]) | {"pvmfw"})
+        self.a["avbNodes"].append({
+            "partition": "boot",
+            "algorithmId": 1,
+            "publicKeySha256": self.a["avbNodes"][0]["publicKeySha256"],
+            "chains": [],
+            "flags": 0,
+            "rollbackIndexLocation": 1,
+            "rollbackIndex": 1,
+        })
+        self.b["avbNodes"].append({
+            "partition": "boot",
+            "algorithmId": 1,
+            "publicKeySha256": self.a["avbNodes"][0]["publicKeySha256"],
+            "chains": [],
+            "flags": 0,
+            "rollbackIndexLocation": 1,
+            "rollbackIndex": 1,
+        })
+        self.b["avbNodes"].append({
+            "partition": "pvmfw",
+            "algorithmId": 1,
+            "publicKeySha256": self.a["avbNodes"][0]["publicKeySha256"],
+            "chains": [],
+            "flags": 0,
+            "rollbackIndexLocation": 2,
+            "rollbackIndex": 1,
+        })
+        self.b["avbNodes"][0]["rollbackIndex"] = max(self.a["avbNodes"][0]["rollbackIndex"] + 1, 1)
+
+        with self.assertRaisesRegex(release.ReleaseError, "sourceLockSha256"):
+            release.create_plan(self.a, self.b)
+
+        plan = release.create_plan(self.a, self.b, allow_baseline_upgrade=True)
+        self.assertTrue(plan["allowBaselineUpgrade"])
+        self.assertEqual(plan["baselineTransition"], {
+            "sourceLockChanged": True,
+            "kernelSourceLockChanged": True,
+            "addedAbPartitions": ["pvmfw"],
+            "addedAvbPartitions": ["pvmfw"],
+        })
+        path = self.root / "cp3a-plan.json"
+        write(path, plan)
+        self.assertEqual(release.load_plan(path, release.digest(path)), plan)
+
+        # Dropping allowBaselineUpgrade flag fails validation.
+        tampered = dict(plan)
+        tampered["allowBaselineUpgrade"] = False
+        write(path, tampered)
+        with self.assertRaisesRegex(release.ReleaseError, "sourceLockSha256"):
+            release.load_plan(path, release.digest(path))
+
+        # Missing vendorSecurityPatch fails closed on cross-baseline upgrade.
+        no_vspl = json.loads(json.dumps(self.b))
+        del no_vspl["identity"]["vendorSecurityPatch"]
+        with self.assertRaisesRegex(release.ReleaseError, "vendorSecurityPatch"):
+            release.create_plan(self.a, no_vspl, allow_baseline_upgrade=True)
+
+        # Platform SPL regression, vendor SPL regression, rollback decrease, dropped partition, trust change fail closed.
+        bad_spl = json.loads(json.dumps(self.b))
+        bad_spl["identity"]["platformSecurityPatch"] = "2026-09-01"
+        with self.assertRaisesRegex(release.ReleaseError, "Security patch downgrade"):
+            release.create_plan(self.a, bad_spl, allow_baseline_upgrade=True)
+
+        bad_vspl = json.loads(json.dumps(self.b))
+        bad_vspl["identity"]["vendorSecurityPatch"] = "2026-07-05"
+        with self.assertRaisesRegex(release.ReleaseError, "Vendor security patch downgrade"):
+            release.create_plan(self.a, bad_vspl, allow_baseline_upgrade=True)
+
+        bad_rb = json.loads(json.dumps(self.b))
+        bad_rb["avbNodes"][0]["rollbackIndex"] = True  # type: ignore[assignment]
+        with self.assertRaisesRegex(release.ReleaseError, "rollbackIndex"):
+            release.create_plan(self.a, bad_rb, allow_baseline_upgrade=True)
+
+        dropped_ab = json.loads(json.dumps(self.b))
+        dropped_ab["abPartitions"] = ["system"]
+        with self.assertRaisesRegex(release.ReleaseError, "drop A/B partitions"):
+            release.create_plan(self.a, dropped_ab, allow_baseline_upgrade=True)
+
+        dropped_avb = json.loads(json.dumps(self.b))
+        dropped_avb["avbNodes"] = [n for n in dropped_avb["avbNodes"] if n["partition"] != "boot"]
+        with self.assertRaisesRegex(release.ReleaseError, "AVB partition dropped"):
+            release.create_plan(self.a, dropped_avb, allow_baseline_upgrade=True)
+
+        bad_trust = json.loads(json.dumps(self.b))
+        bad_trust["trustedOtaCertificates"] = ["9" * 64]
+        with self.assertRaisesRegex(release.ReleaseError, "trustedOtaCertificates"):
+            release.create_plan(self.a, bad_trust, allow_baseline_upgrade=True)
+
     def test_changed_trust_rejected(self):
         self.b["trustedOtaCertificates"] = ["0" * 64]
         with self.assertRaisesRegex(release.ReleaseError, "trustedOtaCertificates"):
