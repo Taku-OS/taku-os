@@ -4,6 +4,7 @@
   "commit": "e066568e98d86db31a9346d30977f3632fa7073c",
   "files": {
     "NOTICE": "NOTICE",
+    "access_vectors": "private/access_vectors",
     "global_macros": "public/global_macros",
     "neverallow_macros": "public/neverallow_macros",
     "te_macros": "public/te_macros"
