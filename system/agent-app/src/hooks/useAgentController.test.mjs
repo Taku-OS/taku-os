@@ -2264,3 +2264,103 @@ test('a Market plugin refused on the New task page is still added to that same p
   for (const listener of runtime.visibility) { listener(false); await flush(host); listener(true); await flush(host); }
   assert.deepEqual([host.result.plugins.map(plugin => plugin.id), host.result.conversationKey], [['maps'], key]);
 });
+
+test('an occupied thread with identical words never takes a new task retry', async t => {
+  newTaskGateway(t);
+  const host = mount(); await flush(host);
+  await newTask(host);
+  const gateway = runtime.callAgent;
+  runtime.callAgent = (action, params) => action === 'composer/move' ? busy() : gateway(action, params);
+  await send(host, 'Continue');
+  runtime.callAgent = gateway;
+  host.result.onSelectThread('created-1'); await flush(host);
+  await send(host, 'Other conversation');
+  await type(host, 'Continue');
+  await newTask(host);
+  host.result.onSend(); await flush(host);
+  assert.deepEqual(runtime.calls.map(call => [call.threadId, call.text]), [['created-1', 'Other conversation'], ['created-2', 'Continue']]);
+  assert.equal(words('created-1'), 'Continue');
+});
+
+for (const restart of [false, true]) {
+  test(`a lost move survives leaving during its recovery read${restart ? ' and restarting' : ''}`, async t => {
+    const actions = newTaskGateway(t);
+    t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+    let host = mount(); await flush(host);
+    await newTask(host);
+    await host.result.onPickAttachment('image'); await flush(host);
+    const connection = {goesSilent: true};
+    loseAnswer('composer/move', connection);
+    await send(host, 'Dinner');
+    const gate = deferred(), gateway = runtime.callAgent;
+    let reading = false;
+    runtime.callAgent = async (action, params) => {
+      if (action === 'composer/read' && params.threadId === 'created-1') { reading = true; await gate.promise; }
+      return gateway(action, params);
+    };
+    connection.silent = false;
+    t.mock.timers.tick(1000); await flush(host);
+    assert.ok(reading);
+    host.result.onSelectMainChat(); await flush(host);
+    gate.resolve(); await flush(host);
+    assert.equal(host.result.draftSessionId, 'thread-a');
+    if (restart) { host.unmount(); runtime.threadId = ''; host = mount(); await flush(host); }
+    await newTask(host);
+    assert.deepEqual([...page(host), host.result.attachments], ['created-1', false, 'Dinner', [photo('photo-1')]]);
+    host.result.onSend(); await flush(host);
+    assert.equal(count(actions, 'createThread'), 1);
+    assert.deepEqual(runtime.calls.map(call => [call.threadId, call.attachmentIds]), [['created-1', ['photo-1']]]);
+  });
+}
+
+test('a lost creation before an archived primary is checked stays a task after restart', async t => {
+  newTaskGateway(t, {main: 'archived', threads: []});
+  const gate = deferred(), gateway = runtime.callAgent;
+  runtime.callAgent = async (action, params) => {
+    if (action === 'listThreads') await gate.promise;
+    return gateway(action, params);
+  };
+  loseAnswer('createThread');
+  const host = mount(); await flush(host);
+  await newTask(host); await send(host, 'New task');
+  host.unmount(); runtime.threadId = '';
+  gate.resolve();
+  const restarted = mount(); await flush(restarted);
+  assert.deepEqual(restarted.result.threads.map(row => row.id), ['created-1']);
+  assert.equal(restarted.result.primaryThreadId, '');
+});
+
+test('a refused first creation leaves an upgrade free to adopt its existing conversation', async t => {
+  newTaskGateway(t, {main: null, threads: ['existing']});
+  const gate = deferred(), gateway = runtime.callAgent;
+  runtime.callAgent = async (action, params) => {
+    if (action === 'listThreads') await gate.promise;
+    if (action === 'createThread') return busy();
+    return gateway(action, params);
+  };
+  const host = mount(); await flush(host);
+  await newTask(host); await send(host, 'New task');
+  assert.equal(runtime.storage.has(primaryKey), false);
+  gate.resolve(); await flush(host);
+  assert.equal(host.result.primaryThreadId, 'existing');
+  assert.equal(runtime.storage.get(primaryKey), 'existing');
+});
+
+test('a Live binding leaves a newer Panel in place while native reads it', async t => {
+  newTaskGateway(t);
+  const host = mount(); await flush(host);
+  await newTask(host); await host.result.onBeforeTaskCall();
+  arrive(outside);
+  host.result.onLiveThread('live-thread'); await flush(host);
+  assert.deepEqual(runtime.target, outside);
+  announce(outside); await flush(host);
+  assert.deepEqual([host.result.draftSessionId, host.result.panelTarget], ['thread-b', outside]);
+});
+
+test('a Live binding follows its own page when no other route arrived', async t => {
+  newTaskGateway(t);
+  const host = mount(); await flush(host);
+  await newTask(host); await host.result.onBeforeTaskCall();
+  host.result.onLiveThread('live-thread'); await flush(host);
+  assert.deepEqual([host.result.draftSessionId, runtime.threadId, host.result.primaryThreadId], ['live-thread', 'live-thread', 'thread-a']);
+});

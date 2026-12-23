@@ -24,7 +24,7 @@ const snapshot = (threadId, active = true, revision = ++sequence, sessionId = 'l
 }});
 
 function environment(t, threadId = '', beforeTaskCall = async () => {}) {
-  const actions = [], selected = [], listeners = new Set();
+  const actions = [], selected = [], followed = [], listeners = new Set();
   let current = snapshot(null, false), initialResolve;
   const initial = new Promise(resolve => { initialResolve = resolve; });
   runtime.native = {
@@ -32,7 +32,8 @@ function environment(t, threadId = '', beforeTaskCall = async () => {}) {
     liveAction: async (method, params) => { actions.push([method, JSON.parse(params)]); return '{"ok":true}'; },
     addListener: (_event, listener) => { listeners.add(listener); return {remove: () => listeners.delete(listener)}; },
   };
-  const select = id => { selected.push(id); host.threadId = id; host.dirty = true; };
+  const select = (id, key) => { selected.push(id); host.threadId = id; host.pageKey = key; host.dirty = true; };
+  const follow = id => { followed.push(id); select(id); };
   const host = {
     threadId, loading: false, slots: [], queued: [], index: 0, dirty: true, result: null,
     ref(initialValue) { return this.slots[this.index++] ??= {current: initialValue}; },
@@ -54,7 +55,7 @@ function environment(t, threadId = '', beforeTaskCall = async () => {}) {
     },
     render: function useLiveTalkRender() {
       this.index = 0; this.dirty = false; runtime.current = this;
-      this.result = useLiveTalk(this.threadId, this.loading, select, beforeTaskCall);
+      this.result = useLiveTalk(this.threadId, this.loading, select, beforeTaskCall, this.pageKey, follow);
       runtime.current = null;
       for (const effect of this.queued.splice(0)) effect();
     },
@@ -62,7 +63,7 @@ function environment(t, threadId = '', beforeTaskCall = async () => {}) {
   };
   host.render(); t.after(() => host.remove());
   return {
-    host, actions, selected, listeners,
+    host, actions, selected, followed, listeners,
     emit(value) { current = value; for (const listener of listeners) listener({json: JSON.stringify(current)}); },
     initial(value) { initialResolve(JSON.stringify(value)); },
     async settle() {
@@ -221,6 +222,7 @@ test('New task starts a call without a thread and adopts the one created for it'
   assert.equal(env.host.result.active, true);
   env.emit(snapshot('task-thread')); await env.settle();
   assert.deepEqual(env.selected, ['task-thread']);
+  assert.deepEqual(env.followed, ['task-thread'], 'binding is automatic, not a user selection');
 });
 
 const show = async (env, conversation) => { env.host.threadId = conversation; env.host.render(); await env.settle(); };
@@ -277,4 +279,38 @@ test('a New task call starts only after its thread is kept from becoming TAKU; o
   assert.deepEqual([order.length, env.actions.length], [1, 1]);
   env.emit(snapshot(null)); await env.settle();
   assert.equal(env.host.result.active, true, 'the refused start claims nothing');
+});
+
+for (const remount of [false, true]) {
+  test(`a call stays with its exact New task page${remount ? ' across a palette remount' : ''}`, async t => {
+    const env = environment(t, NEW_TASK);
+    env.host.pageKey = 'new-task/1'; env.host.render();
+    await env.host.result.start();
+    const active = snapshot(null, true, undefined, 'page-call');
+    env.emit(active); await env.settle();
+    assert.equal(env.host.result.active, true);
+    if (remount) {
+      env.host.remove(); env.host.slots = [];
+      env.host.threadId = '';
+      env.host.render(); env.initial(active);
+    } else {
+      env.host.pageKey = 'new-task/2'; env.host.render();
+    }
+    await env.settle();
+    assert.deepEqual([env.host.result.active, env.host.result.floating], [false, true]);
+    env.emit(snapshot('task-thread', true, undefined, 'page-call')); await env.settle();
+    assert.deepEqual(env.selected, []);
+  });
+}
+
+test('expanding an unbound call from another task returns to the original page', async t => {
+  const env = environment(t, NEW_TASK);
+  env.host.pageKey = 'new-task/1'; env.host.render();
+  await env.host.result.start();
+  env.emit(snapshot(null, true, undefined, 'expand-call')); await env.settle();
+  env.host.pageKey = 'new-task/2'; env.host.render();
+  env.host.result.expand(); await env.settle();
+  assert.deepEqual([env.host.pageKey, env.host.result.fullscreen], ['new-task/1', true]);
+  env.emit(snapshot('task-thread', true, undefined, 'expand-call')); await env.settle();
+  assert.deepEqual(env.followed, ['task-thread']);
 });

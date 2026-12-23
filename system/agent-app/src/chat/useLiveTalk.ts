@@ -76,11 +76,22 @@ type Bridge = {
 };
 const native = requireOptionalNativeModule<Bridge>('TakuVoice');
 
+// The native call survives a palette change, which replaces the entire chat view.
+type Origin = {conversation: string; key: string};
+type Host = Origin & {sessionId: string};
+let starting: (Origin & {previous?: string}) | null = null;
+let unbound: Host | null = null;
+
 /**
  * [conversation] is the open selection: a thread, or a conversation that has none yet (TAKU's empty one, New task).
  * [beforeTaskCall] must succeed before a call starts on the New task page, whose thread the call creates.
  */
-export function useLiveTalk(conversation: string, loading: boolean, selectThread: (id: string) => void, beforeTaskCall: () => Promise<void>) {
+export function useLiveTalk(conversation: string, loading: boolean, selectThread: (id: string, page?: string) => void,
+  beforeTaskCall: () => Promise<void>, pageKey: string | undefined, followThread: (id: string) => void) {
+  const key = conversation === NEW_TASK ? pageKey ?? conversation : conversation;
+  const [hosted, setHosted] = useState<Host | null>(null);
+  const origin = useRef({conversation, key});
+  useEffect(() => { origin.current = {conversation, key}; }, [conversation, key]);
   const threadId = threadOf(conversation);
   const [state, setState] = useState<LiveTalkState | null>(null);
   const [minimized, setMinimized] = useState(false);
@@ -90,6 +101,16 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
     const next = snapshot?.liveTalk;
     if (!next || (latest.current && next.sequence <= latest.current.sequence)) return;
     latest.current = next;
+    if (starting && starting.previous !== next.sessionId) {
+      unbound = {...starting, sessionId: next.sessionId};
+      starting = null;
+    } else if (unbound?.sessionId !== next.sessionId) {
+      unbound = !next.threadId && next.lifecycle !== 'closed' && !threadOf(origin.current.conversation)
+        ? {...origin.current, sessionId: next.sessionId} : null;
+    }
+    // Keep the last owner locally for a final thread binding delivered just after hangup.
+    if (unbound) setHosted(unbound);
+    if (next.threadId || next.lifecycle === 'closed') unbound = null;
     // A brand new open session starts fullscreen; closing resets minimized state.
     if (next.lifecycle === 'closed') {
       setMinimized(false);
@@ -116,27 +137,12 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
     return () => { mounted = false; subscription.remove(); };
   }, [accept]);
   const open = !!state && state.lifecycle !== 'closed';
-  // The session without a conversation yet, and the empty chat it belongs to: the one that started it, or
-  // was open as it was first seen. That chat keeps it until it ends or gets its conversation, also while
-  // another one is open, so no other empty chat takes it over. Only the lazily created conversation is
-  // adopted, by its own chat on screen; a detached session already running for another conversation never is.
-  // Kept in state (adjusted during render) because `active` below reads it while rendering.
-  const [hosted, setHosted] = useState<{sessionId: string; conversation: string} | null>(null);
-  /** The empty chat a call was just started from, until its session, another than [previous], is seen. */
-  const [starting, setStarting] = useState<{conversation: string; previous: string | undefined} | null>(null);
-  const sessionId = state?.sessionId;
   const sessionThread = state?.threadId;
-  if (starting && sessionId && sessionId !== starting.previous) {
-    setHosted({sessionId, conversation: starting.conversation});
-    setStarting(null);
-  } else if (!threadId && open && sessionId && !sessionThread && hosted?.sessionId !== sessionId) {
-    setHosted({sessionId, conversation});
-  } else if (hosted !== null && hosted.conversation !== conversation && (!open || sessionThread)) setHosted(null);
-  // TAKU's empty conversation and New task are different chats: a call started in one is not the other's.
-  const hosting = hosted !== null && hosted.sessionId === sessionId && hosted.conversation === conversation;
+  const hosting = hosted !== null && hosted.sessionId === state?.sessionId && hosted.key === key;
+  if (hosted && !hosting && (sessionThread || !open)) setHosted(null);
   useEffect(() => {
-    if (!loading && !threadId && sessionThread && hosting) selectThread(sessionThread);
-  }, [loading, sessionThread, threadId, hosting, selectThread]);
+    if (!loading && !threadId && sessionThread && hosting) followThread(sessionThread);
+  }, [loading, sessionThread, threadId, hosting, followThread]);
   // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
   // An empty chat owns only a session that has no conversation yet or that it started itself, never a
   // detached session running for another conversation. Elsewhere the call shows as the floating card.
@@ -147,19 +153,21 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
   const expand = useCallback(() => {
     if (!open || !state) return;
     const host = state.threadId || (hosted?.sessionId === state.sessionId ? hosted.conversation : conversation);
-    if (host !== conversation) selectThread(host);
+    if (host === NEW_TASK && hosted && !hosting) selectThread(host, hosted.key);
+    else if (host !== conversation) selectThread(host);
     setMinimized(false);
-  }, [open, state, conversation, hosted, selectThread]);
+  }, [open, state, conversation, hosted, hosting, selectThread]);
   return {
     state, open, active, minimized, fullscreen, floating,
     minimize, expand,
     start: async () => {
       setMinimized(false);
-      setStarting(threadId ? null : {conversation, previous: latest.current?.sessionId});
+      const attempt = threadId ? null : {conversation, key, previous: latest.current?.sessionId};
+      starting = attempt;
       try {
         if (conversation === NEW_TASK) await beforeTaskCall();
         await action('assistant/live-start', {threadId});
-      } catch (failure) { setStarting(null); throw failure; }
+      } catch (failure) { if (starting === attempt) starting = null; throw failure; }
     },
     stop: () => { if (open && state) stopSession(state.sessionId); },
     setVideo: (source: 'none' | 'screen') => state && open

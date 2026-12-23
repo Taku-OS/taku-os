@@ -252,11 +252,13 @@ export class ComposerDraft {
    * The draft a [move] left in [targetThreadId] although its answer never came, or null when that
    * thread does not hold it. Only asked before anything else reads or changes this draft.
    */
-  movedInto(targetThreadId: string): Promise<ComposerSnapshot | null> {
+  movedInto(targetThreadId: string, revision: string): Promise<ComposerSnapshot | null> {
     return this.enqueue(async () => {
-      const target = await composerCall('composer/read', {threadId: targetThreadId});
-      if (!target.revision || !this.saved || !sameMessage(target, this.saved)) return null;
-      this.saved = undefined;
+      // A failed reply is not proof of a move. The source must also have been emptied
+      // at a different revision. After a restart only the two native slots remain.
+      const [source, target] = await Promise.all([this.read(), composerCall('composer/read', {threadId: targetThreadId})]);
+      if (source.revision === revision || source.text || source.attachments.length || source.plugins.length || source.quote ||
+          !target.revision || (!target.text && !target.attachments.length) || (this.saved && !sameMessage(target, this.saved))) return null;
       return target;
     });
   }
