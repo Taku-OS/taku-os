@@ -89,6 +89,10 @@ allow taku_broker node:tcp_socket node_bind;
 allow taku_broker port:tcp_socket name_bind;
 allow taku_broker taku_data_file:dir create_dir_perms;
 allow taku_broker taku_data_file:{ file lnk_file sock_file } create_file_perms;
+# The preinstalled DSH runs in this domain and publishes a new session log by hard-linking its
+# synced temp file to the final name, so a crash or race never replaces an existing log.
+# create_file_perms omits link; credentials (taku_secret_file) stay without it.
+allow taku_broker taku_data_file:file link;
 allow taku_broker taku_secret_file:dir create_dir_perms;
 allow taku_broker taku_secret_file:{ file lnk_file } create_file_perms;
 allow taku_broker self:unix_stream_socket { create_stream_socket_perms connectto };

@@ -5,14 +5,11 @@ import {useChatAppearance} from '../../chat/chatTheme';
 import {saveChatAppearance} from '../../native/chatAppearance';
 import {createNativeAppPermissionsRepository} from '../../model/appPermissionsRepository';
 import {hasAnyGrant, rootExposure, type AppPermissionsSnapshot} from '../../model/appPermissions';
-import {activeSources} from '../../model/proactiveEvents';
-import {createNativeEventsRepository} from '../../model/proactiveEventsRepository';
 import {permissionTextFor} from '../../i18n/permissions';
-import {proactiveTextFor} from '../../i18n/proactive';
 import type {SettingsText} from '../../i18n/settings';
 import {failureText, Note, Page, SelectSheet, useOperation, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {callSections, initials, type RuntimeList, type TakuAccountSummary} from '../model';
+import {callSections, initials, runtimeName, type RuntimeList, type TakuAccountSummary} from '../model';
 
 type Receipt = {undo?: Record<string, unknown>};
 
@@ -47,28 +44,18 @@ export function HomePage() {
   const [now] = useState(Date.now);
   const runtimes = useGatewayRead<RuntimeList>('runtime/list');
   const permissionText = permissionTextFor(language);
-  const proactiveText = proactiveTextFor(language);
   const [permissions, setPermissions] = useState<AppPermissionsSnapshot | null>(null);
-  const [proactivity, setProactivity] = useState<{sources: number; waiting: number} | null>(null);
   const permissionRepository = useMemo(() => createNativeAppPermissionsRepository((action, params) => call(action, params)), [call]);
-  const eventsRepository = useMemo(() => createNativeEventsRepository((operation, args) => call('events', {operation, args})), [call]);
 
   useEffect(() => {
     let active = true;
-    // Summaries for the App access and Proactivity rows; without an answer the rows show no value.
     const read = () => {
       void permissionRepository.read().then(result => { if (active && result.ok) setPermissions(result.value); });
-      void (async () => {
-        const bindings = await eventsRepository.bindings();
-        if (!bindings.ok) return;
-        const proposals = await eventsRepository.proposals();
-        if (active) setProactivity({sources: activeSources(bindings.value), waiting: proposals.ok ? proposals.value.length : 0});
-      })();
     };
     read();
     const subscription = AppState.addEventListener('change', state => { if (state === 'active') read(); });
     return () => { active = false; subscription.remove(); };
-  }, [eventsRepository, permissionRepository]);
+  }, [permissionRepository]);
 
   if (!system) return null;
   const enabled = system.enabled;
@@ -96,10 +83,6 @@ export function HomePage() {
       ? permissionText('entryAllowed', {n: permissions.apps.filter(app => hasAnyGrant(app.effectiveScopes)).length}) : null,
   ].filter(Boolean).join(' · ') : undefined;
   const rootForAll = permissions ? rootExposure(permissions) === 'all' : false;
-  const proactivitySummary = proactivity ? [
-    proactivity.sources ? proactiveText.plural('entrySourceOne', 'entrySources', proactivity.sources) : proactiveText('entryOff'),
-    proactivity.waiting ? proactiveText.plural('entryWaitingOne', 'entryWaiting', proactivity.waiting) : null,
-  ].filter(Boolean).join(' · ') : undefined;
 
   return <Page title={t('title')}>
     <AccountCard initial={account.initial} name={account.name} status={account.status} onPress={() => push({name: 'account'})} />
@@ -108,7 +91,7 @@ export function HomePage() {
         disabled={busy} onValueChange={value => mutate('setSystemAi', {enabled: value})} />
     </ListGroup>
     <ListGroup title={t('groupIntelligence')}>
-      <ListRow label={t('agent')} value={activeRuntime?.name} disabled={!enabled} onPress={() => push({name: 'agent'})} />
+      <ListRow label={t('agent')} value={activeRuntime && runtimeName(activeRuntime)} disabled={!enabled} onPress={() => push({name: 'agent'})} />
       <ListRow type="external" label={t('memory')} value={memoryApp ? (memoryApp.enabled ? t('on') : t('off')) : undefined}
         disabled={!enabled} onPress={() => openFeature('memory')} />
       <ListRow label={t('voice')} disabled={!enabled || !system.audioAvailable} onPress={() => push({name: 'voice'})} />
@@ -119,7 +102,7 @@ export function HomePage() {
         status={rootForAll ? {tone: 'error', label: permissionText('entryRootForAll')} : undefined} onPress={() => push({name: 'appAccess'})} />
       <ListRow type="toggle" label={t('screenshots')} note={t('screenshotsNote')} selected={system.assistScreenshotsEnabled}
         disabled={busy || !enabled} onValueChange={value => mutate('manageSystemAi', {operation: 'setAssistScreenshots', enabled: value})} />
-      <ListRow label={t('proactivity')} value={proactivitySummary} disabled={!enabled} onPress={() => route('/proactive-events')} />
+      <ListRow label={t('proactivity')} disabled={!enabled} onPress={() => route('/proactive-events')} />
     </ListGroup>
     <ListGroup title={t('groupActivity')}>
       <ListRow label={t('usage')} onPress={() => push({name: 'usage'})} />

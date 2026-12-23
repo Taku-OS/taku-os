@@ -73,15 +73,16 @@ final class Proactive {
    return current(s);
   }
   boolean current(MemoryStore s){
-   synchronized(s){
-    if(!enabled(s)||!s.observing(source)||s.reminderGrant(source)!=grant
-            ||!ticket.mayRemind())return false;
+   synchronized(s){return ticket.mayRemind() && currentRecord(s);}
+  }
+  // Caller holds the store lock. Ticket ownership and notification access are checked separately.
+  boolean currentRecord(MemoryStore s){
+    if(!enabled(s)||!s.observing(source)||!s.currentReminderGrant(source,grant))return false;
     try(var row=s.getReadableDatabase().rawQuery("SELECT 1 FROM memories WHERE id=? AND source=?"
         +" AND revision=1 AND first_seen>=? AND NOT EXISTS(SELECT 1 FROM recall_exclusions WHERE id=memories.id)",
         new String[]{id,source,Long.toString(s.retentionStartMillis())})){
      return row.moveToFirst();
     }
-   }
   }
  }
  static void captured(Context c,MemoryStore s,String source,String title,String text,long now,String id,InvitationConflicts.Ticket ticket){

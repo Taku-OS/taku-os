@@ -1,11 +1,13 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, View, type TextInput} from 'react-native';
-import {Button, ListGroup, ListRow, SkeletonRow, TakuText, TextField, space} from '../design-system';
+import {ListGroup, ListRow, SkeletonRow, TextField, buttonPaint, space, useTakuTheme} from '../design-system';
 import {holdSecureScreen} from '../native/agent';
 import type {SecretFieldHandle} from '../native/SecretField';
 import {accountFailure} from './accountErrors';
 import {latestCredits, type TakuAccountSummary} from './model';
-import {confirm, FormCard, Note, SecretInput, useOverlay, useSettings} from './kit';
+import {confirm, Note, SecretInput, useOverlay, useSettings} from './kit';
+import {GoogleMark, MailMark} from './SignInMarks';
+import {ErrorLine, SignInStep, StepButton, StepLink, StepLinks} from './signIn';
 import {codeStillFresh, emailCodeWorking, resendSeconds as secondsUntil, type TakuEmailCode} from './takuEmailCode';
 
 /** `takuAccountRead`: the sanitized `taku_account_state` from TakuAuthManager. */
@@ -44,8 +46,11 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState('');
-  // Signed out: an emailed code by default (few remember the password they gave Taku), or a password.
-  const [passwordForm, setPasswordForm] = useState(false);
+  // Signed out, one step at a time: Google or email first; email sends a code by default (few
+  // remember the password they gave Taku), with a password as the alternative.
+  const [method, setMethod] = useState<'choose' | 'email' | 'password'>('choose');
+  const passwordForm = method === 'password';
+  const {colors} = useTakuTheme();
   const [codeSentTo, setCodeSentTo] = useState('');
   const [code, setCode] = useState('');
   const [resendAt, setResendAt] = useState(0);
@@ -141,7 +146,7 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
         if (problem instanceof Error && problem.message === 'SECRET_EMPTY') throw new Error('TAKU_PASSWORD_EMPTY');
         throw problem;
       }
-      if (mounted.current) setPasswordForm(false);
+      if (mounted.current) setMethod('choose');
     });
   };
   // Sends and checks return at once; wait here for the account worker to finish one.
@@ -177,9 +182,11 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
     if (!digits) throw new Error('TAKU_CODE_EMPTY');
     const attempt = await settle(await call<TakuAccountState>('takuAccountCodeLogin', {email: codeSentTo, code: digits}));
     if (attempt?.error) throw new Error(attempt.error);
-    if (mounted.current && !attempt) { setCodeSentTo(''); setCode(''); }
+    // Signed in: the next sign-in (after a sign-out) starts again from the choice of method.
+    if (mounted.current && !attempt) { setCodeSentTo(''); setCode(''); setMethod('choose'); }
   });
   const otherEmail = () => { setCodeSentTo(''); setCode(''); setError(''); };
+  const choose = (next: typeof method) => { otherEmail(); setMethod(next); };
   const resendSeconds = secondsUntil(resendAt, now);
   const signOut = () => confirm(overlay, settingsText, {
     title: t('takuSignOutTitle'), message: t('takuSignOutBody'), confirmLabel: t('takuSignOut'), destructive: true,
@@ -203,8 +210,8 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
   const balance = typeof credits?.creditsBalance === 'number'
     ? t('takuBalance', {balance: credits.creditsBalance.toFixed(2)}) : t(loadingCredits ? 'takuBalanceLoading' : 'takuBalanceUnknown');
   const availability = !credits ? undefined : credits.transientOffline ? t('takuOffline')
-    : credits.providerRegistered ? t('takuAvailable') : t('takuConnecting');
-  const errorLine = error ? <TakuText variant="caption/12-compact" color="destructive" accessibilityLiveRegion="polite">{error}</TakuText> : null;
+    : credits.providerRegistered ? undefined : t('takuConnecting');
+  const errorLine = <ErrorLine text={error} />;
   const groupNote = error ? <Note tone="destructive">{error}</Note> : null;
 
   if (!account) {
@@ -244,35 +251,47 @@ export function TakuCreditsAccount({onChanged, onSignedIn, onSignOut, fromConnec
   if (account.authState === 'locked_boot') {
     return <ListGroup title={t('takuAccountTitle')}><ListRow type="info" label={t('takuLocked')} /></ListGroup>;
   }
-  return <FormCard title={t('takuAccountTitle')}>
-    <TakuText variant="body/16-24" color="secondary">{t('takuAccountIntro')}</TakuText>
-    <Button label={t('takuGoogle')} hierarchy="primary" fill disabled={busy} onPress={() => command('takuAccountGoogle')} style={{flexBasis: 'auto'}} />
-    <TakuText variant="caption/12-compact" color="tertiary" style={{textAlign: 'center'}}>{t('takuOr')}</TakuText>
-    <TextField value={email} onChangeText={next => { setEmail(next); if (codeSentTo) otherEmail(); }}
-      placeholder={t('takuEmailField')} disabled={busy} autoCapitalize="none" autoComplete="email" autoCorrect={false}
-      keyboardType="email-address" inputMode="email" textContentType="username" returnKeyType={passwordForm ? 'next' : 'send'}
-      onSubmitEditing={passwordForm ? undefined : sendCode} />
-    {passwordForm ? <>
+  const title = t('takuAccountTitle');
+  const back = <StepLink label={settingsText('back')} icon="chevronLeft" disabled={busy} onPress={() => choose('choose')} />;
+  const emailField = <TextField value={email} onChangeText={next => { setEmail(next); if (codeSentTo) otherEmail(); }}
+    placeholder={t('takuEmailField')} disabled={busy} autoFocus={method === 'email'} autoCapitalize="none" autoComplete="email" autoCorrect={false}
+    keyboardType="email-address" inputMode="email" textContentType="username" returnKeyType={passwordForm ? 'next' : 'send'}
+    onSubmitEditing={passwordForm ? undefined : sendCode} />;
+
+  if (method === 'choose') {
+    return <SignInStep title={title} line={t('signInPrompt')}>
+      <StepButton label={t('takuGoogleContinue')} leading={<GoogleMark />} hierarchy="primary" disabled={busy}
+        onPress={() => command('takuAccountGoogle')} />
+      <StepButton label={t('takuEmailContinue')} leading={<MailMark color={buttonPaint(colors, 'secondary', busy).icon} />}
+        hierarchy="secondary" disabled={busy} onPress={() => choose('email')} />
+      {errorLine}
+    </SignInStep>;
+  }
+  if (passwordForm) {
+    return <SignInStep title={title}>
+      {emailField}
       <SecretInput fieldRef={password} placeholder={t('takuPasswordField')} onSubmitEditing={signIn} />
       {errorLine}
-      <Button label={t('takuEmailCodeSignIn')} hierarchy="primary" fill disabled={busy} onPress={signIn} style={{flexBasis: 'auto'}} />
-      <Button label={t('takuUseCode')} hierarchy="tertiary" fill disabled={busy} onPress={() => { setPasswordForm(false); setError(''); }} style={{flexBasis: 'auto'}} />
-    </> : codeSentTo ? <>
-      <TakuText variant="caption/12-compact" color="secondary">{t('takuEmailCodeSent', {email: codeSentTo})}</TakuText>
+      <StepButton label={t('takuEmailCodeSignIn')} hierarchy="primary" disabled={busy} onPress={signIn} />
+      <StepLinks left={back} right={<StepLink label={t('takuUseCode')} disabled={busy} onPress={() => choose('email')} />} />
+    </SignInStep>;
+  }
+  if (codeSentTo) {
+    return <SignInStep title={title} line={t('takuEmailCodeSent', {email: codeSentTo})}>
       <TextField ref={codeField} value={code} onChangeText={setCode} placeholder={t('takuEmailCodeField')} autoFocus disabled={busy}
         keyboardType="number-pad" inputMode="numeric" autoComplete="one-time-code" textContentType="oneTimeCode" maxLength={12}
         returnKeyType="done" onSubmitEditing={codeSignIn} />
       {errorLine}
-      <Button label={t('takuEmailCodeSignIn')} hierarchy="primary" fill disabled={busy} onPress={codeSignIn} style={{flexBasis: 'auto'}} />
-      <View style={{flexDirection: 'row', gap: space.small}}>
-        <Button label={resendSeconds ? t('takuEmailCodeResendIn', {seconds: String(resendSeconds)}) : t('takuEmailCodeResend')}
-          hierarchy="secondary" fill size="compact" disabled={busy || resendSeconds > 0} onPress={sendCode} />
-        <Button label={t('takuOtherEmail')} hierarchy="secondary" fill size="compact" disabled={busy} onPress={otherEmail} />
-      </View>
-    </> : <>
-      {errorLine}
-      <Button label={t('takuEmailCodeSend')} hierarchy="secondary" fill disabled={busy} onPress={sendCode} style={{flexBasis: 'auto'}} />
-      <Button label={t('takuUsePassword')} hierarchy="tertiary" fill disabled={busy} onPress={() => { setError(''); setPasswordForm(true); }} style={{flexBasis: 'auto'}} />
-    </>}
-  </FormCard>;
+      <StepButton label={t('takuEmailCodeSignIn')} hierarchy="primary" disabled={busy} onPress={codeSignIn} />
+      <StepLinks left={<StepLink label={t('takuOtherEmail')} icon="chevronLeft" disabled={busy} onPress={otherEmail} />}
+        right={<StepLink label={resendSeconds ? t('takuEmailCodeResendIn', {seconds: String(resendSeconds)}) : t('takuEmailCodeResend')}
+          disabled={busy || resendSeconds > 0} onPress={sendCode} />} />
+    </SignInStep>;
+  }
+  return <SignInStep title={title}>
+    {emailField}
+    {errorLine}
+    <StepButton label={t('takuEmailCodeSend')} hierarchy="primary" disabled={busy} onPress={sendCode} />
+    <StepLinks left={back} right={<StepLink label={t('takuUsePassword')} disabled={busy} onPress={() => choose('password')} />} />
+  </SignInStep>;
 }

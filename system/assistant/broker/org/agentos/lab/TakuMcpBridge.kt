@@ -22,6 +22,9 @@ import org.json.JSONObject
  *
  * Each live session gets an independent random binding. Only a running turn has a
  * lease, scoped to its thread, turn and runtime. No binding is saved to disk.
+ *
+ * The broker keeps this listener and [MagpieWorkerRelay] open at the same time, so each
+ * needs its own port. `taku-netguard` opens this one to the on-demand TakuAcpHost UID.
  */
 internal class TakuMcpBridge(
     private val listenPort: Int = DEFAULT_PORT,
@@ -309,7 +312,7 @@ internal class TakuMcpBridge(
     }
 
     companion object {
-        const val DEFAULT_PORT = 3428
+        const val DEFAULT_PORT = 3429
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 4 * 1024 * 1024
     }

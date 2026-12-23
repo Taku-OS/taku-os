@@ -36,6 +36,24 @@ internal object TaskNotifications {
         return result
     }
 
+    /** Bounded snooze for BroadcastReceiver; keeps IPC within [timeoutMs] and reconciles from disk without a second bus query. */
+    fun snoozeFromNotification(context: Context, taskId: String, timeoutMs: Int): JSONObject {
+        val result = NativeClient.exchangeWhole(
+            JSONObject()
+                .put("op", "proactiveEvents")
+                .put("action", "snooze")
+                .put("taskId", taskId)
+                .put("delayMinutes", DEFAULT_SNOOZE_MINUTES),
+            timeoutMs.coerceAtLeast(1),
+        )
+        try {
+            reconcile(context, taskId, refreshBus = false)
+        } catch (failure: Exception) {
+            Log.w("AgentOSNotify", "Task notification reconciliation will retry", failure)
+        }
+        return result
+    }
+
     /** Shared by the GUI management surface and open-access CLI. */
     @JvmStatic
     fun removals(context: Context, input: JSONObject): JSONObject {

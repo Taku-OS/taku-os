@@ -42,6 +42,8 @@ final class MemoryBridge {
     String override=data.optBoolean("followsSystem")?"":data.getString("modelOverride");JSONObject selected=SystemAi.resolve("memory","text",override);if(!selected.getString("id").equals(p.getString("model")))throw new IOException("The system model changed. Memory will be queued again");
     return SystemAi.memory(override,state.toString(),p.getJSONObject("questions"));
    }
+   // Receives no candidate data. Only the Memory provider supplies evidence.
+   case "shadowChanged":ProactiveEvents.shared().shadow.changed();return new JSONObject();
    case "chatsSwitch":TakuChatMemory.switched(p.getBoolean("on"),p.optLong("generation",-1));return new JSONObject();   // Taku Memory's conversation switch, told on change and by maintenance.
    case "compareInvitation":{
     // Only a live reservation in Memory can supply data. Never queue raw notifications on disk.

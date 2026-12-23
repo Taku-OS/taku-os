@@ -7,17 +7,16 @@ const status = document.querySelector('#status');
 const pageSize = 20;
 const batchLimit = 50;
 const homePage = () => ({name: 'home', value: '', scroll: 0});
-const folderStyles = new Map([
-  ['restaurants', {color: 'butter', icon: 'restaurant'}],
-  ['open-source', {color: 'lilac', icon: 'code'}],
-  ['wishlist', {color: 'green', icon: 'shopping-cart'}],
-  ['watch-later', {color: 'blue', icon: 'play'}],
-  ['places-to-go', {color: 'green', icon: 'bookmark'}],
-  ['photo-studies', {color: 'lilac', icon: 'bookmark-filled'}],
-  ['weekend-recipes', {color: 'butter', icon: 'restaurant'}],
-  ['design-notes', {color: 'blue', icon: 'pencil'}],
+const folderIcons = new Map([
+  ['restaurants', 'restaurant'],
+  ['open-source', 'code'],
+  ['wishlist', 'shopping-cart'],
+  ['watch-later', 'video'],
+  ['places-to-go', 'locate'],
+  ['photo-studies', 'photos'],
+  ['weekend-recipes', 'restaurant'],
+  ['design-notes', 'edit'],
 ]);
-const folderStyle = {color: 'blue', icon: 'folder'};
 let entries = [];
 let entriesById = new Map();
 let groups = new Map();
@@ -39,13 +38,14 @@ let settingsModel = null;
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c =>
   ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-const icon = (name, size = 20) => `<i aria-hidden="true" class="icon" style="width:${size}px;height:${size}px"><svg focusable="false"><use href="#icon-${name}"></use></svg></i>`;
+const icon = (name, size = 18) =>
+  `<svg class="icon" aria-hidden="true" focusable="false" width="${size}" height="${size}"><use href="#icon-${name}"></use></svg>`;
 const button = (label, action, value = '', css = '') =>
   `<button type="button" class="${css}" data-action="${action}" data-value="${esc(value)}">${label}</button>`;
-const circle = (action, value, glyph, label) =>
-  `<button type="button" class="roundbtn" data-action="${action}" data-value="${esc(value)}" aria-label="${esc(label)}" title="${esc(label)}">${icon(glyph)}</button>`;
+const iconButton = (action, value, glyph, label) =>
+  `<button type="button" class="control" data-action="${action}" data-value="${esc(value)}" aria-label="${esc(label)}" title="${esc(label)}">${icon(glyph)}</button>`;
 const asset = (entry, size) => `image/${size}/${entry.id}`;
-const image = (entry, size, alt = '') => entry.hasImage === false ? icon('bookmark', 30) :
+const image = (entry, size, alt = '') => entry.hasImage === false ? icon('saved-line') :
   `<img src="${asset(entry, size)}" alt="${esc(alt)}" ${size === 'thumb' ? 'loading="lazy"' : ''}>`;
 const count = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
 const date = time => new Date(time).toLocaleDateString('en-US', {month: 'short', day: 'numeric'});
@@ -57,86 +57,83 @@ const sourceLine = entry => {
   return !source || source === type ? type : `${source} · ${type}`;
 };
 const flow = (title, markup, action = '', footer = '') => {
+  const heading = title ? `<h1>${esc(title)}</h1>` : '<span></span>';
   const bar = selected
     ? `<header class="bar"><span></span><span id="selection-count" role="status">${selected.size} selected</span>
-      ${button('Done', 'cancel-select', '', 'bar-action')}</header>`
-    : `<header class="bar">${circle('back', '', 'arrow-left', 'Back')}<span>${esc(title)}</span>${action || '<span></span>'}</header>`;
+      ${button('Done', 'cancel-select', '', 'button')}</header>`
+    : `<header class="bar">${iconButton('back', '', 'arrow-left', 'Back')}${heading}${action || '<span></span>'}</header>`;
   return bar + `<main id="flow" tabindex="-1">${markup}</main>`
-    + (footer ? `<div class="footaction">${footer}</div>` : '');
+    + (footer ? `<div class="footer">${footer}</div>` : '');
 };
+// The design system has no empty state; this composes its type, icon and button.
 const empty = (label, description = '', action = '') =>
-  `<div class="empty">${icon('bookmark', 30)}<h3>${esc(label)}</h3>${description ? `<p>${esc(description)}</p>` : ''}${action}</div>`;
+  `<div class="empty">${icon('saved-line', 24)}<h2>${esc(label)}</h2>${description ? `<p>${esc(description)}</p>` : ''}${action}</div>`;
 function groupSavedItems(lists) {
-  groups = new Map(lists.map(list => [list.id, {...list,
-    ...(folderStyles.get(list.id) || folderStyle), entries: []}]));
+  groups = new Map(lists.map(list => [list.id, {...list, entries: []}]));
   for (const entry of entries) {
     if (!entry.filingPending) groups.get(entry.listId)?.entries.push(entry);
   }
 }
 
-function folder(list) {
-  const first = list.entries[0];
-  const last = list.entries[1] || first;
-  const papers = first
-    ? `<div class="folder-paper rear">${image(last, 'cover')}</div><div class="folder-paper front">${image(first, 'cover')}</div>`
-    : '';
-  const layers = `<div class="folder-back"></div>${papers}<div class="folder-glass"></div>
-    <span class="folder-mark">${icon(list.icon, 18)}</span>
-    <span class="folder-count" aria-label="${count(list.entries.length, 'save')}">${list.entries.length}</span>
-    <strong>${esc(list.name)}</strong>`;
-  return button(layers, 'folder', list.id, `nb-folder ${list.color}`);
-}
+const paper = (entry, css) => `<span class="paper ${css}">${entry.hasImage === false
+  ? `<span>${esc(entry.title)}</span>` : image(entry, 'cover')}</span>`;
 
-function homeHeader() {
-  const search = circle('open-search', '', 'search', 'Search Notebook');
-  const settings = button(icon('settings', 18) + esc(settingText('Settings', '设置')), 'settings', '', 'home-settings');
-  return `<header class="notebook-header">${search}<h1>Taku Notebook</h1>${settings}</header>`;
+function folder(list) {
+  const [front, rear] = list.entries;
+  const papers = (rear ? paper(rear, 'rear') : '') + (front ? paper(front, 'front') : '');
+  return button(`${papers}<span class="pocket"></span>
+    ${icon(folderIcons.get(list.id) || 'folder')}<strong>${esc(list.name)}</strong>
+    <span class="folder-count" aria-label="${count(list.entries.length, 'save')}">${list.entries.length}</span>`,
+  'folder', list.id, 'folder');
 }
 
 function home() {
-  return homeHeader() + `<main id="flow" class="nb-homeflow" aria-label="Notebook">
-    <section><header class="nb-section"><h2>Lists</h2>
-      ${button(icon('folder-add', 17) + ' Add list', 'edit-list')}</header>
-      <div class="nb-folders">${[...groups.values()].map(folder).join('')}</div>
-    </section>
+  return `<header class="bar">${iconButton('open-search', '', 'search', 'Search Notebook')}<h1>Taku Notebook</h1>
+    ${iconButton('settings', '', 'settings', settingText('Settings', '设置'))}</header>
+  <main id="flow" aria-label="Notebook">
+    <header class="section-header"><h2>Lists</h2>${button(icon('plus', 14) + 'Add list', 'edit-list', '', 'button compact')}</header>
+    <div class="folders">${[...groups.values()].map(folder).join('')}</div>
   </main>`;
 }
 
 const more = items => items.length > limit()
-  ? `<div class="archive-link">${button('Load more', 'load-more', '', 'pill')}</div>` : '';
+  ? button('Load more', 'load-more', '', 'button load-more') : '';
 const limit = () => page.limit || pageSize;
 
 function row(entry, withOptions = false) {
   const filing = entry.filingPending ? ' · Organizing…' : '';
-  const text = `<span class="thumb">${image(entry, 'thumb')}</span><span class="itemtext">
-    <b>${esc(entry.title)}</b><small>${esc(sourceLine(entry))} · ${date(entry.savedAt)}${filing}</small></span>`;
-  if (selected) return `<label class="item selectable">${text}<input type="checkbox" name="selected-entry"
-    value="${esc(entry.id)}" aria-label="${esc('Select ' + entry.title)}" ${selected.has(entry.id) ? 'checked' : ''}></label>`;
-  if (!withOptions) return button(text + icon('chevron-right', 16), 'detail', entry.id, 'item');
-  return `<div class="result-row">${button(text, 'detail', entry.id, 'item')}
-    ${circle('entry-options', entry.id, 'more', 'Manage ' + entry.title)}</div>`;
+  const text = `<span class="thumb">${image(entry, 'thumb')}</span><span class="row-text">
+    <b>${esc(entry.title)}</b><small><span>${esc(sourceLine(entry))}</span> · ${date(entry.savedAt)}${filing}</small></span>`;
+  if (selected) return `<label class="row entry">${text}<input type="checkbox" name="selected-entry"
+    value="${esc(entry.id)}" aria-label="${esc('Select ' + entry.title)}" ${selected.has(entry.id) ? 'checked' : ''}>
+    <span class="checkbox">${icon('check', 16)}</span></label>`;
+  if (!withOptions) return button(text + icon('chevron-right'), 'detail', entry.id, 'row entry');
+  return `<div class="row entry">${button(text, 'detail', entry.id, 'row-main')}
+    ${iconButton('entry-options', entry.id, 'more', 'Manage ' + entry.title)}</div>`;
 }
+const rows = (items, withOptions) =>
+  `<div class="group">${items.map(entry => row(entry, withOptions)).join('')}</div>`;
 
 const selectionButton = (disabled = false) =>
-  `<button class="bar-action" type="button" data-action="start-select"${disabled ? ' disabled' : ''}>Select</button>`;
+  `<button class="button" type="button" data-action="start-select"${disabled ? ' disabled' : ''}>Select</button>`;
 
 function folderPage() {
   const list = groups.get(page.value);
   if (!list) return missing();
   const [first] = list.entries;
-  const heading = `<div class="albumhead"><div class="tintlabel">${icon('bookmark-filled', 14)} List</div>
-    <h1>${esc(list.name)}</h1><div class="muted">${count(list.entries.length, 'save')}${first ? ' · Updated ' + date(first.savedAt) : ''}</div>
-    ${list.rule ? `<p class="list-rule muted">${esc(list.rule)}</p>` : ''}</div>`;
-  const hero = first && !selected ? button(`${image(first, 'cover')}<div class="photoveil"></div>
-    <span class="timepill">${first.hasImage === false ? 'Note' : kind}</span><div class="herotxt"><small>${esc(sourceByline(first))}</small>
-    <h2>${esc(first.title)}</h2></div>`, 'detail', first.id, 'albumhero') : '';
-  const body = first ? hero + `<div class="otheritems">${list.entries.slice(selected ? 0 : 1, limit()).map(entry => row(entry)).join('')}${more(list.entries)}</div>`
-    : empty('This list is empty');
-  return flow('List', heading + body, button('Manage', 'list-options', list.id, 'bar-action'));
+  const heading = `<div class="page-title"><h1>${esc(list.name)}</h1>
+    ${first ? `<p>${count(list.entries.length, 'save')} · Updated ${date(first.savedAt)}</p>` : ''}
+    ${list.rule ? `<p class="user-text">${esc(list.rule)}</p>` : ''}</div>`;
+  const hasHero = first && first.hasImage !== false && !selected;
+  const hero = hasHero ? button(`${image(first, 'cover')}<span class="photo-text"><small>${esc(sourceByline(first))}</small>
+    <b>${esc(first.title)}</b></span>`, 'detail', first.id, 'photo hero') : '';
+  const others = list.entries.slice(hasHero ? 1 : 0, limit());
+  const body = first ? hero + (others.length ? rows(others) : '') + more(list.entries) : empty('This list is empty');
+  return flow('', heading + body, iconButton('list-options', list.id, 'more', 'Manage'));
 }
 
 const item = () => entriesById.get(page.value);
-const missing = () => flow('Notebook', empty('Item unavailable', 'It may have been removed.', button('Back to Notebook', 'home', '', 'pill')));
+const missing = () => flow('Notebook', empty('Item unavailable', 'It may have been removed.', button('Back to Notebook', 'home', '', 'button')));
 
 function sourceResolutionHint(entry) {
   const platform = entry.automaticSource;
@@ -149,158 +146,166 @@ function sourceDetails(entry) {
   let title = 'Source link';
   let hint = entry.sourceUrl;
   let action = '';
+  const addLink = button('Add link', 'attach-source', entry.id, 'button compact');
   if (entry.sourceUrl) {
-    action = circle('copy-source', entry.id, 'copy', 'Copy source link');
+    action = iconButton('copy-source', entry.id, 'copy', 'Copy source link');
   } else if (entry.hasImage === false) {
     title = 'No source link';
-    hint = 'Add a link to the source for this note.';
-    action = circle('attach-source', entry.id, 'link', 'Add source link');
+    action = addLink;
   } else if (entry.automaticSource) {
     hint = sourceResolutionHint(entry);
     if (entry.sourceResolution === 'not_found' || entry.sourceResolution === 'unavailable') {
-      action = button('Try again', 'retry-source', entry.id, 'bar-action');
+      action = button('Try again', 'retry-source', entry.id, 'button compact');
     }
   } else {
     title = 'Screen capture only';
-    hint = 'No link was available from the source app.';
-    action = circle('attach-source', entry.id, 'link', 'Add source link');
+    action = addLink;
   }
-  return `<div class="origin">${icon('link')}<div><b>${title}</b><small>${esc(hint)}</small></div>${action}</div>`;
+  return `<div class="group"><div class="row">${icon('link')}<span class="row-text"><b>${title}</b>
+    ${hint ? `<small>${esc(hint)}</small>` : ''}</span>${action}</div></div>`;
 }
 
 function detail() {
   const entry = item();
   if (!entry) return missing();
-  const list = entry.filingPending ? `<div class="tintlabel" role="status">${icon('folder', 15)} Organizing…</div>`
-    : button(icon('bookmark', 15) + ' ' + esc(entry.category), 'folder', entry.listId, 'tintlabel');
-  const tile = entry.hasImage === false ? '' : button(`${image(entry, 'cover')}<b>Frame</b><span>Captured frame</span>`, 'frame', entry.id, 'kframe');
+  const list = entry.filingPending ? `<p role="status">Organizing…</p>`
+    : button(`${icon('folder', 14)}<span>${esc(entry.category)}</span>`, 'folder', entry.listId, 'button compact');
+  const capture = entry.hasImage === false ? ''
+    : `<button type="button" class="photo capture" data-action="frame" data-value="${esc(entry.id)}" aria-label="View captured frame">${image(entry, 'cover')}</button>`;
   const footer = entry.sourceUrl
-    ? button(icon('arrow-up-right', 17) + ' View source', 'open-source', entry.id, 'primary wide')
-    : entry.hasImage === false ? '' : button('View captured frame', 'frame', entry.id, 'primary wide');
-  const summary = entry.summary ? `<div class="detailblock"><h3>Summary</h3><div class="summary">${esc(entry.summary)}</div></div>` : '';
-  const description = entry.description ? `<section class="detailblock"><h3>Your description</h3><div class="summary">${esc(entry.description)}</div></section>` : '';
-  return flow('Saved item', `<div class="detailpad">${list}<h1>${esc(entry.title)}</h1>
-    <div class="sourceby">${esc(sourceLine(entry))}</div>
-    <div class="keys single">${tile}</div>${summary}${description}${sourceDetails(entry)}
-    <p class="fine">Saved ${date(entry.savedAt)}</p></div>`, button('Manage', 'entry-options', entry.id, 'bar-action'), footer);
+    ? button('View source' + icon('arrow-top-right'), 'open-source', entry.id, 'button primary comfortable')
+    : entry.hasImage === false ? '' : button('View captured frame', 'frame', entry.id, 'button primary comfortable');
+  const block = (title, text) => text
+    ? `<section class="block"><h2>${title}</h2><p class="user-text">${esc(text)}</p></section>` : '';
+  return flow('', `<div class="page-title">${list}<h1>${esc(entry.title)}</h1>
+      <p>${esc(sourceLine(entry))} · Saved ${date(entry.savedAt)}</p></div>
+    <div id="media">${capture}</div>
+    ${block('Summary', entry.summary)}${block('Your description', entry.description)}${sourceDetails(entry)}`,
+  iconButton('entry-options', entry.id, 'more', 'Manage'), footer);
 }
 
 function frame() {
   const entry = item();
   if (!entry) return missing();
-  return flow('Key frames', `<div class="frameview">${image(entry, 'original', 'Saved screenshot of ' + entry.title)}
-    <div class="secname"><h2>Captured frame</h2><small>1 / 1</small></div>
-    ${entry.summary ? `<p>${esc(entry.summary)}</p>` : ''}</div>`);
+  return flow('Captured frame', `<div class="frame">${image(entry, 'original', 'Saved screenshot of ' + entry.title)}</div>
+    ${entry.summary ? `<p class="user-text">${esc(entry.summary)}</p>` : ''}`);
 }
 
 const activeFilters = () => [page.source, page.list, page.period].filter(Boolean).length;
 
 function searchControls() {
   const filtered = activeFilters();
-  return button(icon('tune', 17) + (filtered ? ` Filters (${filtered})` : ' Filters'), 'filter', '',
-    filtered ? 'pill active' : 'pill') + button(page.oldest ? 'Oldest first ↑' : 'Newest first ↓', 'sort', '', 'quiet');
+  return button(icon('tune', 14) + (filtered ? `Filters (${filtered})` : 'Filters'), 'filter', '',
+    filtered ? 'button compact primary' : 'button compact')
+    + button(page.oldest ? 'Oldest first' + icon('arrow-up', 14) : 'Newest first' + icon('arrow-down', 14), 'sort', '',
+      'button compact tertiary');
 }
 
 function searchResults() {
-  if (searchError) return empty(searchError, '', button('Try again', 'run-search', '', 'pill'));
+  if (searchError) return empty(searchError, '', button('Try again', 'run-search', '', 'button'));
   if (matching === null) return '';
   const matches = matching.map(id => entriesById.get(id)).filter(Boolean);
-  return `<div class="result-count muted">${count(matches.length, 'save')}</div>
-    ${matches.length ? matches.slice(0, limit()).map(entry => row(entry, true)).join('') + more(matches)
-      : empty('No results', activeFilters() ? 'Try another keyword or clear your filters.' : 'Try another keyword.',
-        activeFilters() && !selected ? button('Clear filters', 'clear-filters', '', 'pill') : '')}`;
+  if (!matches.length) return empty('No results', activeFilters() ? 'Try another keyword or clear your filters.' : 'Try another keyword.',
+    activeFilters() && !selected ? button('Clear filters', 'clear-filters', '', 'button') : '');
+  return `<p class="result-count">${count(matches.length, 'save')}</p>${rows(matches.slice(0, limit()), true)}${more(matches)}`;
 }
 
 const canSelectResults = () => matching?.some(id => entriesById.has(id)) && !searchError;
 
 function searchPage() {
-  return flow('Search saves', `<div class="listpad">
-    ${selected ? '' : `<form id="find" class="findbox">${icon('search')}<input type="search" name="q" aria-label="Search terms"
-      placeholder="Search titles, sources or descriptions" value="${esc(page.query)}" autocomplete="off"></form>
-      <div id="filters">${searchControls()}</div>`}<div id="results">${searchResults()}</div>
-  </div>`, selectionButton(!canSelectResults()));
+  return flow('Search saves', `${selected ? '' : `<form id="find" class="search-field">${icon('search', 16)}
+      <input type="search" name="q" aria-label="Search terms" placeholder="Title, source or description"
+        value="${esc(page.query)}" autocomplete="off" enterkeyhint="search">
+      <button type="button" class="clear" data-action="clear-query" aria-label="Clear search">${icon('close', 16)}</button></form>
+      <div id="filters">${searchControls()}</div>`}<div id="results">${searchResults()}</div>`,
+  selectionButton(!canSelectResults()));
 }
 
-const select = (label, name, items, selected, placeholder = '') => `<label class="field">${label}
-  <select name="${name}"${placeholder ? ' required' : ''}>
-    ${placeholder ? `<option value="" disabled selected>${esc(placeholder)}</option>` : ''}
-    ${items.map(([value, title]) =>
-      `<option value="${esc(value)}" ${selected === value ? 'selected' : ''}>${esc(title)}</option>`).join('')}</select></label>`;
+// The one selection list: shared Settings Row "Select" rows over native radios, so the keyboard,
+// the screen reader and FormData work as for any radio group and no system picker window opens.
+const choices = (label, name, options, current, attributes = '') => `<div class="choices" role="radiogroup"
+    aria-label="${esc(label)}" ${attributes}>${options.map(([value, title]) => `<label class="row choice">
+    <input type="radio" name="${name}" value="${esc(value)}"${value === current ? ' checked' : ''}>
+    <span class="row-text">${esc(title)}</span>${icon('check', 24)}</label>`).join('')}</div>`;
+
+// A row that opens its choices in place; opening one closes the others.
+function picker(label, name, options, current) {
+  const [value, title] = options.find(([option]) => option === current) || options[0];
+  return `<details class="picker" name="picker"><summary class="row"><span class="row-text">${label}</span>
+    <span class="value">${esc(title)}</span>${icon('chevron-down')}</summary>${choices(label, name, options, value)}</details>`;
+}
 
 function filterSheet() {
   const sources = [...new Map(entries.filter(entry => entry.sourceKey).map(entry => [entry.sourceKey, entry.source]))]
     .sort((left, right) => left[1].localeCompare(right[1]));
   const allLists = [...groups.values()].map(list => [list.id, list.name]);
-  showSheet('Filter saves', `<form id="filter-form">
-    ${select('Saved time', 'period', [['', 'Any time'], ['1', 'Today'], ['7', 'Last 7 days'], ['30', 'Last 30 days']], page.period)}
-    ${select('Source', 'source', [['', 'All sources'], ...sources], page.source)}
-    ${select('List', 'list', [['', 'All lists'], ...allLists], page.list)}
-    <div class="sheet-actions">${activeFilters() ? button('Clear filters', 'clear-filters', '', 'pill') : ''}
-      <button class="primary wide" type="submit">Apply filters</button></div>
+  const clear = activeFilters() ? button('Clear filters', 'clear-filters', '', 'button') : cancelButton;
+  showSheet('Filter saves', `<form id="filter-form"><div class="sheet-body"><div class="group">
+    ${picker('Saved time', 'period', [['', 'Any time'], ['1', 'Today'], ['7', 'Last 7 days'], ['30', 'Last 30 days']], page.period || '')}
+    ${picker('Source', 'source', [['', 'All sources'], ...sources], page.source || '')}
+    ${picker('List', 'list', [['', 'All lists'], ...allLists], page.list || '')}
+    </div></div><div class="sheet-actions">${clear}<button class="button primary" type="submit">Apply filters</button></div>
   </form>`);
 }
 
-const menuLine = (glyph, label, action, value = '', css = '') => button(icon(glyph) + `<span>${esc(label)}</span>`
-  + icon('chevron-right', 17), action, value, `menuline ${css}`);
+const cancelButton = button('Cancel', 'dismiss-sheet', '', 'button');
+const menuItem = (glyph, label, action, value = '', css = '') =>
+  button(icon(glyph) + `<span>${esc(label)}</span>`, action, value, `menu-item ${css}`);
+const menuDivider = '<hr>';
+const menuSheet = (title, items) =>
+  showSheet(title, `<div class="sheet-body menu">${items.join('')}</div>${cancelButton}`);
 
 const settingText = (english, chinese) =>
   (settingsModel?.language || navigator.language).startsWith('zh') ? chinese : english;
-const settingStatus = active => active ? settingText('On', '已开启') : settingText('Off', '已关闭');
 const accessStatus = allowed => allowed ? settingText('Allowed', '已允许') : settingText('Not allowed', '未允许');
-const settingCopy = (title, subtitle = '') => `<span class="setting-copy"><b>${esc(title)}</b>`
-  + (subtitle ? `<small>${esc(subtitle)}</small>` : '') + '</span>';
-const settingRow = (title, subtitle, action) => button(settingCopy(title, subtitle) + icon('chevron-right', 17),
-  'change-setting', action, 'menuline setting-row');
-const settingSwitch = (title, subtitle, checked, action) =>
-  `<button type="button" class="menuline setting-row" role="switch" aria-checked="${checked}" aria-label="${esc(title)}"
-    data-action="change-setting" data-value="${action}">${settingCopy(title, subtitle)}
-    <span class="setting-switch" aria-hidden="true"></span></button>`;
-const settingSection = (name, rows, description = '') => `<section class="setting-section"><h2>${esc(name)}</h2>
-  ${description ? `<p>${esc(description)}</p>` : ''}<div class="setting-card">${rows}</div></section>`;
+const settingRow = (title, value, action, setting = '') => button(`<span class="row-text">${esc(title)}</span>`
+  + `<span class="value">${esc(value)}</span>${icon('chevron-right')}`, action, setting, 'row');
+const settingSwitch = (title, checked, action) =>
+  `<button type="button" class="row" role="switch" aria-checked="${checked}" data-action="change-setting" data-value="${action}">
+    <span class="row-text">${esc(title)}</span><span class="toggle"></span></button>`;
+const settingSection = (name, content) =>
+  `<section class="settings"><h2>${esc(name)}</h2><div class="group">${content}</div></section>`;
 
 function settingsPage() {
-  return flow(settingText('Settings', '设置'), `<div id="settings-content" class="settings-content">${settingsContent()}</div>`);
+  return flow(settingText('Settings', '设置'), `<div id="settings-content">${settingsContent()}</div>`);
 }
 
 function reminderPermissionsPage() {
   return flow(settingText('Location and notifications', '定位与通知'),
-    `<div id="settings-content" class="settings-content">${settingsContent()}</div>`);
+    `<div id="settings-content">${settingsContent()}</div>`);
 }
 
 function settingsContent() {
   const t = settingText;
   const state = settingsModel;
-  if (!state) return `<p class="setting-description" role="status">${esc(t('Loading settings…', '正在读取设置…'))}</p>`;
-  const reminderDescription = t('Notebook uses your location to bring up relevant saves when you arrive somewhere.',
-    'Notebook 会使用你的位置，在你到达相关地点时提醒你查看以前的收藏。');
+  if (!state) return `<p role="status">${esc(t('Loading settings…', '正在读取设置…'))}</p>`;
   if (page.name === 'reminder-permissions') {
-    const permissions = settingRow(t('Phone location', '手机定位'), accessStatus(state.locationEnabled), 'open-location-services')
-      + settingRow(t('Notifications', '通知'), accessStatus(state.notificationsEnabled), 'open-reminder-android-settings');
+    const permissions = settingRow(t('Phone location', '手机定位'), accessStatus(state.locationEnabled),
+      'change-setting', 'open-location-services')
+      + settingRow(t('Notifications', '通知'), accessStatus(state.notificationsEnabled),
+        'change-setting', 'open-reminder-android-settings');
     const serviceIssue = /^[A-Z_]+$/.test(state.arrivalHostStatus);
-    return `<p class="setting-description">${esc(reminderDescription)}</p>`
+    // The one explanation kept: it says what the location is used for where the user grants it.
+    return `<p>${esc(t('Notebook uses your location to bring up relevant saves when you arrive somewhere.',
+      'Notebook 会使用你的位置，在你到达相关地点时提醒你查看以前的收藏。'))}</p>`
       + settingSection(t('Android settings', 'Android 设置'), permissions)
       + (serviceIssue ? `<p role="status">${esc(t('Taku Arrival is unavailable. Reminders will resume when it is available.',
         'Taku 到达服务暂不可用，恢复后会继续提醒。'))}</p>` : '');
   }
-  const themeOptions = [['system', t('System', '跟随系统')], ['light', t('Light', '浅色')], ['dark', t('Dark', '深色')]];
-  const appearance = `<div class="setting-options" role="group" aria-label="${esc(t('Appearance', '外观'))}">
-    ${themeOptions.map(([value, label]) => `<button class="pill" data-action="set-theme" data-value="${value}"
-      type="button" aria-pressed="${value === state.appearance}">${esc(label)}</button>`).join('')}</div>`;
-  const reminders = settingSwitch(t('Remind me when I arrive', '到达时提醒我'), settingStatus(state.remindersEnabled),
+  const reminders = settingSwitch(t('Remind me when I arrive', '到达时提醒我'),
     state.remindersEnabled, state.remindersEnabled ? 'disable-reminders' : 'enable-reminders')
-    + button(settingCopy(t('Location and notifications', '定位与通知'), accessStatus(state.locationEnabled))
-      + icon('chevron-right', 17), 'reminder-permissions', '', 'menuline setting-row');
-  const screenshots = settingSwitch(t('Show screenshot actions', '显示截图操作'), settingStatus(state.screenshotsEnabled),
-    state.screenshotsEnabled, 'toggle-screen-observer')
+    + settingRow(t('Location and notifications', '定位与通知'),
+      accessStatus(state.locationEnabled), 'reminder-permissions');
+  const appearance = choices(t('Appearance', '外观'), 'theme',
+    [['system', t('Follow system', '跟随系统')], ['light', t('Light', '浅色')], ['dark', t('Dark', '深色')]], state.appearance);
+  const screenshots = settingSwitch(t('Show screenshot actions', '显示截图操作'), state.screenshotsEnabled, 'toggle-screen-observer')
     + settingRow(t('Screenshot access', '截图读取权限'), accessStatus(state.photoAccess),
-      state.photoAccess ? 'open-reminder-android-settings' : 'request-photos')
-    + settingRow(t('Accessibility', '无障碍服务'), accessStatus(state.accessibilityConnected), 'open-accessibility');
-  const ai = settingRow(t('Open Taku AI settings', '打开 Taku AI 设置'), '', 'open-ai-settings');
-  return settingSection(t('Saved item reminders', '收藏到达提醒'), reminders, reminderDescription)
+      'change-setting', state.photoAccess ? 'open-reminder-android-settings' : 'request-photos')
+    + settingRow(t('Accessibility', '无障碍服务'), accessStatus(state.accessibilityConnected), 'change-setting', 'open-accessibility');
+  return settingSection(t('Saved item reminders', '收藏到达提醒'), reminders)
     + settingSection(t('Appearance', '外观'), appearance)
     + settingSection(t('Screenshot actions', '截图操作'), screenshots)
-    + settingSection('Taku AI', ai, t('After you save a screenshot, Notebook can use Taku AI to summarize it, sort it into a list, and help find the place or original post.',
-      '保存截图后，Notebook 可使用 Taku AI 生成摘要、自动归类，并帮助识别地点和查找原帖。'));
+    + settingSection('Taku AI', settingRow(t('Open Taku AI settings', '打开 Taku AI 设置'), '', 'change-setting', 'open-ai-settings'));
 }
 
 function readSettings() {
@@ -310,54 +315,76 @@ function readSettings() {
 function entryOptions(id) {
   const entry = entriesById.get(id);
   if (!entry) return;
-  showSheet('Manage saved item', `<p class="sheet-context muted">${esc(entry.title)}</p>`
-    + menuLine('pencil', 'Edit', 'edit-entry', id)
-    + menuLine('folder', 'Move to list', 'move-entry', id)
-    + menuLine('trash', 'Delete', 'delete-entry', id, 'destructive'));
+  menuSheet(entry.title, [menuItem('edit', 'Edit', 'edit-entry', id), menuItem('folder', 'Move to list', 'move-entry', id),
+    menuDivider, menuItem('trash', 'Delete', 'delete-entry', id, 'destructive')]);
 }
 
 function listOptions(id) {
   const list = groups.get(id);
   if (!list) return;
-  showSheet(list.name, menuLine('pencil', 'Edit list name and rule', 'edit-list', list.id)
-    + menuLine('search', 'Search this list', 'find-in-list', list.id)
-    + (list.entries.length ? menuLine('list-bullet', 'Select saved items', 'start-select') : ''));
+  menuSheet(list.name, [menuItem('edit', 'Edit list name and rule', 'edit-list', list.id),
+    menuItem('search', 'Search this list', 'find-in-list', list.id),
+    ...(list.entries.length ? [menuItem('check', 'Select saved items', 'start-select')] : [])]);
 }
 
-function mutationForm(method, markup, verb, {confirmDelete = false, disabled = false} = {}) {
-  return `<form id="mutation-form" data-method="${method}">${markup}
-    <p class="error" role="alert"></p><div class="sheet-actions">
-      ${confirmDelete ? button('Cancel', 'dismiss-sheet', '', 'pill') : ''}
-      <button type="submit" class="${confirmDelete ? 'danger' : 'primary'} wide"${disabled ? ' disabled' : ''}>${verb}</button>
+// The form's own error stays outside the scrolling body, so it shows however long the content is.
+function mutationForm(method, markup, verb, {destructive = false, disabled = false} = {}) {
+  return `<form id="mutation-form" data-method="${method}" novalidate><div class="sheet-body">${markup}</div>
+    <p id="form-error" class="error" role="alert"></p><div class="sheet-actions">${cancelButton}
+      <button type="submit" class="button ${destructive ? 'destructive' : 'primary'}"${disabled ? ' disabled' : ''}>${verb}</button>
     </div></form>`;
 }
 
 const hidden = (name, value) => `<input type="hidden" name="${name}" value="${esc(value)}">`;
-const input = (label, name, value, max) => `<label class="field">${label}
-  <input type="text" name="${name}" value="${esc(value)}" maxlength="${max}" required></label>`;
-const textarea = (label, name, value, max, hint = '') => `<div class="field"><label>${label}
-  <textarea name="${name}" maxlength="${max}" rows="3"${hint ? ` aria-describedby="field-help"` : ''}>${esc(value)}</textarea>
-  </label>${hint ? `<small id="field-help">${esc(hint)}</small>` : ''}</div>`;
+// `missing` is the message shown at the field when a required value is left empty.
+const field = (name, markup, missing = '') => `<div class="field" data-field="${name}" data-missing="${esc(missing)}">${markup}
+  <p id="${name}-error" class="error" role="alert"></p></div>`;
+const input = (label, name, value, max, missing) => field(name, `<label for="${name}">${label}</label>
+  <input type="text" id="${name}" name="${name}" value="${esc(value)}" maxlength="${max}" aria-describedby="${name}-error" required>`, missing);
+const textarea = (label, name, value, max, placeholder = '') => field(name, `<label for="${name}">${label}</label>
+  <textarea id="${name}" name="${name}" maxlength="${max}" placeholder="${placeholder}" aria-describedby="${name}-error">${esc(value)}</textarea>`);
+
+// In a short space the whole card scrolls, so an error can be out of view when it appears.
+function showError(error, message) {
+  error.textContent = message;
+  error.scrollIntoView({block: 'nearest'});
+}
+
+function showFieldError(form, name, message) {
+  const control = form.querySelector(`[data-field="${name}"] [aria-describedby]`);
+  const error = form.querySelector(`#${control.getAttribute('aria-describedby')}`);
+  control.setAttribute('aria-invalid', String(Boolean(message)));
+  if (!message) {
+    error.textContent = '';
+    return;
+  }
+  (control.matches('input, textarea') ? control : control.querySelector('input')).focus();
+  showError(error, message);
+}
+
+function missingField(form) {
+  const values = new FormData(form);
+  return [...form.querySelectorAll('[data-missing]:not([data-missing=""])')].find(({dataset}) => !values.get(dataset.field)?.trim());
+}
 
 function editList(id) {
   const list = groups.get(id);
   if (id && !list) return;
   showSheet(list ? 'Edit list' : 'Add list', mutationForm(list ? 'updateList' : 'createList',
-    (list ? hidden('id', id) : '') + input('List name', 'name', list?.name, 100)
-    + textarea('List rule (optional)', 'rule', list?.rule, 4000, 'Describe what belongs in this list.'),
+    (list ? hidden('id', id) : '') + input('List name', 'name', list?.name, 100, 'Enter a list name.')
+    + textarea('List rule (optional)', 'rule', list?.rule, 4000, 'What belongs in this list'),
     list ? 'Save changes' : 'Create list'));
 }
 
 function editEntry(id, noteOnly = false) {
   const entry = entriesById.get(id);
   if (!entry) return;
-  const titleField = noteOnly ? `<p class="sheet-context muted">${esc(entry.title)}</p>`
-    : input('Title', 'title', entry.title, 300);
+  const titleField = noteOnly ? `<p class="sheet-context">${esc(entry.title)}</p>`
+    : input('Title', 'title', entry.title, 300, 'Enter a title.');
   const descriptionLabel = noteOnly ? 'Note'
     : entry.description ? 'Add to description (optional)' : 'Description (optional)';
   showSheet(noteOnly ? 'Add note' : 'Edit saved item', mutationForm('editEntry', hidden('id', id)
-    + titleField + textarea(descriptionLabel,
-      'appendDescription', '', 4000, entry.description ? 'New text is added to your existing description.' : ''),
+    + titleField + textarea(descriptionLabel, 'appendDescription', '', 4000),
     noteOnly ? 'Save note' : 'Save changes', {disabled: true}));
 }
 
@@ -384,8 +411,9 @@ function moveEntries(id) {
   if (!options.length) return;
   showSheet('Move to list', mutationForm(id ? 'editEntry' : 'batchEntries',
     (id ? hidden('id', id) : hidden('operation', 'move') + batchIds(ids))
-    + `<p class="sheet-context muted">${entry ? esc(entry.title) : count(ids.length, 'saved item')}</p>`
-    + select('Destination', 'listId', options, '', 'Choose a list'), 'Move'));
+    + `<p class="sheet-context">${entry ? esc(entry.title) : count(ids.length, 'saved item')}</p>`
+    + `<div class="field" data-field="listId" data-missing="Choose a list."><div class="group">${choices('Destination', 'listId',
+      options, null, 'aria-required="true" aria-describedby="form-error"')}</div></div>`, 'Move'));
 }
 
 function deleteEntries(id) {
@@ -394,12 +422,12 @@ function deleteEntries(id) {
   const text = id ? `“${esc(entriesById.get(id)?.title)}” will be removed from Notebook.`
     : `${count(ids.length, 'saved item')} will be removed from Notebook.`;
   showSheet(ids.length === 1 ? 'Delete saved item?' : 'Delete saved items?', mutationForm('batchEntries', hidden('operation', 'delete')
-    + batchIds(ids) + `<p class="sheetdesc">${text}</p>`, 'Delete', {confirmDelete: true}));
+    + batchIds(ids) + `<p>${text}</p>`, 'Delete', {destructive: true}), 'dialog');
 }
 
 function selectionBar() {
-  return `<div class="selection-bar">${button(icon('folder', 17) + ' Move to list', 'move-entry', '', 'primary selection-action')}
-    ${button(icon('trash', 17) + ' Delete', 'delete-entry', '', 'pill selection-action destructive')}</div>`;
+  return `<div class="footer">${button(icon('folder') + 'Move to list', 'move-entry', '', 'button primary comfortable selection-action')}
+    ${button(icon('trash') + 'Delete', 'delete-entry', '', 'button destructive-label comfortable selection-action')}</div>`;
 }
 
 function updateSelectionBar() {
@@ -408,22 +436,24 @@ function updateSelectionBar() {
   screen.querySelectorAll('.selection-action').forEach(button => button.disabled = !selected.size);
 }
 
-function showSheet(title, markup) {
+// `kind` is the shared overlay to draw: a sheet at the bottom edge or a centered dialog.
+function showSheet(title, markup, kind = 'sheet') {
   if (sheet.hidden) sheetReturn = document.activeElement;
   clearTimeout(statusTimer);
   status.textContent = '';
-  sheet.innerHTML = `<button type="button" class="veil" data-action="dismiss-sheet" aria-label="Close dialog" tabindex="-1"></button>
-    <section class="sheetcard" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
-    <header class="sheetbar"><h2 id="sheet-title">${esc(title)}</h2>${circle('dismiss-sheet', '', 'close', 'Close')}</header>${markup}</section>`;
+  sheet.dataset.kind = kind;
+  sheet.innerHTML = `<button type="button" class="scrim" data-action="dismiss-sheet" aria-label="Close dialog" tabindex="-1"></button>
+    <section class="overlay-card" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">
+    <h2 id="sheet-title">${esc(title)}</h2>${markup}</section>`;
   sheet.hidden = false;
   screen.inert = true;
-  sheet.querySelector('.sheetbar button').focus({preventScroll: true});
+  sheet.querySelector('.overlay-card').focus({preventScroll: true});
 }
 
+// The markup stays until the next sheet replaces it, so the closing transition has something to show.
 function dismissSheet() {
   if (pendingMutation) return;
   sheet.hidden = true;
-  sheet.innerHTML = '';
   screen.inert = false;
   sheetReturn?.focus({preventScroll: true});
   sheetReturn = null;
@@ -487,7 +517,6 @@ function render() {
   const request = ++poseRequest;
   const position = page.scroll || 0;
   const body = error ? flow('Notebook', empty(error)) : pages[page.name]();
-  screen.className = `screen app ${page.name}`;
   screen.innerHTML = body + (selected ? selectionBar() : '');
   updateSelectionBar();
   const main = screen.querySelector('#flow');
@@ -539,7 +568,7 @@ function back() {
 }
 
 function theme(value) {
-  root.dataset.theme = value;
+  root.dataset.takuTheme = value;
 }
 
 window.notebook = {
@@ -586,12 +615,11 @@ window.notebook = {
     settingsModel = model;
     const target = screen.querySelector('#settings-content');
     if (!target) return;
-    const focus = target.contains(document.activeElement) ? document.activeElement.dataset : null;
+    // By position: a switch changes its action with its state, so the action can't find it again.
+    const controls = () => [...target.querySelectorAll('button, input')];
+    const focused = controls().indexOf(document.activeElement);
     target.innerHTML = settingsContent();
-    if (focus?.action) {
-      target.querySelector(`[data-action="${CSS.escape(focus.action)}"][data-value="${CSS.escape(focus.value || '')}"]`)
-        ?.focus({preventScroll: true});
-    }
+    controls()[focused]?.focus({preventScroll: true});
   },
   searchResult(request, ids, failed) {
     if (request !== queryRequest || !isSearchPage()) return;
@@ -603,8 +631,8 @@ window.notebook = {
     if (request !== poseRequest || page.name !== 'detail' || id !== page.value) return;
     const t = settingText;
     if (available) {
-      screen.querySelector('.keys.single')?.insertAdjacentHTML('beforeend',
-        button(t('Shoot with this pose', '用这个姿势拍'), 'open-pose', id, 'pill'));
+      screen.querySelector('#media')?.insertAdjacentHTML('beforeend',
+        button(t('Shoot with this pose', '用这个姿势拍'), 'open-pose', id, 'button'));
     }
     const placeMessages = {
       offline: t('Place lookup will retry when online.', '联网后会重试查找地点。'),
@@ -613,8 +641,7 @@ window.notebook = {
       ambiguous: t('More than one place matched this save.', '这条收藏匹配到多个地点。')
     };
     const message = placeMessages[placeStatus];
-    if (message) screen.querySelector('.keys.single')?.insertAdjacentHTML('afterend',
-      `<p class="setting-description" role="status">${esc(message)}</p>`);
+    if (message) screen.querySelector('#media')?.insertAdjacentHTML('beforeend', `<p role="status">${esc(message)}</p>`);
   },
   mutationResult(error) {
     const action = pendingMutation;
@@ -622,13 +649,17 @@ window.notebook = {
     if (!action) return;
     const form = sheet.querySelector('#mutation-form');
     if (action === 'retrySource') {
-      announce(error ? mutationErrors[error] || 'Couldn’t start the source lookup.' : 'Looking for the original post.');
+      if (error) announce(mutationErrors[error] || 'Couldn’t start the source lookup.', 'error');
+      else announce('Looking for the original post.', 'info');
       return;
     }
     if (error && form) {
       form.removeAttribute('aria-busy');
       form.querySelector('[type="submit"]').disabled = false;
-      form.querySelector('.error').textContent = mutationErrors[error] || 'Couldn’t save this change. Try again.';
+      const message = mutationErrors[error] || 'Couldn’t save this change. Try again.';
+      const name = mutationErrorFields[error];
+      if (form.querySelector(`[data-field="${name}"]`)) showFieldError(form, name, message);
+      else showError(form.querySelector('#form-error'), message);
       return;
     }
     dismissSheet();
@@ -642,7 +673,10 @@ window.notebook = {
     root.style.setProperty('--left-inset', left + 'px');
     root.style.setProperty('--right-inset', right + 'px');
     root.style.setProperty('--keyboard-inset', keyboard + 'px');
+    // The keyboard opens after the tap that focused the field and may leave the card too short to show it.
+    document.activeElement?.closest('#sheet .field')?.scrollIntoView({block: 'nearest'});
   },
+  notice: message => announce(message, 'error'),
   theme,
   back,
 };
@@ -663,9 +697,14 @@ const mutationErrors = {
   SOURCE_ALREADY_SET: 'The source link is already available.',
   SOURCE_RETRY_UNAVAILABLE: 'This saved item cannot be searched for again.',
 };
+const mutationErrorFields = {
+  INVALID_TITLE: 'title', INVALID_LIST_NAME: 'name', LIST_NAME_EXISTS: 'name', INVALID_LIST_RULE: 'rule',
+  INVALID_DESCRIPTION: 'appendDescription', DESCRIPTION_TOO_LONG: 'appendDescription', LIST_NOT_FOUND: 'listId',
+};
 
-function announce(message) {
+function announce(message, tone = 'success') {
   clearTimeout(statusTimer);
+  status.dataset.tone = tone;
   status.textContent = message;
   statusTimer = setTimeout(() => status.textContent = '', 3200);
 }
@@ -684,7 +723,6 @@ document.addEventListener('click', event => {
       navigate('search');
       document.querySelector('#find input').focus();
       break;
-    case 'set-theme': Notebook.setTheme(value); break;
     case 'change-setting': Notebook.changeSetting(value); break;
     case 'retry-source':
       if (!pendingMutation) {
@@ -704,6 +742,11 @@ document.addEventListener('click', event => {
     case 'filter': filterSheet(); break;
     case 'dismiss-sheet': dismissSheet(); break;
     case 'run-search': requestSearch(); break;
+    case 'clear-query':
+      control.form.q.value = '';
+      control.form.q.focus();
+      setQuery('');
+      break;
     case 'sort':
       page.oldest = !page.oldest;
       renderSearchControls('sort');
@@ -732,6 +775,11 @@ document.addEventListener('submit', event => {
     applyFilters(Object.fromEntries(new FormData(event.target)));
   } else if (event.target.matches('#mutation-form') && !pendingMutation) {
     const form = event.target;
+    const missing = missingField(form);
+    if (missing) {
+      showFieldError(form, missing.dataset.field, missing.dataset.missing);
+      return;
+    }
     const method = form.dataset.method;
     const fields = new FormData(form);
     const data = Object.fromEntries(fields);
@@ -744,32 +792,48 @@ document.addEventListener('submit', event => {
     pendingMutation = data.operation || (data.listId ? 'move' : method);
     form.setAttribute('aria-busy', 'true');
     form.querySelector('[type="submit"]').disabled = true;
-    form.querySelector('.error').textContent = '';
+    form.querySelector('#form-error').textContent = '';
     Notebook.mutate(method, JSON.stringify(data));
   }
 });
 
-document.addEventListener('change', event => {
-  if (!selected || event.target.name !== 'selected-entry') return;
-  const {value, checked} = event.target;
-  if (!checked) selected.delete(value);
-  else if (selected.size < batchLimit) selected.add(value);
+function selectEntry(checkbox) {
+  if (!checkbox.checked) selected.delete(checkbox.value);
+  else if (selected.size < batchLimit) selected.add(checkbox.value);
   else {
-    event.target.checked = false;
-    announce(`You can select up to ${batchLimit} items at a time.`);
+    checkbox.checked = false;
+    announce(`You can select up to ${batchLimit} items at a time.`, 'error');
   }
   updateSelectionBar();
+}
+
+document.addEventListener('change', ({target}) => {
+  if (selected && target.name === 'selected-entry') selectEntry(target);
+  else if (target.name === 'theme') Notebook.setTheme(target.value);
+  const picker = target.closest('.picker');
+  if (!picker) return;
+  picker.querySelector('.value').textContent = target.closest('.choice').textContent.trim();
+  // A tap picks and closes. Arrow keys change the value at every step, so the list stays open for them.
+  if (target.matches(':focus-visible')) return;
+  picker.open = false;
+  picker.querySelector('summary').focus({preventScroll: true});
 });
+
+function setQuery(value) {
+  page.query = value;
+  page.limit = pageSize;
+  requestSearch(120);
+  persistView();
+}
 
 document.addEventListener('input', event => {
   if (event.target.closest('#find')) {
-    page.query = event.target.value;
-    page.limit = pageSize;
-    requestSearch(120);
-    persistView();
+    setQuery(event.target.value);
     return;
   }
   const form = event.target.closest('#mutation-form');
+  const edited = event.target.closest('.field');
+  if (edited?.querySelector('[aria-invalid="true"]')) showFieldError(form, edited.dataset.field, '');
   if (form?.dataset.method === 'editEntry' && form.elements.appendDescription && !pendingMutation) {
     const {title, appendDescription} = entryEdits(form);
     form.querySelector('[type="submit"]').disabled = title === undefined && appendDescription === undefined;

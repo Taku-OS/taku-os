@@ -187,13 +187,15 @@ diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/Network
 diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt b/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt
 --- a/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt
 +++ b/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt
-@@ -26,13 +26,11 @@
+@@ -28,7 +28,6 @@ import androidx.compose.runtime.remember
  import androidx.compose.ui.Modifier
  import androidx.compose.ui.draw.drawWithCache
  import androidx.compose.ui.graphics.Color
 -import androidx.compose.ui.graphics.ColorFilter
  import androidx.compose.ui.graphics.ShaderBrush
  import androidx.compose.ui.graphics.Shape
+ import androidx.compose.ui.graphics.layer.CompositingStrategy
+@@ -36,7 +35,6 @@ import androidx.compose.ui.graphics.layer.drawLayer
  import androidx.compose.ui.graphics.toArgb
  import androidx.compose.ui.layout.ContentScale
  import androidx.compose.ui.platform.LocalDensity
@@ -201,7 +203,7 @@ diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt b
  import androidx.compose.ui.res.painterResource
  import androidx.compose.ui.res.stringResource
  import androidx.compose.ui.text.font.FontFamily
-@@ -45,17 +43,18 @@
+@@ -49,17 +47,18 @@ import com.android.settingslib.spa.framework.theme.SettingsShape.CornerExtraLarg
  import com.android.settingslib.spa.framework.theme.SettingsSpace
  import com.android.settingslib.spa.framework.theme.SettingsTheme
  import org.lineageos.updater.R
@@ -223,9 +225,9 @@ diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt b
  
  // Pattern: preferred circle radius before snapping the pattern to the card height.
  private const val PATTERN_BASE_RADIUS_DP = 25
-@@ -199,13 +198,13 @@
-     modifier: Modifier = Modifier,
-     shape: Shape = CornerExtraLarge1,
+@@ -206,13 +205,13 @@ fun UpdaterCard(
+     // For narrow, short panes such as TVs': less space, and info that wraps to a new line
+     compact: Boolean = false,
  ) {
 -    val brandColor = colorResource(R.color.brand_primary)
 -    val onBrandColor = colorResource(R.color.on_brand_surface)
@@ -242,7 +244,7 @@ diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt b
  
      val versionStyle = remember(displayLarge) {
          /*
-@@ -213,8 +212,8 @@
+@@ -220,8 +219,8 @@ fun UpdaterCard(
           */
          displayLarge.copy(
              fontFamily = FontFamily.SansSerif,
@@ -253,7 +255,7 @@ diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt b
              lineHeight = displayLarge.fontSize,
          )
      }
-@@ -248,20 +247,18 @@
+@@ -255,20 +254,18 @@ fun UpdaterCard(
                          .padding(SettingsDimension.paddingLarge),
                  ) {
                      Image(
@@ -277,9 +279,9 @@ diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt b
                          style = versionStyle,
                          modifier = Modifier.alignByBaseline(),
                      )
-@@ -279,7 +276,7 @@
-                     horizontalArrangement = Arrangement.spacedBy(SettingsDimension.paddingLarge),
-                 ) {
+@@ -287,7 +284,7 @@ fun UpdaterCard(
+                 val infoSpacing = Arrangement.spacedBy(SettingsDimension.paddingLarge)
+                 val info: @Composable () -> Unit = {
                      InfoColumn(
 -                        label = stringResource(R.string.header_build_version, buildVersion),
 +                        label = stringResource(R.string.taku_product_version, TakuBrand.currentVersion),

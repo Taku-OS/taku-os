@@ -2,6 +2,7 @@ package org.agentos.agent.bridge
 
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.os.ParcelFileDescriptor
 import android.text.InputType
 import android.text.TextUtils
@@ -36,6 +37,7 @@ class SecretFieldView(context: Context, appContext: AppContext) : ExpoView(conte
     background = null
     setPadding(0, 0, 0, 0)
     setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+    typeface = bodyTypeface(context)
     // No copy, cut or share of the typed credential.
     val noActions = object : ActionMode.Callback {
       override fun onCreateActionMode(mode: ActionMode, menu: Menu) = false
@@ -73,6 +75,8 @@ class SecretFieldView(context: Context, appContext: AppContext) : ExpoView(conte
     val end = input.selectionEnd
     input.inputType = InputType.TYPE_CLASS_TEXT or
       if (revealed) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
+    // A password input type switches the field to monospace; keep the app's body face.
+    input.typeface = bodyTypeface(context)
     if (start >= 0 && end >= 0) input.setSelection(start, end)
   }
 
@@ -129,6 +133,21 @@ class SecretFieldView(context: Context, appContext: AppContext) : ExpoView(conte
       chars.fill('\u0000')
     }
   }
+}
+
+/**
+ * The design system's body face (`TakuBody`, Hanken Grotesk), which React's text fields use: the
+ * file expo-font copies into res/font (its family XML uses app: attributes only), else the system sans-serif.
+ */
+private var body: Typeface? = null
+
+@Suppress("DiscouragedApi")
+private fun bodyTypeface(context: Context): Typeface = body ?: run {
+  val resources = context.resources
+  val id = resources.getIdentifier("hanken_grotesk_regular", "font", context.packageName)
+  val loaded = (if (id != 0) runCatching { resources.getFont(id) }.getOrNull() else null)
+    ?: Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+  loaded.also { body = it }
 }
 
 /** Mounted credential fields by the id React gave them. Fields are read on the main thread. */

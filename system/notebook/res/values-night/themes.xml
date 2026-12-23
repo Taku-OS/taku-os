@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="NotebookTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/taku_ds_backgrounds_canvas</item>
+        <item name="android:colorAccent">@color/taku_ds_accents_brand</item>
+    </style>
+</resources>

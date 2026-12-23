@@ -184,12 +184,13 @@ public final class TakuProxyRelayTest {
             // 1. Default gateway origin & synced model catalog verification
             check("https://worker.taku.ai".equals(TakuProxyRelay.DEFAULT_AI_PROXY_BASE),
                     "DEFAULT_AI_PROXY_BASE must point to https://worker.taku.ai");
-            check(TakuCreditsCatalog.ALL_REGISTERED_MODELS.size() == 23,
-                    "expected 23 registered models, got " + TakuCreditsCatalog.ALL_REGISTERED_MODELS.size());
-            // Unified Model Catalog Responses (9)
+            check(TakuCreditsCatalog.ALL_REGISTERED_MODELS.size() == 28,
+                    "expected 28 registered models, got " + TakuCreditsCatalog.ALL_REGISTERED_MODELS.size());
+            // Unified Model Catalog Responses (13)
             for (String m : new String[]{
                     "glm-5.3", "doubao-seed-turbo", "doubao-seed-pro", "gpt-5.6-luna", "gpt-5.6-sol",
-                    "deepseek-v4-pro", "deepseek-v4-flash", "kimi-k2.7-code", "minimax-m4"}) {
+                    "deepseek-v4-pro", "deepseek-v4-flash", "kimi-k2.7-code", "minimax-m4",
+                    "muse-ember-1.1", "deepseek-v4-flash-fast", "inkling-2-small", "gpt-6-luna"}) {
                 check(TakuCreditsCatalog.isRegisteredModel(m), m + " must be registered");
                 check(TakuCreditsCatalog.supportsResponsesProtocol(m), m + " supports responses");
                 check(!TakuCreditsCatalog.supportsMessagesProtocol(m), m + " must NOT support messages");
@@ -207,8 +208,8 @@ public final class TakuProxyRelayTest {
                 check("/models/v1/responses".equals(TakuCreditsCatalog.resolveResponsesUpstreamPath(alias)),
                         alias + " must dispatch to /models/v1/responses");
             }
-            // Unified Model Catalog Messages (2)
-            for (String m : new String[]{"claude-opus-5", "claude-sonnet-5"}) {
+            // Unified Model Catalog Messages (3)
+            for (String m : new String[]{"claude-opus-5", "claude-sonnet-5", "claude-haiku-5.5"}) {
                 check(TakuCreditsCatalog.isRegisteredModel(m), m + " must be registered");
                 check(TakuCreditsCatalog.supportsMessagesProtocol(m), m + " supports messages");
                 check(!TakuCreditsCatalog.supportsResponsesProtocol(m), m + " must NOT support responses");
@@ -295,16 +296,21 @@ public final class TakuProxyRelayTest {
                     "taku-credits decide base must point to /decide");
 
             JSONArray registeredModels = configObj.getJSONObject("models").getJSONArray("taku-credits");
-            check(registeredModels.length() == 23,
-                    "taku-credits models array must contain 23 models, got " + registeredModels.length());
+            check(registeredModels.length() == 28,
+                    "taku-credits models array must contain 28 models, got " + registeredModels.length());
             java.util.Set<String> registeredSet = new java.util.HashSet<>();
             for (int i = 0; i < registeredModels.length(); i++) registeredSet.add(registeredModels.getString(i));
             check(registeredSet.contains("jev-latest")
                     && registeredSet.contains("claude-opus-5")
                     && registeredSet.contains("claude-sonnet-5")
+                    && registeredSet.contains("claude-haiku-5.5")
                     && registeredSet.contains("doubao-seed-turbo")
                     && registeredSet.contains("doubao-seed-pro")
                     && registeredSet.contains("minimax-m4")
+                    && registeredSet.contains("muse-ember-1.1")
+                    && registeredSet.contains("deepseek-v4-flash-fast")
+                    && registeredSet.contains("inkling-2-small")
+                    && registeredSet.contains("gpt-6-luna")
                     && registeredSet.contains("gemini-3.1-pro-preview")
                     && registeredSet.contains("gemini-3.5-flash")
                     && registeredSet.contains("claude-opus-4-5-20251101")
@@ -440,6 +446,20 @@ public final class TakuProxyRelayTest {
                     "streaming /models/v1/responses must normalize Accept to text/event-stream, got "
                             + lastUpstreamAccept.get());
 
+            // OpenRouter-backed unified catalog Responses models dispatch verbatim to /models/v1/responses
+            for (String m : new String[]{"muse-ember-1.1", "deepseek-v4-flash-fast", "inkling-2-small", "gpt-6-luna"}) {
+                HttpRes orResp = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
+                        Map.of("Accept", "application/json, text/event-stream"),
+                        "{\"model\":\"" + m + "\",\"input\":\"hi\"}");
+                check(orResp.status == 200 && "/models/v1/responses".equals(lastUpstreamPath.get()),
+                        m + " must dispatch to /models/v1/responses, got " + lastUpstreamPath.get());
+                check("application/json".equals(lastUpstreamAccept.get()),
+                        m + " non-streaming Accept must normalize to application/json");
+                JSONObject forwarded = new JSONObject(lastUpstreamBody.get());
+                check(m.equals(forwarded.getString("model")),
+                        m + " must preserve canonical catalog model ID, got " + forwarded);
+            }
+
             // All 4 legacy prefixed catalog aliases must route to /models/v1/responses AND rewrite body.model
             // to the canonical catalog ID so Go Proxy execution-plan verification accepts the forwarded request.
             String[][] aliasPairs = new String[][]{
@@ -489,6 +509,29 @@ public final class TakuProxyRelayTest {
                     "claude-opus-5 must dispatch to /models/v1/messages, got " + lastUpstreamPath.get());
             check(lastUpstreamXApiKey.get() == null && "Bearer jwt-v1".equals(lastUpstreamAuth.get()),
                     "x-api-key stripped and JWT injected on /models/v1/messages");
+
+            HttpRes haiku55Res = callHttp("POST", relayBase + "/models/v1/messages", relayToken, true,
+                    Map.of("anthropic-version", "2023-06-01"),
+                    "{\"model\":\"claude-haiku-5.5\"}");
+            check(haiku55Res.status == 200 && "/models/v1/messages".equals(lastUpstreamPath.get()),
+                    "claude-haiku-5.5 must dispatch to /models/v1/messages, got " + lastUpstreamPath.get());
+            check(lastUpstreamXApiKey.get() == null && "Bearer jwt-v1".equals(lastUpstreamAuth.get()),
+                    "x-api-key stripped and JWT injected on claude-haiku-5.5 /models/v1/messages");
+
+            int hitsBeforeWrongHaiku = upstreamHits.get();
+            HttpRes haikuOnResponses = callHttp("POST", relayBase + "/models/v1/responses", relayToken, false,
+                    null, "{\"model\":\"claude-haiku-5.5\",\"input\":\"hi\"}");
+            check(haikuOnResponses.status == 400
+                    && haikuOnResponses.body.contains("unsupported_api_for_model"),
+                    "claude-haiku-5.5 on /models/v1/responses must return wrong-endpoint 400");
+            HttpRes inklingOnMessages = callHttp("POST", relayBase + "/models/v1/messages", relayToken, true,
+                    null, "{\"model\":\"inkling-2-small\"}");
+            check(inklingOnMessages.status == 400
+                    && inklingOnMessages.body.contains("unsupported_api_for_model")
+                    && inklingOnMessages.body.contains("use /v1/responses"),
+                    "inkling-2-small on /models/v1/messages must hint /v1/responses");
+            check(upstreamHits.get() == hitsBeforeWrongHaiku,
+                    "wrong-endpoint rejections for new OpenRouter catalog models must not hit upstream");
 
             HttpRes claude45Res = callHttp("POST", relayBase + "/models/v1/messages", relayToken, true,
                     Map.of("anthropic-version", "2023-06-01"),

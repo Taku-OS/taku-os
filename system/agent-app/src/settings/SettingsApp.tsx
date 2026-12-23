@@ -17,6 +17,7 @@ import {AccountPage} from './pages/AccountPage';
 import {RuntimePage} from './pages/RuntimePage';
 import {GeminiPage} from './pages/GeminiPage';
 import {AgentPage} from './pages/AgentPage';
+import {ModelPage} from './pages/ModelPage';
 import {UsagePage} from './pages/UsagePage';
 import {CallsPage} from './pages/CallsPage';
 import {DeveloperPage} from './pages/DeveloperPage';
@@ -31,7 +32,7 @@ import {createNativeAppPermissionsRepository} from '../model/appPermissionsRepos
 import type {AppPermissionsRepository} from '../model/appPermissions';
 
 const pages = {
-  home: HomePage, account: AccountPage, runtime: RuntimePage, gemini: GeminiPage, agent: AgentPage, usage: UsagePage,
+  home: HomePage, account: AccountPage, runtime: RuntimePage, gemini: GeminiPage, agent: AgentPage, model: ModelPage, usage: UsagePage,
   calls: CallsPage, developer: DeveloperPage, routing: RoutingPage, group: GroupPage, bridge: BridgePage,
   voice: VoicePage, voiceInput: VoiceInputPage, translation: TranslationPage, reading: ReadingPage, audioStatus: AudioStatusPage,
   keyboard: KeyboardPage, appAccess: AppAccessPage, appDetail: AppDetailPage, workspaces: WorkspacesPage, workspace: WorkspacePage,

@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
-import java.util.concurrent.Executors
 import org.json.JSONObject
 
 class TaskNotificationReceiver : BroadcastReceiver() {
@@ -36,21 +35,14 @@ class TaskNotificationReceiver : BroadcastReceiver() {
             if (intent.action == TaskNotifications.SNOOZE_PROPOSAL) {
                 val taskId = intent.getStringExtra(EXTRA_TASK_ID)?.takeIf(TaskDetails::validTaskId) ?: return
                 val pending = goAsync()
-                PANEL_COMPLETIONS.execute {
-                    try {
-                        TaskNotifications.events(
-                            context,
-                            "snooze",
-                            JSONObject()
-                                .put("taskId", taskId)
-                                .put("delayMinutes", TaskNotifications.DEFAULT_SNOOZE_MINUTES),
-                        )
-                    } catch (failure: Exception) {
-                        Log.w("AgentOSNotify", "Cannot snooze proposal $taskId", failure)
-                    } finally {
-                        pending.finish()
-                    }
-                }
+                // Keep snooze bus IPC off the task-completion queue and bounded to the broadcast lifetime.
+                DISPATCH.dispatchSnooze(
+                    pending::finish,
+                    { remainingTimeoutMs ->
+                        TaskNotifications.snoozeFromNotification(context, taskId, remainingTimeoutMs)
+                    },
+                    { failure -> Log.w("AgentOSNotify", "Cannot snooze proposal $taskId", failure) },
+                )
                 return
             }
             val id = if (intent.action == TaskNotifications.RECONCILE) null
@@ -63,27 +55,29 @@ class TaskNotificationReceiver : BroadcastReceiver() {
             }
             val pending = goAsync()
             // A bus query must never queue ahead of the broadcast that releases the bus lock.
-            val worker = if (id == null) NOTICE_CHECKS else PANEL_COMPLETIONS
-            worker.execute {
-                try {
-                    if (!screenOwned) {
-                        // Older brokers may wait for this broadcast while holding the bus lock.
-                        // Never call back into that bus during a task-update broadcast.
-                        try {
-                            if (id == null) TaskNotifications.onAlarm(context,
-                                intent.getIntExtra(TaskNotifications.RETRY_ATTEMPT, 0))
-                            else TaskNotifications.reconcile(context, id, refreshBus = false)
-                        }
-                        catch (failure: Exception) { Log.e("AgentOSNotify", "Cannot update task notification", failure) }
+            val work = Runnable {
+                if (!screenOwned) {
+                    // Older brokers may wait for this broadcast while holding the bus lock.
+                    // Never call back into that bus during a task-update broadcast.
+                    try {
+                        if (id == null) TaskNotifications.onAlarm(context,
+                            intent.getIntExtra(TaskNotifications.RETRY_ATTEMPT, 0))
+                        else TaskNotifications.reconcile(context, id, refreshBus = false)
                     }
-                    if (id != null) {
-                        try { MatterRuntime.get(context).taskChanged(id) }
-                        catch (failure: Exception) {
-                            Log.w("PanelCompletion", "Durable completion will retry during recovery", failure)
-                        }
+                    catch (failure: Exception) { Log.e("AgentOSNotify", "Cannot update task notification", failure) }
+                }
+                if (id != null) {
+                    try { MatterRuntime.get(context).taskChanged(id) }
+                    catch (failure: Exception) {
+                        Log.w("PanelCompletion", "Durable completion will retry during recovery", failure)
                     }
-                } finally { pending.finish() }
+                }
             }
+            val onError = TaskNotificationDispatch.ErrorHandler { failure ->
+                Log.e("AgentOSNotify", "Cannot update task notification", failure)
+            }
+            if (id == null) DISPATCH.dispatchNoticeCheck(pending::finish, work, onError)
+            else DISPATCH.dispatchTaskUpdate(pending::finish, work, onError)
         } catch (failure: Exception) {
             Log.e("AgentOSNotify", "Cannot update task notification", failure)
         }
@@ -91,8 +85,7 @@ class TaskNotificationReceiver : BroadcastReceiver() {
 
     companion object {
         const val EXTRA_TASK_ID = "task_id"
-        private val NOTICE_CHECKS = Executors.newSingleThreadExecutor()
-        private val PANEL_COMPLETIONS = Executors.newSingleThreadExecutor()
+        private val DISPATCH = TaskNotificationDispatch.createDefault()
 
         @JvmStatic
         fun showMediaCompletion(context: Context, uri: Uri, galleryPath: String): Boolean {

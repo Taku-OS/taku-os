@@ -113,7 +113,7 @@
              @Override
 --- a/services/core/java/com/android/server/policy/PhoneWindowManager.java
 +++ b/services/core/java/com/android/server/policy/PhoneWindowManager.java
-@@ -4653,15 +4653,31 @@
+@@ -4690,15 +4690,31 @@ public class PhoneWindowManager implements WindowManagerPolicy {
       * Launches ACTION_VOICE_ASSIST. Does nothing on keyguard except for watches. Delegates it to
       * keyguard if present on watch.
       */
@@ -147,7 +147,7 @@
          }
      }
  
-@@ -5967,6 +5983,15 @@
+@@ -6004,6 +6020,15 @@ public class PhoneWindowManager implements WindowManagerPolicy {
  
      void launchVoiceAssistWithWakeLock() {
          sendCloseSystemWindows(SYSTEM_DIALOG_REASON_ASSIST);
