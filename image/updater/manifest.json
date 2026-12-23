@@ -1,9 +1,9 @@
 {
   "schema": "taku.lineage-updater-patch/1",
-  "upstreamCommit": "6d50e0bf1b16fe7bca818375a3e734f4959e2e57",
+  "upstreamCommit": "c5f34c1ff81f4bcce6aa535cf4f2c627ecd02c45",
   "repository": "packages/apps/Updater",
   "patch": "download-integrity.patch",
-  "patchSha256": "ef1e78875ffa656b27487634e23bb558ef8d6f44d280c0951f27ed1e999c9549",
+  "patchSha256": "e91ac39d534830ae29295d2c78f41ebdfb9ff7c8c1cf429417b2b7986aaa3421",
   "versionCode": 2,
   "packageName": "org.lineageos.updater",
   "uri": "https://worker.taku.ai/os-update/v1/canary/{device}/{type}/{incr}",
@@ -30,8 +30,8 @@
     },
     {
       "path": "app/src/main/java/org/lineageos/updater/download/SingleRangeHttpFetcher.kt",
-      "beforeSha256": "96dd11dfe681c0786efb778754b95e9fc9ece7dff5ad623f190297258d7a45ae",
-      "afterSha256": "51b81f296f0f829e743b273b73845031937d801d60c340c643a365d509fc5578"
+      "beforeSha256": "09ec18e8c1ed909eee37afcec3c213609a948ccd6837640fdfe01fd75cd4781d",
+      "afterSha256": "3f72ff0198e475aa4e07f5f35dc2f625d64cd026f2b47217552e993c6c8ee3e3"
     }
   ]
 }

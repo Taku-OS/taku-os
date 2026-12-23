@@ -51,7 +51,8 @@ for p in E.parse('.repo/manifests/kernel.xml').getroot().findall('project'):
         print('Seeding locked kernel commit:',p.attrib['path'],flush=True)
         subprocess.run(args+['fetch','--depth=1','--no-tags',p.attrib.get('remote','github'),p.attrib['revision']],check=True,timeout=300)
 PY
-repo sync --detach -c -j4 --optimized-fetch --no-clone-bundle
+# --force-sync allows pinned manifest updates to switch upstream remotes cleanly.
+repo sync --detach --force-sync -c -j4 --optimized-fetch --no-clone-bundle
 repo manifest -r -o /results/resolved-kernel-manifest.xml
 # Upstream builds the device modules against its fixed signed GKI build number.
 # Do not replace that kernel ABI with an arbitrary locally built GKI.
