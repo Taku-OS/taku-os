@@ -156,11 +156,19 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/AppPermissionProvider.java',
     },
-    # No generic resolver or mutations: fixed image scope, trusted UID/signature
-    # enforcement before identity clearing, bounded snapshots and read-only fds.
+    # Fixed image reads and bounded media operations: trusted caller enforcement
+    # before parsing/identity clearing, with unchanged read-only image snapshots.
     ('system/assistant/AndroidManifest.xml', 'provider', '.PhotoLibraryProvider'): {
         'kind': 'provider',
         'source': 'system/assistant/src/org/agentos/assistant/PhotoLibraryProvider.java',
+        'authorities': 'org.agentos.assistant.photos',
+        'guards': (
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) { enforceCaller();',
+            'public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException { enforceCaller();',
+        ),
     },
     # Device-account data and operations require trusted system/shell or platform-signed callers.
     ('system/assistant/AndroidManifest.xml', 'provider', '.CalendarProvider'): {

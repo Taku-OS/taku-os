@@ -186,6 +186,11 @@ final class MemoryBridge {
                 return new JSONObject().put("ok", false).put("code", "SMS_CONFIRMATION_REQUIRED").toString();
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("sent", args[7].equals("send"))).toString();
         }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.photos") && args[7].equals("media/get")) {
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("mediaId", 42).put("mediaType", "image")
+                    .put("displayName", "Trip.jpg").put("album", "Camera").put("relativePath", "DCIM/Camera/")
+                    .put("sizeBytes", 12345).put("mimeType", "image/jpeg")).toString();
+        }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.contacts") && args[7].equals("get")) {
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("contactId", 42)
                     .put("displayName", "Alice").put("phones", new JSONArray().put(new JSONObject().put("suffix", "0123")))).toString();

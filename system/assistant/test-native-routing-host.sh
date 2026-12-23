@@ -54,6 +54,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/RedditSearchProxy.java \
  system/assistant/broker/org/agentos/lab/CalendarBridge.java \
  system/assistant/broker/org/agentos/lab/CallsBridge.java \
+ system/assistant/broker/org/agentos/lab/PhotosBridge.java \
  system/assistant/broker/org/agentos/lab/ContactsBridge.java \
  system/assistant/broker/org/agentos/lab/SmsBridge.java \
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \
@@ -149,6 +150,7 @@ compile_jvm "$task_out/task-ownership" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/RedditSearchProxy.java \
  system/assistant/broker/org/agentos/lab/CalendarBridge.java \
  system/assistant/broker/org/agentos/lab/CallsBridge.java \
+ system/assistant/broker/org/agentos/lab/PhotosBridge.java \
  system/assistant/broker/org/agentos/lab/ContactsBridge.java \
  system/assistant/broker/org/agentos/lab/SmsBridge.java \
  system/assistant/broker/org/agentos/lab/SmsConfirmation.java \

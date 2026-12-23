@@ -240,6 +240,7 @@ final class PhoneNativeTools {
       .put("attachmentId",string(36).put("pattern","^"+OffDevicePolicy.SONG_UUID+"$")),"action"));
   tools.put(CalendarBridge.definition());
   tools.put(CallsBridge.definition());
+  tools.put(PhotosBridge.definition());
   tools.put(ContactsBridge.definition());
   tools.put(SmsBridge.definition());
   tools.put(LocationBridge.definition());
@@ -435,6 +436,7 @@ final class PhoneNativeTools {
   if(name.equals("shopping_compare"))return lookupResult(new ShoppingCompareProxy().compare(args));
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
   if(name.equals("calls"))return text(CallsBridge.control(args).toString());
+  if(name.equals("photos"))return text(PhotosBridge.control(args).toString());
   if(name.equals("contacts"))return text(ContactsBridge.control(args).toString());
   if(name.equals("sms"))return text(SmsBridge.control(args).toString());
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);

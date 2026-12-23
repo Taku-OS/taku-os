@@ -1090,6 +1090,69 @@ public final class NativeBridgeRoutingTest {
         awaitCleanup();complete(thread,turn);
     }
 
+    private static void photosPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="photos-thread",turn="photos-turn";start(thread,turn);
+        int id=20000,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"list","get","albums","favorite","trash","restore","save","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("favorite",true);
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.photos",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==PhotosBridge.observation(args),"Photos read-only gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"Only three photos reads dispatch in read-only mode");
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            for(String action:new String[]{"trash","save"}){
+                JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("mediaType","image")
+                        .put("sourcePath","/data/local/agentos/work/result.png").put("album","旅行");
+                int request=id++;
+                NativeBridge.request(server,call(request,thread,turn,"taku_phone__photos",args));
+                check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Photos mandatory approval in "+mode+": "+action);
+                String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
+                check(action.equals("trash")?details.contains("Trip.jpg")&&details.contains("12345")&&details.contains("image/jpeg")
+                        :details.contains("/data/local/agentos/work/result.png")&&details.contains("旅行"),"Exact media/source approval details");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success"),"Cancelled photo mutation never dispatches");
+                request=id++;
+                NativeBridge.request(server,call(request,thread,turn,"taku_phone/photos",args));
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+                awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted photo mutation dispatches");
+                int direct=id++;
+                NativeBridge.executePhone(server,direct,call(direct,thread,turn,"photos",args).getJSONObject("params"));
+                awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass photo approval");
+            }
+        }
+        for(String action:new String[]{"favorite","restore"}){
+            JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("favorite",false);
+            NativeBridge.setPhonePermission(thread,"ask");
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"photos",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),action+" asks in ask mode");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted "+action);
+            NativeBridge.setPhonePermission(thread,"full");
+            request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"photos",args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),action+" runs in full mode");
+        }
+        for(String action:new String[]{"favorite","trash","restore","save"}){
+            JSONObject args=new JSONObject().put("action",action).put("mediaId",42).put("favorite",true)
+                    .put("sourcePath","/data/local/agentos/tmp/result.png");
+            NativeBridge.setPhonePermission(thread,"ask");
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"photos",args));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued "+action);
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"photos",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Read-only direct dispatch rejects "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+11,"Only approved/authorized photo operations dispatched");
+        complete(thread,turn);
+    }
+
     private static void contactsPhonePermissions(CodexAppServer server) throws Exception {
         String thread="contacts-thread",turn="contacts-turn";start(thread,turn);
         int id=19900,before=PhoneNativeTools.executions.get();
@@ -2178,6 +2241,7 @@ public final class NativeBridgeRoutingTest {
             acpTurnImages();
             cropHolders();
             callsPhonePermissions(server);
+            photosPhonePermissions(server);
             contactsPhonePermissions(server);
             smsPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
