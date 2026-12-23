@@ -2,7 +2,7 @@
   "schema": "taku.carrier-defaults-patch/1",
   "profile": "tokay-china-telecom-volte-v1",
   "repository": "packages/services/Telephony",
-  "upstreamCommit": "2d0e6fb0059b8c1cab748f6f04453c9955a14fe3",
+  "upstreamCommit": "ba9e999ccc7b9d710ec8e887d201688e99521684",
   "module": "TeleService",
   "packageName": "com.android.phone",
   "patch": "telecom-volte.patch",

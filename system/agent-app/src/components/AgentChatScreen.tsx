@@ -45,7 +45,7 @@ import {RoundButton} from '../chat/ChatOverlays';
 import {LocalAppCard} from '../chat/LocalAppCard';
 import {WebAppCard} from '../chat/WebAppCard';
 import {useDictation, type DictationFailure} from '../chat/useDictation';
-import {failureOf, insertDictation, type DraftSelection} from '../chat/dictationText';
+import {dictationFailureText, failureOf, insertDictation, type DraftSelection} from '../chat/dictationText';
 import {useReplySpeechState, useVoiceChatFocus} from '../chat/useVoiceChatFocus';
 import {stopReplySpeech} from '../native/voice';
 import {openAiSetup} from '../native/aiSetup';
@@ -828,8 +828,7 @@ export function AgentChatScreen(props: AgentChatScreenProps) {
   useEffect(() => { draftNow.current = {threadId: draftSessionId, revision: draftRevision, text: draft}; }, [draftSessionId, draftRevision, draft]);
   const onVoiceFailure = (reason: DictationFailure) => {
     if (reason === 'falKeyMissing') { promptFalKey(ct, 'voiceFalKeyMissing'); return; }
-    const key = {disabled: 'voiceDisabled', busy: 'voiceBusy', unavailable: 'voiceUnavailable', draftChanged: 'dictationDraftChanged', draftFull: 'dictationDraftFull'} as const;
-    if (Platform.OS === 'android') ToastAndroid.show(ct(key[reason]), ToastAndroid.SHORT);
+    if (Platform.OS === 'android') ToastAndroid.show(ct(dictationFailureText[reason]), ToastAndroid.SHORT);
   };
   const dictation = useDictation(props.draftSessionId, voiceOwner, () => {
     const {threadId, revision, text} = draftNow.current;
