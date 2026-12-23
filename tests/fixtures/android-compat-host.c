@@ -60,13 +60,18 @@ void *host_dlsym(void *handle, const char *name) {
     return NULL;
 }
 
+// argv cannot carry a null pointer, so the tests spell it "NULL".
+static const char *path_argument(const char *argument) {
+    return strcmp(argument, "NULL") ? argument : NULL;
+}
+
 int main(int argc, char **argv) {
     long result;
     if (argc == 2 && !strcmp(argv[1], "io-uring")) {
         result = shim_syscall(425, 0, 0, 0, 0, 0, 0);
     } else if (argc == 4) {
         denied_errno = atoi(argv[1]);
-        result = shim_link(argv[2], argv[3]);
+        result = shim_link(path_argument(argv[2]), path_argument(argv[3]));
     } else {
         return 64;
     }

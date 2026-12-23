@@ -51,8 +51,8 @@ class AndroidCompatTests(unittest.TestCase):
         return tuple(map(int, output.split()))
 
     def link(self, stage, log, denied=0):
-        """Return (result, errno, link calls, renameat2 calls)."""
-        return self.run_host(denied, stage, log)
+        """Return (result, errno, link calls, renameat2 calls). None passes a null pointer."""
+        return self.run_host(denied, *('NULL' if path is None else path for path in (stage, log)))
 
     def test_denied_dsh_publication_is_renamed(self):
         for denied in (errno.EACCES, errno.EPERM):
@@ -107,6 +107,17 @@ class AndroidCompatTests(unittest.TestCase):
                     self.assertEqual(self.link(stage, log, denied), (-1, denied, 1, 0))
                     self.assertEqual(Path(stage).read_text(), 'data')
                     self.assertFalse(log.exists())
+
+    def test_denied_null_paths_keep_their_error(self):
+        # The kernel may deny access to one path before it looks at the other pointer.
+        stage, log = self.root / NEW_STAGE, self.root / LOG
+        stage.write_text('events')
+        for paths in ((stage, None), (None, log), (None, None)):
+            for denied in (errno.EACCES, errno.EPERM):
+                with self.subTest(paths=paths, denied=denied):
+                    self.assertEqual(self.link(*paths, denied), (-1, denied, 1, 0))
+        self.assertEqual(stage.read_text(), 'events')
+        self.assertFalse(log.exists())
 
     def test_other_link_errors_do_not_fall_back(self):
         stage, log = self.root / NEW_STAGE, self.root / LOG

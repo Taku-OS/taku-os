@@ -14,6 +14,7 @@
 #define EPERM 1
 #define EACCES 13
 #define ENOSYS 38
+#define NULL ((void *)0)
 #define RTLD_NEXT ((void *)-1L)
 extern void *dlsym(void *, const char *);
 extern int memcmp(const void *, const void *, unsigned long);
@@ -68,6 +69,7 @@ static int consume_hex(const char **cursor, int digits) {
 // The session root is not checked: DSH derives it from HOME, DSH_HOME or its own
 // profile configuration, so no fixed prefix here would reliably match it.
 static int is_dsh_session_publish(const char *stage, const char *log) {
+    if (stage == NULL || log == NULL) return 0;
     const char *stage_name = base_name(stage);
     const char *log_name = base_name(log);
     unsigned long directory = (unsigned long)(log_name - log);
@@ -101,6 +103,8 @@ int link(const char *oldpath, const char *newpath) {
     }
     int result = next(oldpath, newpath);
     if (!result) return 0;
+    // The kernel can deny one path before it rejects a null pointer for the other.
+    if (oldpath == NULL || newpath == NULL) return result;
     int error = *__errno_location();
     if ((error != EACCES && error != EPERM) || !is_dsh_session_publish(oldpath, newpath)) return result;
     // Like link(), RENAME_NOREPLACE fails with EEXIST instead of replacing the log.
