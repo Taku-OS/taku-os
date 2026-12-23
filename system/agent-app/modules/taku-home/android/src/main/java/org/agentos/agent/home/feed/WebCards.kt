@@ -331,11 +331,7 @@ internal class WebCards(
     val resolved = JSONObject()
     val actions = doc.getJSONObject("actions")
     val apps by lazy {
-      runCatching {
-        org.agentos.agent.home.assistant.AgentGateway(context.contentResolver)
-          .call("sources/read",JSONObject().put("source","apps.installed"))
-          .optJSONObject("value")?.getJSONArray("apps")
-      }.getOrNull()
+      installedApps()
     }
     actions.keys().forEach { key ->
       val action = actions.getJSONObject(key)
@@ -458,7 +454,9 @@ internal class WebCards(
 
   @Synchronized fun state(id: String, rev: String, values: JSONObject? = null, version: Long? = null, origin: FeedOrigin = FeedOrigin.GUI): JSONObject {
     val row = row(id) ?: missing()
-    if (!enabled || row.optBoolean("removed") || row.getString("revision") != rev) throw FeedException("CONFLICT","卡片已更改")
+    // A page that is replaced by an edit hands over the last it stored as it goes.
+    val replaced = values != null && version == null && plain(row.getJSONObject("card")) && row.optJSONObject("previous")?.optString("revision") == rev
+    if (!enabled || row.optBoolean("removed") || row.getString("revision") != rev && !replaced) throw FeedException("CONFLICT","卡片已更改")
     val data = JSONObject(row.getJSONObject("state").toString())
     if (values != null) {
       if (version != null && row.optLong("stateRevision") != version) throw FeedException("CONFLICT","数据已更改")
@@ -554,7 +552,7 @@ internal class WebCards(
         val url = "://" in what
         val action = JSONObject().put("capability",if (url) "open-url" else "open-app").put("args",JSONObject().put(if (url) "url" else "label",what))
         val target = navigation(JSONObject().put("actions",JSONObject().put(kind,action))).getJSONObject(kind)
-        if (target.has("reason")) throw FeedException(if (!url && !appsReadable()) "NEEDS_CONSENT" else "UNAVAILABLE",target.getString("reason"))
+        if (target.has("reason")) throw FeedException(if (!url && installedApps() == null) "NEEDS_CONSENT" else "UNAVAILABLE",target.getString("reason"))
         FeedActions.web(context,action.getString("capability"),target)
       }
       "ask" -> ask(id,JSONObject().put("prompt",what))
@@ -617,9 +615,11 @@ internal class WebCards(
     return failed
   }
 
-  private fun appsReadable() = runCatching {
-    org.agentos.agent.home.assistant.AgentGateway(context.contentResolver).call("sources/read",JSONObject().put("source",APPS)).optJSONObject("value") != null
-  }.getOrDefault(false)
+  private fun installedApps() = runCatching {
+    kotlinx.coroutines.runBlocking {
+      org.agentos.agent.home.assistant.AgentGateway(context.contentResolver).read(JSONObject().put("source",APPS))
+    }.optJSONObject("value")?.getJSONArray("apps")
+  }.getOrNull()
 
   private val launching = mutableSetOf<Pair<String,String>>()
 
@@ -963,7 +963,6 @@ internal class WebCards(
       val most = when (size) { CardSize.LARGE -> 32; CardSize.MEDIUM -> 1; CardSize.SMALL -> 0 }
       if (hostActions(doc).size > most) throw FeedException("CARD_OVERFLOW","${size.wire} 卡片放不下这些系统操作，请改用更大的尺寸",
         "A medium card holds one system action and a small card none. Use \"size\":\"large\".",hostActions(doc).toString(),"size")
-      expect("needs",needs.length() <= 4,"数据源过多","At most four needs.") { needs }
       needs.keys().forEach { name ->
         val part = { JSONObject().put(name,needs.opt(name)) }
         expect("alias:$name",name.matches(Regex("[a-zA-Z][a-zA-Z0-9_]{0,39}")),"数据源名称 $name 无效","An alias is letters, digits and _, starts with a letter and has at most 40 characters.",part)

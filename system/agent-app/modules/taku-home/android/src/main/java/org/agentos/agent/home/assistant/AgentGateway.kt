@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -33,6 +35,9 @@ class AgentGateway(private val resolver: ContentResolver) {
     if (!envelope.optBoolean("ok")) throw GatewayException(envelope.optString("code", "GATEWAY_ERROR"), envelope.optString("message", "Gateway error"))
     return envelope.optJSONObject("result") ?: JSONObject()
   }
+
+  /** One reading of a source. The assistant makes three at once and refuses more, see GatewayAdmission: the others wait here. */
+  suspend fun read(request: JSONObject) = readings.withPermit { call("sources/read",request) }
 
   /** Opens a session stream URI returned by `subscribeSession`. */
   fun openStream(streamUri: String) = Uri.parse(streamUri).let { u ->
@@ -67,6 +72,7 @@ class AgentGateway(private val resolver: ContentResolver) {
 
   companion object {
     const val AUTHORITY = "org.agentos.assistant.agent-gateway"
+    private val readings = Semaphore(3)
     private const val MAX_RESULT = 8 * 1024 * 1024
   }
 }
