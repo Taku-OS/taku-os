@@ -316,6 +316,13 @@ public final class TaskBroker {
         }
         MagpieSettings.afterStartup = TakuProxyRelay::restorePersisted;
         MagpieSettings.start();
+        // Checking the toolchain hashes all of it and starts a VM. Do that before anyone opens a conversation.
+        Thread environment = new Thread(() -> {
+            try { HarnessEnvironment.device(); }
+            catch (Exception unavailable) { System.err.println("environment check: " + unavailable); }
+        }, "harness-environment");
+        environment.setDaemon(true);
+        environment.start();
         for (; ; ) {
             File[] dirs = TASKS.listFiles();
             if (dirs != null) {

@@ -7,9 +7,12 @@ import java.util.zip.*;
 /** The installed assistant APK is the single distribution source for context and builtin skills. */
 final class HarnessCatalog {
     private static JSONObject replyContract;
+    private static String replyContractApk;
     static synchronized JSONObject replyContract() throws Exception {
-        if(replyContract==null) {
-            JSONObject manifest=new JSONObject(asset("assets/native/reply-contract.json"));
+        String apk=apk();
+        if(!apk.equals(replyContractApk)) {
+            JSONObject manifest;
+            try(ZipFile file=new ZipFile(apk)) { manifest=new JSONObject(asset(file,"assets/native/reply-contract.json")); }
             if(!"taku.reply-contract/1".equals(manifest.optString("schema"))||!"taku.reply/1".equals(manifest.optString("protocol")))
                 throw new IOException("Unsupported reply contract");
             JSONObject hashed=new JSONObject(manifest.toString());hashed.remove("contractHash");hashed.remove("prompt");hashed.remove("layoutGuide");
@@ -24,7 +27,7 @@ final class HarnessCatalog {
             for(java.util.Iterator<String> names=actions.keys();names.hasNext();) {
                 String name=names.next();schema(actions.getJSONObject(name).getJSONObject("params"),name.equals("setState"));
             }
-            manifest.getString("prompt");manifest.getString("layoutGuide");replyContract=manifest;
+            manifest.getString("prompt");manifest.getString("layoutGuide");replyContract=manifest;replyContractApk=apk;
         }
         return replyContract;
     }
@@ -42,10 +45,13 @@ final class HarnessCatalog {
         if(alternatives!=null)for(int i=0;i<alternatives.length();i++)schema(alternatives.getJSONObject(i),false);
         if(rule.has("items"))schema(rule.getJSONObject("items"),false);
     }
+    /** Asked of the package service every time, so an updated APK is seen at once; `pm path` forks a process for it. */
     static String apk() throws Exception {
-        String result=TaskBroker.command("/system/bin/pm","path","org.agentos.assistant").trim();
-        for(String line:result.split("\n"))if(line.startsWith("package:")&&line.endsWith(".apk"))return line.substring(8);
-        throw new IOException("Assistant package unavailable");
+        Object manager=Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null);
+        Object app=Class.forName("android.content.pm.IPackageManager").getMethod("getApplicationInfo",String.class,long.class,int.class)
+                .invoke(manager,"org.agentos.assistant",0L,0);
+        if(app==null)throw new IOException("Assistant package unavailable");
+        return (String)app.getClass().getField("sourceDir").get(app);
     }
     static String asset(String path) throws Exception {
         try(ZipFile apk=new ZipFile(apk())) { return asset(apk,path); }

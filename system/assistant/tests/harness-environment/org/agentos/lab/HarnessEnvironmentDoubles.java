@@ -1,8 +1,10 @@
 package org.agentos.lab;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.json.JSONObject;
@@ -11,7 +13,7 @@ import org.json.JSONObject;
 final class TaskBroker {
     static final Map<String, String> properties = new HashMap<>();
     static final Set<String> denied = new HashSet<>();
-    static final Set<String> commands = new HashSet<>();
+    static final List<String> commands = new ArrayList<>();
     static boolean interrupt;
     static String compilerStatus = "APP_KIT_STATUS=ready";
 
