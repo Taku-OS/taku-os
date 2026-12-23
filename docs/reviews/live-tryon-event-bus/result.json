@@ -1,0 +1,148 @@
+{
+  "result": "PASS",
+  "testedHead": "388da920693ccbad88144ccc3c387f927828de03",
+  "baseline": {
+    "revision": 0,
+    "allowed": false,
+    "eligible": false,
+    "code": "not_authorized"
+  },
+  "bindingPolicy": {
+    "source": "live_tryon",
+    "matchKey": "*",
+    "cadence": "immediate",
+    "authorization": "proposal",
+    "permissionMode": "readOnly",
+    "createdBy": "user"
+  },
+  "sameBindingAcrossChecks": true,
+  "grantChecks": [
+    {
+      "action": "GUI explicit grant",
+      "revision": 1,
+      "allowed": true,
+      "eligible": true,
+      "code": "ready",
+      "listEnabled": true,
+      "listRevision": 1,
+      "guiSwitchChecked": true
+    },
+    {
+      "action": "GUI disable",
+      "revision": 2,
+      "allowed": false,
+      "eligible": false,
+      "code": "not_authorized",
+      "listEnabled": false,
+      "listRevision": 2,
+      "guiSwitchChecked": false
+    },
+    {
+      "action": "Agent events/set enable",
+      "revision": 3,
+      "allowed": true,
+      "eligible": true,
+      "code": "ready",
+      "listEnabled": true,
+      "listRevision": 3,
+      "guiSwitchChecked": true
+    },
+    {
+      "action": "Agent events/set revoke while visible",
+      "revision": 4,
+      "allowed": false,
+      "eligible": false,
+      "code": "not_authorized",
+      "listEnabled": false,
+      "listRevision": 4
+    },
+    {
+      "action": "Agent final disable",
+      "revision": 6,
+      "allowed": false,
+      "eligible": false,
+      "code": "not_authorized",
+      "guiSwitchChecked": false
+    }
+  ],
+  "pendingRevocation": {
+    "sameEventMatchedInFixtureAndBrokerLog": true,
+    "sameIslandEntryBeforeAndExpanded": true,
+    "islandSource": "custom",
+    "actualExpandedBefore": true,
+    "availableActions": [
+      {
+        "id": "cancel",
+        "title": "Not now"
+      },
+      {
+        "id": "accept",
+        "title": "Try on"
+      }
+    ],
+    "publishedElapsedMs": 476029,
+    "islandFirstSeenElapsedMs": 476244,
+    "islandExpiresElapsedMs": 536244,
+    "revokedCallbackElapsedMs": 500496,
+    "elapsedSincePublicationMs": 24467,
+    "notificationActiveAfter": false,
+    "islandActivitiesAfter": 0,
+    "expandedAfter": false
+  },
+  "explicitChoiceReceipts": [
+    {
+      "button": "Try on",
+      "publishedElapsedMs": 555775,
+      "callbackElapsedMs": 559022,
+      "type": "accepted",
+      "promptType": "choice",
+      "actionId": "accept",
+      "isTryOnAcceptance": true,
+      "notificationActiveAfter": false,
+      "islandActivitiesAfter": 0
+    },
+    {
+      "button": "Not now",
+      "publishedElapsedMs": 638975,
+      "callbackElapsedMs": 641676,
+      "type": "dismissed",
+      "promptType": "choice",
+      "actionId": "cancel",
+      "isTryOnAcceptance": false,
+      "notificationActiveAfter": false,
+      "islandActivitiesAfter": 0
+    }
+  ],
+  "noModelJob": {
+    "eventCount": 3,
+    "eventPayloadKeys": [
+      "eventId",
+      "pageRevision"
+    ],
+    "deliveryStates": [
+      "surfaced",
+      "surfaced",
+      "surfaced"
+    ],
+    "deliveriesWithTaskId": 0,
+    "deliveriesWithToken": 0,
+    "wakes": 0,
+    "agentWakes": 0,
+    "pendingDeliveries": 0,
+    "openProposals": 0,
+    "threadCount": 1,
+    "threadStatus": "idle",
+    "threadPreviewEmpty": true,
+    "brokerRequestKinds": {
+      "agent_control": 7
+    },
+    "brokerControlMethods": {
+      "thread/list": 3,
+      "thread/read": 1,
+      "thread/activity/markRead": 1,
+      "account/read": 1,
+      "thread/start": 1
+    },
+    "modelTaskRequests": 0
+  }
+}
