@@ -274,7 +274,8 @@ public final class TaskBroker {
         // Before the native socket: agent tools and the user surface may use the bus as soon as they are served.
         // The bus runs its own one-second timer, since this loop is blocked while a task runs. Before
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
-        ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::dispatchTaskUpdate);
+        ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::dispatchTaskUpdate,
+                () -> MemoryProviderClient.call("decisionInputs", "{}"));
         recoverInterrupted();
         retirePanelCapabilities();
         AccountBridge.start();
