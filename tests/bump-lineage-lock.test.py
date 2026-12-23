@@ -317,6 +317,97 @@ class BumpLineageLockTests(unittest.TestCase):
                  mock.patch.object(sys, "stdout", io.StringIO()):
                 self.assertEqual(MOD.main(["--check", "--check-adevtool"]), 0)
 
+    def test_kernel_same_commit_ignores_unpinned_upstream_revisions(self) -> None:
+        kernel_head = _sha1("f")
+        pinned_local_kernel_xml = f"""<manifest>
+  <remote name="aosp" fetch="https://android.googlesource.com" />
+  <remote name="github" fetch=".." />
+  <default revision="refs/heads/lineage-24.0" remote="github" />
+  <project path="common/gki" name="kernel/common" remote="aosp" revision="{_sha1('8')}" upstream="refs/tags/android14-6.1-2026-03_r26" />
+  <project path="manifest" name="LineageOS/android_kernel_google_gs-6.1_manifest" revision="{kernel_head}" upstream="refs/heads/lineage-24.0" />
+  <project path="private/devices" name="LineageOS/android_kernel_google_gs-6.1_devices" revision="{_sha1('9')}" upstream="refs/heads/lineage-24.0" />
+</manifest>
+""".encode("utf-8")
+        unpinned_upstream_kernel_xml = """<manifest>
+  <remote name="aosp" fetch="https://android.googlesource.com" />
+  <remote name="github" fetch=".." />
+  <default revision="refs/heads/lineage-24.0" remote="github" />
+  <project path="common/gki" name="kernel/common" remote="aosp" revision="refs/tags/android14-6.1-2026-03_r26" />
+  <project path="manifest" name="LineageOS/android_kernel_google_gs-6.1_manifest" />
+  <project path="private/devices" name="LineageOS/android_kernel_google_gs-6.1_devices" />
+</manifest>
+""".encode("utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            img = fake_root / "image"
+            (img / "manifests").mkdir(parents=True)
+            manifest_bytes = BUILD_MANIFEST_XML
+            msha = hashlib.sha256(manifest_bytes).hexdigest()
+            built = MOD.build_platform_and_devices_manifests(manifest_bytes, vendor_head=_sha1("e"))
+            (img / "manifests/platform.xml").write_bytes(built["platformXml"])
+            (img / "manifests/devices.xml").write_bytes(built["devicesXml"])
+            (img / "manifests/kernel.xml").write_bytes(pinned_local_kernel_xml)
+            (img / "source-lock.json").write_text(json.dumps({
+                "manifestCommit": _sha1("a"),
+                "vendorBaseline": "CP3A.261005.005 / SPL 2026-10-05",
+                "platformManifestSha256": built["platformManifestSha256"],
+                "devicesManifestSha256": built["devicesManifestSha256"],
+            }))
+            (img / "kernel-source-lock.json").write_text(json.dumps({
+                "manifestCommit": kernel_head,
+                "kernelManifestSha256": hashlib.sha256(pinned_local_kernel_xml).hexdigest(),
+            }))
+
+            base_fetcher = self._make_fetcher(api_sha=msha, kernel_head=kernel_head)
+
+            def fetcher(url: str, *, accept: str | None = None, timeout: int = 30) -> bytes:
+                if url.endswith(f"/{kernel_head}/default.xml"):
+                    return unpinned_upstream_kernel_xml
+                return base_fetcher(url, accept=accept, timeout=timeout)
+
+            report = MOD.run_bump(
+                repo_root=fake_root,
+                check_adevtool=True,
+                fetcher=fetcher,
+            )
+            self.assertFalse(report["updatesAvailable"])
+            self.assertEqual(report["diffs"]["kernel"]["changed"], [])
+            self.assertEqual(report["diffs"]["kernel"]["added"], [])
+            self.assertEqual(report["diffs"]["kernel"]["removed"], [])
+            self.assertTrue(report["firmwareAlert"]["updateAvailable"])
+            self.assertEqual(report["firmwareAlert"]["latestBuildId"], "CP4A.261205.001")
+
+            with mock.patch.object(MOD, "ROOT", fake_root), \
+                 mock.patch.object(MOD, "fetch_url_bytes", side_effect=fetcher), \
+                 mock.patch.object(sys, "stdout", io.StringIO()), \
+                 mock.patch.object(sys, "stderr", io.StringIO()):
+                self.assertEqual(MOD.main(["--check", "--check-adevtool"]), 0)
+                self.assertEqual(MOD.main(["--check", "--check-adevtool", "--fail-on-firmware-update"]), 2)
+
+            # Structural changes at the same manifestCommit must still be detected.
+            added_project_xml = unpinned_upstream_kernel_xml.replace(
+                b"</manifest>",
+                b'  <project path="private/extra" name="LineageOS/extra" />\n</manifest>',
+            )
+
+            def fetcher_added(url: str, *, accept: str | None = None, timeout: int = 30) -> bytes:
+                if url.endswith(f"/{kernel_head}/default.xml"):
+                    return added_project_xml
+                return base_fetcher(url, accept=accept, timeout=timeout)
+
+            report_added = MOD.run_bump(
+                repo_root=fake_root,
+                check_adevtool=False,
+                fetcher=fetcher_added,
+            )
+            self.assertTrue(report_added["updatesAvailable"])
+            self.assertEqual(report_added["diffs"]["kernel"]["changed"], [])
+            self.assertEqual(
+                report_added["diffs"]["kernel"]["added"],
+                [{"path": "private/extra", "revision": ""}],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -853,7 +853,12 @@ def evaluate_adevtool_firmware(
     }
 
 
-def _diff_revisions(old: dict[str, str], new: dict[str, str]) -> dict[str, list[dict[str, str | None]]]:
+def _diff_revisions(
+    old: dict[str, str],
+    new: dict[str, str],
+    *,
+    ignore_unpinned_downgrade: bool = False,
+) -> dict[str, list[dict[str, str | None]]]:
     changed: list[dict[str, str | None]] = []
     added: list[dict[str, str | None]] = []
     removed: list[dict[str, str | None]] = []
@@ -865,6 +870,8 @@ def _diff_revisions(old: dict[str, str], new: dict[str, str]) -> dict[str, list[
         elif nv is None:
             removed.append({"path": path, "revision": ov})
         elif ov != nv:
+            if ignore_unpinned_downgrade and SHA1_RE.fullmatch(ov) and not SHA1_RE.fullmatch(nv):
+                continue
             changed.append({"path": path, "from": ov, "to": nv})
     return {"changed": changed, "added": added, "removed": removed}
 
@@ -957,7 +964,12 @@ def run_bump(
     new_all_revs = {**manifests["platformRevisions"], **manifests["deviceRevisions"]}  # type: ignore[dict-item]
     platform_diff = _diff_revisions(current_platform_revs, manifests["platformRevisions"])  # type: ignore[arg-type]
     devices_diff = _diff_revisions(current_devices_revs, manifests["deviceRevisions"])  # type: ignore[arg-type]
-    kernel_diff = _diff_revisions(current_kernel_revs, kernel_manifest["revisions"])  # type: ignore[arg-type]
+    kernel_same_commit = current_kernel_lock.get("manifestCommit") == kernel_head
+    kernel_diff = _diff_revisions(
+        current_kernel_revs,
+        kernel_manifest["revisions"],  # type: ignore[arg-type]
+        ignore_unpinned_downgrade=kernel_same_commit,
+    )
 
     patch_scan = scan_taku_patches(repo_root)
     conflict_report = build_conflict_report(patch_scan, current_all_revs, new_all_revs)
