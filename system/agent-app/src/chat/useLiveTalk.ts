@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {requireOptionalNativeModule} from 'expo';
+import {threadOf} from '../model/singleChat';
 
 type Caption = {text: string; final: boolean};
 export type LiveTranscriptEntry = {
@@ -75,7 +76,9 @@ type Bridge = {
 };
 const native = requireOptionalNativeModule<Bridge>('TakuVoice');
 
-export function useLiveTalk(threadId: string, loading: boolean, selectThread: (id: string) => void) {
+/** [conversation] is the open selection: a thread, or a conversation that has none yet (TAKU's empty one, New task). */
+export function useLiveTalk(conversation: string, loading: boolean, selectThread: (id: string) => void) {
+  const threadId = threadOf(conversation);
   const [state, setState] = useState<LiveTalkState | null>(null);
   const [minimized, setMinimized] = useState(false);
   const latest = useRef<LiveTalkState | null>(null);
@@ -113,30 +116,33 @@ export function useLiveTalk(threadId: string, loading: boolean, selectThread: (i
   // The session this empty chat hosts: seen here before it had a conversation. Only its lazily created
   // conversation is adopted; a detached session already running for another conversation never is.
   // Kept in state (adjusted during render) because `active` below reads it while rendering.
-  const [hosted, setHosted] = useState<string | null>(null);
+  const [hosted, setHosted] = useState<{sessionId: string; conversation: string} | null>(null);
   const sessionId = state?.sessionId;
   const sessionThread = state?.threadId;
   // Leaving the empty chat ends its claim: a later empty chat never takes over the session.
   if (threadId) {
     if (hosted !== null) setHosted(null);
-  } else if (open && sessionId && !sessionThread && hosted !== sessionId) {
-    setHosted(sessionId);
+  } else if (open && sessionId && !sessionThread && hosted?.sessionId !== sessionId) {
+    setHosted({sessionId, conversation});
   }
+  // TAKU's empty conversation and New task are different chats: a call started in one is not the other's.
+  const hosting = hosted !== null && hosted.sessionId === sessionId && hosted.conversation === conversation;
   useEffect(() => {
-    if (!loading && !threadId && sessionThread && hosted && hosted === sessionId) selectThread(sessionThread);
-  }, [loading, sessionId, sessionThread, threadId, hosted, selectThread]);
+    if (!loading && !threadId && sessionThread && hosting) selectThread(sessionThread);
+  }, [loading, sessionThread, threadId, hosting, selectThread]);
   // Switching conversations keeps Live Talk running for its own thread; only an explicit stop ends it.
   // An empty chat owns only a session that has no conversation yet or that it started itself, never a
   // detached session running for another conversation. Elsewhere the call shows as the floating card.
-  const active = open && (threadId ? state?.threadId === threadId : !sessionThread || hosted === sessionId);
+  const active = open && (threadId ? state?.threadId === threadId : hosting);
   const fullscreen = active && !minimized;
   const floating = open && (!active || minimized);
   const minimize = useCallback(() => { if (open) setMinimized(true); }, [open]);
   const expand = useCallback(() => {
     if (!open || !state) return;
-    if (state.threadId && state.threadId !== threadId) selectThread(state.threadId);
+    const host = state.threadId || (hosted?.sessionId === state.sessionId ? hosted.conversation : conversation);
+    if (host !== conversation) selectThread(host);
     setMinimized(false);
-  }, [open, state, threadId, selectThread]);
+  }, [open, state, conversation, hosted, selectThread]);
   return {
     state, open, active, minimized, fullscreen, floating,
     minimize, expand,

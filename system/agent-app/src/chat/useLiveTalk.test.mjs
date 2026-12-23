@@ -15,6 +15,7 @@ const react = mock(`
 const expo = mock('export const requireOptionalNativeModule = () => new Proxy({}, {get: (_target, key) => runtime.native[key]});');
 await replaceModules(import.meta.url, [['react', react, {overlay: true}], ['expo', expo]]);
 const {useLiveTalk} = await import('./useLiveTalk.ts');
+const {NEW_TASK} = await import('../model/singleChat.ts');
 const same = (a, b) => a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
 let sequence = 0;
 const snapshot = (threadId, active = true, revision = ++sequence, sessionId = 'live-1') => ({liveTalk: {
@@ -198,4 +199,26 @@ test('a late closed snapshot cannot overwrite a newer session', async t => {
   env.emit(previous); await env.settle();
   env.host.result.stop(); await env.settle();
   assert.deepEqual(env.actions, [['assistant/live-stop', {sessionId: 'new'}]]);
+});
+
+test('a call started in TAKU\'s empty conversation is not the New task page\'s, and expanding it goes back', async t => {
+  const env = environment(t);
+  await env.host.result.start();
+  env.emit(snapshot(null)); await env.settle();
+  env.host.threadId = NEW_TASK; env.host.render(); await env.settle();
+  assert.deepEqual([env.host.result.active, env.host.result.floating], [false, true]);
+  env.emit(snapshot('taku-thread')); await env.settle();
+  assert.deepEqual(env.selected, [], 'the page does not adopt TAKU\'s conversation');
+  env.host.result.expand(); await env.settle();
+  assert.deepEqual(env.selected, ['taku-thread']);
+});
+
+test('New task starts a call without a thread and adopts the one created for it', async t => {
+  const env = environment(t, NEW_TASK);
+  await env.host.result.start();
+  assert.deepEqual(env.actions, [['assistant/live-start', {threadId: ''}]]);
+  env.emit(snapshot(null)); await env.settle();
+  assert.equal(env.host.result.active, true);
+  env.emit(snapshot('task-thread')); await env.settle();
+  assert.deepEqual(env.selected, ['task-thread']);
 });
