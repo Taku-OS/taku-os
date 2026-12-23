@@ -42,6 +42,14 @@ public final class HarnessEnvironmentTest {
         check(TaskBroker.commands.isEmpty(), "Nothing changed, so a new conversation runs no process");
         check(again.toString().equals(new JSONObject().put("os", ok.getJSONObject("os"))
                 .put("capabilities", again.getJSONObject("capabilities")).toString()), "Remembered facts are the observed ones");
+        HarnessEnvironment.verifiedToolchain = null;
+        TaskBroker.compilerMs = 200;
+        Thread first = new Thread(() -> { try { HarnessEnvironment.device(); } catch (Exception failed) { throw new AssertionError(failed); } });
+        first.start();
+        HarnessEnvironment.device();
+        first.join();
+        TaskBroker.compilerMs = 0;
+        check(TaskBroker.commands.equals(java.util.List.of("/system/bin/sh")), "Two callers at once share one preflight");
         TaskBroker.compilerStatus = null;
         var modified = Files.getLastModifiedTime(compiler.toPath());
         Thread.sleep(20);
@@ -54,6 +62,13 @@ public final class HarnessEnvironmentTest {
                 "A failure is not remembered");
         Files.delete(compiler.toPath());
         compiler.getParentFile().delete();
+        // Files that cannot be listed: the preflight alone decides, every time, as it did before.
+        for (int i = 0; i < 2; i++) {
+            TaskBroker.commands.clear();
+            check(HarnessEnvironment.device().getJSONObject("capabilities").getBoolean("nativeCompilerPrepared")
+                    && TaskBroker.commands.equals(java.util.List.of("/system/bin/sh")), "Unlisted tools are checked every time");
+        }
+        TaskBroker.compilerStatus = null;
         check(!HarnessEnvironment.device().getJSONObject("capabilities").getBoolean("nativeCompilerPrepared"),
                 "A removed toolchain is not prepared");
         HarnessEnvironment.fixed.clear(); // As after a restart.

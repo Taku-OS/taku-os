@@ -163,8 +163,10 @@ final class AgentSkills {
     static JSONArray refresh(CodexAppServer server,boolean force) throws Exception {
         ensureBuiltin();
         // The runtime keeps its own catalog; have it look again whenever a skill was added, edited or removed.
-        Map<String,String> files=files();
-        JSONObject response=server.call("skills/list",new JSONObject().put("cwds",new JSONArray().put("/data/local/agentos/work")).put("forceReload",force||!files.equals(discoveredFiles)));
+        Map<String,String> files=null;
+        try { files=files(); }
+        catch(Exception unreadable) { android.util.Log.w("TakuHarness","skill files cannot be compared, reloading all: "+unreadable); }
+        JSONObject response=server.call("skills/list",new JSONObject().put("cwds",new JSONArray().put("/data/local/agentos/work")).put("forceReload",force||files==null||!files.equals(discoveredFiles)));
         JSONArray all=response.getJSONArray("data"),result=new JSONArray();
         for(int i=0;i<all.length();i++) {
             JSONArray skills=all.getJSONObject(i).optJSONArray("skills");if(skills==null)continue;

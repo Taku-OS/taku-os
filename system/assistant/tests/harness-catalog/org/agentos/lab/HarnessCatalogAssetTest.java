@@ -1,6 +1,7 @@
 package org.agentos.lab;
 
 import android.app.ActivityThread;
+import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -58,6 +59,7 @@ public final class HarnessCatalogAssetTest {
             reject("assets/skills/other/scripts/game/shell.html");
 
             updatedApk(apk);
+            refusedService(apk);
 
             // The main reply suite also supplies its generated contract. The skill gate needs only a JDK.
             if (args.length == 2) {
@@ -100,6 +102,44 @@ public final class HarnessCatalogAssetTest {
         }
     }
 
+    /** Without the package service everything works as it did before: `pm path`, and the contract first read. */
+    private static void refusedService(Path apk) throws Exception {
+        JSONObject inUse = HarnessCatalog.replyContract();
+        TaskBroker.apk = apk.toString();
+        String real = ActivityThread.apk;
+        List<Runnable> failures = List.of(
+                () -> ActivityThread.denied = new SecurityException("denied"),
+                () -> ActivityThread.denied = new IllegalStateException("dead"),
+                () -> ActivityThread.gone = true,
+                () -> ActivityThread.apk = "",
+                () -> ActivityThread.apk = null);
+        for (Runnable failure : failures) {
+            Log.lines.clear();
+            TaskBroker.asked = 0;
+            failure.run();
+            if (!HarnessCatalog.asset("version").equals("one") || !HarnessCatalog.asset("version").equals("one"))
+                throw new AssertionError("pm path did not stand in");
+            if (HarnessCatalog.replyContract() != inUse || TaskBroker.asked != 2)
+                throw new AssertionError("The contract in use needs no process: " + TaskBroker.asked);
+            if (Log.lines.size() != 1 || !Log.lines.get(0).contains("using pm path"))
+                throw new AssertionError("One line says so, not one per read: " + Log.lines);
+            ActivityThread.denied = null;
+            ActivityThread.gone = false;
+            ActivityThread.apk = real;
+            HarnessCatalog.apk();
+            if (TaskBroker.asked != 2) throw new AssertionError("A service that answers again is used again");
+        }
+        Path broken = Files.createTempFile("harness-catalog-", ".apk");
+        try {
+            ActivityThread.apk = broken.toString();
+            if (HarnessCatalog.replyContract() != inUse) throw new AssertionError("An unusable contract replaced the one in use");
+        } finally {
+            ActivityThread.apk = real;
+            Files.delete(broken);
+        }
+        System.out.println("PASS: a refused package service falls back to pm path");
+    }
+
     private static String assetPath(Path skills, Path file) {
         return "assets/skills/" + skills.relativize(file).toString().replace(File.separatorChar, '/');
     }
@@ -122,3 +162,13 @@ public final class HarnessCatalogAssetTest {
 
 final class MainReplyStream {static String manifestHash(JSONObject value){return "fixture";}}
 final class HarnessStore {static String hash(String value){throw new UnsupportedOperationException();}static String canonical(JSONObject value){throw new UnsupportedOperationException();}}
+
+final class TaskBroker {
+    static String apk;
+    static int asked;
+    static String command(String... argv) {
+        if (!String.join(" ", argv).equals("/system/bin/pm path org.agentos.assistant")) throw new AssertionError(String.join(" ", argv));
+        asked++;
+        return "package:" + apk + "\n";
+    }
+}

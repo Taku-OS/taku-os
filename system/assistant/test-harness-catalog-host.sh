@@ -9,6 +9,7 @@ trap 'rm -rf "$task_out"' EXIT
     system/assistant/broker/org/agentos/lab/HarnessCatalog.java \
     system/assistant/tests/harness-catalog/android/app/ActivityThread.java \
     system/assistant/tests/harness-catalog/android/content/pm/*.java \
+    system/assistant/tests/harness-catalog/android/util/Log.java \
     system/assistant/tests/harness-catalog/org/agentos/lab/HarnessCatalogAssetTest.java
 "${JAVA_HOME:+$JAVA_HOME/bin/}java" -cp "$task_out:$task_json" org.agentos.lab.HarnessCatalogAssetTest \
     "$PWD/system/assistant/assets/skills" "$@"
