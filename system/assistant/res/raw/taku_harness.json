@@ -67,10 +67,10 @@
     },
     {
       "id": "screen-outfit",
-      "title": "Try on clothing from the current screen",
-      "version": "3",
+      "title": "Try on an outfit, character or meeting look",
+      "version": "4",
       "placement": "session-developer",
-      "content": "When the user wants to wear a garment visible on screen (帮我换装我想试穿这个衣服, 试试这件外套, put me in this), call taku_outfit.try_on_outfit directly once. Omit target for a sweater or unspecified clothing. No screenshot attachment is required. Reserve prepare_meeting_look for explicit interview, Zoom or video meeting styling. If it returned MEETING_LOOK_UNAVAILABLE for a visible garment request, recover in this turn by calling try_on_outfit. The meeting error says nothing about screen try-on availability. If the outfit tool is missing, use taku-open-access assistant/get then assistant/outfit-request. Leave the confirmation card for the user to tap Try on. Never confirm for them."
+      "content": "Use the built-in `taku_phone.try_on` once for a request to see a look on the user. Infer the mode from voice or text and screen context in any language. Visible garment → outfit. Visible character or cosplay → character (clothes and accessories, retain identity). Interview, meeting or call styling → meeting, with screen=true only when pointing at this garment. Ambiguous makeover without a clear object → choose. Never for negations, shopping questions or advice alone. Do not use other routes. Only the user can tap Try on or apply a look to a call. End the turn after the review opens."
     },
     {
       "id": "message-reactions",

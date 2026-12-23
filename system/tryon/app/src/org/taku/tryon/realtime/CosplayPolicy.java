@@ -11,6 +11,8 @@ import org.taku.tryon.contract.OutfitContract;
 public final class CosplayPolicy {
     static final String TARGET_CHARACTER = "character";
     static final String TARGET_OUTFIT_SELECTION = "outfit_selection";
+    static final String TARGET_SCREEN_CHARACTER = "screen_character";
+    static final String TARGET_SCREEN_MEETING = "screen_meeting";
     static final String TARGET_SCREEN_OUTFIT = "screen_outfit";
     private static final Set<String> FIELDS = Set.of("schema", "jpeg", "capturedAtElapsedMs",
             "invokedAtElapsedMs", "command", "sourcePackage", "requestId");
@@ -47,7 +49,7 @@ public final class CosplayPolicy {
     /** Target is selected by the authenticated API method, never by input fields. */
     static Request validateForTarget(Map<String, Object> fields, long now, String target) {
         if (!validTarget(target)) throw invalid();
-        boolean outfit = TARGET_SCREEN_OUTFIT.equals(target);
+        boolean outfit = screenTarget(target);
         if (fields == null || !fields.keySet().equals(outfit ? OUTFIT_FIELDS : FIELDS)
                 || !(outfit ? OutfitContract.SCHEMA : CosplayContract.SCHEMA).equals(fields.get("schema"))) throw invalid();
         Object bytes = fields.get("jpeg");
@@ -74,19 +76,25 @@ public final class CosplayPolicy {
         Object command = fields.get("command"), source = fields.get("sourcePackage"), id = fields.get("requestId");
         // The trusted assistant hands off a user-confirmed invocation. Raw speech never crosses this API.
         if (outfit) {
-            if (!OutfitContract.COMMAND.equals(command) || !(source instanceof String)
+            String expected = TARGET_SCREEN_CHARACTER.equals(target) ? OutfitContract.CHARACTER_COMMAND
+                    : TARGET_SCREEN_MEETING.equals(target) ? OutfitContract.MEETING_COMMAND : OutfitContract.COMMAND;
+            if (!expected.equals(command) || !(source instanceof String)
                     || !OutfitContract.allowedSource((String) source)) throw invalid();
         } else {
             if (!CosplayContract.COMMAND.equals(command)) throw invalid();
-            if (!("com.zhiliaoapp.musically".equals(source) || "com.ss.android.ugc.trill".equals(source)))
-                throw new IllegalArgumentException("Open the TikTok look you want to try, then ask again.");
+            if (!(source instanceof String pkg) || !OutfitContract.allowedSource(pkg)) throw invalid();
         }
         if (!(id instanceof String) || !REQUEST_ID.matcher((String) id).matches()) throw invalid();
         return new Request(jpeg, capturedAt, invokedAt, (String) command, (String) source, (String) id, target, confirmedAt);
     }
 
+    static boolean screenTarget(String target) {
+        return TARGET_SCREEN_OUTFIT.equals(target) || TARGET_SCREEN_CHARACTER.equals(target)
+                || TARGET_SCREEN_MEETING.equals(target);
+    }
+
     static boolean validTarget(String target) {
-        return TARGET_CHARACTER.equals(target) || TARGET_OUTFIT_SELECTION.equals(target) || TARGET_SCREEN_OUTFIT.equals(target);
+        return TARGET_CHARACTER.equals(target) || TARGET_OUTFIT_SELECTION.equals(target) || screenTarget(target);
     }
 
     public static boolean imageDimensionsAllowed(int width, int height) {
@@ -95,9 +103,9 @@ public final class CosplayPolicy {
     }
     static boolean validTicket(String ticket) { return ticket != null && REQUEST_ID.matcher(ticket).matches(); }
     private static IllegalArgumentException invalid() {
-        return new IllegalArgumentException("This cosplay request is invalid. Ask again from the current TikTok look.");
+        return new IllegalArgumentException("This cosplay request is invalid. Ask again from the current image.");
     }
     private static IllegalArgumentException expired() {
-        return new IllegalArgumentException("This cosplay request expired. Ask again from the current TikTok look.");
+        return new IllegalArgumentException("This cosplay request expired. Ask again from the current image.");
     }
 }

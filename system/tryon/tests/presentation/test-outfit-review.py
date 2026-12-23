@@ -46,6 +46,7 @@ class ScreenOutfitFeedback {
     }
 }
 class DirectOutfitTryOnActivity {
+    String mode;
     boolean closed;
     int starts;
     byte[] image;
@@ -77,14 +78,14 @@ class ScreenOutfitCard {
 public class ReviewTest {
     static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }
     static ScreenOutfitReviewActivity open(long expires) {
-        ScreenOutfitFeedback.handle = ScreenOutfitReference.hold(new byte[]{7}, expires);
+        ScreenOutfitFeedback.handle = ScreenOutfitReference.hold(new byte[]{7}, expires, "character");
         ScreenOutfitReviewActivity page = new ScreenOutfitReviewActivity();
         page.receive(new Intent("one-use"));
         check(page.starts == 0 && page.image == null, "review alone never authorizes a model call");
         return page;
     }
     public static void main(String[] args) {
-        Uri stale = ScreenOutfitReference.hold(new byte[]{8}, 200);
+        Uri stale = ScreenOutfitReference.hold(new byte[]{8}, 200, "outfit");
         var page = open(100);
         check(ScreenOutfitReference.takeForReview(stale) == null, "superseded reference");
         check(ScreenOutfitReference.takeForReview(ScreenOutfitFeedback.handle) == null, "single-use review");
@@ -96,7 +97,7 @@ public class ReviewTest {
         SystemClock.now = 99;
         tap.run();
         tap.run();
-        check(page.starts == 1 && page.deadline == 100 && Arrays.equals(page.image, new byte[]{7}),
+        check("character".equals(page.mode) && page.starts == 1 && page.deadline == 100 && Arrays.equals(page.image, new byte[]{7}),
                 "one new session, original crop and deadline");
 
         page = open(120);

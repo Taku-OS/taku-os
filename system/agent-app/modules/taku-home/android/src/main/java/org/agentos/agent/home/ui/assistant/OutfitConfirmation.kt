@@ -37,6 +37,7 @@ import kotlinx.coroutines.withContext
 import org.agentos.agent.home.assistant.AssistantSession
 import org.agentos.agent.home.assistant.CharacterTryOnPhase
 import org.agentos.agent.home.assistant.CharacterTryOnState
+import org.agentos.agent.home.assistant.TryOnMode
 import org.agentos.agent.home.assistant.OutfitChoice
 import org.agentos.agent.home.assistant.OutfitSelection
 import org.agentos.agent.home.design.TakuRadius
@@ -53,7 +54,9 @@ private fun preview(analysis: GarmentDetector.Analysis, bytes: ByteArray, state:
   val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
   if (minOf(image.width, image.height) < OutfitSpan.MIN_EDGE) return null
   val area = GarmentDetector.area(image)
-  val initial = state.selection ?: analysis.select(image.width, image.height, area, state.target)
+  val initial = state.selection ?: if (state.mode == TryOnMode.Character) {
+    OutfitSelection(image.width, image.height, area.left, area.top, area.right, area.bottom, OutfitChoice.Automatic)
+  } else analysis.select(image.width, image.height, area, state.target)
   return OutfitPreview(image.asImageBitmap(), area, initial)
 }
 
@@ -74,6 +77,17 @@ internal fun OutfitConfirmation(
     CharacterTryOnPhase.Confirming -> Unit
   }
 
+  if (state.mode == TryOnMode.Choose) {
+    OutfitPanel(outside = cancel) {
+      BasicText(state.title, style = TakuTheme.type.bodyXl.copy(color = TakuTheme.colors.islandTextStrong))
+      for ((mode, text) in listOf(TryOnMode.Outfit to "An outfit", TryOnMode.Character to "A character’s costume",
+        TryOnMode.Meeting to "A look for a meeting or call")) {
+        OutfitActions(text, { session.chooseTryOn(state.requestId, mode) })
+      }
+      OutfitActions("Cancel", cancel)
+    }
+    return
+  }
   val requestId = state.requestId
   var frame by remember { mutableStateOf<OutfitPreview?>(null) }
   // On rotation the session retains the user selection. Never replace it with a second detection.
@@ -140,6 +154,8 @@ internal fun OutfitConfirmation(
   OutfitPanel(outside = cancel) {
     OutfitItem(state.title, source.image, crop) { editing = true }
     Spacer(Modifier.height(TakuSpacing.md))
+    if (state.mode == TryOnMode.Character) BasicText("Costume and accessories only. Keep your identity.",
+      style = TakuTheme.type.bodyMd.copy(color = TakuTheme.colors.islandText))
     BasicText("Cloud AI uses this image and your front camera video for up to 60 seconds. Charges may apply.",
       style = TakuTheme.type.bodyMd.copy(color = TakuTheme.colors.islandText, lineBreak = LineBreak.Heading))
     OutfitActions("Not now", cancel, "Try on") { confirm(Rect(crop)) }

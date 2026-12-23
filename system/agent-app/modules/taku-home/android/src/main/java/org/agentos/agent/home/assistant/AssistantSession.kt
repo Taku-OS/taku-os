@@ -267,7 +267,6 @@ class AssistantSession private constructor(private val context: Context, private
     scope.launch {
       flow.collect { state ->
         releaseUnusedScreen(state)
-        if (state.turn?.meetingLookUnavailable == true) checkScreenOutfitReadiness(state)
       }
     }
     // A very fast completed reply may arrive before its send receipt. Present only once
@@ -544,18 +543,16 @@ class AssistantSession private constructor(private val context: Context, private
   private fun publishGesture() = flow.update { it.copy(holdZone = gesture.zone) }
 
   private class CharacterInvocation(
-    val id: String, val invocationId: String, val allowCharacter: Boolean, expiresAt: Long,
+    val id: String, val invocationId: String, expiresAt: Long,
   ) {
     val turn = ScreenTryOnTurn(id, invocationId, expiresAt)
     val trace = OutfitTrace()
     val capture = CompletableDeferred<Unit>()
-    var outfitReadiness: String? = null
   }
 
   private var activeCharacterInvocation: CharacterInvocation? = null
   private var stagedCharacterTextInvocation: String? = null
   private var characterTextInvocation: String? = null
-  private var pendingCharacterInputRequest: String? = null
 
   private val characterTryOn by lazy {
     CharacterTryOn(context, scope,
@@ -574,11 +571,11 @@ class AssistantSession private constructor(private val context: Context, private
 
   /** The gesture owns the input immediately; its optional screenshot can follow on a worker. */
   internal fun beginCharacterInvocation(
-    id: String?, forSystemText: Boolean, invocationId: String, allowCharacter: Boolean, invokedAt: Long,
+    id: String?, forSystemText: Boolean, invocationId: String, invokedAt: Long,
   ) {
     clearCharacterInvocation("new_invocation")
     activeCharacterInvocation = id?.let {
-      CharacterInvocation(it, invocationId, allowCharacter, CharacterTryOnPolicy.expiresAt(invokedAt, invokedAt))
+      CharacterInvocation(it, invocationId, CharacterTryOnPolicy.expiresAt(invokedAt, invokedAt))
     }
     stagedCharacterTextInvocation = id.takeIf { forSystemText }
   }
@@ -609,7 +606,6 @@ class AssistantSession private constructor(private val context: Context, private
   internal fun onCharacterTextStopped(id: String) {
     if (characterTextInvocation != id) return
     clearCharacterTextInput()
-    discardPendingCharacterInputRequest()
     releaseUnusedScreen(flow.value, inputClosed = true)
   }
 
@@ -634,7 +630,6 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   internal fun clearCharacterInvocation(reason: String = "new_invocation") {
-    pendingCharacterInputRequest = null
     clearCharacterTextInput()
     val previous = activeCharacterInvocation
     activeCharacterInvocation = null
@@ -642,59 +637,62 @@ class AssistantSession private constructor(private val context: Context, private
     characterTryOn.clear(reason)
   }
 
-  private fun discardPendingCharacterInputRequest() {
-    val invocation = pendingCharacterInputRequest ?: return
-    pendingCharacterInputRequest = null
-    discardCharacterReference(invocation)
-  }
-
-  /** Only an actual tool call in the submitted invocation's live stream can claim its frame.
-   * The model never chooses a screenshot ID. A delayed call cannot follow a new invocation. */
-  internal suspend fun requestOutfitTool(target: OutfitTarget): CharacterTryOn.RequestResult {
-    fun missing() = CharacterTryOn.RequestResult.Unavailable("NO_FRESH_REFERENCE",
-      "Invoke Taku again from the clothing image. Do not retry this request.")
-    releaseUnusedScreen(flow.value)
+  /** Match the broker's live thread and turn, never an ID chosen by the model. */
+  internal suspend fun requestTryOn(thread: String, turn: String, request: TryOnTool): CharacterTryOn.RequestResult {
+    fun missing() = CharacterTryOn.RequestResult.Unavailable("NO_FRESH_REFERENCE", "Invoke Taku again on the image.")
     val owner = activeCharacterInvocation
-    if (owner == null || !owner.turn.submitted) {
-      if (owner == null) Log.i("TakuOutfit", "event=claim_rejected reason=no_invocation")
-      else owner.trace.event("claim_rejected", "not_submitted")
-      return missing()
+    if (request.screen && owner?.turn?.submitted != true) return missing()
+    fun matching(s: AssistantState) = s.working && s.threadId == thread && s.turn?.turnId == turn &&
+      s.turn.active && activeCharacterInvocation === owner
+    // Tool dispatch and Home stream delivery are independent.
+    withTimeoutOrNull(2_500L) {
+      if (request.screen || request.mode == TryOnMode.Choose) owner?.capture?.await()
+      flow.first { matching(it) || activeCharacterInvocation !== owner }
     }
-    fun matching(s: AssistantState) = activeCharacterInvocation === owner && s.working &&
-      s.turn?.active == true && s.turn.steps.any { it.running && it.outfitTarget == target }
-    // The tool transport and the ordered session stream may arrive in either order.
-    withTimeoutOrNull(1_500L) {
-      owner.capture.await()
-      flow.first { matching(it) || activeCharacterInvocation !== owner || !it.working }
-    }
-    if (!matching(flow.value)) {
-      owner.trace.event("claim_rejected", "tool_mismatch")
-      return missing()
-    }
-    return requestTryOn(null, owner.invocationId, target)
-  }
-
-  internal suspend fun requestTryOn(
-    label: String?, outfitInvocation: String? = null, target: OutfitTarget = OutfitTarget.Top,
-  ): CharacterTryOn.RequestResult {
     releaseUnusedScreen(flow.value)
-    val invocation = activeCharacterInvocation
-    if (invocation == null || !invocation.turn.visibleToAgent(flow.value.working) ||
-        (if (outfitInvocation != null) invocation.invocationId != outfitInvocation else !invocation.allowCharacter)) {
-      invocation?.trace?.event("claim_rejected", "invocation_mismatch")
-      return CharacterTryOn.RequestResult.Unavailable("NO_FRESH_REFERENCE", "Invoke Taku again from the image or video.")
+    if (!matching(flow.value) || voiceDeviceUnavailable()) return missing()
+    if (flow.value.characterTryOn != null) return CharacterTryOn.RequestResult.Unavailable("BUSY", "Review already open")
+    val result = when {
+      request.mode == TryOnMode.Choose -> characterTryOn.choose()
+      !request.screen -> return openMode(request)
+      else -> characterTryOn.request(request.mode, request.target)
     }
-    val result = characterTryOn.request(label, outfit = outfitInvocation != null, target = target)
-    if (result is CharacterTryOn.RequestResult.Unavailable) invocation.trace.event("request_failed", result.code)
-    if (result is CharacterTryOn.RequestResult.Confirming &&
-        flow.value.characterTryOn?.takeIf { it.requestId == result.requestId }?.useSystemIsland == false) {
-      runCatching {
+    if (flow.value.characterTryOn != null) {
+      try {
         context.startActivity(Intent(context, AssistantOverlayActivity::class.java)
           .putExtra("mode", "character")
           .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-      }.onFailure { Log.w(TAG, "Character confirmation overlay unavailable: ${it.javaClass.simpleName}") }
+      } catch (_: RuntimeException) {
+        clearCharacterInvocation("overlay_unavailable")
+        return CharacterTryOn.RequestResult.Unavailable("UNAVAILABLE", "Couldn't open the confirmation")
+      }
     }
     return result
+  }
+
+  private fun openMode(request: TryOnTool): CharacterTryOn.RequestResult {
+    clearCharacterInvocation("open_app")
+    closeEntry()
+    return try {
+      context.startActivity(Intent().setClassName("org.taku.tryon", "org.taku.tryon.realtime.TryOnActivity")
+        .putExtra("reviewMode", request.mode.name.lowercase()).putExtra("brief", request.brief)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      CharacterTryOn.RequestResult.Confirming(UUID.randomUUID().toString().replace("-", ""), "org.taku.tryon", null)
+    } catch (_: RuntimeException) {
+      CharacterTryOn.RequestResult.Unavailable("UNAVAILABLE", "Install or update Taku Try-On.")
+    }
+  }
+
+  internal fun chooseTryOn(requestId: String, mode: TryOnMode) {
+    val card = flow.value.characterTryOn ?: return
+    if (card.requestId != requestId || card.mode != TryOnMode.Choose || mode == TryOnMode.Choose ||
+      voiceDeviceUnavailable()) return
+    if (mode == TryOnMode.Meeting || activeCharacterInvocation?.turn?.submitted != true ||
+      characterTryOn.reference(outfit = true) == null) {
+      openMode(TryOnTool(mode))
+    } else scope.launch {
+      if (flow.value.characterTryOn === card) characterTryOn.request(mode, OutfitTarget.Top)
+    }
   }
 
   internal suspend fun outfitImage(requestId: String) = characterTryOn.outfitImage(requestId)
@@ -727,7 +725,6 @@ class AssistantSession private constructor(private val context: Context, private
     if (voice.state.value.listening) throw AssistantException("VOICE_BUSY", "voice is already active")
     val changed = gesture.prepare(id, source, startedAt, android.os.SystemClock.uptimeMillis())
     if (changed) {
-      discardPendingCharacterInputRequest()
       clearCharacterTextInput()
       heldMenu = if (source == "system") MenuCapture.currentReview() else null
       flow.update { it.copy(holdZone = gesture.zone, voiceEntrySubmitted = false) }
@@ -1107,7 +1104,6 @@ class AssistantSession private constructor(private val context: Context, private
     if (mode == EntryMode.Voice) { beginDesktopHold(); return }
     if (!DeviceSetup.isReady(context)) return
     if (mode == EntryMode.Text && !canOpenText) return
-    discardPendingCharacterInputRequest()
     clearCharacterTextInput()
     if (mode == EntryMode.Text && flow.value.entry != EntryMode.Text) revokeVoice()
     flow.update { current ->
@@ -1171,7 +1167,6 @@ class AssistantSession private constructor(private val context: Context, private
    */
   fun closeEntry() {
     SystemInvocation.end()
-    discardPendingCharacterInputRequest()
     clearCharacterTextInput()
     releaseUnusedScreen(flow.value, inputClosed = true)
     releaseLiveHost()
@@ -1534,97 +1529,6 @@ class AssistantSession private constructor(private val context: Context, private
     } }
   }
 
-  private fun openCharacterConfirmation(text: String, mode: EntryMode, invocation: String?): Boolean {
-    val current = flow.value
-    if (invocation == null || current.entry != mode || current.voiceContinuous || current.working ||
-        current.sending || current.needsUser || current.pollRetryOperation != null || openingConversation ||
-        current.draftAttachmentNames.isNotEmpty() || pendingCharacterInputRequest != null ||
-        (current.characterTryOn != null && current.characterTryOn.phase != CharacterTryOnPhase.Failed)) return false
-    val characterInvocation = activeCharacterInvocation?.takeIf { it.id == invocation } ?: return false
-    if (!characterInvocation.allowCharacter || !CharacterTryOnPolicy.isPointingCommand(text)) return false
-    val inputEditor = editor
-    val submittedEdit = inputEditor.edit?.takeIf { it.text == text }
-    if (composer.savedRequest(inputEditor.threadId) != null || inputEditor.saved?.pending != null) return false
-
-    pendingCharacterInputRequest = invocation
-    fun ownsInput(): Boolean = pendingCharacterInputRequest == invocation &&
-      editor === inputEditor && flow.value.entry == mode &&
-      (mode != EntryMode.Text || characterTextInvocation == invocation)
-    fun submitNormally() {
-      pendingCharacterInputRequest = null
-      clearCharacterTextInput()
-      try { sendRequest(text, keepVoiceEntry = mode == EntryMode.Voice, screenInput = invocation) }
-      catch (failure: AssistantException) { recoverFailure(inputEditor, failure.code, text) }
-    }
-    scope.launch {
-      // Only pointing commands wait briefly for the independently encoded reference.
-      withTimeoutOrNull(1_000L) { characterInvocation.capture.await() }
-      if (!ownsInput()) {
-        if (pendingCharacterInputRequest == invocation) discardPendingCharacterInputRequest()
-        return@launch
-      }
-      val reference = characterTryOn.reference()
-      if (reference == null ||
-          !CharacterTryOnPolicy.matchesCommand(text, reference.source, reference.id, invocation)) {
-        submitNormally()
-        return@launch
-      }
-      if (mode == EntryMode.Text) {
-        // Draft attachments can change outside this surface. Read the actual revision before
-        // intercepting its send, and leave attached or already-pending submissions to the composer.
-        val intercepted = try {
-          composerLock.withLock {
-            if (!ownsInput()) return@withLock null
-            val saved = composer.read(inputEditor.threadId)
-            if (!ownsInput()) return@withLock null
-            acceptDraft(inputEditor, saved)
-            if (saved.attachments.isNotEmpty() || pendingRequest(saved) != null) return@withLock false
-            // Clear only the submitted draft. A newer editor change or a different durable
-            // draft still belongs to the user, even if it arrived while we read the revision.
-            if (inputEditor.edit == null || inputEditor.edit === submittedEdit) {
-              val remaining = if (saved.text == text) composer.write(saved, "") else saved
-              if (remaining !== saved && submittedEdit == null) {
-                inputEditor.edit?.takeIf { it.baseText == saved.text }?.baseText = remaining.text
-              }
-              acceptDraft(inputEditor, remaining, submittedEdit)
-            }
-            true
-          }
-        } catch (failure: Exception) {
-          if (failure is kotlinx.coroutines.CancellationException) throw failure
-          if (ownsInput()) {
-            pendingCharacterInputRequest = null
-            flow.update { it.copy(error = composerError(failure)) }
-          }
-          return@launch
-        }
-        if (!ownsInput()) {
-          if (pendingCharacterInputRequest == invocation) discardPendingCharacterInputRequest()
-          return@launch
-        }
-        if (intercepted != true) {
-          submitNormally()
-          return@launch
-        }
-      } else {
-        gesture.end(false)
-        publishGesture()
-        voice.cancel()
-      }
-      // This command has been consumed locally. Later composer sends cannot claim its screenshot.
-      SystemInvocation.end()
-      val result = requestTryOn(null)
-      if (pendingCharacterInputRequest != invocation) return@launch
-      pendingCharacterInputRequest = null
-      closeEntry()
-      // The native card handles configuration failures. An expired reference may leave no card.
-      if (result is CharacterTryOn.RequestResult.Unavailable && flow.value.characterTryOn == null) {
-        Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
-      }
-    }
-    return true
-  }
-
   private fun apply(effect: VoiceEffect) {
     if (live.handingOff && effect is VoiceEffect.Failed) {
       live.finishHandoff(null)
@@ -1888,9 +1792,6 @@ class AssistantSession private constructor(private val context: Context, private
   fun send(text: String) = submitInput(text, EntryMode.Text, characterTextInvocation)
 
   private fun submitInput(text: String, mode: EntryMode, screenInput: String?) {
-    if (mode == EntryMode.Text && screenInput != null && pendingCharacterInputRequest != null)
-      throw AssistantException("BUSY", "a preview is already opening")
-    if (openCharacterConfirmation(text, mode, screenInput)) return
     sendRequest(text, keepVoiceEntry = mode == EntryMode.Voice, screenInput = screenInput)
   }
 
@@ -1915,7 +1816,6 @@ class AssistantSession private constructor(private val context: Context, private
         waiting != null && menu.threadId != current.threadId))
       throw AssistantException("BUSY", "Finish the current turn before submitting a menu")
     if (waiting != null) return checkDelivery(current, waiting)
-    discardPendingCharacterInputRequest()
     clearCharacterTextInput()
     if (menu == null) current.menuSubmission = null
     current.stagingMenu = menu != null && menu.threadId != current.threadId
@@ -2444,21 +2344,6 @@ class AssistantSession private constructor(private val context: Context, private
 
   // An unavailable meeting stylist says nothing about screen try-on. Probe once
   // for this turn, without consuming the image or requesting a card for the user.
-  private fun checkScreenOutfitReadiness(state: AssistantState) {
-    val owner = activeCharacterInvocation ?: return
-    if (!owner.turn.submitted || !state.working || state.characterTryOn != null || owner.outfitReadiness != null) return
-    owner.outfitReadiness = "checking"
-    owner.trace.event("outfit_check", "meeting_look_unavailable")
-    scope.launch {
-      val readiness = withContext(Dispatchers.IO) { characterTryOn.outfitReadiness() }
-      val current = flow.value
-      if (activeCharacterInvocation !== owner || current.turn?.turnId != state.turn?.turnId ||
-          !current.working || current.characterTryOn != null) return@launch
-      owner.outfitReadiness = readiness
-      owner.trace.event("outfit_status", readiness)
-    }
-  }
-
   private fun publish(turn: TurnView?) {
     // The worker may have projected this turn just before the user read it on the main thread.
     if (turn == null || synchronized(streamLock) { turn.turnId in baseline }) return
@@ -2587,18 +2472,11 @@ class AssistantSession private constructor(private val context: Context, private
       }?.let { reference -> JSONObject()
         .put("input", "system").put("sourcePackage", reference.source)
         .put("invocationId", activeCharacterInvocation?.invocationId)
-        .put("readiness", activeCharacterInvocation?.outfitReadiness)
         .put("expiresAtElapsedMs", reference.expiresAtElapsedMs ?: JSONObject.NULL) } ?: JSONObject.NULL)
-      .put("characterReference", characterTryOn.reference()?.takeIf {
-        activeCharacterInvocation?.turn?.visibleToAgent(s.working) == true &&
-          activeCharacterInvocation?.allowCharacter == true && CharacterTryOnPolicy.isTikTokSource(it.source)
-      }?.let { reference -> JSONObject()
-        .put("input", "system").put("sourcePackage", reference.source)
-        .put("expiresAtElapsedMs", reference.expiresAtElapsedMs) } ?: JSONObject.NULL)
       .put("outfitTryOn", JSONObject.NULL)
       .put("characterTryOn", JSONObject.NULL)
       .put(if (s.characterTryOn?.outfit == true) "outfitTryOn" else "characterTryOn", s.characterTryOn?.let { request -> JSONObject()
-        .put("requestId", request.requestId).put("phase", request.phase.name.lowercase())
+        .put("requestId", request.requestId).put("phase", request.phase.name.lowercase()).put("mode", request.mode.name.lowercase())
         .apply { if (request.outfit) put("target", request.target.name.lowercase()) }
         .apply { request.selection?.let { box ->
           put("selectionSource", box.choice.name.lowercase())

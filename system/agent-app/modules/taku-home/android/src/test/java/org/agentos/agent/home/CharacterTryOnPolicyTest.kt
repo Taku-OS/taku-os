@@ -59,38 +59,12 @@ class CharacterTryOnPolicyTest {
     assertNull(CharacterTryOnPolicy.sanitizeLabel(null))
   }
 
-  @Test fun pointingCommandsAcceptEnglishAndChineseAliases() {
-    for (text in listOf("Turn me into this character.", "Change me to this character.",
-      "CHARACTER CHANGE ME TO THIS CHARACTER", "Change me to this character character.",
-      "帮我换成这个角色。", "  帮我变成屏幕里的角色！ ")) {
-      assertTrue(text, CharacterTryOnPolicy.matchesCommand(text, "com.zhiliaoapp.musically", "gesture_123", "gesture_123"))
+  @Test fun samePolicyForAllReferenceModes() {
+    for (pkg in listOf("com.android.gallery3d", "com.amazon.mShop.android.shopping", "com.google.android.youtube")) {
+      assertEquals(pkg, CharacterTryOnPolicy.source("$pkg/.Activity"))
     }
-    assertTrue(CharacterTryOnPolicy.matchesCommand(
-      "Make me this character", "com.ss.android.ugc.trill", "gesture_123", "gesture_123"))
-  }
-
-  @Test fun clothingRequestsAlwaysPassThroughToTheAgentEvenOnTikTok() {
-    for (text in listOf(
-      "我想要换成这个衣服", "试试这件外套", "帮我看看这件穿我身上怎么样", "帮我试穿这件西装",
-      "帮我试穿这件", "请帮我换上这件", "我想试试她的外套", "帮我是穿着件", "别帮我试穿这件",
-      "Try on this outfit", "HELP ME PUT ON THIS OUTFIT OF HIS!", "Put on her outfit", "try on this one",
-    )) {
-      assertFalse(text, CharacterTryOnPolicy.isPointingCommand(text))
-      for (source in listOf("com.android.gallery3d", "com.instagram.android", "com.zhiliaoapp.musically")) {
-        assertFalse(text, CharacterTryOnPolicy.matchesCommand(text, source, "current", "current"))
-      }
-    }
-  }
-
-  @Test fun pointingCommandsRequireTheMatchingTikTokSystemInput() {
-    val command = "Turn me into this character"
-    assertFalse(CharacterTryOnPolicy.matchesCommand(command, "com.google.android.youtube", "gesture_123", "gesture_123"))
-    assertFalse(CharacterTryOnPolicy.matchesCommand(command, "com.zhiliaoapp.musically", "gesture_123", null))
-    assertFalse(CharacterTryOnPolicy.matchesCommand(command, "com.zhiliaoapp.musically", "gesture_123", "new_gesture"))
-    assertFalse(CharacterTryOnPolicy.matchesCommand(command, "com.zhiliaoapp.musically", "", ""))
-    for (text in listOf("Describe this character", "Tell me how to make this outfit", "Turn me into this character later",
-      "Character change me to this character character", "Don't change me to this character")) {
-      assertFalse(text, CharacterTryOnPolicy.matchesCommand(text, "com.zhiliaoapp.musically", "gesture_123", "gesture_123"))
+    for (pkg in listOf("com.example.payment", "com.google.android.apps.walletnfcrel", "com.google.android.apps.authenticator2")) {
+      assertNull(CharacterTryOnPolicy.source(pkg))
     }
   }
 

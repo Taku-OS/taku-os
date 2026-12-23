@@ -12,33 +12,15 @@ controller validates app UI actions and calls to the
 | `taku.cosplay.voice.v1` | [Character contract](../system/tryon/contract/org/taku/cosplay/api/CosplayContract.java). Validated installed Home package and signer, current invocation, bounded reference JPEG, and short-lived one-use ticket. |
 | `redeem at content://org.agentos.shopping.api` | [LIVE contract](../system/tryon/contract/org/taku/tryon/contract/LiveTryOnContract.java). A source-issued, one-use admission bound to the target's identity and expiring source reference. Native redeems the admission only after the caller's explicit start. |
 
-The signed Home APK also provides a native, stdio-only MCP tool for Codex.
-After installing the matching Home and Assistant builds on a development phone,
-register it once with the Android SDK's `adb` on PATH. Use `--check` for read-only
-discovery. A fixed stdio transport passes each line as a single argument to
-Home's trusted `assistant/outfit-mcp` endpoint. Home handles the JSON-RPC protocol
-and validates the tool name, target and current turn.
-
-```sh
-python3 system/agent-app/modules/taku-home/scripts/register-outfit-tool.py --serial "$TAKU_SERIAL"
-```
-
-Once the OS authorizes a capture, Home starts one local classification job and
-retains the candidate boxes and scores with that invocation. The Agent calls
-`taku_outfit.try_on_outfit` with an optional `target`. Home checks for the matching
-live tool event in the submitted turn before choosing the frozen reference.
-The tool can only request the local review card. Dismissing an unsubmitted input,
-replacing the invocation, locking the screen, or ending an unclaimed turn cancels
-its work. An older client can still use the explicit invocation ID from
-`assistant/get` with `assistant/outfit-request`.
-
-Trying on a pictured garment uses `try_on_outfit`. Only explicit meeting or
-interview styling requests use `prepare_meeting_look`. On a native
-`MEETING_LOOK_UNAVAILABLE` error in a submitted screen turn, Home independently
-checks `outfitStatus` once. The optional `outfitReference.readiness` field of
-`assistant/get` reports `checking`, `ready`, `setup_required` or `unavailable`.
-The Agent can still call `try_on_outfit` for the pictured garment in that turn.
-Only an explicit outfit request can claim the frame for an outfit card.
+The built-in `taku_phone.try_on` receives a semantic mode (outfit, character, meeting or choose).
+For screen clothing, target is optional. For meeting, screen=true selects a garment from this
+invocation. Otherwise the user can provide a brief. No external registration is needed.
+The trusted broker supplies threadId and turnId to `assistant/try-on` separately from request.
+Home checks both against its active turn. INVALID_ARGUMENT rejects unsupported parameters.
+NO_FRESH_REFERENCE means that a new system invocation on a permitted image is required.
+Never retry with another tool. Read `assistant/get` for outfitReference and outfitTryOn.mode.
+Home releases unclaimed frames on dismissal before send, replacement, lock, cancel or turn end.
+A claimed review has a 120-second deadline. Only the user may tap Try on.
 
 For development diagnostics, `adb -s "$TAKU_SERIAL" logcat -d -v time -s TakuOutfit:I`
 shows a process-local sequence (`ref`), events such as `captured`, `submitted`,

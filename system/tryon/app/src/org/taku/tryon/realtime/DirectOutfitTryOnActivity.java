@@ -25,6 +25,7 @@ public class DirectOutfitTryOnActivity extends Activity {
     private static final long STARTUP_MS = 15_000;
     private final Handler main = new Handler(Looper.getMainLooper());
     private byte[] image;
+    String mode = TryOnController.OUTFIT;
     private long expires, generation, startupDeadline;
     private boolean askedCamera, askedOverlay, askedNotifications, visible;
     private int permissionRequest;
@@ -50,6 +51,8 @@ public class DirectOutfitTryOnActivity extends Activity {
         CosplayRequestStore.Request request = CosplayRequestStore.takeOutfit(ticket, SystemClock.elapsedRealtime());
         if (request == null) { fail("reference_expired"); return; }
         ScreenOutfitFeedback.dismissCurrent();
+        if (CosplayPolicy.TARGET_SCREEN_CHARACTER.equals(request.target())) mode = TryOnController.CHARACTER;
+        if (CosplayPolicy.TARGET_SCREEN_MEETING.equals(request.target())) mode = TryOnController.MEETING;
         confirmed(request.jpeg(), request.confirmedAtElapsedMs() + OutfitContract.CONFIRMATION_TTL_MS);
     }
 
@@ -123,7 +126,7 @@ public class DirectOutfitTryOnActivity extends Activity {
             return;
         }
         if (CallTryOnService.busy()) { fail("busy"); return; }
-        RealtimeCallConfiguration config = TryOnController.configuration(this, TryOnController.OUTFIT);
+        RealtimeCallConfiguration config = TryOnController.configuration(this, mode);
         if (!config.hasKey(this)) { fail("missing_key"); return; }
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             if (askedCamera) { fail("camera_permission_required"); return; }
@@ -161,7 +164,7 @@ public class DirectOutfitTryOnActivity extends Activity {
         visible = true;
         TryOnController.visible(true);
         Bundle result;
-        try { result = TryOnController.startScreenOutfit(this, image, expires); }
+        try { result = TryOnController.startScreenOutfit(this, image, expires, mode); }
         catch (RuntimeException unavailable) { fail("invalid_reference"); return; }
         finally { erase(); }
         if (!result.getBoolean("ok")) { fail(result.getString("code")); return; }

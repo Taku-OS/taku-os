@@ -46,6 +46,7 @@ public final class ScreenOutfitReviewActivity extends DirectOutfitTryOnActivity 
         if (isFinishing() || selection == null || !hasWindowFocus()) return;
         if (SystemClock.elapsedRealtime() >= selection.expires()) { expired(); return; }
         if (CallTryOnService.busy()) { awaitCleanup(); return; }
+        mode = selection.mode();
         confirmed(selection.jpeg(), selection.expires());
         selection = null; // The bridge now owns and wipes these bytes, including on permission errors.
         bridge();

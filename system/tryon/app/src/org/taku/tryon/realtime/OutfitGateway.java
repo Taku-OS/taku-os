@@ -63,11 +63,14 @@ public final class OutfitGateway {
         try {
             Map<String, Object> fields = new HashMap<>();
             for (String name : extras.keySet()) fields.put(name, "jpeg".equals(name) ? image : extras.get(name));
-            CosplayPolicy.validateForTarget(fields, SystemClock.elapsedRealtime(), CosplayPolicy.TARGET_SCREEN_OUTFIT);
+            String target = OutfitContract.CHARACTER_COMMAND.equals(fields.get("command")) ? CosplayPolicy.TARGET_SCREEN_CHARACTER
+                    : OutfitContract.MEETING_COMMAND.equals(fields.get("command")) ? CosplayPolicy.TARGET_SCREEN_MEETING
+                    : CosplayPolicy.TARGET_SCREEN_OUTFIT;
+            CosplayPolicy.validateForTarget(fields, SystemClock.elapsedRealtime(), target);
             if (!LegacyCosplayGateway.validJpeg(image)) return reply(false, "Invalid outfit image.");
             if (CallTryOnService.busy() || ReferenceImport.writing()) return reply(false, TryOnFeedback.message("busy"));
             long now = SystemClock.elapsedRealtime();
-            CosplayPolicy.Request request = CosplayPolicy.validateForTarget(fields, now, CosplayPolicy.TARGET_SCREEN_OUTFIT);
+            CosplayPolicy.Request request = CosplayPolicy.validateForTarget(fields, now, target);
             CosplayRequestStore.Prepared ticket = CosplayRequestStore.prepare(request, now);
             Bundle result = reply(true, "Ready to open the outfit preview.");
             result.putString("ticket", ticket.ticket());

@@ -48,22 +48,11 @@ internal class CharacterTryOn(
   private val publish: (CharacterTryOnState?) -> Unit,
   private val handedOff: () -> Unit,
 ) {
-  private val characterClient = TryOnClient(context, outfit = false)
-  private val outfitClient = TryOnClient(context, outfit = true)
+  private val outfitClient = TryOnClient(context)
   private var frame: Frame? = null
   private var attempt: Frame? = null
   private var state: CharacterTryOnState? = null
   private var expiry: Job? = null
-
-  /** Worker-only status query. It neither claims the frame nor starts a session. */
-  internal fun outfitReadiness(): String {
-    val status = outfitClient.status()
-    return when {
-      status.setupRequired -> "setup_required"
-      status.ready -> "ready"
-      else -> "unavailable"
-    }
-  }
 
   internal data class Reference(val id: String, val source: String, val expiresAtElapsedMs: Long?)
   fun reference(outfit: Boolean = false): Reference? = frame?.takeIf {
@@ -138,7 +127,18 @@ internal class CharacterTryOn(
   }
 
   /** Agent-triggered preview request: validates a fresh system-captured frame and opens user confirmation. */
-  suspend fun request(label: String?, outfit: Boolean, target: OutfitTarget): RequestResult {
+  fun choose(): RequestResult {
+    val id = UUID.randomUUID().toString().replace("-", "")
+    update(CharacterTryOnState(id, CharacterTryOnPhase.Confirming, outfit = true, mode = TryOnMode.Choose))
+    expiry?.cancel()
+    expiry = scope.launch {
+      delay(OutfitContract.CONFIRMATION_TTL_MS)
+      if (state?.requestId == id) clear("expired")
+    }
+    return RequestResult.Confirming(id, "", null)
+  }
+
+  suspend fun request(mode: TryOnMode, target: OutfitTarget): RequestResult {
     if (attempt != null) {
       return RequestResult.Unavailable("BUSY", "A try-on confirmation is already open on screen.")
     }
@@ -146,31 +146,21 @@ internal class CharacterTryOn(
       "NO_FRESH_REFERENCE",
       "No fresh screen reference is available. Invoke Taku directly from the video or image you want to try.",
     )
-    if (!outfit && !CharacterTryOnPolicy.isTikTokSource(reference.source))
-      return RequestResult.Unavailable("NO_FRESH_REFERENCE", "Invoke Taku from a TikTok video for a character preview.")
     val now = SystemClock.elapsedRealtime()
-    if (!authorized(reference) || (!outfit && !CharacterTryOnPolicy.fresh(reference.invoked, reference.captured, now))) {
+    if (!authorized(reference)) {
       return RequestResult.Unavailable(
         "NO_FRESH_REFERENCE",
         "The screen reference expired. Invoke Taku again from the screen you want to try.",
       )
     }
-    val client = if (outfit) outfitClient else characterClient
-    val cleanLabel = CharacterTryOnPolicy.sanitizeLabel(label)
     frame = null
     attempt = reference
-    reference.trace.event("claimed", if (outfit) "outfit" else "character")
-    if (!outfit) reference.analysis?.cancel()
-    expireAttempt(reference, if (outfit) now + OutfitContract.CONFIRMATION_TTL_MS
-      else CharacterTryOnPolicy.expiresAt(reference.invoked, reference.captured))
-    val useSystemIsland = !outfit && withContext(Dispatchers.IO) {
-      runCatching { SystemIslandBridge.isCharacterCardAvailable(context) }.getOrDefault(false)
-    }
-    if (attempt !== reference) return RequestResult.Unavailable("STALE_REQUEST", "The preview request was cancelled.")
+    reference.trace.event("claimed", mode.name.lowercase())
+    expireAttempt(reference, now + OutfitContract.CONFIRMATION_TTL_MS)
     val checking = CharacterTryOnState(reference.requestId, CharacterTryOnPhase.Checking,
-      label = cleanLabel, useSystemIsland = useSystemIsland, outfit = outfit, target = target)
+      outfit = true, target = target, mode = mode)
     update(checking)
-    val status = withContext(Dispatchers.IO) { client.status() }
+    val status = withContext(Dispatchers.IO) { outfitClient.status() }
     if (attempt !== reference) {
       return RequestResult.Unavailable("STALE_REQUEST", "The preview request was cancelled.")
     }
@@ -183,11 +173,11 @@ internal class CharacterTryOn(
     }
     if (!status.ready) {
       fail(status.message, "unavailable")
-      return RequestResult.Unavailable(if (outfit) "OUTFIT_UNAVAILABLE" else "CHARACTER_UNAVAILABLE", status.message)
+      return RequestResult.Unavailable("TRY_ON_UNAVAILABLE", status.message)
     }
     update(checking.copy(phase = CharacterTryOnPhase.Confirming))
     reference.trace.event("confirming")
-    return RequestResult.Confirming(reference.requestId, reference.source, cleanLabel)
+    return RequestResult.Confirming(reference.requestId, reference.source, null)
   }
 
   /** Only the local confirmation renders the image. No bitmap, URI or ticket in assistant/get. */
@@ -229,7 +219,8 @@ internal class CharacterTryOn(
     if (crop != null && (state?.selection?.choice == OutfitChoice.Required ||
         state?.selection?.let { Rect(it.left, it.top, it.right, it.bottom) } != crop))
       throw AssistantException("STALE_REQUEST", "Review the current crop before confirming")
-    val client = if (crop == null) characterClient else outfitClient
+    val mode = state?.mode ?: return
+    val client = outfitClient
     val selection = crop?.let { Rect(it) }
     // This timestamp belongs to the user's tap on this exact crop. It is independent
     // of the original system capture and is never supplied by the Agent.
@@ -243,10 +234,10 @@ internal class CharacterTryOn(
       val bytes = reference.jpeg.copyOf()
       val prepared = try {
         withContext(Dispatchers.IO) {
-          if (selection == null) client.prepare(reference, bytes)
-          else {
+          requireNotNull(selection)
+          run {
             val garment = CharacterReferenceEncoder.crop(bytes, selection)
-            try { client.prepare(reference, garment, confirmedAt) } finally { garment.fill(0) }
+            try { client.prepare(reference, garment, confirmedAt, mode) } finally { garment.fill(0) }
           }
         }
       } catch (failure: Exception) {
@@ -310,10 +301,10 @@ internal class CharacterTryOn(
 
   /** Fixed capability protocol. No free-form speech or credentials cross this boundary. */
   @Suppress("DEPRECATION") // Bundle.get is intentional: the wire contract requires exact field types.
-  private class TryOnClient(private val context: Context, private val outfit: Boolean) {
-    private val schema = if (outfit) OutfitContract.SCHEMA else CosplayContract.SCHEMA
-    val activity = if (outfit) OutfitContract.ACTIVITY else CosplayContract.ACTIVITY
-    val ticketExtra = if (outfit) OutfitContract.EXTRA_TICKET else CosplayContract.EXTRA_TICKET
+  private class TryOnClient(private val context: Context) {
+    private val schema = OutfitContract.SCHEMA
+    val activity = OutfitContract.ACTIVITY
+    val ticketExtra = OutfitContract.EXTRA_TICKET
     data class Status(
       val ready: Boolean = false,
       val message: String = "Character preview is unavailable. Check TryOn settings and invoke Taku again.",
@@ -338,13 +329,10 @@ internal class CharacterTryOn(
 
     fun status(): Status = try {
       requireIdentity()
-      if (outfit) outfitStatus() else characterStatus()
+      outfitStatus()
     } catch (_: Exception) { unavailable() }
 
-    private fun unavailable() = if (outfit)
-      Status(message = "Outfit preview is unavailable. Install or update Taku Try-On and try again.")
-    else Status()
-
+    private fun unavailable() = Status(message = "Preview unavailable. Install or update Taku Try-On.")
     private fun outfitStatus(): Status {
       val reply = context.contentResolver.call(uri, OutfitContract.STATUS, null, null)
       if (reply?.get("schema") != schema || reply.get("ok") != true ||
@@ -355,28 +343,15 @@ internal class CharacterTryOn(
         reply.getString("userMessage").orEmpty().take(256), setupRequired = reply.getBoolean("setupRequired"))
     }
 
-    private fun characterStatus(): Status {
-      val reply = context.contentResolver.call(uri, CosplayContract.STATUS, null, null)
-      val fields = setOf("schema", "ok", "enabled", "ready", "keyConfigured", "permissionsReady", "userMessage", "voiceOnly")
-      return if (reply?.keySet() != fields || reply.get("schema") != CosplayContract.SCHEMA || reply.get("ok") != true ||
-          listOf("enabled", "ready", "keyConfigured", "permissionsReady", "voiceOnly").any { reply.get(it) !is Boolean } ||
-          reply.get("userMessage") !is String) Status()
-      else if (!reply.getBoolean("enabled"))
-        Status(message = "Character preview is turned off. Enable it in TryOn settings and invoke Taku again.")
-      else if (reply.getBoolean("voiceOnly"))
-        Status(message = "Enable camera preview for TikTok requests in TryOn settings and invoke Taku again.")
-      else Status(reply.getBoolean("ready"), reply.getString("userMessage").orEmpty().take(256))
-    }
-
-    fun prepare(reference: Frame, bytes: ByteArray, confirmedAt: Long? = null): Prepared {
+    fun prepare(reference: Frame, bytes: ByteArray, confirmedAt: Long, mode: TryOnMode): Prepared {
       requireIdentity()
       val payload = Bundle().apply {
         putString("schema", schema); putByteArray("jpeg", bytes)
         putLong("capturedAtElapsedMs", reference.captured); putLong("invokedAtElapsedMs", reference.invoked)
-        if (outfit) putLong("confirmedAtElapsedMs", requireNotNull(confirmedAt))
-        putString("command", if (outfit) OutfitContract.COMMAND else CosplayContract.COMMAND); putString("sourcePackage", reference.source); putString("requestId", reference.requestId)
+        putLong("confirmedAtElapsedMs", confirmedAt)
+        putString("command", OutfitContract.command(mode.name.lowercase())); putString("sourcePackage", reference.source); putString("requestId", reference.requestId)
       }
-      val reply = try { context.contentResolver.call(uri, if (outfit) OutfitContract.PREPARE else CosplayContract.PREPARE, null, payload) }
+      val reply = try { context.contentResolver.call(uri, OutfitContract.PREPARE, null, payload) }
       finally { payload.clear() }
       if (reply?.get("schema") != schema || reply.get("ok") != true) {
         val message = (reply?.get("userMessage") as? String)?.takeIf { it.isNotBlank() && it.length <= 256 }
@@ -399,7 +374,7 @@ internal class CharacterTryOn(
       if (!value.matches(Regex("[a-f0-9]{32}"))) return
       runCatching {
         requireIdentity()
-        context.contentResolver.call(uri, if (outfit) OutfitContract.CANCEL else CosplayContract.CANCEL, null, Bundle().apply {
+        context.contentResolver.call(uri, OutfitContract.CANCEL, null, Bundle().apply {
           putString("schema", schema); putString("ticket", value)
         })
       }

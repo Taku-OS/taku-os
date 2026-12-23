@@ -60,7 +60,7 @@ public final class CallTryOnService extends Context {
     static void frame(ShoppingPreviewWindow w){w.frame();current.publish();}
     static void firstResults(){
         Context c=new Context();
-        TryOnController.startScreenOutfit(c,new byte[]{1},10000);
+        TryOnController.startScreenOutfit(c,new byte[]{1},10000,"outfit");
         Request original=TryOnController.previous;
         ShoppingPreviewWindow w=open(original);
         check("compact".equals(w.presentation()),"no generated result yet");
@@ -97,7 +97,7 @@ public final class CallTryOnService extends Context {
         check(ScreenOutfitFeedback.shows==1,"closed feedback once");
         check(!last.active&&"closed".equals(last.presentation)&&!current.applyPresentation("fullscreen"),"close is terminal");
         check(!TryOnController.retry(c,null).ok() && TryOnController.previous==original,"no paid retry without confirmation");
-        TryOnController.startScreenOutfit(c,new byte[]{1},10000);
+        TryOnController.startScreenOutfit(c,new byte[]{1},10000,"outfit");
         check(TryOnController.previous!=original,"fresh user confirmation");
         w=open(TryOnController.previous);frame(w);
         check("preview".equals(last.presentation),"retry preserves screen source");
@@ -271,7 +271,7 @@ class ScreenOutfitFeedback {
 }
 class ScreenOutfitReference {
     private static final String SCHEME="taku-outfit";
-    static Uri hold(byte[] jpeg,long expires){return new Uri(SCHEME);}
+    static Uri hold(byte[] jpeg,long expires,String mode){return new Uri(SCHEME);}
     static void discard(Uri uri){}
 ''' + block(screen,r'^    static boolean isScreen\(') + r'''
 }
@@ -288,7 +288,7 @@ class TryOnController {
     static Bundle result(boolean ok,String code){return new Bundle(ok);}
     static Bundle start(Context c,Request req){previous=req;return result(true,"starting");}
     static Config configuration(Context c,String mode){return new Config();}
-''' + block(controller,r'^    static synchronized Bundle startScreenOutfit\(') + block(controller,r'^    public static synchronized Bundle retry\(Context context,Predicate') + r'''
+''' + block(controller,r'^    private static void validateMode') + block(controller,r'^    static synchronized Bundle startScreenOutfit\(') + block(controller,r'^    public static synchronized Bundle retry\(Context context,Predicate') + r'''
 }
 class Context {void unregisterComponentCallbacks(Object o){}}
 class Resource {void close(){}void shutdown(){}void shutdownNow(){}}

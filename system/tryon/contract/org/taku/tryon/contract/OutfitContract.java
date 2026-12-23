@@ -13,6 +13,16 @@ public final class OutfitContract {
     public static final String PREPARE = "prepareOutfit";
     public static final String CANCEL = "cancelOutfit";
     public static final String COMMAND = "outfit_current_screen_v1";
+    public static final String CHARACTER_COMMAND = "character_current_screen_v1";
+    public static final String MEETING_COMMAND = "meeting_current_screen_v1";
+    public static String command(String mode) {
+        return switch (mode) {
+            case "outfit" -> COMMAND;
+            case "character" -> CHARACTER_COMMAND;
+            case "meeting" -> MEETING_COMMAND;
+            default -> throw new IllegalArgumentException("Unknown review mode");
+        };
+    }
     public static final String ACTIVITY = "org.taku.tryon.realtime.DirectOutfitTryOnActivity";
     public static final String EXTRA_TICKET = "org.taku.tryon.OUTFIT_TICKET";
 
@@ -34,7 +44,8 @@ public final class OutfitContract {
     private static final Set<String> SENSITIVE = Set.of(
             "keyguard", "wallet", "bank", "banking", "paypal", "venmo", "cashapp", "alipay", "1password",
             "bitwarden", "lastpass", "keepass", "authenticator", "authy", "passkey", "credential",
-            "credentials", "password", "passwords");
+            "credentials", "password", "passwords", "pay", "payments", "payment", "gpay", "walletnfcrel",
+            "finance", "authenticator2", "dashlane", "agilebits", "protonpass", "bankapp", "bankofamerica");
 
     /** Additional package filter. Home must also respect the system's capture permission and secure windows. */
     public static boolean allowedSource(String packageName) {

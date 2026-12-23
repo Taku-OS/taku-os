@@ -29,7 +29,7 @@ public final class CosplayRequestStore {
         @Override public String toString() { return "PreparedCosplay"; }
     }
     private static final Slots pending = new Slots();
-    // Separate capability namespaces: a screen-outfit ticket can never redeem a character session.
+    // Separate capability namespaces: confirmed screen tickets cannot redeem legacy voice sessions.
     private static final Slots outfits = new Slots();
     private static final ScheduledExecutorService cleanup = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "cosplay-ticket-expiry"); thread.setDaemon(true); return thread;
@@ -38,7 +38,7 @@ public final class CosplayRequestStore {
     private CosplayRequestStore() { }
 
     static Prepared prepare(CosplayPolicy.Request request, long now) {
-        Slots slots = CosplayPolicy.TARGET_SCREEN_OUTFIT.equals(request.target()) ? outfits : pending;
+        Slots slots = CosplayPolicy.screenTarget(request.target()) ? outfits : pending;
         Prepared prepared = slots.put(request, now);
         try { cleanup.schedule(() -> slots.discard(prepared.ticket()), prepared.expiresAtElapsedMs() - now, TimeUnit.MILLISECONDS); }
         catch (RuntimeException unavailable) { slots.discard(prepared.ticket()); throw unavailable; }
@@ -74,7 +74,7 @@ public final class CosplayRequestStore {
             do { random.nextBytes(tokenBytes); ticket = hex(tokenBytes); } while (entries.containsKey(ticket));
             Arrays.fill(tokenBytes, (byte) 0);
             long expiresAt = now + CosplayContract.TICKET_TTL_MS;
-            if (CosplayPolicy.TARGET_SCREEN_OUTFIT.equals(request.target())) {
+            if (CosplayPolicy.screenTarget(request.target())) {
                 expiresAt = Math.min(expiresAt, request.confirmedAtElapsedMs() + OutfitContract.CONFIRMATION_TTL_MS);
                 if (expiresAt <= now) throw expired();
             }
@@ -116,7 +116,7 @@ public final class CosplayRequestStore {
             return new String(encoded);
         }
         private static IllegalStateException expired() {
-            return new IllegalStateException("This cosplay request expired. Ask again from the current TikTok look.");
+            return new IllegalStateException("This cosplay request expired. Ask again from the current image.");
         }
     }
 }

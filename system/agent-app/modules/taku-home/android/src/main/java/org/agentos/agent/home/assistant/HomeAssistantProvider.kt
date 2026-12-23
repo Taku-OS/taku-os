@@ -56,27 +56,10 @@ class HomeAssistantProvider : ContentProvider() {
       if (HomeAssistantAccess.requiresReadyPhone(method, parsed)) requireReadyPhone(ctx)
       val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
-      if (method == "assistant/outfit-mcp") {
-        if (extras?.isEmpty == false || onUiThread || !showContent)
-          throw AssistantException("INVALID_ARGUMENT", "Expected a local MCP request")
-        val response = OutfitTool.handle(p) { target ->
-          android.util.Log.i("TakuOutfit", "native tool received")
-          runBlocking(Dispatchers.Main.immediate) {
-            when (val outcome = AssistantSession.get(ctx).requestOutfitTool(target)) {
-              is CharacterTryOn.RequestResult.Confirming -> "confirming"
-              is CharacterTryOn.RequestResult.Unavailable -> outcome.code
-            }
-          }
-        }
-        // An MCP notification has no response. Never return a session projection here.
-        if (response != null) out.putString("mcp", response.toString())
-        return out
-      }
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.
       val awaitsLive = method == "assistant/live-text" || method == "assistant/live-open"
-      val outfitRequest = method == "assistant/outfit-request"
-      val tryOnRequest = outfitRequest || method == "assistant/character-request"
+      val tryOnRequest = method == "assistant/try-on"
       val result = if (method == LiveWake.METHOD) {
         // Checked on the Binder thread; the call starts on the main thread, which owns the session.
         // A queue timeout means it never started, so the engine may drop its capture.
@@ -96,19 +79,10 @@ class HomeAssistantProvider : ContentProvider() {
           withContext(Dispatchers.Main.immediate) {
             val session = AssistantSession.get(ctx)
             if (tryOnRequest) {
-              val invocationId = if (outfitRequest) {
-                val id = p.requiredString("invocationId")
-                if (extras?.isEmpty == false || p.keys().asSequence().any { it != "invocationId" && it != "target" } || id.isBlank())
-                  throw AssistantException("INVALID_ARGUMENT", "outfit-request accepts only invocationId and optional target")
-                id
-              } else null
-              val label = if (outfitRequest) null else p.characterRequestLabel(extras)
-              val target = if (outfitRequest && p.has("target")) {
-                val name = p.requiredString("target")
-                OutfitTarget.entries.firstOrNull { it.name.lowercase() == name }
-                  ?: throw AssistantException("INVALID_ARGUMENT", "Unknown outfit target")
-              } else OutfitTarget.Top
-              when (val outcome = session.requestTryOn(label, invocationId, target)) {
+              val request = p.optJSONObject("request")?.let(TryOnTool::parse)
+              if (!showContent || extras?.isEmpty == false || p.length() != 3 || request == null)
+                throw AssistantException("INVALID_ARGUMENT", "Expected a broker-scoped try-on request")
+              when (val outcome = session.requestTryOn(p.requiredString("threadId"), p.requiredString("turnId"), request)) {
                 is CharacterTryOn.RequestResult.Confirming -> JSONObject()
                   .put("requestId", outcome.requestId)
                   .put("phase", "confirming")
@@ -258,19 +232,6 @@ class HomeAssistantProvider : ContentProvider() {
   private fun JSONObject.optionalString(key: String): String? = if (has(key)) requiredString(key) else null
 
   private fun JSONObject.threadId(): String = requiredString("threadId")
-
-  private fun JSONObject.characterRequestLabel(extras: Bundle?): String? {
-    if (extras?.isEmpty == false || length() > 1) {
-      throw AssistantException("INVALID_ARGUMENT", "character-request accepts only an optional label field")
-    }
-    if (length() == 0) return null
-    val raw = opt("label")
-    if (raw == JSONObject.NULL) return null
-    if (raw !is String || raw.length > 60) {
-      throw AssistantException("INVALID_ARGUMENT", "label must be a string of at most 60 characters")
-    }
-    return CharacterTryOnPolicy.sanitizeLabel(raw)
-  }
 
   private fun JSONObject.characterRequestId(extras: Bundle?): String {
     val id = opt("requestId") as? String

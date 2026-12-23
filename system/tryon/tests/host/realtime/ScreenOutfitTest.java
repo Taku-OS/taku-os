@@ -81,6 +81,15 @@ public final class ScreenOutfitTest {
             rejects(() -> outfit(malformed));
         }
 
+        for (String source : new String[] {album, "com.amazon.mShop.android.shopping", "com.google.android.youtube", "org.mozilla.firefox"}) {
+            var screen = input(source);
+            screen.put("command", OutfitContract.command("character"));
+            var acceptedCharacter = CosplayPolicy.validateForTarget(screen, 100, CosplayPolicy.TARGET_SCREEN_CHARACTER);
+            check(acceptedCharacter.sourcePackage().equals(source));
+            rejects(() -> outfit(screen));
+            screen.put("sourcePackage", "com.private.payment");
+            rejects(() -> CosplayPolicy.validateForTarget(screen, 100, CosplayPolicy.TARGET_SCREEN_CHARACTER));
+        }
         // Even a valid linked TikTok invocation cannot cross the two confirmation routes.
         var legacy = input("com.zhiliaoapp.musically");
         legacy.put("command", CosplayContract.COMMAND);

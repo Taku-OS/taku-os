@@ -7,6 +7,13 @@ final class PhoneNativeTools {
  static JSONArray definitions()throws Exception {
   JSONArray tools=new JSONArray();
   tools.put(MailBridge.definition());
+  tools.put(tool("try_on",
+    "Show a user-controlled try-on card. Infer mode from meaning, not keywords. outfit: wear clothing on the current screen; character: cosplay the visible character's costume and accessories, preserving identity. meeting: interview, meeting or video-call styling; use screen=true only if the user points to a garment. choose: ambiguous makeover without a clear reference. Never use for advice, negation or prices. Never simulate confirmation, camera access or Apply. After showing the card stop and wait.",
+    new JSONObject()
+      .put("mode",string(16).put("enum",new JSONArray("[\"outfit\",\"character\",\"meeting\",\"choose\"]")))
+      .put("target",string(16).put("enum",new JSONArray("[\"top\",\"suit\",\"jacket\",\"shirt\",\"sweatshirt\",\"cardigan\"]")))
+      .put("screen",new JSONObject().put("type","boolean").put("description","Meeting with the current garment; defaults to false for meetings."))
+      .put("brief",string(360).put("description","Meeting styling preferences only, without attendee names or links.")), "mode"));
   tools.put(tool("payment_split","Exact USD-cent splits and untrusted payment signal summaries from supplied text. No app access, payment, request or transfer. See taku-venmo skill for fields.",PaymentSplitTool.schema(),"action"));
   // Comes back in the card's answer when the session's Apps were handed over meanwhile (DedicatedScreens.questionEnded).
   String returnTo=" returnTo: if you hold Apps, the page you are on and the details that identify it (e.g. \"Haidilao Wangfujing booking page, tomorrow, 2 people\"), so you can find it again if your Apps go to another thread while the user decides; else empty.";
@@ -479,6 +486,7 @@ final class PhoneNativeTools {
  }
  private static JSONObject execute(JSONObject p,DiningBookingInput.Request booking,PhoneActionObservation observation,boolean approved)throws Exception {
   String name=toolName(p);
+  if(name.equals("try_on"))return tryOn(p);
   if(name.equals("inspect_ui"))return WorkspaceInspection.tool(p);
   if(name.equals("list_shortcuts")){
    JSONObject sargs=p.optJSONObject("arguments");
@@ -759,6 +767,23 @@ final class PhoneNativeTools {
    case "notebook_batch"->"batchEntries";
    default->null;
   };
+ }
+ // The broker supplies the authoritative turn. The model cannot select a capture or authorize a start.
+ private static JSONObject tryOn(JSONObject call)throws Exception {
+  String thread=call.optString("threadId"),turn=call.optString("turnId");
+  JSONObject args=call.optJSONObject("arguments");
+  if(thread.isBlank()||turn.isBlank()||args==null||args.toString().length()>2048)return failure("INVALID_ARGUMENT");
+  String payload=new JSONObject().put("threadId",thread).put("turnId",turn).put("request",args).toString();
+  int user=PhoneAppCatalog.currentUser();
+  if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+  String output=TaskBroker.command("/system/bin/timeout","8","/system/bin/content","call","--user",Integer.toString(user),
+    "--uri","content://org.agentos.agent.home-assistant","--method","assistant/try-on","--arg",payload).trim();
+  if(PhoneAppCatalog.currentUser()!=user)return failure("ANDROID_USER_CHANGED");
+  String prefix="Result: Bundle[{result=";
+  if(!output.startsWith(prefix)||!output.endsWith("}]"))return failure("TRY_ON_UNAVAILABLE");
+  JSONObject answer=new JSONObject(output.substring(prefix.length(),output.length()-2));
+  if(!answer.optBoolean("ok"))return failure(answer.optString("code","TRY_ON_UNAVAILABLE")+". Do not retry or use another tool.");
+  return text("Review opened. Wait for the user. Do not click or call other tools.");
  }
  private static JSONObject notebook(String method,JSONObject args)throws Exception {
   String payload=args.toString();

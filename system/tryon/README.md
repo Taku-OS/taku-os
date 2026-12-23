@@ -18,7 +18,7 @@ Only a decoded cloud frame changes Preparing to Live. For screen outfits, Taku A
 
 A host failure uses the existing failed-state/error-card path after camera closure, never the user-stop path. `status.code` and `diagnostics.failureCode` preserve the fixed codes `system_island_timeout`, `system_island_unavailable`, `system_island_disconnected`, `system_island_binding_died`, `system_island_bind_failed`, `system_island_layout_failed`, `system_island_error`, `system_island_invalid_display`, `system_island_missing_surface`, `system_island_attach_failed`, and `system_island_connection_lost`. An unrecognized integration response becomes `preview_host_failed`; raw host text is never published. The error does not start or retry a model, and late failure/ready callbacks after close are ignored.
 
-After the character confirmation's Try on, a movable small window shows the actual front camera while the connection starts. Camera/Connecting labels remain until a returned frame is decoded; only then can it show Character/Live. The character result stays small until the user or API explicitly chooses full screen. Its toolbar sits outside the video; the video and empty grip area both support dragging. Position is clamped to the display safe area and retained across compact/fullscreen transitions. For a screen outfit requested through the main Agent, the first decoded frame opens a floating preview. Editor outfits and TikTok LIVE invitations retain their automatic full-screen reveal.
+Character and outfit reviews share one preview and the same system Preparing capsule.
 
 ## Build and offline tests
 
@@ -156,10 +156,8 @@ Open a photo in a gallery or another app that allows screen capture. Invoke Taku
 over that image and describe what you want by voice or text, for example “我想要换成这个衣服”
 or “试试这件外套”. Home starts finding garment candidates on the device as the
 composer opens. The main Agent interprets the request and calls the
-[local `try_on_outfit` tool](../../spec/tryon.md) with an optional garment type.
-Home resolves the reference from the submitted turn and matches the candidates.
-Without the native tool, older builds use the current `outfitReference.invocationId`
-from `assistant/get` to call `assistant/outfit-request`. Plain backgrounds and separated
+[built-in `taku_phone.try_on` tool](../../spec/tryon.md) with the mode and optional garment type.
+Home matches the broker turn and original frozen screen. Plain backgrounds and separated
 items work best. The selection is a rectangle and may include a layered shirt or
 nearby background. When there are several likely matches or no reliable match,
 tap a marked item or choose **Select manually**. Frame one item with the corners and
@@ -235,13 +233,10 @@ in memory. Only a new **Try on** tap starts another session. The original
 120-second window still applies. A normal stop discards the crop. Requesting
 another item or changing the crop requires a new screen invocation.
 
-## TikTok character handoff
+## Character handoff
 
-Open Taku Try-On and use **TikTok character requests** to enable the entry and allow
-camera preview after Try on. Both switches call the same `configureCosplay` gateway
-used by the Agent API. Defaults remain disabled and voice-only. Voice-only means no
-camera/cloud preview; it never manufactures a successful result. Selecting Lucy or
-XMax still uses the Character model settings above.
+The Agent uses the same screen confirmation protocol and source exclusions for costume references.
+The older voice settings below apply only to compatibility clients.
 
 Home (`org.agentos.agent`, ordinary app UID) owns the real system gesture, the
 current screen frame and recognition. Its existing Audio Engine dictation uses
@@ -266,7 +261,7 @@ and is compiled by both apps. The wire remains `taku.cosplay.voice.v1` at
 | `cosplayStatus` | Exact eight-field status: `schema`, `ok`, `enabled`, `ready`, `keyConfigured`, `permissionsReady`, `voiceOnly`, `userMessage`. No capture, microphone, or model work. |
 | `cosplayModelStatus` | Adds the saved Character provider/region/model label, requested outfit/accessory scope, and the authoritative `speechSettingsScope`/settings Activity. It does not invent a recognition language. |
 | `configureCosplay` | Bundle `schema`, optional booleans `enabled`/`voiceOnly`, and optional strings `provider`/`environment`. Uses the same Character configuration and encrypted stores as the native UI. No model work. |
-| `prepareCosplay` | Authenticated Home-only seven-field Bundle: `schema`, bounded JPEG `jpeg`, original `capturedAtElapsedMs`/`invokedAtElapsedMs`, fixed `command`, TikTok `sourcePackage`, and 32-lower-hex `requestId`. Returns exactly `schema`, `ok`, `ticket`, `expiresAtElapsedMs`, `userMessage`. |
+| `prepareCosplay` | Authenticated Home-only seven-field Bundle: `schema`, bounded JPEG `jpeg`, original `capturedAtElapsedMs`/`invokedAtElapsedMs`, fixed `command`, permitted `sourcePackage`, and 32-lower-hex `requestId`. Returns exactly `schema`, `ok`, `ticket`, `expiresAtElapsedMs`, `userMessage`. |
 | `cancelCosplay` | Authenticated Home-only `schema` and pending `ticket`; wipes an unclaimed frame. |
 | `reportCosplayVoice` | Returns an explicit unavailable response. This app does not store recognition metrics. |
 

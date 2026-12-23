@@ -45,7 +45,7 @@ public final class LegacyCosplayGateway {
                 CosplayRequestStore.discard(extras.getString("ticket"));return response(true,"Pending character preview cancelled.");
             }
             return prepare(context,extras);
-        }catch(RuntimeException|OutOfMemoryError invalid){return response(false,"Character preview is unavailable. Return to TikTok and ask again.");}
+        }catch(RuntimeException|OutOfMemoryError invalid){return response(false,"Character preview is unavailable. Return to the image and ask again.");}
         finally{Binder.restoreCallingIdentity(identity);}
     }
     private static android.content.SharedPreferences prefs(Context context){return context.getSharedPreferences("cosplay-settings",Context.MODE_PRIVATE);}
@@ -98,7 +98,7 @@ public final class LegacyCosplayGateway {
             if(!ready(context)||voiceOnly(context))return response(false,"Character preview is not ready.");
             CosplayRequestStore.Prepared prepared=CosplayRequestStore.prepare(request,now);
             return envelope(LegacyWire.prepared(prepared.ticket(),prepared.expiresAtElapsedMs(),"Character preview is ready to open."));
-        }catch(IllegalArgumentException|IllegalStateException invalid){return response(false,"This character request expired or was already used. Ask again from TikTok.");}
+        }catch(IllegalArgumentException|IllegalStateException invalid){return response(false,"This character request expired or was already used. Ask again from the current image.");}
         finally{if(owned!=null)Arrays.fill(owned,(byte)0);}
     }
     static boolean validJpeg(byte[] bytes){

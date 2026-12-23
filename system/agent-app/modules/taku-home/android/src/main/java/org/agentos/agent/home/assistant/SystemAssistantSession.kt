@@ -104,7 +104,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
           else invocationId
       }
       AssistantSession.get(ctx).beginCharacterInvocation(characterInvocation, route != SystemAssistantEntry.Route.NavHold,
-        invocationId, route.navGesture, invokedAt)
+        invocationId, invokedAt)
       val capturedAt = SystemClock.elapsedRealtime()
       val autoScreenshot = SystemAssistantEntry.autoScreenshot(args)
       // Named before the UI can open: a message sent before this invocation's capture reaches the
@@ -238,8 +238,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
     val opened = uiStarted
     val invoked = invokedAt
     val captured = capturedAt
-    // TikTok's character capture remains independent of the gateway. Other apps must
-    // pass its sensitive-foreground and system screenshot checks before retaining a JPEG.
+    // No app bypasses the system capture and sensitive-foreground checks.
     val tryOnId = characterInvocation
     val source = CharacterTryOnPolicy.source(foreground)
     val session = tryOnId?.let { AssistantSession.get(ctx) }
@@ -251,8 +250,6 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
         if (!CHARACTER_MAIN.post { session.finishCharacterCapture(tryOnId, source, invoked, captured, jpeg) }) jpeg?.fill(0)
       }
     }
-    val legacyCapture = source != null && CharacterTryOnPolicy.isTikTokSource(source)
-    if (legacyCapture) finishTryOn(true)
     request = null
     shown = false
     handoffInFlight = opened
@@ -298,7 +295,7 @@ class SystemAssistantSession(private val ctx: Context) : VoiceInteractionSession
           }
         }
       } finally {
-        if (!legacyCapture) finishTryOn(authorized)
+        finishTryOn(authorized)
         file?.delete()
         main.post {
           if (version == generation) {

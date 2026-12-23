@@ -19,8 +19,10 @@ final class ScreenOutfitReference {
     private final Uri handle = Uri.fromParts(SCHEME, UUID.randomUUID().toString(), null);
     private final long expires;
     private final byte[] image;
+    private final String mode;
 
-    private ScreenOutfitReference(byte[] image, long expires) {
+    private ScreenOutfitReference(byte[] image, long expires, String mode) {
+        this.mode = mode;
         this.image = image.clone();
         this.expires = expires;
     }
@@ -28,9 +30,9 @@ final class ScreenOutfitReference {
     static boolean isScreen(Uri uri) { return SCHEME.equals(uri.getScheme()); }
 
     // Serialized with all other admissions under TryOnController.class.
-    static synchronized Uri hold(byte[] jpeg, long expires) {
+    static synchronized Uri hold(byte[] jpeg, long expires, String mode) {
         if (current != null) discard(current.handle);
-        ScreenOutfitReference next = new ScreenOutfitReference(jpeg, expires);
+        ScreenOutfitReference next = new ScreenOutfitReference(jpeg, expires, mode);
         current = next;
         new Handler(Looper.getMainLooper()).postDelayed(() -> discard(next.handle),
                 Math.max(0, expires - SystemClock.elapsedRealtime()));
@@ -45,7 +47,7 @@ final class ScreenOutfitReference {
     }
 
     // Only the app-private review activity can take ownership. A review never extends the deadline.
-    record Selection(byte[] jpeg, long expires) { }
+    record Selection(byte[] jpeg, long expires, String mode) { }
 
     static synchronized Selection takeForReview(Uri handle) {
         if (current == null || !current.handle.equals(handle)) return null;
@@ -53,7 +55,7 @@ final class ScreenOutfitReference {
             discard(handle);
             return null;
         }
-        Selection selected = new Selection(current.image, current.expires);
+        Selection selected = new Selection(current.image, current.expires, current.mode);
         current = null;
         return selected;
     }

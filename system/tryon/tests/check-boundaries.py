@@ -46,7 +46,17 @@ for source in (root/'app/src').rglob('*.java'):
 activity=(root/'app/src/org/taku/tryon/realtime/TryOnActivity.java').read_text()
 assert 'this instanceof TryOnRetryActivity && "retry".equals' in activity
 assert 'DictationSettingsActivity' not in activity or 'SPEECH_SETTINGS_ACTIVITY' in activity
-assert 'saveVoiceSetting("enabled"' in activity and 'saveVoiceSetting("voiceOnly"' in activity
+assert 'saveVoiceSetting(' not in activity and 'TikTok character requests' not in activity
+home=root.parent/'agent-app/modules/taku-home'
+assistant=home/'android/src/main/java/org/agentos/agent/home/assistant'
+assert not (home/'scripts/register-outfit-tool.py').exists()
+for name in ('AssistantSession','CharacterTryOnPolicy','SystemAssistantSession','ThreadProjection'):
+    source=(assistant/(name+'.kt')).read_text()
+    for legacy in ('openCharacterConfirmation','isPointingCommand','matchesCommand','isTikTokSource','MEETING_LOOK_UNAVAILABLE'):
+        assert legacy not in source, (name, legacy)
+broker=(root.parent/'assistant/broker/org/agentos/lab/PhoneNativeTools.java').read_text()
+assert broker.count('tool("try_on",')==1 and 'assistant/try-on' in broker
+
 gateway=(root/'app/src/org/taku/tryon/realtime/LegacyCosplayGateway.java').read_text()
 assert 'putString("speechLanguage"' not in gateway
 assert any(q.get(ns+'name')=='org.agentos.shopping' for q in manifest.findall('./queries/package'))

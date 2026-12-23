@@ -338,63 +338,15 @@ taku_call "$A" gesture/event '{"action":"prepare","id":"my-gesture-001","source"
 taku_call "$A" gesture/activate '{"id":"my-gesture-001"}'
 ```
 
-### Current screen outfit
+### Unified try-on
 
-Interpret the intent of the user's spoken or typed message. When they want to see themselves wearing clothing on the current screen, open the Outfit confirmation in this turn. No fixed command or keyword is required. This applies to gallery photos, shopping pages, chat images and video, including TikTok. Keep the source app open. Do not just describe the look, route clothing to `assistant/character-request`, or start a LIVE observer. Reserve the character flow for an explicit request to become a character. Respect negations and distinguish an actual preview request from a question about price, sizing or how the feature works.
+Use the built-in `taku_phone.try_on` once for a request to see a look on the user. Infer the mode from voice or text and screen context in any language. Visible garment → outfit. Visible character or cosplay → character (clothes and accessories, retain identity). Interview, meeting or call styling → meeting, with screen=true only when pointing at this garment. Ambiguous makeover without a clear object → choose. Never for negations, shopping questions or advice alone. Do not use other routes. Only the user can tap Try on or apply a look to a call. End the turn after the review opens.
 
-For a request to wear clothing visible on screen, including “帮我换装我想试穿这个衣服”, call `taku_outfit.try_on_outfit` once in this turn. Use no arguments for a sweater or an unspecified top. Supply only the optional `target` for a specific garment type. Home checks the current frozen image and the Outfit service. No message attachment, ID lookup or shell command is needed. Leave the crop for the user and never tap **Try on**. If the tool reports no screen, ask the user to invoke Taku on the clothing again. Do not retry a missing reference through another route.
+Examples express meaning, not required phrases. “帮我换装我想试穿这个衣服” and “How would that suit look on me?” mean outfit. “想变成视频里的骑士” means character. “穿这件去面试” means meeting with screen=true and optional target. “Dress me for a client call” means meeting with a brief, no screen. “帮我换个造型” without a target means choose. A jacket alone never implies a meeting.
 
-Use `prepare_meeting_look` only when the user explicitly wants styling for an interview, Zoom or a video meeting. A photo, a suit or a request to change clothes alone gives no meeting intent. If that tool was called by mistake for a visible garment and returns `MEETING_LOOK_UNAVAILABLE`, continue immediately with `try_on_outfit` in the same turn. The failure concerns only the meeting tool. Do not claim that screen try-on is unavailable or ask for another picture on that basis. For an actual meeting request, keep the meeting intent and report any meeting-specific limitation.
+Supply mode and optionally a garment target (top, shirt, suit, jacket, cardigan, sweatshirt) for clothing. Never supply pixels, URLs, IDs, account names, credentials, confirmation flags or a previous screen. Home uses the original permitted frozen image from the submitted system invocation. For NO_FRESH_REFERENCE ask for another invocation on a permitted image. Do not retry, register external tools or simulate actions.
 
-For a submitted screen request, Home checks `content call --uri content://org.taku.tryon.api --method outfitStatus` independently after the native meeting tool reports `MEETING_LOOK_UNAVAILABLE`. While the same reference is unclaimed, `assistant/get` can include `outfitReference.readiness` (`checking`, `ready`, `setup_required` or `unavailable`). The check does not consume the image, authorize a card or start a camera. Requesting the card checks availability again. Use the compatibility steps below for a visible garment if the native outfit tool is missing.
-
-For diagnostics, `content call --uri content://org.agentos.agent.home-assistant --method assistant/outfit-mcp --arg '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'` lists the native tool. Only the active tool call in the submitted turn can request a card. A mismatched turn or missing screen returns an MCP tool error. Unknown fields or targets return `-32602`.
-
-Use the following compatibility instructions only when the native tool is not installed.
-
-1. Call `assistant/get` first and inspect the complete JSON without shell filters. A greedy pattern can drop `outfitReference` while keeping `outfitTryOn:null`. That null only means no card is open. If a card exists, check its `requestId`, `phase` and `message` instead of opening another. Otherwise use `outfitReference.invocationId` from this invocation. The frozen screen belongs to the open input and then its submitted turn. Its metadata includes `sourcePackage` and `input`. A null `expiresAtElapsedMs` means the reference lasts for this input or turn, even after two minutes. Closing the keyboard after submission does not end the turn. A missing message attachment does not invalidate `outfitReference`.
-2. Call `assistant/outfit-request` once with that exact ID while the turn is active. Infer `target` from what the user wants to wear. Omit it for an unspecified top. Do not guess a type or ask the user to repeat a command in a prescribed form.
-3. A success returns `phase:"confirming"`, `requestId`, `sourcePackage` and `message`. Leave the card for the user to review. End your reply without waiting for a tap. Never tap **Try on** for the user, including via UI automation, or bypass the card with a direct start command.
-
-| Examples of user intent | Optional `target` |
-|---|---|
-| 我想要换成这个衣服 · 帮我看看这件穿我身上怎么样 · put me in that outfit | omit (defaults to `top`) |
-| 试试这件外套 · 我想穿她的夹克 | `jacket` |
-| 帮我试穿这件西装 · show me in his blazer | `suit` |
-| 衬衫 · T-shirt | `shirt` |
-| 开衫 | `cardigan` |
-| 卫衣 | `sweatshirt` |
-
-```sh
-taku_call "$A" assistant/get
-# Example for “试试这件外套”. Substitute only the ID from the preceding read.
-taku_call "$A" assistant/outfit-request '{"invocationId":"ID_FROM_THIS_INVOCATION","target":"jacket"}'
-```
-
-Only `invocationId` and the optional supported `target` are accepted. Other fields or unknown types return `INVALID_ARGUMENT`. An unclaimed reference expires on completion, cancellation, replacement or timeout. If missing, changed, expired or blocked, ask the user to reopen the image and invoke Taku with assistant screenshots allowed. Never substitute a later screenshot, an attachment, a different invocation or a fabricated ID. To cancel an open card at the user's request, use `taku_call "$A" assistant/outfit-cancel '{"requestId":"ID_FROM_THIS_CARD"}'`.
-
-Read `assistant/get.outfitTryOn.target` and wait for `selectionSource`. Home looks for a matching top locally in the frozen image. With `automatic` the card shows one crop for review. With `required` there was no reliable unique match. If `candidates` lists multiple matching rectangles, the user can tap one outlined garment. They can also drag the corners to frame a top and tap **Use crop**, or cancel. Each candidate has `left`, `top`, `right` and `bottom` in the same coordinates as `selection`. Only use those coordinates with `assistant/outfit-select` when the user identifies a specific choice. The displayed rectangle is only a starting area. Never choose an arbitrary garment. A user-adjusted selection reports `manual`. The user can use **Adjust crop** before tapping **Try on** or **Not now**. Never click on their behalf. `assistant/outfit-confirm` returns `USER_CONFIRMATION_REQUIRED`. A cancelled, stale or expired card cannot start a preview. `BUSY` means to leave the current operation alone. `NO_FRESH_REFERENCE` needs another invocation, `STALE_REQUEST` means the request changed, and `OUTFIT_UNAVAILABLE` includes a readiness message.
-
-The editable crop is in `assistant/get.outfitTryOn.selection` after the card image loads. `width` and `height` are the encoded image dimensions, which can differ from display pixels. On an explicit request to adjust the box, use `assistant/outfit-select` with the current `requestId` and integer `left`, `top`, `right`, `bottom` in those pixels (right and bottom exclusive). Keep at least 128 pixels on each axis and stay within the image or the call returns `INVALID_ARGUMENT`. The user can review and change the selection on the same card. This operation cannot start a preview.
-
-After confirmation, Try-On can request permissions or guide model setup. The selected image and front-camera video are used for a possibly billable cloud preview of up to 60 seconds. Read `content://org.taku.tryon.api` via `status` or `diagnostics`. On supported devices, Taku Agent shows **Preparing…** in the system island using `ai-working`. **Minimize** folds the waiting card. **Stop try-on** ends the attempt.
-
-Only a decoded result frame proves the preview is live. Its first result opens a movable floating window that stays in `preview` until the user chooses another presentation. Full screen is optional. Try-On shows a **Live** countdown when the user minimizes the running preview. Use `minimize`, `expand`, `fullscreen` or `stop` for an existing preview. For a screen outfit, `retry` returns `confirmation_required`. If interrupted, the user can choose **Review item** and tap **Try on** again within the original confirmation window. Do not import the image into the user's editor draft, call start again, or retry automatically.
-
-### TikTok character try-on
-
-Use the native character confirmation for requests such as “Change me to this character”, “Turn me into this character”, or “帮我换成这个角色”. Clothing-only requests use [Current screen outfit](#current-screen-outfit). The user can invoke Taku by holding the bottom navigation handle on the video, waiting for the listening cue, speaking, and releasing, or by double-tapping on the video and sending the request from the opened input.
-
-Read `assistant/get` first. Use `assistant/character-request` only when `characterReference` is present and its `sourcePackage` is TikTok (`com.zhiliaoapp.musically` or `com.ss.android.ugc.trill`). This reference comes from the real system invocation on the user's screen. If the reference is absent or the request returns `NO_FRESH_REFERENCE`, ask the user to invoke Taku again from the video. A screenshot attachment or a synthetic gesture cannot supply this reference.
-
-```sh
-taku_call "$A" assistant/get
-taku_call "$A" assistant/character-request '{}'
-```
-
-Send an empty JSON object unless a short label is useful. The only supported field is `label`, an optional string of up to 60 characters (the displayed label is limited to 48). A successful request returns `phase:"confirming"`, `requestId`, `sourcePackage`, `label` and `message`. On that response, stop and wait for the user to tap **Try on** or **Not now** on the card. The request itself only opens the confirmation. It does not open the camera or start a model session. If the call returns `BUSY`, leave the existing confirmation in place. On `CHARACTER_UNAVAILABLE`, explain the returned reason.
-
-`assistant/get.characterReference` exposes only the source, input mode and expiry. `characterTryOn` exposes `requestId`, `phase`, `label` and `message`. Only the user's **Try on** selection hands the reference to Taku Try-On, which can open the front camera and start a billable model session. Direct `assistant/character-confirm` calls return `USER_CONFIRMATION_REQUIRED`, and the Island command also requires the user to confirm through the card. A trusted Taku caller, system, root or ADB shell can call `assistant/character-cancel` with the current 32-character lowercase hexadecimal `requestId`. A cancel for a replaced request returns `STALE_REQUEST`. An expired reference cannot start a preview.
+Leave the thumbnail or crop for the user. A single garment can be preselected; multiple or uncertain items need tapping or cropping. No camera or paid work before the user's Try on. Preparing uses the system working dots. The first result stays in a floating preview. A meeting remains private until the user explicitly applies it.
 
 ### Open-access boundary and request behavior
 
