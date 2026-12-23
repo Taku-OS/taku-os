@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="voice_hold_cancel">取消</string>
+    <string name="voice_hold_keep_talking">继续说</string>
+    <string name="voice_hold_starting_mic">正在启动麦克风…</string>
+    <string name="voice_hold_speak_now">请说话</string>
+</resources>
