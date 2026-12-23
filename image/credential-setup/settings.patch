@@ -224,7 +224,7 @@ diff --git a/src/com/android/settings/password/ChooseLockPattern.java b/src/com/
 diff --git a/src/com/android/settings/password/ChooseLockPatternSize.java b/src/com/android/settings/password/ChooseLockPatternSize.java
 --- a/src/com/android/settings/password/ChooseLockPatternSize.java
 +++ b/src/com/android/settings/password/ChooseLockPatternSize.java
-@@ -69,6 +69,8 @@
+@@ -71,6 +71,8 @@
      }
  
      public static class ChooseLockPatternSizeFragment extends SettingsPreferenceFragment {
@@ -233,7 +233,7 @@ diff --git a/src/com/android/settings/password/ChooseLockPatternSize.java b/src/
          @Override
          public void onCreate(Bundle savedInstanceState) {
              super.onCreate(savedInstanceState);
-@@ -144,6 +146,20 @@
+@@ -146,6 +148,20 @@
                  // PreferenceFragment.
                  setDivider(null);
              }

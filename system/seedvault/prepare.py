@@ -17,10 +17,10 @@ SKY = HERE.parent / 'setup-wizard/res/drawable-nodpi/setup_sky.png'
 JAVA = Path('app/src/main/java')
 PACKAGE = JAVA / 'com/stevesoltys/seedvault'
 RES = Path('app/src/main/res')
-REVISION = 'f47750d208dc69bdd65744e49ceb287b43aa5c00'
+REVISION = 'cd6ab3fa1631d8c230b16a66239faca1e370b27e'
 # Covers the source archive, including the upstream Gradle and test signing inputs.
 # Exclude build/ even for the Soong-only generated proto in the upstream tree.
-SOURCE_DIGEST = '863844effb052e9b93d6051a01883dea14227111717226f002d8a7c81670a87d'
+SOURCE_DIGEST = 'e277bb94da3df4e8308f3ba85adf50f757ef9cb3bb67213f22e27c1d52a3fd4a'
 IGNORE = {'.git', '.gradle', '.kotlin', '.idea', 'build', 'out', '.cxx', '.DS_Store',
           '__pycache__', 'local.properties', 'keystore.properties'}
 

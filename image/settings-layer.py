@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = PROFILE.get('repository', 'packages/apps/Settings')
-REVISION = PROFILE.get('revision', 'b9b9d68135714d9a84741620e9386e1d43931139')
+REVISION = PROFILE.get('revision', '3e01adbaf64049d4a67ee492739eed8257da0565')
 MODULE = PROFILE.get('module', 'settings')
 # Each wrapper supplies a closed allow-list. Neither CLI accepts arbitrary patch profiles.
 LAYER = PROFILE['layer']

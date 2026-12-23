@@ -53,7 +53,7 @@ results separately.
 ## Prepare a fresh standalone test project
 
 Use Python 3.9+, Git and a local, unmodified source tree from
-[LineageOS Seedvault f47750d](https://github.com/LineageOS/android_packages_apps_Seedvault/tree/f47750d208dc69bdd65744e49ceb287b43aa5c00).
+[LineageOS Seedvault cd6ab3f](https://github.com/LineageOS/android_packages_apps_Seedvault/tree/cd6ab3fa1631d8c230b16a66239faca1e370b27e).
 Set `SOURCE` to the extracted directory containing `settings.gradle.kts`.
 Set `OUT` to a new absolute path outside the inputs. Run from the Taku repo root.
 
@@ -70,7 +70,7 @@ Preparation is offline. The script skips local configuration and build caches,
 checks a digest of the upstream files, then applies `seedvault.patch` to a
 temporary copy. It adds `src/`, `res/`, the Android design system (including
 glass and generated resources), and the wizard sky drawable. It pins the version
-suffix to `-f47750d-taku` so an archive works without Git history. Existing
+suffix to `-cd6ab3f-taku` so an archive works without Git history. Existing
 destinations, unexpected source changes and file collisions stop preparation.
 Use a fresh output directory for each revision. The upstream manifest and
 permission XMLs stay unchanged.

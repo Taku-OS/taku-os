@@ -545,7 +545,7 @@ diff --git a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnr
 diff --git a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFindSensor.java b/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFindSensor.java
 --- a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFindSensor.java
 +++ b/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFindSensor.java
-@@ -48,6 +48,7 @@
+@@ -51,6 +51,7 @@
          }
          BiometricUtils.copyMultiBiometricExtras(getIntent(), intent);
          SetupWizardUtils.copySetupExtras(getIntent(), intent);

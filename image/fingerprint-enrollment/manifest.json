@@ -1,8 +1,8 @@
 {
   "schema": "taku.fingerprint-enrollment/1",
   "repository": "packages/apps/Settings",
-  "revision": "b9b9d68135714d9a84741620e9386e1d43931139",
-  "patchSha256": "597053a5ea199935d101e84babc563d3914cc75653e198507703c3fc495902b0",
+  "revision": "3e01adbaf64049d4a67ee492739eed8257da0565",
+  "patchSha256": "51c01808925cfb2b1615cf92ecccb41a933e1116618963e7d30842552d610d8a",
   "files": [
     {
       "path": "src/com/android/settings/biometrics/BiometricEnrollActivity.java",
@@ -41,8 +41,8 @@
     },
     {
       "path": "src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFindSensor.java",
-      "beforeSha256": "67d2389fde5cecfd18fea2d8e2b503ff49340b0008bd43596365acbbb5e19f46",
-      "afterSha256": "ed2c2f37e87c498c1dbf1e3e11fd47f56d49c32287239a3e0be712dbc8a4a5ad"
+      "beforeSha256": "6897cad5e0f218f7b15c335d2eeea3578d77d94b58bcedaa4460901f65bd4cc7",
+      "afterSha256": "c197ff8440de908b3b998f3db07c75f1fa2b9cb59fd7d86f0f06ead991eee0e7"
     },
     {
       "path": "src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFinish.java",

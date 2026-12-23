@@ -11,7 +11,7 @@ adapter = runpy.run_path(str(Path(__file__).with_name('settings-layer.py')), ini
         'layer': 'emergency-dialer',
         'module': 'telephony',
         'repository': 'packages/services/Telephony',
-        'revision': '2d0e6fb0059b8c1cab748f6f04453c9955a14fe3',
+        'revision': 'ba9e999ccc7b9d710ec8e887d201688e99521684',
         'hook': re.compile(r'src/com/android/phone/EmergencyDialer\.java'),
         'addition': re.compile(re.escape(SOURCE)),
         'required': {SOURCE},
