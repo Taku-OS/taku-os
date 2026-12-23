@@ -115,9 +115,14 @@ object SkydivePrompts {
             "@taku home panel TITLE first, @taku home panel TITLE last, @taku home panel TITLE before OTHER = reorder the panels\n" +
             "Send one @taku home at a time and read the note in the next frame before the next one\n" +
             "@taku panel create --placement=feed REQUEST for a Feed 卡片 (default), or @taku panel create --placement=page REQUEST for a panel/页面. Never include private screen data.\n" +
-            "@taku panel edit REQUEST = change the selected card. Inputs work immediately and presses queue while logic attaches. An accepted request is pending. Report unmet needs, consent or failure honestly. Never claim success on submission.\n" +
-            "@taku panel place feed or @taku panel place page = move the current card\n" +
-            "@taku panel remove = hide the current card only when the owner explicitly asks to delete this card. Never infer deletion from close.\n" +
+            "Every command below is about a card the user made. When you can tell which one they mean, name it right after the verb with --card=\"TITLE\", " +
+            "for example @taku panel edit --card=\"天气\" 把字放大, or @taku panel remove --card=\"天气\". A distinctive part of the title is enough, and the card " +
+            "does not have to be on screen or selected. Without --card it is the card in view or the one the user holds. If the note says that " +
+            "it is not clear or that no card has that title, it lists the titles: use the one that fits, and only ask the user when none or several do. " +
+            "Never create a card when a change was asked for\n" +
+            "@taku panel edit REQUEST = change that card. Inputs work immediately and presses queue while logic attaches. An accepted request is pending. Report unmet needs, consent or failure honestly. Never claim success on submission.\n" +
+            "@taku panel place feed or @taku panel place page = move that card\n" +
+            "@taku panel remove = hide that card, only when the owner explicitly asks to delete it. Never infer deletion from close.\n" +
             "@taku panel action ID = invoke a declared action by exact ID on explicit user request. Never tap or type inside the card yourself.\n" +
             "@taku panel undo = go back one change\n" +
             "@taku panel done = when the user says it is finished or asks to finish: attach the logic now\n" +

@@ -35,6 +35,10 @@ data class LiveStatus(
   val retry: Boolean = false,
   /** The card is there and its operations do nothing until a retry. */
   val unattached: Boolean = false,
+  /** The conversation the card asked for is being opened. */
+  val opening: Boolean = false,
+  /** Why it was not opened, until the next time. */
+  val notOpened: String? = null,
 )
 
 /**

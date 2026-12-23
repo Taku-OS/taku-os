@@ -22,7 +22,11 @@ import org.agentos.agent.home.ui.cards.CardStatus
 import org.agentos.agent.home.ui.cards.rememberCardWords
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -137,6 +141,10 @@ private const val ASIDE = 10_000
 
 /** How long after a finger was lifted a page may still open something for it, once. */
 private const val PRESS_MS = 2_000L
+/** A page's stored values are written at most this often, and at once when it goes. */
+private const val SAVE_MS = 1_000L
+/** The consent sheet for everything a card waits for. No source has this name. */
+private const val ALL = "*"
 /** Sources a plain page can have open at one time. The oldest gives way. */
 private const val SOURCES = 8
 
@@ -274,7 +282,21 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   private val frame = android.widget.FrameLayout(context)
   private val regions = WebCardRegions(frame,controller,card,canvas,ink)
   private var provenance by mutableStateOf("")
-  private var consent by mutableStateOf<String?>(null)
+  private var sheet by mutableStateOf<String?>(null)
+  /** Which consent sheet is open: [ALL] for everything the card waits for, "" for the list, else one source. One card has one at a time. */
+  private var consent: String?
+    get() = sheet
+    set(value) {
+      val shaping = controller.shaping
+      if (value != null && shaping.consenting.let { it != null && it != card.id }) return
+      if (value != null) shaping.consenting = card.id else if (shaping.consenting == card.id) shaping.consenting = null
+      sheet = value
+    }
+  /** What the card has asked for and may not read, by name: its request, with the provider. */
+  private var waiting by mutableStateOf<Map<String,JSONObject>>(emptyMap())
+  /** What of [waiting] "allow all" could not allow, with why. */
+  private var refused by mutableStateOf<Map<String,JSONObject>>(emptyMap())
+  private var granting by mutableStateOf(false)
   private var endpoint: Messenger? = null
   private var incoming: Messenger? = null
   private var bound = false
@@ -286,6 +308,8 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   private val labels = linkedMapOf<String,String>()
   private val grants = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
     override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
+      // The sheet restarts the card itself, once, after the last of its grants.
+      if (granting) return
       val source = uri?.lastPathSegment
       if (isAttachedToWindow && sources.keys().asSequence().any { sources.getJSONObject(it).optString("source") == source }) {
         // Tear down the JS context, including values from one-shot reads and any buffered samples.
@@ -349,8 +373,12 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   /** What only a plain page says. True when it was one of these. */
   internal fun page(message: JSONObject): Boolean {
     when (message.getString("event")) {
-      "store" -> writes.launch {
-        runCatching { store.state(card.id,revision,message.getJSONObject("values")) }.onFailure { post { if (visible) fail("内容未保存") } }
+      "store" -> {
+        val values = message.getJSONObject("values")
+        values.keys().forEach { unsaved.put(it,values.get(it)) }
+        removeCallbacks(save)
+        val wait = savedAt + SAVE_MS - SystemClock.elapsedRealtime()
+        if (savedAt == 0L || wait <= 0) save.run() else postDelayed(save,wait)
       }
       "watch" -> {
         // host.js asks for no other, but what it runs on is the page's to change.
@@ -374,7 +402,8 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
         else CoroutineScope(Dispatchers.IO).launch {
           runCatching { store.effect(card.id,revision,message.getString("kind"),message.getString("what")) }.onFailure { refused -> post {
             if ((refused as? org.agentos.agent.home.feed.FeedException)?.code == "NEEDS_CONSENT") consent = WebCards.APPS
-            else status("failed",refused.message ?: "操作未执行")
+            // The status capsule says what became of a question.
+            else if (message.getString("kind") != "ask") status("failed",refused.message ?: "操作未执行")
           } }
         }
       }
@@ -382,6 +411,18 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
       else -> return false
     }
     return true
+  }
+
+  /** What the page has stored and Home has not. A page may store on every tick, and each write is a row in the event log. */
+  private var unsaved = JSONObject()
+  private var savedAt = 0L
+  private val save = Runnable {
+    val values = unsaved
+    unsaved = JSONObject()
+    savedAt = SystemClock.elapsedRealtime()
+    writes.launch {
+      runCatching { store.state(card.id,revision,values) }.onFailure { post { if (visible) fail("内容未保存") } }
+    }
   }
 
   internal val following = HashMap<String,Job>()
@@ -394,7 +435,7 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   private fun forget(name: String) {
     following.remove(name)?.cancel()
     sources.remove(name)
-    awaiting.remove(name)
+    waiting = waiting - name
     labels.remove(name)
     ledger.remove(name)
     if (connection != null) sourceStatus()
@@ -406,7 +447,7 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
     connection = store.mount(card.id,revision) { event ->
       post {
         if (visible && connection != null) when (event.optString("event")) {
-          "consent" -> consent = if (sources.length()==1) sources.keys().next() else ""
+          "consent" -> consent = if (waiting.isNotEmpty()) ALL else if (sources.length()==1) sources.keys().next() else ""
           "drain" -> drain()
           "reschedule" -> if (attached) schedule()
           "refreshRegions" -> { regions.clear(); send(MESSAGE,event) }
@@ -501,34 +542,37 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
       TakuButton(action.getString("label")+" · "+(blocked[key] ?: target), {
         scope.launch {
           runCatching { withContext(Dispatchers.IO) { store.action(card.id,JSONObject().put("actionId",key),revision) } }
-            .onFailure { fail("操作未执行，请检查目标应用或权限") }
+            .onFailure { if (action.getString("capability") != "assistant") fail("操作未执行，请检查目标应用或权限") }
         }
       },Modifier.fillMaxWidth().padding(vertical=TakuSpacing.xs),ButtonStyle.Primary,enabled=key !in blocked)
     }
-    if (provenance.isNotEmpty() && sources.length() > 0) {
+    if (waiting.isNotEmpty()) Waiting()
+    else if (provenance.isNotEmpty() && sources.length() > 0) {
       BasicText(provenance,style=TakuTheme.type.bodySm.copy(color=TakuTheme.colors.textTertiary),
         maxLines=if (tile) 1 else Int.MAX_VALUE,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         modifier=Modifier.fillMaxWidth().then(if (tile) Modifier.height(CardSize.SOURCE_LINE.dp) else Modifier)
           .clickable { controller.shaping.manageSources(card.id) }.padding(vertical=if (tile) TakuSpacing.xs else TakuSpacing.md))
     }
     val key = consent ?: return
-    val close = { consent = null }
+    val close = { consent = null; refused = emptyMap() }
     Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
       LocalView.current.filterTouchesWhenObscured = true
       TakuDialog(onDismiss=close,appear=1f) {
-        if (key.isEmpty()) {
+        if (key == ALL) Everything(close)
+        else if (key.isEmpty()) {
           BasicText("卡片数据来源",style=TakuTheme.type.headingLg)
           for (alias in sources.keys()) {
             val id = sources.getJSONObject(alias).getString("source")
-            TakuButton(store.source(id).getString("title"),{ consent = alias },Modifier.fillMaxWidth())
+            TakuButton(title(id)+if (granted(alias)) " · 已允许" else " · 未允许",{ consent = alias },Modifier.fillMaxWidth())
           }
         } else {
           val need = sources.optJSONObject(key) ?: JSONObject().put("source",key)
           val id = need.getString("source")
           val args = need.optJSONObject("args")
-          val spec = store.source(id)
+          // The page may let go of a source while its sheet is open.
+          val spec = runCatching { store.source(id) }.getOrNull() ?: return@TakuDialog
           val title = spec.getString("title")
-          val granted = ledger.optJSONObject(key)?.optString("status") !in listOf("denied","needsConsent",null)
+          val granted = granted(key)
           val notice = spec.getString("disclosure") +
             if (spec.optBoolean("scoped")) "\n" + (args ?: JSONObject()) else ""
           BasicText(if (granted) "管理授权 · $title" else "允许所有卡片读取$title？",style=TakuTheme.type.headingLg)
@@ -546,9 +590,70 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
     }
   }
 
+  private fun granted(name: String) = ledger.optJSONObject(name)?.optString("status") !in listOf("denied","needsConsent",null)
+  private fun title(source: String) = runCatching { store.source(source).getString("title") }.getOrDefault(source)
+
+  /** In place of the source line, in the language of the status capsule: what the card waits for, one tap from the sheet. */
+  @Composable
+  private fun Waiting() {
+    val colors = TakuTheme.colors
+    Box(Modifier.fillMaxWidth().then(if (tile) Modifier.height(CardSize.SOURCE_LINE.dp) else Modifier.padding(vertical=TakuSpacing.sm))
+      .clickable { controller.shaping.manageSources(card.id) },contentAlignment=Alignment.CenterStart) {
+      BasicText("允许读取 ${waiting.size} 项数据",style=TakuTheme.type.bodySmMedium.copy(color=colors.islandTextStrong),maxLines=1,
+        overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        modifier=Modifier.background(colors.islandSolid,androidx.compose.foundation.shape.CircleShape)
+          .padding(horizontal=TakuSpacing.md,vertical=if (tile) 2.dp else TakuSpacing.sm))
+    }
+  }
+
+  /** Everything the card waits for, allowed with one press. Closing it decides nothing. */
+  @Composable
+  private fun ColumnScope.Everything(close: () -> Unit) {
+    val asked = refused.ifEmpty { waiting }
+    BasicText(if (refused.isEmpty()) "这张卡片需要读取 ${asked.size} 项数据" else "有 ${asked.size} 项没有允许成功",style=TakuTheme.type.headingLg)
+    Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(TakuSpacing.md)) {
+      for (need in asked.values) Column {
+        val id = need.getString("source")
+        val spec = runCatching { store.source(id) }.getOrNull()
+        BasicText(title(id)+" · "+need.optString("provider"),style=TakuTheme.type.bodyLg)
+        val scope = if (spec?.optBoolean("scoped") == true) "\n"+(need.optJSONObject("args") ?: JSONObject()) else ""
+        BasicText(need.optString("reason").ifEmpty { spec?.optString("disclosure").orEmpty()+scope },
+          style=TakuTheme.type.bodySm.copy(color=TakuTheme.colors.textSecondary))
+      }
+    }
+    BasicText("所有卡片共用这些授权，可随时撤销。",style=TakuTheme.type.bodySm.copy(color=TakuTheme.colors.textTertiary))
+    TakuButton(if (granting) "正在允许…" else if (refused.isEmpty()) "全部允许" else "重试",{ allow(asked) },Modifier.fillMaxWidth(),ButtonStyle.Primary,enabled=!granting && asked.isNotEmpty())
+    TakuButton("逐项选择",{ refused = emptyMap(); consent = "" },Modifier.fillMaxWidth(),enabled=!granting)
+    TakuButton("关闭",close,Modifier.fillMaxWidth())
+  }
+
+  private fun allow(asked: Map<String,JSONObject>) {
+    if (granting) return
+    granting = true
+    CoroutineScope(Dispatchers.IO).launch {
+      val failed = store.allow(asked) { gateway.call("sources/consent",it) }
+      // The last notice of these grants arrives after its call has returned.
+      delay(300)
+      post {
+        granting = false
+        if (!isAttachedToWindow) return@post
+        if (failed.size < asked.size) stop()
+        refused = failed
+        consent = if (failed.isEmpty()) null else ALL
+      }
+    }
+  }
+
+  /** Opens the sheet by itself, for a card that was just asked for, once. */
+  private val offer = Runnable {
+    if (visible && consent == null && waiting.keys.any { ledger.optJSONObject(it)?.optString("status") == "needsConsent" } &&
+      store.offersConsent(card.id,revision)) consent = ALL
+  }
+
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     redraws = 0
+    granting = false
     if (plain || sources.length() > 0) context.contentResolver.registerContentObserver(
       android.net.Uri.parse("content://org.agentos.assistant.agent-gateway/sources/grants"),true,grants)
     post(watchVisibility)
@@ -596,7 +701,13 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
     attached = false
     clock.removeCallbacksAndMessages(null)
     consent = null
-    awaiting.clear()
+    waiting = emptyMap()
+    refused = emptyMap()
+    removeCallbacks(offer)
+    if (unsaved.length() > 0) {
+      removeCallbacks(save)
+      save.run()
+    }
     labels.clear()
     ledger.keys().asSequence().toList().forEach { ledger.remove(it) }
     session?.cancel()
@@ -635,7 +746,7 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   override fun onServiceDisconnected(name: ComponentName) = rendererLost()
   override fun onBindingDied(name: ComponentName) = rendererLost()
 
-  private fun rendererLost() {
+  private fun rendererLost(why: String = "无法加载网页") {
     if (!bound) return
     stop()
     // One fresh WebView per visible episode. Never leave a sensor lease on a dead page.
@@ -644,7 +755,7 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
       status("reconnecting","渲染中断，正在重新连接…")
     } else {
       retryAt = Long.MAX_VALUE
-      fail("无法加载网页，请重新打开卡片")
+      fail("$why，请重新打开卡片")
     }
   }
 
@@ -663,9 +774,16 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
       }.onFailure { fail("网页响应无效") }
       true
     })
-    send(MOUNT,JSONObject(document.toString()).put("state",store.get(card.id)?.getJSONObject("state"))
-      .apply { if (plain) put("sources",org.json.JSONArray(store.described.map { it.getString("id") })) })
+    if (!plain) return mount(null)
+    // The first card to need the list has it read from the assistant, which may be slow or not there.
+    CoroutineScope(Dispatchers.IO).launch {
+      val known = runCatching { org.json.JSONArray(store.described.map { it.getString("id") }) }.getOrNull()
+      post { if (endpoint === remote) if (known == null) rendererLost("暂时连不上助理") else mount(known) }
+    }
   }
+
+  private fun mount(known: org.json.JSONArray?) =
+    send(MOUNT,JSONObject(document.toString()).put("state",store.get(card.id)?.getJSONObject("state")).put("sources",known))
 
   private fun status(phase: String, label: String) {
     provenance = if (phase == "needsConsent" || phase == "unavailable") label else labels.values.joinToString("  ")
@@ -746,10 +864,10 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   }
 
   private suspend fun follow(name: String, request: JSONObject) = coroutineScope {
-    val method = "sources/"+store.sourceMode(request)
     while (isActive) {
       var lease: String? = null
       try {
+        val method = "sources/"+store.sourceMode(request)
         val spec = store.source(request.getString("source"))
         if (method == "sources/stream" && !request.has("hz")) request.put("hz",spec.getInt("defaultHz"))
         val result = gateway.call(method,request)
@@ -778,8 +896,9 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
       } catch (e: CancellationException) { throw e }
       catch (error: Exception) {
         // A card from before arguments were checked asks for something the source does not have. The rest of it works.
-        if (plain || (error as? GatewayException)?.code == "INVALID_ARGUMENT") {
-          val source = JSONObject().put("id",request.getString("source")).put("provider",store.source(request.getString("source")).getString("provider"))
+        val provider = runCatching { store.source(request.getString("source")).getString("provider") }.getOrNull()
+        if (provider != null && (plain || (error as? GatewayException)?.code == "INVALID_ARGUMENT")) {
+          val source = JSONObject().put("id",request.getString("source")).put("provider",provider)
           withContext(Dispatchers.Main) { deliver(name,JSONObject().put("status","unavailable").put("value",JSONObject.NULL).put("observedAt",JSONObject.NULL).put("source",source)) }
         } else withContext(Dispatchers.Main) { fail("数据源暂不可用") }
         break
@@ -794,7 +913,6 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   private val sources = document.getJSONObject("needs").let { if (plain) JSONObject() else it }
   /** The page's script stopped with an error as it started. */
   private var broken = false
-  private val awaiting = linkedMapOf<String,String>()
   private fun decide(id: String,args: JSONObject?,op: String) {
       CoroutineScope(Dispatchers.IO).launch {
         val ok = runCatching {
@@ -813,14 +931,17 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
     val provider = source.getString("provider")
     if (o.optString("status") in setOf("needsConsent","denied")) {
       labels.remove(name)
-      awaiting[name] = provider
+      waiting = waiting + (name to JSONObject((sources.optJSONObject(name) ?: JSONObject().put("source",id)).toString()).put("provider",provider))
       ledger.put(name,JSONObject(o.toString()).apply { remove("value") })
       store.record(card.id,revision,"ledger",ledger)
-      status("needsConsent","点击管理授权 · "+awaiting.values.joinToString("、"))
+      status("needsConsent","点击管理授权 · "+waiting.values.map { it.getString("provider") }.distinct().joinToString("、"))
       send(MESSAGE,JSONObject().put("event","observation").put("name",name).put("value",o))
+      // The page asks for one after another as it starts: wait for the last of them.
+      removeCallbacks(offer)
+      postDelayed(offer,400)
       return
     }
-    awaiting.remove(name)
+    waiting = waiting - name
     val good = o.optString("status") in setOf("ok","stale")
     val at = o.optLong("observedAt")
     if (ledger.optJSONObject(name)?.optString("status") != o.optString("status") || at - ledger.getJSONObject(name).optLong("observedAt") >= 5000 || !good) {
@@ -837,7 +958,7 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   }
 
   private fun sourceStatus() {
-    if (awaiting.isNotEmpty()) return
+    if (waiting.isNotEmpty()) return
     val phase = when {
       labels.size < sources.length() -> "reading"
       labels.keys.any { ledger.getJSONObject(it).optString("status") !in setOf("ok","stale") } -> "unavailable"

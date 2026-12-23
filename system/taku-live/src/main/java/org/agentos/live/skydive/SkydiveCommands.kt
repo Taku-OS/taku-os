@@ -126,13 +126,14 @@ sealed interface HomeAsk {
 }
 
 sealed interface PanelAsk {
-    /** Change the panel on screen as [request] says, or draft a new one when none is on screen or [fresh] is set. */
+    /** Change the card called [card], else the one in view, as [request] says, or make a new one when [fresh] is set. */
     data class Write(
         val request: String,
         val fresh: Boolean = false,
+        val card: String? = null,
     ) : PanelAsk
 
-    data class Operation(val verb: String, val value: String = "", val placement: String? = null) : PanelAsk
+    data class Operation(val verb: String, val value: String = "", val placement: String? = null, val card: String? = null) : PanelAsk
 
     data object Undo : PanelAsk
 
@@ -393,16 +394,20 @@ internal class SkydiveCommands(
                 if (rest.isEmpty()) 5 else rest.removeSuffix("minutes").removeSuffix("minute").removeSuffix("min").trim().toIntOrNull()?.takeIf { it in 1..60 }
                     ?: throw SkydiveRejected("@taku recall takes a number of minutes from 1 to 60"),
             )
-            "panel" ->
-                ScreenCommand.Panel(
-                    when (rest.lowercase()) {
+            "panel" -> {
+                val named = CARD_NAME.find(rest)
+                val body = if (named == null) rest else (named.groupValues[1] + rest.substring(named.range.last + 1).trim()).trim()
+                val ask =
+                    when (body.lowercase()) {
                         "undo" -> PanelAsk.Undo
                         "remove" -> PanelAsk.Operation("remove")
-                        "place feed", "place page" -> PanelAsk.Operation("place", rest.substringAfter(' ').lowercase())
+                        "place feed", "place page" -> PanelAsk.Operation("place", body.substringAfter(' ').lowercase())
                         "done", "save" -> PanelAsk.Done
                         "close" -> PanelAsk.Close
                         else -> {
-                            val request = argument(MAX_PANEL_REQUEST, "@taku panel needs what the panel should show, or undo or close")
+                            argument(MAX_PANEL_REQUEST, "@taku panel needs what the panel should show, or undo or close")
+                            if (body.isEmpty()) throw SkydiveRejected("@taku panel needs what to do with the card it names")
+                            val request = body
                             if (request.equals("new", ignoreCase = true)) throw SkydiveRejected("@taku panel new needs what the panel should show")
                             val fresh = request.startsWith("new ", ignoreCase = true)
                             val verb = request.substringBefore(' ').lowercase()
@@ -415,8 +420,20 @@ internal class SkydiveCommands(
                                 else PanelAsk.Operation(verb, value)
                             } else PanelAsk.Write(if (fresh) request.drop(4).trim() else request, fresh)
                         }
+                    }
+                val title = named?.groupValues?.get(2)?.trim { it.isWhitespace() || it in "\"“”「」'" }
+                ScreenCommand.Panel(
+                    when {
+                        title == null -> ask
+                        title.isEmpty() -> throw SkydiveRejected("--card needs the title of a card")
+                        ask is PanelAsk.Operation && ask.verb != "create" -> ask.copy(card = title)
+                        ask is PanelAsk.Write && !ask.fresh -> ask.copy(card = title)
+                        ask == PanelAsk.Undo -> PanelAsk.Operation("undo", card = title)
+                        ask == PanelAsk.Done -> PanelAsk.Operation("done", card = title)
+                        else -> throw SkydiveRejected("--card is for edit, remove, place, action, undo and done")
                     },
                 )
+            }
             "look" -> {
                 if (rest.isNotEmpty()) {
                     val point = rest.trim('(', ')').split(',', ' ').filter(String::isNotBlank).map { it.toDoubleOrNull() }
@@ -794,6 +811,8 @@ internal class SkydiveCommands(
     private companion object {
         const val MAX_PANEL_REQUEST = 1_000
         val TO_PAGE = Regex("""\s+to\s+page\s+(\d{1,2})\s*$""", RegexOption.IGNORE_CASE)
+        /** A panel command that says which card it is about, right after its verb. */
+        val CARD_NAME = Regex("""^((?:create|new|edit|remove|place|action|undo|done|save|close)\s+)?--card=("[^"]*"|“[^”]*”|「[^」]*」|\S+)""", RegexOption.IGNORE_CASE)
         /** Android ignores two fingers closer than 27 mm, which is 0.42 of the width of a phone. */
         const val INNER_SPAN_FRACTION = 0.44
         val SQRT_HALF = sqrt(0.5)

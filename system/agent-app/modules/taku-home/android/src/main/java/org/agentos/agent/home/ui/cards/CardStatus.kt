@@ -3,14 +3,14 @@ package org.agentos.agent.home.ui.cards
 import org.agentos.agent.home.feed.LiveStatus
 
 /** What is happening to a card, as the status capsule names it. */
-internal enum class CardPhase { Writing, Draft, Finalising, Finalised, Failed, Consent, Unavailable, Blocked }
+internal enum class CardPhase { Writing, Draft, Finalising, Finalised, Failed, Consent, Unavailable, Blocked, Opening, NotOpened }
 
 /** One line of status: the phase and the card's title, with the [reason] when something came to nothing. */
 internal data class CardStatusLine(val cardId: String, val phase: CardPhase, val title: String, val draft: Boolean, val reason: String? = null,
   /** What the work is about, and since when it has been going on (elapsed real time). */
   val note: String? = null, val since: Long? = null, val hasFormal: Boolean = true) {
   /** The AI is at work on the card. */
-  val busy get() = phase == CardPhase.Writing || phase == CardPhase.Finalising
+  val busy get() = phase == CardPhase.Writing || phase == CardPhase.Finalising || phase == CardPhase.Opening
 }
 
 /**
@@ -28,7 +28,7 @@ internal data class CardStatusMemory(
     if (live == last) return this
     var recent = recent?.takeIf { it in live }
     var finalised = finalised?.takeIf { live[it]?.draft == false }
-    var failed = failed?.takeIf { live[it]?.failure != null }
+    var failed = failed?.takeIf { live[it]?.run { failure != null || notOpened != null } == true }
     for ((id, status) in live) {
       val before = last[id]
       if (before == status) continue
@@ -36,6 +36,7 @@ internal data class CardStatusMemory(
       // Only a draft that was being corrected sets. Discarding a draft also returns to the formal card, unchanged.
       if (before != null && before.draft && before.finalizing && !status.draft) finalised = id
       if (status.failure != null && status.failure != before?.failure) failed = id
+      if (status.notOpened != null && status.notOpened != before?.notOpened) failed = id
     }
     return CardStatusMemory(live, recent, finalised, failed)
   }
@@ -63,6 +64,9 @@ internal object CardStatus {
 
   fun phase(id: String, status: LiveStatus?, memory: CardStatusMemory): CardPhase? = when {
     status == null -> null
+    // What was just pressed is answered first.
+    status.opening -> CardPhase.Opening
+    memory.failed == id && status.notOpened != null -> CardPhase.NotOpened
     status.sourcePhase == "needsConsent" -> CardPhase.Consent
     status.sourcePhase == "blocked" -> CardPhase.Blocked
     status.sourcePhase == "unavailable" -> CardPhase.Unavailable
@@ -91,8 +95,8 @@ internal object CardStatus {
     val id = subject ?: return null
     val status = live[id] ?: return null
     val phase = phase(id, status, memory) ?: return null
-    return CardStatusLine(id, phase, title(id), status.draft || status.unattached, status.failure.takeIf { phase == CardPhase.Failed },
-      status.note, status.since, status.hasFormal)
+    return CardStatusLine(id, phase, title(id), status.draft || status.unattached, if (phase == CardPhase.NotOpened) status.notOpened else status.failure.takeIf { phase == CardPhase.Failed },
+      status.note.takeUnless { status.opening }, status.since, status.hasFormal)
   }
 
   /** The pager pages whose card is a draft: drawn as rings in the page indicator. [pageCards] is the card id of each page, or null. */

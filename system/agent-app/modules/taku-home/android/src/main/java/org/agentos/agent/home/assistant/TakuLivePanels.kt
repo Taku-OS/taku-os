@@ -15,8 +15,8 @@ import org.agentos.live.skydive.SkydiveRejected
 /**
  * `@taku panel`: shapes cards with the user by voice. Everything it does is an operation of [LiveCards] and the Feed
  * repository, the same ones the home screen and `feed/draft` use; this only decides which card the user's words are
- * about. That is the card whose page is on screen, else the card the user pointed into; with neither, a new one is
- * started on a page of its own and the phone goes there.
+ * about. That is the card the model names by its title, else the card whose page is on screen, else the one the user
+ * pointed into. With none of these the request is refused with the titles there are. A new card has to be asked for.
  *
  * [tell] gives the model a line about what came of a request or what the user did by hand.
  */
@@ -36,9 +36,9 @@ internal class TakuLivePanels(
     cards.listener = { _, said -> tell(said) }
   }
 
-  /** A new card when [fresh] or when none is in view, else a change to the one that is. */
-  fun write(request: String, fresh: Boolean): String = guarded {
-    val current = if (fresh) null else current()
+  /** A new card when [fresh], else a change to the one [named] or in view. */
+  fun write(request: String, fresh: Boolean, named: String? = null): String = guarded {
+    val current = if (fresh) null else target(named)
     val destination = if (repo.usesWebAuthor(current)) null else LiveCards.placementFor(request)
     if (current != null && destination != null && Regex("^(移到|移回|放到|放回|改成|换成|move to) *(feed|信息流|页面|单独一页|panel|面板)(卡片)?$", RegexOption.IGNORE_CASE).matches(request.trim())) {
       cards.panel(JSONObject().put("verb","place").put("id",current).put("placement",destination.wire), FeedOrigin.GUI)
@@ -51,14 +51,17 @@ internal class TakuLivePanels(
     "Making the card in ${repo.card(id)?.placement?.wire}. Inputs work on arrival. Presses wait for logic. Wait for the user."
   }
 
-  private var removed: String? = null
+  /** The card removed last, with its title: undo brings it back. */
+  private var removed: Pair<String,String>? = null
 
-  fun operation(verb: String, value: String, placement: String? = null): String = guarded {
+  fun operation(verb: String, value: String, placement: String? = null, named: String? = null): String = guarded {
+    if (verb == "done") return@guarded done(named)
     val id = when (verb) {
       "create" -> null
-      "undo" -> removed ?: current() ?: throw SkydiveRejected(NONE)
-      else -> current() ?: throw SkydiveRejected(NONE)
+      "undo" -> removed?.takeIf { named == null || same(it.second,named) }?.first ?: target(named)
+      else -> target(named)
     }
+    val title = id?.let { repo.liveTitles()[it] }.orEmpty()
     val p = JSONObject().put("verb",verb).put("id",id).put("placement",placement)
     when (verb) {
       "create","edit" -> p.put("request",value)
@@ -66,7 +69,7 @@ internal class TakuLivePanels(
       "action" -> p.put("actionId",value)
     }
     val response = cards.panel(p,FeedOrigin.GUI)
-    removed = if (verb == "remove") id else null
+    removed = if (verb == "remove" && id != null) id to title else null
     if (verb == "create" || verb == "edit") {
       val next = response.getString("id")
       shaped += next
@@ -79,7 +82,7 @@ internal class TakuLivePanels(
 
   fun undo(): String = guarded {
     if (removed != null) return@guarded operation("undo","")
-    val id = current() ?: throw SkydiveRejected(NONE)
+    val id = target(null)
     cards.undo(id, FeedOrigin.GUI)
     "The panel is back to how it was before."
   }
@@ -90,8 +93,8 @@ internal class TakuLivePanels(
     "Returned home. All cards are saved."
   }
 
-  fun done(): String = guarded {
-    val id = current() ?: throw SkydiveRejected(NONE)
+  fun done(named: String? = null): String = guarded {
+    val id = target(named)
     repo.web.get(id)?.let { return@guarded it.optJSONObject("status")?.toString() ?: "pending" }
     cards.settle(listOf(id), FeedOrigin.GUI)
     "Attaching any pending logic now."
@@ -121,6 +124,21 @@ internal class TakuLivePanels(
     shaped.clear()
   }
 
+  private fun same(title: String, named: String) = title.trim().equals(named.trim(),ignoreCase=true)
+
+  /** The card called [named], else the one in view. Refused with the titles there are when it is neither. */
+  private fun target(named: String?): String {
+    val titles = repo.liveTitles()
+    if (named == null) return current() ?: throw SkydiveRejected("$NONE ${list(titles.values)}")
+    val found = titles.filterValues { same(it,named) }.ifEmpty { titles.filterValues { it.contains(named.trim(),ignoreCase=true) } }
+    return found.keys.singleOrNull() ?: throw SkydiveRejected(
+      if (found.isEmpty()) "no card is called \"${named.take(40)}\". ${list(titles.values)}"
+      else "several cards fit \"${named.take(40)}\": ${found.values.joinToString { "\"${it.take(40)}\"" }}. Name one exactly, or have the user open or hold the one they mean and leave --card out")
+  }
+
+  private fun list(titles: Collection<String>) = if (titles.isEmpty()) "There are no cards yet." else
+    "The cards are: " + titles.take(TITLES).joinToString { "\"${it.take(40)}\"" } + if (titles.size > TITLES) ", and ${titles.size-TITLES} older ones." else "."
+
   /** The card on the page in view, else the one the user pointed into. */
   private fun current(): String? {
     val live = repo.state.value.live
@@ -144,7 +162,8 @@ internal class TakuLivePanels(
 
   internal companion object {
     const val HOME = "@home"
-    const val NONE = "no panel is in view. The user opens its page or presses and holds a part of a card first, or asks for a new one"
+    const val NONE = "it is not clear which card is meant. Name it with --card=\"TITLE\", or ask the user which one. For a new card use create."
+    private const val TITLES = 40
 
     /** Opens the home screen on the page of [id]. */
     fun opener(context: Context): (String) -> Unit = { id ->

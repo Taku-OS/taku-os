@@ -634,7 +634,9 @@ the mic can fail with `DEVICE_LOCKED` or `VOICE_UNAVAILABLE`.
 Use one explicit operation per utterance. Live understands `@taku panel create REQUEST`,
 `edit REQUEST`, `place feed`, `place page`, `remove`, `undo`, `action ID`, `done`
 and `close` with that same prefix. Close navigates home. Only remove hides the card.
-Ambiguous targets require the owner to select one. Never infer permission or success from
+`--card="TITLE"` right after edit, place, remove, undo, action or done names the card, which need not be on screen or selected.
+Without it the command is about the card in view. When neither says which card, or the title fits none or several, the
+request is refused with the titles, and no card is made instead. Never infer permission or success from
 an accepted request. Report missing data and pending consent. Never include private screen
 contents or observations in a model prompt. For the Agent equivalent see home.md,
 feed/panel and feed/get. Inspect the actual revision, status, request and source ledger.

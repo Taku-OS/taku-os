@@ -552,6 +552,12 @@ class FeedRepository internal constructor(
 
   internal fun webIds() = synchronized(lock) { live.values.filter { it.webRow != null }.map { it.id } }
 
+  /** The titles of the cards that can be changed by asking, by id, the newest first. */
+  internal fun liveTitles(): Map<String,String> = synchronized(lock) {
+    live.values.filter { (web.enabled || it.webRow == null) && it.id !in preferences.removed }.map { it.shown }
+      .sortedByDescending { it.rank }.associate { it.id to it.pin.label }
+  }
+
   internal fun live(id: String): LiveCard? = synchronized(lock) { live[id] }
 
   /** A new live card, on screen from the first word: [title] stands in until the first draft lands. Nothing is stored yet. */

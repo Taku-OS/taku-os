@@ -33,6 +33,17 @@ class CardStatusTest {
     assertEquals(2_000L, CardStatus.FINALISED_MS)
   }
 
+  @Test fun aQuestionSaysThatItIsOpeningAndThenWhyItDidNot() {
+    val opening = mapOf("a" to formal.copy(opening = true, since = 5))
+    var memory = CardStatusMemory().observe(mapOf("a" to formal)).observe(opening)
+    line("a", opening, memory)!!.let { assertEquals(CardPhase.Opening, it.phase); assertTrue(it.busy); assertEquals("正在打开对话", CardWords.zh.phase(it)) }
+    val not = mapOf("a" to formal.copy(notOpened = "助理暂时不可用"))
+    memory = memory.observe(not)
+    line("a", not, memory)!!.let { assertEquals(CardPhase.NotOpened, it.phase); assertEquals("助理暂时不可用", CardWords.zh.hint(it)) }
+    assertNull(line("a", not, memory.copy(failed = null)))
+    assertEquals("the same reason is said again after another try", "a", memory.copy(failed = null).observe(opening).observe(not).failed)
+  }
+
   @Test fun discardingADraftOfAFormalCardIsNotFinalising() {
     val memory = CardStatusMemory().observe(mapOf("a" to live(hasFormal = true))).observe(mapOf("a" to formal))
     assertNull(memory.finalised)

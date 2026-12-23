@@ -31,7 +31,7 @@ object FeedActions {
     val selected = captured.json()
     val intent = action.intent
     val result = when (intent) {
-      is Intent.AskTaku -> askTaku(context, draft(intent.prompt, card, selected), accepted.cursor)
+      is Intent.AskTaku -> askTaku(context, draft(intent.prompt, card, selected))
       is Intent.OpenApp -> openApp(context, intent)
       is Intent.OpenUrl -> start(context, AndroidIntent(AndroidIntent.ACTION_VIEW, Uri.parse(intent.url)), "open-url")
       is Intent.ShareText -> shareText(context, intent)
@@ -50,7 +50,7 @@ object FeedActions {
   /** Long-press "Ask Taku": opens the conversation with the card as context. */
   suspend fun askAbout(context: Context, cardId: String, origin: FeedOrigin): JSONObject {
     val accepted = FeedRepository.get(context).acceptAction(FeedActionRequest.AskAbout(cardId), origin)
-    val result = askTaku(context, (accepted.action.intent as Intent.AskTaku).prompt, accepted.cursor)
+    val result = askTaku(context, (accepted.action.intent as Intent.AskTaku).prompt)
     return result.put("cardId", cardId).put("eventCursor", accepted.cursor.toString())
   }
 
@@ -60,14 +60,32 @@ object FeedActions {
     return "$prompt\n\n(${card.app} card selections: $chosen)"
   }
 
-  private suspend fun askTaku(context: Context, draft: String, cursor: FeedCursor): JSONObject {
+  /**
+   * Puts [draft] into Taku's conversation, below whatever the person has not sent there yet, and opens it. Nothing is
+   * sent, and a reply that is on its way is not touched. Without such a conversation this one becomes it.
+   */
+  private suspend fun askTaku(context: Context, draft: String): JSONObject {
     if (draft.length > AssistantSession.MAX_TEXT) throw FeedException("INVALID_TEXT", "The Taku draft exceeds ${AssistantSession.MAX_TEXT} characters")
     val threadId = try {
       withContext(Dispatchers.IO) {
         val gateway = AgentGateway(context.contentResolver)
-        val target = HomeComposer.createThread(gateway)
-        val handoffId = UUID.nameUUIDFromBytes("feed:$cursor".toByteArray()).toString()
-        HomeComposer(context, gateway, Dispatchers.IO).handoff(target, handoffId, draft)
+        val target = HomeComposer.mainThread(gateway)?.ifEmpty { null }
+          ?: HomeComposer.createThread(gateway).also { runCatching { HomeComposer.claimMainThread(gateway, it) } }
+        val composer = HomeComposer(context, gateway, Dispatchers.IO)
+        suspend fun add() {
+          val now = composer.read(target)
+          val both = if (now.text.isBlank()) draft else now.text + "\n\n" + draft
+          when {
+            now.text == draft || now.text.endsWith("\n\n" + draft) -> Unit
+            // No room for both: the older one is kept among the saved drafts.
+            both.length > AssistantSession.MAX_TEXT -> composer.handoff(target, UUID.randomUUID().toString(), draft)
+            else -> composer.write(now, both)
+          }
+        }
+        try { add() } catch (changed: GatewayException) {
+          if (changed.code != "DRAFT_REVISION_CONFLICT") throw changed
+          add()
+        }
         target
       }
     } catch (failure: GatewayException) {
@@ -81,7 +99,7 @@ object FeedActions {
 
   internal fun web(context: Context, capability: String, args: JSONObject): JSONObject = when (capability) {
     "open-app","open-url" -> start(context,navigation(context,capability,args),capability)
-    "assistant" -> kotlinx.coroutines.runBlocking { askTaku(context,args.getString("prompt"),FeedCursor(UUID.randomUUID(),0)) }
+    "assistant" -> kotlinx.coroutines.runBlocking { askTaku(context,args.getString("prompt")) }
     else -> throw FeedException("CONFIRMATION_REQUIRED","需在系统中确认，卡片未执行此操作")
   }
 

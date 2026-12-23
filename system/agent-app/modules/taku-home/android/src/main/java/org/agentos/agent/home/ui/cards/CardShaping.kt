@@ -39,6 +39,8 @@ internal class CardShaping(private val context: Context, private val repo: FeedR
   var focus by mutableStateOf<String?>(null)
   /** The status capsule is open on its actions. */
   var expanded by mutableStateOf(false)
+  /** The card whose consent sheet is open: one at a time on the whole screen. */
+  var consenting: String? = null
   /** A card made by hand on a page of its own that the pager has yet to turn to. */
   var reveal by mutableStateOf<String?>(null)
 

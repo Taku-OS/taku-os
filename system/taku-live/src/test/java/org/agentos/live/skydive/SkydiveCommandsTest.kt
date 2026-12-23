@@ -410,6 +410,19 @@ class SkydiveCommandsTest {
         assertEquals("@taku panel needs what the panel should show, or undo or close", refusal("@taku panel"))
         assertEquals("@taku panel is limited to 1000 characters", refusal("@taku panel ${"a".repeat(1_001)}"))
         assertFalse(local.needsFrame(json("@taku panel 番茄钟")))
+        fun panel(text: String) = (local.parse(json("@taku panel $text")) as ScreenCommand.Panel).ask
+        assertEquals(PanelAsk.Operation("edit", "把字放大", card = "天气 预报"), panel("edit --card=\"天气 预报\" 把字放大"))
+        assertEquals(PanelAsk.Operation("edit", "把字放大", card = "天气"), panel("edit --card=天气 把字放大"))
+        assertEquals(PanelAsk.Operation("remove", card = "天气"), panel("remove --card=“天气”"))
+        assertEquals(PanelAsk.Operation("place", "feed", card = "天气"), panel("place --card=「天气」 feed"))
+        assertEquals(PanelAsk.Operation("action", "add", card = "天气"), panel("action --card=\"天气\" add"))
+        assertEquals(PanelAsk.Operation("undo", card = "天气"), panel("undo --card=\"天气\""))
+        assertEquals(PanelAsk.Operation("done", card = "天气"), panel("done --card=\"天气\""))
+        assertEquals(PanelAsk.Write("把字放大", card = "天气"), panel("--card=\"天气\" 把字放大"))
+        assertEquals(PanelAsk.Operation("edit", "显示 --card=x 这几个字"), panel("edit 显示 --card=x 这几个字"))
+        assertEquals("--card is for edit, remove, place, action, undo and done", refusal("@taku panel create --card=\"天气\" 番茄钟"))
+        assertEquals("--card needs the title of a card", refusal("@taku panel remove --card=\"\""))
+        assertEquals("panel operation needs a valid argument", refusal("@taku panel edit --card=\"天气\""))
 
         fun home(text: String) = (local.parse(json("@taku home $text")) as ScreenCommand.Home).ask
         assertEquals(HomeAsk.Move("微信", 2, null), home("move 微信 to page 2"))

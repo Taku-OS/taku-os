@@ -32,7 +32,7 @@ enum class Attention {
      */
     fun on(live: LiveStatus?, focused: Boolean): Attention = when {
       live == null -> None
-      live.writing || live.finalizing || live.selection != null -> Working
+      live.writing || live.finalizing || live.opening || live.selection != null -> Working
       live.draft && focused -> Calm
       else -> None
     }

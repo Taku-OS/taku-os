@@ -27,6 +27,7 @@ internal class WebCards(
     runs.values.forEach { it.job?.cancel() }
     drafts.clear()
     failures.clear()
+    asks.clear()
     progress.clear()
     selected = null
   }
@@ -131,6 +132,13 @@ internal class WebCards(
   }
 
   fun status(row: JSONObject): LiveStatus? {
+    val now = cardStatus(row)
+    val ask = asks[row.getString("id")]?.takeUnless { row.optBoolean("removed") } ?: return now
+    return (now ?: LiveStatus(false,true,false,false,null,null))
+      .run { if (ask.failure == null) copy(opening=true,since=ask.since) else copy(notOpened=ask.failure) }
+  }
+
+  private fun cardStatus(row: JSONObject): LiveStatus? {
     if (row.optBoolean("removed")) return null
     val id = row.getString("id")
     runs[id]?.let { return status(it,true) }
@@ -545,11 +553,60 @@ internal class WebCards(
         if (target.has("reason")) throw FeedException(if (!url && !appsReadable()) "NEEDS_CONSENT" else "UNAVAILABLE",target.getString("reason"))
         FeedActions.web(context,action.getString("capability"),target)
       }
-      "ask" -> FeedActions.web(context,"assistant",JSONObject().put("prompt",what))
+      "ask" -> ask(id,JSONObject().put("prompt",what))
       "share" -> FeedActions.shareSheet(context,what)
       else -> throw FeedException("UNKNOWN_ACTION","此卡片没有该操作")
     }
     synchronized(this) { runtimeCopy(id)?.let { rememberEvent(id,it,UUID.randomUUID().toString()) } }
+  }
+
+  /** A question of a card that is on its way to the conversation, or why it did not get there. */
+  private class Ask(val since: Long, val failure: String? = null)
+  private val asks: java.util.concurrent.ConcurrentMap<String,Ask> = java.util.concurrent.ConcurrentHashMap()
+
+  /** Opening the conversation can take seconds. The card says so meanwhile, and a second press opens nothing more. */
+  private fun ask(id: String, args: JSONObject): JSONObject {
+    val mine = Ask(android.os.SystemClock.elapsedRealtime())
+    synchronized(asks) {
+      if (asks[id]?.failure == null && id in asks) throw FeedException("BUSY","正在打开对话")
+      asks[id] = mine
+    }
+    fun show() { android.os.Handler(android.os.Looper.getMainLooper()).post { changed() } }
+    show()
+    try {
+      return FeedActions.web(context,"assistant",args).also { asks.remove(id,mine) }
+    } catch (failure: Exception) {
+      val code = (failure as? FeedException)?.code
+      asks.replace(id,mine,Ask(mine.since,when (code) {
+        "GATEWAY_UNAVAILABLE","RUNTIME_UNAVAILABLE","THREAD_UNAVAILABLE" -> "助理暂时不可用（$code）"
+        else -> failure.message ?: code ?: "没有说明原因"
+      }))
+      throw failure
+    } finally { show() }
+  }
+
+  private val offered = mutableSetOf<String>()
+
+  /** True once for each version of a card that was asked for since Home started: its consent sheet may open by itself. */
+  @Synchronized fun offersConsent(id: String, revision: String) = progress[id]?.optString("revision") == revision && offered.add(revision)
+
+  /**
+   * Allows all of [asked], requests by name, through [consent]. Returns those that were not, with the reason. A source
+   * that is allowed for one scope only has the last one asked for.
+   */
+  fun allow(asked: Map<String,JSONObject>, consent: (JSONObject) -> Unit): Map<String,JSONObject> {
+    val failed = LinkedHashMap<String,JSONObject>()
+    for ((source,needs) in asked.entries.groupBy { it.value.getString("source") }) {
+      val args = needs.last().value.optJSONObject("args")
+      val refusal = runCatching { consent(JSONObject().put("source",source).put("operation","grant").put("args",args)) }.exceptionOrNull()
+      for ((name,need) in needs) {
+        val reason = if (refusal != null) "没有允许成功：${refusal.message}"
+          else if (source(source).optBoolean("scoped") && need.optJSONObject("args").toString() != args.toString()) "这个来源一次只能允许一个范围"
+          else continue
+        failed[name] = JSONObject(need.toString()).put("reason",reason)
+      }
+    }
+    return failed
   }
 
   private fun appsReadable() = runCatching {
@@ -600,7 +657,8 @@ internal class WebCards(
       val result = if (capability == "send") {
         Intent.ShareText(args.getString("package"),args.getString("text"))
         FeedActions.confirmWebShare(context,id,current,name,eventId)
-      } else FeedActions.web(context,capability,args)
+      } else if (capability == "assistant") ask(id,args)
+      else FeedActions.web(context,capability,args)
       synchronized(this) { runtimeCopy(id)?.let { rememberEvent(id,it,eventId,origin) } }
       return result.put("eventId",eventId)
     } finally {
@@ -695,6 +753,7 @@ internal class WebCards(
           it.put("run",runs[id]?.json() ?: JSONObject.NULL)
           // Never the card: what an author has written so far, unchecked, without behavior and never recorded as state.
           it.put("preview",drafts[id]?.let { draft -> JSONObject().put("committed",false).put("size",draft.size).put("text",draft.text.value.text) } ?: JSONObject.NULL)
+          it.put("ask",asks[id]?.let { ask -> JSONObject().put("status",if (ask.failure == null) "opening" else "failed").put("reason",ask.failure ?: JSONObject.NULL) } ?: JSONObject.NULL)
           val failure = if (id in runs) null else failures[id] ?: repository.live(id)?.failure ?: UNATTACHED.takeIf { _ -> old != null && unattached(old) }
           it.put("failure",failure ?: JSONObject.NULL).put("canRetry",failure != null)
           if (old != null) {

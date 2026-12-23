@@ -201,7 +201,7 @@ system/taku-live/session-log.py --list     # 全部文件名，--name 选一份�
 
 面板不再是 Live 自己的东西。它就是一张 Feed 卡片（`taku.feed-card/1`，目录 `taku-feed-1`），用的是和 Feed、对话卡片同一批设计组件，存在 Home 的 Feed 库里，人、Live 和设备上的 Agent 走同一套操作。合约见 [CONTRACT.md 的 Live cards 一节](../agent-app/modules/taku-home/CONTRACT.md)。
 
-- **指令**：`@taku panel 要求`。屏幕上是某个面板的页面，或者用户刚长按过 Feed 里某张卡片的一部分时，这是对它的修改；否则新建一个并跳到它的页面。`@taku panel new 要求` 另起一个，`undo` 退回一步，`done` 立即连接操作，`close` 回到桌面并保留卡片。[TakuLivePanels](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLivePanels.kt) 只决定「这句话说的是哪张卡」，其余都是 [LiveCards](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/cards/LiveCards.kt) 和 Feed 库的操作，桌面长按菜单和 `feed/draft` 用的是同一套。
+- **指令**：`@taku panel 要求`。这是对一张卡片的修改：命令里用 `--card="标题"` 点名的那张；没点名时是屏幕上那张，或者用户刚长按过的那张；都没有就拒绝，并把现有标题告诉模型，不会悄悄新建。`@taku panel create 要求` 或 `new 要求` 另起一个，`undo` 退回一步，`done` 立即连接操作，`close` 回到桌面并保留卡片。[TakuLivePanels](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/assistant/TakuLivePanels.kt) 只决定「这句话说的是哪张卡」，其余都是 [LiveCards](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/cards/LiveCards.kt) 和 Feed 库的操作，桌面长按菜单和 `feed/draft` 用的是同一套。
 - **布局**：快速模型写静态内容和控件意图。校验通过后显示，保留最多 20 个修改版本。新请求会取消旧的生成任务。
 - **会动**：卡片里的按钮可以改卡片自己的状态（`local` 动作：计数、随机、取列表项、计时器、合计），由本机的 [CardState](../agent-app/modules/taku-home/android/src/main/java/org/agentos/agent/home/cards/CardBehaviour.kt) 执行，没有模型写的脚本，也没有 WebView。状态存在库里，重启后还在；计时器存的是结束时刻。连接操作时保留输入控件已填写的值。
 - **连接操作**：布局显示 1.5 秒后开始。触摸、完成或结束会话都会立即开始。Helium 低推理模式先返回主操作和绑定，再连接其余操作。共用布局模型的密钥，缺少密钥或请求失败时使用系统文本模型。校验不通过时带上问题重试一次，保留已经可用的内容。

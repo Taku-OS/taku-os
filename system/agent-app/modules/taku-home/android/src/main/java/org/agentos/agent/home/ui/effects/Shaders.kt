@@ -25,11 +25,10 @@ object Shaders {
         float2 normal = normalize(max(q, 0.001)) * sign(p - size * 0.5);
         float edge = clamp(1.0 + sd / (12.0 * density), 0.0, 1.0);
         float2 at = clamp(p - normal * edge * edge * 5.0 * density, float2(0.5), size - 0.5);
-        half3 col = content.eval(at).rgb;
-        col = mix(col, half3(0.97, 0.98, 1.0), 0.24);
+        half4 col = content.eval(at);
+        col = mix(col, half4(0.97, 0.98, 1.0, 1.0), 0.24);
         float rim = exp(-abs(sd + 0.8 * density) / (0.65 * density));
-        col = mix(col, half3(1.0), rim * 0.4);
-        return half4(col, 1.0);
+        return mix(col, half4(1.0), rim * 0.4);
       }
     """).apply { setFloatUniform("size", width, height); setFloatUniform("density", density) }
     return RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(shader, "content"), gaussian(8f * density))
@@ -134,17 +133,19 @@ object Shaders {
     uniform float4 glowG;
     uniform half3 canvas;
 
-    half3 faded(float2 p) {
+    // Premultiplied throughout. A web card's page is on a surface behind the window and a transparent hole in
+    // `content`: only what the edge adds is drawn there.
+    half4 faded(float2 p) {
       half4 c = content.eval(clamp(p, float2(0.5), size - 0.5));
       float g = clamp(p.y / fadeHeight, 0.0, 1.0) * 0.9;
-      return mix(c.rgb, canvas, g);
+      return mix(c, half4(canvas, 1.0), g);
     }
     float blob(float2 p, float4 b) {
       float2 d = (p - b.xy) / b.zw;
       return exp(-0.5 * dot(d, d));
     }
     half4 main(float2 p) {
-      half3 base = faded(p);
+      half4 base = faded(p);
       float2 q = (p - ellipse.xy) / ellipse.zw;
       float len = length(q);
       float sd = (len - 1.0) * min(ellipse.z, ellipse.w);
@@ -152,38 +153,39 @@ object Shaders {
       if (sd > 0.0) {
         float sigma = 16.0 * density;
         float halo = 0.08 * exp(-0.5 * sd * sd / (sigma * sigma));
-        base *= 1.0 - halo;
-        if (sd > 1.0) return half4(base, 1.0);
+        base = mix(base, half4(0.0, 0.0, 0.0, 1.0), halo);
+        if (sd > 1.0) return base;
       }
       float inside = max(-sd, 0.0);
       float2 n = normalize(q / ellipse.zw + 1e-5);
       float t = clamp(1.0 - inside / depth, 0.0, 1.0);
       float bend = t * t * depth * 0.45;
       float disp = t * t * 1.6 * density;
-      half3 col;
+      half4 col = faded(p - n * bend);
       col.r = faded(p - n * (bend + disp)).r;
-      col.g = faded(p - n * bend).g;
       col.b = faded(p - n * (bend - disp)).b;
       // 4 % milky fill: #E3E3E3@64 % → #FFF@80 % → #FFF top→bottom of the ellipse.
       float gy = clamp((p.y - (ellipse.y - ellipse.w)) / (2.0 * ellipse.w), 0.0, 1.0);
       half3 tint = mix(canvas, half3(1.0), smoothstep(0.0, 0.5, gy));
       float tintA = 0.04 * mix(0.64, 1.0, smoothstep(0.0, 1.0, gy));
-      col = mix(col, tint, tintA);
+      col = mix(col, half4(tint, 1.0), tintA);
       // Specular rim lit from the top (light angle 0°, intensity 1).
       float light = clamp(-n.y, 0.0, 1.0);
       float rim = 1.0 - smoothstep(0.0, 1.2 * density, inside);
-      col += half3(rim * (0.12 + 0.5 * light));
-      col += half3((1.0 - smoothstep(0.0, depth, inside)) * light * 0.05);
+      col.rgb += half3(rim * (0.12 + 0.5 * light));
+      col.rgb += half3((1.0 - smoothstep(0.0, depth, inside)) * light * 0.05);
       // Prismatic glow (expanded only): yellow, blue, red additive; green normal.
       if (expand > 0.001) {
         half3 glow = half3(0.984, 1.0, 0.0) * blob(p, glowY) * 0.30
                    + half3(0.0, 0.184, 1.0) * blob(p, glowB) * 0.34
                    + half3(1.0, 0.0, 0.0) * blob(p, glowR) * 0.30;
-        col = mix(col, half3(0.369, 0.82, 0.0), blob(p, glowG) * 0.30 * expand);
-        col += glow * expand;
+        col = mix(col, half4(0.369, 0.82, 0.0, 1.0), blob(p, glowG) * 0.30 * expand);
+        col.rgb += glow * expand;
       }
       float aa = clamp(0.5 - sd, 0.0, 1.0);
-      return half4(mix(base, min(col, half3(1.0)), aa), 1.0);
+      col = min(col, half4(1.0));
+      col.a = max(col.a, max(col.r, max(col.g, col.b)));
+      return mix(base, col, aa);
     }
   """
 

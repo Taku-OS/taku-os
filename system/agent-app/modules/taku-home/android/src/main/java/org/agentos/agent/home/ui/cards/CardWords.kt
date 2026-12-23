@@ -21,6 +21,7 @@ internal data class CardWords(
   val modelUnavailable: String, val emptyPrompt: String, val failed: String,
   val panel: String, val blocked: String, val consent: String, val unavailable: String, val sourceHint: String,
   val seconds: String,
+  val opening: String, val openingHint: String, val notOpened: String,
 ) {
   fun action(action: CardAction): String = when (action) {
     CardAction.Remove -> remove
@@ -37,6 +38,8 @@ internal data class CardWords(
   }
 
   fun phase(phase: CardPhase, draft: Boolean): String = when (phase) {
+    CardPhase.Opening -> opening
+    CardPhase.NotOpened -> notOpened
     CardPhase.Blocked -> blocked
     CardPhase.Consent -> consent
     CardPhase.Unavailable -> unavailable
@@ -65,7 +68,8 @@ internal data class CardWords(
     CardPhase.Draft -> draftHint
     CardPhase.Finalising -> finalisingHint
     CardPhase.Finalised -> ""
-    CardPhase.Failed -> line.reason.orEmpty()
+    CardPhase.Opening -> openingHint
+    CardPhase.Failed, CardPhase.NotOpened -> line.reason.orEmpty()
   }
 
   fun promptTitle(title: String?): String = if (title == null) promptNew else promptChange.format(title)
@@ -98,6 +102,7 @@ internal data class CardWords(
       modelUnavailable = "No model is available.", emptyPrompt = "Say what you want in up to 4,000 characters.",
       failed = "That did not work.", panel = "Panel",
       blocked = "Action unavailable", consent = "Permission needed", unavailable = "Data unavailable", sourceHint = "Tap the source on the card to manage access.", seconds = " s",
+      opening = "Opening the conversation", openingHint = "The question is put there as a draft. Nothing is sent.", notOpened = "Conversation not opened",
     )
 
     val zh = CardWords(
@@ -116,6 +121,7 @@ internal data class CardWords(
       modelUnavailable = "没有可用的模型。", emptyPrompt = "请用不超过 4000 个字说明你想要什么。",
       failed = "没有成功。", panel = "面板",
       blocked = "操作不可用", consent = "等待授权", unavailable = "数据不可用", sourceHint = "轻点卡片上的来源管理授权。", seconds = " 秒",
+      opening = "正在打开对话", openingHint = "问题会作为草稿放进对话，不会自动发送。", notOpened = "对话没有打开",
     )
 
     fun of(language: String): CardWords = if (language == "zh") zh else en

@@ -109,7 +109,7 @@ internal fun BoxScope.CardStatusCapsule(shaping: CardShaping, line: CardStatusLi
     val current = shown[0] ?: return@AnimatedVisibility
     val shape = RoundedCornerShape(TakuRadius.card)
     val said = current.line
-    val tappable = said != null && current.notice == null && (said.phase == CardPhase.Consent || actions.isNotEmpty() || said.phase == CardPhase.Failed || said.busy)
+    val tappable = said != null && current.notice == null && (said.phase == CardPhase.Consent || actions.isNotEmpty() || said.phase == CardPhase.Failed || said.phase == CardPhase.NotOpened || said.busy)
     Column(
       Modifier
         .shadow(TakuElevation.menu, shape, ambientColor = colors.shadowMenu, spotColor = colors.shadowMenu)
@@ -142,7 +142,7 @@ internal fun BoxScope.CardStatusCapsule(shaping: CardShaping, line: CardStatusLi
             },
             label = "card phase",
           ) { phase -> BasicText(phase, style = type.bodySmMedium.copy(color = colors.islandTextStrong), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp)) }
-          val detail = if (said.phase == CardPhase.Failed) said.reason.orEmpty() else said.title
+          val detail = if (said.phase == CardPhase.Failed || said.phase == CardPhase.NotOpened) said.reason.orEmpty() else said.title
           val seconds = said.since?.takeIf { said.busy }?.let { rememberSeconds(it) }
           if (seconds != null) BasicText("· ${words.elapsed(seconds)}", style = type.bodySm.copy(color = colors.islandTextMuted), maxLines = 1)
           else if (said.phase != CardPhase.Finalised && said.note == null && detail.isNotBlank()) {

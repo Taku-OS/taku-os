@@ -1003,6 +1003,186 @@ class WebCardsTest {
     assertTrue(view.following.isEmpty())
   }
 
+  private fun mounted(scope: kotlinx.coroutines.CoroutineScope, run: () -> Unit): Pair<String,org.agentos.agent.home.ui.WebCardView> {
+    val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).get()
+    val controller = org.agentos.agent.home.ui.HomeController(activity,repo,org.agentos.agent.home.ui.ReactCardPool(activity),scope)
+    val id = pageAuthor(Streaming(listOf(counter)),scope).request("a",null,CardPlacement.FEED).getString("id")
+    run()
+    return id to org.agentos.agent.home.ui.WebCardView(activity,repo.card(id)!!,controller,0,0) {}
+  }
+
+  /** The list of sources comes from the assistant. When that is not there, the card says so and Home goes on. */
+  @Test fun aPageMountedWithoutTheAssistantFailsAloneAndMayTryAgain() = runTest {
+    val asked = java.util.Collections.synchronizedList(mutableListOf<Thread>())
+    store.close()
+    store = FeedStore(RuntimeEnvironment.getApplication())
+    repo = FeedRepository(RuntimeEnvironment.getApplication(),emptyList(),reviewDocument = { if (it.has("page")) plain(it.getString("page")) else JSONObject().put("text","").put("targets",JSONArray()) },
+      loadSources = { asked += Thread.currentThread(); throw org.agentos.agent.home.assistant.GatewayException("GATEWAY_UNAVAILABLE","gone") })
+    web = repo.web
+    mode(true)
+    val packages = org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication().packageManager)
+    packages.installPackage(android.content.pm.PackageInfo().apply {
+      packageName = WebPreview.PACKAGE
+      applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = WebPreview.PACKAGE; uid = 12345 }
+    })
+    val (id,view) = mounted(backgroundScope) { testScheduler.runCurrent() }
+    fun set(name: String, value: Any) = view.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(view,value)
+    val parent = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+    parent.setContentView(view)
+    asked.clear()
+    set("made",true)
+    val name = android.content.ComponentName(WebPreview.PACKAGE,"${WebPreview.PACKAGE}.CardService")
+    org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).setComponentNameAndServiceForBindService(name,android.os.Binder())
+    repeat(2) { round ->
+      set("bound",true)
+      view.onServiceConnected(name,android.os.Binder())
+      val until = System.currentTimeMillis()+5000
+      while (System.currentTimeMillis() < until && web.get(id)!!.optJSONObject("status")?.optString("phase") != listOf("reconnecting","failed")[round]) {
+        Thread.sleep(20)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      }
+      assertEquals(listOf("reconnecting","failed")[round],web.get(id)!!.getJSONObject("status").getString("phase"))
+    }
+    assertEquals("未连接：暂时连不上助理，请重新打开卡片",web.get(id)!!.getJSONObject("status").getString("message"))
+    assertEquals(2,asked.size)
+    assertTrue("never on the main thread",asked.none { it === android.os.Looper.getMainLooper().thread })
+  }
+
+  /** The assistant's gateway, as far as opening a conversation needs it. */
+  private class Assistant : android.content.ContentProvider() {
+    var main: String? = "main"
+    var draft = ""
+    var failure: String? = null
+    var gate: java.util.concurrent.CountDownLatch? = null
+    val calls: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
+    private var revision = 1
+    /** Draft writes that find another revision than the one they read. */
+    var conflicts = 0
+    override fun call(method: String, arg: String?, extras: android.os.Bundle?): android.os.Bundle {
+      calls += method
+      gate?.await()
+      val p = JSONObject(arg ?: "{}")
+      val code = failure ?: if (method == "composer/write" && conflicts-- > 0) "DRAFT_REVISION_CONFLICT" else null
+      if (code != null) return android.os.Bundle().apply { putString("result",JSONObject().put("ok",false).put("code",code).put("message","no").toString()) }
+      val result = when (method) {
+        "readMainThread" -> JSONObject().put("threadId",main ?: JSONObject.NULL)
+        "createThread" -> JSONObject().put("thread",JSONObject().put("id","made"))
+        "setMainThread" -> JSONObject().also { main = p.getString("threadId") }
+        else -> {
+          if (method != "composer/read") { draft = p.getString("text"); revision++ }
+          JSONObject().put("threadId",p.getString("threadId")).put("revision","$revision").put("text",draft).put("attachments",JSONArray()).put("pendingReceipts",JSONArray())
+        }
+      }
+      return android.os.Bundle().apply { putString("result",JSONObject().put("ok",true).put("result",result).toString()) }
+    }
+    override fun onCreate() = true
+    override fun query(a: android.net.Uri,b: Array<String>?,c: String?,d: Array<String>?,e: String?) = null
+    override fun getType(uri: android.net.Uri) = null
+    override fun insert(uri: android.net.Uri, values: android.content.ContentValues?) = null
+    override fun delete(uri: android.net.Uri, a: String?, b: Array<String>?) = 0
+    override fun update(uri: android.net.Uri, v: android.content.ContentValues?, a: String?, b: Array<String>?) = 0
+  }
+  private fun assistant() = Assistant().also { org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("org.agentos.assistant.agent-gateway",it) }
+  /** The next conversation that was opened. Making a card opens its place in Home, which is not one. */
+  private fun opened(): android.content.Intent? {
+    while (true) {
+      val next = org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity ?: return null
+      if (next.hasExtra("threadId")) return next
+    }
+  }
+
+  @Test fun aQuestionGoesIntoTheMainConversationBelowWhatIsAlreadyThere() = runTest {
+    val assistant = assistant()
+    val id = pageAuthor(Streaming(listOf(counter)),backgroundScope).request("a",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val now = web.get(id)!!.getString("revision")
+    web.effect(id,now,"ask","明天穿什么")
+    assertEquals("main",opened()!!.getStringExtra("threadId"))
+    assertEquals("明天穿什么",assistant.draft)
+    assertFalse("createThread" in assistant.calls)
+    web.effect(id,now,"ask","明天穿什么")
+    assertEquals("the same question is there once","明天穿什么",assistant.draft)
+    assistant.draft = "没写完的话"
+    assistant.conflicts = 1
+    web.effect(id,now,"ask","明天穿什么")
+    assertEquals("没写完的话\n\n明天穿什么",assistant.draft)
+    assistant.draft = "长".repeat(16_000)
+    assistant.calls.clear()
+    web.effect(id,now,"ask","明天穿什么")
+    assertEquals("the long one is set aside, not cut",listOf("readMainThread","composer/read","composer/handoff"),assistant.calls.toList())
+    // None yet, and one that is gone.
+    for (none in listOf("",null)) {
+      assistant.main = none
+      assistant.draft = ""
+      web.effect(id,now,"ask","明天穿什么")
+      assertEquals("made",assistant.main)
+    }
+  }
+
+  @Test fun aSecondPressOpensNothingMoreAndAFailureSaysWhy() = runTest {
+    val assistant = assistant()
+    val gate = java.util.concurrent.CountDownLatch(1)
+    assistant.gate = gate
+    val id = pageAuthor(Streaming(listOf(counter)),backgroundScope).request("a",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val now = web.get(id)!!.getString("revision")
+    fun shown() = web.status(web.get(id)!!)
+    val first = kotlin.concurrent.thread { runCatching { web.effect(id,now,"ask","问") } }
+    while (assistant.calls.isEmpty()) Thread.sleep(5)
+    assertEquals(true,shown()?.opening)
+    assertEquals("opening",feed(id).getJSONObject("ask").getString("status"))
+    assertEquals("BUSY",assertThrows(FeedException::class.java) { web.effect(id,now,"ask","问") }.code)
+    gate.countDown()
+    // The conversation is started on the main thread, which is this one.
+    while (first.isAlive) { org.robolectric.shadows.ShadowLooper.idleMainLooper(); Thread.sleep(5) }
+    assertNotNull(opened())
+    assertNull("one conversation",opened())
+    assertNotEquals(true,shown()?.opening)
+    assistant.failure = "RUNTIME_UNAVAILABLE"
+    assertThrows(FeedException::class.java) { web.effect(id,now,"ask","问") }
+    assertEquals("助理暂时不可用（RUNTIME_UNAVAILABLE）",shown()?.notOpened)
+    assertEquals("failed",feed(id).getJSONObject("ask").getString("status"))
+    assertNull(opened())
+    assistant.failure = null
+    web.effect(id,now,"ask","问")
+    assertNull(shown()?.notOpened)
+  }
+
+  @Test fun allowingEverythingSaysWhatWasNotAllowed() {
+    sources = JSONArray("""[{"id":"a"},{"id":"b"},{"id":"s","scoped":true}]""")
+    fun need(source: String, args: String = "{}") = JSONObject().put("source",source).put("args",JSONObject(args))
+    val asked = linkedMapOf("a1" to need("a"),"a2" to need("a","{\"x\":1}"),"b" to need("b"),"s1" to need("s","{\"n\":1}"),"s2" to need("s","{\"n\":2}"))
+    val granted = mutableListOf<String>()
+    val failed = web.allow(asked) {
+      assertEquals("grant",it.getString("operation"))
+      if (it.getString("source") == "b") throw java.io.IOException("offline")
+      granted += it.getString("source")+it.getJSONObject("args")
+    }
+    assertEquals(listOf("a{\"x\":1}","s{\"n\":2}"),granted)
+    assertEquals(listOf("b","s1"),failed.keys.toList())
+    assertTrue(failed.getValue("b").getString("reason").contains("offline"))
+    assertTrue(web.allow(asked - "b" - "s1") {}.isEmpty())
+  }
+
+  @Test fun theConsentSheetOpensByItselfOnceForEachVersionThatWasAskedFor() = runTest {
+    val model = Streaming(listOf(counter))
+    val author = pageAuthor(model,backgroundScope)
+    val id = author.request("a",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val first = web.get(id)!!.getString("revision")
+    assertTrue(web.offersConsent(id,first))
+    assertFalse(web.offersConsent(id,first))
+    model.pieces = listOf(counter.replace("计数","次数"))
+    author.request("改标题",id,null)
+    testScheduler.runCurrent()
+    val second = web.get(id)!!.getString("revision")
+    assertFalse("a version that is gone",web.offersConsent(id,first))
+    assertTrue(web.offersConsent(id,second))
+    // After a restart of Home nothing was just asked for.
+    mode(false); mode(true)
+    assertFalse(web.offersConsent(id,second))
+  }
+
   /** The lines are the ones the prompt was measured with, by rig/directory.py. */
   @Test fun aSourceIsOneLine() {
     val battery = JSONObject("{\"id\":\"device.battery\",\"title\":\"电池\",\"examples\":[{\"percent\":72}],\"argsSchema\":{\"properties\":{\"day\":{\"description\":\"which day.\"}},\"required\":[\"day\"]},"+

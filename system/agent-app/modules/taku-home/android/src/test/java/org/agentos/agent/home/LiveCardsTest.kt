@@ -20,6 +20,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -173,6 +174,43 @@ class LiveCardsTest {
     cards.settle(listOf(id), gui)
     testScheduler.runCurrent()
     assertEquals("ready", status(id))
+  }
+
+  @Test fun voiceNamesTheCardAndNeverMakesOneInstead() = runTest {
+    layout = { prompt -> skeleton.replace("\"Count\"", if ("睡眠" in prompt) "\"睡眠计数\"" else "\"喝水计数\"") }
+    val cards = cards()
+    var shown: String? = null
+    val panels = org.agentos.agent.home.assistant.TakuLivePanels(cards, repo, {}, {}, { shown })
+    fun refusal(run: () -> Unit) = assertThrows(org.agentos.live.skydive.SkydiveRejected::class.java) { run() }.reason
+    fun page(prompt: String) = cards.request(prompt, null, CardPlacement.PAGE, null, gui).getString("id")
+    assertTrue(refusal { panels.write("改成蓝色", false) }.contains("There are no cards yet"))
+    val water = page("喝水计数")
+    val sleep = page("睡眠计数")
+    testScheduler.runCurrent()
+    val (waterTitle, sleepTitle) = listOf(water, sleep).map { repo.card(it)!!.pin.label }
+    val count = repo.liveTitles().size
+    // Neither named nor in view: the titles are the answer, and nothing is made.
+    for (run in listOf({ panels.write("改成蓝色", false); Unit }, { panels.operation("edit", "改成蓝色"); Unit }, { panels.operation("remove", ""); Unit }, { panels.done(); Unit }, { panels.undo(); Unit }))
+      refusal(run).let { said -> assertTrue(said, waterTitle in said && sleepTitle in said) }
+    assertEquals(count, repo.liveTitles().size)
+    assertEquals(2, asked.size)
+    // Named, whatever is in view.
+    shown = sleep
+    assertTrue(waterTitle != sleepTitle)
+    panels.operation("place", "feed", named = waterTitle)
+    assertEquals(CardPlacement.FEED, repo.card(water)?.placement)
+    assertEquals(CardPlacement.PAGE, repo.card(sleep)?.placement)
+    panels.operation("edit", "改成蓝色", named = "喝水")
+    testScheduler.runCurrent()
+    assertEquals(3, asked.size)
+    assertTrue(refusal { panels.operation("edit", "改成蓝色", named = "股票") }.let { "股票" in it && waterTitle in it && sleepTitle in it })
+    // More than one fits: none is guessed.
+    assertTrue(refusal { panels.operation("remove", "", named = "计数") }.startsWith("several cards fit"))
+    panels.operation("remove", "", named = waterTitle)
+    assertTrue(repo.isRemoved(water))
+    // It is no longer among the titles, and still the one that undo means by that name.
+    assertTrue(waterTitle !in repo.liveTitles().values)
+    assertEquals(water, JSONObject(panels.operation("undo", "", named = waterTitle)).getString("id"))
   }
 
   @Test fun voiceAndAgentSharePlacementAndCloseNeverRemoves() = runTest {
