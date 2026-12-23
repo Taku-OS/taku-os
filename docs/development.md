@@ -17,7 +17,7 @@ Run these from the repository root, except for the React Native row.
 
 | Change | Command | What it covers |
 | --- | --- | --- |
-| Markdown entries, links, structure | `npm run check:structure` | Local Markdown targets, directories and source-only rules |
+| Markdown entries, links, structure; `Android.bp` dependencies | `npm run check:structure` | Local Markdown targets, directories and source-only rules. `scripts/check_soong_deps.py` also checks that every first-party import of a Soong Java or Kotlin module comes from its own sources or a library in its `static_libs`/`libs`, which otherwise fails only in the ROM build |
 | SDK or protocol | `npm test`, `npm run check` | Root Node tests and JSON and protocol checks |
 | Capability inventory or native interface list | `npm run check:inventory`, `npm run check:raw-interfaces` | Consistency as defined by the lists and check scripts |
 | Whole repository, host suite | `npm run verify` | The tests and checks in the root package scripts, run in sequence (set `TAKU_TEST_JSON_JAR` on air-gapped checkouts so `check:island` skips first-run JAR fetch) |
