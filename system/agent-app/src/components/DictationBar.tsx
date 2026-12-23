@@ -5,11 +5,11 @@
  * chat, inverted on the light one). The same geometry as the home's
  * Compose composer (modules/taku-home …/ui/assistant/Composer.kt, DictationLine/DictationMeter).
  */
-import React, {useRef} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View} from 'react-native';
 import {chatColors, chatType, themedStyles} from '../chat/chatTheme';
 import {containsChinese} from '../theme';
-import {barHeights} from '../chat/dictationText';
+import {barHeights, dictationFadingEdge} from '../chat/dictationText';
 
 type Props = {
   transcript: string;
@@ -23,13 +23,25 @@ type Props = {
 const DOTS = 22, BARS = 6, UNIT = 3, PITCH = 5, FADE = 64;
 export function DictationBar({transcript, placeholder, levels, finishing, stopLabel, onStop}: Props) {
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const [contentWidth, setContentWidth] = useState(0);
   const heights = barHeights(levels);
   const empty = !transcript;
+  const fadingEdgeLength = dictationFadingEdge(contentWidth, viewportWidth, FADE);
+  const overflows = fadingEdgeLength !== 0;
+
+  useEffect(() => {
+    if (overflows) scroll.current?.scrollToEnd({animated: false});
+    else scroll.current?.scrollTo({x: 0, animated: false});
+  }, [overflows, contentWidth, viewportWidth]);
+
   return <>
     <View style={styles.textBox}>
-      {/* One line; native alpha fadingEdgeLength blends cleanly over both light and dark translucent glass only on overflow. */}
-      <ScrollView ref={scroll} horizontal scrollEnabled={false} fadingEdgeLength={FADE} showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.textContent} onContentSizeChange={() => scroll.current?.scrollToEnd({animated: false})}>
+      {/* One line; native alpha fadingEdgeLength blends cleanly over light and dark translucent glass only on the clipped leading edge. */}
+      <ScrollView ref={scroll} horizontal scrollEnabled={false} fadingEdgeLength={fadingEdgeLength} showsHorizontalScrollIndicator={false}
+        onLayout={event => setViewportWidth(event.nativeEvent.layout.width)}
+        contentContainerStyle={styles.textContent}
+        onContentSizeChange={width => setContentWidth(width)}>
         <Text testID="dictation-transcript" numberOfLines={1} accessibilityLiveRegion="polite"
           style={[chatType.bodyLg(containsChinese(transcript || placeholder)), empty ? styles.placeholder : styles.transcript]}>
           {transcript || placeholder}
@@ -49,7 +61,7 @@ export function DictationBar({transcript, placeholder, levels, finishing, stopLa
 
 const styles = themedStyles(() => StyleSheet.create({
   textBox: {flex: 1, minWidth: 0, height: 40, justifyContent: 'center', overflow: 'hidden'},
-  textContent: {alignItems: 'center', flexGrow: 1, paddingRight: 12},
+  textContent: {alignItems: 'center', minHeight: '100%', paddingRight: 12},
   transcript: {color: chatColors.textSecondary},
   placeholder: {color: chatColors.placeholder},
   wave: {height: 32, flexDirection: 'row', alignItems: 'center', gap: PITCH - UNIT, flexShrink: 0},

@@ -73,3 +73,14 @@ export function barHeights(levels: number[]): number[] {
     return Math.max(UNIT, Math.min(16, UNIT + (shape - UNIT) * scale));
   });
 }
+
+export type DictationFadingEdge = 0 | {start: number; end: number};
+
+/**
+ * Horizontal ScrollView fading edge for a transcript pinned to the trailing edge:
+ * disable fading whenever the content fits, and fade only the clipped leading edge on overflow.
+ */
+export function dictationFadingEdge(contentWidth: number, viewportWidth: number, fadeLength: number): DictationFadingEdge {
+  if (viewportWidth <= 0 || contentWidth <= viewportWidth + 1) return 0;
+  return {start: fadeLength, end: 0};
+}
