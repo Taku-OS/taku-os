@@ -1,12 +1,12 @@
 {
   "schema": "taku.display-audio-patch/1",
-  "upstreamCommit": "7f6de40b6429462d47ba9ba351b99943269c8067",
-  "patchSha256": "bc5b42f247010c43eb79273c2e1886473fc08976646e6602df9361b49115a449",
+  "upstreamCommit": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
+  "patchSha256": "3124172e59e9c35a969680c902acaa4adcbed97339fa79df4b94015f9f539ef3",
   "files": [
     {
       "path": "services/core/java/com/android/server/audio/AudioService.java",
-      "beforeSha256": "4e61b4b577044fd13b45725be92a738f12ae64ba6495f96545aded3e0958f2a9",
-      "afterSha256": "22ff0a5e1613f7187f0d59523f0e764634b82125df44d04693ee54c2a4090589"
+      "beforeSha256": "fd835183f26d46c221a83428cf312e02ccc5e2159f7da5ba424788c882cfb054",
+      "afterSha256": "ee1e6a942e886e3f230e0b1099d8a97834da43b71fc07dfae2117f65f8f248df"
     },
     {
       "path": "services/core/java/com/android/server/audio/DedicatedDisplayAudioPolicy.java",

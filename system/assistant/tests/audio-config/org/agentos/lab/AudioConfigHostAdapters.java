@@ -36,6 +36,7 @@ final class ByokProviders {
   JSONObject falCredential() { throw new AssertionError("credential read"); }
   JSONObject liveCredential() { throw new AssertionError("credential read"); }
   JSONObject mossCredential() { throw new AssertionError("credential read"); }
+  String displayKey(JSONObject request) { throw new AssertionError("credential display"); }
 }
 final class MagpieSettings {
   static String binding(String app, String type) { return ""; }

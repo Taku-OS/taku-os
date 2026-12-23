@@ -6,7 +6,7 @@ platform signatures, 16 KB alignment, no device leakage, sizes) and
 image/devices/tokay/verify-device-artifacts.py (tokay identity, partitions, OTA
 device), then binds the build identity and OTA baseline into the receipt.
 """
-import datetime,hashlib,io,json,pathlib,runpy,ssl,struct,sys,tempfile,zipfile
+import argparse,datetime,hashlib,io,json,pathlib,re,runpy,ssl,struct,sys,tempfile,zipfile
 REPOSITORY=pathlib.Path(__file__).resolve().parents[1]
 device_gate=runpy.run_path(str(REPOSITORY/'image/devices/tokay/verify-device-artifacts.py'),run_name='tokay_device_gate')
 board_config_gate=runpy.run_path(str(REPOSITORY/'image/devices/tokay/board_config.py'),run_name='tokay_board_config_gate')
@@ -58,7 +58,156 @@ def verify_web_preview(archive, platform_sha256):
         raise SystemExit('Invalid Web preview integration: ' + str(error))
 
 
-product=pathlib.Path(sys.argv[1]);results=pathlib.Path(sys.argv[2])
+def _parse_security_patch(value, label):
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+        raise SystemExit(f'Missing or invalid {label}: {value!r}')
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError as error:
+        raise SystemExit(f'Invalid calendar date for {label}: {value!r}') from error
+    return value
+
+
+def _extract_bootloader_version(android_info, misc_info, vendor):
+    if android_info:
+        for line in android_info.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith('#'):
+                continue
+            match = re.fullmatch(r'(?:require\s+)?version-bootloader\s*=\s*(.+)', stripped)
+            if match and match.group(1).strip():
+                return match.group(1).strip()
+    for candidate in (misc_info.get('bootloader_version'), vendor.get('ro.build.expect.bootloader'),
+                      vendor.get('ro.bootloader')):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
+
+def _avb_rollback_index(raw_bytes):
+    size = len(raw_bytes)
+    if size < 256 or raw_bytes[:4] == b'\x3a\xff\x26\xed':
+        return None
+    offset = 0
+    if raw_bytes[-64:-60] == b'AVBf':
+        vbmeta_offset, vbmeta_size = struct.unpack_from('>QQ', raw_bytes, size - 64 + 20)
+        if vbmeta_offset + vbmeta_size > size - 64 or vbmeta_size < 256:
+            return None
+        offset = vbmeta_offset
+    if raw_bytes[offset:offset + 4] != b'AVB0':
+        return None
+    return struct.unpack_from('>Q', raw_bytes, offset + 112)[0]
+
+
+def _extract_avb_rollback_indices(archive, names):
+    indices = {}
+    for entry in sorted(n for n in names if n.startswith('IMAGES/') and n.endswith('.img')):
+        part = entry[len('IMAGES/'):-len('.img')]
+        if not part or '/' in part:
+            continue
+        with archive.open(entry) as stream:
+            head = stream.read(256)
+            if len(head) < 256:
+                continue
+            if head[:4] == b'AVB0':
+                indices[part] = struct.unpack_from('>Q', head, 112)[0]
+                continue
+            # Check trailing AVBf footer for chained/boot images without reading huge partitions unnecessarily.
+            info = archive.getinfo(entry)
+            if info.file_size <= 160 * 1024 * 1024:
+                stream.seek(0)
+                idx = _avb_rollback_index(stream.read())
+                if idx is not None:
+                    indices[part] = idx
+    return dict(sorted(indices.items()))
+
+
+def _read_previous_rollback_map(record):
+    nodes_map = None
+    explicit_map = None
+    if record.get('avb') is not None:
+        avb = record['avb']
+        if not isinstance(avb, dict) or not isinstance(avb.get('nodes'), list) or not avb['nodes']:
+            raise SystemExit('Previous release-signing.json is missing avb.nodes for ARB check')
+        nodes_map = {}
+        for node in avb['nodes']:
+            if not isinstance(node, dict):
+                raise SystemExit('Previous release-signing.json contains malformed AVB node')
+            part = node.get('partition')
+            idx = node.get('rollbackIndex')
+            if not isinstance(part, str) or not part or type(idx) is not int or idx < 0:
+                raise SystemExit(f'Previous release-signing.json has invalid AVB rollbackIndex for {part!r}: {idx!r}')
+            if part in nodes_map:
+                raise SystemExit(f'Previous release-signing.json has duplicate AVB node: {part}')
+            nodes_map[part] = idx
+        nodes_map = dict(sorted(nodes_map.items()))
+    if record.get('avbRollbackIndices') is not None:
+        raw_map = record['avbRollbackIndices']
+        if not isinstance(raw_map, dict) or not raw_map:
+            raise SystemExit('Previous release-signing.json has invalid or empty avbRollbackIndices')
+        explicit_map = {}
+        for part, idx in raw_map.items():
+            if not isinstance(part, str) or not part or type(idx) is not int or idx < 0:
+                raise SystemExit(f'Previous release-signing.json has invalid avbRollbackIndices[{part!r}]: {idx!r}')
+            explicit_map[part] = idx
+        explicit_map = dict(sorted(explicit_map.items()))
+    if nodes_map is not None and explicit_map is not None and nodes_map != explicit_map:
+        raise SystemExit('Previous release-signing.json avbRollbackIndices disagrees with avb.nodes')
+    result = nodes_map if nodes_map is not None else explicit_map
+    if not result:
+        raise SystemExit('Previous release-signing.json is missing AVB rollback indices for ARB check')
+    return result
+
+
+def verify_arb_against_previous(previous_path, current_spl, current_vspl, current_bootloader, current_rollbacks):
+    try:
+        raw = previous_path.read_bytes()
+        previous = json.loads(raw.decode('utf-8'))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise SystemExit(f'Missing or invalid previous release-signing.json: {error}')
+    if not isinstance(previous, dict):
+        raise SystemExit('Previous release-signing.json must be a JSON object')
+    prev_spl = _parse_security_patch(previous.get('platformSecurityPatch'), 'previous platformSecurityPatch')
+    curr_spl = _parse_security_patch(current_spl, 'current platformSecurityPatch')
+    if curr_spl < prev_spl:
+        raise SystemExit(f'ARB violation: platformSecurityPatch regressed ({prev_spl} -> {curr_spl})')
+    prev_vspl = _parse_security_patch(previous.get('vendorSecurityPatch'), 'previous vendorSecurityPatch')
+    curr_vspl = _parse_security_patch(current_vspl, 'current vendorSecurityPatch')
+    if curr_vspl < prev_vspl:
+        raise SystemExit(f'ARB violation: vendorSecurityPatch regressed ({prev_vspl} -> {curr_vspl})')
+    prev_rb = _read_previous_rollback_map(previous)
+    if not current_rollbacks:
+        raise SystemExit('ARB violation: current build is missing AVB rollback indices')
+    missing = sorted(set(prev_rb) - set(current_rollbacks))
+    if missing:
+        raise SystemExit('ARB violation: current build dropped AVB partitions: ' + ', '.join(missing))
+    for part in sorted(prev_rb):
+        if current_rollbacks[part] < prev_rb[part]:
+            raise SystemExit(
+                f'ARB violation: AVB rollbackIndex decreased for {part} ({prev_rb[part]} -> {current_rollbacks[part]})'
+            )
+    return {
+        'previousReleaseSigningPath': str(previous_path),
+        'previousReleaseSigningSha256': hashlib.sha256(raw).hexdigest(),
+        'previousPlatformSecurityPatch': prev_spl,
+        'platformSecurityPatch': curr_spl,
+        'previousVendorSecurityPatch': prev_vspl,
+        'vendorSecurityPatch': curr_vspl,
+        'previousBootloaderVersion': previous.get('bootloaderVersion'),
+        'bootloaderVersion': current_bootloader,
+        'avbPartitionsChecked': sorted(prev_rb),
+        'addedAvbPartitions': sorted(set(current_rollbacks) - set(prev_rb)),
+        'monotonic': True,
+    }
+
+
+cli_parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+cli_parser.add_argument('product', type=pathlib.Path)
+cli_parser.add_argument('results', type=pathlib.Path)
+cli_parser.add_argument('--previous-release-signing', type=pathlib.Path)
+cli_args = cli_parser.parse_args()
+product=cli_args.product;results=cli_args.results
+previous_release_signing=cli_args.previous_release_signing
 try:
     run_input_bytes=(results/'run-input.json').read_bytes()
     run_input=json.loads(run_input_bytes)
@@ -80,6 +229,10 @@ web_preview_integration=None
 release_variant_evidence=None
 core_integration=None
 device_integration=None
+arb_verification=None
+vendor_security_patch=None
+bootloader_version=None
+avb_rollback_indices={}
 with zipfile.ZipFile(packages[0]) as archive:
     names=set(archive.namelist())
     audio_root=pathlib.Path(__file__).resolve().parents[1]/'system/audio-engine'
@@ -133,16 +286,23 @@ with zipfile.ZipFile(packages[0]) as archive:
     for key in build_props:
         if key in product_props and product_props[key]!=system[key]:
             raise SystemExit('Product/system build identity differs: '+key)
+    vendor_security_patch=(vendor.get('ro.vendor.build.security_patch') or '').strip() or None
+    android_info=archive.read('OTA/android-info.txt').decode('utf-8',errors='replace') if 'OTA/android-info.txt' in names else None
     identity={'systemDevice':system['ro.product.system.device'],'productDevice':product_props['ro.product.product.device'],
               'vendorDevice':vendor['ro.product.vendor.device'],'buildType':system['ro.build.type'],
               'buildTags':system.get('ro.build.tags'),'androidRelease':release,'androidSdk':int(sdk),
               'platformSecurityPatch':system['ro.build.version.security_patch'],
               'buildNumber':build_number,'buildFingerprint':system['ro.build.fingerprint'],
               'buildTimestamp':int(system['ro.build.date.utc'])}
+    if vendor_security_patch:
+        identity['vendorSecurityPatch']=vendor_security_patch
     required_metadata=['META/misc_info.txt','META/ab_partitions.txt','META/apkcerts.txt']
     for entry in required_metadata:
         if entry not in names:raise SystemExit('Missing OTA baseline metadata: '+entry)
     misc_info=properties('META/misc_info.txt')
+    bootloader_version=_extract_bootloader_version(android_info,misc_info,vendor)
+    if bootloader_version:
+        identity['bootloaderVersion']=bootloader_version
     if misc_info.get('ab_update')!='true':raise SystemExit('Target-files is not an A/B update baseline')
     try:
         board_config_evidence=board_config_gate['verify_target_files_misc_info'](misc_info)
@@ -196,6 +356,16 @@ with zipfile.ZipFile(packages[0]) as archive:
     if vbmeta_flags & ~1:
         raise SystemExit('Root vbmeta disables boot verification or has unsupported flags; cannot measure OTA baseline')
     signing_evidence['vbmetaFlags']=vbmeta_flags
+    avb_rollback_indices=_extract_avb_rollback_indices(archive,names)
+    signing_evidence['avbRollbackIndices']=avb_rollback_indices
+    if previous_release_signing is not None:
+        arb_verification=verify_arb_against_previous(
+            previous_release_signing,
+            identity['platformSecurityPatch'],
+            vendor_security_patch,
+            bootloader_version,
+            avb_rollback_indices,
+        )
     # dev / release-preview / user (image/release_variant.py). Candidates recorded before
     # the switch existed carry no releaseHardened and keep hardened defaults from main.
     is_hardened=True if build_type=='user' else run_input.get('releaseHardened',True)
@@ -423,6 +593,9 @@ if release_variant_evidence:
 receipt['coreVerification']=core_integration
 receipt['deviceVerification']=device_integration
 receipt['partitionLayout']=partition_layout
+if arb_verification is not None:
+    receipt['arbVerification']=arb_verification
+    state['arbVerification']=arb_verification
 receipt_path=results/'baseline-receipt.json'
 receipt_bytes=(json.dumps(receipt,indent=2)+'\n').encode()
 temporary=receipt_path.with_suffix('.tmp');temporary.write_bytes(receipt_bytes);temporary.replace(receipt_path)

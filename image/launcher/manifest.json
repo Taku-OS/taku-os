@@ -1,6 +1,6 @@
 {
   "schema": "taku.launcher3-patch/1",
-  "upstreamCommit": "818f72b74e6f914cbca2b465776d6d20f960ee87",
+  "upstreamCommit": "e8af433fa8f0dcfeb01d304e827dd3f5d990d5d1",
   "repository": "packages/apps/Launcher3",
   "patch": "nav-handle-double-tap.patch",
   "patchSha256": "e66d31ebdfd10d2bfe2e2c4be00e644d2d50840752630dba92c83047c29c6efd",

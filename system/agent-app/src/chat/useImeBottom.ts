@@ -1,13 +1,10 @@
 import {useEffect, useState} from 'react';
 import {Keyboard, Platform, useWindowDimensions} from 'react-native';
 import {onImeInsets} from '../native/agent';
-import {sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
+import {keyboardTop, sheetSpace, type ImeGeometry} from '../model/sheetGeometry';
 
-/**
- * How many dp of this edge-to-edge window the keyboard covers, from the same native IME geometry the
- * chat composer follows (Android 11+), or the keyboard frame on older systems; 0 while it is hidden.
- */
-export function useImeBottom(): number {
+/** The native IME geometry the chat composer follows (Android 11+), or the keyboard frame on older systems. */
+function useImeGeometry(): ImeGeometry | null {
   const {height} = useWindowDimensions();
   const nativeIme = Platform.OS === 'android' && Number(Platform.Version) >= 30;
   const [geometry, setGeometry] = useState<ImeGeometry | null>(null);
@@ -21,5 +18,14 @@ export function useImeBottom(): number {
     const hide = Keyboard.addListener('keyboardDidHide', () => setLegacy(0));
     return () => { show.remove(); hide.remove(); };
   }, [nativeIme]);
-  return nativeIme ? sheetSpace(geometry, height, 0).bottom : legacy;
+  return nativeIme ? geometry : {windowHeight: height, rootTop: 0, rootHeight: height, imeBottom: legacy, visible: legacy > 0};
 }
+
+/** How many dp of this edge-to-edge window the keyboard covers; 0 while it is hidden. */
+export function useImeBottom(): number {
+  const {height} = useWindowDimensions();
+  return sheetSpace(useImeGeometry(), height, 0).bottom;
+}
+
+/** Where the keyboard starts in this window, for a view that measures its own height; null while it is hidden. */
+export const useKeyboardTop = (): number | null => keyboardTop(useImeGeometry());

@@ -51,22 +51,59 @@ final class Proactive {
  }
 
  // Event trigger: a new message touches remembered content.
- /** Called for every newly captured notification; the work happens off the capture thread. */
- static void captured(Context c,MemoryStore s,String source,String title,String text,long now){
+ /** A new capture starts at revision 1. A correction, removal, exclusion or
+  * permission change invalidates all queued uses of the original wording. */
+ record Capture(String source,String id,InvitationConflicts.Ticket ticket,Object grant){
+  Capture(MemoryStore store,String source,String id,InvitationConflicts.Ticket ticket){
+   this(source,id,ticket,store.reminderGrant(source));
+  }
+  java.util.concurrent.CompletableFuture<InvitationConflicts.Route> pendingReceipt(){
+   return ticket.pendingReceipt();
+  }
+  boolean defer(java.util.concurrent.Executor queue,Runnable resume){
+   var receipt=pendingReceipt();
+   if(receipt==null)return false;
+   receipt.thenRunAsync(resume,queue);
+   return true;
+  }
+  // Only for workers outside the store monitor. The UI and event dispatcher
+  // use continuations so that the receipt can still be processed.
+  boolean ready(MemoryStore s){
+   for(var receipt=pendingReceipt();receipt!=null;receipt=pendingReceipt())receipt.join();
+   return current(s);
+  }
+  boolean current(MemoryStore s){
+   synchronized(s){return ticket.mayRemind() && currentRecord(s);}
+  }
+  // Caller holds the store lock. Ticket ownership and notification access are checked separately.
+  boolean currentRecord(MemoryStore s){
+    if(!enabled(s)||!s.observing(source)||!s.currentReminderGrant(source,grant))return false;
+    try(var row=s.getReadableDatabase().rawQuery("SELECT 1 FROM memories WHERE id=? AND source=?"
+        +" AND revision=1 AND first_seen>=? AND NOT EXISTS(SELECT 1 FROM recall_exclusions WHERE id=memories.id)",
+        new String[]{id,source,Long.toString(s.retentionStartMillis())})){
+     return row.moveToFirst();
+    }
+  }
+ }
+ static void captured(Context c,MemoryStore s,String source,String title,String text,long now,String id,InvitationConflicts.Ticket ticket){
   if(!enabled(s)||text==null||text.trim().length()<6)return;
-  io.execute(()->{
+  var capture=new Capture(s,source,id,ticket);
+  ticket.outcome.thenAcceptAsync(destination->{
    try{
-    if(!budget(s,now))return;
+    if(destination!=InvitationConflicts.Route.MESSAGE || !capture.ready(s) || !budget(s,now))return;
     JSONObject r=message(s,title,text,now,false);if(!r.optBoolean("wake"))return;
     String anchor=r.optString("anchor");if(recentlySaid(s,anchor,now))return;
-    JSONObject g=s.generate("nudge",r.getString("input"));s.addProactiveUsage("nudge",g);JSONObject out=new JSONObject(g.getString("final"));
+    JSONObject g=s.generate("nudge",r.getString("input"),capture);s.addProactiveUsage("nudge",g);JSONObject out=new JSONObject(g.getString("final"));
     s.kvSet("nudgeAsked",""+now);
     if(!out.optBoolean("speak")||out.optString("text").isBlank())return;
-    JSONObject checked=check(s,title,text,r.optJSONArray("lines"),out.getString("text"));
+    if(!capture.current(s))return;
+    JSONObject checked=check(s,title,text,r.optJSONArray("lines"),out.getString("text"),capture);
     if(checked.optBoolean("mistake")){android.util.Log.i("TakuMemory","Proactive reminder review did not pass: "+checked.optString("reason"));return;}
-    ProactiveNotice.deliver(c,s,"message",title,out.getString("text"),anchor,r.getString("input"),now,new JSONObject().put("message",text.trim()).put("conflict",r.optBoolean("conflict")).put("request",r.optBoolean("request")).put("package",source==null?"":source));
-   }catch(Exception e){android.util.Log.w("TakuMemory","Proactive reminder did not complete",e);}
-  });
+    if(!capture.current(s))return;
+    ProactiveNotice.deliver(c,s,"message",title,out.getString("text"),anchor,r.getString("input"),now,new JSONObject().put("message",text.trim()).put("conflict",r.optBoolean("conflict")).put("request",r.optBoolean("request")).put("package",source),capture);
+   }catch(java.util.concurrent.CancellationException stale){ /* revoked while the model was queued */ }
+   catch(Exception e){android.util.Log.w("TakuMemory","Proactive reminder did not complete",e);}
+  },io);
  }
  static boolean budget(MemoryStore s,long now){
   if(now-Long.parseLong(s.kvGet("nudgeAsked","0"))<GAP/5)return false;   // Bursts of messages: at most one model request per two minutes.
@@ -157,10 +194,13 @@ final class Proactive {
   * a deadline, delivery or check-in time a clash, and tying two unrelated things together. About one call a day.
   */
  static JSONObject check(MemoryStore s,String title,String text,JSONArray lines,String say)throws Exception{
+  return check(s,title,text,lines,say,null);
+ }
+ static JSONObject check(MemoryStore s,String title,String text,JSONArray lines,String say,Capture capture)throws Exception{
   StringBuilder in=new StringBuilder("New message").append(title==null||title.isEmpty()?"":"（"+title+"）").append("：「").append(text.trim().length()>400?text.trim().substring(0,400):text.trim()).append("」\n\nPossibly related memories: ");
   for(int i=0;lines!=null&&i<lines.length();i++)in.append("\n· ").append(lines.optString(i));
   in.append("\n\nProposed reminder: ").append(say);
-  JSONObject g=s.generate("check",in.toString());s.addProactiveUsage("check",g);return new JSONObject(g.getString("final"));
+  JSONObject g=s.generate("check",in.toString(),capture);s.addProactiveUsage("check",g);return new JSONObject(g.getString("final"));
  }
  static final Pattern CLOCK=Pattern.compile("(上午|早上|中午|下午|晚上|今晚|明晚|夜里)?\\s?(\\d{1,2})(?:[:：](\\d{2})|\\s?点(半)?)");
  /** English times: "7pm", "7:30 p.m." (groups 1-3); "at 7", "by 7:30" with no am/pm (4-5); noon, midday, midnight (6). */

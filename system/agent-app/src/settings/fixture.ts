@@ -1,6 +1,8 @@
 /**
  * Deterministic gateway answers for the web catalog's Settings shots (`/components?settings=…`).
- * Never used on a device. [variant] picks a state: `signed-out`, `taku-off`, `claude`, `empty`.
+ * Never used on a device. [variant] picks a state: `signed-out`, `taku-off`, `claude`, `empty`, and for the
+ * sign-in steps `code` (a device code showing), `browser` (waiting for the browser) and `failed` (a
+ * sign-in that did not finish).
  */
 import {AgentGatewayError, type AgentAction} from '../native/agent';
 import type {Gateway} from './kit';
@@ -11,6 +13,11 @@ const day = 24 * 60 * 60 * 1000;
 export function createSettingsFixture(variant: string): Gateway {
   const now = Date.UTC(2026, 11, 21, 9, 30);
   const signedOut = variant === 'signed-out';
+  // The runtime and Gemini sign-ins: not started, showing a device code, or waiting on the browser.
+  const signIn = signedOut ? 'idle' : variant === 'code' || variant === 'browser' ? 'pending' : variant === 'failed' ? 'failed' : '';
+  const code = variant === 'code' ? 'FXA5-TIRRG' : '';
+  const chatGpt = !signIn ? {connected: true, phase: 'connected', kind: 'chatgpt', plan: 'pro', code: '', url: ''}
+    : {connected: false, phase: signIn, kind: '', plan: '', code, url: signIn === 'pending' ? 'https://auth.openai.com/codex/device' : ''};
   const system = {
     enabled: variant !== 'taku-off',
     assistScreenshotsEnabled: true,
@@ -60,7 +67,8 @@ export function createSettingsFixture(variant: string): Gateway {
         subscription: {supported: true, connected: true, phase: 'connected', plan: 'pro'}}),
       runtime('claude', 'Claude Code', {connectionMode: variant === 'claude' ? 'magpie' : 'direct', authKind: 'api_key', configured: true,
         keyMasked: 'sk-ant-…4f2a', magpieModel: 'openai/gpt-6-luna', supportsSubscription: true, subscriptionLabel: 'Claude subscription',
-        subscription: {supported: true, connected: false, phase: 'idle'}}),
+        subscription: {supported: true, connected: false, phase: signIn || 'idle', code,
+          url: signIn === 'pending' ? 'https://claude.ai/oauth/authorize' : ''}}),
       runtime('dsh', 'DeepSeek Harness', {connectionMode: 'direct', authKind: 'none', configured: false, supportsSubscription: false}),
       runtime('acp:host-claude', 'Host Claude', {connectionMode: 'direct', configured: false}, {builtIn: false, transport: 'acp_tcp', endpoint: '127.0.0.1:3435'}),
     ],
@@ -69,10 +77,13 @@ export function createSettingsFixture(variant: string): Gateway {
     readSystemAi: system,
     'runtime/list': runtimes,
     takuAccountRead: system.takuAccount,
-    'accounts/read': {connected: true, phase: 'connected', kind: 'chatgpt', plan: 'pro', code: '', url: ''},
+    'accounts/read': chatGpt,
+    'accounts/refresh': chatGpt,
     'accounts/keys': {keys: [{id: 'k1', ref: 'r1', name: 'Personal', masked: 'sk-or-…9c1d', provider: 'openrouter'}]},
     'accounts/agyRead': {state: 'ready', checking: false, installed: true, configured: true, models: ['gemini-3-pro'], defaultModel: 'gemini-3-pro',
-      plan: 'Google AI Pro', restingUntil: '', assistantModel: '', active: false, signIn: {phase: 'idle', url: '', error: ''}},
+      plan: 'Google AI Pro', restingUntil: '', assistantModel: '', active: false, signIn: {phase: 'idle', url: '', error: ''},
+      ...(signIn ? {state: 'needs_login', configured: false, plan: '',
+        signIn: {phase: signIn, url: signIn === 'pending' ? 'https://accounts.google.com/o/oauth2/auth' : '', error: ''}} : {})},
     readAppPermissions: {revision: 1, mode: 'deny', allowRootInYolo: false, apps: [], recentEvents: []},
     'manageSystemAi:readConnection': {mode: system.assistantMode, model: 'openai/gpt-6-luna', running: true, message: '', version: '0.1.2204', defaultModel: 'gpt-6.1',
       models: [{id: 'openai/gpt-6.1-terra', name: 'GPT-6.1 Terra'}, {id: 'openai/gpt-6-luna', name: 'GPT-6 Luna'}]},
@@ -95,7 +106,7 @@ export function createSettingsFixture(variant: string): Gateway {
           controlRevision: 1, admitted: true, activeTurnId: 'turn-1'}]},
   };
   return async <T,>(action: AgentAction, params: Record<string, unknown> = {}) => {
-    const key = action === 'manageSystemAi' ? `${action}:${String(params.operation)}` : action;
+    const key = action === 'manageSystemAi' ? `${action}:${String(params.operation)}` : action === 'accounts/agyRefresh' ? 'accounts/agyRead' : action;
     if (key === 'events') throw new AgentGatewayError('offline', 'OFFLINE');
     if (!(key in answers)) return {} as T;
     return structuredClone(answers[key]) as T;

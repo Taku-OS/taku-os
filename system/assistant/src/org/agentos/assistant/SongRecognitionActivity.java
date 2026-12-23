@@ -6,20 +6,24 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
-import android.view.View;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
+import android.view.WindowInsets;
+import android.widget.FrameLayout;
+import org.agentos.design.TakuBlur;
+import org.agentos.design.TakuSpace;
+import org.agentos.design.TakuTheme;
+import org.agentos.design.TakuWindows;
 
 /** A visible, one-shot confirmation, even for a fully trusted caller. No background recording. */
 public final class SongRecognitionActivity extends Activity {
     private static final int MIC = 1, PICK = 2;
     private final Runnable close = this::finish;
     private SongRecognition job;
-    private TextView message;
-    private Button accept;
+    private SongRecognitionCard card;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private boolean started;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -27,53 +31,36 @@ public final class SongRecognitionActivity extends Activity {
         if (job == null) { finish(); return; }
         setTitle(R.string.song_title);
         setFinishOnTouchOutside(false);
-        int pad = Math.round(20 * getResources().getDisplayMetrics().density);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(pad, pad, pad, pad / 2);
-        message = new TextView(this);
-        message.setTextSize(16);
-        message.setPadding(0, 0, 0, pad);
-        int prompt = job.ambient ? R.string.song_ambient :
-                job.attachment == null ? R.string.song_file : R.string.song_attachment;
-        String question = job.attachment == null ? getString(prompt, job.seconds)
-                : getString(prompt, job.seconds, job.attachment.name(), job.attachment.size());
-        message.setText(question + "\n\n" + getString(R.string.song_disclosure));
-        content.addView(message);
-        LinearLayout actions = new LinearLayout(this);
-        actions.setGravity(Gravity.END);
-        Button cancel = new Button(this);
-        cancel.setText(android.R.string.cancel);
-        cancel.setOnClickListener(v -> cancel());
-        actions.addView(cancel);
-        accept = new Button(this);
-        accept.setText(job.ambient ? R.string.song_listen :
-                job.attachment == null ? R.string.song_pick : R.string.song_match);
-        accept.setFilterTouchesWhenObscured(true);
-        accept.setOnClickListener(v -> {
-            v.setVisibility(View.GONE);
-            if (job.ambient && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                if (job.waitForInput()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC);
-            } else if (!job.ambient && job.attachment == null) {
-                if (!job.waitForInput()) return;
-                try {
-                    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                            .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
-                            .putExtra(Intent.EXTRA_LOCAL_ONLY, true), PICK);
-                } catch (RuntimeException unavailable) {
-                    job.fail("open", "SONG_PICKER_UNAVAILABLE");
-                }
-            } else {
-                job.approve(null);
-                begin();
-            }
+        TakuWindows.scrim(getWindow(), TakuBlur.SM);
+        FrameLayout overlay = new FrameLayout(this);
+        int margin = TakuTheme.dpInt(this, TakuSpace.STANDARD);
+        overlay.setOnApplyWindowInsetsListener((v, insets) -> {
+            var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left + margin, bars.top + margin, bars.right + margin, bars.bottom + margin);
+            return insets;
         });
-        actions.addView(accept);
-        content.addView(actions);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(content);
-        setContentView(scroll);
-        renderPhase();
+        card = new SongRecognitionCard(this, job, this::confirm, this::cancel);
+        overlay.addView(card, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        setContentView(overlay);
+    }
+
+    private void confirm() {
+        if (job.ambient && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            if (job.waitForInput()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MIC);
+        } else if (!job.ambient && job.attachment == null) {
+            if (!job.waitForInput()) return;
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
+                        .putExtra(Intent.EXTRA_LOCAL_ONLY, true), PICK);
+            } catch (RuntimeException unavailable) {
+                job.fail("open", "SONG_PICKER_UNAVAILABLE");
+            }
+        } else {
+            job.approve(null);
+            begin();
+        }
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] grants) {
@@ -105,18 +92,27 @@ public final class SongRecognitionActivity extends Activity {
         job.begin(getApplicationContext());
     }
 
-    private void renderPhase() {
-        if (accept == null || isFinishing() || isDestroyed()) return;
-        SongRecognition.Phase phase = job.phase();
-        accept.setVisibility(phase == SongRecognition.Phase.CONSENT ? View.VISIBLE : View.GONE);
-        switch (phase) {
-            case CHECKING -> message.setText(R.string.song_checking);
-            case ACQUIRING_AUDIO -> message.setText(job.ambient
-                    ? getString(R.string.song_listening, job.seconds) : getString(R.string.song_identifying));
-            case LOOKUP -> message.setText(R.string.song_identifying);
-            default -> { }
-        }
+    @Override protected void onStart() {
+        super.onStart();
+        started = true;
+        renderPhase();
     }
+
+    private void renderPhase() {
+        main.removeCallbacks(tick);
+        if (!started || card == null || isFinishing() || isDestroyed()) return;
+        SongRecognition.Phase phase = job.phase();
+        card.show(phase);
+        if (phase == SongRecognition.Phase.ACQUIRING_AUDIO && job.ambient) tick.run();
+    }
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (!started || isFinishing() || job.phase() != SongRecognition.Phase.ACQUIRING_AUDIO) return;
+            card.updateCapture(SongMicCaptureService.capturedFraction());
+            main.postDelayed(this, 100);
+        }
+    };
 
     private void cancel() {
         job.fail("request", "SONG_CANCELLED");
@@ -124,6 +120,8 @@ public final class SongRecognitionActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        started = false;
+        main.removeCallbacks(tick);
         if (job != null && !isChangingConfigurations()) job.uiStopped(close);
         super.onStop();
     }

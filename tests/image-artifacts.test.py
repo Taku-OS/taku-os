@@ -44,7 +44,7 @@ sBbmg2OAUNLEMO6nwmocSdN2ClirfxqCzJOLSDE4QyS9BAH6EhY6UFcOaE0=
 -----END CERTIFICATE-----
 '''
 class ArtifactBoundary(unittest.TestCase):
-    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='user',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0,debuggable=None,adb_secure=None,extra_entries=None,init_rc_text=None,assistant_manifest=b'<manifest/>',signers=None,misc_info_extra=''):
+    def fixture(self,device='tokay',omit=None,google=False,system_device=None,vendor_device=None,variant='user',stale_agent=False,release='17',sdk='37',ota_sdk='37',build_incremental=BUILD_NUMBER,omit_identity=None,ota_changes=None,run_input=True,product_incremental=None,certificate=None,vbmeta_flags=0,vbmeta_rollback=0,debuggable=None,adb_secure=None,extra_entries=None,init_rc_text=None,assistant_manifest=b'<manifest/>',signers=None,misc_info_extra='',vendor_props_extra='',android_info=None):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         base=pathlib.Path(temp.name);product=base/'product';results=base/'results';results.mkdir()
         if run_input:
@@ -65,7 +65,9 @@ class ArtifactBoundary(unittest.TestCase):
             z.writestr('PRODUCT/etc/build.prop',product_props)
             for overlay in ['PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk','SYSTEM_EXT/overlay/TakuGestureOverlay/TakuGestureOverlay.apk']:
                 if omit!=overlay.rsplit('/',1)[1]:z.writestr(overlay,b'overlay fixture')
-            z.writestr('VENDOR/build.prop','ro.product.vendor.device='+(vendor_device or device)+'\n')
+            z.writestr('VENDOR/build.prop','ro.product.vendor.device='+(vendor_device or device)+'\n'+vendor_props_extra)
+            if android_info is not None:
+                z.writestr('OTA/android-info.txt', android_info)
             z.writestr('META/misc_info.txt','ab_update=true\ndefault_system_dev_certificate=build/make/target/product/security/testkey\navb_enable=true\navb_vbmeta_algorithm=SHA256_RSA4096\n'+misc_info_extra)
             z.writestr('META/ab_partitions.txt','boot\nsystem\nsystem_ext\nproduct\nvendor\n')
             z.writestr('META/apkcerts.txt',''.join('name="'+m+'.apk" certificate="platform.x509.pem"\n' for m in PLATFORM_APKS))
@@ -73,10 +75,10 @@ class ArtifactBoundary(unittest.TestCase):
                 memory=io.BytesIO()
                 with zipfile.ZipFile(memory,'w') as nested:nested.writestr('testkey.x509.pem',certificate)
                 z.writestr('SYSTEM/etc/security/otacerts.zip',memory.getvalue())
-            for name in ['boot','init_boot','vendor_boot','vendor_kernel_boot','dtbo','system','system_ext','product','vendor','vendor_dlkm','system_dlkm','vbmeta']:
+            for name in ['boot','init_boot','vendor_boot','vendor_kernel_boot','dtbo','pvmfw','system','system_ext','product','vendor','vendor_dlkm','system_dlkm','vbmeta']:
                 content=b'contract fixture only'
                 if name=='vbmeta':
-                    content=bytearray(256);content[:4]=b'AVB0';struct.pack_into('>I',content,120,vbmeta_flags)
+                    content=bytearray(256);content[:4]=b'AVB0';struct.pack_into('>Q',content,112,vbmeta_rollback);struct.pack_into('>I',content,120,vbmeta_flags)
                 if name!=omit:z.writestr('IMAGES/'+name+'.img',content)
             for name in ['priv-app/TakuAssistant/TakuAssistant.apk','framework/agentos-task-broker.jar','framework/agentos-virtual-display.jar','framework/agentos-resolver-bridge.jar','bin/phone-display','bin/taku-ui-inspect','bin/taku-display-host','bin/taku-display-lock','bin/taku-display-migrate','bin/taku-device','bin/device-probe.sh','bin/taku-runtime-start','bin/taku-web-input','bin/taku-netguard','bin/taku-data-owner','bin/codex-aarch64-unknown-linux-musl','bin/codex-code-mode-host','bin/magpie','bin/taku-magpie-gate','bin/magpie-runtime','etc/init/taku-magpie.rc','etc/magpie-LICENSE']:
                 if omit=='SYSTEM_EXT/'+name:continue
@@ -438,7 +440,78 @@ class ArtifactBoundary(unittest.TestCase):
                 self.assertNotEqual(p.returncode,0);self.assertIn('Wrong OTA Android platform',p.stderr)
                 self.assertFalse((r/'status.json').exists())
     def test_missing_boot_stack_is_rejected(self):
-        p,r=self.invoke(omit='vendor_kernel_boot');self.assertNotEqual(p.returncode,0);self.assertIn('Missing images',p.stderr)
+        for omitted in ('vendor_kernel_boot', 'pvmfw'):
+            with self.subTest(omit=omitted):
+                p,r=self.invoke(omit=omitted);self.assertNotEqual(p.returncode,0);self.assertIn('Missing images',p.stderr)
+
+    def test_arb_metadata_and_previous_release_signing_gate(self):
+        def avb_footer_image(rollback):
+            hdr = bytearray(256)
+            hdr[:4] = b'AVB0'
+            struct.pack_into('>Q', hdr, 112, rollback)
+            prefix = b'BOOT' * 32
+            footer = struct.pack('>4sIIQQQ28s', b'AVBf', 1, 0, len(prefix), len(prefix), len(hdr), b'\0' * 28)
+            return prefix + bytes(hdr) + footer
+
+        extra_boot = {'IMAGES/pvmfw.img': avb_footer_image(42)}
+        product, results = self.fixture(
+            omit='pvmfw',
+            vbmeta_rollback=12345,
+            vendor_props_extra='ro.vendor.build.security_patch=2026-10-05\n',
+            android_info='require board=tokay\nrequire version-bootloader=ripcurrent-15.4-12345678\n',
+            extra_entries=extra_boot,
+        )
+
+        prev = results / 'prev-release-signing.json'
+        def run_with_prev(data):
+            prev.write_text(json.dumps(data))
+            return subprocess.run(
+                [sys.executable, str(ROOT / 'image/verify-artifacts.py'), str(product), str(results),
+                 '--previous-release-signing', str(prev)],
+                capture_output=True, text=True,
+            )
+
+        base_prev = {
+            'platformSecurityPatch': '2026-10-01',
+            'vendorSecurityPatch': '2026-08-05',
+            'bootloaderVersion': 'ripcurrent-15.3-11111111',
+            'avbRollbackIndices': {'pvmfw': 40, 'vbmeta': 12345},
+        }
+        ok = run_with_prev(base_prev)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        receipt = json.loads((results / 'baseline-receipt.json').read_text())
+        self.assertEqual(receipt['buildIdentity']['vendorSecurityPatch'], '2026-10-05')
+        self.assertEqual(receipt['buildIdentity']['bootloaderVersion'], 'ripcurrent-15.4-12345678')
+        self.assertEqual(receipt['signingEvidence']['avbRollbackIndices'], {'pvmfw': 42, 'vbmeta': 12345})
+        self.assertTrue(receipt['arbVerification']['monotonic'])
+
+        # Negative fail-closed cases.
+        for label, bad_prev, needle in (
+            ('spl-regression', {**base_prev, 'platformSecurityPatch': '2026-11-01'}, 'platformSecurityPatch regressed'),
+            ('vspl-regression', {**base_prev, 'vendorSecurityPatch': '2026-11-05'}, 'vendorSecurityPatch regressed'),
+            ('rb-regression', {**base_prev, 'avbRollbackIndices': {'pvmfw': 43, 'vbmeta': 12345}}, 'rollbackIndex decreased'),
+            ('dropped-part', {**base_prev, 'avbRollbackIndices': {'vbmeta': 12345, 'boot': 1}}, 'dropped AVB partitions'),
+            ('missing-vspl', {k: v for k, v in base_prev.items() if k != 'vendorSecurityPatch'}, 'vendorSecurityPatch'),
+            ('missing-avb', {k: v for k, v in base_prev.items() if k != 'avbRollbackIndices'}, 'AVB rollback indices'),
+        ):
+            with self.subTest(case=label):
+                (results / 'baseline-receipt.json').unlink(missing_ok=True)
+                res = run_with_prev(bad_prev)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(needle, res.stderr)
+                self.assertFalse((results / 'baseline-receipt.json').exists())
+
+        # Missing vendorSecurityPatch in current target-files fails closed too.
+        p2, r2 = self.fixture(vbmeta_rollback=12345)
+        prev2 = r2 / 'prev.json'
+        prev2.write_text(json.dumps(base_prev))
+        res_missing_curr = subprocess.run(
+            [sys.executable, str(ROOT / 'image/verify-artifacts.py'), str(p2), str(r2),
+             '--previous-release-signing', str(prev2)],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(res_missing_curr.returncode, 0)
+        self.assertIn('vendorSecurityPatch', res_missing_curr.stderr)
     def test_google_launcher_is_rejected(self):
         p,r=self.invoke(google=True);self.assertNotEqual(p.returncode,0);self.assertIn('Unexpected Google',p.stderr)
     def test_old_agent_package_is_rejected(self):

@@ -1,6 +1,6 @@
 {
   "schema": "taku.display-power-patch/1",
-  "upstreamCommit": "7f6de40b6429462d47ba9ba351b99943269c8067",
+  "upstreamCommit": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
   "patchSha256": "1d11b738311258aa82616067b2228c9042544e435970e2b68047a03cc1e83ad6",
   "files": [
     {

@@ -11,7 +11,7 @@ import ssl
 import subprocess
 
 
-UPSTREAM = "6d50e0bf1b16fe7bca818375a3e734f4959e2e57"
+UPSTREAM = "c5f34c1ff81f4bcce6aa535cf4f2c627ecd02c45"
 REPOSITORY = "packages/apps/Updater"
 TARGETS = {
     "app/src/main/AndroidManifest.xml",
