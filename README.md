@@ -239,6 +239,20 @@ Start with the [Getting Started Guide](docs/getting-started.md) to set up prereq
 - [Contributing guide](CONTRIBUTING.md) — Read workflow, testing, and PR guidelines before opening a pull request.
 - [Good first tasks](docs/contributing-first-tasks.md) — Browse scoped starter contributions.
 
+### Bounties
+
+Some issues offer a paid bounty. We use them for work that broadens what Taku OS runs on and works with, such as device and app compatibility testing, app integrations built on existing interfaces, and creative features. The Taku team builds the core agent and system architecture.
+
+A bounty is open only when its issue says so. To take one on:
+
+1. **Propose.** Comment on the issue with the part you want to take and your technical approach.
+2. **Get selected.** We review the proposals and reply in the issue to the contributor we choose, with how to continue on Discord or by email.
+3. **Agree on the terms.** We settle the scope, acceptance criteria and reward with you privately. Reward amounts are not posted in issues.
+4. **Build.** Start once we have confirmed the terms in writing. A comment or price quote does not reserve the work or guarantee payment.
+5. **Submit and get paid.** Deliver the work as agreed. We send the reward after it passes acceptance.
+
+Contributions outside a bounty issue are always welcome and follow the [contributing guide](CONTRIBUTING.md).
+
 ---
 
 ## Community & Support
