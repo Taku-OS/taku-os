@@ -11,7 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.agentos.memory.InvitationConflicts.Conflict;
@@ -67,14 +70,78 @@ final class ScheduleDecisions {
                 +"revision INTEGER NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,changed_at INTEGER NOT NULL)");
     }
 
+    // The signal carries no evidence. Even a retry causes a fresh, authorized read.
+    static final class ShadowSignals {
+        interface Scheduler { void after(long delayMs,Runnable task); }
+        private final Scheduler scheduler;
+        private final BooleanSupplier send;
+        private boolean active,scheduled;
+        private long generation,retryMs;
+
+        ShadowSignals(Scheduler scheduler,BooleanSupplier send){
+            this.scheduler=scheduler;
+            this.send=send;
+        }
+
+        synchronized void changed(boolean hasInputs){
+            if(!hasInputs && !active)return;
+            active=hasInputs;
+            refresh();
+        }
+
+        synchronized void refresh(){
+            generation++;
+            if(scheduled)return;
+            scheduled=true;
+            scheduler.after(0,this::deliver);
+        }
+
+        private void deliver(){
+            long sending;
+            synchronized(this){sending=generation;}
+            boolean delivered=send.getAsBoolean(); // Never hold a monitor across Binder.
+            synchronized(this){
+                retryMs=delivered?0:Math.min(30_000,Math.max(250,retryMs*2));
+                // Only a successful send covering the latest change clears the
+                // outstanding work, including the last transition to empty.
+                if(delivered && generation==sending)scheduled=false;
+                else scheduler.after(retryMs,this::deliver);
+            }
+        }
+    }
+
+    private final ShadowSignals shadowSignals=createSignals();
+    private static ShadowSignals createSignals(){
+        var worker=Executors.newSingleThreadScheduledExecutor(r->{
+            Thread t=new Thread(r,"memory-shadow-signal");t.setDaemon(true);return t;
+        });
+        return new ShadowSignals((delay,task)->worker.schedule(task,delay,TimeUnit.MILLISECONDS),()->{
+            try{BrokerClient.call("shadowChanged",new JSONObject());return true;}
+            catch(Exception unavailable){return false;}
+        });
+    }
+    void shadowChanged(){
+        if(!watching)return;
+        synchronized(store.invitations){shadowChanged(store.invitations.hasShadowInputs());}
+    }
+    void shadowChanged(boolean active){
+        if(watching)shadowSignals.changed(active);
+    }
+
     // Only the application singleton owns the watcher. Test stores drive snapshots directly.
-    void start(){ watching=true; signal(); }
+    void start(){
+        watching=true;
+        // A surviving Broker may still track the previous Memory process's
+        // notifications. Reconcile once without restoring any old inputs.
+        if(!store.invitations.source().isEmpty())shadowSignals.refresh();
+        signal();
+    }
 
     void signal(){
         if(!watching || !queued.compareAndSet(false,true))return;
         store.systemSettingsWorker.execute(()->{
             queued.set(false);
-            try { store.invitationStatus(); }
+            try { store.invitationStatus(); shadowChanged(); }
             catch(Exception failure){store.failed("Schedule decision refresh",failure);}
         });
     }

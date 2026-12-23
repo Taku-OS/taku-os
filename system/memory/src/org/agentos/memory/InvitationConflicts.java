@@ -91,6 +91,7 @@ final class InvitationConflicts {
         final String key;
         Entry(String key){this.key=key;}
         long revision,observedAt,lastPost,deadline;
+        long preparedAt,claimedAt,finishedAt;
         String version,zone,token,input,state="pending",model;
         final HashSet<String> contentKeys = new HashSet<>();
         Invitation invitation;
@@ -109,6 +110,8 @@ final class InvitationConflicts {
     }
     enum Route { MESSAGE, STALE }
 
+    private record PlanRef(String id,int revision) {}
+
     // Capture and bus receipts run on different workers. Adjacent reservations of
     // the same Android key share only the row ID, never the notification text.
     private static final class CaptureLink { String row; }
@@ -120,16 +123,37 @@ final class InvitationConflicts {
         final long observedAt,deadline;
         final boolean comparison;
         private final CaptureLink capture;
+        // A provisional post borrows the lifecycle ID. Only admission of a
+        // different version advances the revision, even without a bus subscriber.
+        final String occurrenceId;
+        private long sourceRevision;
+        private String notificationEvent, reminderEvent;
+        private Proactive.Capture reminder;
+        private long receiptMs;
+        private long evidenceRevision;
+        private java.util.Set<PlanRef> evidence=java.util.Set.of();
         private String version;
         private long lastPost;
         Ticket(String key,String pkg,long observedAt,boolean comparison,Ticket displaced){
             capture=displaced==null?new CaptureLink():displaced.capture;
+            Ticket owner=reminders.get(key);
+            Ticket previous=owner!=null?owner:displaced;
+            occurrenceId=previous==null?UUID.randomUUID().toString():previous.occurrenceId;
             this.key=key;
             this.pkg=pkg;
             this.comparison=comparison;
             this.observedAt=lastPost=observedAt;
             zone=ZoneId.systemDefault().getId();
             deadline=elapsed.getAsLong()+RECEIPT_TTL;
+        }
+        // This is evidence of the existing nudge path, never a visibility ACK.
+        void reminderObserved(Proactive.Capture capture,JSONObject receipt){
+            synchronized(InvitationConflicts.this){
+                if(!comparison || reminders.get(key)!=this || capture.ticket()!=this)return;
+                reminder=capture;
+                reminderEvent=eventId(receipt);
+                store.decisions.shadowChanged();
+            }
         }
         // Serialized by MemoryStore.ingest. Only an identical capture may inherit
         // the callback displaced before the first receipt arrived.
@@ -284,18 +308,30 @@ final class InvitationConflicts {
         Ticket ticket=new Ticket(key,pkg,at,comparison,waiting);
         reservations.put(key,ticket);
         if(waiting!=null)waiting.cancel();
+        if(comparison || owner!=null && owner.comparison)store.decisions.shadowChanged(true);
         if(!comparison && active.remove(key)!=null)store.decisions.signal();
         timer.postDelayed(ticket,RECEIPT_TTL);
         return ticket;
+    }
+
+    private static String eventId(JSONObject receipt){
+        JSONObject result=receipt!=null && receipt.optBoolean("ok")?receipt.optJSONObject("result"):null;
+        // A bus-wide dedupe hit can refer to a previous occurrence (e.g. an
+        // Android key reused after removal). It created no new delivery.
+        return result==null || result.optBoolean("duplicate") || result.isNull("eventId")
+                ?null:result.optString("eventId",null);
     }
 
     private void admit(Ticket ticket,String version){
         Ticket old=reminders.get(ticket.key);
         if(old!=null && old.comparison==ticket.comparison && version!=null && version.equals(old.version)){
             old.lastPost=ticket.observedAt;
+            if(ticket.notificationEvent!=null)old.notificationEvent=ticket.notificationEvent;
             ticket.cancel();
             return;
         }
+        ticket.sourceRevision=old==null?1:old.sourceRevision+1;
+        ticket.receiptMs=Math.max(0,elapsed.getAsLong()-(ticket.deadline-RECEIPT_TTL));
         ticket.version=version;
         reminders.put(ticket.key,ticket);
         ticket.outcome.complete(Route.MESSAGE);
@@ -368,6 +404,7 @@ final class InvitationConflicts {
                     store.decisions.signal();
                     return;
                 }
+                ticket.notificationEvent=eventId(receipt);
                 if(!compare || elapsed.getAsLong()>=ticket.deadline){
                     release(ticket.key);
                     active.remove(ticket.key);
@@ -405,6 +442,7 @@ final class InvitationConflicts {
                     if(!line.isBlank())e.contentKeys.add(ForgetPolicy.key(line));
                 e.model=null;
                 e.deadline=elapsed.getAsLong()+INPUT_TTL;
+                e.preparedAt=e.claimedAt=e.finishedAt=-1;
                 e.input=new JSONObject().put("observedAt",Instant.ofEpochMilli(e.observedAt)
                         .atZone(ZoneId.of(e.zone)).toOffsetDateTime().toString())
                         .put("zone",e.zone).put("message",text).toString();
@@ -428,7 +466,8 @@ final class InvitationConflicts {
             }
         } finally {if(released)store.decisions.signal();}
     }
-    private static void finish(Entry e,String state){
+    private void finish(Entry e,String state){
+        if(e.token!=null)e.finishedAt=elapsed.getAsLong();
         e.input=null; e.token=null; e.state=state;
     }
     private Entry pending(String token){
@@ -461,7 +500,11 @@ final class InvitationConflicts {
             store.decisions.signal();
             return new JSONObject();
         }
-        if(model==null)return new JSONObject().put("model",current);
+        if(model==null){
+            if(e.preparedAt<0)e.preparedAt=elapsed.getAsLong();
+            return new JSONObject().put("model",current);
+        }
+        e.claimedAt=elapsed.getAsLong();
         String input=e.input;
         e.input=null;
         return new JSONObject().put("input",input);
@@ -491,6 +534,68 @@ final class InvitationConflicts {
         if(event.expiresAt()<=now)return "expired";
         if(event.time==null)return event.intent;
         return matches.isEmpty()?"no_overlap":"conflict";
+    }
+
+    synchronized boolean hasShadowInputs(){
+        return reservations.values().stream().anyMatch(t->t.comparison)
+                || reminders.values().stream().anyMatch(t->t.comparison);
+    }
+
+    /**
+     * Called with the store lock, then this monitor. No claims, timer advancement,
+     * bus publishing, or reconciliation writes. Reuse the already parsed interval
+     * and current authorized plans. All raw keys, row IDs and messages stay here.
+     */
+    synchronized JSONObject decisionInputs(long now)throws Exception{
+        JSONArray items=new JSONArray();
+        JSONObject result=new JSONObject().put("version",1).put("items",items);
+        String app=source();
+        if(app.isEmpty() || !access())return result;
+        List<Ticket> live=reminders.values().stream().filter(t->t.comparison && t.pkg.equals(app))
+                .sorted(java.util.Comparator.comparingLong((Ticket t)->t.lastPost).reversed()
+                        .thenComparing(t->t.occurrenceId)).toList();
+        List<ScheduleMemory.Plan> plans=live.isEmpty()?List.of():ScheduleMemory.active(store,now);
+        for(Ticket t:live){
+            if(items.length()>=MAX_ACTIVE)break;
+            Entry e=active.get(t.key);
+            String resultState;
+            boolean waiting=reservations.containsKey(t.key);
+            List<Conflict> hits=List.of();
+            if(waiting)resultState="awaiting_receipt";
+            else if(e==null)resultState=t.version==null?"unavailable":"no_comparison";
+            else if(e.invitation==null)resultState=e.token!=null && elapsed.getAsLong()>=e.deadline?"expired":e.state;
+            else{
+                hits=evaluate(e.invitation,plans,now);
+                resultState=state(e.invitation,hits,now);
+            }
+            // Under both locks the ticket is still the current owner. Check
+            // notification permission once per projection, not once per card.
+            boolean ordinary=!waiting && t.reminder!=null && t.reminder.currentRecord(store);
+            var refs=new HashSet<PlanRef>();
+            long expires=Long.MAX_VALUE;
+            for(Conflict hit:hits){
+                refs.add(new PlanRef(hit.plan.id(),hit.plan.revision()));
+                expires=Math.min(expires,hit.expiresAt());
+            }
+            if(!refs.equals(t.evidence) && !waiting){
+                t.evidence=refs;
+                t.evidenceRevision++;
+            }
+            JSONObject row=new JSONObject().put("occurrenceId",t.occurrenceId).put("sourceRevision",t.sourceRevision)
+                    .put("comparison",resultState).put("matchCount",refs.size()).put("ordinary",ordinary)
+                    .put("evidenceRevision",t.evidenceRevision).put("validUntil",expires==Long.MAX_VALUE?0:expires)
+                    .put("notificationEvent",t.notificationEvent).put("reminderEvent",ordinary?t.reminderEvent:null)
+                    .put("receiptMs",t.receiptMs);
+            if(!waiting && e!=null && e.preparedAt>=0){
+                row.put("queueMs",e.preparedAt-(e.deadline-INPUT_TTL));
+                if(e.claimedAt>=0){
+                    row.put("setupMs",e.claimedAt-e.preparedAt);
+                    if(e.finishedAt>=0)row.put("resultMs",e.finishedAt-e.claimedAt);
+                }
+            }
+            items.put(row);
+        }
+        return result.put("truncated",live.size()>MAX_ACTIVE);
     }
 
     // Both the original four-field reference and the new opaque handle are version bound.
