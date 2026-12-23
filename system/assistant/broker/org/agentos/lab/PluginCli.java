@@ -70,9 +70,7 @@ public final class PluginCli {
                 params.put("marketplacePath", args[1]).put("pluginName", args[2]);
                 reload = true;
             } else if (args.length == 2 && args[0].equals("rollback")) {
-                method = "plugin/rollback";
-                params.put("pluginId", args[1]);
-                reload = true;
+                throw new IllegalArgumentException("Codex plugin rollback is not available: this Codex runtime (0.180.0) has no rollback. Nothing was changed. To go back, uninstall the plugin and install the version you want.");
             } else if (args.length == 2 && (args[0].equals("uninstall") || args[0].equals("remove"))) {
                 method = "plugin/uninstall";
                 params.put("pluginId", args[1]);
@@ -86,7 +84,7 @@ public final class PluginCli {
                         .put("mergeStrategy", "upsert").put("value", args[0].equals("enable"));
                 reload = true;
             } else {
-                throw new IllegalArgumentException("usage: taku-plugin validate DIR|pack DIR OUTPUT|catalog-add PACK_DIR|publish DIR OUTPUT [OWNER/REPO]|list|status|install MARKETPLACE_PATH NAME|enable ID|disable ID|uninstall ID|remove ID|reload|rollback ID");
+                throw new IllegalArgumentException("usage: taku-plugin validate DIR|pack DIR OUTPUT|catalog-add PACK_DIR|publish DIR OUTPUT [OWNER/REPO]|list|status|install MARKETPLACE_PATH NAME|enable ID|disable ID|uninstall ID|remove ID|reload");
             }
             JSONObject result = rpc(method, params);
             if (reload) {
