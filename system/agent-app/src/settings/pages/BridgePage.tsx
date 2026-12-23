@@ -5,7 +5,7 @@ import {holdSecureScreen} from '../../native/agent';
 import type {SecretFieldHandle} from '../../native/SecretField';
 import {confirm, FormCard, Note, Page, SecretInput, useOperation, useOverlay, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {validBridgeId, type AgentRuntime, type RuntimeList} from '../model';
+import {validBridgeId, runtimeName, type AgentRuntime, type RuntimeList} from '../model';
 
 type TestResult = {ok: boolean; version?: string; latencyMs?: number; message?: string};
 
@@ -72,11 +72,11 @@ function BridgeForm({runtime, active}: {runtime?: AgentRuntime; active: boolean}
   });
   const capabilities = Object.entries(runtime?.capabilities ?? {}).filter(([, on]) => on).map(([name]) => name);
 
-  return <Page title={create ? t('addBridge') : runtime.name || runtime.id}>
+  return <Page title={create ? t('addBridge') : runtimeName(runtime)}>
     <FormCard>
       <TextField label={t('bridgeId')} value={id} onChangeText={value => { setId(value); setError(''); }} disabled={!create}
         autoCapitalize="none" autoCorrect={false} />
-      <TextField label={t('bridgeName')} value={name} onChangeText={setName} disabled={!!runtime?.builtIn} />
+      <TextField label={t('bridgeName')} value={runtime?.builtIn ? runtimeName(runtime) : name} onChangeText={setName} disabled={!!runtime?.builtIn} />
       <TextField label={t('bridgeEndpoint')} value={endpoint} onChangeText={value => { setEndpoint(value); setError(''); }}
         placeholder={t('bridgeEndpointPlaceholder')} autoCapitalize="none" autoCorrect={false} keyboardType="url" />
       <View style={{gap: space.small}}>

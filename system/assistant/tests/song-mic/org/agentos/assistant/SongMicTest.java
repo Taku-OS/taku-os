@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.assistant;
 
+import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ComponentName;
@@ -11,6 +12,7 @@ import android.media.AudioRecord;
 import android.media.AudioRecordingConfiguration;
 import android.os.Looper;
 import android.os.SystemClock;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -56,11 +58,13 @@ public final class SongMicTest {
         AudioManager.active = List.of();
         Service.reject = Looper.main = false;
         Service.starts = 0;
+        Notification.smallIcon = 0;
         SystemClock.now = 0;
     }
 
     private static void clean() {
         check(!Service.running && !SongMicCaptureService.isActive(), "FGS stopped");
+        check(SongMicCaptureService.capturedFraction() == 0f, "no stale capture progress");
         for (AudioRecord r : AudioRecord.opened) check(r.released, "candidate released");
         short[] raw = AudioRecord.raw;
         check(raw == null || Arrays.equals(raw, new short[raw.length]), "capture buffer wiped");
@@ -83,11 +87,25 @@ public final class SongMicTest {
             check(pcm != AudioRecord.raw && pcm.length == seconds * 16_000, "exact 16 kHz mono output");
             check(pcm[0] == 512 && pcm[pcm.length - 1] == -512, "all frames present");
             check(Service.starts == 1, "one microphone FGS");
+            check(Notification.smallIcon == R.drawable.ic_launcher_monochrome, "monochrome notification mark");
             clean();
         } finally { Arrays.fill(pcm, (short) 0); }
     }
 
     private static void firstFrameAndProgress() throws Exception {
+        reset();
+        AudioRecord.empty = 1;
+        AudioRecord.limit = 800;
+        AudioRecord.stepMs = 100;
+        List<Float> progress = new ArrayList<>();
+        AudioRecord.onRead = new Runnable() {
+            @Override public void run() {
+                progress.add(SongMicCaptureService.capturedFraction());
+                AudioRecord.onRead = this;
+            }
+        };
+        fails(5, "capture", "SONG_MIC_STALLED");
+        check(progress.get(1) == 0f && progress.get(2) == 0.01f, "only 800 of 80,000 frames counted after empty read");
         for (int rate : new int[]{16_000, 48_000, 44_100}) {
             reset();
             AudioRecord.supported = rate;

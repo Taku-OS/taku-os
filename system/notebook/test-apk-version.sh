@@ -3,13 +3,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/android-env.sh
+source scripts/compile-jvm.sh
+export TAKU_KOTLINC="$KOTLINC"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/taku-notebook-version.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/system/notebook" "$work/system/ai/client" "$work/scripts"
+mkdir -p "$work/system"/{notebook,ai/client,design-system,assistant/assets/licenses} "$work/scripts"
 cp -R system/notebook/{build.sh,AndroidManifest.xml,assets,res,src} "$work/system/notebook/"
 cp -R system/ai/client/org "$work/system/ai/client/"
-cp scripts/android-env.sh "$work/scripts/"
+cp -R system/design-system/{android,generated,licenses,res} "$work/system/design-system/"
+cp system/assistant/assets/licenses/Kotlin-*.txt "$work/system/assistant/assets/licenses/"
+cp scripts/{android-env,compile-jvm,kotlin-env}.sh "$work/scripts/"
 
 # Verify and reuse only the pinned public development keys. The test builds with no
 # caller-provided signing directory or implicit version override.

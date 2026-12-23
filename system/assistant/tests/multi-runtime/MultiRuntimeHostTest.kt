@@ -28,6 +28,7 @@ object MultiRuntimeHostTest {
         testRuntimeDownloads()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
+        testMcpBridgeAndMagpieRelayShareBroker()
         testAcpRuntimeWithMcpCallback()
         println("MultiRuntimeHostTest passed: prompt, history, permissions, control, outcomes, MCP / ACP loopback")
     }
@@ -622,6 +623,41 @@ object MultiRuntimeHostTest {
             check(afterRevoke.first == 401) { "expected 401 after revoke, got ${afterRevoke.first}" }
         } finally {
             bridge.close()
+        }
+    }
+
+    /**
+     * One broker process keeps both listeners for its whole life once a user has switched between
+     * Codex via Magpie and an ACP runtime, so both must serve on their real ports in either order.
+     */
+    private fun testMcpBridgeAndMagpieRelayShareBroker() {
+        check(TakuMcpBridge.DEFAULT_PORT != MagpieWorkerRelay.DEFAULT_PORT)
+        for (relayFirst in listOf(true, false)) {
+            val bridge = TakuMcpBridge()
+            var relay: MagpieWorkerRelay? = null
+            try {
+                if (relayFirst) {
+                    relay = MagpieWorkerRelay.shared()
+                    bridge.ensureStarted()
+                } else {
+                    bridge.ensureStarted()
+                    relay = MagpieWorkerRelay.shared()
+                }
+                val worker = relay!!.issueWorkerToken("worker")
+                // 403 is the relay's answer to a known worker on a closed route; no gateway needed.
+                val refused = postJson(URL("${MagpieWorkerRelay.BASE_URL}/providers"), "Bearer $worker", JSONObject())
+                check(refused.first == 403) { "relayFirst=$relayFirst: relay answered ${refused.first}" }
+
+                val token = bridge.mintToken("thread-1", "turn-1", "dsh")
+                val url = URL(bridge.serverDescriptor(token).getString("url"))
+                check(url.port == TakuMcpBridge.DEFAULT_PORT)
+                val pong = postJson(url, "Bearer $token",
+                    JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "ping"))
+                check(pong.first == 200) { "relayFirst=$relayFirst: bridge answered ${pong.first}" }
+            } finally {
+                relay?.stopServer()
+                bridge.close()
+            }
         }
     }
 

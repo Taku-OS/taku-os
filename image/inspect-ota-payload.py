@@ -88,24 +88,60 @@ def inspect(path):
             "snapshotEnabled": snapshot_enabled, "vabcEnabled": vabc_enabled}
 
 
+LEGACY_PRESERVED_FIRMWARE_PARTITIONS = frozenset({
+    "boot", "dtbo", "init_boot", "product", "system", "system_dlkm",
+    "system_ext", "vbmeta", "vbmeta_system", "vbmeta_vendor", "vendor",
+    "vendor_boot", "vendor_dlkm", "vendor_kernel_boot",
+})
+PRESERVED_FIRMWARE_PARTITIONS = LEGACY_PRESERVED_FIRMWARE_PARTITIONS | frozenset({"pvmfw"})
+
+
+def verify_preserved_firmware(result, *, allow_legacy_14=False):
+    """Validate that an A/B payload preserves device firmware partitions.
+
+    New tokay preserved-firmware builds require all 15 partitions (including pvmfw).
+    Pass allow_legacy_14=True only to accept historical 14-partition packages.
+    """
+    actual_names = [part["name"] for part in result["partitions"]]
+    actual = frozenset(actual_names)
+    if len(actual_names) != len(actual) or not result["partialUpdate"]:
+        raise ValueError("Refusing package: partition set does not preserve firmware")
+    if actual == PRESERVED_FIRMWARE_PARTITIONS:
+        contract = "15-partition"
+    elif allow_legacy_14 and actual == LEGACY_PRESERVED_FIRMWARE_PARTITIONS:
+        contract = "legacy-14-partition"
+    elif actual == LEGACY_PRESERVED_FIRMWARE_PARTITIONS:
+        raise ValueError(
+            "Refusing package: partition set does not preserve firmware "
+            "(legacy 14-partition package missing pvmfw; pass --allow-legacy-14-partitions to allow historical packages)"
+        )
+    else:
+        raise ValueError("Refusing package: partition set does not preserve firmware")
+    if "pre-device=tokay" not in result["otaMetadata"].splitlines():
+        raise ValueError("Refusing package: target is not tokay")
+    boot_version = next(part["version"] for part in result["partitions"]
+                        if part["name"] == "boot")
+    if not boot_version or not boot_version.isdigit():
+        raise ValueError("Refusing package: boot timestamp is missing")
+    return contract
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ota")
     parser.add_argument("--require-preserved-firmware", action="store_true")
+    parser.add_argument(
+        "--allow-legacy-14-partitions",
+        action="store_true",
+        help="Allow historical 14-partition preserved-firmware packages without pvmfw",
+    )
     args = parser.parse_args()
     result = inspect(args.ota)
     if args.require_preserved_firmware:
-        expected = {"boot", "dtbo", "init_boot", "product", "system", "system_dlkm",
-                    "system_ext", "vbmeta", "vbmeta_system", "vbmeta_vendor", "vendor",
-                    "vendor_boot", "vendor_dlkm", "vendor_kernel_boot"}
-        actual = {part["name"] for part in result["partitions"]}
-        if (actual != expected or len(result["partitions"]) != len(expected)
-                or not result["partialUpdate"]):
-            raise SystemExit("Refusing package: partition set does not preserve firmware")
-        if "pre-device=tokay" not in result["otaMetadata"].splitlines():
-            raise SystemExit("Refusing package: target is not tokay")
-        boot_version = next(part["version"] for part in result["partitions"]
-                            if part["name"] == "boot")
-        if not boot_version or not boot_version.isdigit():
-            raise SystemExit("Refusing package: boot timestamp is missing")
+        try:
+            result["preservedFirmwareContract"] = verify_preserved_firmware(
+                result, allow_legacy_14=args.allow_legacy_14_partitions
+            )
+        except ValueError as error:
+            raise SystemExit(str(error))
     print(json.dumps(result, ensure_ascii=False, indent=2))

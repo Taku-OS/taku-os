@@ -26,6 +26,12 @@ public final class SongMicCaptureService extends Service {
 
     static boolean isActive() { return ACTIVE.get() != null; }
 
+    /** Progress follows captured frames, excluding service startup and empty reads. */
+    static float capturedFraction() {
+        Request request = ACTIVE.get();
+        return request == null ? 0f : request.mic.capturedFraction();
+    }
+
     /** Invoke off the main thread while the confirming Activity is visible. The caller wipes the result. */
     static short[] capture(Context context, int seconds) throws SongFailure {
         if (seconds < 5 || seconds > 10) throw new SongFailure("validate", "SONG_INVALID_DURATION");
@@ -163,7 +169,7 @@ public final class SongMicCaptureService extends Service {
             getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(
                     CHANNEL, getString(R.string.song_title), NotificationManager.IMPORTANCE_LOW));
             Notification.Builder notification = new Notification.Builder(this, CHANNEL)
-                    .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                    .setSmallIcon(R.drawable.ic_launcher_monochrome)
                     .setContentTitle(getString(R.string.song_title))
                     .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
             if (request != null) {

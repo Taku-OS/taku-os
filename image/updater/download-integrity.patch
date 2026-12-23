@@ -266,7 +266,7 @@
                  }
 --- a/app/src/main/java/org/lineageos/updater/download/SingleRangeHttpFetcher.kt
 +++ b/app/src/main/java/org/lineageos/updater/download/SingleRangeHttpFetcher.kt
-@@ -20,7 +20,12 @@
+@@ -20,7 +20,12 @@ class SingleRangeHttpFetcher(private val url: String) {
  
      @Throws(IOException::class)
      fun download(offset: Long, size: Long): ByteArray = try {
@@ -280,7 +280,7 @@
          val request = Request.Builder()
              .url(url)
              .header("Range", "bytes=$offset-$endOffset")
-@@ -36,15 +41,16 @@
+@@ -37,15 +42,16 @@ class SingleRangeHttpFetcher(private val url: String) {
  
              val contentRange = response.header("Content-Range")
                  ?: throw IOException("Missing Content-Range header for $url")

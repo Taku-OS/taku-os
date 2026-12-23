@@ -73,6 +73,10 @@ on post-fs-data
 on property:sys.boot_completed=1
     start taku_netguard
 
+# Package UIDs were still unavailable when taku-netguard ran out of retries.
+on property:sys.taku.netguard_retry=1 && property:init.svc.taku_netguard=stopped
+    start taku_netguard
+
 on property:sys.taku.netguard_done=1
     start taku_resolver
     start taku_display

@@ -1,7 +1,7 @@
 {
   "schema": "taku.island-probe/1",
   "repository": "frameworks/base",
-  "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
+  "revision": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
   "patch": "systemui-probe.patch",
   "patchSha256": "d9ccd1694d7f5ec31a011f1cb5a22b8929da94814eaa0b66799e9c547ff2c2fd",
   "files": [

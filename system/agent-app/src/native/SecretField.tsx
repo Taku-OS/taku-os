@@ -11,6 +11,13 @@ type NativeProps = ViewProps & {
 const NativeSecretField: React.ComponentType<NativeProps> | null =
   Platform.OS === 'android' ? requireNativeView<NativeProps>('TakuAgent', 'SecretFieldView') : null;
 
+type SavedKeyProps = ViewProps & {
+  source: string; textColor: string; onConceal: (event: {nativeEvent: {failed: boolean}}) => void;
+};
+
+/** Read-only, scrollable and protected. Only the key descriptor crosses the JS bridge. */
+export const SavedKeyView = Platform.OS === 'android' ? requireNativeView<SavedKeyProps>('TakuAgent', 'SavedKeyView') : null;
+
 export type SecretFieldHandle = {
   /**
    * Sends [action] to the system gateway with this field's text as its secret. The text goes
