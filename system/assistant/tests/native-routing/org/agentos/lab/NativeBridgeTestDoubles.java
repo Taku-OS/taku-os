@@ -169,6 +169,10 @@ final class MemoryBridge {
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.calls") && args[7].equals("get")) {
+            return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("contactName", "Alice").put("numberSuffix", "0123").put("presentation", "allowed")).toString();
+        }
         if (args.length == 5 && args[4].equals("org.agentos.lab.PhoneLocationProbe")) {
             if (locationFailure != null) throw locationFailure;
             if (locationOutput != null) return locationOutput;

@@ -1102,10 +1102,13 @@ final class NativeBridge {
    }
    JSONObject calendarArgs=matchesTool(tool,"calendar")?params.optJSONObject("arguments"):null;
    boolean calendarApproval=CalendarBridge.requiresApproval(calendarArgs);
+   JSONObject callsArgs=matchesTool(tool,"calls")?params.optJSONObject("arguments"):null;
+   boolean callsApproval=CallsBridge.requiresApproval(callsArgs);
    if(matchesTool(tool,"slack"))observation=params.optJSONObject("arguments")!=null
      && "extract_signals".equals(params.getJSONObject("arguments").optString("action"));
    boolean notebookApproval=matchesTool(tool,"notebook_save_note");
    if(matchesTool(tool,"calendar"))observation=CalendarBridge.observation(calendarArgs);
+   if(matchesTool(tool,"calls"))observation=CallsBridge.observation(callsArgs);
    if(matchesTool(tool,"location"))observation=LocationBridge.observation(params.optJSONObject("arguments"));
    if(matchesTool(tool,"travel_plan"))observation=TravelPlanBridge.observation(params.optJSONObject("arguments"));
    if(surf!=null)observation=!surf.request().action().write;
@@ -1141,7 +1144,7 @@ final class NativeBridge {
     try{params=PhoneNativeTools.bindActionTarget(params);}
     catch(Exception denied){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(denied)));return;}
    }
-   if(!observation&&(mode.equals("ask")||calendarApproval||notebookApproval||matchesTool(tool,"content_wellbeing"))){
+   if(!observation&&(mode.equals("ask")||calendarApproval||callsApproval||notebookApproval||matchesTool(tool,"content_wellbeing"))){
     JSONObject visible=new JSONObject(params.toString()).put("reason",phoneApprovalReason(tool,params.optJSONObject("arguments")));
     // Details are generated from the very arguments that will run on acceptance.
     visible.remove("approvalDetails");
@@ -1153,6 +1156,10 @@ final class NativeBridge {
     }
     if(calendarApproval) {
      try{visible.put("approvalDetails",CalendarBridge.approvalDetails(calendarArgs));}
+     catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
+    }
+    if(callsArgs!=null) {
+     try{visible.put("approvalDetails",CallsBridge.approvalDetails(callsArgs));}
      catch(IOException invalid){server.nativeReply(event.get("id"),PhoneNativeTools.rejected(params,publicError(invalid)));return;}
     }
     if(notebookApproval) {
@@ -1254,6 +1261,7 @@ final class NativeBridge {
   if(matchesTool(tool,"save_video"))return "Allow downloading this video to the gallery and posting its completion notification?";
   if(matchesTool(tool,"events"))return "Allow publishing this conversation event to other conversations that subscribed to it?";
   if(matchesTool(tool,"calendar")&&args!=null)return CalendarBridge.approvalReason(args);
+  if(matchesTool(tool,"calls")&&args!=null)return CallsBridge.approvalReason(args);
   if(matchesTool(tool,"surf")){
    if(args!=null&&"webapp_inspect".equals(args.optString("action")))
     return "Allow Surf to request the manifest and icons for this open page?";
@@ -1675,6 +1683,13 @@ final class NativeBridge {
    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This calendar operation requires approval in a writable conversation"));}catch(Exception ignored){}
    return;
   }
+  if(changes.isEmpty()&&matchesTool(tool,"calls")&&!CallsBridge.observation(params.optJSONObject("arguments"))){
+   String mode=phonePermissions.getOrDefault(params.optString("threadId"),"full");
+   if("readOnly".equals(mode)||!approved&&("ask".equals(mode)||CallsBridge.requiresApproval(params.optJSONObject("arguments")))){
+    try{server.nativeReply(id,PhoneNativeTools.rejected(params,"This call-log operation requires a writable conversation and the applicable approval"));}catch(Exception ignored){}
+    return;
+   }
+  }
   PhoneSurf.Prepared surf=surfCalls.remove(params);
   boolean surfTool=matchesTool(tool,"surf");
   ShortcutEngine.PreparedModelRun preparedShortcut=shortcutCalls.remove(params);
@@ -1685,7 +1700,7 @@ final class NativeBridge {
   PhoneNativeTools.Dispatch subjectCrop=subjectCrops.remove(params);
   boolean turnBound = matchesTool(tool,"memory_search") || matchesTool(tool,"memory_get") || subjectCrop!=null || outbound || search!=null || surfTool || inspectTool || shortcutTool || vaultTool
       || matchesTool(tool,"content_wellbeing") || matchesTool(tool,"app_usage")
-      || matchesTool(tool,"identify_song")
+      || matchesTool(tool,"identify_song") || matchesTool(tool,"calls")
       || matchesTool(tool,"payment_split") || matchesTool(tool,"notebook_save_note")
       || matchesTool(tool,"memory_remember") || matchesTool(tool,"memory_manage") || PhoneNativeTools.observedAction(params);
   PhoneNativeTools.Dispatch dispatch=PhoneNativeTools.bindForDispatch(params,approved,spotifyHandoff);

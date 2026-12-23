@@ -996,6 +996,46 @@ public final class NativeBridgeRoutingTest {
         }
     }
 
+    private static void callsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="calls-thread",turn="calls-turn";start(thread,turn);
+        int id=19800,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"list","list_missed","get","mark_read","dial_prepare","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("callId",42);
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.calls",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==CallsBridge.observation(args),"Calls read-only gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"Only call-log reads dispatch in read-only mode");
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone__calls",new JSONObject().put("action","dial_prepare").put("callId",42)));
+            JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+            check(pending.getJSONArray("approvalDetails").toString().contains("Alice")
+                    &&pending.getJSONArray("approvalDetails").toString().contains("will not auto-call"),"Dial approval uses provider data in "+mode);
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+            check(!server.replies.get(request).getBoolean("success"),"Cancelled dial never dispatches");
+        }
+        NativeBridge.setPhonePermission(thread,"ask");
+        int read=id++;
+        NativeBridge.request(server,call(read,thread,turn,"calls",new JSONObject().put("action","mark_read").put("callId",42)));
+        check(!server.replies.containsKey(read)&&NativeBridge.hasPhoneQuestion(thread),"mark_read asks in ask mode");
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        check(!server.replies.get(read).getBoolean("success"),"Permission change prevents queued mark_read");
+        NativeBridge.setPhonePermission(thread,"full");
+        int direct=id++;
+        NativeBridge.request(server,call(direct,thread,turn,"calls",new JSONObject().put("action","mark_read").put("callId",42)));
+        awaitReply(server,direct);check(server.replies.get(direct).getBoolean("success"),"Full-mode mark_read dispatches");
+        int dial=id++;
+        NativeBridge.request(server,call(dial,thread,turn,"calls",new JSONObject().put("action","dial_prepare").put("callId",42)));
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,dial);check(server.replies.get(dial).getBoolean("success"),"Approved dial dispatches");
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+5,"Only approved/authorized calls dispatch");
+        complete(thread,turn);
+    }
+
     private static void calendarPhonePermissions(CodexAppServer server) throws Exception {
         String thread="calendar-thread",turn="calendar-turn";start(thread,turn);
         NativeBridge.setPhonePermission(thread,"readOnly");int id=9700,before=PhoneNativeTools.executions.get();
@@ -2041,6 +2081,7 @@ public final class NativeBridgeRoutingTest {
             turnImages(server);
             acpTurnImages();
             cropHolders();
+            callsPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }
