@@ -10,7 +10,11 @@ python3 scripts/fetch-host-json.py "$task_json"
 
 # Only the native transport, unrelated phone endpoints, and host filesystem are adapters.
 # NativeBridge, all three field filters, and PhoneSubAgents are production sources.
+# The main-reply filesystem double implements only the calls exercised below.
+# Compile the real camera relay first against the complete SDK instead of the truncated Os double.
 compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
+ system/assistant/broker/org/agentos/lab/CameraTryOnRelay.java
+compile_jvm "$task_out/classes" "$task_out/classes:$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/BoundedUtf8.java \
  system/assistant/broker/org/agentos/lab/PhoneNetwork.java \
  system/assistant/broker/org/agentos/lab/VideoUnderstandClient.java \
@@ -22,7 +26,7 @@ compile_jvm "$task_out/classes" "$task_json:$ANDROID_JAR" \
  system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
  system/assistant/broker/org/agentos/lab/TurnMedia.java \
  system/assistant/broker/org/agentos/lab/SongAccess.java \
- system/assistant/broker/org/agentos/lab/CameraTryOnRelay.java system/assistant/broker/org/agentos/lab/NativeBridge.java \
+ system/assistant/broker/org/agentos/lab/NativeBridge.java \
  system/assistant/broker/org/agentos/lab/NotebookNoteTool.java \
  system/ai/client/org/agentos/ai/NotebookSocialSource.java \
  system/assistant/broker/org/agentos/lab/FoodDeliveryTool.java \
