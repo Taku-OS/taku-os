@@ -4,15 +4,33 @@
 # init post-fs-data (taku-runtime.rc) so root does not need dac_override.
 # Uses AOSP iptables-wrapper-1.0 / ip6tables-wrapper-1.0 (netutils_wrapper) with
 # oem_* chains so filter-table xt_bpf rules can be reloaded in Enforcing mode.
+#
+# The guards go in denying every app UID, and sys.taku.netguard_done then releases the Taku
+# services. Package UIDs are admitted afterwards, so a Package Manager that is not answering yet
+# delays only those apps. If it outlasts every retry, sys.taku.netguard_retry makes init run this
+# script again (taku-runtime.rc); that run only admits UIDs and leaves the live guards in place.
 set -eu
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then log -t TakuNetguard "Loopback guard setup failed (exit=$rc); failing closed" 2>/dev/null || true; fi' EXIT
 
-resolve_system_uid() {
+# Seconds to wait before each further Package Manager lookup within one run.
+retry_delays="${TAKU_NETGUARD_RETRY_DELAYS:-1 2 4 8 15}"
+
+# Lists every system package, so a package missing from a successful listing is not installed.
+# The ROM always has system packages: an empty listing is a failed lookup, not an answer.
+load_system_packages() {
+    system_packages=$(/system/bin/cmd package list packages -s -U 2>/dev/null) || return 1
+    case "$system_packages" in
+        package:*|*[[:space:]]package:*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+system_package_uid() {
     local pkg="$1"
     local escaped
     escaped=$(printf '%s' "$pkg" | sed 's/\./\\./g')
-    /system/bin/cmd package list packages -s -U "$pkg" 2>/dev/null | \
-        sed -n "s/^package:${escaped} uid:\([0-9][0-9]*\).*/\1/p" | head -n 1 || true
+    printf '%s\n' "$system_packages" | \
+        sed -n "s/^package:${escaped} uid:\([0-9][0-9]*\).*/\1/p" | head -n 1
 }
 
 is_app_uid() {
@@ -79,13 +97,7 @@ parse_proxy_port() {
     esac
 }
 
-agent_uid=$(resolve_system_uid org.agentos.agent)
-acp_host_uid=$(resolve_system_uid org.taku.acphost)
-clash_uid=$(resolve_system_uid com.follow.clash)
 proxy_ports=""
-if is_app_uid "$clash_uid"; then
-    add_proxy_port 7890
-fi
 if [ -f /data/local/agentos/network-proxy.auto ]; then
     add_proxy_port 7890
 fi
@@ -127,14 +139,11 @@ install_loopback_guards() {
 
     # TakuMcpBridge (127.0.0.1:3429) serves phone tools to ACP runtimes. Preinstalled ones run
     # as system children of the broker; on-demand ones run under the TakuAcpHost app UID, which
-    # gets this port only, never the gateway or the Codex worker relay behind oem_taku_ai.
+    # is admitted to this port only, never the gateway or the Codex worker relay behind oem_taku_ai.
     "$ipt" -w 2 -N oem_taku_mcp 2>/dev/null || true
     "$ipt" -w 2 -F oem_taku_mcp
     "$ipt" -w 2 -A oem_taku_mcp -m owner --uid-owner 0 -j RETURN
     "$ipt" -w 2 -A oem_taku_mcp -m owner --uid-owner 1000 -j RETURN
-    if is_app_uid "$acp_host_uid"; then
-        "$ipt" -w 2 -A oem_taku_mcp -m owner --uid-owner "$acp_host_uid" -j RETURN
-    fi
     "$ipt" -w 2 -A oem_taku_mcp -p tcp -j REJECT --reject-with tcp-reset
     "$ipt" -w 2 -C OUTPUT -o lo -p tcp --dport 3429 -j oem_taku_mcp 2>/dev/null || \
         "$ipt" -w 2 -I OUTPUT -o lo -p tcp --dport 3429 -j oem_taku_mcp
@@ -153,9 +162,6 @@ install_loopback_guards() {
     "$ipt" -w 2 -F oem_taku_ai_web
     "$ipt" -w 2 -A oem_taku_ai_web -m owner --uid-owner 0 -j RETURN
     "$ipt" -w 2 -A oem_taku_ai_web -m owner --uid-owner 1000 -j RETURN
-    if is_app_uid "$agent_uid"; then
-        "$ipt" -w 2 -A oem_taku_ai_web -m owner --uid-owner "$agent_uid" -j RETURN
-    fi
     "$ipt" -w 2 -A oem_taku_ai_web -p tcp -j REJECT --reject-with tcp-reset
     "$ipt" -w 2 -C OUTPUT -o lo -p tcp --dport 3430 -j oem_taku_ai_web 2>/dev/null || \
         "$ipt" -w 2 -I OUTPUT -o lo -p tcp --dport 3430 -j oem_taku_ai_web
@@ -192,39 +198,80 @@ install_loopback_guards() {
             "$ipt" -w 2 -I OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_broker_srv
     done
 
-    if [ -n "$proxy_ports" ]; then
-        # Prevent third-party apps from hijacking local proxy ports when preinstalled FlClash
-        # is stopped, before OTA cleanup of network-proxy.auto, or when a manual localhost
-        # proxy is configured. Use --uid-owner 1-4294967294 (not --socket-exists): in Linux
-        # 6.1, kernel ctl_sk RSTs for closed ports have sk_socket != NULL with file == NULL,
-        # so --socket-exists drops closed-port RSTs into TCP timeouts, whereas --uid-owner
-        # checks sk_socket->file != NULL (skipping kernel ctl_sk) while skb_to_full_sk()
-        # resolves SYN-ACK request sockets to the listener UID, rejecting unauthorized
-        # userspace impostors before handshake.
-        "$ipt" -w 2 -N oem_taku_proxy 2>/dev/null || true
-        "$ipt" -w 2 -F oem_taku_proxy
-        "$ipt" -w 2 -A oem_taku_proxy -m owner --uid-owner 0 -j RETURN
-        "$ipt" -w 2 -A oem_taku_proxy -m owner --uid-owner 1000 -j RETURN
-        if is_app_uid "$clash_uid"; then
-            "$ipt" -w 2 -A oem_taku_proxy -m owner --uid-owner "$clash_uid" -j RETURN
-        fi
-        "$ipt" -w 2 -A oem_taku_proxy -p tcp -m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset
-        for port in $proxy_ports; do
-            "$ipt" -w 2 -C OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_proxy 2>/dev/null || \
-                "$ipt" -w 2 -I OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_proxy
-        done
-    else
-        while "$ipt" -w 2 -D OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_proxy 2>/dev/null; do :; done
+    # Prevent third-party apps from hijacking local proxy ports when preinstalled FlClash
+    # is stopped, before OTA cleanup of network-proxy.auto, or when a manual localhost
+    # proxy is configured. Use --uid-owner 1-4294967294 (not --socket-exists): in Linux
+    # 6.1, kernel ctl_sk RSTs for closed ports have sk_socket != NULL with file == NULL,
+    # so --socket-exists drops closed-port RSTs into TCP timeouts, whereas --uid-owner
+    # checks sk_socket->file != NULL (skipping kernel ctl_sk) while skb_to_full_sk()
+    # resolves SYN-ACK request sockets to the listener UID, rejecting unauthorized
+    # userspace impostors before handshake.
+    "$ipt" -w 2 -N oem_taku_proxy 2>/dev/null || true
+    "$ipt" -w 2 -F oem_taku_proxy
+    "$ipt" -w 2 -A oem_taku_proxy -m owner --uid-owner 0 -j RETURN
+    "$ipt" -w 2 -A oem_taku_proxy -m owner --uid-owner 1000 -j RETURN
+    "$ipt" -w 2 -A oem_taku_proxy -p tcp -m owner --uid-owner 1-4294967294 -j REJECT --reject-with tcp-reset
+    # FlClash's 7890 stays guarded until the package lookup shows that FlClash is not installed.
+    for port in $proxy_ports 7890; do
+        "$ipt" -w 2 -C OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_proxy 2>/dev/null || \
+            "$ipt" -w 2 -I OUTPUT -o lo -p tcp --sport "$port" -j oem_taku_proxy
+    done
+}
+
+admit_app_uid() {
+    local ipt="$1" chain="$2" uid="$3"
+    is_app_uid "$uid" || return 0
+    "$ipt" -w 2 -C "$chain" -m owner --uid-owner "$uid" -j RETURN 2>/dev/null || \
+        "$ipt" -w 2 -I "$chain" -m owner --uid-owner "$uid" -j RETURN
+}
+
+release_unused_flclash_port() {
+    local ipt="$1"
+    case " $proxy_ports " in
+        *" 7890 "*) return 0 ;;
+    esac
+    while "$ipt" -w 2 -D OUTPUT -o lo -p tcp --sport 7890 -j oem_taku_proxy 2>/dev/null; do :; done
+    if [ -z "$proxy_ports" ]; then
         "$ipt" -w 2 -F oem_taku_proxy 2>/dev/null || true
         "$ipt" -w 2 -X oem_taku_proxy 2>/dev/null || true
     fi
 }
 
-install_loopback_guards /system/bin/iptables-wrapper-1.0
-if [ ! -x /system/bin/ip6tables-wrapper-1.0 ]; then
-    log -t TakuNetguard 'IPv6 loopback guard binary missing; failing closed'
-    exit 1
-fi
-install_loopback_guards /system/bin/ip6tables-wrapper-1.0
+# Runs as an `if` condition, where set -e does not apply: every step has to report its failure.
+admit_system_packages() {
+    local agent_uid acp_host_uid clash_uid ipt
+    load_system_packages || return 1
+    agent_uid=$(system_package_uid org.agentos.agent)
+    acp_host_uid=$(system_package_uid org.taku.acphost)
+    clash_uid=$(system_package_uid com.follow.clash)
+    for ipt in /system/bin/iptables-wrapper-1.0 /system/bin/ip6tables-wrapper-1.0; do
+        admit_app_uid "$ipt" oem_taku_mcp "$acp_host_uid" || return 1
+        admit_app_uid "$ipt" oem_taku_ai_web "$agent_uid" || return 1
+        if is_app_uid "$clash_uid"; then
+            admit_app_uid "$ipt" oem_taku_proxy "$clash_uid" || return 1
+        else
+            release_unused_flclash_port "$ipt"
+        fi
+    done
+}
 
-/system/bin/setprop sys.taku.netguard_done 1
+if [ "$(/system/bin/getprop sys.taku.netguard_retry)" = 1 ]; then
+    /system/bin/setprop sys.taku.netguard_retry 0
+else
+    install_loopback_guards /system/bin/iptables-wrapper-1.0
+    if [ ! -x /system/bin/ip6tables-wrapper-1.0 ]; then
+        log -t TakuNetguard 'IPv6 loopback guard binary missing; failing closed'
+        exit 1
+    fi
+    install_loopback_guards /system/bin/ip6tables-wrapper-1.0
+    /system/bin/setprop sys.taku.netguard_done 1
+fi
+
+for delay in 0 $retry_delays; do
+    sleep "$delay"
+    if admit_system_packages; then
+        exit 0
+    fi
+done
+log -t TakuNetguard 'Package UIDs still unavailable; app access stays denied until the next run' 2>/dev/null || true
+/system/bin/setprop sys.taku.netguard_retry 1

@@ -59,7 +59,10 @@ with the platform key. The host checks UID 1000, accepts only fixed launch
 modes and uses Binder for stdio. Its runtimes call phone tools through the
 broker's MCP bridge at `127.0.0.1:3429`. `taku-netguard` opens that port to
 UID 0, UID 1000 and this APK's UID only, and the APK's UID gets no other Taku
-loopback port. The host has no access to the broker's private cache. It checks file lengths and SHA-256 at installation. The launcher
+loopback port. The port denies the APK until its UID is known; `taku-netguard`
+retries a failed Package Manager lookup, and init reruns it if those retries
+run out. The host has no access to the broker's private cache. It checks file
+lengths and SHA-256 at installation. The launcher
 checks the extracted tree against the ROM's `modules.tree` digest at startup
 and hashes each executable before passing its open descriptor to the loader.
 If the tree differs, launch stops. Retry rechecks the cached archive and
