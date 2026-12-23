@@ -67,6 +67,25 @@ final class ScheduleDecisions {
                 +"revision INTEGER NOT NULL,state TEXT NOT NULL,reason TEXT NOT NULL,changed_at INTEGER NOT NULL)");
     }
 
+    // Signal only. The Broker re-reads the latest authorized projection on a
+    // different worker. Never wait on Binder from a store or notification lock.
+    private final AtomicBoolean shadowQueued=new AtomicBoolean();
+    private final java.util.concurrent.Executor shadowSignals=java.util.concurrent.Executors.newSingleThreadExecutor(r->{
+        Thread t=new Thread(r,"memory-shadow-signal");t.setDaemon(true);return t;
+    });
+    private volatile boolean shadowActive;
+    void shadowChanged(){shadowChanged(store.invitations.hasShadowInputs());}
+    void shadowChanged(boolean active){
+        if(!watching || (!active && !shadowActive))return;
+        shadowActive=active;
+        if(!shadowQueued.compareAndSet(false,true))return;
+        shadowSignals.execute(()->{
+            shadowQueued.set(false);
+            try{BrokerClient.call("shadowChanged",new JSONObject());}
+            catch(Exception unavailable){android.util.Log.i("TakuMemory","Shadow refresh unavailable");}
+        });
+    }
+
     // Only the application singleton owns the watcher. Test stores drive snapshots directly.
     void start(){ watching=true; signal(); }
 
@@ -74,7 +93,7 @@ final class ScheduleDecisions {
         if(!watching || !queued.compareAndSet(false,true))return;
         store.systemSettingsWorker.execute(()->{
             queued.set(false);
-            try { store.invitationStatus(); }
+            try { store.invitationStatus(); shadowChanged(); }
             catch(Exception failure){store.failed("Schedule decision refresh",failure);}
         });
     }
