@@ -241,7 +241,7 @@ Start with the [Getting Started Guide](docs/getting-started.md) to set up prereq
 
 ### Bounties
 
-Some issues offer a paid bounty. We use them for work that broadens what Taku OS runs on and works with, such as device and app compatibility testing, app integrations built on existing interfaces, and creative features. The Taku team builds the core agent and system architecture.
+Some issues offer a paid bounty. We use them for work that broadens what Taku OS runs on and works with, such as device and app compatibility testing, app integrations built on existing interfaces, and creative features. If your idea involves core functionality, please contact our team on [Discord](https://discord.gg/NYK47Ngucm) to discuss it further.
 
 A bounty is open only when its issue says so. To take one on:
 
