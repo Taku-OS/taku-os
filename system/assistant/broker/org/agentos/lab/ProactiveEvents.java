@@ -30,21 +30,29 @@ final class ProactiveEvents {
     /** Debounce and cooldown for `device_context` transitions, released by {@link #tick}. */
     final DeviceContextGate deviceContext = new DeviceContextGate();
     private final LongSupplier clock;
+    final ProactiveDecisionCoordinator shadow;
     private final AtomicBoolean delivering = new AtomicBoolean();
     private long lastTick = Long.MIN_VALUE;
 
     ProactiveEvents(ProactiveEventBus bus, ProactiveEventJobs jobs, LongSupplier clock) {
+        this(bus, jobs, clock, null);
+    }
+
+    ProactiveEvents(ProactiveEventBus bus, ProactiveEventJobs jobs, LongSupplier clock,
+                    ProactiveDecisionCoordinator.Source source) {
+        shadow = source == null ? null : new ProactiveDecisionCoordinator(source, bus::sharedWakeTarget, clock);
         this.bus = bus;
         this.jobs = jobs;
         this.clock = clock;
     }
 
     /** Called once by TaskBroker before the native socket starts. A failure leaves the bus unavailable, not the broker. */
-    static synchronized void install(File storeDirectory, File tasks, ProactiveEventJobs.Notifier notify) {
+    static synchronized void install(File storeDirectory, File tasks, ProactiveEventJobs.Notifier notify,
+                                     ProactiveDecisionCoordinator.Source source) {
         if (shared != null) return;
         try {
             ProactiveEventBus bus = new ProactiveEventBus(new ProactiveEventStore(storeDirectory), System::currentTimeMillis, ZoneId.systemDefault());
-            shared = new ProactiveEvents(bus, new ProactiveEventJobs(tasks, notify), System::currentTimeMillis);
+            shared = new ProactiveEvents(bus, new ProactiveEventJobs(tasks, notify), System::currentTimeMillis, source);
         } catch (Exception unavailable) {
             System.err.println("Event bus unavailable: " + unavailable.getMessage());
             return;
@@ -260,7 +268,17 @@ final class ProactiveEvents {
      * The user's surface (GUI, CLI through `content call`, root socket). NativeBridge checks the
      * socket UID and the open-access provider checks caller trust and Android user before forwarding.
      */
-    synchronized JSONObject control(JSONObject input) throws Exception {
+    JSONObject control(JSONObject input) throws Exception {
+        // Do not hold the event timer / proposal monitor across a Memory read.
+        if ("shadow".equals(input.optString("action"))) {
+            only(input, Set.of(), "op", "action");
+            if (shadow == null) throw new IOException("MEMORY_UNAVAILABLE");
+            return shadow.inspect();
+        }
+        return controlBus(input);
+    }
+
+    private synchronized JSONObject controlBus(JSONObject input) throws Exception {
         String action = input.optString("action");
         Set<String> fields = CONTROL_FIELDS.get(action);
         if (fields == null) throw new IllegalArgumentException("EVENT_ACTION_INVALID");

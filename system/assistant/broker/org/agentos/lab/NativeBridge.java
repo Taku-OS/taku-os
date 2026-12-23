@@ -457,7 +457,7 @@ final class NativeBridge {
  // Only the assistant's signature-gated MemoryGatewayProvider forwards settings from Taku Memory.
  // Do not let other system processes set the recorder state or advance its settings generation.
  static boolean memoryCaller(int uid,java.util.function.Supplier<String> peerDomain,JSONObject input) {
-  return !"chatsSwitch".equals(input.optString("action")) || assistantPeer(uid,peerDomain.get());
+  return !Set.of("chatsSwitch","shadowChanged").contains(input.optString("action")) || assistantPeer(uid,peerDomain.get());
  }
  static final Set<String> ASSISTANT_DOMAINS = Set.of("taku_system_app", "system_app");
  /** The SELinux domain of a socket's peer ("taku_system_app" from "u:r:taku_system_app:s0:c512,c768"), or null if unreadable. */
