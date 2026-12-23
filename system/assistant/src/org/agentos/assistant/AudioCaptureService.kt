@@ -29,7 +29,8 @@ class AudioCaptureService : Service() {
                 Intent(this, AudioCaptureService::class.java).setAction("stop"),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val notification = Notification.Builder(this, "matter-audio")
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setSmallIcon(R.drawable.taku_ic_mic)
+                .setColor(getColor(R.color.taku_brand))
                 .setContentTitle("Taku is recording a meeting")
                 .setContentText("Microphone is active. Tap Stop to finish and save.")
                 .setOngoing(true)

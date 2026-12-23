@@ -59,6 +59,7 @@ public final class SongMicTest {
         Service.reject = Looper.main = false;
         Service.starts = 0;
         Notification.smallIcon = 0;
+        Notification.color = 0;
         SystemClock.now = 0;
     }
 
@@ -87,7 +88,8 @@ public final class SongMicTest {
             check(pcm != AudioRecord.raw && pcm.length == seconds * 16_000, "exact 16 kHz mono output");
             check(pcm[0] == 512 && pcm[pcm.length - 1] == -512, "all frames present");
             check(Service.starts == 1, "one microphone FGS");
-            check(Notification.smallIcon == R.drawable.ic_launcher_monochrome, "monochrome notification mark");
+            check(Notification.smallIcon == R.drawable.taku_ic_mic, "Taku mic notification icon");
+            check(Notification.color == R.color.taku_brand, "Taku brand notification color");
             clean();
         } finally { Arrays.fill(pcm, (short) 0); }
     }

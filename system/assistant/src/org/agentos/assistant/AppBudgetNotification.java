@@ -71,7 +71,8 @@ final class AppBudgetNotification {
             extras.putString(DAY, day);
             extras.putString("taku.island.v2", payload.toString());
             manager.notify(tag, ID, new Notification.Builder(context, CHANNEL)
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setSmallIcon(R.drawable.ic_stat_taku)
+                    .setColor(context.getColor(R.color.taku_brand))
                     .setCategory(Notification.CATEGORY_REMINDER)
                     .setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setContentTitle(card.getString("title"))
