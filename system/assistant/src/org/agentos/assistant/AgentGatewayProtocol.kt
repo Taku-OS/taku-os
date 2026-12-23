@@ -427,7 +427,8 @@ internal class AgentGatewayProtocol private constructor() {
             while (keys.hasNext()) if (!fields.contains(keys.next())) throw IOException("UNSUPPORTED_PARAMETER")
             if (fields.contains("threadId")) requireId(input, "threadId")
             if (action == "getWorkspaces" && input.has("scope") && input.get("scope") != "home") throw IOException("INVALID_WORKSPACE_SCOPE")
-            if (fields.contains("text")) text(input, "text", 16000)
+            // Connector text belongs only to reply. ConnectorsRequest validates each operation.
+            if (fields.contains("text") && action != "connectors") text(input, "text", 16000)
             if (fields.contains("requestId")) requireId(input, "requestId")
             if (fields.contains("subscriptionId")) requireId(input, "subscriptionId")
             if (fields.contains("taskId") && !Pattern.matches("[0-9]{1,20}", text(input, "taskId", 20))) throw IOException("INVALID_TASK_ID")

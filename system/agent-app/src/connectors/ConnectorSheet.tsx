@@ -210,11 +210,11 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
                 <View style={[styles.cardRow, styles.between, styles.eventRow]}>
                   <View style={[styles.inline, styles.grow]}>
                     <Text style={[chatType.bodyLg(language === 'zh'), styles.primary]}>{t('connectorReminders')}</Text>
-                    <Pressable testID="connector-reminders-about" accessibilityRole="button" accessibilityLabel={t('connectorRemindersAboutLabel')}
+                    {followed && <Pressable testID="connector-reminders-about" accessibilityRole="button" accessibilityLabel={t('connectorRemindersAboutLabel')}
                       accessibilityState={{expanded: aboutReminders}} hitSlop={12} onPress={() => { revealAbout.current = !aboutReminders; setAboutReminders(!aboutReminders); }}
                       style={({pressed}) => [styles.question, pressed && styles.pressed]}>
                       <Text style={[chatType.bodySm(false), styles.questionMark]}>?</Text>
-                    </Pressable>
+                    </Pressable>}
                   </View>
                   {followed && <Pressable testID="connector-reminders" accessibilityRole="switch" accessibilityLabel={t('connectorReminders')}
                     accessibilityState={{checked: reminders.on, disabled: reminders.saving}} disabled={reminders.saving}
@@ -226,7 +226,7 @@ export function ConnectorSheet({app, gateway, language, busy, connectError = '',
                     </View>
                   </Pressable>}
                 </View>
-                {aboutReminders && <Text testID="connector-reminders-about-text" style={[chatType.bodyMd(language === 'zh'), styles.secondary, styles.cardRow, styles.rule]}>
+                {followed && aboutReminders && <Text testID="connector-reminders-about-text" style={[chatType.bodyMd(language === 'zh'), styles.secondary, styles.cardRow, styles.rule]}>
                   {t('connectorRemindersAbout')}
                 </Text>}
               </View>

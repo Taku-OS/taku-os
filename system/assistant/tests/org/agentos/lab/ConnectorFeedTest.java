@@ -238,12 +238,25 @@ public final class ConnectorFeedTest {
     private static final class Feed implements ConnectorFeed.Feed {
         final java.util.Map<String, JSONObject> cards = new java.util.LinkedHashMap<>();
         final List<String> calls = new ArrayList<>();
-        final List<String> stream = new ArrayList<>();
+        final List<JSONObject> stream = new ArrayList<>();
         long cursor = 5;
         boolean unavailable;
 
         @Override public JSONObject call(String method, JSONObject argument) throws Exception {
             if (unavailable) throw new java.io.IOException("Home Feed is unavailable");
+            if (method.equals("feed/connector-actions")) {
+                String after = argument.getString("after");
+                queries.add(after);
+                // A single event per page forces a cursor round trip.
+                long from = after.equals("0") ? 0 : Long.parseLong(after.substring(3));
+                for (JSONObject frame : stream) {
+                    String next = frame.getString("cursor");
+                    if (Long.parseLong(next.substring(3)) > from)
+                        return new JSONObject().put("events", new JSONArray().put(frame))
+                                .put("nextCursor", next).put("hasMore", true);
+                }
+                return new JSONObject().put("events", new JSONArray()).put("nextCursor", "db:" + cursor).put("hasMore", false);
+            }
             if (method.equals("feed/publish")) {
                 JSONObject card = new JSONObject(argument.getJSONObject("card").toString());
                 calls.add("publish " + card.getString("id"));
@@ -259,20 +272,12 @@ public final class ConnectorFeedTest {
         /** The event stream queries, in order. */
         final List<String> queries = new ArrayList<>();
 
-        @Override public String events(String query) {
-            queries.add(query);
-            StringBuilder out = new StringBuilder("{\"type\":\"ready\",\"through\":\"db:" + cursor + "\"}\n");
-            for (String line : stream) out.append(line).append('\n');
-            stream.clear();
-            return out.append("{\"type\":\"checkpoint\",\"through\":\"db:" + cursor + "\"}\n").toString();
-        }
-
         /** The user acts on a card in the Feed. */
         void user(String op, String cardId, String intentType, long at) throws Exception {
             cursor++;
             JSONObject frame = new JSONObject().put("type", "event").put("cursor", "db:" + cursor).put("at", at).put("origin", "gui").put("op", op).put("cardId", cardId);
             if (op.equals("action")) frame.put("actionId", "a").put("phase", "accepted").put("intentType", intentType);
-            stream.add(frame.toString());
+            stream.add(frame);
             if (op.equals("remove") || "dismiss".equals(intentType)) cards.remove(cardId);
         }
     }
@@ -528,7 +533,15 @@ public final class ConnectorFeedTest {
             check(heard.get(0).getLong("occurredAt") == now[0] && heard.get(0).getLong("receivedAt") == now[0], "the queue's times are kept: " + heard.get(0).opt("occurredAt"));
             check(gateway.acked == last, "everything read is acknowledged, filtered or not");
             for (JSONObject event : heard) check(!event.toString().contains("448812") && !event.toString().contains("lab results"), "no filtered text reaches the sink");
+            // Upgrade from a version that polled Photos and left a stale tool error.
+            java.nio.file.Path file = new File(directory, "reminders.json").toPath();
+            JSONObject legacy = new JSONObject(Files.readString(file));
+            legacy.getJSONObject("polls").put("google-photos", new JSONObject().put("at", now[0]).put("error", "TOOL_NOT_FOUND"));
+            Files.writeString(file, legacy.toString());
             JSONObject status = connectors.control(new JSONObject().put("action", "feed"));
+            JSONObject photos = row(status, "apps", "id", "google-photos");
+            check(!photos.has("pollError") && !photos.has("polledAt") && !photos.getBoolean("reminders"),
+                    "unsupported apps have no stale poll state after upgrade");
             JSONObject filtered = status.getJSONObject("filteredToday");
             check(filtered.getInt(ConnectorSafety.ONE_TIME_CODE) == 1 && filtered.getInt(ConnectorSafety.ACCOUNT_SECURITY) == 1 && filtered.getInt(ConnectorSafety.MEDICAL) == 1
                     && filtered.length() == 3, "filtered events are counted by category: " + filtered);
@@ -633,7 +646,10 @@ public final class ConnectorFeedTest {
         Feed feed = new Feed();
         ProactiveEventBus bus = new ProactiveEventBus(new ProactiveEventStore(new File(directory, "events")), clock::get, ZONE);
         ProactiveEvents events = new ProactiveEvents(bus, new ProactiveEventJobs(new File(directory, "tasks"), id -> {}), clock::get);
-        ConnectorFeed cards = new ConnectorFeed(new File(directory, "connectors"), feed, clock::get, () -> ZONE);
+        File data = new File(directory, "connectors");
+        Files.createDirectories(data.toPath());
+        Files.writeString(new File(data, "feed.json").toPath(), new JSONObject().put("cursor", "").toString());
+        ConnectorFeed cards = new ConnectorFeed(data, feed, clock::get, () -> ZONE);
         FeedAgent agent = new FeedAgent(new File(directory, "connectors"), cards, new FeedAgent.Host() {
             @Override public String activeRuntime() { return runtime[0]; }
             @Override public String startThread() {
@@ -704,6 +720,9 @@ public final class ConnectorFeedTest {
                 && !context.getJSONObject("cardDesign").getJSONObject("example").has("kind") && context.getJSONObject("cardDesign").getJSONObject("example").has("expiresAt"),
                 "context: the event as untrusted data, the time, the budget, the rules, how to time a card and the design guide");
         JSONObject schema = FeedAgent.definition().getJSONObject("inputSchema").getJSONObject("properties");
+        String examples = context.getJSONObject("cardTiming").getJSONArray("examples").toString();
+        check(examples.contains("no later than its deadline") && !examples.contains("until 2 hours after"),
+                "the Agent's examples agree with expiry at the deadline");
         check(!schema.has("kind") && !schema.has("leaveAt") && schema.has("showAt") && schema.has("expiresAt") && !schema.getJSONObject("showAt").has("type"),
                 "the tool takes the card's own times, no kind; a time is a string or a number");
         JSONObject example = context.getJSONObject("cardDesign").getJSONObject("example");
@@ -920,7 +939,7 @@ public final class ConnectorFeedTest {
                 .getString("code").equals("REMOVED_BY_USER"), "a removed card does not come back in the same state");
         check(agent.tool(thread, card("gmail:18f0a1b2c3d4e5f6", 0.9, "A new reply").put("state", "18f0a1b2c3d4e5f6m3")).getBoolean("shown"), "a new state may");
         String updateId = update.getString("cardId");
-        check(feed.queries.get(0).startsWith("after=0&cardIdPrefix=rec.connector."),
+        check(feed.queries.get(0).equals("0"),
                 "the first read of the Feed's events starts at the beginning, so actions before it are not lost: " + feed.queries.get(0));
         feed.user("action", updateId, "open-url", clock.get());
         check(agent.status(account).getJSONObject("counts").getJSONObject("actionsToday").optInt("opened") == 1,
@@ -935,6 +954,17 @@ public final class ConnectorFeedTest {
 
         // Waiting cards show when their time comes; expired ones go; all without the model.
         String meetingId = meeting.getString("cardId");
+        feed.user("action", meetingId, "ask-taku", clock.get());
+        feed.user("action", meetingId, "open-url", clock.get());
+        feed.unavailable = true;
+        check(agent.status(account).getJSONObject("counts").has("actionSyncError"), "a failed read is visible");
+        feed.unavailable = false;
+        for (int read = 0; read < 2; read++) {
+            JSONObject counts = agent.status(account).getJSONObject("counts");
+            JSONObject today = counts.getJSONObject("actionsToday");
+            check(!counts.has("actionSyncError") && today.getInt("asked") == 1 && today.getInt("opened") == 2,
+                    "a retry catches up across pages exactly once: " + counts);
+        }
         clock.set(t + 3 * ConnectorFeed.HOUR);
         agent.tend(events);
         check(feed.cards.containsKey(meetingId) && feed.cards.get(meetingId).getLong("expiresAt") == t + 5 * ConnectorFeed.HOUR, "the meeting card shows an hour before");

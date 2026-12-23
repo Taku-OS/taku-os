@@ -40,12 +40,9 @@ import org.json.JSONObject;
  * in withdraws every card first.
  */
 final class ConnectorFeed {
-    /** The Home Feed: {@code feed/publish}, {@code feed/retract}, and its event stream. */
+    /** The Home Feed: {@code feed/publish}, {@code feed/retract}, and {@code feed/connector-actions}. */
     interface Feed {
         JSONObject call(String method, JSONObject argument) throws Exception;
-
-        /** The event stream's NDJSON text for {@code query} ({@code after=...&cardIdPrefix=...}), without following. */
-        String events(String query) throws Exception;
     }
 
     /** The Home Feed answered and refused, with its code ({@code INVALID_CARD}, {@code NOT_FOUND}, ...). */
@@ -633,7 +630,7 @@ final class ConnectorFeed {
         long now = clock.now();
         JSONObject root = load(account);
         // Today's actions as they are now, not as the last tend (every few minutes) saw them.
-        readActions(root, now);
+        String syncError = readActions(root, now);
         save();
         int shown = 0, waiting = 0;
         JSONObject cards = root.getJSONObject("cards");
@@ -648,7 +645,8 @@ final class ConnectorFeed {
             JSONObject action = actions.getJSONObject(index);
             if (day(action.optLong("at")).equals(day(now))) today.put(action.getString("action"), today.optInt(action.getString("action")) + 1);
         }
-        return new JSONObject().put("items", root.getJSONObject("items").length()).put("cardsShown", shown).put("cardsWaiting", waiting).put("actionsToday", today);
+        return new JSONObject().put("items", root.getJSONObject("items").length()).put("cardsShown", shown).put("cardsWaiting", waiting).put("actionsToday", today)
+                .put("actionSyncError", syncError);
     }
 
     /**
@@ -659,28 +657,45 @@ final class ConnectorFeed {
      * (TAKU-583: opened and asked were lost that way). Only events of cards this account still holds
      * are kept, so older history adds nothing.
      */
-    private void readActions(JSONObject root, long now) {
-        String text;
-        try {
-            String after = root.optString("cursor");
-            text = feed.events("after=" + java.net.URLEncoder.encode(after.isEmpty() ? "0" : after, StandardCharsets.UTF_8) + "&cardIdPrefix=" + PREFIX);
-        } catch (Exception unavailable) {
-            return;
+    private String readActions(JSONObject root, long now) {
+        // Legacy pipe failures saved an empty checkpoint even when nothing was read.
+        String after = root.optString("cursor");
+        if (after.isBlank()) after = "0";
+        // Bound work on a status read. Each complete page advances the same durable
+        // cursor as the old stream, even if the next page cannot be reached.
+        for (int page = 0; page < 4; page++) {
+            try {
+                JSONObject result = feed.call("feed/connector-actions", new JSONObject().put("after", after));
+                JSONArray events = result.getJSONArray("events");
+                String next = result.getString("nextCursor");
+                boolean more = result.getBoolean("hasMore");
+                if (next.isBlank() || (more && next.equals(after))) return "INVALID_PAGE";
+                applyActions(root, events, now);
+                root.put("cursor", next);
+                if (!more) return null;
+                after = next;
+            } catch (Refused refused) {
+                if (!after.equals("0") && refused.code.equals("CURSOR_EPOCH_MISMATCH")) {
+                    after = "0";
+                    continue;
+                }
+                return refused.code;
+            } catch (Exception unavailable) {
+                return "ACTION_SYNC_UNAVAILABLE";
+            }
         }
+        return "CATCHING_UP";
+    }
+
+    private void applyActions(JSONObject root, JSONArray events, long now) {
         JSONObject cards = root.optJSONObject("cards"), items = root.optJSONObject("items");
         if (cards == null || items == null) return;
-        String cursor = root.optString("cursor");
-        for (String line : text.split("\n")) {
-            if (line.isBlank()) continue;
-            JSONObject frame;
-            try { frame = new JSONObject(line.trim()); } catch (Exception partial) { continue; }
-            String type = frame.optString("type");
-            if (type.equals("checkpoint")) cursor = frame.optString("through", cursor);
-            if (!type.equals("event")) continue;
-            cursor = frame.optString("cursor", cursor);
+        for (int index = 0; index < events.length(); index++) {
+            JSONObject frame = events.optJSONObject(index);
+            if (frame == null || !"gui".equals(frame.optString("origin"))) continue;
             String cardId = frame.optString("cardId"), op = frame.optString("op");
             JSONObject entry = cards.optJSONObject(cardId);
-            if (entry == null || frame.optString("origin").equals("agent")) continue;
+            if (entry == null) continue;
             String action = switch (op) {
                 case "remove" -> "removed";
                 case "action" -> switch (frame.optString("intentType")) {
@@ -711,7 +726,6 @@ final class ConnectorFeed {
                 // One frame that cannot be kept does not stop the rest.
             }
         }
-        try { root.put("cursor", cursor); } catch (Exception impossible) { /* a string always fits */ }
     }
 
     private void record(long at, String cardId, String item, String app, String action) throws Exception {

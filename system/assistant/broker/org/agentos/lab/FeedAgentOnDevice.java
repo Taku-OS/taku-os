@@ -8,8 +8,8 @@ import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
 
 /**
- * {@link FeedAgent} on the phone: the Home Feed's provider and event stream, reached as every trusted
- * caller reaches them ({@code content call} and {@code content read}), a new conversation on the
+ * {@link FeedAgent} on the phone: the Home Feed's provider reached via
+ * {@code content call}, a new conversation on the
  * selected runtime, the system language and the device's time zone. Kept apart so that the agent's
  * rules and the cards are tested off the device.
  */
@@ -20,15 +20,7 @@ final class FeedAgentOnDevice {
     private FeedAgentOnDevice() {}
 
     static FeedAgent create(Connectors connectors) {
-        ConnectorFeed cards = new ConnectorFeed(DIRECTORY, new ConnectorFeed.Feed() {
-            @Override public JSONObject call(String method, JSONObject argument) throws Exception {
-                return FeedAgentOnDevice.call(method, argument);
-            }
-
-            @Override public String events(String query) throws Exception {
-                return MemoryBridge.command("/system/bin/content", "read", "--user", "0", "--uri", FEED + "/events?" + query);
-            }
-        }, System::currentTimeMillis, ZoneId::systemDefault);
+        ConnectorFeed cards = new ConnectorFeed(DIRECTORY, FeedAgentOnDevice::call, System::currentTimeMillis, ZoneId::systemDefault);
         return new FeedAgent(DIRECTORY, cards, new FeedAgent.Host() {
             @Override public String activeRuntime() {
                 return RuntimeManager.activeRuntimeId();

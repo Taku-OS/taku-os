@@ -1379,7 +1379,7 @@ final class Connectors {
                     .put("connected", connections.containsKey(app.id)).put("defaultTriggers", triggers)
                     .put("source", triggers.length() > 0 ? "triggers" : POLLS.containsKey(app.id) ? "polling" : "none");
             JSONObject poll = state.getJSONObject("polls").optJSONObject(app.id);
-            if (poll != null) row.put("polledAt", poll.optLong("at")).put("pollError", poll.optString("error"));
+            if (poll != null && POLLS.containsKey(app.id)) row.put("polledAt", poll.optLong("at")).put("pollError", poll.optString("error"));
             apps.put(row);
         }
         JSONObject filtered = state.optJSONObject("filtered");

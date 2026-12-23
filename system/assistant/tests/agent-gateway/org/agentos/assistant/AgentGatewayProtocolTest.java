@@ -222,6 +222,18 @@ public final class AgentGatewayProtocolTest {
         rejectsWithCode("INVALID_ARGUMENT", () -> ConnectorsRequest.request("reply", new JSONObject(reply.toString()).put("cc", "grace@example.com"), true));
         // The page's other operations stay what they were.
         check(ConnectorsRequest.request("list", new JSONObject()).getString("action").equals("list"));
+        // Exercise the outer gateway as well: only a reply carries text.
+        for (String op : ConnectorsRequest.PAGE_OPERATIONS) {
+            JSONObject input = op.equals("reply") ? new JSONObject(reply.toString()) : new JSONObject();
+            input.put("operation", op);
+            if (!op.equals("list")) input.put("id", "gmail");
+            if (op.equals("permit")) input.put("risk", "read").put("policy", "ask");
+            if (op.equals("trigger")) input.put("trigger", "GMAIL_NEW_GMAIL_MESSAGE");
+            if (op.equals("trigger") || op.equals("reminders")) input.put("enabled", true);
+            JSONObject page = AgentGatewayProtocol.request("connectors", input.toString());
+            check(op.equals(page.remove("operation")));
+            check(op.equals(ConnectorsRequest.request(op, page, true).getString("action")));
+        }
     }
 
     public static void main(String[] args) throws Exception {
