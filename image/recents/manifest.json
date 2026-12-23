@@ -1,6 +1,6 @@
 {
   "schema": "taku.recents-patch/1",
-  "upstreamCommit": "818f72b74e6f914cbca2b465776d6d20f960ee87",
+  "upstreamCommit": "e8af433fa8f0dcfeb01d304e827dd3f5d990d5d1",
   "patchSha256": "26908a7efa7d15a6eff0f9f4e26acc14afb63a068fe717b7fc46d76202427f4c",
   "files": [
     {

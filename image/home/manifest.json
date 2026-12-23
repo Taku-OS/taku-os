@@ -5,9 +5,9 @@
   "repositories": [
     {
       "path": "frameworks/base",
-      "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
+      "revision": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
       "patch": "framework-home.patch",
-      "patchSha256": "a64617ea8ee92b1edcafed97597a404f73b40e0fb71a127fbb64d48f1d0c2cd7",
+      "patchSha256": "2f5181946c780eb88cd97de71ae2e04e0201b325541cabaf26d9c16b0a9b51fe",
       "files": [
         {
           "path": "services/core/java/com/android/server/pm/ResolveIntentHelper.java",
@@ -26,8 +26,8 @@
         },
         {
           "path": "services/core/java/com/android/server/policy/PhoneWindowManager.java",
-          "beforeSha256": "f1133d86d0de8beeb982240774d7daf8fd078e0c74c54989121b827c6799650e",
-          "afterSha256": "113c37efc3d03bde4412ce0f528a33481b1e532e06b7bb4ecdaf5a00359fb7bc"
+          "beforeSha256": "e33b366d4867070de5aa375154b8138f8c9cb23dd30cade0547e297d9794fda7",
+          "afterSha256": "0a174c920c7001e46e78db26b772fe2923182f88f73ec5b16b56d5ae8356d4c1"
         }
       ]
     },

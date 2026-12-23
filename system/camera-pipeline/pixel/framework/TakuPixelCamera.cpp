@@ -29,7 +29,7 @@ std::atomic<uint64_t> gNextProducer{1};
 FrameDiagnostics gFrameDiagnostics;
 constexpr uint64_t kCpuUsage = GRALLOC_USAGE_SW_READ_OFTEN | GRALLOC_USAGE_SW_WRITE_OFTEN;
 constexpr const char* kProfile = "pixel9-framework-v1";
-constexpr const char* kUpstream = "937eb9047ec2f88620f1f6a4d9e407f6c869d91a";
+constexpr const char* kUpstream = "a4cbc7eac824fcf845a8115d23b76807e94fa8d3";
 
 int32_t allocateProducer() {
     // Never wrap into a previous source identity. Exhaustion disables new streams.
