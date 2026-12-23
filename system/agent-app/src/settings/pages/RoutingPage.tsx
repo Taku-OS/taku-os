@@ -1,6 +1,6 @@
 import React, {useState} from 'react';
 import {ListGroup, ListRow, TakuText, TextField} from '../../design-system';
-import {DialogField, InlineDialog, NotedGroup, Page, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
+import {DialogField, InlineDialog, NotedGroup, Page, SelectSheet, useOperation, useOverlay, useSettings, type DialogFailure} from '../kit';
 import {boundGroup, builtInScenes, groupName, membersLine, sceneName, validSceneId, type ModelGroup} from '../model';
 
 /**
@@ -63,17 +63,17 @@ function SceneDialog({groups, onBind}: {groups: ModelGroup[]; onBind: (scene: st
   const overlay = useOverlay();
   const [scene, setScene] = useState('');
   const [group, setGroup] = useState<ModelGroup | null>(null);
-  const [error, setError] = useState('');
+  const [failure, setFailure] = useState<DialogFailure | null>(null);
   const submit = () => {
     const id = scene.trim();
-    if (!validSceneId(id)) { setError(t('errorScene')); return; }
-    if (!group) { setError(t('addGroupFirst')); return; }
+    if (!validSceneId(id)) { setFailure({message: t('errorScene')}); return; }
+    if (!group) { setFailure({message: t('addGroupFirst')}); return; }
     onBind(id, group);
   };
   return <InlineDialog title={t('addScene')} confirmLabel={t('save')} cancelLabel={t('cancel')} onCancel={overlay.dismiss} onConfirm={submit}>
-    <DialogField error={error}>
-      <TextField label={t('sceneId')} value={scene} onChangeText={value => { setScene(value); setError(''); }} placeholder={t('sceneIdPlaceholder')}
-        autoCapitalize="none" autoCorrect={false} error={error || undefined} />
+    <DialogField failure={failure}>
+      <TextField label={t('sceneId')} value={scene} onChangeText={value => { setScene(value); setFailure(null); }} placeholder={t('sceneIdPlaceholder')}
+        autoCapitalize="none" autoCorrect={false} error={failure?.message} />
     </DialogField>
     <TakuText variant="caption/12-compact" color="secondary">{t('chooseGroup')}</TakuText>
     <ListGroup>

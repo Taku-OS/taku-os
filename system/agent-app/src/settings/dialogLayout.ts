@@ -1,15 +1,18 @@
 /**
- * Where a Settings dialog fits (`InlineDialog`), in dp. The keyboard is taken off once, here, as the
- * part of the dialog's host that it covers (`useImeBottom`): a host Android has already resized for the
- * keyboard is measured shorter and has nothing covered, so its height is not reduced again.
+ * Where a Settings dialog fits (`InlineDialog`), in dp. The host's height is measured by JavaScript and the
+ * keyboard by the native side, at different moments, so the keyboard comes in as a position
+ * (`useKeyboardTop`): only the part of the host below it is covered, and a host Android has already
+ * resized for the keyboard has none. Where even [minHeight] does not fit, the card keeps it and gives up
+ * the space above it first, then the space below: it never collapses to nothing.
  */
-export function dialogSpace({hostHeight, keyboard, insetTop, insetBottom, margin}: {
-  hostHeight: number; keyboard: number; insetTop: number; insetBottom: number; margin: number;
+export function dialogSpace({hostHeight, keyboardTop, insetTop, insetBottom, margin, minHeight}: {
+  hostHeight: number; keyboardTop: number | null; insetTop: number; insetBottom: number; margin: number; minHeight: number;
 }): {paddingTop: number; paddingBottom: number; maxHeight: number} {
-  const paddingTop = insetTop + margin;
-  // The keyboard covers the navigation bar, so the larger of the two counts, not their sum.
-  const paddingBottom = Math.max(insetBottom, keyboard) + margin;
-  return {paddingTop, paddingBottom, maxHeight: Math.max(0, hostHeight - paddingTop - paddingBottom)};
+  // The keyboard covers the navigation bar, so it replaces that inset.
+  const covered = keyboardTop === null ? insetBottom : Math.max(0, hostHeight - keyboardTop);
+  const maxHeight = Math.max(Math.min(minHeight, hostHeight), hostHeight - insetTop - covered - 2 * margin);
+  const paddingBottom = Math.min(covered + margin, hostHeight - maxHeight);
+  return {paddingTop: hostHeight - maxHeight - paddingBottom, paddingBottom, maxHeight};
 }
 
 /**
