@@ -112,6 +112,26 @@ class SoongDependencyTest(unittest.TestCase):
         tree.write('exported/org/agentos/exported/A.java', CARD.replace('org.agentos.assistant', 'org.agentos.exported'))
         self.assertEqual(sorted({problem.module.name for problem in tree.problems()}), ['NotExported'])
 
+    def test_a_dependencys_libs_are_not_exported(self):
+        tree = Tree(self)
+        design_library(tree)
+        tree.write('Android.bp', '''
+            java_library { name: "headers", srcs: ["headers/**/*.java"], libs: ["taku-design-system"] }
+            java_library { name: "bundle", srcs: ["bundle/**/*.java"], static_libs: ["taku-design-system"] }
+            android_app { name: "LibsOfLibs", srcs: ["libs/**/*.java"], libs: ["headers"] }
+            android_app { name: "StaticOfLibs", srcs: ["static/**/*.java"], libs: ["bundle"] }
+        ''')
+        tree.write('headers/org/agentos/headers/Header.java', 'package org.agentos.headers;\nfinal class Header {}\n')
+        tree.write('bundle/org/agentos/bundle/Bundle.java', 'package org.agentos.bundle;\nfinal class Bundle {}\n')
+        tree.write('libs/org/agentos/libs/A.java', CARD.replace('org.agentos.assistant', 'org.agentos.libs'))
+        tree.write('static/org/agentos/static_/A.java', CARD.replace('org.agentos.assistant', 'org.agentos.static_'))
+        self.assertEqual(sorted({problem.module.name for problem in tree.problems()}), ['LibsOfLibs'])
+        tree.write('Android.bp', '''
+            java_library { name: "headers", srcs: ["headers/**/*.java"], libs: ["taku-design-system"] }
+            android_app { name: "LibsOfLibs", srcs: ["libs/**/*.java"], libs: ["headers", "taku-design-system"] }
+        ''')
+        self.assertEqual(tree.problems(), [])
+
     def test_filegroups_exclusions_and_soong_config_types(self):
         tree = Tree(self)
         design_library(tree)

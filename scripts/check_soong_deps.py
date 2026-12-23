@@ -10,7 +10,8 @@ to TakuAssistant, and the Nightly stopped with 75 unresolved symbols.
 This check reads every Android.bp, expands each module's srcs (globs, exclude_srcs, :filegroup
 references) and indexes the classes and packages those sources declare. Each import of a class
 that some module here declares must resolve to the module's own sources or to the modules it
-reaches through static_libs (transitively) and libs (directly). Imports of AOSP, AndroidX and
+declares in libs or static_libs, or to the static_libs merged into those (transitively); a
+dependency's own libs are not exported. Imports of AOSP, AndroidX and
 prebuilt classes are out of scope: no module here declares them. It reads files only; no
 compiler, SDK or Soong is needed.
 
@@ -311,9 +312,14 @@ class Problem:
 
 
 def reachable(module: Module, modules: dict[str, Module]) -> set[str]:
-    """[module] and the modules it compiles against: static_libs transitively, libs directly."""
+    """[module] and the modules it compiles against.
+
+    The classpath holds the module's direct libs and static_libs, and each of those brings the
+    static_libs merged into its jar (transitively). A dependency's own libs are not exported, so a
+    libs → libs chain gives nothing: the module must declare that library itself.
+    """
     names = {module.name}
-    stack = list(module.deps('static_libs'))
+    stack = list(module.deps('libs')) + list(module.deps('static_libs'))
     while stack:
         name = stack.pop()
         if name in names:
@@ -321,10 +327,6 @@ def reachable(module: Module, modules: dict[str, Module]) -> set[str]:
         names.add(name)
         if name in modules:
             stack.extend(modules[name].deps('static_libs'))
-    for name in module.deps('libs'):
-        names.add(name)
-        if name in modules:
-            names |= reachable(modules[name], modules) - {modules[name].name} | {name}
     return names
 
 
