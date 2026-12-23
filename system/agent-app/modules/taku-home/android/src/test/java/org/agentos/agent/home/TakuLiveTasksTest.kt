@@ -21,11 +21,10 @@ class TakuLiveTasksTest {
   private val agent = FakeAgent()
   private val saved = object : TakuLiveTasks.SavedConversation { override var id: String? = null }
   private val updates = ArrayList<TakuLiveTasks.Update>()
-  private val delivered = ArrayList<Pair<String, String?>>()
 
   private fun TestScope.tasks(): TakuLiveTasks {
     val dispatcher = StandardTestDispatcher(testScheduler)
-    return TakuLiveTasks(agent::call, saved, TITLE, dispatcher, dispatcher, { thread, task -> delivered += thread to task }) { updates += it }
+    return TakuLiveTasks(agent::call, saved, TITLE, dispatcher, dispatcher) { updates += it }
   }
 
   private fun check(body: TestScope.(TakuLiveTasks) -> Unit) = runTest {
@@ -58,36 +57,18 @@ class TakuLiveTasksTest {
     later.close()
   }
 
-  @Test fun anAcceptedTaskIsReportedOnceWithItsConversationSoTheIslandCanFollowIt() = check { tasks ->
-    assertNull(tasks.send("look up the weather in Kyoto"))
-    assertTrue("nothing is reported before the agent has it", delivered.isEmpty())
-    advanceTimeBy(100)
-    assertEquals(listOf("thread-1" to agent.published.single().task), delivered)
-    agent.finish(agent.published.single().task, "Sunny.")
-    advanceTimeBy(5_000)
-    assertEquals("following the task reports nothing more", 1, delivered.size)
-  }
-
   @Test fun aTaskGoesToTakusOwnConversationWhenItHasOneAndNeverRenamesIt() = check { tasks ->
     agent.main = "taku"
     agent.threads["taku"] = null
     assertNull(tasks.send("look up the weather in Kyoto"))
     advanceTimeBy(100)
     assertEquals("taku", agent.published.single().thread)
-    assertEquals(listOf("taku" to agent.published.single().task), delivered)
     assertNull("no voice-task conversation is made", saved.id)
     assertEquals(0, agent.count("createThread"))
     assertNull("TAKU keeps its own name", agent.threads["taku"])
     agent.finish(agent.published.single().task, "Sunny.")
     advanceTimeBy(5_000)
     assertTrue(updates.last().text, "Sunny." in updates.last().text)
-  }
-
-  @Test fun aRefusedTaskIsNotReportedAsDelivered() = check { tasks ->
-    agent.failAlways("sendMessage", "MODEL_UNAVAILABLE")
-    tasks.send("one")
-    advanceTimeBy(1_000)
-    assertTrue(delivered.isEmpty())
   }
 
   @Test fun aMainConversationThatCannotBeReadIsReadAgainNotReplaced() = check { tasks ->

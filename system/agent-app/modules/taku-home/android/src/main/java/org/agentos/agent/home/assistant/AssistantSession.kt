@@ -193,6 +193,18 @@ class AssistantSession private constructor(private val context: Context, private
   private var pollJob: Job? = null
   /** Waits for the figurine reminder of [reminderHandoff]; any other handoff, or none, cancels it. */
   private var reminderJob: Job? = null
+  /** Turns of the agent's conversation that are not news any more; see [watchAgent]. */
+  private val knownTurns = KnownTurns()
+  /** Raised when the agent may have got another conversation: the chat closed, or a voice task made one. */
+  private val agentThreadCheck = MutableStateFlow(0)
+  private val voiceTasks = TakuLiveTasks.store(context)
+  private var createdVoiceTasks: String? = null
+  /** Held here: the preferences keep only a weak reference. */
+  private val voiceTasksListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { store, key ->
+    if (key == TakuLiveTasks.CONVERSATION) { createdVoiceTasks = store.getString(key, null); agentThreadCheck.update { it + 1 } }
+  }
+  /** The turn [watchHandoff] saw last. */
+  private var noticedTurn: String? = null
   /** The running turn the chat took back to show itself ([reclaim]); it gets no capsule until the chat hands it off again. */
   private var quietTurn: String? = null
   private var reminderHandoff: Handoff? = null
@@ -270,7 +282,7 @@ class AssistantSession private constructor(private val context: Context, private
   }, if (gesturePrefs.getInt("boot", -2) == boot) gesturePrefs.getLong("start", -1) else -1)
 
   init {
-    watchVoice(); watchNetwork(); watchHandoff(); watchWork()
+    watchVoice(); watchNetwork(); watchHandoff(); watchAgent()
     // A very fast completed reply may arrive before its send receipt. Present only once
     // both the canonical candidate and the settled delivery are visible in the same state.
     androidx.core.content.ContextCompat.registerReceiver(context, object : android.content.BroadcastReceiver() {
@@ -303,6 +315,7 @@ class AssistantSession private constructor(private val context: Context, private
         if (activity.javaClass.name != CHAT_ACTIVITY) return
         startedChats.remove(activity)
         if (!activity.isChangingConfigurations && startedChats.isEmpty()) releaseLiveHost()
+        agentThreadCheck.update { it + 1 } // The chat is where TAKU is started afresh.
         refreshLiveIsland()
       }
       override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
@@ -349,41 +362,81 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   /**
-   * The island follows the agent itself, not whoever asked: whenever the conversation this session
-   * follows (TAKU's, at rest) has a turn running and nothing on screen shows it, the capsule does,
-   * whether the request came from the chat, Taku Live or anywhere else. The turn is then awaited
-   * like one the chat handed off, so its answer, question or failure opens the card once. The chat
-   * showing the conversation is the one place that needs no capsule ([quietTurn], [chatVisible]).
+   * The island follows the agent itself, not whoever asked. While this session follows another conversation, or none,
+   * the turns of the agent's own ([agentThread]) are read from its event stream here. One that is running, or has
+   * finished without being seen, is taken over like a turn the chat handed off ([handoff]); from then on, and for any
+   * turn of the conversation this session already follows, [watchHandoff] alone decides what the island shows.
    */
-  private fun watchWork() {
+  private fun watchAgent() {
+    val target = MutableStateFlow<AgentThread?>(null)
+    val news = MutableStateFlow<AgentTurn?>(null)
+    val followed = flow.map { it.threadId }.distinctUntilChanged()
+    voiceTasks.registerOnSharedPreferenceChangeListener(voiceTasksListener)
     scope.launch {
-      flow.collect { s ->
-        val turn = s.turn?.takeIf { it.active } ?: return@collect
-        val thread = s.threadId ?: return@collect
-        if (s.island != IslandMode.Hidden || s.entry != EntryMode.None || s.sending || s.abandoned) return@collect
-        if (turn.turnId == quietTurn || chatVisible(thread) || live.snapshot?.open == true) return@collect
-        flow.update { current ->
-          if (current.threadId != thread || current.turn?.turnId != turn.turnId || current.island != IslandMode.Hidden ||
-              current.entry != EntryMode.None) current
-          else current.copy(island = IslandMode.Collapsed, activityId = current.activityId ?: UUID.randomUUID().toString(),
-            handoff = current.handoff ?: Handoff(thread, turn.turnId, current.taskId, current.error))
+      combine(agentThreadCheck, followed, usableScreen) { check, id, usable -> Triple(check, id, usable) }.collectLatest {
+        var retry = 400L
+        while (true) {
+          // A failed read is no answer: whatever was followed stays, and it is asked again.
+          val read = runCatching { withContext(Dispatchers.IO) { agentThread() } }
+          (read.exceptionOrNull() as? kotlinx.coroutines.CancellationException)?.let { throw it }
+          if (read.isSuccess) { target.value = read.getOrNull(); delay(AGENT_THREAD_CHECK_MS) }
+          else { delay(retry); retry = (retry * 2).coerceAtMost(30_000L) }
         }
-        ensurePolling(thread)
+      }
+    }
+    scope.launch {
+      combine(target, followed) { thread, id -> thread?.takeIf { it.id != id } }.distinctUntilChanged().collectLatest { thread ->
+        news.value = null
+        if (thread != null) followTurns(gateway, thread) { ids, active ->
+          // A turn that ends before it could be taken over still gets its one chance, as a finished one.
+          news.value = knownTurns.news(thread, ids, active)
+            ?: news.value?.takeIf { it.turnId == ids.lastOrNull() }?.copy(active = false)
+        }
+      }
+    }
+    scope.launch {
+      combine(news, flow, SystemIslandBridge.snapshots) { turn, _, _ -> turn }.collect { turn ->
+        // A running turn waits for Home to be free; an answer that came while Home was busy stays in the chat.
+        if (turn != null && (takeOver(turn) || !turn.active)) news.compareAndSet(turn, null)
       }
     }
   }
 
+  /** TAKU's conversation, or the voice-task one while TAKU has none; null when there is neither. Throws when it cannot be read. */
+  private fun agentThread(): AgentThread? {
+    HomeComposer.mainThread(gateway)?.takeIf(String::isNotEmpty)?.let { return AgentThread(it) }
+    return voiceTasks.getString(TakuLiveTasks.CONVERSATION, null)?.let { AgentThread(it, created = it == createdVoiceTasks) }
+  }
+
+  /** Whatever Home is doing or showing wins, as for any handoff. */
+  private fun takeOver(turn: AgentTurn): Boolean {
+    val s = flow.value
+    if (s.threadId == turn.threadId || chatVisible(turn.threadId)) return false
+    if (s.working || s.needsUser || s.handoff != null || s.revealPending || s.overlayVisible) return false
+    return try {
+      handoff(turn.threadId, turn.turnId, null)
+      true
+    } catch (busy: AssistantException) { false }
+  }
+
   /**
    * Applies [IslandHandoff] to every state change: a handed-off turn opens the card once with its
-   * reply, question or failure. Any new Home input means the user moved on, so it cancels.
+   * reply, question or failure. Any new Home input means the user moved on, so it cancels. A turn
+   * nobody handed off is taken up here as well ([adopt]), so this is the one place that decides.
    */
   private fun watchHandoff() {
     scope.launch {
       flow.collect { s ->
         followReminder(s.handoff)
+        val fresh = s.turn != null && s.turn.turnId != noticedTurn
+        if (s.turn != null) noticedTurn = s.turn.turnId
         val movedOn = s.entry != EntryMode.None || live.snapshot?.open == true
         if (s.revealPending && movedOn) flow.update { it.copy(revealPending = false) }
-        val handoff = s.handoff ?: return@collect
+        val handoff = s.handoff
+        if (handoff == null) {
+          if (!movedOn) adopt(s, fresh)
+          return@collect
+        }
         if (movedOn) {
           flow.update { if (it.handoff == handoff) it.copy(handoff = null) else it }
           return@collect
@@ -403,6 +456,25 @@ class AssistantSession private constructor(private val context: Context, private
           else -> settleHandoff(handoff, step.outcome)
         }
       }
+    }
+  }
+
+  /**
+   * Awaits a turn of the followed conversation that nothing on screen shows, as if the chat had handed it off: one that
+   * is running, or one first seen ([fresh]) when it had already finished. The chat needs no capsule for the turn it
+   * shows ([quietTurn], [chatVisible]).
+   */
+  private fun adopt(s: AssistantState, fresh: Boolean) {
+    val turn = s.turn ?: return
+    val thread = s.threadId ?: return
+    if (!turn.active && !fresh || turn.turnId == quietTurn || isCallRecord(turn.turnId)) return
+    if (s.island != IslandMode.Hidden || s.sending || s.abandoned || s.revealPending || chatVisible(thread)) return
+    flow.update { current ->
+      // Other fields may have moved on since [s]; only these decide.
+      if (current.handoff != null || current.threadId != thread || current.turn?.turnId != turn.turnId ||
+          current.island != IslandMode.Hidden || current.entry != EntryMode.None) current
+      else current.copy(activityId = current.activityId ?: UUID.randomUUID().toString(),
+        handoff = Handoff(thread, turn.turnId, current.taskId.takeIf { current.task == "queued" || current.task == "running" }, current.error))
     }
   }
 
@@ -484,21 +556,6 @@ class AssistantSession private constructor(private val context: Context, private
     ensurePolling(threadId)
     refreshDraft()
     return result
-  }
-
-  /**
-   * Taku Live gave the agent a task in [threadId]: the island follows it as it follows a turn the
-   * chat left running, and shows its capsule while the agent works, because nothing else on screen
-   * says the task is under way. Whatever Home is already doing wins, as for any handoff.
-   */
-  fun followLiveTask(threadId: String, taskId: String?) {
-    try {
-      handoff(threadId, null, taskId)
-    } catch (busy: AssistantException) {
-      Log.w(TAG, "live task not followed: ${busy.code}")
-      return
-    }
-    flow.update { if (it.handoff?.threadId == threadId && it.island == IslandMode.Hidden) it.copy(island = IslandMode.Collapsed) else it }
   }
 
   /**
@@ -1343,6 +1400,8 @@ class AssistantSession private constructor(private val context: Context, private
     streamJob = null; pollJob = null
     scope.launch { jobs.forEach { it.cancelAndJoin() } }
     synchronized(streamLock) {
+      // What this session has followed is not news to [watchAgent].
+      stream?.takeIf { it.turns.isNotEmpty() }?.let { knownTurns.saw(it.threadId, it.turns.keys) }
       stream = next.threadId.takeIf(String::isNotEmpty)?.let(::SessionStreamState)
       baseline = emptySet()
       adoptBaseline = false
@@ -2497,6 +2556,8 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   companion object {
+    /** How long Home relies on an answer to "which conversation is the agent's" when nothing hints at a change. */
+    private const val AGENT_THREAD_CHECK_MS = 300_000L
     private const val CHAT_ACTIVITY = "org.agentos.agent.MainActivity"
     /** Retain active, disconnected and failed sessions across chat focus changes so errors stay inspectable and actionable. */
     private val DETACHABLE = setOf("active", "disconnected", "failed")

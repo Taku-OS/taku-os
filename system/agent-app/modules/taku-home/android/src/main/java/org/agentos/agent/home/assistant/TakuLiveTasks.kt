@@ -27,7 +27,7 @@ import java.util.UUID
  * it. When the turn has just ended, the gateway publishes the request as the next task instead.
  *
  * Main thread only, callbacks included; gateway calls run on [worker]. An accepted request is delivered and worked on
- * even after [close].
+ * even after [close]. The island needs nothing from here: it follows the agent's own turns (`AssistantSession.watchAgent`).
  */
 internal class TakuLiveTasks internal constructor(
   private val call: (String, JSONObject) -> JSONObject,
@@ -35,16 +35,11 @@ internal class TakuLiveTasks internal constructor(
   private val title: String,
   main: CoroutineDispatcher,
   private val worker: CoroutineDispatcher,
-  /** A request reached the agent in conversation `thread` as task `taskId` (null: taken into its running turn). */
-  private val onDelivered: (thread: String, taskId: String?) -> Unit = { _, _ -> },
   onUpdate: (Update) -> Unit,
 ) {
-  // The island follows the task like one the chat left running: its capsule while the agent works,
-  // its card when there is an answer or a question, also after the voice session has ended.
   constructor(context: Context, onUpdate: (Update) -> Unit) : this(
     { action, params -> AgentGateway(context.applicationContext.contentResolver).call(action, params) },
-    PreferenceConversation(context.applicationContext), title(context), Dispatchers.Main, Dispatchers.IO,
-    { thread, taskId -> AssistantSession.get(context.applicationContext).followLiveTask(thread, taskId) }, onUpdate,
+    PreferenceConversation(context.applicationContext), title(context), Dispatchers.Main, Dispatchers.IO, onUpdate,
   )
 
   /** [final]: nothing more follows for the requests the text names. */
@@ -56,10 +51,10 @@ internal class TakuLiveTasks internal constructor(
   }
 
   private class PreferenceConversation(context: Context) : SavedConversation {
-    private val store = context.getSharedPreferences("skydive-tasks", Context.MODE_PRIVATE)
+    private val store = store(context)
     override var id: String?
-      get() = store.getString("conversation", null)
-      set(value) { store.edit().putString("conversation", value).commit() }
+      get() = store.getString(CONVERSATION, null)
+      set(value) { store.edit().putString(CONVERSATION, value).commit() }
   }
 
   /** A published task. [steered] is the running turn it was sent into; tasks with the same one may share their own turn. */
@@ -114,13 +109,11 @@ internal class TakuLiveTasks internal constructor(
           val delivered = withContext(worker) { deliver(request, unfinished) }
           if (!closed) when (delivered) {
             is Task -> {
-              onDelivered(delivered.thread, delivered.id)
               open += delivered
               asked.clear() // A question that is still open holds this task back too: say so once more.
               follow()
             }
             is Joined -> {
-              onDelivered(delivered.thread, null)
               // The running turn belongs to the oldest open task of the conversation, if it is one of these.
               val running = open.firstOrNull { it.thread == delivered.thread }
               if (running != null) running.requests += request
@@ -423,6 +416,9 @@ internal class TakuLiveTasks internal constructor(
 
   companion object {
     private val turnstile = Mutex()
+    /** Holds the ID of the conversation used while TAKU has none ([CONVERSATION]). */
+    internal fun store(context: Context) = context.getSharedPreferences("skydive-tasks", Context.MODE_PRIVATE)
+    internal const val CONVERSATION = "conversation"
     const val MAX_PROMPT = 8_000
     const val MAX_ANSWER = 1_500
     private const val MAX_SENDING = 8

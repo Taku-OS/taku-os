@@ -188,9 +188,12 @@ object ThreadProjection {
     return view(turn, state.thread)
   }
 
+  /** Whether [turn] is still running. */
+  fun active(turn: SessionStreamState.Turn): Boolean = turn.data.optString("status") !in terminal
+
   fun view(turn: SessionStreamState.Turn, thread: JSONObject): TurnView {
     val status = turn.data.optString("status")
-    val active = status !in terminal
+    val active = active(turn)
     val items = turn.items.values.toList()
     val lastTool = items.indexOfLast { it.optString("type") in toolTypes }
     var userText: String? = null

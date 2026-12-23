@@ -116,8 +116,8 @@ stopped. It does not run in JS, because the React runtime may not get a frame af
   conversation at `onStop` (a new conversation has no thread until it is created). Only then, when
   no candidate exists but `sending` is true, native keeps the leave pending for up to 60 s
   (`HandoffDecision.pendingUntil`) and hands off when JS reports the conversation
-  (`handOffLater`). A leave with nothing running never waits, so a turn started later from
-  elsewhere (a Panel, automation) never pops a card. JS keeps running while the chat is hidden,
+  (`handOffLater`). A leave with nothing running never waits, so the leave itself never
+  waits for a turn started later from elsewhere (§5 covers TAKU's conversation). JS keeps running while the chat is hidden,
   because the React host is shared with Home.
 - A handoff Home could not take (`HOME_UNAVAILABLE`, a timeout) is retried after 1 s, up to 3
   attempts, while the user is still away. `HOME_BUSY` is final, as decided.
@@ -233,6 +233,23 @@ visible, or receives an intent for `ID` (Feed, Panel) while visible.
 `handoff` and `revealPending` also clear on `openConversation`, `dismiss`, `reset`, `resume`,
 and any explicit Home entry (double tap, hold) or Live Talk, because each of those means the user
 has moved on.
+
+### 5. Turns nobody handed off: the agent's own conversation
+
+The island follows the agent, not the caller. Taku Live, a schedule or any other caller only sends
+its message; none of them tells the island about it.
+
+- Home subscribes to the events of TAKU's conversation (`readMainThread`, then `subscribeSession`)
+  whenever its session follows another conversation or none. While TAKU has no conversation, it
+  follows the voice-task conversation instead. A failed read is retried and never counts as "none".
+- A running turn there is taken over through the same `handoff` as in §2. So is a turn that is
+  already finished when first seen: turns are told apart by the ones known before, as with
+  `knownTurnIds`. Finished turns found when Home starts are history and open nothing.
+- While Home is busy, a running turn waits. An answer that finished meanwhile stays in the chat.
+- When Home already follows the conversation, `watchHandoff` adopts such a turn itself. Capsule and
+  reveal are decided there in every case. A turn the chat is showing, or took back, is left alone.
+
+This covers one conversation only; other broker sessions still do not reach the island by themselves.
 
 ## Conflicts with Home's session
 
