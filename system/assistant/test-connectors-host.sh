@@ -43,6 +43,7 @@ fi
   system/assistant/broker/org/agentos/lab/ProactiveEventJobs.java \
   system/assistant/broker/org/agentos/lab/ProactiveEventSources.java \
   system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
+  system/assistant/broker/org/agentos/lab/ProactiveDecisionCoordinator.java \
   system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
   system/assistant/broker/org/agentos/lab/ProactiveCron.java \
   system/assistant/broker/org/agentos/lab/DeviceContextGate.java \
