@@ -44,8 +44,10 @@ internal object CardSources {
     }
     private val leases = ConcurrentHashMap<String, Lease>()
     private val expiry = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
-    private val workers = Executors.newFixedThreadPool(8)
-
+    /** Each open lease has one of these threads for as long as it lives, so [MAX_LEASES] bounds them. */
+    private val workers = Executors.newCachedThreadPool()
+    /** Not a limit a card should meet: it keeps a page that asks without end from taking this process down. */
+    private const val MAX_LEASES = 128
 
     @JvmStatic fun call(c: Context, uid: Int, method: String, raw: String?, gateway: Boolean): Bundle {
         val result = JSONObject()
@@ -122,7 +124,7 @@ internal object CardSources {
         synchronized(this) {
             if (!allowed(c,name) || spec.scoped && prefs(c).getString("shortcut.scope",null) != args.toString())
                 return observation(name,null,"denied")
-            require(leases.size < 8)
+            check(leases.size < MAX_LEASES)
             leases[lease.id] = lease
         }
         lease.expiryTask = expiry.schedule({ lease.close() }, 120, TimeUnit.SECONDS)

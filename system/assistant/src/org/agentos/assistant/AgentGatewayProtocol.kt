@@ -97,9 +97,15 @@ internal class AgentGatewayProtocol private constructor() {
         private val LOCAL_FILES: Set<String> = java.util.Set.of("events", "result")
         private val RESOURCE_FILES: Set<String> = java.util.Set.of("preview", "audio", "audio-transcript", "attachment", "sent", "app-icon", "media")
 
-        /** The admission lane of gateway call [method]; anything not named for another lane waits on the Broker. */
+        /** These answer from memory: a lease's readings are made and written by its own thread. */
+        private val SOURCE_ACTIONS: Set<String> = java.util.Set.of("sources/list", "sources/grants", "sources/consent", "sources/last",
+            "sources/watch", "sources/stream", "sources/close")
+
+        /** The admission lane of gateway call [method], null when it needs no room; anything not named here waits on the Broker. */
         @JvmStatic
-        fun lane(method: String): GatewayAdmission.Lane = when (method) {
+        fun lane(method: String): GatewayAdmission.Lane? = when (method) {
+            in SOURCE_ACTIONS -> null
+            "sources/read" -> GatewayAdmission.Lane.SOURCE
             in LOCAL_ACTIONS -> GatewayAdmission.Lane.LOCAL
             in RESOURCE_ACTIONS -> GatewayAdmission.Lane.RESOURCE
             else -> GatewayAdmission.Lane.BROKER
@@ -107,7 +113,8 @@ internal class AgentGatewayProtocol private constructor() {
 
         /** The admission lane of an `openFile` of [path] (its URI path segments). */
         @JvmStatic
-        fun lane(path: List<String>): GatewayAdmission.Lane = when (path.firstOrNull() ?: "") {
+        fun lane(path: List<String>): GatewayAdmission.Lane? = when (path.firstOrNull() ?: "") {
+            "source-events" -> null
             in LOCAL_FILES -> GatewayAdmission.Lane.LOCAL
             in RESOURCE_FILES -> GatewayAdmission.Lane.RESOURCE
             else -> GatewayAdmission.Lane.BROKER

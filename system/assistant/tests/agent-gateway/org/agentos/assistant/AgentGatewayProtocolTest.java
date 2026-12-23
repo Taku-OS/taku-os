@@ -167,6 +167,11 @@ public final class AgentGatewayProtocolTest {
         check(AgentGatewayProtocol.lane(java.util.List.of("result", KEY)) == GatewayAdmission.Lane.LOCAL);
         for (String resource : new String[]{"preview", "audio", "audio-transcript", "attachment", "sent", "app-icon", "media"})
             check(AgentGatewayProtocol.lane(java.util.List.of(resource, KEY)) == GatewayAdmission.Lane.RESOURCE);
+        // A card's sources never wait on the Broker, and only a single reading can block at all.
+        for (String action : new String[]{"list", "grants", "consent", "last", "watch", "stream", "close"})
+            check(AgentGatewayProtocol.lane("sources/" + action) == null);
+        check(AgentGatewayProtocol.lane(java.util.List.of("source-events", KEY)) == null);
+        check(AgentGatewayProtocol.lane("sources/read") == GatewayAdmission.Lane.SOURCE);
         check(AgentGatewayProtocol.lane(java.util.List.of("matter-events", KEY)) == GatewayAdmission.Lane.BROKER);
         check(AgentGatewayProtocol.lane(java.util.List.of("unknown")) == GatewayAdmission.Lane.BROKER);
         check(AgentGatewayProtocol.lane(java.util.List.of()) == GatewayAdmission.Lane.BROKER);

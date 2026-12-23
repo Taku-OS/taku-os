@@ -237,6 +237,7 @@ A shortcut grant additionally pins args. The Android permission is independent.
 Read the single-use URI as newline-delimited {seq,observation} on a worker. The
 source-events path is bound to the caller UID and separate from session events.
 Call `sources/close` with {lease} on visibility loss. Renew only while visible after
-the two-minute lease. At most eight concurrent streams. Invalid requests return
+the two-minute lease. A ceiling of 128 streams at once protects the process; beyond it the
+answer is SOURCE_UNAVAILABLE. Invalid requests return
 INVALID_ARGUMENT and inaccessible upstream data can return unavailable. See the
 preinstalled taku-open-access home reference for actual arguments and limitations.

@@ -112,6 +112,18 @@ public final class GatewayAdmissionTest {
         close(again);
     }
 
+    /** With every lane full a card's sources still open and close; only its single readings have a limit, and they do not wait on the Broker. */
+    private static void sourcesUnhindered() {
+        GatewayAdmission admission = new GatewayAdmission();
+        List<GatewayAdmission.Pass> full = fill(admission, Lane.BROKER, 4);
+        full.addAll(fill(admission, Lane.LOCAL, 2));
+        full.addAll(fill(admission, Lane.RESOURCE, 2));
+        full.addAll(fill(admission, Lane.SOURCE, 3));
+        long admitted = millis(() -> close(fill(admission, null, 64)));
+        check(admitted < 50, "a call without a lane neither waits nor is refused: " + admitted + " ms");
+        close(full);
+    }
+
     /** A call that throws still gives its room back, and closing twice does not add room. */
     private static void failureReleases() {
         GatewayAdmission admission = new GatewayAdmission();
@@ -129,7 +141,7 @@ public final class GatewayAdmissionTest {
         close(full);
     }
 
-    /** Under contention from every lane at most eight calls run, and the limits hold at most ten binder threads. */
+    /** Under contention from every lane at most eleven calls run, and the limits hold at most fourteen binder threads. */
     private static void totalBounded() throws Exception {
         GatewayAdmission admission = new GatewayAdmission();
         AtomicInteger running = new AtomicInteger(), peakRunning = new AtomicInteger();
@@ -155,15 +167,16 @@ public final class GatewayAdmissionTest {
         }
         start.countDown();
         for (Thread caller : callers) caller.join(30_000);
-        check(peakRunning.get() <= 8, "at most 2 + 2 + 4 calls run at once: " + peakRunning.get());
+        check(peakRunning.get() <= 11, "at most 2 + 2 + 3 + 4 calls run at once: " + peakRunning.get());
         check(running.get() == 0 && callers.stream().noneMatch(Thread::isAlive), "every caller finished");
         List<GatewayAdmission.Pass> all = fill(admission, Lane.LOCAL, 2);
         all.addAll(fill(admission, Lane.RESOURCE, 2));
+        all.addAll(fill(admission, Lane.SOURCE, 3));
         all.addAll(fill(admission, Lane.BROKER, 4));
         close(all);
-        // Waiting is the only other way to hold a binder thread, and only LOCAL waits, two at most.
+        // Waiting is the only other way to hold a binder thread, and only LOCAL (two at most) and SOURCE (one) wait.
         int occupied = GatewayAdmission.DEFAULT_LIMITS.values().stream().mapToInt(limit -> limit.getRunning() + limit.getWaiting()).sum();
-        check(occupied == 10, "lane limits hold at most ten binder threads: " + occupied);
+        check(occupied == 14, "lane limits hold at most fourteen binder threads: " + occupied);
     }
 
     public static void main(String[] args) throws Exception {
@@ -171,6 +184,7 @@ public final class GatewayAdmissionTest {
         localWaitsBriefly();
         localQueueBounded();
         resourceIsolated();
+        sourcesUnhindered();
         failureReleases();
         totalBounded();
         System.out.println("PASS GatewayAdmissionTest: Broker-full local admission, 250 ms local wait and timeout, bounded queue, resource isolation, release on failure, total occupancy");
