@@ -67,6 +67,14 @@ Native addons, the musl loader and the Android compatibility library stay in
 the ROM. The library reports io_uring as unavailable to Linux clients so
 libuv uses epoll under Android's existing syscall policy.
 
+AOSP forbids `priv_app` to hard-link files, so the kernel denies the `link()`
+DSH uses to publish a new or migrated session log. When `link()` fails with
+`EACCES` or `EPERM`, the same library publishes that log with
+`renameat2(RENAME_NOREPLACE)`. An existing log still returns `EEXIST` and is
+never replaced. The fallback matches only DSH's staged session file names next
+to their target log. Every other denied hard link keeps its original error.
+Recheck the names in `android-compat.c` when updating the DSH pin.
+
 For acceptance, use an isolated device with the downloaded profile, install
 DSH, pause and resume, wait for installed, then test, select and switch back
 to Codex before uninstalling. Verify shared storage, restart behavior,

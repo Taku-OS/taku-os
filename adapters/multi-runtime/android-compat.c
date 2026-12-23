@@ -1,14 +1,22 @@
 // The Linux builds probe io_uring at startup. Android apps cannot call
 // io_uring_setup (SIGSYS rather than ENOSYS). Tell libuv to use epoll.
+// Android SELinux also forbids priv_app to hard-link files, which DSH uses to
+// publish session logs. Publish those with an atomic no-replace rename.
 // Loaded only by the ROM's arm64 musl loader, never by Android's linker.
 // Freestanding arm64 Linux/musl ABI. Do not import Android's libc or libdl.
 #ifndef __aarch64__
 #error "The ACP shim is only for Linux arm64"
 #endif
 #define IO_URING_SETUP_NR 425
+#define RENAMEAT2_NR 276
+#define AT_FDCWD (-100L)
+#define RENAME_NOREPLACE 1L
+#define EPERM 1
+#define EACCES 13
 #define ENOSYS 38
 #define RTLD_NEXT ((void *)-1L)
 extern void *dlsym(void *, const char *);
+extern int memcmp(const void *, const void *, unsigned long);
 
 extern int *__errno_location(void);
 typedef long (*syscall_fn)(long, long, long, long, long, long, long);
@@ -24,4 +32,77 @@ long syscall(long nr, long a, long b, long c, long d, long e, long f) {
         return -1;
     }
     return next(nr, a, b, c, d, e, f);
+}
+
+static const char *base_name(const char *path) {
+    const char *name = path;
+    for (; *path; ++path) {
+        if (*path == '/') name = path + 1;
+    }
+    return name;
+}
+
+static int consume(const char **cursor, const char *literal) {
+    const char *p = *cursor;
+    while (*literal) {
+        if (*p++ != *literal++) return 0;
+    }
+    *cursor = p;
+    return 1;
+}
+
+static int consume_hex(const char **cursor, int digits) {
+    const char *p = *cursor;
+    for (; digits; --digits, ++p) {
+        if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return 0;
+    }
+    *cursor = p;
+    return 1;
+}
+
+// dsh-session-persistence-jsonl links a synced stage to the log beside it, then
+// removes the stage and tolerates its absence. Only there is a rename equivalent:
+//   new session: session.vN.jsonl[.zstd].<12 hex>.tmp
+//   migration:   session.migration.<16 hex>.jsonl[.zstd].tmp
+//   both to:     session.vN.jsonl[.zstd]
+// The session root is not checked: DSH derives it from HOME, DSH_HOME or its own
+// profile configuration, so no fixed prefix here would reliably match it.
+static int is_dsh_session_publish(const char *stage, const char *log) {
+    const char *stage_name = base_name(stage);
+    const char *log_name = base_name(log);
+    unsigned long directory = (unsigned long)(log_name - log);
+    if (*log != '/' || (unsigned long)(stage_name - stage) != directory ||
+        memcmp(stage, log, directory)) return 0;
+
+    const char *p = log_name;
+    if (!consume(&p, "session.v") || *p < '1' || *p > '9') return 0;
+    while (*p >= '0' && *p <= '9') ++p;
+    const char *encoding = p;
+    if (!consume(&p, ".jsonl")) return 0;
+    consume(&p, ".zstd");
+    if (*p) return 0;
+
+    p = stage_name;
+    if (consume(&p, "session.migration.")) {
+        if (!consume_hex(&p, 16) || !consume(&p, encoding)) return 0;
+    } else if (!consume(&p, log_name) || !consume(&p, ".") || !consume_hex(&p, 12)) {
+        return 0;
+    }
+    return consume(&p, ".tmp") && !*p;
+}
+
+typedef int (*link_fn)(const char *, const char *);
+int link(const char *, const char *);
+int link(const char *oldpath, const char *newpath) {
+    link_fn next = (link_fn)dlsym(RTLD_NEXT, "link");
+    if (!next) {
+        *__errno_location() = ENOSYS;
+        return -1;
+    }
+    int result = next(oldpath, newpath);
+    if (!result) return 0;
+    int error = *__errno_location();
+    if ((error != EACCES && error != EPERM) || !is_dsh_session_publish(oldpath, newpath)) return result;
+    // Like link(), RENAME_NOREPLACE fails with EEXIST instead of replacing the log.
+    return (int)syscall(RENAMEAT2_NR, AT_FDCWD, (long)oldpath, AT_FDCWD, (long)newpath, RENAME_NOREPLACE, 0);
 }
