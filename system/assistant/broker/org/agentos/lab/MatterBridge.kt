@@ -39,8 +39,13 @@ internal class MatterBridge {
                 }
                 try {
                     UiCardRequest.validate(params.getJSONObject("request"))
-                } catch (invalid: IllegalArgumentException) {
-                    throw IOException("INVALID_PRESENTATION: " + invalid.message + ". Each block requires id,kind,title,text,value,image,url,items,config; use kind, not type. For a real source, omit request and let native construct its view.")
+                } catch (invalid: Exception) {
+                    // Any defect (a schema rule, malformed JSON, a bad time zone) names its field, and the
+                    // hint lists every record's required fields: an item or an action misses one as easily as a block.
+                    throw IOException("INVALID_PRESENTATION: " + invalid.message + ". Every field is required, with null or empty for unknown: " +
+                        "each block id,kind,title,text,value,image,url,items,config; each item id,label,value,detail,url,image,icon; " +
+                        "each action id,label,reply,style. Values are tagged {type,value} objects (null when unknown); item detail is at most 200 characters. " +
+                        "Use kind, not type. For a real source, omit request and let native construct its view.")
                 }
             }
             val output = MemoryBridge.command("/system/bin/content", "call", "--user", "0", "--uri",
