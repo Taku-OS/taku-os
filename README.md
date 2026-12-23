@@ -254,9 +254,11 @@ Only issues labeled [`bounty-open`](https://github.com/Taku-OS/taku-os/issues?q=
 
    For testing-only tasks, describe your device, Taku OS build and test plan instead of an implementation approach.
 2. **Get selected.** Maintainers review proposals and reply to selected contributors on the issue. You can use [Discord](https://discord.gg/NYK47Ngucm) for technical questions.
-3. **Confirm the terms.** We agree on the scope, acceptance criteria, timeline, reward and payment arrangements with you privately by email.
-4. **Start work.** Wait for our written confirmation before you begin. A comment, proposal or unsolicited pull request does not reserve a task or guarantee a reward.
+3. **Confirm the terms.** Once selected, email [emily@taku.ai](mailto:emily@taku.ai) with the issue link and your GitHub username. We agree on the scope, acceptance criteria, timeline, reward and payment arrangements with you privately by email.
+4. **Start work.** Wait until we confirm the terms from step 3 by email before you begin. Being selected on the issue is not a signal to start. A comment, proposal or unsolicited pull request does not reserve a task or guarantee a reward.
 5. **Submit your work.** Link your pull request, test report or other agreed deliverable to the original issue. Rewards are issued after maintainers accept the work, according to the agreed terms.
+
+AI-assisted development is allowed. You are responsible for reviewing and confirming everything you submit, and it must pass the required tests. See [AI-assisted contributions](CONTRIBUTING.md#ai-assisted-contributions).
 
 Each issue may add its own requirements. Contributions outside the bounty process are always welcome. See the [contributing guide](CONTRIBUTING.md).
 
