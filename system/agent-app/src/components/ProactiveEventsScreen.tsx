@@ -426,7 +426,7 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
     }
     if (summary.bindings.length > 1) parts.push(t.plural('subscriptionOne', 'subscriptions', summary.bindings.length));
     if (summary.state === 'on') {
-      parts.push(t(summary.silent ? 'factSilent' : summary.asksFirst ? 'factAsk' : 'factAuto'));
+      parts.push(t(summary.source === 'live_tryon' ? 'liveChoiceFact' : summary.silent ? 'factSilent' : summary.asksFirst ? 'factAsk' : 'factAuto'));
       if (summary.buffered) parts.push(t.plural('factHeldOne', 'factHeld', summary.buffered));
     }
     if (summary.lastEvent) parts.push(t('lastEvent', {time: t.elapsed(elapsedTime(summary.lastEvent.receivedAt, clock))}));
@@ -513,6 +513,7 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
     const mine = (kind: Operation['kind']) => pending?.kind === kind && 'id' in pending && pending.id === binding.id ? pending : null;
     const enabling = mine('enable'), cadence = mine('cadence'), wake = mine('wake'), permission = mine('permission');
     const enabled = enabling?.kind === 'enable' ? enabling.enabled : binding.enabled;
+    const live = binding.source === 'live_tryon';
     const silent = binding.cadence === 'silent_buffer';
     const hint = silent ? t('deliverySilentHint') : binding.cadence === 'batch' ? t('deliveryDigestHint') : t('deliveryNowHint');
     const note = [where, counts].filter(Boolean).join('\n');
@@ -523,18 +524,19 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
         {ownSwitch ? <ListRow type="toggle" label={title} note={note} selected={enabled} disabled={busy}
           onValueChange={() => void run({kind: 'enable', id: binding.id, enabled: !binding.enabled})} />
           : <ListRow type="info" label={title} note={note} />}
+        {live ? <GroupText>{t('liveChoiceHint')}</GroupText> : null}
         {binding.instructions ? <GroupText>{binding.instructions}</GroupText> : null}
         {/* A schedule fires at its own minute: only how a wake is delivered to a source's events can change. */}
-        {!binding.cron ? <Segmented testID={`delivery-${binding.id}`} label={t('deliveryLabel')} disabled={busy} pending={cadence?.kind === 'cadence' ? cadence.cadence : null}
+        {!binding.cron && !live ? <Segmented testID={`delivery-${binding.id}`} label={t('deliveryLabel')} disabled={busy} pending={cadence?.kind === 'cadence' ? cadence.cadence : null}
           value={binding.cadence} hint={hint}
           options={[{value: 'immediate', label: t('deliveryNow')}, {value: 'batch', label: t('deliveryDigest')}, {value: 'silent_buffer', label: t('deliverySilent')}]}
           onChange={next => void run({kind: 'cadence', id: binding.id, cadence: next})} /> : null}
         {/* A silent subscription never wakes: there is nothing to ask before, and nothing a wake may do. */}
-        {!silent ? <Segmented testID={`wake-${binding.id}`} label={t('wakeLabel')} disabled={busy} pending={wake?.kind === 'wake' ? wake.authorization : null}
+        {!silent && !live ? <Segmented testID={`wake-${binding.id}`} label={t('wakeLabel')} disabled={busy} pending={wake?.kind === 'wake' ? wake.authorization : null}
           value={binding.authorization === 'preauthorized' ? 'preauthorized' : 'proposal'}
           options={[{value: 'proposal', label: t('wakeAsk')}, {value: 'preauthorized', label: t('wakeAuto')}]}
           onChange={authorization => void run({kind: 'wake', id: binding.id, authorization})} /> : null}
-        {!silent ? <Segmented testID={`permission-${binding.id}`} label={t('permissionLabel')} disabled={busy}
+        {!silent && !live ? <Segmented testID={`permission-${binding.id}`} label={t('permissionLabel')} disabled={busy}
           pending={permission?.kind === 'permission' ? permission.permissionMode : null} value={binding.permissionMode}
           hint={t(binding.permissionMode === 'ask' ? 'permissionAskHint' : 'permissionReadHint')}
           options={[{value: 'readOnly', label: t('permissionRead')}, {value: 'ask', label: t('permissionAsk')}]}
@@ -612,7 +614,7 @@ export function ProactiveEventsScreen({repository, mainThread, threads, pollMs =
 
   const deleting = confirmation?.kind === 'delete';
   const confirmCopy = confirmation?.kind === 'grant'
-    ? {title: t(`grant.${confirmation.source}` as Parameters<ProactiveText>[0]), body: `${t.receives(confirmation.source)} ${t('grantTail')}`, action: t('grantAction')}
+    ? {title: t(`grant.${confirmation.source}` as Parameters<ProactiveText>[0]), body: `${t.receives(confirmation.source)} ${t(confirmation.source === 'live_tryon' ? 'liveGrantTail' : 'grantTail')}`, action: t('grantAction')}
     : {title: t('deleteTitle'), body: t('deleteBody'), action: t('deleteAction')};
 
   const page = composer || (sheetVisible ? sourcePage : null) || <PageFrame title={t('title')} backLabel={back} onBack={exit} preview={PREVIEW}
