@@ -169,7 +169,8 @@ public final class SongMicCaptureService extends Service {
             getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(
                     CHANNEL, getString(R.string.song_title), NotificationManager.IMPORTANCE_LOW));
             Notification.Builder notification = new Notification.Builder(this, CHANNEL)
-                    .setSmallIcon(R.drawable.ic_launcher_monochrome)
+                    .setSmallIcon(R.drawable.taku_ic_mic)
+                    .setColor(getColor(R.color.taku_brand))
                     .setContentTitle(getString(R.string.song_title))
                     .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
             if (request != null) {

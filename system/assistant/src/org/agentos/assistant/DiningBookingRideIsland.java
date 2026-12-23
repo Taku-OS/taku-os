@@ -49,7 +49,8 @@ final class DiningBookingRideIsland {
                         "codex_tasks", "Taku phone task", NotificationManager.IMPORTANCE_LOW));
         Notification.Builder n =
                 new Notification.Builder(c, "codex_tasks")
-                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setSmallIcon(R.drawable.ic_stat_taku)
+                        .setColor(c.getColor(R.color.taku_brand))
                         .setContentTitle(title)
                         .setContentText(body)
                         .setCategory(Notification.CATEGORY_SERVICE)

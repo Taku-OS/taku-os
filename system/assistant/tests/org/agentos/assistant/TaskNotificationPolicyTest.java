@@ -9,18 +9,32 @@ public final class TaskNotificationPolicyTest {
         return new JSONObject().put("state", status).put("prompt", "Task prompt").put("message", "Task message");
     }
     private static TaskNotificationPolicy.Decision decide(JSONObject state) { return TaskNotificationPolicy.decide("123", state, 1000); }
+    private static TaskNotificationPolicy.Decision decideZh(JSONObject state) { return TaskNotificationPolicy.decide("123", state, 1000, true); }
     private static void cancel(JSONObject state) {
         var decision = decide(state);
         check(decision instanceof TaskNotificationPolicy.Cancel);
         check(decision.tag().equals("task-123") && decision.id() == 1);
     }
-    private static void post(String status, String title, boolean running) {
-        var decision = (TaskNotificationPolicy.Post) decide(state(status));
+    private static void post(JSONObject state, TaskNotificationPolicy.Kind kind, String title, String subText,
+                             boolean running, boolean proposalActions) {
+        var decision = (TaskNotificationPolicy.Post) decide(state);
         check(decision.tag().equals("task-123") && decision.id() == 1);
+        check(decision.kind() == kind);
         check(decision.title().equals(title));
+        check(decision.subText().equals(subText));
         check(decision.body().equals(running ? "Task prompt" : "Task message"));
         check(decision.ongoing() == running && decision.autoCancel() != running);
         check(decision.groupKey().equals("taku_tasks"));
+        check(decision.proposalActions() == proposalActions);
+    }
+    private static void postZh(JSONObject state, TaskNotificationPolicy.Kind kind, String title, String subText,
+                               boolean running, boolean proposalActions) {
+        var decision = (TaskNotificationPolicy.Post) decideZh(state);
+        check(decision.kind() == kind);
+        check(decision.title().equals(title));
+        check(decision.subText().equals(subText));
+        check(decision.ongoing() == running && decision.autoCancel() != running);
+        check(decision.proposalActions() == proposalActions);
     }
     public static void main(String[] args) throws Exception {
         check(TaskNotificationPolicy.taskId("task-123", 1).equals("123"));
@@ -47,11 +61,23 @@ public final class TaskNotificationPolicyTest {
         check(!first.tag().equals(second.tag())); check(first.id() == second.id());
         // No hash or integer truncation, including IDs larger than Long.MAX_VALUE.
         check(TaskNotificationPolicy.decide("99999999999999999999", state("completed"), 1000).tag().equals("task-99999999999999999999"));
-        post("running", "Taku is running in the background", true);
-        post("needs_user", "Taku needs your attention", false);
-        post("cancelled", "Taku stopped", false);
-        post("failed", "Taku execution failed", false);
-        post("completed", "Taku completed", false);
+
+        // English copy, kinds, subText and proposal action gating
+        post(state("running"), TaskNotificationPolicy.Kind.RUNNING, "Working in background", "Running", true, false);
+        post(state("needs_user").put("eventProposal", true), TaskNotificationPolicy.Kind.PROPOSAL, "New suggestion", "Suggestion", false, true);
+        post(state("needs_user"), TaskNotificationPolicy.Kind.NEEDS_USER, "Needs your input", "Action needed", false, false);
+        post(state("cancelled"), TaskNotificationPolicy.Kind.CANCELLED, "Task stopped", "Stopped", false, false);
+        post(state("failed"), TaskNotificationPolicy.Kind.FAILED, "Couldn't finish task", "Failed", false, false);
+        post(state("completed"), TaskNotificationPolicy.Kind.COMPLETED, "Task finished", "Completed", false, false);
+
+        // Chinese copy
+        postZh(state("running"), TaskNotificationPolicy.Kind.RUNNING, "后台处理中", "运行中", true, false);
+        postZh(state("needs_user").put("eventProposal", true), TaskNotificationPolicy.Kind.PROPOSAL, "待你确认", "建议", false, true);
+        postZh(state("needs_user"), TaskNotificationPolicy.Kind.NEEDS_USER, "需要你确认", "待处理", false, false);
+        postZh(state("cancelled"), TaskNotificationPolicy.Kind.CANCELLED, "已停止", "已停止", false, false);
+        postZh(state("failed"), TaskNotificationPolicy.Kind.FAILED, "未能完成", "失败", false, false);
+        postZh(state("completed"), TaskNotificationPolicy.Kind.COMPLETED, "已完成", "已完成", false, false);
+
         for (String status : new String[]{"declined", "expired", "queued", "unknown", ""}) cancel(state(status));
         cancel(state("needs_user").put("snoozeUntil", 1001));
         for (long until : new long[]{0, 999, 1000}) check(decide(state("needs_user").put("snoozeUntil", until)) instanceof TaskNotificationPolicy.Post);
