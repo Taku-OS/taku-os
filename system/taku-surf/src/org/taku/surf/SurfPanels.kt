@@ -21,6 +21,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -35,7 +36,16 @@ internal class SurfPanels(
     private val root: FrameLayout,
     private val chrome: ViewGroup,
 ) {
-    data class Tab(val id: String, val title: String?, val url: String?, val preview: Bitmap? = null)
+    data class Tab(
+        val id: String,
+        val title: String?,
+        val url: String?,
+        val preview: Bitmap? = null,
+        val group: String? = null,
+        val pinned: Boolean = false,
+        val live: Boolean = false,
+        val hibernated: Boolean = false,
+    )
     data class Item(val label: Int, val glyph: SurfGlyph, val enabled: Boolean = true, val badge: String? = null, val action: () -> Unit)
     data class QuickToggle(val label: CharSequence, val glyph: SurfGlyph, val active: Boolean = false, val enabled: Boolean = true, val action: () -> Unit)
     data class WebAppRow(val id: String, val kind: String, val name: String, val origin: String, val iconBase64: String?)
@@ -68,13 +78,18 @@ internal class SurfPanels(
     fun tabs(
         entries: List<Tab>,
         selectedId: String?,
+        liveCount: Int,
+        maxLive: Int,
         open: (String) -> Unit,
-        create: () -> Unit,
+        create: (String?) -> Unit,
         close: (String, (List<Tab>) -> Unit) -> Unit,
-        closeAll: (() -> Unit) -> Unit,
+        closeAll: (Boolean, () -> Unit) -> Unit,
+        onUpdateTab: (String, String?, Boolean?, (List<Tab>) -> Unit) -> Unit,
+        onDeduplicate: ((Int, List<Tab>) -> Unit) -> Unit,
+        onCloseInactive: ((Int, List<Tab>) -> Unit) -> Unit,
     ) {
         dismiss()
-        val tabs = TabSheet(selectedId, open, create, close, closeAll)
+        val tabs = TabSheet(selectedId, liveCount, maxLive, open, create, close, closeAll, onUpdateTab, onDeduplicate, onCloseInactive)
         tabSheet = tabs
         tabs.show(entries)
     }
@@ -762,25 +777,90 @@ internal class SurfPanels(
 
     private inner class TabSheet(
         private var selectedId: String?,
+        private var liveCount: Int,
+        private var maxLive: Int,
         private val open: (String) -> Unit,
-        create: () -> Unit,
+        private val create: (String?) -> Unit,
         private val close: (String, (List<Tab>) -> Unit) -> Unit,
-        closeAll: (() -> Unit) -> Unit,
+        private val closeAll: (Boolean, () -> Unit) -> Unit,
+        private val onUpdateTab: (String, String?, Boolean?, (List<Tab>) -> Unit) -> Unit,
+        private val onDeduplicate: ((Int, List<Tab>) -> Unit) -> Unit,
+        private val onCloseInactive: ((Int, List<Tab>) -> Unit) -> Unit,
     ) {
         private val count = style.text("", 13f, style.muted)
         private val sheet = Sheet(R.string.surf_chrome_tabs, count, widthCapDp = 560, sheetBg = style.wall)
         private val cards = mutableMapOf<String, TabCard>()
         private var currentTabs: List<Tab> = emptyList()
+        private var filterQuery: String = ""
+        private var selectedGroup: String? = null // null = All, "__pinned__" = Pinned, else group name
+        private var visibleLimit: Int = 40
         private var nextOrdinal = 1
         private val ordinals = mutableMapOf<String, Int>()
-        private val closeAllBtn = style.pill(activity.getText(R.string.surf_close_all_tabs)) {
-            AlertDialog.Builder(activity, R.style.SurfPanelDialogTheme)
-                .setTitle(R.string.surf_close_all_tabs_confirm)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.surf_close_all_tabs) { _, _ ->
-                    closeAll { if (tabSheet === this@TabSheet) this@SurfPanels.dismiss() }
-                }.show()
+
+        private val searchInput = EditText(activity).apply {
+            hint = activity.getString(R.string.surf_search_tabs)
+            setTextColor(style.ink)
+            setHintTextColor(style.subtle)
+            textSize = 14f
+            typeface = style.body
+            isSingleLine = true
+            background = style.shape(style.surface, 12, style.border)
+            setPaddingRelative(style.dp(12), style.dp(9), style.dp(12), style.dp(9))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    filterQuery = s?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    visibleLimit = 40
+                    renderFiltered()
+                }
+            })
         }
+
+        private val groupRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        private val groupScroller = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(groupRow, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+
+        private val cleanupBtn = style.pill(activity.getText(R.string.surf_tab_cleanup)) {
+            val hasPinned = currentTabs.any { it.pinned }
+            val items = mutableListOf<Pair<CharSequence, () -> Unit>>()
+            items.add(activity.getText(R.string.surf_tab_deduplicate) to {
+                onDeduplicate { closed, updated ->
+                    Toast.makeText(activity, activity.getString(R.string.surf_tab_dedup_done, closed), Toast.LENGTH_SHORT).show()
+                    if (tabSheet === this@TabSheet) render(updated)
+                }
+            })
+            items.add(activity.getText(R.string.surf_tab_close_inactive) to {
+                onCloseInactive { closed, updated ->
+                    Toast.makeText(activity, activity.getString(R.string.surf_tab_inactive_done, closed), Toast.LENGTH_SHORT).show()
+                    if (tabSheet === this@TabSheet) render(updated)
+                }
+            })
+            if (hasPinned) {
+                items.add(activity.getText(R.string.surf_tab_close_unpinned) to {
+                    closeAll(false) { if (tabSheet === this@TabSheet) this@SurfPanels.dismiss() }
+                })
+            }
+            items.add(activity.getText(R.string.surf_close_all_tabs) to {
+                AlertDialog.Builder(activity, R.style.SurfPanelDialogTheme)
+                    .setTitle(R.string.surf_close_all_tabs_confirm)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.surf_close_all_tabs) { _, _ ->
+                        closeAll(true) { if (tabSheet === this@TabSheet) this@SurfPanels.dismiss() }
+                    }.show()
+            })
+            AlertDialog.Builder(activity, R.style.SurfPanelDialogTheme)
+                .setTitle(R.string.surf_tab_cleanup)
+                .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+
         private val newTab = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -789,8 +869,9 @@ internal class SurfPanels(
             isFocusable = true
             contentDescription = activity.getText(R.string.surf_new_tab)
             setOnClickListener {
+                val activeGrp = selectedGroup?.takeUnless { it == "__pinned__" }
                 dismiss()
-                create()
+                create(activeGrp)
             }
             val plus = ImageView(activity).apply {
                 setImageResource(SurfGlyph.ADD.resource)
@@ -802,7 +883,15 @@ internal class SurfPanels(
         }
 
         init {
-            sheet.header.addView(closeAllBtn, 1, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(6) })
+            sheet.header.addView(cleanupBtn, 1, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(6) })
+            // Insert search bar + group filter strip right between header and scrollable tab grid
+            val scrollIdx = sheet.column.indexOfChild(sheet.scroll)
+            sheet.column.addView(searchInput, scrollIdx, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                bottomMargin = style.dp(8)
+            })
+            sheet.column.addView(groupScroller, scrollIdx + 1, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                bottomMargin = style.dp(10)
+            })
             sheet.column.addView(newTab, LinearLayout.LayoutParams(MATCH_PARENT, style.dp(46)).apply { topMargin = style.dp(12) })
         }
 
@@ -820,23 +909,107 @@ internal class SurfPanels(
 
         fun render(tabs: List<Tab>) {
             currentTabs = tabs
-            count.text = activity.resources.getQuantityString(R.plurals.surf_tab_count, tabs.size, tabs.size)
-            closeAllBtn.visibility = if (tabs.isEmpty()) View.GONE else View.VISIBLE
+            liveCount = tabs.count { it.live }.coerceAtLeast(if (tabs.isEmpty()) 0 else 1)
+            cleanupBtn.visibility = if (tabs.isEmpty()) View.GONE else View.VISIBLE
+            searchInput.visibility = if (tabs.size >= 4) View.VISIBLE else View.GONE
+            renderGroupPills()
+            renderFiltered()
+        }
+
+        private fun renderGroupPills() {
+            groupRow.removeAllViews()
+            val pinnedCount = currentTabs.count { it.pinned }
+            val groups = LinkedHashMap<String, Int>()
+            currentTabs.forEach { t ->
+                val g = t.group ?: return@forEach
+                groups[g] = (groups[g] ?: 0) + 1
+            }
+            if (pinnedCount == 0 && groups.isEmpty()) {
+                groupScroller.visibility = View.GONE
+                selectedGroup = null
+                return
+            }
+            if (selectedGroup == "__pinned__" && pinnedCount == 0) selectedGroup = null
+            if (selectedGroup != null && selectedGroup != "__pinned__" && groups.keys.none { it.equals(selectedGroup, ignoreCase = true) }) {
+                selectedGroup = null
+            }
+            groupScroller.visibility = View.VISIBLE
+
+            fun addChip(label: String, key: String?) {
+                val active = (key == null && selectedGroup == null) ||
+                    (key != null && selectedGroup != null && key.equals(selectedGroup, ignoreCase = true))
+                val chip = TextView(activity).apply {
+                    text = label
+                    textSize = 12.5f
+                    typeface = if (active) style.medium else style.body
+                    setTextColor(if (active) style.surface else style.ink)
+                    background = style.ripple(if (active) style.ink else style.surface, 999, if (active) null else style.border)
+                    setPaddingRelative(style.dp(12), style.dp(6), style.dp(12), style.dp(6))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        if (selectedGroup != key) {
+                            selectedGroup = key
+                            visibleLimit = 40
+                            renderGroupPills()
+                            renderFiltered()
+                        }
+                    }
+                }
+                groupRow.addView(chip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(6) })
+            }
+
+            addChip("${activity.getString(R.string.surf_tab_all_label)} · ${currentTabs.size}", null)
+            if (pinnedCount > 0) {
+                addChip("${activity.getString(R.string.surf_tab_pinned_label)} · $pinnedCount", "__pinned__")
+            }
+            groups.forEach { (name, cnt) -> addChip("$name · $cnt", name) }
+        }
+
+        private fun renderFiltered() {
+            val filtered = currentTabs.filter { tab ->
+                val groupOk = when (selectedGroup) {
+                    null -> true
+                    "__pinned__" -> tab.pinned
+                    else -> tab.group.equals(selectedGroup, ignoreCase = true)
+                }
+                if (!groupOk) return@filter false
+                if (filterQuery.isEmpty()) return@filter true
+                val title = tab.title.orEmpty().lowercase(Locale.ROOT)
+                val url = tab.url.orEmpty().lowercase(Locale.ROOT)
+                val grp = tab.group.orEmpty().lowercase(Locale.ROOT)
+                title.contains(filterQuery) || url.contains(filterQuery) || grp.contains(filterQuery)
+            }
+
+            val baseCount = activity.resources.getQuantityString(R.plurals.surf_tab_count, currentTabs.size, currentTabs.size)
+            count.text = if (filtered.size != currentTabs.size) {
+                "${filtered.size} / $baseCount"
+            } else if (currentTabs.isNotEmpty()) {
+                "$baseCount · $liveCount/$maxLive live"
+            } else {
+                baseCount
+            }
+
             sheet.rows.removeAllViews()
             cards.clear()
 
-            if (tabs.isEmpty()) {
+            if (currentTabs.isEmpty()) {
                 sheet.rows.addView(emptyCard(R.string.surf_no_tabs))
                 return
             }
+            if (filtered.isEmpty()) {
+                sheet.rows.addView(emptyCard(R.string.surf_tab_no_matches))
+                return
+            }
 
-            val baseLabels = tabs.map { tab ->
+            val shown = filtered.take(visibleLimit)
+            val baseLabels = shown.map { tab ->
                 val cleanTitle = tab.title?.replace(titleSeparators, " ")?.trim()?.takeIf(String::isNotEmpty)
                 cleanTitle ?: tab.url?.let(style::displayHost)?.takeIf(String::isNotEmpty) ?: activity.getString(R.string.surf_blank_page)
             }
             val labelCounts = baseLabels.groupingBy { it }.eachCount()
 
-            tabs.chunked(2).forEachIndexed { rowIdx, pair ->
+            shown.chunked(2).forEachIndexed { rowIdx, pair ->
                 val rowLayout = LinearLayout(activity).apply {
                     orientation = LinearLayout.HORIZONTAL
                     weightSum = 2f
@@ -861,6 +1034,64 @@ internal class SurfPanels(
                     if (rowIdx > 0) topMargin = style.dp(10)
                 })
             }
+
+            val remaining = filtered.size - shown.size
+            if (remaining > 0) {
+                val moreBtn = style.pill(activity.getString(R.string.surf_tab_show_more, remaining)) {
+                    visibleLimit += 40
+                    renderFiltered()
+                }
+                sheet.rows.addView(moreBtn, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = style.dp(12)
+                })
+            }
+        }
+
+        private fun showTabContextMenu(tab: Tab, displayLabel: String) {
+            val pinLabel = activity.getString(if (tab.pinned) R.string.surf_tab_unpin else R.string.surf_tab_pin)
+            val groupLabel = activity.getString(R.string.surf_tab_set_group)
+            val closeLabel = activity.getString(R.string.surf_close_tab, displayLabel)
+            val actions = arrayOf<CharSequence>(pinLabel, groupLabel, closeLabel)
+            AlertDialog.Builder(activity, R.style.SurfPanelDialogTheme)
+                .setTitle(displayLabel)
+                .setItems(actions) { _, which ->
+                    when (which) {
+                        0 -> onUpdateTab(tab.id, null, !tab.pinned) { updated ->
+                            if (tabSheet === this@TabSheet) render(updated)
+                        }
+                        1 -> promptGroupForTab(tab)
+                        2 -> close(tab.id) { updated ->
+                            if (tabSheet === this@TabSheet) render(updated)
+                        }
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
+
+        private fun promptGroupForTab(tab: Tab) {
+            val input = EditText(activity).apply {
+                setText(tab.group.orEmpty())
+                hint = activity.getString(R.string.surf_tab_group_prompt)
+                isSingleLine = true
+            }
+            val box = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(style.dp(20), style.dp(10), style.dp(20), style.dp(6))
+                addView(input)
+            }
+            AlertDialog.Builder(activity, R.style.SurfPanelDialogTheme)
+                .setTitle(R.string.surf_tab_set_group)
+                .setView(box)
+                .setPositiveButton(R.string.surf_ua_save) { _, _ ->
+                    val nextGroup = input.text.toString().trim()
+                    onUpdateTab(tab.id, nextGroup, null) { updated ->
+                        if (tabSheet === this@TabSheet) render(updated)
+                    }
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
         }
 
         private inner class TabCard(val tab: Tab, val displayLabel: String, current: Boolean) {
@@ -895,6 +1126,10 @@ internal class SurfPanels(
                     dismiss()
                     open(tab.id)
                 }
+                setOnLongClickListener {
+                    showTabContextMenu(tab, displayLabel)
+                    true
+                }
 
                 // Mini Header
                 val topBar = LinearLayout(activity).apply {
@@ -902,6 +1137,12 @@ internal class SurfPanels(
                     gravity = Gravity.CENTER_VERTICAL
                     setPaddingRelative(style.dp(10), style.dp(6), style.dp(4), style.dp(6))
                     addView(activeDot, LinearLayout.LayoutParams(style.dp(7), style.dp(7)).apply { marginEnd = style.dp(6) })
+                    if (tab.pinned) {
+                        addView(
+                            style.text("★", 11f, style.orange, style.medium),
+                            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = style.dp(4) },
+                        )
+                    }
                     addView(style.text(displayLabel, 13f, style.ink, style.medium).apply {
                         maxLines = 1
                         ellipsize = TextUtils.TruncateAt.END
@@ -946,6 +1187,20 @@ internal class SurfPanels(
                             }
                         }
                         addView(placeholder, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                    }
+                    if (!tab.group.isNullOrEmpty()) {
+                        val groupBadge = TextView(activity).apply {
+                            text = tab.group
+                            textSize = 10f
+                            typeface = style.medium
+                            setTextColor(Color.WHITE)
+                            background = style.shape(0xCC161618.toInt(), 999)
+                            setPaddingRelative(style.dp(8), style.dp(3), style.dp(8), style.dp(3))
+                        }
+                        addView(groupBadge, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
+                            marginStart = style.dp(8)
+                            bottomMargin = style.dp(8)
+                        })
                     }
                 }
                 addView(previewFrame, LinearLayout.LayoutParams(MATCH_PARENT, style.dp(144)))

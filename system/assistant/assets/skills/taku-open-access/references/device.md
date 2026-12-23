@@ -111,11 +111,16 @@ taku_call "$S" bookmarks/remove '{"url":"https://example.org/"}'
 taku_call "$S" history/list '{"limit":20}'
 taku_call "$S" history/clear '{}'
 taku_call "$S" data/clear '{}'
-taku_call "$S" sessions/create '{"url":"https://example.org/"}'
+taku_call "$S" sessions/create '{"url":"https://example.org/","group":"Research","pinned":false}'
 taku_call "$S" sessions/show '{"sessionId":"SESSION_ID"}'
 taku_call "$S" sessions/stop '{"sessionId":"SESSION_ID"}'
-taku_call "$S" sessions/list '{}'
-taku_call "$S" sessions/closeAll '{}'
+taku_call "$S" sessions/list '{"limit":50,"offset":0,"query":"example","group":"Research"}'
+taku_call "$S" sessions/update '{"sessionId":"SESSION_ID","group":"Research","pinned":true}'
+taku_call "$S" sessions/groups '{}'
+taku_call "$S" sessions/deduplicate '{}'
+taku_call "$S" sessions/closeGroup '{"group":"Research","includePinned":false}'
+taku_call "$S" sessions/closeInactive '{"olderThanMs":604800000,"includePinned":false}'
+taku_call "$S" sessions/closeAll '{"includePinned":false}'
 taku_call "$S" cdp/send '{"request":{"id":1,"method":"Target.getTargets"}}'
 taku_call "$S" cdp/send '{"targetId":"TARGET_ID","documentId":"DOCUMENT_ID","request":{"id":2,"method":"Runtime.evaluate","params":{"expression":"document.title","returnByValue":true}}}'
 taku_call "$S" webapps/inspect '{"sessionId":"SESSION_ID","documentId":"DOCUMENT_ID"}'
@@ -129,7 +134,7 @@ taku_call "$L" layout/move '{"key":"pwa:WEBAPP_ID","page":1,"index":0}'
 
 A Surf window on another display, such as a BScreen, shows only the sessions opened on that display and those of its BScreen allocation. Its start page, suggestions and **Tabs** sheet leave out the owner's bookmarks, history and other tabs, and its menu and settings page have no bookmarks, history or clearing. Showing any other tab there returns `SESSION_NOT_FOUND`. To read or change the owner's data, call `$S` as a trusted caller.
 
-The **Tabs** sheet shows the sessions in `sessions/list` as a visual card grid and their count. The current tab appears first if the browser window has a selected session. Tap a card to run `sessions/show` or its close button to run `sessions/close`. **New tab** calls `sessions/create` without `url` and shows the returned session. Choose **Close all** and confirm to run `sessions/closeAll {}`. The command closes the sessions visible to the caller and returns `{status:"closed",closedCount}`. Affected browser views show the start page. An empty scope returns `closedCount:0`. Website sign-ins and installed websites are preserved. Read `sessions/list` to confirm. `STORAGE_UNAVAILABLE` means Surf could not save the change. `INVALID_ARGUMENT` rejects unexpected fields.
+The **Tabs** sheet shows the sessions in `sessions/list` as a visual card grid with search (when 4+ tabs are open), horizontal tab-group / **Pinned** filter chips, a live renderer count (`live/max live`), long-press tab actions (**Pin/Unpin**, **Move to group**, **Close**), a **Clean up** menu (close duplicates, close 7+ day inactive, close unpinned, close all), and lazy 40-tab pagination. The current tab appears first, followed by pinned tabs and recently used tabs. Tap a card to run `sessions/show` or its close button to run `sessions/close`. **New tab** calls `sessions/create` (optionally passing `url`, `group`, `pinned`) and shows the returned session. Owner tabs scale up to **500** open sessions (isolated from **32** sessions per agent BScreen allocation and **32** per ephemeral display), while live WebView renderers adapt dynamically (4–8 by available RAM, shrinking to 2–3 under memory pressure). Evicted tabs hibernate their WebView back/forward state and WebP previews to disk (`hibernated:true`) and restore full history on `sessions/show`. `sessions/list` accepts optional `limit` (`1..500`), `offset`, `query`, `group`, and `pinnedOnly`, returning `totalCount`, `offset`, `hasMore`, `liveTargetCount`, `maxLiveTargets`, and `groups` alongside `sessions` (each carrying `group`, `pinned`, and `hibernated`); responses automatically truncate before the IPC wire limit with `hasMore:true`. `sessions/update` updates `group` (1–40 printable chars, or `null`/empty to clear) and/or `pinned` on a `sessionId`. `sessions/groups` lists group names with `count` and `pinnedCount`. `sessions/deduplicate` (optional `group`) keeps the active/pinned/most-recent tab per URL and closes duplicate unpinned tabs, returning `{status:"deduplicated",closedCount,remainingCount}`. `sessions/closeGroup` (`group`, optional `includePinned` default `false`) and `sessions/closeInactive` (`olderThanMs`, optional `includePinned` default `false`) close matching tabs; `sessions/closeAll` accepts optional `includePinned` (default `true`) and closes all visible sessions, returning `{status:"closed",closedCount}`. Affected browser views show the start page. An empty scope returns `closedCount:0`. Website sign-ins and installed websites are preserved. Read `sessions/list` to confirm. `STORAGE_UNAVAILABLE` means Surf could not save the change. `INVALID_ARGUMENT` rejects unexpected fields.
 
 The error card uses `sessions/reload`. Read `status` and `error` from the session after navigation. **More options > Developer tools > Diagnostics** shows `capabilities {}`. In a standalone web app, **Open in browser** uses `sessions/showBrowserChrome`.
 

@@ -83,4 +83,19 @@
     <string name="surf_minutes_ago">%1$d 分钟前</string>
     <string name="surf_hours_ago">%1$d 小时前</string>
     <string name="surf_days_ago">%1$d 天前</string>
+    <string name="surf_search_tabs">按标题、网站或分组搜索标签页…</string>
+    <string name="surf_tab_cleanup">清理</string>
+    <string name="surf_tab_deduplicate">关闭重复标签页</string>
+    <string name="surf_tab_close_inactive">关闭 7 天未使用的标签页</string>
+    <string name="surf_tab_close_unpinned">关闭未固定标签页</string>
+    <string name="surf_tab_pin">固定标签页</string>
+    <string name="surf_tab_unpin">取消固定</string>
+    <string name="surf_tab_set_group">移至分组…</string>
+    <string name="surf_tab_group_prompt">标签分组名称（留空则移出分组）</string>
+    <string name="surf_tab_pinned_label">已固定</string>
+    <string name="surf_tab_all_label">全部</string>
+    <string name="surf_tab_show_more">显示更多标签页（剩余 %1$d 个）</string>
+    <string name="surf_tab_dedup_done">已关闭 %1$d 个重复标签页</string>
+    <string name="surf_tab_inactive_done">已关闭 %1$d 个闲置标签页</string>
+    <string name="surf_tab_no_matches">没有匹配的标签页</string>
 </resources>

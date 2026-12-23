@@ -6,9 +6,9 @@
 
 | Path | Responsibility |
 | --- | --- |
-| `Android.bp`, `AndroidManifest.xml` | Soong platform-signed APK definition (`TakuSurf`, minSdk 36 / targetSdk 37) and `org.taku.surf.open-access` provider registration |
+| `Android.bp`, `AndroidManifest.xml` | Soong platform-signed APK definition (`TakuSurf`, minSdk 36 / targetSdk 37), `CREDENTIAL_MANAGER_SET_ORIGIN` for browser WebAuthn/passkeys, and `org.taku.surf.open-access` provider registration |
 | `src/org/taku/surf/SurfActivity.kt`, `SurfChrome.kt`, `SurfPanels.kt`, `SurfSettingsPage.kt` | Browser window, full-width address bar, bottom navigation bar, tab sheet, and User-Agent settings page |
-| `src/org/taku/surf/SurfBrowser.kt`, `SurfPage.kt`, `SurfPageScripts.kt`, `SurfState.kt`, `SurfTarget.kt` | WebView session lifecycle, persistent tab state across restarts, navigation, document-start scripts, and `taku.surf.cdp/1` CDP bridge |
+| `src/org/taku/surf/SurfBrowser.kt`, `SurfPage.kt`, `SurfPageScripts.kt`, `SurfState.kt`, `SurfTarget.kt`, `SurfTabCache.kt` | WebView session lifecycle (up to 500 owner tabs + isolated 32-tab per-allocation agent quotas), dynamic live renderer pool with disk-backed WebView state hibernation and WebP previews, tab groups & pinning, persistent state across restarts, navigation, document-start scripts, and `taku.surf.cdp/1` CDP bridge |
 | `src/org/taku/surf/SurfWebApps.kt`, `SurfReconcileReceiver.kt` | Web app inspection, Taku Home installation (`org.agentos.agent.home-layout`), and boot reconciliation |
 | `src/org/taku/surf/SurfProvider.kt`, `SurfAccess.kt` | Exported `content://org.taku.surf.open-access` ContentProvider; caller authorization and the sessions each caller or window reaches |
 | `build.sh` | Standalone development APK build script |
@@ -27,7 +27,7 @@ A page can only navigate to `http` and `https`. The one exception is Taku's own 
 
 ## Agent access & permissions
 
-Surf exposes `content://org.taku.surf.open-access` with session management (`sessions/list`, `sessions/create`, `sessions/show`, `sessions/close`, `sessions/closeAll`, `sessions/navigate`, `sessions/back`, `sessions/forward`, `sessions/reload`, `sessions/stop`), settings (`settings/read`, `settings/set`), bookmarks and history (`bookmarks/list`, `bookmarks/add`, `bookmarks/remove`, `history/list`, `history/clear`), cache and cookies (`data/clear`), web apps (`webapps/inspect`, `webapps/install`, `webapps/open`, `webapps/remove`), capability discovery (`capabilities`), and `taku.surf.cdp/1` CDP commands (`cdp/send` supporting `Target.getTargets`, `Page.navigate`, `Page.reload`, `Page.getNavigationHistory`, `Runtime.evaluate`, `Page.addScriptToEvaluateOnNewDocument`, and `Page.removeScriptToEvaluateOnNewDocument`).
+Surf exposes `content://org.taku.surf.open-access` with session management (`sessions/list`, `sessions/create`, `sessions/update`, `sessions/groups`, `sessions/show`, `sessions/close`, `sessions/closeAll`, `sessions/deduplicate`, `sessions/closeGroup`, `sessions/closeInactive`, `sessions/navigate`, `sessions/back`, `sessions/forward`, `sessions/reload`, `sessions/stop`), settings (`settings/read`, `settings/set`), bookmarks and history (`bookmarks/list`, `bookmarks/add`, `bookmarks/remove`, `history/list`, `history/clear`), cache and cookies (`data/clear`), web apps (`webapps/inspect`, `webapps/install`, `webapps/open`, `webapps/remove`), capability discovery (`capabilities`), and `taku.surf.cdp/1` CDP commands (`cdp/send` supporting `Target.getTargets`, `Page.navigate`, `Page.reload`, `Page.getNavigationHistory`, `Runtime.evaluate`, `Page.addScriptToEvaluateOnNewDocument`, and `Page.removeScriptToEvaluateOnNewDocument`).
 
 - Trusted callers (`UID 0 / 1000 / 2000`, platform-signed `org.agentos.assistant`, and platform-signed `org.agentos.agent` for `webapps/open` and `webapps/remove`) have direct access.
 - `agent/execute` and `agent/revoke` require the Broker's identity: `UID 0` in development installs, `UID 1000` (`taku_broker`) on the ROM.

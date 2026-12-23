@@ -13,6 +13,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -65,6 +67,14 @@ internal class SurfTarget(
             builtInZoomControls = true
             displayZoomControls = false
             textZoom = initialTextZoom.coerceIn(75, 175)
+            if (host.displayId == android.view.Display.DEFAULT_DISPLAY && webAuthenticationSupported()) {
+                runCatching {
+                    WebSettingsCompat.setWebAuthenticationSupport(
+                        this,
+                        WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER,
+                    )
+                }
+            }
         }
         page = SurfPage(view)
         view.webViewClient = Client()
@@ -148,6 +158,20 @@ internal class SurfTarget(
         begin(url)
         pendingGet = url
         view.loadUrl(url ?: "about:blank")
+    }
+
+    /**
+     * Restores a hibernated WebView back/forward navigation stack from [tabCache] when available,
+     * falling back cleanly to loading [fallbackUrl].
+     */
+    fun restoreOrLoad(tabCache: SurfTabCache, fallbackUrl: String?) {
+        if (fallbackUrl != null && tabCache.restoreWebViewState(sessionId, view)) {
+            val restoredUrl = httpSurfUrl(view.copyBackForwardList().currentItem?.url) ?: fallbackUrl
+            begin(restoredUrl)
+            pendingGet = restoredUrl
+            return
+        }
+        load(fallbackUrl)
     }
 
     fun go(offset: Int) {
@@ -346,5 +370,10 @@ internal class SurfTarget(
             if (alive) browser.rendererGone(this@SurfTarget)
             return true
         }
+    }
+
+    companion object {
+        fun webAuthenticationSupported(): Boolean =
+            runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION) }.getOrDefault(false)
     }
 }

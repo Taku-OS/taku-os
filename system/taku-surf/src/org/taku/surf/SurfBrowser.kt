@@ -51,8 +51,8 @@ internal class SurfBrowser private constructor(private val context: Context) {
 
     private val main = Handler(Looper.getMainLooper())
     private val store = SurfStore(context)
+    private val tabCache = SurfTabCache(context)
     private val targets = mutableMapOf<String, SurfTarget>()
-    private val previews = mutableMapOf<String, Bitmap>()
     private val apps = mutableMapOf<String, SurfWebApp>()
     private val hosts = linkedSetOf<SurfActivity>()
     private val lost = mutableSetOf<String>()
@@ -75,7 +75,10 @@ internal class SurfBrowser private constructor(private val context: Context) {
 
     init {
         store.read { result ->
-            result.onSuccess { state = it }.onFailure { storageFailure = true }
+            result.onSuccess { loadedState ->
+                state = loadedState
+                tabCache.pruneExcept(loadedState.sessions.mapTo(HashSet()) { it.id })
+            }.onFailure { storageFailure = true }
             loaded = true
             val waiting = initial.toList()
             initial.clear()
@@ -256,7 +259,12 @@ internal class SurfBrowser private constructor(private val context: Context) {
     fun historyFor(host: SurfActivity): List<SurfHistoryEntry> = if (showsOwnerData(host)) state.history else emptyList()
     fun sessionsFor(host: SurfActivity): List<SurfSession> = state.sessions.filter { reaches(it, null, host) }
     fun previewFor(sessionId: String, host: SurfActivity): Bitmap? =
-        state.sessions.find { it.id == sessionId }?.takeIf { reaches(it, null, host) }?.let { previews[it.id] }
+        state.sessions.find { it.id == sessionId }?.takeIf { reaches(it, null, host) }?.let { tabCache.getPreview(it.id) }
+
+    fun liveTargetCount(): Int = targets.size
+    fun maxLiveTargetCount(): Int = computeMaxLiveTargets()
+    fun isLive(sessionId: String): Boolean = targets.containsKey(sessionId)
+    fun isHibernated(sessionId: String): Boolean = !targets.containsKey(sessionId) && tabCache.hasSavedState(sessionId)
 
     fun isBookmarked(url: String?, host: SurfActivity): Boolean {
         val normalized = httpSurfUrl(url) ?: return false
@@ -266,7 +274,22 @@ internal class SurfBrowser private constructor(private val context: Context) {
     fun capturePreview(target: SurfTarget) {
         if (targets[target.sessionId] !== target) return
         val bitmap = target.capturePreview() ?: return
-        previews[target.sessionId] = bitmap
+        tabCache.putPreview(target.sessionId, bitmap)
+    }
+
+    fun onTrimMemory(level: Int) {
+        @Suppress("DEPRECATION")
+        val critical = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        if (!critical) return
+        tabCache.clearRamCache()
+        @Suppress("DEPRECATION")
+        val keepLimit = if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) 2 else 3
+        while (targets.size > keepLimit) {
+            val evict = targets.values.filterNot { it.host.shown && it.host.selectedId == it.sessionId }
+                .minByOrNull { it.lastUsed } ?: break
+            hibernateAndDestroy(evict)
+        }
     }
 
     private fun clearCacheAndCookies(done: () -> Unit) {
@@ -276,6 +299,7 @@ internal class SurfBrowser private constructor(private val context: Context) {
         // Many sites keep their sign-in in Web Storage or IndexedDB rather than in a cookie.
         WebStorage.getInstance().deleteAllData()
         SurfFavicons.get(context).clear()
+        tabCache.clearAll()
         val cookies = CookieManager.getInstance()
         cookies.removeAllCookies {
             cookies.flush()
@@ -373,7 +397,13 @@ internal class SurfBrowser private constructor(private val context: Context) {
                     .putNullable("webViewPackage", webView?.packageName).putNullable("webViewVersion", webView?.versionName)
                     .put("runtimeEvaluate", SurfPage.evaluationSupported())
                     .put("documentStartScripts", SurfPage.documentStartSupported())
-                    .put("webAppMetadata", SurfPage.metadataSupported()))
+                    .put("webAppMetadata", SurfPage.metadataSupported())
+                    .put("maxOwnerSessions", MAX_OWNER_SESSIONS)
+                    .put("maxAgentSessionsPerAllocation", MAX_AGENT_SESSIONS_PER_ALLOCATION)
+                    .put("maxLiveTargets", computeMaxLiveTargets())
+                    .put("tabHibernation", true)
+                    .put("tabGroups", true)
+                    .put("webAuthentication", SurfTarget.webAuthenticationSupported()))
             }
             "settings/read" -> { args.fields(); reply.ok(settings()) }
             "settings/set" -> {
@@ -466,10 +496,66 @@ internal class SurfBrowser private constructor(private val context: Context) {
                 args.fields()
                 clearCacheAndCookies { reply.ok(JSONObject().put("status", "cleared")) }
             }
-            "sessions/list" -> { args.fields(); reply.ok(sessionList(access)) }
+            "sessions/list" -> {
+                args.fields("limit", "offset", "query", "group", "pinnedOnly")
+                reply.ok(sessionList(access, args))
+            }
             "sessions/create" -> {
-                args.fields("url")
-                create(if (args.has("url")) surfUrl(args.string("url")) else null, null, access, reply)
+                args.fields("url", "group", "pinned")
+                val group = if (args.has("group")) validateGroupName(args.opt("group")) else null
+                val pinned = if (args.has("pinned")) {
+                    (args.opt("pinned") as? Boolean) ?: surfInvalid("pinned must be a boolean")
+                } else false
+                create(if (args.has("url")) surfUrl(args.string("url")) else null, null, access, group = group, pinned = pinned, reply = reply)
+            }
+            "sessions/update" -> {
+                args.fields("sessionId", "group", "pinned")
+                if (!args.has("group") && !args.has("pinned")) surfInvalid("Specify group or pinned to update")
+                val session = scopedSession(args.string("sessionId"), access)
+                val nextGroup = if (args.has("group")) validateGroupName(args.opt("group")) else session.group
+                val nextPinned = if (args.has("pinned")) {
+                    (args.opt("pinned") as? Boolean) ?: surfInvalid("pinned must be a boolean")
+                } else session.pinned
+                val updated = session.copy(group = nextGroup, pinned = nextPinned)
+                replace(updated) { result ->
+                    reply(result.map {
+                        JSONObject().put("sessionId", updated.id)
+                            .putNullable("group", updated.group)
+                            .put("pinned", updated.pinned)
+                    })
+                }
+                hosts.forEach { it.refreshTabs(); it.refreshChrome() }
+            }
+            "sessions/groups" -> {
+                args.fields()
+                reply.ok(JSONObject().put("groups", sessionGroupsSummary(access)))
+            }
+            "sessions/deduplicate" -> {
+                args.fields("group")
+                val filterGroup = if (args.has("group")) validateGroupName(args.opt("group")) else null
+                deduplicateSessions(filterGroup, access, reply)
+            }
+            "sessions/closeGroup" -> {
+                args.fields("group", "includePinned")
+                val groupName = validateGroupName(args.opt("group")) ?: surfInvalid("group must be a nonempty string")
+                val includePinned = if (args.has("includePinned")) {
+                    (args.opt("includePinned") as? Boolean) ?: surfInvalid("includePinned must be a boolean")
+                } else false
+                closeByFilter(access, reply, label = groupName) { s ->
+                    s.group.equals(groupName, ignoreCase = true) && (includePinned || !s.pinned)
+                }
+            }
+            "sessions/closeInactive" -> {
+                args.fields("olderThanMs", "includePinned")
+                val olderThanMs = args.natural("olderThanMs")
+                val includePinned = if (args.has("includePinned")) {
+                    (args.opt("includePinned") as? Boolean) ?: surfInvalid("includePinned must be a boolean")
+                } else false
+                val cutoff = System.currentTimeMillis() - olderThanMs
+                closeByFilter(access, reply) { s ->
+                    val isActiveOnAnyHost = hosts.any { it.shown && it.selectedId == s.id }
+                    !isActiveOnAnyHost && s.usedAt < cutoff && (includePinned || !s.pinned)
+                }
             }
             "sessions/show" -> {
                 args.fields("sessionId")
@@ -480,8 +566,11 @@ internal class SurfBrowser private constructor(private val context: Context) {
                 close(scopedSession(args.string("sessionId"), access), access, reply)
             }
             "sessions/closeAll" -> {
-                args.fields()
-                closeAll(access, reply)
+                args.fields("includePinned")
+                val includePinned = if (args.has("includePinned")) {
+                    (args.opt("includePinned") as? Boolean) ?: surfInvalid("includePinned must be a boolean")
+                } else true
+                closeAll(access, reply, includePinned = includePinned)
             }
             "sessions/navigate", "sessions/back", "sessions/forward", "sessions/reload", "sessions/stop" -> {
                 if (method == "sessions/navigate") args.fields("sessionId", "url") else args.fields("sessionId")
@@ -758,39 +847,149 @@ internal class SurfBrowser private constructor(private val context: Context) {
         }
     }
 
-    private fun sessionList(access: Access): JSONObject {
-        val list = JSONArray()
+    private fun sessionGroupsSummary(access: Access): JSONArray {
+        val counts = LinkedHashMap<String, Pair<Int, Int>>()
+        state.sessions.forEach { s ->
+            if (!isScoped(s.id, access)) return@forEach
+            val g = s.group ?: return@forEach
+            val prev = counts[g] ?: (0 to 0)
+            counts[g] = (prev.first + 1) to (prev.second + if (s.pinned) 1 else 0)
+        }
+        val arr = JSONArray()
+        counts.forEach { (name, pair) ->
+            arr.put(JSONObject().put("name", name).put("count", pair.first).put("pinnedCount", pair.second))
+        }
+        return arr
+    }
+
+    private fun sessionList(access: Access, args: JSONObject = JSONObject()): JSONObject {
+        val query = (args.opt("query") as? String)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val groupFilter = if (args.has("group")) validateGroupName(args.opt("group")) else null
+        val pinnedOnly = if (args.has("pinnedOnly")) {
+            (args.opt("pinnedOnly") as? Boolean) ?: surfInvalid("pinnedOnly must be a boolean")
+        } else false
+        val offset = if (args.has("offset")) args.natural("offset").toInt() else 0
+        val requestedLimit = if (args.has("limit")) args.natural("limit").toInt().coerceIn(1, MAX_OWNER_SESSIONS) else null
+
         // A window off the phone's own display, like a leased Agent, has its own current tab.
         val active = (if (access.lease == null && access.host?.let(::showsOwnerData) != false) state.activeId
             else access.host?.selectedId)?.takeIf { isScoped(it, access) }
-        state.sessions.forEach { session ->
-            if (!isScoped(session.id, access)) return@forEach
+
+        val scoped = state.sessions.filter { session ->
+            if (!isScoped(session.id, access)) return@filter false
+            if (pinnedOnly && !session.pinned) return@filter false
+            if (groupFilter != null && !session.group.equals(groupFilter, ignoreCase = true)) return@filter false
+            if (query.isNotEmpty()) {
+                val target = targets[session.id]
+                val effectiveUrl = (if (target == null) session.recoverableUrl ?: session.initialUrl else target.url).orEmpty()
+                val title = session.title.orEmpty()
+                val grp = session.group.orEmpty()
+                if (!title.lowercase(Locale.ROOT).contains(query) &&
+                    !effectiveUrl.lowercase(Locale.ROOT).contains(query) &&
+                    !grp.lowercase(Locale.ROOT).contains(query)
+                ) return@filter false
+            }
+            true
+        }
+
+        val totalCount = scoped.size
+        val slice = if (offset >= totalCount) emptyList() else {
+            val sub = scoped.drop(offset)
+            if (requestedLimit != null) sub.take(requestedLimit) else sub
+        }
+
+        val list = JSONArray()
+        var approxChars = 512
+        var truncatedByWire = false
+        for (session in slice) {
             val target = targets[session.id]
             val history = target?.view?.copyBackForwardList()
-            list.put(JSONObject().put("sessionId", session.id).putNullable("webAppId", session.webAppId)
+            val item = JSONObject().put("sessionId", session.id).putNullable("webAppId", session.webAppId)
                 .putNullable("url", if (target == null) session.recoverableUrl ?: session.initialUrl else target.url)
                 .putNullable("recoverableUrl", session.recoverableUrl).putNullable("title", session.title)
                 .put("lastUsedAt", session.usedAt).put("browserChrome", session.browserChrome)
+                .putNullable("group", session.group).put("pinned", session.pinned)
                 .putNullable("targetId", target?.id).putNullable("documentId", target?.documentId)
                 .putNullable("displayId", target?.host?.displayId).putNullable("appliedUserAgent", target?.appliedUserAgent)
                 .put("status", target?.status ?: if (session.id in lost) "failed" else "dormant")
+                .put("hibernated", target == null && tabCache.hasSavedState(session.id))
                 .putNullable("error", target?.failure ?: "Renderer exited".takeIf { session.id in lost })
                 .put("canGoBack", history != null && history.currentIndex > 0)
-                .put("canGoForward", history != null && history.currentIndex + 1 < history.size))
+                .put("canGoForward", history != null && history.currentIndex + 1 < history.size)
+            val len = item.toString().length + 2
+            if (approxChars + len > MAX_WIRE_CHARS - 8192) {
+                truncatedByWire = true
+                break
+            }
+            approxChars += len
+            list.put(item)
         }
-        return JSONObject().putNullable("activeSessionId", active).put("sessions", list)
+        val hasMore = truncatedByWire || (offset + list.length() < totalCount)
+        return JSONObject()
+            .putNullable("activeSessionId", active)
+            .put("sessions", list)
+            .put("totalCount", totalCount)
+            .put("offset", offset)
+            .put("hasMore", hasMore)
+            .put("liveTargetCount", targets.size)
+            .put("maxLiveTargets", computeMaxLiveTargets())
+            .put("groups", sessionGroupsSummary(access))
     }
 
-    private fun create(url: String?, app: SurfWebApp?, access: Access, reply: SurfReply) {
-        if (state.sessions.size >= 32) surfFail("SESSION_LIMIT", "Close a session before creating another")
+    private fun create(
+        url: String?,
+        app: SurfWebApp?,
+        access: Access,
+        group: String? = null,
+        pinned: Boolean = false,
+        reply: SurfReply,
+    ) {
         val ephemeralDisplay = if (access.lease == null) {
             access.host?.displayId?.takeIf { it != Display.DEFAULT_DISPLAY && it != Display.INVALID_DISPLAY }
         } else null
-        val session = SurfSession(newSurfId(), null, url, null, System.currentTimeMillis(), app?.id, app?.kind != "pwa",
-            access.lease?.allocationId, ephemeralDisplay, access.appUid)
+        // Isolated session quotas: owner tabs, agent BScreen allocations, and ephemeral displays
+        // never starve each other.
+        when {
+            access.lease != null -> {
+                val agentCount = state.sessions.count { it.agentAllocation == access.lease.allocationId }
+                if (agentCount >= MAX_AGENT_SESSIONS_PER_ALLOCATION) {
+                    surfFail("SESSION_LIMIT", "Agent allocation reached $MAX_AGENT_SESSIONS_PER_ALLOCATION open sessions")
+                }
+            }
+            ephemeralDisplay != null -> {
+                val dispCount = state.sessions.count { it.ephemeralDisplayId == ephemeralDisplay }
+                if (dispCount >= MAX_EPHEMERAL_SESSIONS_PER_DISPLAY) {
+                    surfFail("SESSION_LIMIT", "Display reached $MAX_EPHEMERAL_SESSIONS_PER_DISPLAY open sessions")
+                }
+            }
+            else -> {
+                val ownerCount = state.sessions.count { it.agentAllocation == null && it.ephemeralDisplayId == null }
+                if (ownerCount >= MAX_OWNER_SESSIONS) {
+                    surfFail("SESSION_LIMIT", "Close or deduplicate tabs before creating more than $MAX_OWNER_SESSIONS tabs")
+                }
+            }
+        }
+        val session = SurfSession(
+            id = newSurfId(),
+            recoverableUrl = null,
+            initialUrl = url,
+            title = null,
+            usedAt = System.currentTimeMillis(),
+            webAppId = app?.id,
+            browserChrome = app?.kind != "pwa",
+            agentAllocation = access.lease?.allocationId,
+            ephemeralDisplayId = ephemeralDisplay,
+            creatorUid = access.appUid,
+            group = group,
+            pinned = pinned,
+        )
         access.lease?.let { bindings[session.id] = Binding(it, checkNotNull(access.host)) }
         commit(state.copy(sessions = state.sessions + session)) { result ->
-            reply(result.map { JSONObject().put("sessionId", session.id) })
+            reply(result.map {
+                JSONObject().put("sessionId", session.id)
+                    .putNullable("group", session.group)
+                    .put("pinned", session.pinned)
+            })
         }
         hosts.forEach { it.refreshChrome() }
     }
@@ -888,15 +1087,35 @@ internal class SurfBrowser private constructor(private val context: Context) {
                 host.confirmShown(id, guard, reply)
             }
         }
-        if (isNew) target.load(session.recoverableUrl ?: session.initialUrl)
+        if (isNew) target.restoreOrLoad(tabCache, session.recoverableUrl ?: session.initialUrl)
+    }
+
+    private fun computeMaxLiveTargets(): Int = try {
+        val am = context.getSystemService(ActivityManager::class.java)
+        val info = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+        when {
+            info.lowMemory -> 3
+            info.availMem >= 1_500L * 1024L * 1024L -> 8
+            info.availMem >= 768L * 1024L * 1024L -> 6
+            else -> 4
+        }
+    } catch (_: Exception) {
+        4
+    }
+
+    private fun hibernateAndDestroy(target: SurfTarget) {
+        capturePreview(target)
+        tabCache.saveWebViewState(target.sessionId, target.view)
+        destroy(target)
     }
 
     private fun newTarget(id: String, host: SurfActivity): SurfTarget {
-        if (targets.size >= 3) {
+        val cap = computeMaxLiveTargets()
+        while (targets.size >= cap) {
             val evict = targets.values.filterNot { it.host.shown && it.host.selectedId == it.sessionId }
                 .minByOrNull { it.lastUsed } ?: surfFail("TARGET_LIMIT", "Every browser target is in the foreground")
-            capturePreview(evict)
-            destroy(evict)
+            hibernateAndDestroy(evict)
         }
         return SurfTarget(id, host, effectiveUserAgent, state.desktopMode, state.textZoom, this).also { targets[id] = it }
     }
@@ -908,13 +1127,78 @@ internal class SurfBrowser private constructor(private val context: Context) {
 
     private fun discardSession(id: String) {
         targets[id]?.let { destroy(it) }
-        previews.remove(id)
+        tabCache.delete(id)
         bindings.remove(id)
         lost.remove(id)
     }
 
-    private fun closeAll(access: Access, reply: SurfReply) {
-        val (closed, remaining) = state.sessions.partition { isScoped(it.id, access) }
+    private fun deduplicateSessions(filterGroup: String?, access: Access, reply: SurfReply) {
+        val scoped = state.sessions.filter { s ->
+            isScoped(s.id, access) && (filterGroup == null || s.group.equals(filterGroup, ignoreCase = true))
+        }
+        val activeIds = hosts.mapNotNullTo(HashSet()) { it.selectedId }.apply { state.activeId?.let(::add) }
+        val byUrl = LinkedHashMap<String, MutableList<SurfSession>>()
+        for (s in scoped) {
+            val url = (targets[s.id]?.url ?: s.recoverableUrl ?: s.initialUrl)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            byUrl.getOrPut(url) { ArrayList() }.add(s)
+        }
+        val toClose = HashSet<String>()
+        for (dups in byUrl.values) {
+            if (dups.size <= 1) continue
+            val keeper = dups.sortedWith(
+                compareByDescending<SurfSession> { it.id in activeIds }
+                    .thenByDescending { it.pinned }
+                    .thenByDescending { it.usedAt },
+            ).first()
+            dups.forEach { if (it.id != keeper.id && !it.pinned) toClose.add(it.id) }
+        }
+        if (toClose.isEmpty()) {
+            reply.ok(JSONObject().put("status", "deduplicated").put("closedCount", 0).put("remainingCount", scoped.size))
+            return
+        }
+        val remaining = state.sessions.filterNot { it.id in toClose }
+        val active = if (state.activeId in toClose) remaining.maxByOrNull { it.usedAt }?.id else state.activeId
+        commit(state.copy(sessions = remaining, activeId = active)) { result ->
+            reply(result.map {
+                JSONObject().put("status", "deduplicated")
+                    .put("closedCount", toClose.size)
+                    .put("remainingCount", remaining.count { isScoped(it.id, access) })
+            })
+        }
+        toClose.forEach(::discardSession)
+        hosts.forEach { host ->
+            if (host.selectedId in toClose) host.select(null, null)
+            host.refreshTabs()
+            host.refreshChrome()
+        }
+    }
+
+    private fun closeByFilter(
+        access: Access,
+        reply: SurfReply,
+        label: String? = null,
+        predicate: (SurfSession) -> Boolean,
+    ) {
+        val (closed, remaining) = state.sessions.partition { isScoped(it.id, access) && predicate(it) }
+        val ids = closed.mapTo(HashSet(closed.size)) { it.id }
+        val receipt = JSONObject().put("status", "closed").put("closedCount", ids.size)
+        if (label != null) receipt.put("group", label)
+        if (ids.isEmpty()) {
+            reply.ok(receipt)
+            return
+        }
+        val active = if (state.activeId in ids) remaining.maxByOrNull { it.usedAt }?.id else state.activeId
+        commit(state.copy(sessions = remaining, activeId = active)) { result -> reply(result.map { receipt }) }
+        ids.forEach(::discardSession)
+        hosts.forEach { host ->
+            if (host.selectedId in ids) host.select(null, null)
+            host.refreshTabs()
+            host.refreshChrome()
+        }
+    }
+
+    private fun closeAll(access: Access, reply: SurfReply, includePinned: Boolean = true) {
+        val (closed, remaining) = state.sessions.partition { isScoped(it.id, access) && (includePinned || !it.pinned) }
         val ids = closed.mapTo(HashSet(closed.size)) { it.id }
         val receipt = JSONObject().put("status", "closed").put("closedCount", ids.size)
         if (ids.isEmpty()) {
@@ -1001,13 +1285,18 @@ internal class SurfBrowser private constructor(private val context: Context) {
     }
 
     companion object {
+        private const val MAX_OWNER_SESSIONS = 500
+        private const val MAX_AGENT_SESSIONS_PER_ALLOCATION = 32
+        private const val MAX_EPHEMERAL_SESSIONS_PER_DISPLAY = 32
         private const val MAX_BOOKMARKS = 200
         private const val MAX_HISTORY = 200
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private val cdpMethods = setOf("Target.getTargets", "Page.navigate", "Page.reload", "Page.getNavigationHistory",
             "Runtime.evaluate", "Page.addScriptToEvaluateOnNewDocument", "Page.removeScriptToEvaluateOnNewDocument")
-        private val scopedMethods = setOf("sessions/list", "sessions/create", "sessions/show", "sessions/close", "sessions/closeAll",
+        private val scopedMethods = setOf("sessions/list", "sessions/create", "sessions/update", "sessions/groups",
+            "sessions/deduplicate", "sessions/closeGroup", "sessions/closeInactive",
+            "sessions/show", "sessions/close", "sessions/closeAll",
             "sessions/navigate", "sessions/back", "sessions/forward", "sessions/reload", "sessions/stop",
             "sessions/showBrowserChrome", "cdp/send", "scripts/list", "webapps/inspect", "webapps/install", "webapps/open",
             "vault/pageInfo", "vault/fill")

@@ -222,6 +222,14 @@ internal fun validateTextZoom(value: Any?): Int {
     return zoom
 }
 
+internal fun validateGroupName(value: Any?): String? {
+    if (value == null || value == JSONObject.NULL) return null
+    val raw = (value as? String)?.trim() ?: surfInvalid("group must be a string or null")
+    if (raw.isEmpty()) return null
+    if (raw.length > 40 || raw.any { it < ' ' }) surfInvalid("group must be 1 to 40 printable characters")
+    return raw
+}
+
 internal data class SurfBookmark(
     val id: String,
     val url: String,
@@ -265,6 +273,10 @@ internal data class SurfSession(
      * can give a removed app's UID to another app, so after a restart only trusted callers reach it.
      */
     val creatorUid: Int? = null,
+    /** Optional workspace/tab group name (e.g., "Research", "Shopping"). */
+    val group: String? = null,
+    /** Whether this tab is pinned (protected from accidental bulk cleanup). */
+    val pinned: Boolean = false,
 )
 
 internal data class SurfState(
@@ -300,6 +312,8 @@ internal class SurfStore(context: Context, private val main: Handler = Handler(L
                         value.nullableString("title"), value.getLong("usedAt"),
                         value.nullableString("webAppId"), value.optBoolean("browserChrome"),
                         value.nullableString("agentAllocationId"),
+                        group = value.nullableString("group")?.trim()?.takeIf { it.isNotEmpty() && it.length <= 40 },
+                        pinned = value.optBoolean("pinned", false),
                     )
                 }.filterNotNull()
                 val rawActive = root.nullableString("activeSessionId")
@@ -349,7 +363,9 @@ internal class SurfStore(context: Context, private val main: Handler = Handler(L
                         .putNullable("title", it.title)
                         .put("usedAt", it.usedAt).putNullable("webAppId", it.webAppId)
                         .put("browserChrome", it.browserChrome).putNullable("agentAllocationId", it.agentAllocation)
-                        .put("ephemeral", it.ephemeralDisplayId != null))
+                        .put("ephemeral", it.ephemeralDisplayId != null)
+                        .putNullable("group", it.group)
+                        .put("pinned", it.pinned))
                 }
                 val bookmarks = JSONArray()
                 state.bookmarks.forEach { bookmarks.put(it.json()) }

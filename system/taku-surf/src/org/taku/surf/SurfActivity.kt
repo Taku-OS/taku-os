@@ -84,6 +84,11 @@ class SurfActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::browser.isInitialized) browser.onTrimMemory(level)
+    }
+
     override fun onDestroy() {
         panels.dismiss()
         browser.detach(this)
@@ -374,37 +379,75 @@ class SurfActivity : Activity() {
         selectedId?.let { call(method, args.put("sessionId", it), success) }
     }
 
-    private fun newSession(url: String?) {
+    private fun newSession(url: String?, group: String? = null) {
         val args = JSONObject()
         if (url != null) args.put("url", url)
+        if (!group.isNullOrBlank()) args.put("group", group)
         call("sessions/create", args) { showSession(it.getString("sessionId")) }
     }
 
     private fun showSession(id: String) = call("sessions/show", JSONObject().put("sessionId", id))
 
-    private fun listTabs(receive: (List<SurfPanels.Tab>) -> Unit) = call("sessions/list") { result ->
+    private fun listTabs(receive: (List<SurfPanels.Tab>) -> Unit) {
         val current = browser.currentTarget(this)
         current?.let { browser.capturePreview(it) }
-        val entries = result.getJSONArray("sessions").objects().sortedWith(
-            compareByDescending<JSONObject> { it.getString("sessionId") == selectedId }
-                .thenByDescending { it.getLong("lastUsedAt") },
+        val sessions = browser.sessionsFor(this).sortedWith(
+            compareByDescending<SurfSession> { it.id == selectedId }
+                .thenByDescending { it.pinned }
+                .thenByDescending { it.usedAt },
         )
-        receive(entries.map { entry ->
-            val id = entry.getString("sessionId")
-            val listedUrl = entry.opt("url") as? String
-            val url = if (current?.sessionId == id) current.displayUrl else listedUrl
+        receive(sessions.map { s ->
+            val listedUrl = s.recoverableUrl ?: s.initialUrl
+            val url = if (current?.sessionId == s.id) current.displayUrl else listedUrl
             val trustedUrl = url?.takeIf { surfOrigin(it) != null }?.let { URI(it).toASCIIString() }
-            val title = (entry.opt("title") as? String)?.takeIf { trustedUrl != null && it != url && url == listedUrl }
-            SurfPanels.Tab(id, title, trustedUrl, browser.previewFor(id, this))
+            val title = s.title?.takeIf { trustedUrl != null && it != url && url == listedUrl }
+            SurfPanels.Tab(
+                id = s.id,
+                title = title,
+                url = trustedUrl,
+                preview = browser.previewFor(s.id, this),
+                group = s.group,
+                pinned = s.pinned,
+                live = browser.isLive(s.id),
+                hibernated = browser.isHibernated(s.id),
+            )
         })
     }
 
     private fun sessions() = listTabs { entries ->
-        panels.tabs(entries, selectedId, ::showSession, { newSession(null) }, close = { id, updated ->
-            call("sessions/close", JSONObject().put("sessionId", id)) { listTabs(updated) }
-        }, closeAll = { closed ->
-            call("sessions/closeAll") { closed() }
-        })
+        panels.tabs(
+            entries = entries,
+            selectedId = selectedId,
+            liveCount = browser.liveTargetCount(),
+            maxLive = browser.maxLiveTargetCount(),
+            open = ::showSession,
+            create = { grp -> newSession(null, grp) },
+            close = { id, updated ->
+                call("sessions/close", JSONObject().put("sessionId", id)) { listTabs(updated) }
+            },
+            closeAll = { includePinned, closed ->
+                call("sessions/closeAll", JSONObject().put("includePinned", includePinned)) { closed() }
+            },
+            onUpdateTab = { id, group, pinned, updated ->
+                val args = JSONObject().put("sessionId", id)
+                if (group != null) args.put("group", if (group.isEmpty()) JSONObject.NULL else group)
+                if (pinned != null) args.put("pinned", pinned)
+                call("sessions/update", args) { listTabs(updated) }
+            },
+            onDeduplicate = { done ->
+                call("sessions/deduplicate") { res ->
+                    val closed = res.optInt("closedCount", 0)
+                    listTabs { updated -> done(closed, updated) }
+                }
+            },
+            onCloseInactive = { done ->
+                val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
+                call("sessions/closeInactive", JSONObject().put("olderThanMs", sevenDaysMs)) { res ->
+                    val closed = res.optInt("closedCount", 0)
+                    listTabs { updated -> done(closed, updated) }
+                }
+            },
+        )
     }
 
     internal fun refreshTabs() {
