@@ -54,7 +54,7 @@ class HomeAssistantProvider : ContentProvider() {
     try {
       val ctx = context ?: throw AssistantException("UNAVAILABLE", "provider not attached")
       if (HomeAssistantAccess.requiresReadyPhone(method, parsed)) requireReadyPhone(ctx)
-      val p = parsed ?: JSONObject(arg)
+      val p = parsed ?: throw AssistantException("INVALID_ARGUMENT", "Expected a JSON object")
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.

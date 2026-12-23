@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.taku.tryon.data.FalKeyStore;
 import org.taku.tryon.data.XmaxKeyStore;
 
-/** One explicit, bounded attempt using this app's Camera2 preview. Never injects third-party cameras. */
+/** One bounded private preview. Only a second meeting-mode tap can lease call output. */
 public final class CallTryOnService extends Service {
     private static final StartAdmission ADMISSION = new StartAdmission();
     private static final long PRESENTATION_RESPONSE_MS=1_000;
@@ -25,7 +25,17 @@ public final class CallTryOnService extends Service {
     private final ExecutorService network=Executors.newSingleThreadExecutor();
     private final AtomicBoolean terminating=new AtomicBoolean();
     private volatile RealtimeCallTransport transport;
-    private volatile LocalShoppingFrameBridge bridge;
+    private volatile TryOnFrameBridge bridge;
+    private final CallHandoff handoff = new CallHandoff();
+    private volatile CallTryOnBridge callOutput;
+    private volatile boolean applying;
+    private volatile boolean waitingForCall;
+    private volatile boolean relayCleanup;
+    private boolean closingPreview, checkingOutput;
+    static String callState() {
+        CallTryOnService instance = current;
+        return instance == null ? "inactive" : instance.handoff.phase().name().toLowerCase(Locale.ROOT);
+    }
     private volatile CallTryOnBridge.Frame identity;
     private FalRealtimeTokenClient token;
     private ShoppingPreviewWindow window;
@@ -250,7 +260,7 @@ public final class CallTryOnService extends Service {
         }
     }
     private void prepareIsland() {
-        if (!ScreenOutfitReference.isScreen(request.reference)) return;
+        if (request.admittedLiveOutfit) return;
         preparingIsland = new ScreenOutfitPreparation(this,
                 () -> finish("stopped", "Try-on stopped.", "user_stop"),
                 () -> {
@@ -272,17 +282,16 @@ public final class CallTryOnService extends Service {
         TryOnResultWindow.dismissCurrent();
         state="waiting_camera";detail="Preparing camera…";began=SystemClock.elapsedRealtime();owner.cameraOpening();
         try {
-            // The private screen reference survives a retry. LIVE and editor outfits use
-            // content URIs and retain their existing fullscreen reveal.
-            ShoppingIslandGeometry.Mode firstResultMode = ScreenOutfitReference.isScreen(request.reference)
-                    ? ShoppingIslandGeometry.Mode.PREVIEW : ShoppingIslandGeometry.Mode.FULLSCREEN;
+            // Passive LIVE remains a separate experience. All explicit reviews use the same chrome.
+            ShoppingIslandGeometry.Mode firstResultMode = request.admittedLiveOutfit
+                    ? ShoppingIslandGeometry.Mode.FULLSCREEN : ShoppingIslandGeometry.Mode.PREVIEW;
             window=new ShoppingPreviewWindow(this,new ShoppingPreviewWindow.Actions(){
-                public void cameraReady(){if(!terminating.get()&&bridge==null)startVideo();}
+                public void cameraReady(){if(!terminating.get()&&!applying&&bridge==null)startVideo();}
                 public void resultReady() {
                     if (terminating.get() || resultShown) return;
                     resultShown = true;
                     clearPreparingIsland();
-                    if (ScreenOutfitReference.isScreen(request.reference)) {
+                    if (!request.admittedLiveOutfit) {
                         liveIsland = ScreenOutfitIsland.available(CallTryOnService.this);
                         window.setSystemCompact(liveIsland);
                     }
@@ -295,15 +304,114 @@ public final class CallTryOnService extends Service {
                 public void presentationFailed(String code){CallTryOnService.this.presentationFailed(code);}
                 public void close(){finish("stopped","Try-on stopped.","user_stop");}
             },true,firstResultMode);
-            if(TryOnController.CHARACTER.equals(request.mode))window.setCharacterModel(request.configuration.cosplayModelLabel());
+            if (TryOnController.MEETING.equals(request.mode)) window.enableCallReview(this::applyToCall);
             if (preparingIsland != null) window.setSystemCompact(true);
             window.show();publish();
-            main.postDelayed(()->{if(!terminating.get()&&bridge==null)finish("failed","Camera did not become ready in time.","camera_wait_timeout");},25000);
+            main.postDelayed(()->{if(!terminating.get()&&!applying&&bridge==null)finish("failed","Camera did not become ready in time.","camera_wait_timeout");},25000);
         } catch(RuntimeException unavailable){finish("failed","Could not open the preview window. Check display-over-other-apps permission.","overlay_permission_required");}
     }
     private void presentationFailed(String failure) {
         finish("failed","The try-on window could not open. Camera is off. Please try again.",CallTryOnFailures.previewHostCode(failure));
     }
+    /** Only the private window button reaches this method. Wait for CameraDevice.onClosed before leasing output. */
+    private void applyToCall() {
+        if (window == null || !window.canApplyToCall() || !TryOnController.MEETING.equals(request.mode)
+                || !resultShown || checkingOutput || applying || terminating.get()
+                || !ScreenOutfitFeedback.unlocked(this)) return;
+        checkingOutput = true;
+        CallTryOnBridge output = new CallTryOnBridge(this);
+        network.execute(() -> {
+            boolean ready = output.available();
+            main.post(() -> {
+                checkingOutput = false;
+                if (terminating.get() || window == null || !window.canApplyToCall()
+                        || !ScreenOutfitFeedback.unlocked(this)) return;
+                if (ready) beginHandoff(output);
+                else android.widget.Toast.makeText(this,
+                        "Call camera unavailable. Your preview is still private.",
+                        android.widget.Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private void beginHandoff(CallTryOnBridge output) {
+        if (!handoff.apply(TryOnController.MEETING.equals(request.mode), resultShown,
+                ScreenOutfitFeedback.unlocked(this), !terminating.get())) return;
+        applying = closingPreview = true;
+        waitingForCall = true;
+        lastSource = SystemClock.elapsedRealtime();
+        TryOnFrameBridge local = bridge;
+        bridge = null;
+        if (local != null) local.stop();
+        identity = null;
+        state = "handoff";
+        detail = "Releasing the private camera…";
+        ShoppingPreviewWindow preview = window;
+        window = null;
+        publish();
+        preview.close(() -> {
+            closingPreview = false;
+            owner.cameraClosed();
+            if (terminating.get() || !handoff.cameraClosed()) {
+                showFeedback();
+                releaseIfClosed();
+                return;
+            }
+            if (!ScreenOutfitFeedback.unlocked(this)) {
+                finish("stopped", "Camera stopped.", "screen_off");
+                return;
+            }
+            callOutput = output;
+            network.execute(() -> {
+                if (terminating.get()) return;
+                if (!ScreenOutfitFeedback.unlocked(this)) {
+                    main.post(() -> finish("stopped", "Camera stopped.", "screen_off"));
+                    return;
+                }
+                try {
+                    output.start(60_000L - (SystemClock.elapsedRealtime() - began));
+                    main.post(() -> {
+                        if (terminating.get() || !handoff.connected()) return;
+                        identity = null;
+                        bridge = output;
+                        state = "waiting_call";
+                        detail = "Ready for your video call. Open Zoom and turn on video when you’re ready.";
+                        publish();
+                    });
+                } catch (CallTryOnBridge.Failure failure) {
+                    main.post(() -> finish("failed", "Call camera unavailable. Your look was not applied.", failure.code));
+                }
+            });
+        });
+    }
+
+    private void stopOutput() {
+        handoff.stop();
+        TryOnFrameBridge previous = bridge;
+        bridge = null;
+        identity = null;
+        if (previous != null && previous != callOutput) previous.stop();
+        CallTryOnBridge output = callOutput;
+        if (output == null) return;
+        relayCleanup = true;
+        network.execute(() -> {
+            boolean restored = output.stop();
+            main.post(() -> {
+                handoff.restored(restored);
+                relayCleanup = false;
+                if (journal != null) journal.restored(restored);
+                if (!restored) {
+                    state = "failed";
+                    detail = "Camera restoration unconfirmed. Turn off video and check camera settings.";
+                    code = "recovery_required";
+                    TryOnResultWindow.show(this, detail);
+                }
+                publish();
+                releaseIfClosed();
+            });
+        });
+    }
+
     private void startVideo() {
         try {bridge=new LocalShoppingFrameBridge(window);bridge.start(60000);}
         catch(CallTryOnBridge.Failure failure){finish("failed","Camera frame pipeline could not start.",failure.code);return;}
@@ -325,13 +433,24 @@ public final class CallTryOnService extends Service {
                 CallTryOnRtc.Listener listener=new CallTryOnRtc.Listener(){
                     public void onState(String value){main.post(()->{if(!terminating.get()&&!resultShown&&run==revision){state=value;detail="Preparing try-on video…";publish();}});}
                     public void onRemoteFrame(byte[] jpeg,int width,int height){
-                        LocalShoppingFrameBridge b=bridge;CallTryOnBridge.Frame frame=identity;
-                        if(terminating.get()||b==null||frame==null)return;
-                        try {if(b.submit(jpeg,width,height,++sequence,frame)){main.post(()->{if(!terminating.get()){outputs++;publish();}});}}
+                        TryOnFrameBridge b=bridge;CallTryOnBridge.Frame frame=identity;
+                        if(terminating.get()||b==null||frame==null||b!=bridge)return;
+                        try {if(b.submit(jpeg,width,height,++sequence,frame)){main.post(()->{if(!terminating.get() && b == bridge){
+                            if (b == callOutput && handoff.delivered()) {
+                                state = "applied"; detail = "Call outfit active. Stop to restore the original camera.";
+                            }
+                            outputs++;publish();}});}}
                         catch(CallTryOnBridge.Failure failure){main.post(()->finish("failed","Could not display cloud video.",failure.code));}
                     }
                     public void onDiagnostic(Map<String,Object> evidence){if(journal!=null)journal.rtc(1,evidence);}
                     public void onFailure(String failure){main.post(()->{String message=CallTryOnFailures.cloud(failure,transport==null?null:transport.diagnosticSnapshot());finish("session_limit".equals(failure)?"stopped":"failed",message,CallTryOnFailures.safeCode(failure));});}
+                    public void onViduCleanup(boolean local, boolean cloud) {
+                        main.post(() -> {
+                            owner.cloudClosed(local);
+                            if (journal != null) journal.cloudCleanup(cloud);
+                            releaseIfClosed();
+                        });
+                    }
                     public void onCleanup(boolean confirmed){main.post(()->{
                         boolean wasPending=cleanupNeedsRetry;
                         owner.cloudClosed(confirmed);
@@ -350,6 +469,10 @@ public final class CallTryOnService extends Service {
                     if(!owner.cancellation(mint::cancel))return;
                     token=mint;journal.stage(1,"token_pending",0);credential=mint.mint();
                     journal.stage(1,"token_ready",token.diagnosticHttpStatus());prepared=new CallTryOnRtc(this,listener,profile);
+                } else if (request.configuration.provider == RealtimeCallConfiguration.Provider.VIDU) {
+                    credential = new org.taku.tryon.data.ViduKeyStore(this).get();
+                    prepared = new ViduCallTransport(this, request.configuration.environment,
+                            ViduSessionClient.TRY_ON, listener);
                 } else {
                     credential = new XmaxKeyStore(this).get();
                     XmaxCallTransport xmax = new XmaxCallTransport(this, request.configuration.environment, listener);
@@ -365,9 +488,18 @@ public final class CallTryOnService extends Service {
         frames.scheduleWithFixedDelay(()->{
             if(terminating.get())return;
             try {
-                LocalShoppingFrameBridge b=bridge;if(b==null)return;
-                CallTryOnBridge.Frame frame=b.source(identity==null?-1:identity.sequence);
-                if(frame!=null){identity=frame;lastSource=SystemClock.elapsedRealtime();RealtimeCallTransport t=transport;if(t!=null){t.sendFrame(frame.jpeg,frame.width,frame.height,frame.copiedNs);inputs++;}}
+                TryOnFrameBridge b=bridge;if(b==null)return;
+                CallTryOnBridge.Frame previous = identity;
+                CallTryOnBridge.Frame frame=b.source(previous==null?-1:previous.sequence);
+                if(frame!=null && b==bridge && !terminating.get()){
+                    if (b == callOutput) {
+                        if (previous != null && !previous.sameIdentity(frame)) {
+                            main.post(() -> finish("stopped", "The call camera changed.", "user_stop"));
+                            return;
+                        }
+                        waitingForCall = false;
+                    }
+                    identity=frame;lastSource=SystemClock.elapsedRealtime();RealtimeCallTransport t=transport;if(t!=null){t.sendFrame(frame.jpeg,frame.width,frame.height,frame.copiedNs);inputs++;}}
             }catch(Exception failure){main.post(()->finish("failed","Camera video could not continue.","input_frame_failed"));}
         },0,66,TimeUnit.MILLISECONDS);
         main.post(tick);
@@ -376,12 +508,12 @@ public final class CallTryOnService extends Service {
         if(terminating.get())return;
         long now=SystemClock.elapsedRealtime();
         if(now-began>=60000){finish("stopped","The 60-second preview ended.","session_limit");return;}
-        if(now-lastSource>8000){finish("failed","Camera stopped providing frames.","camera_stalled");return;}
+        if(now-lastSource>(waitingForCall ? 30000 : 8000)){finish("failed","Camera stopped providing frames.","camera_stalled");return;}
         publish();main.postDelayed(this,1000);
     }};
     static String prompt(String mode,String custom) {
         String base=TryOnController.CHARACTER.equals(mode)
-                ? "Use the reference image as the target character appearance. Follow the live person's pose, hand movements and facial expressions. Preserve camera framing and background."
+                ? "Transfer the character's costume and accessories only. Preserve the live person's identity, face, pose, expressions, hand movements, framing and background."
                 : "Use the reference image as the clothing reference. Change only clothing and worn accessories. Preserve the live person's exact face, hair, body and hand movements, framing and background.";
         return custom.isEmpty()?base:custom+"\n"+base;
     }
@@ -391,7 +523,7 @@ public final class CallTryOnService extends Service {
         state=next;detail=message;code=failure;++revision;
         main.removeCallbacks(tick);frames.shutdownNow();
         owner.close();
-        LocalShoppingFrameBridge b=bridge;bridge=null;if(b!=null)b.stop();
+        stopOutput();
         transport=null;
         if(journal!=null)journal.finish("stopped",next,failure,inputs,outputs,0);
         if (window != null) window.close(() -> {
@@ -399,7 +531,7 @@ public final class CallTryOnService extends Service {
             if (journal != null) journal.restored(true);
             showFeedback();
             releaseIfClosed();
-        }); else {
+        }); else if (!closingPreview) {
             owner.cameraClosed();
             showFeedback();
         }
@@ -409,11 +541,14 @@ public final class CallTryOnService extends Service {
     }
     private void showFeedback() {
         if (request != null && ScreenOutfitReference.isScreen(request.reference)) {
-            ScreenOutfitFeedback.finished(this, request.reference, request.referenceExpires, state, code);
+            if (applying) {
+                ScreenOutfitReference.discard(request.reference);
+                if ("failed".equals(state)) TryOnResultWindow.show(this, detail);
+            } else ScreenOutfitFeedback.finished(this, request.reference, request.referenceExpires, state, code);
         } else if ("failed".equals(state)) TryOnResultWindow.show(this, detail);
     }
     private void releaseIfClosed() {
-        if(released||!terminating.get()||!owner.closed())return;
+        if(released||!terminating.get()||relayCleanup||!owner.closed())return;
         released=true;
         if(reference!=null){reference.close();reference=null;}
         publish();
@@ -459,9 +594,12 @@ public final class CallTryOnService extends Service {
     }
     /** Camera controls stay available during preparation. Only minimized Live uses this island. */
     private Notification cameraNotification(String label) {
-        boolean screen = request != null && ScreenOutfitReference.isScreen(request.reference);
+        boolean screen = request != null && !request.admittedLiveOutfit;
         PendingIntent stop = screen ? islandAction("stop") : stopAction();
-        PendingIntent expand = screen ? islandAction("expand") : expandAction();
+        PendingIntent expand = applying
+                ? PendingIntent.getActivity(this, 405, new Intent(this, TryOnActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+                : screen ? islandAction("expand") : expandAction();
         Notification.Builder builder = new Notification.Builder(this, ScreenOutfitIsland.CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setContentTitle("Taku Live Try-On").setContentText(detail)
@@ -469,7 +607,7 @@ public final class CallTryOnService extends Service {
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setContentIntent(expand)
                 .addAction(new Notification.Action.Builder(null, "Stop try-on", stop).build());
         if (screen) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
-        if (label != null) builder.addExtras(ScreenOutfitIsland.extras(this, label, stop, expand));
+        if (label != null) builder.addExtras(ScreenOutfitIsland.extras(this, label, stop, expand, applying));
         return builder.build();
     }
 
@@ -507,10 +645,12 @@ public final class CallTryOnService extends Service {
         // Window chrome only consumes the countdown and state. Frame counters remain live in status.
         if (window != null && active && (!previous.active || previous.remainingSeconds != remaining
                 || !previous.state.equals(state) || !previous.presentation.equals(presentation))) window.render(last);
-        if(journal!=null&&active)journal.progress("preview",state,inputs,outputs,0);
+        if(journal!=null&&active)journal.progress(applying ? "call" : "preview",state,inputs,outputs,0);
         if (!active || !foregroundStarted) return;
         String label = liveIsland ? ScreenOutfitStatus.label(resultShown, presentation, remaining) : null;
-        if (Objects.equals(label, notifiedIsland) && (label != null || detail.equals(notifiedDetail))) return;
+        if (liveIsland && applying) label = "applied".equals(state) ? "Call look" : "Waiting…";
+        else if (label != null && TryOnController.MEETING.equals(request.mode)) label = label.replace("Live", "Private");
+        if (Objects.equals(label, notifiedIsland) && ((!applying && label != null) || detail.equals(notifiedDetail))) return;
         try {
             notifyCamera(label);
         } catch (RuntimeException rejected) {
@@ -526,7 +666,7 @@ public final class CallTryOnService extends Service {
         finish("stopped","Try-on stopped.","service_destroyed");
         try{unregisterReceiver(screen);}catch(RuntimeException ignored){}
         network.shutdown();frames.shutdownNow();
-        if(owner.closed())releaseAdmission();
+        if(owner.closed()&&!relayCleanup)releaseAdmission();
         // An unfinished XMax owner must remain reachable so Stop can expedite cleanup.
         else if(current==this&&(request==null||request.configuration.provider!=RealtimeCallConfiguration.Provider.XMAX))current=null;
         super.onDestroy();

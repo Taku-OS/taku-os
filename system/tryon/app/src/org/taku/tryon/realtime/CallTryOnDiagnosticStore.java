@@ -25,7 +25,7 @@ public final class CallTryOnDiagnosticStore {
     private static final long MAX_INTEGER = 9_007_199_254_740_991L;
     // Provider reads may construct a different Store from the Service writer in the same process.
     private static final Object FILE_LOCK = new Object();
-    private static final Set<String> PROVIDERS = values("lucy", "xmax");
+    private static final Set<String> PROVIDERS = values("lucy", "xmax", "vidu");
     private static final Set<String> ENVIRONMENTS = values("china", "global");
     private static final Set<String> MODES = values("shopping", "preview", "call", "widget");
     private static final Set<String> PHASES = values("preview", "call", "awaiting_camera", "stopping", "stopped", "unknown");

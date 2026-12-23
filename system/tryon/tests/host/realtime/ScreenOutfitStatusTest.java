@@ -28,6 +28,14 @@ public final class ScreenOutfitStatusTest {
             check(card.getJSONArray("actions").length() == 2);
             check("stop".equals(card.getJSONArray("actions").getString(0)));
             check("restore".equals(card.getString("primaryAction")));
+            for (String state : new String[]{"Waiting…", "Call look"}) {
+                var call = IslandPayload.parse(ScreenOutfitStatus.payload(state, true), publisher);
+                if (!call.isValid()) throw new AssertionError(call.error);
+                var active = call.payload.getJSONObject("expanded");
+                check(active.getJSONArray("actions").length() == 1);
+                check("stop".equals(active.getJSONArray("actions").getString(0)));
+                check(!active.has("tapAction") && "expand".equals(call.payload.getString("tap")));
+            }
         }
         System.out.println("Screen outfit SystemUI v2 payloads validated for both signing configurations");
     }

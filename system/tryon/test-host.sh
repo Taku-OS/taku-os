@@ -10,6 +10,8 @@ OUT=$(mktemp -d "${TMPDIR:-/tmp}/taku-tryon-host.XXXXXX")
 trap 'rm -rf -- "$OUT"' EXIT
 APP="$MODULE_ROOT/app/src/org/taku/tryon"
 SOURCES=("$APP/api/ApiArguments.java" "$APP/api/CredentialWriteGate.java"
+  "$APP/realtime/MeetingConsent.java" "$MODULE_ROOT/tests/host/realtime/MeetingConsentTest.java"
+  "$APP/realtime/CallHandoff.java" "$MODULE_ROOT/tests/host/realtime/CallHandoffTest.java"
   "$APP/realtime/RtcPixelConversion.java"
   "$APP/realtime/CosplayPolicy.java" "$APP/realtime/CosplayRequestStore.java"
   "$MODULE_ROOT/contract/org/taku/tryon/contract/OutfitContract.java"
@@ -20,6 +22,8 @@ SOURCES=("$APP/api/ApiArguments.java" "$APP/api/CredentialWriteGate.java"
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.ScreenOutfitTest
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.api.ApiArgumentsTest
 "$JDK/bin/java" -cp "$OUT" org.taku.tryon.api.CredentialWriteGateTest
+"$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.CallHandoffTest
+"$JDK/bin/java" -cp "$OUT" org.taku.tryon.realtime.MeetingConsentTest
 if [[ ${1:-} == --extended ]]; then
   ISLAND="$MODULE_ROOT/../island"
   JSON_JAR=$(python3 "$MODULE_ROOT/../../scripts/pinned_json_jar.py")
@@ -28,6 +32,14 @@ if [[ ${1:-} == --extended ]]; then
     "$ISLAND/src/com/android/systemui/taku/island/IslandPayload.java" \
     "$APP/realtime/ScreenOutfitStatus.java" "$MODULE_ROOT/tests/host/realtime/ScreenOutfitStatusTest.java"
   "$JDK/bin/java" -cp "$OUT:$JSON_JAR" org.taku.tryon.realtime.ScreenOutfitStatusTest
+  WS="$MODULE_ROOT/../../out/tryon-native-deps/downloads/Java-WebSocket-1.6.0.jar"
+  if [[ -f "$WS" ]]; then
+    "$JDK/bin/javac" --release 17 -encoding UTF-8 -cp "$JSON_JAR:$WS" -d "$OUT" \
+      "$APP/realtime/ViduSessionClient.java" "$MODULE_ROOT/tests/host/realtime/ViduSessionTest.java"
+    "$JDK/bin/java" -cp "$OUT:$JSON_JAR:$WS" org.taku.tryon.realtime.ViduSessionTest
+  else
+    echo "Vidu transport test skipped. Build the APK to cache Java-WebSocket first."
+  fi
   "$JDK/bin/javac" --release 17 -encoding UTF-8 -cp "$OUT" -d "$OUT" \
     "$APP"/realtime/{ShoppingIslandGeometry,ShoppingIslandGesture,ShoppingPreviewLayout,TryOnStep,TryOnFeedback}.java \
     "$MODULE_ROOT"/tests/host/realtime/{ShoppingPreviewLayout,TryOnStep,TryOnFeedback}Test.java
@@ -43,6 +55,7 @@ python3 "$MODULE_ROOT/tests/presentation/test-editor-actions.py"
 python3 "$MODULE_ROOT/tests/api-pipes/test-credential-pipes.py"
 python3 "$MODULE_ROOT/tests/presentation/test-system-host.py"
 python3 "$MODULE_ROOT/tests/presentation/test-host-failure.py"
+python3 "$MODULE_ROOT/tests/presentation/test-meeting-handoff.py"
 python3 "$MODULE_ROOT/tests/presentation/test-outfit-review.py"
 
 # Keep checksum/cache rejection coverage for the modified build dependency downloader.

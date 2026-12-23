@@ -41,8 +41,33 @@ restores the same session.
 
 For a screen reference, API `retry` returns `confirmation_required`. After a
 failure the user may choose **Review item** and explicitly tap **Try on** again
-before the original confirmation expires. Editor outfits and LIVE invitations
-still expand to full screen by default.
+before the original confirmation expires. All three editor modes open floating
+previews. Only the separate LIVE flow keeps its full-screen default.
+
+## Meeting camera output
+
+Without a screen garment, Home presents the Agent’s clothing suggestion. On the
+user’s tap, signed Home can ask the app for a 15-second, single-use suggestion
+ticket. The ticket binds a single garment description and cannot start video.
+Lock, cancellation, expiration, missing setup or a changed draft prevent deferred
+generation. A subsequent **Try on** tap on the rendered garment starts a private
+preview. Supplying an approved screen crop skips garment generation entirely.
+
+Only **Apply to call** on a decoded private meeting preview can request output.
+A read-only check precedes camera release. The app waits for Camera2 closure
+before acquiring the system relay. `status.callOutput` distinguishes waiting
+for a call frame from an acknowledged return frame. This cannot prove that a
+remote attendee has received the frame. Stop, timeout, lock, loss of the client
+or a stream identity change ends the lease. Unconfirmed recovery is an error.
+
+The Pixel relay needs the protected control, source, lease and return directories
+under `/data/misc/taku-meeting-camera-relay` and the matching effect reader.
+An image with only the original `taku-camera-effect/cloud-relay` does not expose
+this channel. A client allowlist alone is insufficient. The app keeps the preview
+private on unsupported builds. No fallback writes the camera process’s private
+directory or changes its permissions.
+
+## LIVE and provider lifecycle
 
 The LIVE launch Intent does not carry prepared image data. A successful
 redemption can include an optional portrait reference URI. Its absence remains
@@ -59,7 +84,7 @@ in Try-On settings. Agents write it to `content://org.taku.tryon.api/credentials
 or remove it with `clearCredential` using `provider=matting`. Both surfaces use
 the same store and show its configured state as `mattingKeyConfigured` in the
 API. Lucy and matting keys accept up to 1,024 ASCII characters after trimming,
-and XMax accepts up to 4,096. The pipe limit is 4,098 bytes.
+and XMax and Vidu each accept up to 4,096. The pipe limit is 4,098 bytes.
 
 A valid result requires a decoded returned model frame. Retry is explicit.
 Stop, expiry, screen-off, and terminal failures release resources or hold the

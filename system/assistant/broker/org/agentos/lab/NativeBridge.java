@@ -369,6 +369,7 @@ final class NativeBridge {
   if(started)return;
   PhoneNativeTools.clearActionReceipts();
   LanPrinter.shared().removeLeftovers();
+  CameraTryOnRelay.initialize();
   WorkspaceExecutionRuntime.initialize();try{ShortcutEngineOnDevice.initialize();}catch(Exception unavailable){System.err.println("shortcut engine unavailable: "+unavailable.getMessage());}LocalServerSocket server=early!=null?early:new LocalServerSocket(SOCKET);early=null;started=true;
   try{AudioConfigBridge.start();}catch(Exception unavailable){System.err.println("audio config bridge unavailable");}
   // Root and system keep a thread per connection (session streams stay open). Shell and apps,
@@ -514,6 +515,9 @@ final class NativeBridge {
    case "sessionRemovals":answer=SessionRemovalRuntime.control(input);break;
    case "dedicatedScreensDebug":answer=dedicatedScreensDebug(uid,input);break;
    case "protocol":answer=protocol();break;
+   case "cameraTryOn":
+    if(!assistantPeer(uid,peerDomain(s)))throw new SecurityException("PERMISSION_DENIED");
+    answer=CameraTryOnRelay.control(input);break;
    case "pluginCatalogAdd":answer=PluginCreator.catalogAdd(java.nio.file.Paths.get(input.getString("path")));break;
    case "audio":answer=audio(input.optString("threadId"),input.optLong("after"));break;
    case "respond":answer=respond(input.getString("key"),input.getJSONObject("response"),input.optString("uiVoucher",""));break;

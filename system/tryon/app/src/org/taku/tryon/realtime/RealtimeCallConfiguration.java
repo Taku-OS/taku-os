@@ -9,7 +9,7 @@ import org.taku.tryon.data.XmaxKeyStore;
 
 /** Device-local selection. A running preview owns its own immutable snapshot. */
 public final class RealtimeCallConfiguration {
-    public enum Provider { LUCY, XMAX }
+    public enum Provider { LUCY, XMAX, VIDU }
     public static final String GLOBAL = "global", CHINA = "china";
     private static final String PREFERENCES = "realtime-call-configuration";
     static final String COSPLAY_PREFERENCES = "cosplay-settings";
@@ -38,7 +38,8 @@ public final class RealtimeCallConfiguration {
         String selected = prefs.getString("cosplay_provider", "XMAX");
         String fallback = loadShopping(context).environment;
         String region = prefs.getString("cosplay_environment", fallback);
-        return new RealtimeCallConfiguration("LUCY".equals(selected) ? Provider.LUCY : Provider.XMAX,
+        return new RealtimeCallConfiguration("VIDU".equals(selected) ? Provider.VIDU :
+                "LUCY".equals(selected) ? Provider.LUCY : Provider.XMAX,
                 CHINA.equals(region) ? CHINA : GLOBAL);
     }
     public void saveShopping(Context context) throws IOException {
@@ -51,13 +52,29 @@ public final class RealtimeCallConfiguration {
                 .putString("cosplay_provider", provider.name()).putString("cosplay_environment", environment).commit())
             throw new IOException("Could not save the character model.");
     }
-    public String providerId() { return provider == Provider.LUCY ? "lucy" : "xmax"; }
+    public static RealtimeCallConfiguration loadMeeting(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+        return fromStored(prefs.getString("meeting_provider", "LUCY"), prefs.getString("meeting_environment", GLOBAL));
+    }
+    public void saveMeeting(Context context) throws IOException {
+        if (!context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
+                .putString("meeting_provider", provider.name()).putString("meeting_environment", environment).commit())
+            throw new IOException("Could not save the call model.");
+    }
+    public String providerId() { return provider.name().toLowerCase(java.util.Locale.ROOT); }
+    public String displayName() {
+        return switch (provider) { case LUCY -> "Lucy"; case XMAX -> "XMax"; case VIDU -> "Vidu"; };
+    }
     public String cosplayModelLabel() { return provider == Provider.LUCY ? "Lucy 2.6" : englishLabel(); }
     public boolean hasKey(Context context) {
-        return provider == Provider.LUCY ? new FalKeyStore(context).hasKey() : new XmaxKeyStore(context).hasKey();
+        return switch (provider) {
+            case LUCY -> new FalKeyStore(context).hasKey();
+            case XMAX -> new XmaxKeyStore(context).hasKey();
+            case VIDU -> new org.taku.tryon.data.ViduKeyStore(context).hasKey();
+        };
     }
-    public String label() { return provider == Provider.LUCY ? "fal · Lucy" : "XMax · " + (CHINA.equals(environment) ? "中国区" : "全球区"); }
-    public String englishLabel() { return provider == Provider.LUCY ? "Lucy" : "XMax · " + (CHINA.equals(environment) ? "China" : "Global"); }
-    public String missingKeyMessage() { return "请先在连接设置中保存你的 " + (provider == Provider.LUCY ? "fal" : "XMax") + " Key。"; }
-    public String missingShoppingKeyMessage() { return "Save your " + (provider == Provider.LUCY ? "fal" : "XMax") + " Key in Try-on model settings, then confirm try-on again."; }
+    public String label() { return englishLabel(); }
+    public String englishLabel() { return displayName() + (provider == Provider.LUCY ? "" : " · " + (CHINA.equals(environment) ? "China" : "Global")); }
+    public String missingKeyMessage() { return missingShoppingKeyMessage(); }
+    public String missingShoppingKeyMessage() { return "Save your " + (provider == Provider.LUCY ? "fal" : displayName()) + " key in Try-On settings, then confirm again."; }
 }

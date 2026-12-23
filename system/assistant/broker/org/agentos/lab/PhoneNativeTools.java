@@ -13,7 +13,7 @@ final class PhoneNativeTools {
       .put("mode",string(16).put("enum",new JSONArray("[\"outfit\",\"character\",\"meeting\",\"choose\"]")))
       .put("target",string(16).put("enum",new JSONArray("[\"top\",\"suit\",\"jacket\",\"shirt\",\"sweatshirt\",\"cardigan\"]")))
       .put("screen",new JSONObject().put("type","boolean").put("description","Meeting with the current garment; defaults to false for meetings."))
-      .put("brief",string(360).put("description","Meeting styling preferences only, without attendee names or links.")), "mode"));
+      .put("brief",string(360).put("description","For a meeting without screen clothing, suggest one concrete outfit in the user’s language, reflecting their preferences. Omit names, links and meeting details.")), "mode"));
   tools.put(tool("payment_split","Exact USD-cent splits and untrusted payment signal summaries from supplied text. No app access, payment, request or transfer. See taku-venmo skill for fields.",PaymentSplitTool.schema(),"action"));
   // Comes back in the card's answer when the session's Apps were handed over meanwhile (DedicatedScreens.questionEnded).
   String returnTo=" returnTo: if you hold Apps, the page you are on and the details that identify it (e.g. \"Haidilao Wangfujing booking page, tomorrow, 2 people\"), so you can find it again if your Apps go to another thread while the user decides; else empty.";
