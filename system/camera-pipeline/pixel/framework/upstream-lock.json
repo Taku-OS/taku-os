@@ -1,7 +1,7 @@
 {
   "schema": "taku.pixel-camera-framework.upstream.v1",
   "repository": "https://github.com/LineageOS/android_frameworks_av",
-  "commit": "937eb9047ec2f88620f1f6a4d9e407f6c869d91a",
+  "commit": "a4cbc7eac824fcf845a8115d23b76807e94fa8d3",
   "patchSha256": "9940bcbfaa59660cfe1d2a1acdfdec9ba81890e8f1f6538a358c9e0f970140ef",
   "files": [
     {
@@ -42,7 +42,7 @@
   ],
   "binderApiReference": {
     "repository": "https://github.com/LineageOS/android_frameworks_native",
-    "commit": "46018f54b42489de960c62c3db9de131abce43ea",
+    "commit": "2366c0f273df2d37a667e96c1c267d3459bf4568",
     "headers": [
       {
         "path": "libs/binder/include/binder/Binder.h",

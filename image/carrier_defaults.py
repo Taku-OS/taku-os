@@ -10,7 +10,7 @@ import ssl
 import subprocess
 import zipfile
 
-UPSTREAM = '2d0e6fb0059b8c1cab748f6f04453c9955a14fe3'
+UPSTREAM = 'ba9e999ccc7b9d710ec8e887d201688e99521684'
 REPOSITORY = 'packages/services/Telephony'
 LOADER = 'src/com/android/phone/CarrierConfigLoader.java'
 HELPER = 'src/com/android/phone/TakuCarrierDefaults.java'

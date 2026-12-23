@@ -41,7 +41,7 @@ TARGETS = {
         "app/src/main/res/values/taku_brand.xml", "app/src/main/res/values-zh-rCN/taku_brand.xml",
         "schemas/org.lineageos.updater.data.source.local.UpdatesDatabase/5.json",
     }),
-    "packages/apps/Settings": ("b9b9d68135714d9a84741620e9386e1d43931139", {
+    "packages/apps/Settings": ("3e01adbaf64049d4a67ee492739eed8257da0565", {
         "res/values/taku_brand.xml",
         "src/com/android/settings/deviceinfo/firmwareversion/LineageVersionDetailPreference.kt",
         "src/com/android/settings/deviceinfo/firmwareversion/LineageVersionDetailPreferenceController.java",

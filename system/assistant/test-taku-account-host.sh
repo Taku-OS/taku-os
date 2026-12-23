@@ -28,8 +28,12 @@ CP="$JSON_JAR:$ANDROID_JAR"
   system/assistant/src/org/agentos/assistant/TakuAccountStore.java \
   system/assistant/src/org/agentos/assistant/TakuAccountClient.java \
   system/assistant/src/org/agentos/assistant/TakuAuthManager.java \
+  system/assistant/src/org/agentos/assistant/OpenAccessInput.java \
+  system/assistant/src/org/agentos/assistant/TakuAccountOpenAccess.java \
   system/assistant/tests/org/agentos/assistant/TakuAccountStoreTest.java \
   system/assistant/tests/org/agentos/assistant/TakuAuthManagerTest.java \
+  system/assistant/tests/org/agentos/assistant/TakuSignInSyncTest.java \
+  system/assistant/tests/matter-runtime/android/util/Log.java \
   system/assistant/broker/org/agentos/lab/AiPolicy.java \
   system/assistant/broker/org/agentos/lab/MagpieProviderSecrets.java \
   system/assistant/broker/org/agentos/lab/SystemAiSettings.java \
@@ -49,6 +53,7 @@ CP="$JSON_JAR:$ANDROID_JAR"
 for test in \
   org.agentos.assistant.TakuAccountStoreTest \
   org.agentos.assistant.TakuAuthManagerTest \
+  org.agentos.assistant.TakuSignInSyncTest \
   org.agentos.lab.TakuProxyRelayTest \
   org.agentos.lab.MagpieWorkerRelayTest; do
   "$JDK/bin/java" --add-modules jdk.httpserver -cp "$OUTPUT/classes:$CP" "$test"
