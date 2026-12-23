@@ -17,7 +17,7 @@ export function failureOf(code: string | null | undefined): DictationFailure {
 
 /** The toast for each failure; a missing fal key opens its own prompt instead. */
 export const dictationFailureText: Record<Exclude<DictationFailure, 'falKeyMissing'>, ChatTextKey> = {
-  disabled: 'voiceDisabled', micPermission: 'liveErrPermission', busy: 'voiceBusy', unavailable: 'voiceUnavailable',
+  disabled: 'voiceDisabled', micPermission: 'dictationMicPermission', busy: 'voiceBusy', unavailable: 'voiceUnavailable',
   draftChanged: 'dictationDraftChanged', draftFull: 'dictationDraftFull',
 };
 
