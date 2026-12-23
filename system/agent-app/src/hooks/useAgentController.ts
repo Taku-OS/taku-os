@@ -1504,8 +1504,8 @@ export function useAgentController() {
    * Opens the thread the Live call on this page got. A binding is automatic: only the route this chat
    * already follows can yield to it, and only while no newer call replaced its own ([isLatestCall]).
    * A running action keeps its page, so the binding waits for its end and then opens only if the page
-   * and the route are still those it arrived at. The draft that action left on the page goes along; one
-   * the thread cannot take keeps the page open.
+   * and the route are still those it arrived at. What is on the page unsent goes along; a draft the
+   * thread cannot take keeps the page open.
    */
   const followLiveThread = useCallback((id: string, isLatestCall: () => boolean) => {
     const source = selectedRef.current;
@@ -1518,7 +1518,6 @@ export function useAgentController() {
       void select(id).catch(e => { if (selectedRef.current === id) setError(messageRef.current(e)); });
     };
     const follow = () => { if (isExpected() && nameConversation(id, route)) open(); };
-    if (!actionRunning.current) { follow(); return; }
     pendingLiveThread.current = async () => {
       if (!isExpected()) return;
       if (!draftReady.current) { follow(); return; }
@@ -1534,11 +1533,15 @@ export function useAgentController() {
       // Attempts that never got a thread stay behind with the page they failed on.
       updateOptimistic(requests => requests.filter(request => request.threadId !== source));
       if (!isNavigationCurrent(nav)) return;
+      // A newer call took the page over during the move: it stays for that call, without the draft that left it.
+      if (!isLatestCall()) { await select(source, true); return; }
       // The page is empty now, so it is left even when a newer route is about to be announced.
       nameConversation(id, route);
       open();
     };
-  }, [composer, isNavigationCurrent, moveDraft, nameConversation, openConversationId, select, settleProvisionalPrimary, updateOptimistic]);
+    // On an idle page the move is an action of its own, so nothing is edited or sent during it.
+    if (!actionRunning.current) void run(async () => {});
+  }, [composer, isNavigationCurrent, moveDraft, nameConversation, openConversationId, run, select, settleProvisionalPrimary, updateOptimistic]);
 
   /** The New task page. Nothing is created for it until its first message ([create]). */
   const openNewTask = useCallback(() => openChosen(() => NEW_TASK), [openChosen]);

@@ -2545,6 +2545,50 @@ for (const outcome of ['cancel', 'choose']) {
     assert.deepEqual(host.result.attachments, outcome === 'choose' ? [photo('photo-1')] : [], 'the photo stays on its page');
     host.result.onLiveThread('thread-of-b', () => latest === 'call-b'); await flush(host);
     assert.equal(host.result.draftSessionId, 'thread-of-b', 'the page is the newer call\'s');
+    const attached = outcome === 'choose' ? ['photo-1'] : [];
+    assert.deepEqual([host.result.attachments, host.result.busy, host.result.error], [attached.map(photo), false, ''], 'the photo goes along');
+    await send(host, 'What is this?');
+    assert.deepEqual(runtime.calls.map(call => [call.threadId, call.attachmentIds]), [['thread-of-b', attached]]);
+  });
+}
+
+for (const bound of ['during', 'after']) {
+  test(`a call that takes the page over while the draft moves into the earlier call's conversation wins, bound ${bound} the move`, async t => {
+    let latest = 'call-a';
+    const {host, choose} = await bindBehindPicker(t, {isLatestCall: () => latest === 'call-a'});
+    const moving = deferred(), gateway = runtime.callAgent;
+    runtime.callAgent = async (action, params) => {
+      const result = await gateway(action, params);
+      if (action === 'composer/move') await moving.promise;
+      return result;
+    };
+    const bindNewer = async () => { host.result.onLiveThread('thread-of-b', () => latest === 'call-b'); await flush(host); };
+    const chosen = choose(); await flush(host);
+    assert.deepEqual(runtime.drafts.get('live-thread')?.attachments, [photo('photo-1')], 'the move reached the gateway');
+    latest = 'call-b';
+    if (bound === 'during') await bindNewer();
+    moving.resolve(); await chosen;
+    if (bound === 'after') {
+      assert.deepEqual([host.result.draftSessionId, runtime.threadId, host.result.attachments, host.result.draftReady], [NEW_TASK, '', [], true]);
+      await bindNewer();
+    }
+    assert.deepEqual([host.result.draftSessionId, runtime.threadId, host.result.error], ['thread-of-b', 'thread-of-b', '']);
+    await send(host, 'What is this?');
+    assert.deepEqual(runtime.calls.map(call => call.threadId), ['thread-of-b']);
+    assert.deepEqual(runtime.drafts.get('live-thread').attachments, [photo('photo-1')], 'the photo is kept where it went');
+  });
+}
+
+for (const occupied of [false, true]) {
+  test(`a draft on an idle New task page ${occupied ? 'stays there when the call\'s conversation already has one' : 'goes into the call\'s conversation'}`, async t => {
+    newTaskGateway(t);
+    const host = mount(); await flush(host);
+    await newTask(host);
+    await type(host, 'Book a table');
+    if (occupied) runtime.drafts.set('live-thread', {threadId: 'live-thread', revision: 'live-1', text: 'Written there', attachments: []});
+    host.result.onLiveThread('live-thread', latestCall); await flush(host);
+    assert.deepEqual([host.result.draftSessionId, host.result.draft, host.result.busy], [occupied ? NEW_TASK : 'live-thread', 'Book a table', false]);
+    assert.equal(/already has content/.test(host.result.error), occupied);
   });
 }
 
