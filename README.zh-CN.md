@@ -239,6 +239,31 @@ flowchart TD
 - [贡献指南](CONTRIBUTING.md)（英文）— 提交 Pull Request 前请先阅读工作流与测试要求。
 - [新手任务](docs/contributing-first-tasks.md)（英文）— 浏览适合首次参与的边界明确任务。
 
+<a id="bounties"></a>
+
+### 赏金任务
+
+我们为部分能够拓展 Taku OS 能力的贡献提供奖励，例如设备与应用兼容性测试、应用接入和创意类功能。如果涉及核心功能，请先发邮件至 [emily@taku.ai](mailto:emily@taku.ai) 与我们的团队成员联系，进一步讨论。
+
+只有带 [`bounty-open`](https://github.com/Taku-OS/taku-os/issues?q=is%3Aissue%20is%3Aopen%20label%3Abounty-open) 标签的 Issue 接受方案。`bounty-assigned` 表示已经确认了贡献者。
+
+1. **提交方案**：在 Issue 下留言，并说明以下内容。只报价的留言不予考虑。
+   - **范围**：你会完成 Issue 中的哪一部分，哪些不包含在内。
+   - **技术方案**：会用到哪些 API、权限或应用操作流程，以及已知的限制。
+   - **用户控制**：哪些步骤需要用户确认或接手。
+   - **测试**：使用的真机或模拟器、测试用例，以及会提供哪些验证材料。
+   - **时间**：预计什么时候交付。
+
+   如果是纯测试任务，无需提供实现方案，请说明你的设备、Taku OS 版本和测试计划。
+2. **等待筛选**：维护者会查看各个方案，并在 Issue 中回复选中的贡献者。技术问题可以在 [Discord](https://discord.gg/NYK47Ngucm) 上讨论。
+3. **确认条件**：被选中后，请发邮件至 [emily@taku.ai](mailto:emily@taku.ai)，并附上 Issue 链接和你的 GitHub 用户名。我们会通过邮件与你私下约定任务范围、验收标准、时间、奖励和支付安排。
+4. **开始工作**：等我们通过邮件确认第 3 步的条件后再动手。在 Issue 中被选中不代表可以开始。留言、提交方案或未经约定的 Pull Request 都不代表已认领任务，也不保证获得奖励。
+5. **提交成果**：将 Pull Request、测试报告或其他约定的成果关联到原 Issue。维护者验收通过后，我们会按约定发放奖励。
+
+可以使用 AI 协助开发，但提交者需要对提交的全部内容负责并自行确认，且必须通过要求的测试。详见 [AI 辅助贡献](CONTRIBUTING.md#ai-assisted-contributions)（英文）。
+
+各 Issue 可能另有具体要求。赏金任务之外的贡献同样欢迎，请参阅[贡献指南](CONTRIBUTING.md)（英文）。
+
 ---
 
 ## 社区与支持
