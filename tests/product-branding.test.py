@@ -230,177 +230,137 @@ class ProductBranding(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Symlink/escape"):
             PATCH.apply(self.root, self.root / "another-results")
 
-    def legacy_source(self):
-        base = ROOT / 'image/updater/download-integrity.patch'
-        legacy, record, old_patch = PATCH.legacy_contract()
-        for repository, patch in (('packages/apps/Updater', base),
-                                  ('packages/apps/Updater', old_patch),
-                                  ('packages/apps/Settings', ROOT / 'image/branding/settings.patch')):
-            subprocess.run(['git', '-C', str(self.root / repository), 'apply', '--no-index',
-                            '--whitespace=error', str(patch)], check=True)
-        for entry in legacy['repositories']:
-            self.assertTrue(PATCH.inspect_repository(self.root, entry)[1])
+    PREDECESSORS = (
+        ("v3", PATCH.legacy_contract),
+        ("v4", PATCH.previous_contract),
+        ("v5", PATCH.previous_v5_contract),
+        ("v6", PATCH.previous_v6_contract),
+        ("v7", PATCH.previous_v7_contract),
+        ("v8", PATCH.previous_v8_contract),
+        ("v9", PATCH.previous_v9_contract),
+        ("v10", PATCH.previous_v10_contract),
+        ("v11", PATCH.previous_v11_contract),
+    )
 
-    @unittest.skip("Legacy updater-v3..v11 patches target 6d50e0bf1b; updater-v12 is rebased onto c5f34c1ff8")
-    def test_known_cached_v3_layer_migrates_to_v4_and_keeps_unrelated_inputs(self):
-        self.legacy_source()
-        sentinel = self.root / 'packages/apps/Updater/unrelated-user-change.txt'
-        sentinel.write_text('preserve unrelated source')
-        results = self.root / 'migrated-results'
-        proof = PATCH.apply(self.root, results)
-        migration = json.loads((results / 'product-branding-migration.json').read_text())
-        self.assertEqual(migration['previousManifestSha256'], PATCH.LEGACY_MANIFEST_SHA256)
-        self.assertTrue(migration['sourceOnly'])
-        self.assertFalse(migration['physicalDeviceVerified'])
-        self.assertEqual(sentinel.read_text(), 'preserve unrelated source')
-        self.assertEqual(proof, PATCH.apply(self.root, results))
-        self.assertEqual(migration, json.loads((results / 'product-branding-migration.json').read_text()))
+    def snapshot_tree(self, root):
+        return {
+            p.relative_to(root): p.read_bytes()
+            for p in root.rglob("*")
+            if p.is_file()
+        }
 
-    @unittest.skip("Legacy updater-v3..v11 patches target 6d50e0bf1b; updater-v12 is rebased onto c5f34c1ff8")
-    def test_exact_cached_v4_migrates_without_resetting_other_sources(self):
-        PATCH.BASE['apply'](self.root, self.root / 'download')
-        previous, _, _ = PATCH.previous_contract()
-        for record in previous['repositories']:
-            subprocess.run(['git', '-C', str(self.root / record['repository']), 'apply', '--no-index',
-                            str(ROOT / 'image/branding' / record['patch'])], check=True)
-        sentinel = self.root / 'packages/apps/Updater/keep-cache.txt'
-        sentinel.write_text('retain compiler and unrelated sources')
-        proof = PATCH.apply(self.root, self.root / 'from-v4')
-        self.assertEqual(proof['productBranding']['productVersion'], CURRENT['productVersion'])
-        migration = json.loads((self.root / 'from-v4/product-branding-migration.json').read_text())
-        self.assertEqual(migration['previousManifestSha256'], PATCH.PREVIOUS_MANIFEST_SHA256)
-        self.assertEqual(sentinel.read_text(), 'retain compiler and unrelated sources')
-        self.assertEqual(PATCH.apply(self.root, self.root / 'from-v4'), proof)
+    def build_legacy_source(self, root, contract_fn, include_new_fetcher=False):
+        updater_dir = root / "packages/apps/Updater"
+        settings_dir = root / "packages/apps/Settings"
+        shutil.copytree(ROOT / "tests/fixtures/lineage-updater", updater_dir)
+        shutil.copytree(ROOT / "tests/fixtures/taku-settings-branding", settings_dir)
+        legacy_fixtures = ROOT / "tests/fixtures/lineage-updater-legacy"
+        overlay = [
+            "app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt",
+        ]
+        if not include_new_fetcher:
+            overlay.append("app/src/main/java/org/lineageos/updater/download/SingleRangeHttpFetcher.kt")
+        for rel in overlay:
+            shutil.copy2(legacy_fixtures / rel, updater_dir / rel)
+        base = ROOT / "image/updater/download-integrity.patch"
+        legacy, _, old_patch = contract_fn()
+        for repository, patch in (
+            (updater_dir, base),
+            (updater_dir, old_patch),
+            (settings_dir, ROOT / "image/branding/settings.patch"),
+        ):
+            subprocess.run(
+                ["git", "-C", str(repository), "apply", "--no-index", "--whitespace=error", str(patch)],
+                check=True,
+            )
+        revisions = {
+            entry["repository"]: entry["upstreamCommit"]
+            for entry in legacy["repositories"]
+        }
 
-    @unittest.skip("Legacy updater-v3..v11 patches target 6d50e0bf1b; updater-v12 is rebased onto c5f34c1ff8")
-    def test_exact_cached_v5_migrates_and_unknown_edits_are_preserved(self):
-        PATCH.BASE['apply'](self.root, self.root / 'download')
-        previous, _, _ = PATCH.previous_v5_contract()
-        for record in previous['repositories']:
-            subprocess.run(['git', '-C', str(self.root / record['repository']), 'apply', '--no-index',
-                            str(ROOT / 'image/branding' / record['patch'])], check=True)
-        target = self.root / 'packages/apps/Updater/app/src/main/java/org/lineageos/updater/TakuBrand.kt'
-        original = target.read_bytes()
-        target.write_bytes(original + b'\n// preserve unexpected source\n')
-        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
-        with self.assertRaisesRegex(ValueError, 'source drift'):
-            PATCH.apply(self.root, self.root / 'refused-v5')
-        self.assertEqual(before, {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()})
-        target.write_bytes(original)
-        proof = PATCH.apply(self.root, self.root / 'from-v5')
-        self.assertEqual(proof['productBranding']['productVersion'], CURRENT['productVersion'])
-        migration = json.loads((self.root / 'from-v5/product-branding-migration.json').read_text())
-        self.assertEqual(migration['previousManifestSha256'], PATCH.PREVIOUS_V5_MANIFEST_SHA256)
-        self.assertEqual(PATCH.apply(self.root, self.root / 'from-v5'), proof)
+        def legacy_head(command, **kwargs):
+            self.assertEqual(command[:2], ["git", "-C"])
+            return revisions[str(pathlib.Path(command[2]).relative_to(root))] + "\n"
 
-    @unittest.skip("Legacy updater-v3..v11 patches target 6d50e0bf1b; updater-v12 is rebased onto c5f34c1ff8")
-    def test_cached_v6_migration_retains_predecessor_and_unrelated_files(self):
-        PATCH.BASE['apply'](self.root, self.root / 'download')
-        previous, _, _ = PATCH.previous_v6_contract()
-        frozen = (ROOT / 'image/branding/previous-v6-manifest.json').read_bytes()
-        for record in previous['repositories']:
-            subprocess.run(['git', '-C', str(self.root / record['repository']), 'apply', '--no-index',
-                            str(ROOT / 'image/branding' / record['patch'])], check=True)
-        sentinel = self.root / 'packages/apps/Updater/retain-user-source.txt'
-        sentinel.write_text('existing unrelated source')
-        proof = PATCH.apply(self.root, self.root / 'from-v6')
-        self.assertEqual(proof['productBranding']['productVersion'], CURRENT['productVersion'])
-        self.assertEqual(proof['productBranding']['updaterVersionCode'], CURRENT['updaterVersionCode'])
-        migration = json.loads((self.root / 'from-v6/product-branding-migration.json').read_text())
-        self.assertEqual(migration['previousManifestSha256'], PATCH.PREVIOUS_V6_MANIFEST_SHA256)
-        self.assertEqual(sentinel.read_text(), 'existing unrelated source')
-        self.assertEqual((ROOT / 'image/branding/previous-v6-manifest.json').read_bytes(), frozen)
-        self.assertEqual(PATCH.apply(self.root, self.root / 'from-v6'), proof)
+        with mock.patch.object(PATCH.subprocess, "check_output", side_effect=legacy_head):
+            for entry in legacy["repositories"]:
+                self.assertTrue(PATCH.inspect_repository(root, entry)[1])
+        return legacy
 
-    @unittest.skip("Legacy updater-v3..v11 patches target 6d50e0bf1b; updater-v12 is rebased onto c5f34c1ff8")
-    def test_cached_v7_migration_retains_predecessor_and_unrelated_files(self):
-        PATCH.BASE['apply'](self.root, self.root / 'download')
-        previous, _, _ = PATCH.previous_v7_contract()
-        frozen = (ROOT / 'image/branding/previous-v7-manifest.json').read_bytes()
-        for record in previous['repositories']:
-            subprocess.run(['git', '-C', str(self.root / record['repository']), 'apply', '--no-index',
-                            str(ROOT / 'image/branding' / record['patch'])], check=True)
-        sentinel = self.root / 'packages/apps/Updater/retain-user-source.txt'
-        sentinel.write_text('existing unrelated source')
-        proof = PATCH.apply(self.root, self.root / 'from-v7')
-        self.assertEqual(proof['productBranding']['productVersion'], CURRENT['productVersion'])
-        self.assertEqual(proof['productBranding']['updaterVersionCode'], CURRENT['updaterVersionCode'])
-        migration = json.loads((self.root / 'from-v7/product-branding-migration.json').read_text())
-        self.assertEqual(migration['previousManifestSha256'], PATCH.PREVIOUS_V7_MANIFEST_SHA256)
-        self.assertEqual(sentinel.read_text(), 'existing unrelated source')
-        self.assertEqual((ROOT / 'image/branding/previous-v7-manifest.json').read_bytes(), frozen)
-        self.assertEqual(PATCH.apply(self.root, self.root / 'from-v7'), proof)
+    def test_stale_cached_predecessor_layers_are_rejected_without_modification(self):
+        for label, contract_fn in self.PREDECESSORS:
+            for local_edit in (False, True):
+                with self.subTest(layer=label, local_edit=local_edit), tempfile.TemporaryDirectory() as directory:
+                    root = pathlib.Path(directory).resolve()
+                    self.build_legacy_source(root, contract_fn, include_new_fetcher=False)
+                    sentinel = root / "packages/apps/Updater/unrelated-user-change.txt"
+                    sentinel.write_text("preserve unrelated source")
+                    if local_edit:
+                        target = root / "packages/apps/Updater/app/src/main/java/org/lineageos/updater/TakuBrand.kt"
+                        target.write_bytes(target.read_bytes() + b"\n// unknown local change\n")
 
-    @unittest.skip("Legacy updater-v3..v11 patches target 6d50e0bf1b; updater-v12 is rebased onto c5f34c1ff8")
-    def test_cached_v8_migration_retains_predecessor_and_unrelated_files(self):
-        PATCH.BASE['apply'](self.root, self.root / 'download')
-        previous, _, _ = PATCH.previous_v8_contract()
-        frozen = (ROOT / 'image/branding/previous-v8-manifest.json').read_bytes()
-        for record in previous['repositories']:
-            subprocess.run(['git', '-C', str(self.root / record['repository']), 'apply', '--no-index',
-                            str(ROOT / 'image/branding' / record['patch'])], check=True)
-        sentinel = self.root / 'packages/apps/Updater/retain-user-source.txt'
-        sentinel.write_text('existing unrelated source')
-        proof = PATCH.apply(self.root, self.root / 'from-v8')
-        self.assertEqual(proof['productBranding']['productVersion'], CURRENT['productVersion'])
-        self.assertEqual(proof['productBranding']['updaterVersionCode'], CURRENT['updaterVersionCode'])
-        migration = json.loads((self.root / 'from-v8/product-branding-migration.json').read_text())
-        self.assertEqual(migration['previousManifestSha256'], PATCH.PREVIOUS_V8_MANIFEST_SHA256)
-        self.assertEqual(sentinel.read_text(), 'existing unrelated source')
-        self.assertEqual((ROOT / 'image/branding/previous-v8-manifest.json').read_bytes(), frozen)
-        self.assertEqual(PATCH.apply(self.root, self.root / 'from-v8'), proof)
+                    def current_head(command, **kwargs):
+                        self.assertEqual(command[:2], ["git", "-C"])
+                        return PATCH.TARGETS[str(pathlib.Path(command[2]).relative_to(root))][0] + "\n"
 
-    @unittest.skip("Legacy updater-v3..v11 patches target 6d50e0bf1b; updater-v12 is rebased onto c5f34c1ff8")
-    def test_cached_v10_migrates_to_current_branding(self):
-        PATCH.BASE['apply'](self.root, self.root / 'download')
-        previous, _, _ = PATCH.previous_v10_contract()
-        for record in previous['repositories']:
-            subprocess.run(['git', '-C', str(self.root / record['repository']), 'apply', '--no-index',
-                            str(ROOT / 'image/branding' / record['patch'])], check=True)
-        results = self.root / 'from-v10'
-        proof = PATCH.apply(self.root, results)
-        self.assertEqual(proof['productBranding'], CURRENT)
-        migration = json.loads((results / 'product-branding-migration.json').read_text())
-        self.assertEqual(migration['previousManifestSha256'], PATCH.PREVIOUS_V10_MANIFEST_SHA256)
-        self.assertEqual(PATCH.apply(self.root, results), proof)
+                    results = root / "refused-results"
+                    before = self.snapshot_tree(root)
+                    with mock.patch.object(PATCH.subprocess, "check_output", side_effect=current_head):
+                        with self.assertRaisesRegex(ValueError, "download-integrity layer changed"):
+                            PATCH.apply(root, results)
+                    self.assertEqual(before, self.snapshot_tree(root))
+                    self.assertFalse(results.exists())
 
-    @unittest.skip("Legacy updater-v3..v11 patches target 6d50e0bf1b; updater-v12 is rebased onto c5f34c1ff8")
-    def test_cached_v11_migrates_to_current_branding(self):
-        PATCH.BASE['apply'](self.root, self.root / 'download')
-        previous, _, _ = PATCH.previous_v11_contract()
-        for record in previous['repositories']:
-            subprocess.run(['git', '-C', str(self.root / record['repository']), 'apply', '--no-index',
-                            str(ROOT / 'image/branding' / record['patch'])], check=True)
-        results = self.root / 'from-v11'
-        proof = PATCH.apply(self.root, results)
-        self.assertEqual(proof['productBranding'], CURRENT)
-        migration = json.loads((results / 'product-branding-migration.json').read_text())
-        self.assertEqual(migration['previousManifestSha256'], PATCH.PREVIOUS_V11_MANIFEST_SHA256)
-        self.assertEqual(PATCH.apply(self.root, results), proof)
+    def test_mixed_new_download_with_cached_branding_layer_is_rejected_without_modification(self):
+        for label, contract_fn in self.PREDECESSORS:
+            for local_edit in (False, True):
+                with self.subTest(layer=label, local_edit=local_edit), tempfile.TemporaryDirectory() as directory:
+                    root = pathlib.Path(directory).resolve()
+                    self.build_legacy_source(root, contract_fn, include_new_fetcher=True)
+                    sentinel = root / "packages/apps/Updater/unrelated-user-change.txt"
+                    sentinel.write_text("preserve unrelated source")
+                    if local_edit:
+                        target = root / "packages/apps/Updater/app/src/main/java/org/lineageos/updater/TakuBrand.kt"
+                        target.write_bytes(target.read_bytes() + b"\n// unknown local change\n")
 
-    @unittest.skip("Legacy updater-v3..v11 patches target 6d50e0bf1b; updater-v12 is rebased onto c5f34c1ff8")
-    def test_unknown_cached_v3_edit_is_rejected_before_any_source_is_changed(self):
-        self.legacy_source()
-        target = self.root / 'packages/apps/Updater/app/src/main/java/org/lineageos/updater/TakuBrand.kt'
-        target.write_text(target.read_text() + '\n// unknown local change\n')
-        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
-        with self.assertRaisesRegex(ValueError, 'source drift'):
-            PATCH.apply(self.root, self.root / 'refused-results')
-        after = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
-        self.assertEqual(before, after)
+                    def current_head(command, **kwargs):
+                        self.assertEqual(command[:2], ["git", "-C"])
+                        return PATCH.TARGETS[str(pathlib.Path(command[2]).relative_to(root))][0] + "\n"
+
+                    results = root / "refused-results"
+                    before = self.snapshot_tree(root)
+                    with mock.patch.object(PATCH.subprocess, "check_output", side_effect=current_head):
+                        with self.assertRaisesRegex(ValueError, "Branding source HEAD differs"):
+                            PATCH.apply(root, results)
+                    self.assertEqual(before, self.snapshot_tree(root))
+                    self.assertFalse(results.exists())
+
+    def test_unknown_cached_branding_edit_is_rejected_by_predecessor_inspection(self):
+        for label, contract_fn in (("v3", PATCH.legacy_contract), ("v11", PATCH.previous_v11_contract)):
+            with self.subTest(layer=label), tempfile.TemporaryDirectory() as directory:
+                root = pathlib.Path(directory).resolve()
+                legacy = self.build_legacy_source(root, contract_fn, include_new_fetcher=False)
+                sentinel = root / "packages/apps/Updater/unrelated-user-change.txt"
+                sentinel.write_text("preserve unrelated source")
+                target = root / "packages/apps/Updater/app/src/main/java/org/lineageos/updater/TakuBrand.kt"
+                target.write_bytes(target.read_bytes() + b"\n// unknown local change\n")
+                revisions = {
+                    entry["repository"]: entry["upstreamCommit"]
+                    for entry in legacy["repositories"]
+                }
+
+                def legacy_head(command, **kwargs):
+                    self.assertEqual(command[:2], ["git", "-C"])
+                    return revisions[str(pathlib.Path(command[2]).relative_to(root))] + "\n"
+
+                before = self.snapshot_tree(root)
+                with mock.patch.object(PATCH.subprocess, "check_output", side_effect=legacy_head):
+                    with self.assertRaisesRegex(ValueError, "source drift"):
+                        PATCH.inspect_repository(root, legacy["repositories"][0])
+                self.assertEqual(before, self.snapshot_tree(root))
 
     def test_legacy_predecessor_contracts_remain_pinned_and_old_head_is_refused(self):
-        for fn in (
-            PATCH.legacy_contract,
-            PATCH.previous_contract,
-            PATCH.previous_v5_contract,
-            PATCH.previous_v6_contract,
-            PATCH.previous_v7_contract,
-            PATCH.previous_v8_contract,
-            PATCH.previous_v9_contract,
-            PATCH.previous_v10_contract,
-            PATCH.previous_v11_contract,
-        ):
+        for _, fn in self.PREDECESSORS:
             manifest, updater, patch_path = fn()
             self.assertEqual(PATCH.digest(patch_path), updater["patchSha256"])
             self.assertEqual(updater["upstreamCommit"], manifest["repositories"][0]["upstreamCommit"])
