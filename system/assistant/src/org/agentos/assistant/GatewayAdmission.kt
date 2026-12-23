@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * What answers from memory and leaves the work to a thread of its own needs no room and has no lane.
  *
  * A call with no room is refused at once with BUSY before it does anything, so a client may simply
- * ask again. At most fourteen of the process's sixteen binder threads are
- * ever held: 2 + 2 waiting + 2 + 3 + 1 waiting + 4.
+ * ask again. The lanes hold at most fourteen of the process's sixteen binder threads:
+ * 2 + 2 waiting + 2 + 3 + 1 waiting + 4. Calls without a lane come on top of that, each for a moment.
  */
 internal class GatewayAdmission(limits: Map<Lane, Limit> = DEFAULT_LIMITS) {
     enum class Lane { LOCAL, RESOURCE, SOURCE, BROKER }

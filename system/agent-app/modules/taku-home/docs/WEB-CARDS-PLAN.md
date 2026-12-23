@@ -4,6 +4,12 @@
 
 **Decision for 23 December.** Aim for an opt-in, instrumented demonstration of two genuine sources on the existing Home, with the current hydration build immediately available. The sensor and rendering primitives work. A general, secure authoring and automation system is weeks of work. Do not put unreviewed generated script or an untested Assistant update on the owner's phone to meet the date.
 
+**Since 23 December, on `feat/plain-page`, this plan describes the older kind of card.** A new card is a plain page (`taku-page-1`): one
+model call writes ordinary HTML, CSS and one script, and the page reaches the phone through `taku.watch/read/open/ask/share`. It has no
+`needs`, `actions` or bindings of its own, no gate and no repair. Cards in the format below stay and are edited in it, and
+`feed/authors {"route":"parts"}` makes new ones. Sources, consent and the renderer are shared. See "How a web card is written" in
+[CONTRACT.md](../CONTRACT.md).
+
 ## 1 · Architecture on one page
 
 **One portable file.** A UTF-8 JSON document, with native HTML, CSS and an optional ES module as strings. No executable expressions in the manifest. Example of a complete card needing no script (abridged styling).
