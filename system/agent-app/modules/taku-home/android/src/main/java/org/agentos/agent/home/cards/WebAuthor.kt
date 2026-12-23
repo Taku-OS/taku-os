@@ -87,8 +87,9 @@ internal class WebAuthor(
             submitted()
           }
         }
-        catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
+          // Only a job that was stopped from outside ends without a word here. One that something in it gave up has failed.
+          if (error is CancellationException) ensureActive()
           val reason = plainly(error as? FeedException)
           failure = reason
           report(if ((error as? FeedException)?.code == "NO_CHANGE") "unchanged" else "failed",reason)
@@ -99,6 +100,9 @@ internal class WebAuthor(
       web.start(run,draft)
       // Whatever ends the job ends the run with it, so nothing can go on claiming that it works.
       job.invokeOnCompletion { cause ->
+        // Undone, taken away or replaced. The receipt of a request that replaced this one is not touched.
+        if (cause is CancellationException) web.progress(id,JSONObject(result.toString()).put("status","cancelled")
+          .put("reason",if (published == null) "已停止，没有写入卡片" else "已停止").put("revision",published ?: base))
         web.finish(run,failure)
         if (old == null && published == null && cause is CancellationException && web.run(id) == null) web.ended(id,null)
       }

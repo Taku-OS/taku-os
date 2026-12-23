@@ -915,6 +915,41 @@ class WebCardsTest {
     assertEquals("模型没有写出卡片，请重试",shown(id)!!.failure)
   }
 
+  /** What happened on the phone on 23 December at 12:14: "undo" while an edit was still being written. */
+  @Test fun aRequestThatIsStoppedSaysSoInItsReceipt() = runTest {
+    fun receipt(id: String) = feed(id).let { it.optJSONObject("request") ?: it }.getString("status")
+    val model = Streaming(listOf(counter))
+    val id = pageAuthor(model,backgroundScope).request("计数器",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val before = web.get(id)!!.getString("revision")
+    val never = CardModel { _,_ -> kotlinx.coroutines.awaitCancellation() }
+    val author = pageAuthor(never,backgroundScope)
+    author.request("改标题",id,null)
+    testScheduler.runCurrent()
+    assertEquals("accepted",receipt(id))
+    repo.webOperation("feed/undo",JSONObject().put("id",id),FeedOrigin.GUI)
+    testScheduler.runCurrent()
+    assertEquals("cancelled",receipt(id))
+    assertNull(web.run(id))
+    assertEquals(before,web.get(id)!!.getString("revision"))
+    // Another request in its place is what the receipt is about.
+    author.request("改标题",id,null)
+    testScheduler.runCurrent()
+    author.request("再改",id,null)
+    testScheduler.runCurrent()
+    assertEquals("accepted",receipt(id))
+    // A new card that is taken away before there is one.
+    val fresh = author.request("新的",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    repo.remove(fresh,FeedOrigin.GUI)
+    testScheduler.runCurrent()
+    assertEquals("cancelled",receipt(fresh))
+    // Something that gives up by itself was not stopped by anybody.
+    val gone = pageAuthor(CardModel { _,_ -> throw java.util.concurrent.CancellationException("gone") },backgroundScope).request("新的",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    assertEquals("failed",receipt(gone))
+  }
+
   @Test fun aReceiptOfAChangedPageDoesNotSpeakOfItsLooks() = runTest {
     val model = Streaming(listOf(counter))
     val author = pageAuthor(model,backgroundScope)
