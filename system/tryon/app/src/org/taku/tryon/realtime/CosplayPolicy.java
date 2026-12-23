@@ -5,22 +5,26 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.taku.cosplay.api.CosplayContract;
+import org.taku.tryon.contract.OutfitContract;
 
 /** Metadata for an actual assistant invocation, never a model-selected or inferred action. */
 public final class CosplayPolicy {
     static final String TARGET_CHARACTER = "character";
     static final String TARGET_OUTFIT_SELECTION = "outfit_selection";
+    static final String TARGET_SCREEN_OUTFIT = "screen_outfit";
     private static final Set<String> FIELDS = Set.of("schema", "jpeg", "capturedAtElapsedMs",
             "invokedAtElapsedMs", "command", "sourcePackage", "requestId");
+    static final Set<String> OUTFIT_FIELDS = Set.of("schema", "jpeg", "capturedAtElapsedMs",
+            "invokedAtElapsedMs", "confirmedAtElapsedMs", "command", "sourcePackage", "requestId");
     private static final Pattern REQUEST_ID = Pattern.compile("[a-f0-9]{32}");
     public record Request(byte[] jpeg, long capturedAtElapsedMs, long invokedAtElapsedMs,
-            String command, String sourcePackage, String requestId, String target) {
+            String command, String sourcePackage, String requestId, String target, long confirmedAtElapsedMs) {
         public Request {
             if (!validTarget(target)) throw invalid();
         }
         public Request(byte[] jpeg, long capturedAtElapsedMs, long invokedAtElapsedMs,
                 String command, String sourcePackage, String requestId) {
-            this(jpeg, capturedAtElapsedMs, invokedAtElapsedMs, command, sourcePackage, requestId, TARGET_CHARACTER);
+            this(jpeg, capturedAtElapsedMs, invokedAtElapsedMs, command, sourcePackage, requestId, TARGET_CHARACTER, -1);
         }
         @Override public String toString() { return "ValidatedCosplayRequest"; }
     }
@@ -43,8 +47,9 @@ public final class CosplayPolicy {
     /** Target is selected by the authenticated API method, never by input fields. */
     static Request validateForTarget(Map<String, Object> fields, long now, String target) {
         if (!validTarget(target)) throw invalid();
-        if (fields == null || !fields.keySet().equals(FIELDS)
-                || !CosplayContract.SCHEMA.equals(fields.get("schema"))) throw invalid();
+        boolean outfit = TARGET_SCREEN_OUTFIT.equals(target);
+        if (fields == null || !fields.keySet().equals(outfit ? OUTFIT_FIELDS : FIELDS)
+                || !(outfit ? OutfitContract.SCHEMA : CosplayContract.SCHEMA).equals(fields.get("schema"))) throw invalid();
         Object bytes = fields.get("jpeg");
         if (!(bytes instanceof byte[]) || ((byte[]) bytes).length < 4
                 || ((byte[]) bytes).length > CosplayContract.MAX_JPEG_BYTES) throw invalid();
@@ -55,20 +60,33 @@ public final class CosplayPolicy {
         Object captured = fields.get("capturedAtElapsedMs"), invoked = fields.get("invokedAtElapsedMs");
         if (!(captured instanceof Long) || !(invoked instanceof Long)) throw invalid();
         long capturedAt = (Long) captured, invokedAt = (Long) invoked;
-        if (now < 0 || invokedAt < 0 || capturedAt < invokedAt || capturedAt > now
-                || now - capturedAt >= CosplayContract.MAX_CAPTURE_AGE_MS
+        if (invokedAt < 0 || capturedAt < invokedAt || capturedAt > now) throw expired();
+        long confirmedAt = -1;
+        if (outfit) {
+            // Home holds the original capture for one input/turn. Only a real tap starts the crop lease.
+            if (!(fields.get("confirmedAtElapsedMs") instanceof Long confirmation)) throw invalid();
+            confirmedAt = confirmation;
+            if (capturedAt - invokedAt >= CosplayContract.MAX_INVOCATION_AGE_MS
+                    || confirmedAt < capturedAt || confirmedAt > now
+                    || now - confirmedAt >= OutfitContract.CONFIRMATION_TTL_MS) throw expired();
+        } else if (now - capturedAt >= CosplayContract.MAX_CAPTURE_AGE_MS
                 || now - invokedAt >= CosplayContract.MAX_INVOCATION_AGE_MS) throw expired();
         Object command = fields.get("command"), source = fields.get("sourcePackage"), id = fields.get("requestId");
         // The trusted assistant hands off a user-confirmed invocation. Raw speech never crosses this API.
-        if (!CosplayContract.COMMAND.equals(command)) throw invalid();
-        if (!("com.zhiliaoapp.musically".equals(source) || "com.ss.android.ugc.trill".equals(source)))
-            throw new IllegalArgumentException("Open the TikTok look you want to try, then ask again.");
+        if (outfit) {
+            if (!OutfitContract.COMMAND.equals(command) || !(source instanceof String)
+                    || !OutfitContract.allowedSource((String) source)) throw invalid();
+        } else {
+            if (!CosplayContract.COMMAND.equals(command)) throw invalid();
+            if (!("com.zhiliaoapp.musically".equals(source) || "com.ss.android.ugc.trill".equals(source)))
+                throw new IllegalArgumentException("Open the TikTok look you want to try, then ask again.");
+        }
         if (!(id instanceof String) || !REQUEST_ID.matcher((String) id).matches()) throw invalid();
-        return new Request(jpeg, capturedAt, invokedAt, (String) command, (String) source, (String) id, target);
+        return new Request(jpeg, capturedAt, invokedAt, (String) command, (String) source, (String) id, target, confirmedAt);
     }
 
     static boolean validTarget(String target) {
-        return TARGET_CHARACTER.equals(target) || TARGET_OUTFIT_SELECTION.equals(target);
+        return TARGET_CHARACTER.equals(target) || TARGET_OUTFIT_SELECTION.equals(target) || TARGET_SCREEN_OUTFIT.equals(target);
     }
 
     public static boolean imageDimensionsAllowed(int width, int height) {

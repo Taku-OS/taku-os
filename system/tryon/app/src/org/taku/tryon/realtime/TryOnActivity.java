@@ -37,6 +37,7 @@ import static org.taku.tryon.realtime.TryOnController.OUTFIT;
 
 /** The visible start boundary. Editing, authorizing and selecting a model never start a session. */
 public class TryOnActivity extends Activity {
+    static final String OUTFIT_SETTINGS = "org.taku.tryon.action.OUTFIT_SETTINGS";
     private static final int PICK = 31, CAMERA = 32, NOTIFICATIONS = 33;
     private static final String BILLING = "Uses your front camera. Cloud charges may apply.";
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -538,7 +539,15 @@ public class TryOnActivity extends Activity {
     private void handleAction(Intent intent) {
         pendingAction = false;
         if (intent == null) return;
-        if (this instanceof TryOnRetryActivity && "retry".equals(intent.getAction())) {
+        if (OUTFIT_SETTINGS.equals(intent.getAction())) {
+            scroll.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                jump(models);
+                // The saved editor draft might be a character. Never rewrite it to open Outfit settings.
+                RealtimeCallConfiguration outfit = TryOnController.configuration(this, OUTFIT);
+                if (!busy && !outfit.hasKey(this)) dialogs.key(outfit.providerId(), false);
+            });
+        } else if (this instanceof TryOnRetryActivity && "retry".equals(intent.getAction())) {
             result(TryOnController.retry(this));
         } else if (this instanceof TryOnRetryActivity && "expand".equals(intent.getAction())
                 && CallTryOnService.busy()) {

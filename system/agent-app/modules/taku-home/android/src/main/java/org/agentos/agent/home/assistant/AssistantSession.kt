@@ -2,6 +2,7 @@ package org.agentos.agent.home.assistant
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -261,6 +263,13 @@ class AssistantSession private constructor(private val context: Context, private
 
   init {
     watchVoice(); watchNetwork(); watchHandoff()
+    // Stream updates, delivery failures, cancellation and offline abandonment can all finish a turn.
+    scope.launch {
+      flow.collect { state ->
+        releaseUnusedScreen(state)
+        if (state.turn?.meetingLookUnavailable == true) checkScreenOutfitReadiness(state)
+      }
+    }
     // A very fast completed reply may arrive before its send receipt. Present only once
     // both the canonical candidate and the settled delivery are visible in the same state.
     androidx.core.content.ContextCompat.registerReceiver(context, object : android.content.BroadcastReceiver() {
@@ -312,6 +321,8 @@ class AssistantSession private constructor(private val context: Context, private
     scope.launch {
       while (isActive) {
         delay(500)
+        // Also expire an invocation whose capture never reached us.
+        releaseUnusedScreen(flow.value)
         // Screen-off can precede Activity.onStop; also cover a missed broadcast or a
         // keyguard transition before attempting any automatic microphone restart.
         live.refreshLock()
@@ -492,7 +503,7 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun interruptVoiceForScreenOff() {
     val hadCharacterInput = activeCharacterInvocation != null || flow.value.characterTryOn != null
-    clearCharacterInvocation()
+    clearCharacterInvocation("screen_off")
     ChatVoiceSession.interrupt()
     // A connected Live Talk session keeps listening with the screen off or locked; the Audio Engine
     // masks shared video until the phone is unlocked.
@@ -505,9 +516,12 @@ class AssistantSession private constructor(private val context: Context, private
 
   /** A hidden voice page releases capture; rotation and the Continuous handoff retain it. */
   fun onVoiceSurfaceStopped(gestureId: String, changingConfigurations: Boolean) {
-    if (!changingConfigurations && gesture.id == gestureId &&
-        (gesture.held || gesture.phase == VoiceGesture.Phase.Listening ||
-          gesture.phase == VoiceGesture.Phase.Continuous && !handoffActivityLaunched)) cancelVoice()
+    if (changingConfigurations || gesture.id != gestureId) return
+    // A voice gesture can have become text input. Stopping a submitted surface only
+    // releases its UI, even if the recognition gesture still says Listening.
+    onCharacterTextStopped(gestureId)
+    if (gesture.held || gesture.phase == VoiceGesture.Phase.Listening ||
+        gesture.phase == VoiceGesture.Phase.Continuous && !handoffActivityLaunched) closeEntry()
   }
 
   /** Automatic retries have no RPC caller to receive failures; never throw on the main loop. */
@@ -529,8 +543,13 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun publishGesture() = flow.update { it.copy(holdZone = gesture.zone) }
 
-  private class CharacterInvocation(val id: String) {
+  private class CharacterInvocation(
+    val id: String, val invocationId: String, val allowCharacter: Boolean, expiresAt: Long,
+  ) {
+    val turn = ScreenTryOnTurn(id, invocationId, expiresAt)
+    val trace = OutfitTrace()
     val capture = CompletableDeferred<Unit>()
+    var outfitReadiness: String? = null
   }
 
   private var activeCharacterInvocation: CharacterInvocation? = null
@@ -540,12 +559,13 @@ class AssistantSession private constructor(private val context: Context, private
 
   private val characterTryOn by lazy {
     CharacterTryOn(context, scope,
-      eligible = { id -> activeCharacterInvocation?.id == id },
+      eligible = { id -> activeCharacterInvocation?.id == id && assistScreenshotsEnabled() },
       unlocked = { !voiceDeviceUnavailable() },
       publish = { value ->
         flow.update { it.copy(characterTryOn = value, island = if (value != null) IslandMode.Hidden else it.island) }
       },
       handedOff = {
+        clearCharacterInvocation("handed_off")
         flow.update { it.copy(island = IslandMode.Hidden) }
         closeEntry()
       },
@@ -553,9 +573,13 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   /** The gesture owns the input immediately; its optional screenshot can follow on a worker. */
-  internal fun beginCharacterInvocation(id: String?, forSystemText: Boolean) {
-    clearCharacterInvocation()
-    activeCharacterInvocation = id?.let(::CharacterInvocation)
+  internal fun beginCharacterInvocation(
+    id: String?, forSystemText: Boolean, invocationId: String, allowCharacter: Boolean, invokedAt: Long,
+  ) {
+    clearCharacterInvocation("new_invocation")
+    activeCharacterInvocation = id?.let {
+      CharacterInvocation(it, invocationId, allowCharacter, CharacterTryOnPolicy.expiresAt(invokedAt, invokedAt))
+    }
     stagedCharacterTextInvocation = id.takeIf { forSystemText }
   }
 
@@ -565,8 +589,11 @@ class AssistantSession private constructor(private val context: Context, private
       jpeg?.fill(0)
       return
     }
-    if (source != null && jpeg != null) characterTryOn.offer(id, source, invoked, captured, jpeg)
-    else jpeg?.fill(0)
+    if (source != null && jpeg != null) characterTryOn.offer(id, source, invoked, captured, jpeg, invocation.trace)
+    else {
+      jpeg?.fill(0)
+      invocation.trace.event("rejected", if (source == null) "source_unavailable" else "capture_unavailable")
+    }
     invocation.capture.complete(Unit)
   }
 
@@ -583,7 +610,18 @@ class AssistantSession private constructor(private val context: Context, private
     if (characterTextInvocation != id) return
     clearCharacterTextInput()
     discardPendingCharacterInputRequest()
-    discardCharacterReference(id)
+    releaseUnusedScreen(flow.value, inputClosed = true)
+  }
+
+  private fun releaseUnusedScreen(s: AssistantState, inputClosed: Boolean = false) {
+    val screen = activeCharacterInvocation ?: return
+    if (!assistScreenshotsEnabled()) return clearCharacterInvocation("screenshots_disabled")
+    // The user can take longer to review the card than the Agent takes to finish its reply.
+    if (s.characterTryOn != null) return
+    val inputOpen = (s.entry == EntryMode.Text && characterTextInvocation == screen.id) ||
+      (s.entry == EntryMode.Voice && gesture.source == "system" && gesture.id == screen.id)
+    screen.turn.releaseReason(android.os.SystemClock.elapsedRealtime(), inputOpen, inputClosed, s.requestGeneration,
+      s.threadId, s.turn?.turnId, s.turn?.active, s.working, s.task)?.let(::clearCharacterInvocation)
   }
 
   private fun clearCharacterTextInput() {
@@ -592,16 +630,16 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   internal fun discardCharacterReference(id: String) {
-    if (activeCharacterInvocation?.id == id) clearCharacterInvocation()
+    if (activeCharacterInvocation?.id == id) clearCharacterInvocation("discarded")
   }
 
-  private fun clearCharacterInvocation() {
+  internal fun clearCharacterInvocation(reason: String = "new_invocation") {
     pendingCharacterInputRequest = null
     clearCharacterTextInput()
     val previous = activeCharacterInvocation
     activeCharacterInvocation = null
     previous?.capture?.complete(Unit)
-    characterTryOn.clear()
+    characterTryOn.clear(reason)
   }
 
   private fun discardPendingCharacterInputRequest() {
@@ -610,8 +648,44 @@ class AssistantSession private constructor(private val context: Context, private
     discardCharacterReference(invocation)
   }
 
-  internal suspend fun requestCharacterTryOn(label: String?): CharacterTryOn.RequestResult {
-    val result = characterTryOn.request(label)
+  /** Only an actual tool call in the submitted invocation's live stream can claim its frame.
+   * The model never chooses a screenshot ID. A delayed call cannot follow a new invocation. */
+  internal suspend fun requestOutfitTool(target: OutfitTarget): CharacterTryOn.RequestResult {
+    fun missing() = CharacterTryOn.RequestResult.Unavailable("NO_FRESH_REFERENCE",
+      "Invoke Taku again from the clothing image. Do not retry this request.")
+    releaseUnusedScreen(flow.value)
+    val owner = activeCharacterInvocation
+    if (owner == null || !owner.turn.submitted) {
+      if (owner == null) Log.i("TakuOutfit", "event=claim_rejected reason=no_invocation")
+      else owner.trace.event("claim_rejected", "not_submitted")
+      return missing()
+    }
+    fun matching(s: AssistantState) = activeCharacterInvocation === owner && s.working &&
+      s.turn?.active == true && s.turn.steps.any { it.running && it.outfitTarget == target }
+    // The tool transport and the ordered session stream may arrive in either order.
+    withTimeoutOrNull(1_500L) {
+      owner.capture.await()
+      flow.first { matching(it) || activeCharacterInvocation !== owner || !it.working }
+    }
+    if (!matching(flow.value)) {
+      owner.trace.event("claim_rejected", "tool_mismatch")
+      return missing()
+    }
+    return requestTryOn(null, owner.invocationId, target)
+  }
+
+  internal suspend fun requestTryOn(
+    label: String?, outfitInvocation: String? = null, target: OutfitTarget = OutfitTarget.Top,
+  ): CharacterTryOn.RequestResult {
+    releaseUnusedScreen(flow.value)
+    val invocation = activeCharacterInvocation
+    if (invocation == null || !invocation.turn.visibleToAgent(flow.value.working) ||
+        (if (outfitInvocation != null) invocation.invocationId != outfitInvocation else !invocation.allowCharacter)) {
+      invocation?.trace?.event("claim_rejected", "invocation_mismatch")
+      return CharacterTryOn.RequestResult.Unavailable("NO_FRESH_REFERENCE", "Invoke Taku again from the image or video.")
+    }
+    val result = characterTryOn.request(label, outfit = outfitInvocation != null, target = target)
+    if (result is CharacterTryOn.RequestResult.Unavailable) invocation.trace.event("request_failed", result.code)
     if (result is CharacterTryOn.RequestResult.Confirming &&
         flow.value.characterTryOn?.takeIf { it.requestId == result.requestId }?.useSystemIsland == false) {
       runCatching {
@@ -623,10 +697,27 @@ class AssistantSession private constructor(private val context: Context, private
     return result
   }
 
+  internal suspend fun outfitImage(requestId: String) = characterTryOn.outfitImage(requestId)
+  internal fun outfitImageFailed(requestId: String) = characterTryOn.outfitImageFailed(requestId)
+  internal fun initializeOutfit(requestId: String, initial: OutfitSelection) =
+    characterTryOn.select(requestId, initial, initialize = true)
+
+  internal fun selectOutfit(requestId: String, crop: Rect) {
+    val card = flow.value.characterTryOn
+    if (card?.requestId != requestId || !card.outfit || card.phase != CharacterTryOnPhase.Confirming)
+      throw AssistantException("STALE_REQUEST", "No matching outfit confirmation")
+    val frame = card.selection ?: throw AssistantException("BUSY", "The image is still opening")
+    characterTryOn.select(requestId, frame.copy(left = crop.left, top = crop.top, right = crop.right,
+      bottom = crop.bottom, choice = OutfitChoice.Manual, candidates = emptyList()))
+  }
+
+  internal fun confirmOutfit(requestId: String, crop: Rect) = characterTryOn.confirm(requestId, crop)
+
   internal fun confirmCharacter(requestId: String) = characterTryOn.confirm(requestId)
 
   fun cancelCharacter(requestId: String) {
     characterTryOn.cancel(requestId)
+    clearCharacterInvocation("cancelled")
     closeEntry()
   }
 
@@ -1044,20 +1135,23 @@ class AssistantSession private constructor(private val context: Context, private
    */
   private fun adoptMainThread() {
     val current = editor
-    if (current.threadId.isNotEmpty() || flow.value.threadId != null || flow.value.sending) return
+    // A cold-start submit binds its invocation to this editor before it can take composerLock.
+    // Recheck after suspending so the background handoff cannot strand that send.
+    fun canAdopt() = editor === current && flow.value.threadId == null && !flow.value.sending
+    if (current.threadId.isNotEmpty() || !canAdopt()) return
     scope.launch {
       try {
         composerLock.withLock {
-          if (editor !== current || flow.value.threadId != null || flow.value.sending) return@withLock
+          if (!canAdopt()) return@withLock
           val main = withContext(worker) { HomeComposer.mainThread(gateway) }
-          if (main.isNullOrEmpty() || editor !== current || flow.value.threadId != null) return@withLock
+          if (main.isNullOrEmpty() || !canAdopt()) return@withLock
           val waiting = composer.read("")
-          if (waiting.attachments.isNotEmpty() || waiting.pending != null || current.edit != null || editor !== current) return@withLock
+          if (waiting.attachments.isNotEmpty() || waiting.pending != null || current.edit != null || !canAdopt()) return@withLock
           if (waiting.text.isNotBlank()) {
             composer.handoff(main, UUID.randomUUID().toString(), waiting.text)
             composer.write(waiting, "")
           }
-          if (editor !== current || flow.value.threadId != null) return@withLock
+          if (!canAdopt()) return@withLock
           replaceEditor(Editor(main))
           synchronized(streamLock) { adoptBaseline = true }
           flow.update { it.copy(threadId = main) }
@@ -1079,7 +1173,7 @@ class AssistantSession private constructor(private val context: Context, private
     SystemInvocation.end()
     discardPendingCharacterInputRequest()
     clearCharacterTextInput()
-    if (flow.value.characterTryOn == null && activeCharacterInvocation != null) clearCharacterInvocation()
+    releaseUnusedScreen(flow.value, inputClosed = true)
     releaseLiveHost()
     revokeVoice()
     flow.update { s ->
@@ -1112,6 +1206,9 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   suspend fun readDraftProjection() {
+    // A tool can read assistant/get before composer/submit has returned. Its send
+    // already owns the draft lock and publishes that draft on this same StateFlow.
+    if (flow.value.sending) return
     val current = editor
     composerLock.withLock {
       if (editor === current) acceptDraft(current, composer.read(current.threadId))
@@ -1254,11 +1351,13 @@ class AssistantSession private constructor(private val context: Context, private
 
   /** Explicit assistant dismissal; outside card taps are owned by SystemUI and never call this. */
   fun dismiss() {
-    SystemInvocation.end()
-    releaseLiveHost()
     org.agentos.agent.home.island.SystemIslandBridge.request(context, "collapse")
     val s = flow.value
-    if (s.working || s.needsUser) { revokeVoice(); flow.update { it.copy(island = IslandMode.Collapsed, entry = EntryMode.None, handoff = null, revealPending = false) }; return }
+    if (s.working || s.needsUser) {
+      closeEntry()
+      flow.update { it.copy(island = IslandMode.Collapsed, handoff = null, revealPending = false) }
+      return
+    }
     reset()
   }
 
@@ -1269,7 +1368,7 @@ class AssistantSession private constructor(private val context: Context, private
     SystemInvocation.end()
     // A Live Talk session that already runs on its own (island capsule) survives a reset of this card.
     releaseLiveHost()
-    clearCharacterInvocation()
+    clearCharacterInvocation("reset")
     liveLaunchJob?.cancel(); liveLaunchJob = null
     revokeVoice()
     replaceEditor(next)
@@ -1325,6 +1424,7 @@ class AssistantSession private constructor(private val context: Context, private
    * and its complete result is joined once to the draft as it is then. Never sends.
    */
   fun voiceToText() {
+    characterTextInvocation = gesture.id.takeIf { gesture.source == "system" && activeCharacterInvocation?.id == it }
     heldMenu = null
     gesture.end(false); publishGesture()
     val v = voice.state.value
@@ -1434,15 +1534,14 @@ class AssistantSession private constructor(private val context: Context, private
     } }
   }
 
-  private fun openTikTokInputConfirmation(text: String, mode: EntryMode, invocation: String?): Boolean {
+  private fun openCharacterConfirmation(text: String, mode: EntryMode, invocation: String?): Boolean {
     val current = flow.value
     if (invocation == null || current.entry != mode || current.voiceContinuous || current.working ||
         current.sending || current.needsUser || current.pollRetryOperation != null || openingConversation ||
         current.draftAttachmentNames.isNotEmpty() || pendingCharacterInputRequest != null ||
         (current.characterTryOn != null && current.characterTryOn.phase != CharacterTryOnPhase.Failed)) return false
     val characterInvocation = activeCharacterInvocation?.takeIf { it.id == invocation } ?: return false
-    if (!CharacterTryOnPolicy.isPointingCommand(text) ||
-        (characterInvocation.capture.isCompleted && characterTryOn.reference()?.id != invocation)) return false
+    if (!characterInvocation.allowCharacter || !CharacterTryOnPolicy.isPointingCommand(text)) return false
     val inputEditor = editor
     val submittedEdit = inputEditor.edit?.takeIf { it.text == text }
     if (composer.savedRequest(inputEditor.threadId) != null || inputEditor.saved?.pending != null) return false
@@ -1454,7 +1553,7 @@ class AssistantSession private constructor(private val context: Context, private
     fun submitNormally() {
       pendingCharacterInputRequest = null
       clearCharacterTextInput()
-      try { sendRequest(text, keepVoiceEntry = mode == EntryMode.Voice) }
+      try { sendRequest(text, keepVoiceEntry = mode == EntryMode.Voice, screenInput = invocation) }
       catch (failure: AssistantException) { recoverFailure(inputEditor, failure.code, text) }
     }
     scope.launch {
@@ -1466,7 +1565,7 @@ class AssistantSession private constructor(private val context: Context, private
       }
       val reference = characterTryOn.reference()
       if (reference == null ||
-          !CharacterTryOnPolicy.matchesTikTokCommand(text, reference.source, reference.id, invocation)) {
+          !CharacterTryOnPolicy.matchesCommand(text, reference.source, reference.id, invocation)) {
         submitNormally()
         return@launch
       }
@@ -1514,7 +1613,7 @@ class AssistantSession private constructor(private val context: Context, private
       }
       // This command has been consumed locally. Later composer sends cannot claim its screenshot.
       SystemInvocation.end()
-      val result = requestCharacterTryOn(null)
+      val result = requestTryOn(null)
       if (pendingCharacterInputRequest != invocation) return@launch
       pendingCharacterInputRequest = null
       closeEntry()
@@ -1557,8 +1656,7 @@ class AssistantSession private constructor(private val context: Context, private
           val systemHold = gesture.id.takeIf {
             gesture.source == "system" && gesture.phase == VoiceGesture.Phase.Listening && voice.state.value.target == VoiceTarget.Hold
           }
-          if (openTikTokInputConfirmation(effect.text, EntryMode.Voice, systemHold)) return
-          try { send(effect.text, keepVoiceEntry = true) }
+          try { submitInput(effect.text, EntryMode.Voice, systemHold) }
           catch (e: AssistantException) { recoverFailure(editor, e.code, effect.text) }
         } else {
           val text = effect.text.trim()
@@ -1787,16 +1885,18 @@ class AssistantSession private constructor(private val context: Context, private
   }
 
   /** Sends the current shared draft or hands off a new text request. */
-  fun send(text: String, keepVoiceEntry: Boolean = false) {
-    if (!keepVoiceEntry && characterTextInvocation != null && pendingCharacterInputRequest != null)
-      throw AssistantException("BUSY", "a character preview is already opening")
-    if (!keepVoiceEntry && openTikTokInputConfirmation(text, EntryMode.Text, characterTextInvocation)) return
-    sendRequest(text, keepVoiceEntry)
+  fun send(text: String) = submitInput(text, EntryMode.Text, characterTextInvocation)
+
+  private fun submitInput(text: String, mode: EntryMode, screenInput: String?) {
+    if (mode == EntryMode.Text && screenInput != null && pendingCharacterInputRequest != null)
+      throw AssistantException("BUSY", "a preview is already opening")
+    if (openCharacterConfirmation(text, mode, screenInput)) return
+    sendRequest(text, keepVoiceEntry = mode == EntryMode.Voice, screenInput = screenInput)
   }
 
   private fun sendRequest(
     text: String, keepVoiceEntry: Boolean = false, pollSendIntentId: String? = null,
-    menu: HomeComposer.MenuSubmission? = null,
+    menu: HomeComposer.MenuSubmission? = null, screenInput: String? = null,
   ) {
     val message = text.trim()
     if (text.length > MAX_TEXT)
@@ -1827,6 +1927,15 @@ class AssistantSession private constructor(private val context: Context, private
     // spoken in, and the separate poll execution conversation cannot claim an invocation image.
     val invocationId = if (poll != null) null
       else SystemInvocation.forSubmit(if (menu == null) SystemInvocation.latest else menu.invocationId)
+    // Bind synchronously, before closing the IME can end SystemInvocation or stop the Activity.
+    // Another input, a retry, a poll or a menu must never inherit a previous screenshot.
+    val screen = activeCharacterInvocation
+    if (screen != null && now.characterTryOn == null &&
+        !screen.turn.submit(screenInput, invocationId, now.requestGeneration + 1, now.threadId, steerTurn)) {
+      clearCharacterInvocation("submit_mismatch")
+    } else if (screen?.turn?.submitted == true) {
+      screen.trace.event("submitted")
+    }
     flow.update { it.copy(requestGeneration = it.requestGeneration + 1, optionsDismissed = false, optionShare = null,
       pollPreparation = pollSendIntentId != null, pollSource = it.pollSource.takeIf { pollSendIntentId != null },
       voiceEntrySubmitted = keepVoiceEntry && it.entry == EntryMode.Voice,
@@ -1871,6 +1980,7 @@ class AssistantSession private constructor(private val context: Context, private
           }
           val previous = pendingRequest(saved)
           if (previous != null) {
+            if (screen != null && activeCharacterInvocation === screen && screen.turn.submitted) clearCharacterInvocation("previous_request")
             flow.update { it.copy(pending = null) }
             reconcile(target, previous)
             return@withLock
@@ -1993,6 +2103,7 @@ class AssistantSession private constructor(private val context: Context, private
 
   private fun deliveryError(current: Editor, code: String, text: String?) {
     if (editor === current && !flow.value.abandoned) {
+      if (activeCharacterInvocation?.turn?.submitted == true && flow.value.characterTryOn == null) clearCharacterInvocation("delivery_failed")
       if (current.menuSubmission?.canRetryAfter(code) == false) {
         // The photo is gone, so the menu cannot be sent again, but what was said stays for Edit.
         current.menuSubmission = null
@@ -2090,6 +2201,7 @@ class AssistantSession private constructor(private val context: Context, private
 
   /** Stops the current work: interrupt a started turn, or cancel a queued task. */
   fun stop() {
+    if (flow.value.working && activeCharacterInvocation?.turn?.submitted == true) clearCharacterInvocation("cancelled")
     if (editor.stagingMenu) {
       flow.update { it.copy(sending = false, pending = null) }
       return
@@ -2330,6 +2442,23 @@ class AssistantSession private constructor(private val context: Context, private
     }
   }
 
+  // An unavailable meeting stylist says nothing about screen try-on. Probe once
+  // for this turn, without consuming the image or requesting a card for the user.
+  private fun checkScreenOutfitReadiness(state: AssistantState) {
+    val owner = activeCharacterInvocation ?: return
+    if (!owner.turn.submitted || !state.working || state.characterTryOn != null || owner.outfitReadiness != null) return
+    owner.outfitReadiness = "checking"
+    owner.trace.event("outfit_check", "meeting_look_unavailable")
+    scope.launch {
+      val readiness = withContext(Dispatchers.IO) { characterTryOn.outfitReadiness() }
+      val current = flow.value
+      if (activeCharacterInvocation !== owner || current.turn?.turnId != state.turn?.turnId ||
+          !current.working || current.characterTryOn != null) return@launch
+      owner.outfitReadiness = readiness
+      owner.trace.event("outfit_status", readiness)
+    }
+  }
+
   private fun publish(turn: TurnView?) {
     // The worker may have projected this turn just before the user read it on the main thread.
     if (turn == null || synchronized(streamLock) { turn.turnId in baseline }) return
@@ -2453,11 +2582,35 @@ class AssistantSession private constructor(private val context: Context, private
           .put("suggestions", JSONArray(t.suggestions.map { JSONObject().put("id", it.id).put("label", it.label).put("reply", it.reply) }))
       } ?: JSONObject.NULL)
       .put("voice", voiceJson)
-      .put("characterReference", characterTryOn.reference()?.let { reference -> JSONObject()
+      .put("outfitReference", characterTryOn.reference(outfit = true)?.takeIf {
+        activeCharacterInvocation?.turn?.visibleToAgent(s.working) == true
+      }?.let { reference -> JSONObject()
+        .put("input", "system").put("sourcePackage", reference.source)
+        .put("invocationId", activeCharacterInvocation?.invocationId)
+        .put("readiness", activeCharacterInvocation?.outfitReadiness)
+        .put("expiresAtElapsedMs", reference.expiresAtElapsedMs ?: JSONObject.NULL) } ?: JSONObject.NULL)
+      .put("characterReference", characterTryOn.reference()?.takeIf {
+        activeCharacterInvocation?.turn?.visibleToAgent(s.working) == true &&
+          activeCharacterInvocation?.allowCharacter == true && CharacterTryOnPolicy.isTikTokSource(it.source)
+      }?.let { reference -> JSONObject()
         .put("input", "system").put("sourcePackage", reference.source)
         .put("expiresAtElapsedMs", reference.expiresAtElapsedMs) } ?: JSONObject.NULL)
-      .put("characterTryOn", s.characterTryOn?.let { request -> JSONObject()
+      .put("outfitTryOn", JSONObject.NULL)
+      .put("characterTryOn", JSONObject.NULL)
+      .put(if (s.characterTryOn?.outfit == true) "outfitTryOn" else "characterTryOn", s.characterTryOn?.let { request -> JSONObject()
         .put("requestId", request.requestId).put("phase", request.phase.name.lowercase())
+        .apply { if (request.outfit) put("target", request.target.name.lowercase()) }
+        .apply { request.selection?.let { box ->
+          put("selectionSource", box.choice.name.lowercase())
+          if (box.candidates.isNotEmpty()) put("candidates", JSONArray().apply {
+            box.candidates.forEach { item ->
+              put(JSONObject().put("left", item.left).put("top", item.top)
+                .put("right", item.right).put("bottom", item.bottom))
+            }
+          })
+          put("selection", JSONObject().put("width", box.width).put("height", box.height)
+            .put("left", box.left).put("top", box.top).put("right", box.right).put("bottom", box.bottom))
+        } }
         .put("label", request.label ?: JSONObject.NULL)
         .put("message", request.message ?: JSONObject.NULL) } ?: JSONObject.NULL)
       .put("liveTalk", liveSnapshot?.json() ?: JSONObject.NULL)

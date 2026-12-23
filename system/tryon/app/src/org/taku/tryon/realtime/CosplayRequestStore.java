@@ -10,17 +10,18 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.taku.cosplay.api.CosplayContract;
+import org.taku.tryon.contract.OutfitContract;
 
 /** Process-local JPEG ownership: prepare copies, take transfers once, cancel/expiry wipe pending data. */
 public final class CosplayRequestStore {
     public record Request(byte[] jpeg, String requestId, String sourcePackage,
-            long invokedAtElapsedMs, long capturedAtElapsedMs, String target) {
+            long invokedAtElapsedMs, long capturedAtElapsedMs, String target, long confirmedAtElapsedMs) {
         public Request {
             if (!CosplayPolicy.validTarget(target)) throw new IllegalArgumentException("Invalid voice preview target.");
         }
         public Request(byte[] jpeg, String requestId, String sourcePackage,
                 long invokedAtElapsedMs, long capturedAtElapsedMs) {
-            this(jpeg, requestId, sourcePackage, invokedAtElapsedMs, capturedAtElapsedMs, CosplayPolicy.TARGET_CHARACTER);
+            this(jpeg, requestId, sourcePackage, invokedAtElapsedMs, capturedAtElapsedMs, CosplayPolicy.TARGET_CHARACTER, -1);
         }
         @Override public String toString() { return "CosplayRequest"; }
     }
@@ -28,6 +29,8 @@ public final class CosplayRequestStore {
         @Override public String toString() { return "PreparedCosplay"; }
     }
     private static final Slots pending = new Slots();
+    // Separate capability namespaces: a screen-outfit ticket can never redeem a character session.
+    private static final Slots outfits = new Slots();
     private static final ScheduledExecutorService cleanup = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "cosplay-ticket-expiry"); thread.setDaemon(true); return thread;
     });
@@ -35,9 +38,10 @@ public final class CosplayRequestStore {
     private CosplayRequestStore() { }
 
     static Prepared prepare(CosplayPolicy.Request request, long now) {
-        Prepared prepared = pending.put(request, now);
-        try { cleanup.schedule(() -> discard(prepared.ticket()), CosplayContract.TICKET_TTL_MS, TimeUnit.MILLISECONDS); }
-        catch (RuntimeException unavailable) { discard(prepared.ticket()); throw unavailable; }
+        Slots slots = CosplayPolicy.TARGET_SCREEN_OUTFIT.equals(request.target()) ? outfits : pending;
+        Prepared prepared = slots.put(request, now);
+        try { cleanup.schedule(() -> slots.discard(prepared.ticket()), prepared.expiresAtElapsedMs() - now, TimeUnit.MILLISECONDS); }
+        catch (RuntimeException unavailable) { slots.discard(prepared.ticket()); throw unavailable; }
         return prepared;
     }
 
@@ -45,10 +49,14 @@ public final class CosplayRequestStore {
     public static Request take(String ticket, long now) { return pending.take(ticket, now); }
     public static void discard(String ticket) { pending.discard(ticket); }
 
+    static Request takeOutfit(String ticket, long now) { return outfits.take(ticket, now); }
+    static void discardOutfit(String ticket) { outfits.discard(ticket); }
+
     /** The same production state machine is exercised by host tests without Android or real time. */
     static final class Slots {
         private static final int MAX_SEEN = 128;
-        private static final long REPLAY_WINDOW_MS = CosplayContract.MAX_INVOCATION_AGE_MS + CosplayContract.TICKET_TTL_MS;
+        private static final long REPLAY_WINDOW_MS = Math.max(CosplayContract.MAX_INVOCATION_AGE_MS,
+                OutfitContract.CONFIRMATION_TTL_MS) + CosplayContract.TICKET_TTL_MS;
         private record Entry(Request request, long expiresAt) { }
         private final Map<String, Entry> entries = new LinkedHashMap<>();
         private final Map<String, Long> seen = new LinkedHashMap<>();
@@ -65,9 +73,13 @@ public final class CosplayRequestStore {
             byte[] tokenBytes = new byte[16]; String ticket;
             do { random.nextBytes(tokenBytes); ticket = hex(tokenBytes); } while (entries.containsKey(ticket));
             Arrays.fill(tokenBytes, (byte) 0);
-            Request owned = new Request(request.jpeg().clone(), request.requestId(), request.sourcePackage(),
-                    request.invokedAtElapsedMs(), request.capturedAtElapsedMs(), request.target());
             long expiresAt = now + CosplayContract.TICKET_TTL_MS;
+            if (CosplayPolicy.TARGET_SCREEN_OUTFIT.equals(request.target())) {
+                expiresAt = Math.min(expiresAt, request.confirmedAtElapsedMs() + OutfitContract.CONFIRMATION_TTL_MS);
+                if (expiresAt <= now) throw expired();
+            }
+            Request owned = new Request(request.jpeg().clone(), request.requestId(), request.sourcePackage(),
+                    request.invokedAtElapsedMs(), request.capturedAtElapsedMs(), request.target(), request.confirmedAtElapsedMs());
             entries.put(ticket, new Entry(owned, expiresAt));
             seen.put(request.requestId(), now + REPLAY_WINDOW_MS);
             return new Prepared(ticket, expiresAt);

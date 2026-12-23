@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Actual deferred Window failure -> Service terminal state/card; no Android/model."""
+"""Actual deferred window failure, first-result reveal and presentation controls. No Android/model."""
 from pathlib import Path
 import os, re, subprocess, tempfile
 
@@ -8,6 +8,9 @@ MODULE = Path(__file__).resolve().parents[2]
 SRC = MODULE / 'app/src/org/taku/tryon/realtime'
 service = (SRC / 'CallTryOnService.java').read_text()
 window = (SRC / 'ShoppingPreviewWindow.java').read_text()
+controller = (SRC / 'TryOnController.java').read_text()
+screen = (SRC / 'ScreenOutfitReference.java').read_text()
+status = (SRC / 'ScreenOutfitStatus.java').read_text()
 
 def block(source, pattern):
     match = re.search(pattern, source, re.M)
@@ -23,29 +26,128 @@ def method(source, name):
     return block(source, r'^    (?:private )?void ' + name + r'\([^\n]*\)\s*\{')
 
 fixture = r'''package org.taku.tryon.realtime;
-import java.util.*;import java.util.concurrent.atomic.AtomicBoolean;import java.util.function.Consumer;
+import java.util.*;import java.util.concurrent.atomic.AtomicBoolean;import java.util.function.Consumer;import java.util.function.Predicate;
 public final class CallTryOnService extends Context {
     static CallTryOnService current;
     static final Admission ADMISSION=new Admission();
     static final int STOP_FOREGROUND_REMOVE=1;
     final Handler main=new Handler();final Resource frames=new Resource();final Owner owner=new Owner();
-    final Journal journal=new Journal();final Runnable tick=()->{};
-    final Request request=new Request();final AtomicBoolean terminating=new AtomicBoolean();
+    final Journal journal=new Journal();final Runnable tick=()->{};final Runnable verifyIsland=()->{};
+    static boolean busy(){return false;}
+    Request request=new Request("outfit",new Uri("content"),"",0,0,new Config(),-1,false);
+    final AtomicBoolean terminating=new AtomicBoolean();
     ShoppingPreviewWindow window;LocalShoppingFrameBridge bridge;Object transport;Resource reference;
     boolean released,destroyed,resultShown;long began,revision,admissionGeneration,inputs,outputs;
     String state="starting",detail="",code="none";int stops,foregroundStops,videoStarts;
     static Snapshot last = new Snapshot("stopped","","none",false,60,0,0,"closed");
-    boolean cleanupNeedsRetry,foregroundStarted;String notifiedDetail;
-    static class NotificationManager {void notify(int id,Object notification){}}
-    NotificationManager getSystemService(Class<?> type){return null;}
-    Object cameraNotification(){return null;}
+    boolean cleanupNeedsRetry,foregroundStarted,liveIsland;
+    ScreenOutfitPreparation preparingIsland;
+    String notifiedDetail,notifiedIsland;int posts;
+    void notifyCamera(String label){notifiedIsland=label;notifiedDetail=detail;posts++;}
     void stopSelf(){stops++;}void stopForeground(int value){foregroundStops++;}
     void startVideo(){videoStarts++;}
-''' + block(service, r'^    public static final class Snapshot\s*\{') + '\n'.join(method(service, n) for n in ['publish', 'showCamera', 'presentationFailed', 'finish', 'releaseIfClosed', 'releaseAdmission']) + r'''
+''' + block(service, r'^    public static final class Snapshot\s*\{') + '\n'.join(method(service, n) for n in ['publish', 'prepareIsland', 'clearPreparingIsland', 'showCamera', 'presentationFailed', 'finish', 'showFeedback', 'releaseIfClosed', 'releaseAdmission']) + block(service, r'^    private boolean applyPresentation\(') + r'''
     static int checks;
     static void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
     static CallTryOnService fresh(){TryOnResultWindow.shows=0;TryOnResultWindow.last=null;return new CallTryOnService();}
+    static ShoppingPreviewWindow open(Request request){
+        current=fresh();current.request=request;current.foregroundStarted=true;
+        current.prepareIsland();current.showCamera();
+        ShoppingPreviewWindow w=current.window;w.host.ready();
+        w.cameraReady();
+        return w;
+    }
+    static void frame(ShoppingPreviewWindow w){w.frame();current.publish();}
+    static void firstResults(){
+        Context c=new Context();
+        TryOnController.startScreenOutfit(c,new byte[]{1},10000);
+        Request original=TryOnController.previous;
+        ShoppingPreviewWindow w=open(original);
+        check("compact".equals(w.presentation()),"no generated result yet");
+        ScreenOutfitPreparation preparing=current.preparingIsland;
+        check(w.systemCompact && preparing!=null && current.notifiedIsland==null,"only Home owns preparing");
+        current.detail="Connecting";current.publish();
+        check(preparing==current.preparingIsland && preparing.binds==1 && current.notifiedIsland==null,
+                "cloud progress does not restart the waiting animation or post a second island");
+        current.applyPresentation("expand");current.applyPresentation("fullscreen");
+        check("compact".equals(w.presentation()),"no blank video before first result");
+        frame(w);
+        check(current.notifiedIsland==null && current.preparingIsland==null && preparing.closes==1,
+                "first generated frame withdraws Home's island");
+        check("preview".equals(last.presentation)&&!w.automaticReveal,"screen first result stops at preview");
+        frame(w);
+        check("preview".equals(last.presentation),"another frame cannot take over");
+        check(current.applyPresentation("fullscreen")&&"fullscreen".equals(last.presentation),"manual fullscreen");
+        frame(w);
+        check("fullscreen".equals(last.presentation),"subsequent frames respect manual fullscreen");
+        w.setFullscreen(false);
+        check("preview".equals(w.presentation()),"return to floating view");
+        w.setCollapsed(true);
+        check("compact".equals(last.presentation) && "Live · 1:00".equals(current.notifiedIsland),"minimize button posts island immediately");
+        current.began-=24000;current.publish();
+        check("Live · 0:36".equals(current.notifiedIsland),"countdown follows same session");
+        frame(w);
+        check("compact".equals(last.presentation),"results cannot reopen a minimized window");
+        check(current.applyPresentation("expand")&&"preview".equals(last.presentation),"restore the same preview");
+        check(current.notifiedIsland==null,"restore drops the island");
+        w.actions.close();
+        check(ScreenOutfitFeedback.shows==0,"no camera-off message until closed");
+        check(preparing.closes==1,"closing live does not repeat the Home teardown");
+        w.camera.complete();
+        check(ScreenOutfitFeedback.shows==1,"closed feedback once");
+        check(!last.active&&"closed".equals(last.presentation)&&!current.applyPresentation("fullscreen"),"close is terminal");
+        check(!TryOnController.retry(c,null).ok() && TryOnController.previous==original,"no paid retry without confirmation");
+        TryOnController.startScreenOutfit(c,new byte[]{1},10000);
+        check(TryOnController.previous!=original,"fresh user confirmation");
+        w=open(TryOnController.previous);frame(w);
+        check("preview".equals(last.presentation),"retry preserves screen source");
+        w=open(original);w.deferAnimation=true;frame(w);
+        Runnable opening=w.pending;
+        frame(w);
+        check(opening!=null&&opening==w.pending,"multiple frames only start one reveal animation");
+        opening.run();
+        check("preview".equals(w.presentation())&&!w.automaticReveal,"animated reveal stays floating");
+        w=open(original);w.setCollapsed(true);frame(w);
+        check("compact".equals(last.presentation) && current.preparingIsland==null &&
+                "Live · 1:00".equals(current.notifiedIsland),"explicit early minimize hands over to Live");
+        w=open(original);preparing=current.preparingIsland;
+        preparing.stop.run();
+        check(current.terminating.get() && "user_stop".equals(current.code) && preparing.closes==1,
+                "Home stop immediately closes the preparing attempt");
+        w.camera.complete();
+        w=open(original);preparing=current.preparingIsland;
+        w.actions.failed("camera");
+        check(preparing.closes==1 && current.preparingIsland==null,"failure before the result withdraws Home");
+        w.camera.complete();
+        w=open(original);current.preparingIsland.unavailable.run();
+        check(!w.systemCompact && current.preparingIsland==null && !current.terminating.get(),
+                "Home unavailable enables local controls, without stopping camera");
+        frame(w);w.setCollapsed(true);
+        check(w.systemCompact && "Live · 1:00".equals(current.notifiedIsland),
+                "Home availability is independent of the minimized Live island");
+        ScreenOutfitIsland.enabled=false;
+        w=open(original);
+        check(w.systemCompact && current.preparingIsland!=null,"Home can post even when Try-On cannot");
+        frame(w);w.setCollapsed(true);
+        check(!w.systemCompact && current.notifiedIsland==null,"Live uses local controls without Try-On notifications");
+        ScreenOutfitIsland.enabled=true;
+        for(boolean live:new boolean[]{true,false}){
+            Request outfit=new Request("outfit",new Uri("content"),"",0,0,new Config(),-1,live);
+            w=open(outfit);
+            check(!w.systemCompact && current.notifiedIsland==null && current.preparingIsland==null,"editor and LIVE keep original presentation");
+            frame(w);
+            check("fullscreen".equals(last.presentation),live?"LIVE still opens fullscreen":"editor still opens fullscreen");
+            w=open(outfit);w.deferAnimation=true;frame(w);
+            Runnable delayed=w.pending;
+            w.deferAnimation=false;w.setCollapsed(true);delayed.run();frame(w);
+            check("compact".equals(last.presentation),"late completion cannot override manual minimize");
+        }
+        w=open(new Request("character",new Uri("content"),"",0,0,new Config(),-1,false));
+        check("preview".equals(w.presentation()) && current.preparingIsland==null,"character starts with the camera preview");
+        frame(w);check("preview".equals(last.presentation),"character keeps its preview");
+    }
     public static void main(String[] ignored){
+        firstResults();
         String[] failures={"system_island_timeout","system_island_unavailable","system_island_disconnected",
             "system_island_binding_died","system_island_bind_failed","system_island_layout_failed",
             "system_island_error","system_island_invalid_display","system_island_missing_surface",
@@ -79,7 +181,7 @@ public final class CallTryOnService extends Context {
         }
         check(last.active && last.returnedFrames==99 && "running".equals(last.state),"frame counts remain current");
         check(s.window.renders==before,"extra frames do not redraw a stable toolbar");
-        s.window.mode="fullscreen";s.publish();
+        s.window.setFullscreen(true);s.publish();
         check(s.window.renders==before+1 && "fullscreen".equals(last.presentation),"presentation changes update toolbar");
         s.window.actions.close();
         check(!last.active && "closed".equals(last.presentation),"hide stale presentation before camera release");
@@ -93,19 +195,45 @@ public final class CallTryOnService extends Context {
 }
 final class ShoppingPreviewWindow {
 ''' + block(window, r'^    interface Actions\s*\{') + r'''
-    int renders;String mode="preview";
-    String presentation(){return mode;}
+    int renders;
+    boolean systemCompact;
+    void setSystemCompact(boolean enabled){systemCompact=enabled;}
+''' + block(window, r'^    private boolean screenOutfit\(') + r'''
+    ShoppingIslandGeometry.Mode mode=ShoppingIslandGeometry.Mode.PREVIEW;
+    final ShoppingIslandGeometry.Mode firstResultMode;
+''' + block(window, r'^    String presentation\(') + r'''
     void render(CallTryOnService.Snapshot value){renders++;}
     final Host host=new Host();final Camera camera=new Camera();final Resource decoder=new Resource();Resource directRenderer=new Resource();
     final Params params=new Params();final Root root=new Root();final Handler main=new Handler();
     final ShoppingPreviewReveal firstReveal=new ShoppingPreviewReveal();final Runnable refreshGeometry=()->{};
     final Object configuration=new Object();final Context context;final Actions actions;
     boolean closed,closing,attached,attaching,directFrames,characterPreview,automaticReveal,geometryRefreshPosted;
-    ShoppingPreviewWindow(Context c,Actions a,boolean direct){context=c;actions=a;directFrames=direct;}
+    ShoppingPreviewWindow(Context c,Actions a,boolean direct,ShoppingIslandGeometry.Mode first){
+        context=c;actions=a;directFrames=direct;firstResultMode=first;
+    }
     void setCharacterModel(String label){characterPreview=true;}void scheduleGeometryRefresh(){}
     void cancelMediaHold(){}void cancelPresentation(){}void releaseOriginal(){}void updateLayout(){}
-    void reveal(){}void revealFirstResult(){}
-''' + '\n'.join(method(window, n) for n in ['show', 'startAttachedCamera', 'close']) + r'''
+    // Run real mode transitions. Finish asynchronously only for tests of the opening animation.
+    boolean generatedFrameShown,captureHidden,movingPresentation,collapsed,expanded;
+    final ShoppingPreviewLayout.FloatingFrame floatingFrame=new ShoppingPreviewLayout.FloatingFrame();
+    ShoppingIslandGeometry.Layout currentLayout;
+    void cameraReady(){if(!characterPreview)showPreparingPill();revealFirstResult();}
+    void frame(){generatedFrameShown=true;if(!screenOutfit())actions.resultReady();revealFirstResult();if(screenOutfit())actions.resultReady();}
+    ShoppingIslandGeometry.Display display(){return new ShoppingIslandGeometry.Display(1080,2400,0,100,0,100,0,0,0,0);}
+    ShoppingIslandGeometry.Layout compactLayout(){return ShoppingPreviewLayout.shoppingCompact(display(),3,false);}
+    float density(){return 3;} int dp(int value){return value*3;} float previewRadius(){return 24;}
+    boolean deferAnimation;Runnable pending;
+    boolean animateAllowed(){return deferAnimation;}
+    void layout(boolean initial){currentLayout=floatingFrame.layout(display(),density(),mode,characterPreview);}
+    void applyBodyLayout(ShoppingIslandGeometry.Layout target,boolean full){}void configurePill(ShoppingIslandGeometry.Layout target){}
+    ShoppingPreviewMotion.Frame currentFrame(){return null;}
+    void applyMotion(ShoppingPreviewMotion.Frame frame){}
+    void animatePresentation(long duration,java.util.function.Consumer<Float> step,Runnable done){pending=done;}
+    ShoppingPreviewMotion.Frame closingFrame(ShoppingPreviewMotion.Frame from,ShoppingIslandGeometry.Layout a,int h,float p){return null;}
+    ShoppingPreviewMotion.Frame openingFrame(ShoppingPreviewMotion.Frame from,ShoppingIslandGeometry.Layout a,ShoppingIslandGeometry.Layout b,float p){return null;}
+''' + '\n'.join(method(window, n) for n in ['show', 'startAttachedCamera', 'showPreparingPill', 'reveal',
+          'revealFirstResult', 'interruptAutomaticReveal', 'expand', 'setCollapsed', 'setFullscreen',
+          'setFullscreenInternal', 'close']) + block(window, r'^    private void reveal\(Runnable completion\)') + r'''
 }
 class Host {
     Runnable ready;Consumer<String> failed;boolean closed;int releases;
@@ -120,8 +248,48 @@ class Journal {
     int finishes;String failure;void finish(String phase,String state,String code,long input,long output,int recovery){finishes++;failure=CallTryOnFailures.safeCode(code);}void restored(boolean restored){if(!restored)throw new AssertionError();}}
 class TryOnResultWindow {static int shows;static CallTryOnService last;static void dismissCurrent(){}static void show(Context c,String detail){CallTryOnService s=(CallTryOnService)c;if(!s.owner.cameraClosed)throw new AssertionError("card before camera closed");shows++;last=s;}}
 class LocalShoppingFrameBridge {void stop(){}}
-class Request {String mode="outfit";final Config configuration=new Config();}class Config {String cosplayModelLabel(){return "fixture";}}
-class TryOnController {static final String CHARACTER="character";}
+class Config {String cosplayModelLabel(){return "fixture";}}
+record Uri(String getScheme){}
+record Bundle(boolean ok){boolean getBoolean(String name){return ok;}}
+class ScreenOutfitPreparation {
+    int binds,closes;
+    final Runnable stop,unavailable;
+    ScreenOutfitPreparation(Context c,Runnable stop,Runnable unavailable) {this.stop=stop;this.unavailable=unavailable;}
+    boolean bind(){binds++;return true;}
+    void close(){closes++;}
+}
+class ScreenOutfitIsland {
+    static boolean enabled=true;
+    static boolean available(Context context){return enabled;}
+}
+class ScreenOutfitStatus {
+''' + block(status,r'^    static String label\(') + r'''
+}
+class ScreenOutfitFeedback {
+    static int shows;
+    static void finished(Context c,Uri image,long expires,String state,String code) {shows++;}
+}
+class ScreenOutfitReference {
+    private static final String SCHEME="taku-outfit";
+    static Uri hold(byte[] jpeg,long expires){return new Uri(SCHEME);}
+    static void discard(Uri uri){}
+''' + block(screen,r'^    static boolean isScreen\(') + r'''
+}
+class Request {
+    final String mode,prompt;final Uri reference;final long referenceExpires,referenceGeneration,preparedTikTokRevision;
+    final Config configuration;final boolean admittedLiveOutfit;
+    Request(String mode,Uri image,String prompt,long expires,long generation,Config config,long revision,boolean live){
+        this.mode=mode;reference=image;this.prompt=prompt;referenceExpires=expires;referenceGeneration=generation;
+        configuration=config;preparedTikTokRevision=revision;admittedLiveOutfit=live;
+    }
+}
+class TryOnController {
+    static final String CHARACTER="character",OUTFIT="outfit";static Request previous;
+    static Bundle result(boolean ok,String code){return new Bundle(ok);}
+    static Bundle start(Context c,Request req){previous=req;return result(true,"starting");}
+    static Config configuration(Context c,String mode){return new Config();}
+''' + block(controller,r'^    static synchronized Bundle startScreenOutfit\(') + block(controller,r'^    public static synchronized Bundle retry\(Context context,Predicate') + r'''
+}
 class Context {void unregisterComponentCallbacks(Object o){}}
 class Resource {void close(){}void shutdown(){}void shutdownNow(){}}
 class Handler {void postDelayed(Runnable r,long delay){}void removeCallbacks(Runnable r){}}
@@ -140,5 +308,7 @@ with tempfile.TemporaryDirectory(prefix='taku-host-failure-') as temporary:
     source = Path(temporary)/'CallTryOnService.java'
     source.write_text(fixture)
     subprocess.run([javac,'--release','17','-encoding','UTF-8','-d',temporary,str(source),
-                    str(SRC/'ShoppingPreviewReveal.java'),str(SRC/'CallTryOnFailures.java')],check=True)
+                    str(SRC/'ShoppingPreviewReveal.java'),str(SRC/'CallTryOnFailures.java'),
+                    str(SRC/'ShoppingPreviewLayout.java'),str(SRC/'ShoppingIslandGeometry.java'),
+                    str(SRC/'ShoppingPreviewMotion.java')],check=True)
     subprocess.run([java,'-cp',temporary,'org.taku.tryon.realtime.CallTryOnService'],check=True,timeout=15)

@@ -1,11 +1,27 @@
 package org.agentos.agent.home
 
+import org.agentos.agent.home.assistant.CharacterTryOnPhase
 import org.agentos.agent.home.assistant.CharacterTryOnPolicy
+import org.agentos.agent.home.assistant.CharacterTryOnState
+import org.agentos.agent.home.assistant.OutfitSelection
 import org.junit.Assert.*
 import org.junit.Test
 import org.taku.cosplay.api.CosplayContract
 
 class CharacterTryOnPolicyTest {
+  @Test fun onlyPendingScreenOutfitsUseTheCompactIsland() {
+    val checking = CharacterTryOnState("screen", CharacterTryOnPhase.Checking, outfit = true)
+    val loading = checking.copy(phase = CharacterTryOnPhase.Confirming)
+    val review = loading.copy(selection = OutfitSelection(300, 400, 0, 0, 300, 400))
+    assertTrue(checking.outfitPending)
+    assertTrue(loading.outfitPending)
+    assertFalse(review.outfitPending)
+    assertEquals("Try this on?", review.title)
+    assertTrue(review.copy(phase = CharacterTryOnPhase.Starting).outfitPending)
+    assertFalse(loading.copy(phase = CharacterTryOnPhase.Failed).outfitPending)
+    assertFalse(checking.copy(outfit = false).outfitPending)
+  }
+
   @Test fun realSystemInvocationsCanOfferAReference() {
     assertTrue(CharacterTryOnPolicy.acceptsEntry("nav_handle_long_press", "gesture_123", emptySet(), true))
     assertTrue(CharacterTryOnPolicy.acceptsEntry("nav_handle_double_tap", "", emptySet(), true))
@@ -46,24 +62,47 @@ class CharacterTryOnPolicyTest {
   @Test fun pointingCommandsAcceptEnglishAndChineseAliases() {
     for (text in listOf("Turn me into this character.", "Change me to this character.",
       "CHARACTER CHANGE ME TO THIS CHARACTER", "Change me to this character character.",
-      "HELP ME PUT ON THIS OUTFIT OF HIS",
-      "帮我换成这个角色。", "  帮我变成屏幕里的角色！ ", "Put on her outfit")) {
-      assertTrue(text, CharacterTryOnPolicy.matchesTikTokCommand(text, "com.zhiliaoapp.musically", "gesture_123", "gesture_123"))
+      "帮我换成这个角色。", "  帮我变成屏幕里的角色！ ")) {
+      assertTrue(text, CharacterTryOnPolicy.matchesCommand(text, "com.zhiliaoapp.musically", "gesture_123", "gesture_123"))
     }
-    assertTrue(CharacterTryOnPolicy.matchesTikTokCommand(
+    assertTrue(CharacterTryOnPolicy.matchesCommand(
       "Make me this character", "com.ss.android.ugc.trill", "gesture_123", "gesture_123"))
+  }
+
+  @Test fun clothingRequestsAlwaysPassThroughToTheAgentEvenOnTikTok() {
+    for (text in listOf(
+      "我想要换成这个衣服", "试试这件外套", "帮我看看这件穿我身上怎么样", "帮我试穿这件西装",
+      "帮我试穿这件", "请帮我换上这件", "我想试试她的外套", "帮我是穿着件", "别帮我试穿这件",
+      "Try on this outfit", "HELP ME PUT ON THIS OUTFIT OF HIS!", "Put on her outfit", "try on this one",
+    )) {
+      assertFalse(text, CharacterTryOnPolicy.isPointingCommand(text))
+      for (source in listOf("com.android.gallery3d", "com.instagram.android", "com.zhiliaoapp.musically")) {
+        assertFalse(text, CharacterTryOnPolicy.matchesCommand(text, source, "current", "current"))
+      }
+    }
   }
 
   @Test fun pointingCommandsRequireTheMatchingTikTokSystemInput() {
     val command = "Turn me into this character"
-    assertFalse(CharacterTryOnPolicy.matchesTikTokCommand(command, "com.google.android.youtube", "gesture_123", "gesture_123"))
-    assertFalse(CharacterTryOnPolicy.matchesTikTokCommand(command, "com.zhiliaoapp.musically", "gesture_123", null))
-    assertFalse(CharacterTryOnPolicy.matchesTikTokCommand(command, "com.zhiliaoapp.musically", "gesture_123", "new_gesture"))
-    assertFalse(CharacterTryOnPolicy.matchesTikTokCommand(command, "com.zhiliaoapp.musically", "", ""))
+    assertFalse(CharacterTryOnPolicy.matchesCommand(command, "com.google.android.youtube", "gesture_123", "gesture_123"))
+    assertFalse(CharacterTryOnPolicy.matchesCommand(command, "com.zhiliaoapp.musically", "gesture_123", null))
+    assertFalse(CharacterTryOnPolicy.matchesCommand(command, "com.zhiliaoapp.musically", "gesture_123", "new_gesture"))
+    assertFalse(CharacterTryOnPolicy.matchesCommand(command, "com.zhiliaoapp.musically", "", ""))
     for (text in listOf("Describe this character", "Tell me how to make this outfit", "Turn me into this character later",
       "Character change me to this character character", "Don't change me to this character")) {
-      assertFalse(text, CharacterTryOnPolicy.matchesTikTokCommand(text, "com.zhiliaoapp.musically", "gesture_123", "gesture_123"))
+      assertFalse(text, CharacterTryOnPolicy.matchesCommand(text, "com.zhiliaoapp.musically", "gesture_123", "gesture_123"))
     }
+  }
+
+  @Test fun selectionIsInsideTheDisplayedImageAndLargeEnough() {
+    val frame = OutfitSelection(864, 1920, 0, 524, 864, 1396)
+    assertTrue(frame.valid())
+    assertTrue(frame.copy(right = 128, bottom = 652).valid())
+    assertFalse(frame.copy(right = 127).valid())
+    assertFalse(frame.copy(left = -1).valid())
+    assertFalse(frame.copy(top = Int.MAX_VALUE).valid())
+    assertFalse(frame.copy(bottom = 1921).valid())
+    assertFalse(frame.copy(width = 1921).valid())
   }
 
   @Test fun referencesCannotPrecedeInvocationOrOutliveEitherDeadline() {

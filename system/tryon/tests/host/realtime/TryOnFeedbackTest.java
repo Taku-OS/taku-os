@@ -21,6 +21,7 @@ public final class TryOnFeedbackTest {
         expect("camera", "camera_permission_required", "foreground_required", "foreground_service_denied");
         expect("display", "overlay_permission_required");
         expect("retry", "no_previous_request");
+        expect("tap try on", "confirmation_required");
         expect("model", "invalid_provider", "invalid_configuration");
         expect("save", "storage_failed");
         expect("window", "no_active_session", "presentation_unavailable");

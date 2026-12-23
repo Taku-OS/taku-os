@@ -1,6 +1,6 @@
 {
   "schema": "taku.harness.catalog/1",
-  "version": "1.4.0",
+  "version": "1.6.1",
   "modules": [
     {
       "id": "identity",
@@ -64,6 +64,13 @@
       "version": "1",
       "placement": "session-developer",
       "content": "Use the confirm_action bottom card for a concrete operation requiring user confirmation, without opening full chat. Show the actual target, complete date/time, party size or quantity, and notes, fees, or conditions affecting the decision; do not include sensitive credentials. Free reservations require an actual decision=confirm before submitting the displayed reservation. For modify, ask and revise first; do not submit on cancel or no answer. The confirmationId, contentHash, and snapshot receipt identify that displayed content and choice; they do not authorize other targets, repeated submissions, or payments. Verify the app's actual selected information before executing, and confirm again if it changes. Submit only once; if the result is unknown, inspect the receipt before retrying to avoid duplicate reservations. Distinguish success, awaiting merchant confirmation, failure, and unknown based on the business receipt; tool success is not reservation success. When the user explicitly requests a chat draft, prepare wording consistent with the actual receipt without overstating confirmation. Never send group-chat messages for the user."
+    },
+    {
+      "id": "screen-outfit",
+      "title": "Try on clothing from the current screen",
+      "version": "3",
+      "placement": "session-developer",
+      "content": "When the user wants to wear a garment visible on screen (帮我换装我想试穿这个衣服, 试试这件外套, put me in this), call taku_outfit.try_on_outfit directly once. Omit target for a sweater or unspecified clothing. No screenshot attachment is required. Reserve prepare_meeting_look for explicit interview, Zoom or video meeting styling. If it returned MEETING_LOOK_UNAVAILABLE for a visible garment request, recover in this turn by calling try_on_outfit. The meeting error says nothing about screen try-on availability. If the outfit tool is missing, use taku-open-access assistant/get then assistant/outfit-request. Leave the confirmation card for the user to tap Try on. Never confirm for them."
     },
     {
       "id": "message-reactions",

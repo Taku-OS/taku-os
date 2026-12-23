@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,13 +43,23 @@ internal fun CharacterConfirmation(state: CharacterTryOnState, session: Assistan
   val cancel = { ignoreStaleCard { session.cancelCharacter(state.requestId) } }
   BackHandler(onBack = cancel)
 
+  if (state.outfit) {
+    key(state.requestId) {
+      OutfitConfirmation(session, state, cancel) { crop ->
+        ignoreStaleCard { session.confirmOutfit(state.requestId, crop) }
+      }
+    }
+    return
+  }
+
   Box(Modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize().pointerInput(state.requestId, session) {
       detectTapGestures { cancel() }
     })
     BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
+      val availableHeight = maxHeight
       Column(
-        Modifier.align(Alignment.TopCenter).widthIn(max = 380.dp).fillMaxWidth().heightIn(max = maxHeight)
+        Modifier.align(Alignment.TopCenter).widthIn(max = 380.dp).fillMaxWidth().heightIn(max = availableHeight)
           .clip(RoundedCornerShape(24.dp)).background(colors.islandSolid)
           .pointerInput(Unit) { detectTapGestures {} }
           .verticalScroll(rememberScrollState()).padding(20.dp),
@@ -72,7 +83,7 @@ internal fun CharacterConfirmation(state: CharacterTryOnState, session: Assistan
 }
 
 @Composable
-private fun CharacterAction(label: String, background: Color, ink: Color, onClick: () -> Unit) {
+internal fun CharacterAction(label: String, background: Color, ink: Color, onClick: () -> Unit) {
   Box(
     Modifier.clip(RoundedCornerShape(24.dp)).background(background)
       .clickable(role = Role.Button, onClick = onClick)
@@ -84,7 +95,7 @@ private fun CharacterAction(label: String, background: Color, ink: Color, onClic
 }
 
 /** A tap can arrive before recomposition removes an expired or dismissed card. */
-private inline fun ignoreStaleCard(action: () -> Unit) {
+internal inline fun ignoreStaleCard(action: () -> Unit) {
   try { action() } catch (failure: AssistantException) {
     if (failure.code != "STALE_REQUEST") throw failure
   }

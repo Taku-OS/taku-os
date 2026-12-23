@@ -27,7 +27,18 @@ PYTHON
 CLASSES="$ROOT/out/character-tryon-tests"
 compile_jvm "$CLASSES" "$CP" \
   "$ROOT/system/tryon/contract/org/taku/cosplay/api/CosplayContract.java" \
+  "$ROOT/system/tryon/contract/org/taku/tryon/contract/OutfitContract.java" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/ScreenTryOnTurn.kt" \
   "$MODULE/android/src/main/java/org/agentos/agent/home/assistant/CharacterTryOnPolicy.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/ui/assistant/OutfitCrop.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/ui/assistant/GarmentMatch.kt" \
+  "$MODULE/android/src/main/java/org/agentos/agent/home/ui/assistant/GarmentRegions.kt" \
+  "$MODULE/android/src/test/java/org/agentos/agent/home/OutfitCropTest.kt" \
+  "$MODULE/android/src/test/java/org/agentos/agent/home/GarmentMatchTest.kt" \
+  "$MODULE/android/src/test/java/org/agentos/agent/home/GarmentRegionsTest.kt" \
+  "$MODULE/android/src/test/java/org/agentos/agent/home/ScreenTryOnTurnTest.kt" \
   "$MODULE/android/src/test/java/org/agentos/agent/home/CharacterTryOnPolicyTest.kt"
 "$JDK/bin/java" -cp "$CLASSES:$CP:$KOTLIN_LIB/kotlin-stdlib.jar" \
-  org.junit.runner.JUnitCore org.agentos.agent.home.CharacterTryOnPolicyTest
+  org.junit.runner.JUnitCore org.agentos.agent.home.CharacterTryOnPolicyTest org.agentos.agent.home.OutfitCropTest \
+  org.agentos.agent.home.GarmentRegionsTest org.agentos.agent.home.GarmentMatchTest \
+  org.agentos.agent.home.ScreenTryOnTurnTest

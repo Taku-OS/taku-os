@@ -3,29 +3,10 @@ package org.agentos.agent.home.assistant
 import java.text.Normalizer
 import java.util.Locale
 import org.taku.cosplay.api.CosplayContract
+import org.taku.tryon.contract.OutfitContract
 
 /** Invocation-scoped reference and safety policy for Agent-triggered screen try-on previews. */
 internal object CharacterTryOnPolicy {
-  private val packagePattern = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
-  private val excludedPackages = setOf(
-    "org.agentos.agent",
-    "org.agentos.assistant",
-    "org.taku.tryon",
-    "com.android.systemui",
-    "com.android.settings",
-    "com.android.launcher3",
-    "com.google.android.apps.nexuslauncher",
-    "com.android.packageinstaller",
-    "com.google.android.packageinstaller",
-    "com.android.permissioncontroller",
-    "com.google.android.permissioncontroller",
-    "com.android.vending",
-  )
-  private val sensitiveSegments = setOf(
-    "keyguard", "wallet", "bank", "banking", "paypal", "venmo", "cashapp",
-    "alipay", "1password", "bitwarden", "lastpass", "keepass", "authenticator",
-    "authy", "passkey", "credential", "credentials", "password", "passwords",
-  )
   private val excluded = setOf("page", "conversationId", "jevTestToken", "manualScreen", "nativeControlsOnly")
   private val controlChars = Regex("[\\p{Cntrl}]+")
   private val whitespace = Regex("\\s+")
@@ -40,37 +21,25 @@ internal object CharacterTryOnPolicy {
     // The local recognizer may repeat “character” once at the utterance boundary.
     "characterchangemetothischaracter", "changemetothischaractercharacter",
     "iwannacosplayashim", "iwannacosplayasher", "iwanttocosplayashim", "iwanttocosplayasher",
-    "thisoutfitofhis", "thisoutfitofhers",
-  )
-  private val outfitCommand = Regex(
-    "(?:please)?(?:helpme)?(?:puton|tryon)(?:thisoutfit(?:of(?:his|her|hers))?|(?:his|her)outfit)"
   )
 
   fun isTikTokSource(source: String): Boolean = source in tikTokPackages
 
-  /** Pointing commands only consume a fresh reference owned by the same system input. */
-  fun matchesTikTokCommand(text: String, source: String, referenceInvocation: String, systemInput: String?): Boolean {
-    return !systemInput.isNullOrEmpty() && systemInput == referenceInvocation && isTikTokSource(source) &&
-      isPointingCommand(text)
+  private fun normalizedCommand(text: String): String {
+    if (text.length > 160) return ""
+    return Normalizer.normalize(text, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+      .replace(whitespace, "").trimEnd('.', '!', '。')
   }
 
-  fun isPointingCommand(text: String): Boolean {
-    if (text.length > 160) return false
-    val normalized = Normalizer.normalize(text, Normalizer.Form.NFKC).trim().lowercase(Locale.ROOT)
-      .replace(whitespace, "")
-    val command = if (normalized.lastOrNull() in setOf('.', '!', '。')) normalized.dropLast(1) else normalized
-    return command in characterCommands || outfitCommand.matches(command)
-  }
+  // Only explicit character requests have a local path. All clothing intent belongs to the Agent.
+  fun isPointingCommand(text: String): Boolean = normalizedCommand(text) in characterCommands
 
-  /** Accepts any valid non-sensitive foreground package; excludes system/Taku/payment/credential apps. */
-  fun source(foreground: String?): String? {
-    val pkg = foreground?.takeIf { it.length <= 256 }?.substringBefore('/')?.trim() ?: return null
-    if (!packagePattern.matches(pkg)) return null
-    val lower = pkg.lowercase(Locale.ROOT)
-    if (lower in excludedPackages) return null
-    if (lower.split('.').any { it in sensitiveSegments }) return null
-    return pkg
-  }
+  /** An input may only consume the screenshot of the same system invocation. */
+  fun matchesCommand(text: String, source: String, referenceInvocation: String, systemInput: String?): Boolean =
+    !systemInput.isNullOrEmpty() && systemInput == referenceInvocation && isTikTokSource(source) && isPointingCommand(text)
+
+  fun source(foreground: String?): String? =
+    foreground?.takeIf { it.length <= 256 }?.substringBefore('/')?.trim()?.takeIf(OutfitContract::allowedSource)
 
   fun acceptsEntry(trigger: String?, gestureId: String?, keys: Set<String>, systemGesture: Boolean): Boolean =
     systemGesture && keys.none { it in excluded }
@@ -97,6 +66,25 @@ internal object CharacterTryOnPolicy {
     jpeg[jpeg.lastIndex - 1] == 0xff.toByte() && jpeg.last() == 0xd9.toByte()
 }
 
+/** A constrained hint supplied by the Agent for on-device garment selection. */
+enum class OutfitTarget(val noun: String) {
+  Top("top"), Suit("suit jacket"), Jacket("jacket"), Shirt("shirt"), Sweatshirt("sweatshirt"), Cardigan("cardigan"),
+}
+
+enum class OutfitChoice { Automatic, Required, Manual }
+
+data class OutfitCandidate(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+/** The only reference metadata shared with callers. Coordinates are pixels of the bounded JPEG. */
+data class OutfitSelection(
+  val width: Int, val height: Int, val left: Int, val top: Int, val right: Int, val bottom: Int,
+  val choice: OutfitChoice = OutfitChoice.Manual,
+  val candidates: List<OutfitCandidate> = emptyList(),
+) {
+  fun valid(): Boolean = width in 128..CosplayContract.MAX_IMAGE_EDGE && height in 128..CosplayContract.MAX_IMAGE_EDGE &&
+    left in 0..width - 128 && top in 0..height - 128 && right in left + 128..width && bottom in top + 128..height
+}
+
 enum class CharacterTryOnPhase { Checking, Confirming, Starting, Failed }
 
 /** Public projection deliberately excludes the screenshot and the one-use capability ticket. */
@@ -106,12 +94,21 @@ data class CharacterTryOnState(
   val message: String? = null,
   val label: String? = null,
   val useSystemIsland: Boolean = false,
+  val outfit: Boolean = false,
+  val target: OutfitTarget = OutfitTarget.Top,
+  val selection: OutfitSelection? = null,
 ) {
+  // Only the local selection UI can confirm a crop. The capsule never carries that action.
+  internal val outfitPending: Boolean get() = outfit && when (phase) {
+    CharacterTryOnPhase.Checking, CharacterTryOnPhase.Starting -> true
+    CharacterTryOnPhase.Confirming -> selection == null
+    CharacterTryOnPhase.Failed -> false
+  }
   internal val title: String get() = when (phase) {
-    CharacterTryOnPhase.Checking -> "Checking character preview…"
-    CharacterTryOnPhase.Confirming -> label?.let { "Try $it?" } ?: "Try this look?"
-    CharacterTryOnPhase.Starting -> "Opening preview…"
-    CharacterTryOnPhase.Failed -> message?.takeIf { it.isNotBlank() } ?: "Character preview could not open."
+    CharacterTryOnPhase.Checking -> if (outfit) "Checking outfit preview…" else "Checking character preview…"
+    CharacterTryOnPhase.Confirming -> if (outfit) "Try this on?" else label?.let { "Try $it?" } ?: "Try this look?"
+    CharacterTryOnPhase.Starting -> if (outfit) "Preparing…" else "Opening preview…"
+    CharacterTryOnPhase.Failed -> message?.takeIf { it.isNotBlank() } ?: if (outfit) "Outfit preview could not open." else "Character preview could not open."
   }
   internal val dismissLabel: String get() = if (phase == CharacterTryOnPhase.Failed) "Close" else "Not now"
   internal val confirmLabel: String? get() = "Try on".takeIf { phase == CharacterTryOnPhase.Confirming }

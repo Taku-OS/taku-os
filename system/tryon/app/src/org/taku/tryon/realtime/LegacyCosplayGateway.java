@@ -101,7 +101,7 @@ public final class LegacyCosplayGateway {
         }catch(IllegalArgumentException|IllegalStateException invalid){return response(false,"This character request expired or was already used. Ask again from TikTok.");}
         finally{if(owned!=null)Arrays.fill(owned,(byte)0);}
     }
-    private static boolean validJpeg(byte[] bytes){
+    static boolean validJpeg(byte[] bytes){
         Bitmap image=null;
         try{BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);
             if(!"image/jpeg".equals(bounds.outMimeType)||!CosplayPolicy.imageDimensionsAllowed(bounds.outWidth,bounds.outHeight))return false;
@@ -110,7 +110,7 @@ public final class LegacyCosplayGateway {
             return image!=null&&image.getWidth()==bounds.outWidth&&image.getHeight()==bounds.outHeight;
         }catch(RuntimeException|OutOfMemoryError invalid){return false;}finally{if(image!=null)image.recycle();}
     }
-    private static boolean trustedAssistant(Context context,int uid,String packageName){
+    static boolean trustedAssistant(Context context,int uid,String packageName){
         if(!CosplayContract.ASSISTANT_PACKAGE.equals(packageName))return false;
         try{PackageInfo info=context.getPackageManager().getPackageInfo(packageName,PackageManager.GET_SIGNING_CERTIFICATES);
             if(info.applicationInfo==null||info.signingInfo==null||info.signingInfo.hasMultipleSigners())return false;

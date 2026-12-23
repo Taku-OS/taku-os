@@ -20,6 +20,7 @@ public final class TryOnController {
     public static final String OUTFIT = "outfit", CHARACTER = "character";
     public static final String IMPORTED_REFERENCE = "content://org.taku.tryon.api/reference/current";
     private static final String ADMITTED_LIVE_OUTFIT = "admittedLiveOutfit";
+    private static final String SCREEN_OUTFIT = "confirmedScreenOutfit";
     private static volatile boolean visible;
     private static Request previous;
     private static final java.util.concurrent.atomic.AtomicLong CHANGES = new java.util.concurrent.atomic.AtomicLong();
@@ -53,13 +54,21 @@ public final class TryOnController {
             b.putString("prompt",prompt); b.putLong("referenceExpires",referenceExpires);
             if (preparedTikTokOutfit()) b.putLong("preparedTikTokRevision",preparedTikTokRevision);
             if (admittedLiveOutfit) b.putBoolean(ADMITTED_LIVE_OUTFIT, true);
+            if (ScreenOutfitReference.isScreen(reference)) b.putBoolean(SCREEN_OUTFIT, true);
             b.putString("provider",configuration.providerId()); b.putString("region",configuration.environment); return b;
         }
         static Request from(Context context, Bundle b) {
             if (b == null) throw new IllegalArgumentException("invalid_request");
             String mode = b.getString("mode",OUTFIT); validateMode(mode);
             String raw = b.getString("referenceUri",""); Uri uri = Uri.parse(raw);
-            if (!"content".equals(uri.getScheme()) || raw.length() > 2048) throw new IllegalArgumentException("reference_required");
+            // Only the private service Intent carries this marker. Public start/draft reject it.
+            if (b.containsKey(SCREEN_OUTFIT)) {
+                if (!Boolean.TRUE.equals(b.get(SCREEN_OUTFIT)) || !ScreenOutfitReference.isScreen(uri)
+                        || !OUTFIT.equals(mode) || b.containsKey(ADMITTED_LIVE_OUTFIT)
+                        || b.getLong("referenceExpires", 0) <= 0) throw new IllegalArgumentException("invalid_request");
+            } else if (!"content".equals(uri.getScheme()) || raw.length() > 2048) {
+                throw new IllegalArgumentException("reference_required");
+            }
             String prompt = b.getString("prompt","").trim();
             if (prompt.length() > 2000) throw new IllegalArgumentException("invalid_prompt");
             RealtimeCallConfiguration config = configuration(context,mode);
@@ -192,6 +201,23 @@ public final class TryOnController {
         }
         catch (IllegalArgumentException invalid) { return result(false,fixedRequestError(invalid.getMessage())); }
     }
+    /** Only the resumed bridge holding the redeemed Home ticket calls this. No editor state is read or written. */
+    static synchronized Bundle startScreenOutfit(Context context, byte[] jpeg, long expires) {
+        if (CallTryOnService.busy()) return result(false, "busy");
+        if (SystemClock.elapsedRealtime() >= expires) return result(false, "reference_expired");
+        Uri reference = ScreenOutfitReference.hold(jpeg, expires);
+        boolean accepted = false;
+        try {
+            String prompt = "Transfer only the main upper-body garment in the reference. Match its color, pattern, "
+                    + "fabric and fit. Ignore captions, screens, controls, background and any reference person's identity.";
+            Request request = new Request(OUTFIT, reference, prompt, expires, 0, configuration(context, OUTFIT), -1, false);
+            Bundle result = start(context, request);
+            accepted = result.getBoolean("ok");
+            return result;
+        } finally {
+            if (!accepted) ScreenOutfitReference.discard(reference);
+        }
+    }
     /** Private handoff from the Activity after the source has redeemed the single-use LIVE admission. */
     static synchronized Bundle startLive(Context context, String reference, String prompt, long expires) {
         Bundle values = new Bundle();
@@ -239,7 +265,10 @@ public final class TryOnController {
         long generation=CallTryOnService.reserve();if(generation==0)return result(false,"busy");
         try {
             Intent service = new Intent(context,CallTryOnService.class).putExtras(request.bundle()).putExtra("attemptGeneration",generation);
-            context.startForegroundService(service); previous=request;
+            context.startForegroundService(service);
+            if (previous != null && !previous.reference.equals(request.reference))
+                ScreenOutfitReference.discard(previous.reference);
+            previous=request;
             Bundle accepted=result(true,"starting");accepted.putLong("attemptGeneration",generation);return accepted;
         } catch (RuntimeException denied) { CallTryOnService.releaseReservation(generation); return result(false,"foreground_service_denied"); }
     }
@@ -257,6 +286,7 @@ public final class TryOnController {
     public static synchronized Bundle retry(Context context,Predicate<Uri> referenceAccess) {
         if (previous==null) return result(false,"no_previous_request");
         Request old=previous;
+        if (ScreenOutfitReference.isScreen(old.reference)) return result(false,"confirmation_required");
         if(referenceAccess!=null&&!referenceAccess.test(old.reference))return result(false,"reference_permission_denied");
         return start(context,new Request(old.mode,old.reference,old.prompt,old.referenceExpires,old.referenceGeneration,
                 configuration(context,old.mode),old.preparedTikTokRevision,old.admittedLiveOutfit));

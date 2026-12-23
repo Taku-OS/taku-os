@@ -137,9 +137,17 @@ fun BoxScope.TextComposer(scene: GraphicsLayer, open: Boolean, state: AssistantS
   val fieldAlpha = ((p - 0.82f) / 0.18f).coerceIn(0f, 1f)
   val focus = remember { FocusRequester() }
   val keyboard = LocalSoftwareKeyboardController.current
-  LaunchedEffect(open) { if (open) { runCatching { focus.requestFocus() }; keyboard?.show() } else keyboard?.hide() }
-  // Closing the keyboard (back / swipe) closes the input.
-  KeyboardDismissalEffect(editing = open, listening = voice.listening, onDismiss = session::closeEntry)
+  val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+  // A power-key overlay can inherit transient keyboard visibility from the previous
+  // window while Android is still attaching the editor (BUG-0047).
+  val imeVisible = WindowInsets.isImeVisible
+  val imeRaised = imeBottom > navBottom
+  val dismissal = remember(open, focused) { ComposerImeDismissal() }
+  LaunchedEffect(dismissal, imeVisible, imeRaised, voice.listening) {
+    if (open && focused && dismissal.hiddenAfterShow(imeVisible, imeRaised, voice.listening)) {
+      session.closeEntry()
+    }
+  }
 
   var value by remember { mutableStateOf(TextFieldValue(state.draft, TextRange(state.draft.length))) }
   LaunchedEffect(state.draft) { if (state.draft != value.text) value = TextFieldValue(state.draft, TextRange(state.draft.length)) }
@@ -163,8 +171,13 @@ fun BoxScope.TextComposer(scene: GraphicsLayer, open: Boolean, state: AssistantS
     voice.phase == VoicePhase.Capturing || voice.phase == VoicePhase.Preparing -> "Listening…"
     else -> "Recognising…"
   }
-  // Keep (or bring back) the keyboard across dictation start/stop, e.g. after the stop button.
-  LaunchedEffect(dictating) { if (open) { runCatching { focus.requestFocus() }; keyboard?.show() } }
+  // Only the focused host may control the IME. A hidden Home composer must not
+  // hide the keyboard just requested by the overlay.
+  LaunchedEffect(open, focused, dictating) {
+    if (!focused) return@LaunchedEffect
+    if (open) { runCatching { focus.requestFocus() }; keyboard?.show() }
+    else keyboard?.hide()
+  }
   val canSend = value.text.isNotBlank() || state.draftAttachmentNames.isNotEmpty()
   val send: () -> Unit = { if (canSend) { runCatching { session.send(value.text) } } }
   val textScroll = rememberScrollState()

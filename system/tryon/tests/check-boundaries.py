@@ -22,6 +22,16 @@ assert components['.realtime.DirectCosplayActivity'].get(ns+'excludeFromRecents'
 assert components['.realtime.DirectCosplayActivity'].get(ns+'taskAffinity')=='org.taku.tryon.character'
 setup_affinity=components['.realtime.TryOnActivity'].get(ns+'taskAffinity',app.get(ns+'taskAffinity',manifest.get('package')))
 assert components['.realtime.DirectCosplayActivity'].get(ns+'taskAffinity')!=setup_affinity
+screen=components['.realtime.DirectOutfitTryOnActivity']
+assert screen.get(ns+'exported')=='true' and screen.find('intent-filter') is None
+assert screen.get(ns+'theme')=='@android:style/Theme.Translucent.NoTitleBar'
+assert screen.get(ns+'excludeFromRecents')=='true'
+assert screen.get(ns+'taskAffinity')=='org.taku.tryon.outfit'
+assert screen.get(ns+'taskAffinity')!=setup_affinity
+review=components['.realtime.ScreenOutfitReviewActivity']
+assert review.get(ns+'exported')=='false' and review.find('intent-filter') is None
+assert review.get(ns+'excludeFromRecents')=='true'
+assert review.get(ns+'taskAffinity')==screen.get(ns+'taskAffinity')
 assert manifest.get(ns+'sharedUserId') is None
 assert any(p.get(ns+'name')=='org.agentos.permission.POST_ISLAND' for p in manifest.findall('uses-permission'))
 for source in (root/'app/src').rglob('*.java'):

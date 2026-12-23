@@ -56,10 +56,27 @@ class HomeAssistantProvider : ContentProvider() {
       if (HomeAssistantAccess.requiresReadyPhone(method, parsed)) requireReadyPhone(ctx)
       val p = parsed ?: JSONObject(arg)
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
+      if (method == "assistant/outfit-mcp") {
+        if (extras?.isEmpty == false || onUiThread || !showContent)
+          throw AssistantException("INVALID_ARGUMENT", "Expected a local MCP request")
+        val response = OutfitTool.handle(p) { target ->
+          android.util.Log.i("TakuOutfit", "native tool received")
+          runBlocking(Dispatchers.Main.immediate) {
+            when (val outcome = AssistantSession.get(ctx).requestOutfitTool(target)) {
+              is CharacterTryOn.RequestResult.Confirming -> "confirming"
+              is CharacterTryOn.RequestResult.Unavailable -> outcome.code
+            }
+          }
+        }
+        // An MCP notification has no response. Never return a session projection here.
+        if (response != null) out.putString("mcp", response.toString())
+        return out
+      }
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.
       val awaitsLive = method == "assistant/live-text" || method == "assistant/live-open"
-      val characterRequest = method == "assistant/character-request"
+      val outfitRequest = method == "assistant/outfit-request"
+      val tryOnRequest = outfitRequest || method == "assistant/character-request"
       val result = if (method == LiveWake.METHOD) {
         // Checked on the Binder thread; the call starts on the main thread, which owns the session.
         // A queue timeout means it never started, so the engine may drop its capture.
@@ -73,20 +90,31 @@ class HomeAssistantProvider : ContentProvider() {
           throw AssistantException("TIMEOUT", "home did not respond")
         }
         JSONObject().put("sessionId", started.sessionId).put("lockScreenMode", started.lockScreenMode)
-      } else if (writesDraft || awaitsLive || characterRequest || (method == "assistant/get" && !onUiThread)) {
+      } else if (writesDraft || awaitsLive || tryOnRequest || (method == "assistant/get" && !onUiThread)) {
         if (onUiThread) throw AssistantException("BUSY", "This command must be called off the UI thread")
         runBlocking {
           withContext(Dispatchers.Main.immediate) {
             val session = AssistantSession.get(ctx)
-            if (characterRequest) {
-              val label = p.characterRequestLabel(extras)
-              when (val outcome = session.requestCharacterTryOn(label)) {
+            if (tryOnRequest) {
+              val invocationId = if (outfitRequest) {
+                val id = p.requiredString("invocationId")
+                if (extras?.isEmpty == false || p.keys().asSequence().any { it != "invocationId" && it != "target" } || id.isBlank())
+                  throw AssistantException("INVALID_ARGUMENT", "outfit-request accepts only invocationId and optional target")
+                id
+              } else null
+              val label = if (outfitRequest) null else p.characterRequestLabel(extras)
+              val target = if (outfitRequest && p.has("target")) {
+                val name = p.requiredString("target")
+                OutfitTarget.entries.firstOrNull { it.name.lowercase() == name }
+                  ?: throw AssistantException("INVALID_ARGUMENT", "Unknown outfit target")
+              } else OutfitTarget.Top
+              when (val outcome = session.requestTryOn(label, invocationId, target)) {
                 is CharacterTryOn.RequestResult.Confirming -> JSONObject()
                   .put("requestId", outcome.requestId)
                   .put("phase", "confirming")
                   .put("sourcePackage", outcome.sourcePackage)
                   .put("label", outcome.label ?: JSONObject.NULL)
-                  .put("message", "Confirmation card is shown on screen. Wait for the user to tap Try on.")
+                  .put("message", "Wait for the user to review the selection and tap Try on.")
                 is CharacterTryOn.RequestResult.Unavailable -> throw AssistantException(outcome.code, outcome.message)
               }
             } else {
@@ -190,10 +218,22 @@ class HomeAssistantProvider : ContentProvider() {
           "assistant/voice-finish" -> if (session.voice.state.value.target == VoiceTarget.Dictation) session.stopDictation() else session.finishVoice()
           "assistant/voice-cancel" -> session.cancelVoice()
           "assistant/voice-to-text" -> session.voiceToText()
-          "assistant/character-confirm" -> throw AssistantException(
-            "USER_CONFIRMATION_REQUIRED", "Tap Try on on the character confirmation card",
+          "assistant/outfit-select" -> {
+            if (p.length() != 5 || extras?.isEmpty == false)
+              throw AssistantException("INVALID_ARGUMENT", "Expected requestId, left, top, right and bottom")
+            fun pixel(key: String) = p.opt(key) as? Int ?: throw AssistantException("INVALID_ARGUMENT", "Expected integer pixels")
+            session.selectOutfit(p.requiredString("requestId"), android.graphics.Rect(
+              pixel("left"), pixel("top"), pixel("right"), pixel("bottom")))
+          }
+          "assistant/outfit-confirm", "assistant/character-confirm" -> throw AssistantException(
+            "USER_CONFIRMATION_REQUIRED", "Tap Try on on the confirmation card",
           )
-          "assistant/character-cancel" -> session.cancelCharacter(p.characterRequestId(extras))
+          "assistant/outfit-cancel", "assistant/character-cancel" -> {
+            val requestId = p.characterRequestId(extras)
+            if (session.state.value.characterTryOn?.outfit != (method == "assistant/outfit-cancel"))
+              throw AssistantException("STALE_REQUEST", "There is no matching preview")
+            session.cancelCharacter(requestId)
+          }
           else -> throw AssistantException("UNKNOWN_METHOD", "unknown method $method")
         }
         session.toJson()

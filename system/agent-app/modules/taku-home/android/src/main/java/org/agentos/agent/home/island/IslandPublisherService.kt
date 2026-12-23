@@ -301,10 +301,10 @@ class IslandPublisherService : Service() {
   private fun publish(snapshot: Presentation) {
     val (state, voice, observation, overlayIdentity, screenUsable) = snapshot
     state.characterTryOn?.let { character ->
-      if (screenUsable && character.useSystemIsland) {
+      if (screenUsable && (character.useSystemIsland || character.outfitPending)) {
         publishCharacter(CharacterIslandCard(character))
       } else {
-        manager.activeNotifications.filter { it.id == ID && it.tag?.startsWith(TAG) == true }
+        manager.activeNotifications.filter { it.id == ID && LiveIslandCard.assistantCardCancellable(it.tag) }
           .forEach { manager.cancel(it.tag, ID) }
         fingerprint = null
         postedTag = null
@@ -466,11 +466,11 @@ class IslandPublisherService : Service() {
   }
 
   private fun publishCharacter(card: CharacterIslandCard) {
-    val tag = "$TAG:${card.token}"
+    val tag = if (card.preparing) OutfitPreparingCard.HANDOFF_TAG else "$TAG:${card.token}"
     val payload = card.payload().toString()
     val value = tag + payload
     if (fingerprint != value) {
-      manager.activeNotifications.filter { it.id == ID && it.tag?.startsWith(TAG) == true && it.tag != tag }
+      manager.activeNotifications.filter { it.id == ID && LiveIslandCard.assistantCardCancellable(it.tag, tag) }
         .forEach { manager.cancel(it.tag, ID) }
       val icon = Icon.createWithResource(this, applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
       val notification = Notification.Builder(this, CHANNEL).setSmallIcon(icon).setContentTitle("Taku")
@@ -492,7 +492,7 @@ class IslandPublisherService : Service() {
         postedTag = tag
       }.onFailure { android.util.Log.w("TakuIsland", "Character card unavailable", it) }
     }
-    if (fingerprint == value && lastExpandedCharacter != card.token) {
+    if (!card.compact && fingerprint == value && lastExpandedCharacter != card.token) {
       lastExpandedCharacter = card.token
       SystemIslandBridge.request(this, "expand", card.token)
     }

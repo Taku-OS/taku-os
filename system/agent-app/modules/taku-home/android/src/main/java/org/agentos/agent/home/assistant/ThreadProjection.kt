@@ -154,7 +154,10 @@ class SessionStreamState(val threadId: String) {
 enum class StepKind { Search, Browse, Act }
 
 /** One visible activity of the agent (1-4: "Searching tickets…", "Reading expedia.com"). */
-data class Step(val id: String, val kind: StepKind, val text: String, val running: Boolean)
+data class Step(
+  val id: String, val kind: StepKind, val text: String, val running: Boolean,
+  val outfitTarget: OutfitTarget? = null,
+)
 
 /** A reply the agent offered for the user to send back (from its chat presentation). */
 data class Suggestion(val id: String, val label: String, val reply: String)
@@ -174,6 +177,7 @@ data class TurnView(
   val options: ReplyOptions? = null,
   /** The app a completed answer's receipt names; the receipt itself is never in [headline] or [reply]. */
   val localApp: LocalAppReceipt? = null,
+  val meetingLookUnavailable: Boolean = false,
 )
 
 object ThreadProjection {
@@ -227,7 +231,21 @@ object ThreadProjection {
           .mapNotNull { ReplyOptions.from(it, thread.optString("id"), turn.id) }.lastOrNull()
       },
       localApp = app?.localApp,
+      meetingLookUnavailable = active && items.any(::meetingLookUnavailable),
     )
+  }
+
+  // Only a structured error from the phone tool counts. A chat message, third-party
+  // MCP response or meeting suggestion cannot trigger an outfit readiness check.
+  private fun meetingLookUnavailable(item: JSONObject): Boolean {
+    if (item.optString("type") != "dynamicToolCall" || item.optString("namespace") != "taku_phone" ||
+        item.optString("tool") != "prepare_meeting_look" || item.optString("status") != "failed" ||
+        item.opt("success") != false) return false
+    val parts = item.optJSONArray("contentItems") ?: return false
+    return (0 until parts.length()).any { i ->
+      val part = parts.optJSONObject(i)
+      part?.optString("type") == "inputText" && part.optString("text") == "MEETING_LOOK_UNAVAILABLE"
+    }
   }
 
   private fun userMessageText(item: JSONObject): String? {
@@ -260,6 +278,12 @@ object ThreadProjection {
       else -> {
         val tool = item.optString("tool").substringAfterLast("__").substringAfterLast('/').substringAfterLast('.')
         val args = item.opt("arguments").let { if (it is JSONObject) it else (it as? String)?.let { s -> runCatching { JSONObject(s) }.getOrNull() } }
+        if (type == "mcpToolCall" && item.optString("server") == OutfitTool.SERVER &&
+            item.optString("tool") == OutfitTool.NAME) {
+          val target = if (run && !item.optBoolean("_streamCompleted") && item.isNull("error"))
+            OutfitTool.target(args) else null
+          return Step(id, StepKind.Act, "Checking the outfit on screen", run, target)
+        }
         val text = when (tool) {
           "open_app" -> "Opening ${args?.optString("app")?.ifEmpty { null } ?: args?.optString("package")?.ifEmpty { null } ?: "an app"}"
           "observe_background", "observe", "screenshot" -> "Looking at the screen"

@@ -44,7 +44,10 @@ public class Context{
 public class PackageManager{
  public static final int PERMISSION_GRANTED=0,SIGNATURE_MATCH=0;public boolean missing,broken;public int signature=0,queries;public ServiceInfo service=new ServiceInfo();
  public static class NameNotFoundException extends Exception{}
- public ServiceInfo getServiceInfo(ComponentName c,int flags)throws NameNotFoundException{queries++;if(!c.getPackageName().equals("org.agentos.assistant")||!c.getClassName().equals("org.agentos.surfaces.IslandViewHostService")||flags!=0)throw new AssertionError("wrong component");if(missing)throw new NameNotFoundException();if(broken)throw new IllegalStateException();return service;}
+ public ServiceInfo getServiceInfo(ComponentName c,int flags)throws NameNotFoundException{queries++;
+  boolean host=c.equals(new ComponentName("org.agentos.assistant","org.agentos.surfaces.IslandViewHostService"));
+  boolean preparing=c.equals(new ComponentName("org.agentos.agent",org.taku.tryon.contract.OutfitContract.PREPARING_SERVICE));
+  if(!(host||preparing)||flags!=0)throw new AssertionError("wrong component");if(missing)throw new NameNotFoundException();if(broken)throw new IllegalStateException();return service;}
  public int checkSignatures(String a,String b){if(!a.equals("android")||!b.equals("org.agentos.assistant"))throw new AssertionError("wrong signatures");return signature;}
 }''',
 'android/graphics/Rect.java':r'''package android.graphics;public class Rect{public int left,top,right,bottom;public Rect(){}public Rect(int l,int t,int r,int b){set(l,t,r,b);}public void set(int l,int t,int r,int b){left=l;top=t;right=r;bottom=b;}public int width(){return right-left;}public int height(){return bottom-top;}}''',
@@ -191,6 +194,10 @@ with tempfile.TemporaryDirectory(prefix='taku-original-system-host-') as tempora
     for relative, body in files.items():
         target = out/relative; target.parent.mkdir(parents=True, exist_ok=True); target.write_text(body)
     sources = [str(out/name) for name in files]
-    sources += [str(SRC/name) for name in ('ShoppingPreviewHost.java','SystemIslandPreviewHost.java')]
+    sources += [str(SRC/name) for name in ('ShoppingPreviewHost.java','SystemIslandPreviewHost.java','ScreenOutfitPreparation.java')]
+    sources += [str(MODULE/'contract/org/taku/cosplay/api/CosplayContract.java'),
+                str(MODULE/'contract/org/taku/tryon/contract/OutfitContract.java'),
+                str(MODULE/'tests/presentation/ScreenOutfitPreparationTest.java')]
     subprocess.run([javac,'--release','17','-encoding','UTF-8','-d',temporary,*sources],check=True)
     subprocess.run([java,'-cp',temporary,'org.taku.tryon.realtime.SystemIslandHostTest'],check=True,timeout=15)
+    subprocess.run([java,'-cp',temporary,'org.taku.tryon.realtime.ScreenOutfitPreparationTest'],check=True,timeout=15)

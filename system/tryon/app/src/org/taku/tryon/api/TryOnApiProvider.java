@@ -15,9 +15,11 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.taku.tryon.common.AgentAccess;
+import org.taku.tryon.contract.OutfitContract;
 import org.taku.tryon.data.FalKeyStore;
 import org.taku.tryon.data.XmaxKeyStore;
 import org.taku.tryon.realtime.TryOnController;
+import org.taku.tryon.realtime.OutfitGateway;
 
 /** Standard Android Agent entry. All operations delegate to the GUI's controller. */
 public final class TryOnApiProvider extends ContentProvider {
@@ -54,6 +56,8 @@ public final class TryOnApiProvider extends ContentProvider {
     @Override public boolean onCreate(){return true;}
     @Override public Bundle call(String method,String arg,Bundle extras){
         enforce();
+        if (method != null && OutfitGateway.handles(method))
+            return OutfitGateway.call(getContext(), method, arg, extras, getCallingPackage());
         if(method!=null&&org.taku.tryon.realtime.LegacyCosplayGateway.handles(method)) {
             // These calls can write the voice settings the settings screen shows.
             try{return org.taku.tryon.realtime.LegacyCosplayGateway.call(getContext(),method,arg,extras,getCallingPackage());}
@@ -83,7 +87,9 @@ public final class TryOnApiProvider extends ContentProvider {
                     + "One UTF-8 input up to " + MAX_CREDENTIAL_INPUT_BYTES + " bytes (including line endings). "
                     + "Maximum trimmed key length: " + FalKeyStore.MAX_KEY_LENGTH + " ASCII characters for Lucy and matting, "
                     + XmaxKeyStore.MAX_KEY_LENGTH + " for XMax. EOF and commit admission within 30 seconds. "
-                    + "Errors: invalid_credential, credential_write_busy, credential_write_timeout. Only configured metadata is readable.");b.putString("startRequires","Open org.taku.tryon/.realtime.TryOnActivity. Requires camera and display-over-apps permissions, plus " + TryOnController.IMPORTED_REFERENCE + " or a caller URI read grant (reference_permission_denied). Start is explicit and billed.");b.putString("voiceMethods","cosplayStatus,cosplayModelStatus,configureCosplay,prepareCosplay,cancelCosplay,reportCosplayVoice");b.putString("voiceProtocol","taku.cosplay.voice.v1; setup at org.taku.tryon/.realtime.TryOnActivity; invocation preparation requires the installed signed org.agentos.agent package and a real current TikTok frame");b.putString("voiceReferencePreparation","status.referencePreparing is true while the XMax TikTok reference is prepared. Call stop with no arguments to cancel.");b.putString("voiceLanguage","Audio Engine settingsScope=assistant-entry; open org.agentos.audio/.DictationSettingsActivity or use content://org.agentos.audio.open-access settings; configureCosplay rejects speechLanguage");return b;}
+                    + "Errors: invalid_credential, credential_write_busy, credential_write_timeout. Only configured metadata is readable.");b.putString("startRequires","Open org.taku.tryon/.realtime.TryOnActivity. Requires camera and display-over-apps permissions, plus " + TryOnController.IMPORTED_REFERENCE + " or a caller URI read grant (reference_permission_denied). Start is explicit and billed.");b.putString("outfitMethods", "outfitStatus,prepareOutfit,cancelOutfit");
+                b.putString("outfitProtocol", OutfitContract.SCHEMA + ". Only signed Home may prepare and cancel. Preparation requires the user's Try on tap time in confirmedAtElapsedMs. Screen retry returns confirmation_required. After interruption the user must review the item and tap Try on again.");
+                b.putString("voiceMethods","cosplayStatus,cosplayModelStatus,configureCosplay,prepareCosplay,cancelCosplay,reportCosplayVoice");b.putString("voiceProtocol","taku.cosplay.voice.v1; setup at org.taku.tryon/.realtime.TryOnActivity; invocation preparation requires the installed signed org.agentos.agent package and a real current TikTok frame");b.putString("voiceReferencePreparation","status.referencePreparing is true while the XMax TikTok reference is prepared. Call stop with no arguments to cancel.");b.putString("voiceLanguage","Audio Engine settingsScope=assistant-entry; open org.agentos.audio/.DictationSettingsActivity or use content://org.agentos.audio.open-access settings; configureCosplay rejects speechLanguage");return b;}
             case "status":return TryOnController.status(getContext());
             case "diagnostics":return TryOnController.diagnostics(getContext());
             case "draft":return TryOnController.draft(getContext(),arg==null?extras:args,this::canReadReference);
