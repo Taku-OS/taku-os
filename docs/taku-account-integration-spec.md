@@ -208,7 +208,7 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 ### 已验证成立的 7 条安全不变量（All Rules Hold）
 1. `TypeOK`：状态集合与布尔标志始终处于合法域内。
 2. `NoDecryptBeforeUserUnlocked`：`userUnlocked = FALSE` 时必为 `locked_boot` 且 `providerRegistered = FALSE`（FBE 未解锁绝不解封或暴露）。
-3. `ProviderRequiresActiveSession`：`taku-credits` 在 Magpie 已注册当且仅当处于 `signed_in` 或 `refreshing`、已解锁且持有有效刷新令牌。
+3. `ProviderRequiresActiveSession`：`providerRegistered = TRUE` 时必处于 `signed_in` 或 `refreshing`、已解锁且持有刷新令牌。反向不成立：登录在会话落盘后即返回，注册在后台完成，因此 `signed_in` 而 `providerRegistered = FALSE` 是合法状态（Broker 确认前或不可用时）。
 4. `TransientErrorNeverDropsSession`：发生离线或 `5xx` 瞬态错误后，`refresh_token` 与 `taku-credits` 注册状态绝不丢失。
 5. `LogoutLeavesNoCredential`：登出及未登录态下，`providerRegistered`、`refreshTokenStored` 与 `transientOffline` 全清零。
 6. `ExpiredDisablesProvider`：进入 `expired`（`400 invalid_grant`）时同步清除残留刷新令牌并注销 `taku-credits`。
@@ -234,7 +234,7 @@ stateDiagram-v2
   s0: 重启待解锁
   s1: 未登录
   s2: 单飞刷新令牌中
-  s3: 已登录 taku-credits 就绪
+  s3: 已登录 taku-credits 后台注册
   s4: 凭证失效需重登
   s5: Google 授权中
   [*] --> s0
@@ -290,15 +290,19 @@ stateDiagram-v2
 
 | 操作名 | 参数 | 返回 / 行为 | 错误码 |
 | :--- | :--- | :--- | :--- |
-| `taku_account_status` | 无 | 返回 `authState`、`email`、`providerRegistered`、`transientOffline`、`creditsBalance` 及与 BYOK/订阅的相对优先级；**脱敏返回，不含 Token** | `ERR_USER_LOCKED` |
-| `taku_account_login_password` | `email`、`password`（或 shell/root 的 `passwordFile`，仅接受 ≤4096 字节的普通文件） | 触发校验并登录、写 Keystore、注册 `taku-credits` | `PERMISSION_DENIED`、`ERR_USER_LOCKED`、`ERR_INVALID_ARGUMENT`、`ERR_INVALID_CREDENTIALS`、`ERR_TRANSIENT_OFFLINE` |
+| `taku_account_status` | 无 | 返回 `authState`、`email`、`providerRegistered`、`transientOffline`、`creditsBalance`、会话代次 `relayGeneration`、余额刷新进度 `balanceRefresh`（`state`：`idle` / `pending` / `failed`，`error`）及与 BYOK/订阅的相对优先级；**脱敏返回，不含 Token** | 仅下述 Provider 错误码 |
+| `taku_account_login_password` | `email`、`password`（或 shell/root 的 `passwordFile`，仅接受 ≤4096 字节的普通文件） | 触发校验并登录、写 Keystore 后立即返回；注册 `taku-credits` 与首次余额在后台完成，以 `taku_account_status` 为准 | `PERMISSION_DENIED`、`ERR_USER_LOCKED`、`ERR_INVALID_ARGUMENT`、`ERR_INVALID_CREDENTIALS`、`ERR_TRANSIENT_OFFLINE` |
 | `taku_account_login_oauth_start` | 可选 `redirect_uri`、`launchBrowser` | 生成并启动 Google PKCE 授权 URL（供机上 Agent 或用户接管浏览器完成最后 OAuth 授权同意） | `PERMISSION_DENIED`、`ERR_USER_LOCKED`、`ERR_ALREADY_SIGNED_IN` |
 | `taku_account_cancel_oauth` | 无 | 取消待完成的 Google 登录（`oauth_pending` → `signed_out`） | `ERR_USER_LOCKED` |
-| `taku_account_refresh` | 无 | 触发单飞令牌健康检查并刷新 Credits 余额 | `ERR_NOT_SIGNED_IN`、`ERR_TRANSIENT_OFFLINE`、`ERR_TOKEN_EXPIRED` |
+| `taku_account_refresh` | 无 | 把余额刷新（含单飞令牌健康检查）放到后台后立即返回，`balanceRefresh.state` 为 `pending`；记下返回的 `relayGeneration`，在其不变的前提下轮询 `taku_account_status` 至 `idle`（余额已更新）或 `failed`（见 `error`，保留上次余额），会话变化时立即停止等待（见下）。重复调用合并为至多一次待执行请求；期间登出或换了账号则作废，不影响新账号 | `ERR_USER_LOCKED`、`ERR_NOT_SIGNED_IN`、`ERR_TOKEN_EXPIRED`；`balanceRefresh.error`：`ERR_TRANSIENT_OFFLINE` |
 | `taku_account_logout` | 无 | 清除 Keystore `session.enc`、注销 `taku-credits` Provider、置空状态 | `PERMISSION_DENIED`、`ERR_USER_LOCKED` |
 | `taku_account_clear_expired` | 无 | 确认过期提示（`expired` → `signed_out`），以便重新登录 | `ERR_USER_LOCKED` |
 
-`taku-credits` 在 Broker 中的注册由 `TakuAuthManager` 按当前状态对齐：登录、登出、过期与首次解锁都会标记待同步；Broker 不可用时登出仍立即生效，注销在下次解锁或 Broker 每分钟拉起观察服务时重试。一次在新登录之后才返回 `invalid_grant` 的旧刷新不会删除新会话或注销 Provider。
+以上操作都可能先被 Provider 拒绝：调用方或 Assistant 不属于 Android 主用户时返回 `USER_UNAVAILABLE`，主用户未解锁时返回 `USER_LOCKED`。这两项在权限检查之后、进入 `TakuAuthManager` 之前判定，不带 `ERR_` 前缀；`ERR_USER_LOCKED` 由 `TakuAuthManager` 在会话尚无法读取时返回，`taku_account_status` 遇到这种情况则返回 `authState: "locked_boot"`。
+
+`relayGeneration` 标识一次登录会话：每次登录都换新值（同一账号重新登录也换），令牌刷新时不变，没有会话时为 `null`。`taku_account_refresh` 之后每次轮询都要先拿它与刷新返回的值比对，再看 `balanceRefresh`；值已变化，或 `authState` 为 `signed_out` / `expired` 时立即停止等待。此时原刷新已作废，看到的 `idle` 和余额属于新状态，不是原账号的刷新结果。
+
+`taku-credits` 在 Broker 中的注册由 `TakuAuthManager` 按当前状态对齐：登录、登出、过期与首次解锁都会标记待同步；Broker 不可用时登出仍立即生效，注销在下次解锁或 Broker 每分钟拉起观察服务时重试。登录在会话落盘后立即返回，注册与首次余额查询在后台各自进行；首次余额与 `taku_account_refresh` 共用一个后台队列，至多一次执行、一次待执行，待执行者开始时才读取当前会话；GUI 的 `takuAccountRefresh` 等余额返回后才应答，期间会话已结束则报 `ERR_SESSION_REPLACED`、`ERR_NOT_SIGNED_IN` 或 `ERR_TOKEN_EXPIRED`；期间登出或换账号时，旧会话的在途结果一律丢弃，Broker 最终只对齐当前状态。一次在新登录之后才返回 `invalid_grant` 的旧刷新不会删除新会话或注销 Provider。
 
 ### 7.3 预置文档与隔离模拟器验证要求
 1. **预置 Agent 文档同步**：随改动同步更新系统预置 Agent 文档，记录上述 7 个接口的真实调用格式、参数、错误码，并如实注明 *Google OAuth 同意页面依赖交互式浏览器完成外部身份授权*，而状态查询、邮箱密码登录、刷新与登出均具备 100% 机上对等能力。
