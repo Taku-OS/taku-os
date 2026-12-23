@@ -2128,9 +2128,10 @@ for (const restarted of [false, true]) {
     };
     let host = mount(); await flush(host);
     await newTask(host);
-    await host.result.onBeforeTaskCall();
+    const settle = await host.result.onBeforeTaskCall();
     assert.equal(runtime.storage.get(primaryKey), 'none');
     await runtime.callAgent('createThread'); // the call's own
+    await settle('unnamed');
     host.result.onSelectThread('created-1'); await flush(host);
     if (restarted) {
       host.unmount(); runtime.threadId = '';
@@ -2346,10 +2347,90 @@ test('a refused first creation leaves an upgrade free to adopt its existing conv
   assert.equal(runtime.storage.get(primaryKey), 'existing');
 });
 
+/** An upgrade whose conversation list answers only once [list] resolves. */
+function delayedListing(t, options) {
+  const actions = newTaskGateway(t, options), list = deferred(), gateway = runtime.callAgent;
+  runtime.callAgent = async (action, params) => {
+    if (action === 'listThreads') await list.promise;
+    return gateway(action, params);
+  };
+  return {actions, list};
+}
+
+for (const listed of ['while the start is pending', 'after the refusal']) {
+  test(`a refused Live start leaves an upgrade free to adopt its existing conversation, listed ${listed}`, async t => {
+    const {actions, list} = delayedListing(t, {main: null, threads: ['existing']});
+    const host = mount(); await flush(host);
+    await newTask(host);
+    const settle = await host.result.onBeforeTaskCall();
+    assert.equal(runtime.storage.get(primaryKey), 'none', 'on disk before the call can create a thread');
+    if (listed === 'while the start is pending') {
+      list.resolve(); await flush(host);
+      assert.deepEqual([host.result.primaryThreadId, setMainThreads(actions)], ['', []], 'nothing is settled before the start is');
+    }
+    await settle('refused');
+    list.resolve(); await flush(host);
+    assert.deepEqual([host.result.primaryThreadId, runtime.storage.get(primaryKey), setMainThreads(actions)],
+      ['existing', 'existing', ['existing']]);
+    assert.equal(host.result.draftSessionId, NEW_TASK, 'the page stays');
+  });
+}
+
+test('a refused Live start takes back the guard of an archived TAKU conversation', async t => {
+  const {list} = delayedListing(t, {main: 'archived', threads: ['existing']});
+  const host = mount(); await flush(host);
+  await newTask(host);
+  const settle = await host.result.onBeforeTaskCall();
+  await settle('refused');
+  host.unmount(); runtime.threadId = '';
+  list.resolve();
+  const restarted = mount(); await flush(restarted);
+  assert.equal(restarted.result.primaryThreadId, 'existing');
+});
+
+for (const restarted of [false, true]) {
+  test(`a Live start whose outcome is unknown keeps its conversation from becoming TAKU${restarted ? ' after a restart' : ''}`, async t => {
+    const {list} = delayedListing(t, {main: null, threads: []});
+    let host = mount(); await flush(host);
+    await newTask(host);
+    const settle = await host.result.onBeforeTaskCall();
+    await runtime.callAgent('createThread');
+    await settle('unnamed');
+    if (restarted) { host.unmount(); runtime.threadId = ''; host = mount(); }
+    list.resolve(); await flush(host);
+    assert.deepEqual([host.result.threads.map(row => row.id), host.result.primaryThreadId, runtime.storage.get(primaryKey)],
+      [['created-1'], '', 'none']);
+  });
+}
+
+for (const refused of [false, true]) {
+  test(`a refused Live start leaves the guard to a first message still ${refused ? 'to be refused' : 'creating its thread'}`, async t => {
+    const {list} = delayedListing(t, {main: null, threads: ['existing']});
+    const answer = deferred(), gateway = runtime.callAgent;
+    runtime.callAgent = async (action, params) => {
+      if (action !== 'createThread') return gateway(action, params);
+      await answer.promise;
+      if (refused) return busy();
+      await gateway(action, params);
+      throw new AgentGatewayError('No answer');
+    };
+    const host = mount(); await flush(host);
+    await newTask(host);
+    const settle = await host.result.onBeforeTaskCall();
+    await send(host, 'Book a table');
+    await settle('refused');
+    assert.equal(runtime.storage.get(primaryKey), 'none', 'the message still needs it');
+    list.resolve(); await flush(host);
+    assert.equal(host.result.primaryThreadId, '', 'nothing is settled before the message is');
+    answer.resolve(); await flush(host);
+    assert.deepEqual([host.result.primaryThreadId, runtime.storage.get(primaryKey)], refused ? ['existing', 'existing'] : ['', 'none']);
+  });
+}
+
 test('a Live binding leaves a newer Panel in place while native reads it', async t => {
   newTaskGateway(t);
   const host = mount(); await flush(host);
-  await newTask(host); await host.result.onBeforeTaskCall();
+  await newTask(host);
   arrive(outside);
   host.result.onLiveThread('live-thread'); await flush(host);
   assert.deepEqual(runtime.target, outside);
@@ -2360,7 +2441,50 @@ test('a Live binding leaves a newer Panel in place while native reads it', async
 test('a Live binding follows its own page when no other route arrived', async t => {
   newTaskGateway(t);
   const host = mount(); await flush(host);
-  await newTask(host); await host.result.onBeforeTaskCall();
+  await newTask(host);
   host.result.onLiveThread('live-thread'); await flush(host);
   assert.deepEqual([host.result.draftSessionId, runtime.threadId, host.result.primaryThreadId], ['live-thread', 'live-thread', 'thread-a']);
 });
+
+/** New task with the attachment picker open, which a Live binding arrives behind; [cancel] closes the picker. */
+async function bindBehindPicker(t) {
+  newTaskGateway(t);
+  const picker = deferred();
+  runtime.pick = async () => { await picker.promise; return null; };
+  const host = mount(); await flush(host);
+  await newTask(host);
+  const picked = host.result.onPickAttachment('image'); await flush(host);
+  assert.equal(host.result.busy, true);
+  host.result.onLiveThread('live-thread'); await flush(host);
+  assert.equal(host.result.draftSessionId, NEW_TASK, 'the picker keeps its page');
+  return {host, cancel: async () => { picker.resolve(); await picked; await flush(host); }};
+}
+
+test('a Live binding that arrives behind the attachment picker opens once the picker is cancelled', async t => {
+  const {host, cancel} = await bindBehindPicker(t);
+  await cancel();
+  assert.deepEqual([host.result.draftSessionId, runtime.threadId, host.result.busy], ['live-thread', 'live-thread', false]);
+  await send(host, 'And a taxi');
+  assert.deepEqual(runtime.calls.map(call => call.threadId), ['live-thread'], 'the next message goes on in the call\'s conversation');
+  host.result.onSelectThread('thread-b'); await flush(host);
+  await host.result.onPickAttachment('image'); await flush(host);
+  assert.equal(host.result.draftSessionId, 'thread-b', 'a binding opens once');
+});
+
+for (const [name, supersede, opened, native] of [
+  ['another conversation', host => host.result.onSelectThread('thread-b'), 'thread-b', 'thread-b'],
+  ['another New task page', host => host.result.onNewTask(), NEW_TASK, ''],
+  ['a Panel from outside', () => open(outside), 'thread-b', 'thread-b'],
+  ['a Panel native still reads', () => arrive(outside), NEW_TASK, 'thread-b'],
+]) {
+  test(`${name} opened after a Live binding arrived behind the attachment picker wins over it`, async t => {
+    const {host, cancel} = await bindBehindPicker(t);
+    const key = host.result.conversationKey;
+    supersede(host); await flush(host);
+    await cancel();
+    assert.deepEqual([host.result.draftSessionId, runtime.threadId], [opened, native]);
+    if (name === 'another New task page') assert.notEqual(host.result.conversationKey, key);
+    if (name === 'a Panel native still reads') { announce(outside); await flush(host); }
+    if (name.startsWith('a Panel')) assert.deepEqual([host.result.draftSessionId, host.result.panelTarget], ['thread-b', outside]);
+  });
+}

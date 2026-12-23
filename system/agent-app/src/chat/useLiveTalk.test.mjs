@@ -25,7 +25,7 @@ const snapshot = (threadId, active = true, revision = ++sequence, sessionId = 'l
   capturing: true, levels: [], playback: {state: 'stopped'}, input: null, output: null, task: null, error: null,
 }});
 
-function environment(t, threadId = '', beforeTaskCall = async () => {}) {
+function environment(t, threadId = '', beforeTaskCall = async () => async () => {}) {
   const actions = [], selected = [], followed = [], listeners = new Set();
   let current = snapshot(null, false), initialResolve;
   const initial = new Promise(resolve => { initialResolve = resolve; });
@@ -313,6 +313,31 @@ test('a New task call starts only after its thread is kept from becoming TAKU; o
   assert.deepEqual([order.length, env.actions.length], [1, 1]);
   env.emit(snapshot(null)); await env.settle();
   assert.equal(env.host.result.active, true, 'the refused start claims nothing');
+});
+
+const refusal = code => async () => JSON.stringify({ok: false, code, message: 'no'});
+for (const [name, answer, outcome] of [
+  ...['PERMISSION_DENIED', 'UNAVAILABLE', 'DEVICE_LOCKED', 'HOST_REQUIRED', 'VOICE_UNAVAILABLE', 'SESSION_CHANGED']
+    .map(code => [`refused as ${code}`, refusal(code), 'refused']),
+  // The request may still run, or failed after the call began.
+  ...['TIMEOUT', 'INVALID_ARGUMENT', 'SOMETHING_NEW'].map(code => [`failed as ${code}`, refusal(code), 'unnamed']),
+  ['without an answer', async () => null, 'unnamed'],
+  ['whose bridge call threw', async () => { throw new Error('binder died'); }, 'unnamed'],
+]) {
+  test(`a New task call ${name} settles its thread as ${outcome}, once, before the failure is shown`, async t => {
+    const outcomes = [];
+    const env = environment(t, NEW_TASK, async () => async result => { outcomes.push(result); });
+    runtime.native.liveAction = answer;
+    await assert.rejects(env.host.result.start());
+    assert.deepEqual(outcomes, [outcome]);
+  });
+}
+
+test('a New task call that started settles its thread as one still to come', async t => {
+  const outcomes = [];
+  const env = environment(t, NEW_TASK, async () => async result => { outcomes.push(result); });
+  await env.host.result.start();
+  assert.deepEqual(outcomes, ['unnamed']);
 });
 
 for (const remount of [false, true]) {

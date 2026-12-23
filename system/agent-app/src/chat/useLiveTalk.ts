@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {requireOptionalNativeModule} from 'expo';
-import {NEW_TASK, threadOf} from '../model/singleChat';
+import {NEW_TASK, threadOf, type SettleTaskThread} from '../model/singleChat';
 
 type Caption = {text: string; final: boolean};
 export type LiveTranscriptEntry = {
@@ -76,6 +76,14 @@ type Bridge = {
 };
 const native = requireOptionalNativeModule<Bridge>('TakuVoice');
 
+/**
+ * The answers `assistant/live-start` gives only before it begins a call, so no thread comes of it.
+ * Any other failure may hide a started call: TIMEOUT leaves the request queued, and INVALID_ARGUMENT
+ * also reports whatever went wrong after the call began.
+ */
+const START_REFUSED = ['PERMISSION_DENIED', 'UNAVAILABLE', 'DEVICE_LOCKED', 'HOST_REQUIRED', 'VOICE_UNAVAILABLE', 'SESSION_CHANGED'];
+const startRefused = (failure: unknown) => START_REFUSED.includes((failure as {code?: string} | null)?.code ?? '');
+
 // The native call survives a palette change, which replaces the entire chat view.
 type Origin = {conversation: string; key: string};
 type Host = Origin & {sessionId: string};
@@ -84,10 +92,11 @@ let unbound: Host | null = null;
 
 /**
  * [conversation] is the open selection: a thread, or a conversation that has none yet (TAKU's empty one, New task).
- * [beforeTaskCall] must succeed before a call starts on the New task page, whose thread the call creates.
+ * [beforeTaskCall] must succeed before a call starts on the New task page, whose thread the call creates;
+ * what it resolves to is told how the start ended.
  */
 export function useLiveTalk(conversation: string, loading: boolean, selectThread: (id: string, page?: string) => void,
-  beforeTaskCall: () => Promise<void>, pageKey: string | undefined, followThread: (id: string) => void) {
+  beforeTaskCall: () => Promise<SettleTaskThread>, pageKey: string | undefined, followThread: (id: string) => void) {
   const key = conversation === NEW_TASK ? pageKey ?? conversation : conversation;
   const [hosted, setHosted] = useState<Host | null>(null);
   const origin = useRef({conversation, key});
@@ -169,12 +178,19 @@ export function useLiveTalk(conversation: string, loading: boolean, selectThread
       setMinimized(false);
       const attempt = threadId ? null : {conversation, key, previous: latest.current?.sessionId};
       starting = attempt;
+      let settle: SettleTaskThread | undefined;
       try {
-        if (conversation === NEW_TASK) await beforeTaskCall();
+        // Without the native module no request leaves, so there is no thread to prepare for.
+        if (conversation === NEW_TASK && native) settle = await beforeTaskCall();
         const reply = await action('assistant/live-start', {threadId});
         // The reply shows the call this start led to; if that has already ended, no later call is its own.
         if (reply?.liveTalk && starting === attempt) starting = null;
-      } catch (failure) { if (starting === attempt) starting = null; throw failure; }
+      } catch (failure) {
+        if (starting === attempt) starting = null;
+        await settle?.(startRefused(failure) ? 'refused' : 'unnamed');
+        throw failure;
+      }
+      await settle?.('unnamed');
     },
     stop: () => { if (open && state) stopSession(state.sessionId); },
     setVideo: (source: 'none' | 'screen') => state && open

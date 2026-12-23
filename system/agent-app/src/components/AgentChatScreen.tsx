@@ -61,7 +61,7 @@ import {stepText} from '../chat/taskStep';
 import {TaskCard, TaskDoneCard} from '../chat/TaskCard';
 import {ProposalCard} from '../chat/ProposalCard';
 import {EventWakeMarker} from '../chat/EventWakeMarker';
-import {isMainConversation, partitionThreads, threadOf} from '../model/singleChat';
+import {isMainConversation, partitionThreads, threadOf, type SettleTaskThread} from '../model/singleChat';
 import {DRAWER_TASKS, STRIP_TASKS, pinnedTasks, taskCards, taskQuote, type TaskState} from '../model/taskStatus';
 import {useTaskStatuses} from '../hooks/useTaskStatuses';
 import {useProactiveProposals} from '../hooks/useProactiveProposals';
@@ -143,8 +143,8 @@ export interface AgentChatScreenProps {
   onNewTask: () => void;
   /** Follow a newly bound call only while the chat still owns the route. */
   onLiveThread: (id: string) => void;
-  /** Awaited before a Live call starts on the New task page; the call creates that task's thread. */
-  onBeforeTaskCall: () => Promise<void>;
+  /** Awaited before a Live call starts on the New task page, whose thread the call creates; told how the start ended. */
+  onBeforeTaskCall: () => Promise<SettleTaskThread>;
   onRefresh: () => void;
   /** Resolves true once the runtime took the answer. */
   onAnswer: (key: string, response: Json) => Promise<boolean>;
