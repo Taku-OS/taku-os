@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
+import kotlin.concurrent.thread
 
 class PanelLaunchTest {
   private val threadA = LaunchRoute.Path("thread-a", "panel-a", "thread-a", "launch-a")
@@ -118,6 +119,51 @@ class PanelLaunchTest {
     late.complete(LaunchAnswer.Accepted(targetA))
     assertNull(panelLaunch.path())
     assertFalse(panelLaunch.current(previous))
+    scope.cancel()
+  }
+
+  @Test fun aConversationChosenInTheChatLeavesTheRouteItWasChosenOverAndSpendsItsPanel() = runBlocking {
+    val consumed = mutableSetOf<String>()
+    val panelLaunch = PanelLaunch(scope, consumed::contains, { consumed.add(it) }) { LaunchAnswer.Accepted(targetA) }
+    val open = panelLaunch.observe(threadA)
+    val task = panelLaunch.leave(panelLaunch.generation(), null)
+    assertEquals(panelLaunch.generation(), task)
+    assertNull(panelLaunch.path())
+    assertFalse(panelLaunch.current(open))
+    assertEquals(setOf("launch-a"), consumed)
+    // Its thread, once created, takes the page's place.
+    assertEquals(panelLaunch.generation() + 1, panelLaunch.leave(task!!, LaunchRoute.Path("thread-c", null, null)))
+    assertEquals("thread-c", panelLaunch.path()?.threadId)
+    assertEquals(LaunchAnswer.NoPanel, panelLaunch.answer(1_000))
+    scope.cancel()
+  }
+
+  @Test fun aPanelThatArrivedAfterTheChoiceIsKeptWhileItIsStillBeingRead() = runBlocking {
+    val answer = CompletableDeferred<LaunchAnswer>()
+    val consumed = mutableSetOf<String>()
+    val panelLaunch = PanelLaunch(scope, consumed::contains, { consumed.add(it) }) { answer.await() }
+    val chosen = panelLaunch.leave(panelLaunch.generation(), null)!!
+    val arrived = panelLaunch.reopen(threadB)
+    assertNull(panelLaunch.leave(chosen, null))
+    assertNull(panelLaunch.leave(chosen, LaunchRoute.Path("thread-c", null, null)))
+    assertEquals(threadB, panelLaunch.path())
+    assertEquals(emptySet<String>(), consumed)
+    answer.complete(LaunchAnswer.Accepted(targetB))
+    assertEquals(LaunchAnswer.Accepted(targetB), arrived.answer.await())
+    assertEquals(LaunchAnswer.Accepted(targetB), panelLaunch.answer(1_000))
+    scope.cancel()
+  }
+
+  @Test fun aPanelArrivingWhileTheLeftOneIsSavedIsNotHeldUpAndIsKept() = runBlocking {
+    lateinit var panelLaunch: PanelLaunch
+    // The save runs outside the lock: another thread records the new intent before it returns.
+    panelLaunch = PanelLaunch(scope, { false }, { thread { panelLaunch.reopen(threadB) }.join(2_000) }) { path ->
+      LaunchAnswer.Accepted(if (path == threadB) targetB else targetA)
+    }
+    panelLaunch.observe(threadA)
+    assertNull(panelLaunch.leave(panelLaunch.generation(), null))
+    assertEquals(threadB, panelLaunch.path())
+    assertEquals(LaunchAnswer.Accepted(targetB), panelLaunch.answer(1_000))
     scope.cancel()
   }
 

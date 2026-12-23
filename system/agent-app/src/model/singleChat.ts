@@ -4,6 +4,23 @@
  * What a Task is doing right now lives in taskStatus.ts.
  */
 
+/**
+ * The New task page's selection while its conversation has no thread; its first message creates one.
+ * It is also the page's own native draft (native drafts are keyed by conversation UUID).
+ */
+export const NEW_TASK = '6e657774-6173-4b00-8000-000000000001';
+
+/** The runtime thread behind a selection: '' while the conversation (TAKU's or a new task's) has none. */
+export const threadOf = (selectedId: string): string => selectedId === NEW_TASK ? '' : selectedId;
+
+/**
+ * How one attempt to create a New task thread ended: with the thread [id], refused before any was
+ * created, or [unnamed]: one may exist, or still come, whose ID the attempt did not learn.
+ */
+export type TaskThreadOutcome = {id: string} | 'refused' | 'unnamed';
+/** Ends that attempt. Never rejects. */
+export type SettleTaskThread = (outcome: TaskThreadOutcome) => Promise<void>;
+
 export interface SingleChatThread {
   id: string;
   title: string;
