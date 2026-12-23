@@ -1765,6 +1765,27 @@ class AssistantSession private constructor(private val context: Context, private
 
   // ---- Messages ------------------------------------------------------------------------
 
+  /** A starter runs in its own thread. Never displace an active editor, recording or task. */
+  internal fun suggestionBlocker(owner: AssistantState): String? {
+    val now = flow.value
+    if (!now.ownsRequest(owner.requestGeneration, owner.threadId) || now.activityId != owner.activityId ||
+        !canOpenText || !now.idle || now.turn?.active == true || now.overlayVisible || now.handoff != null ||
+        now.revealPending || live.snapshot?.open == true || openingConversation || editor.stagingMenu ||
+        pendingCharacterInputRequest != null) return "ASSISTANT_BUSY"
+    if (editor.edit != null || editor.writing || editor.saved?.pending != null ||
+        now.draft.isNotEmpty() || now.draftAttachmentNames.isNotEmpty() || composer.savedRequest(editor.threadId) != null)
+      return "DRAFT_PRESENT"
+    return null
+  }
+
+  /** The signed gateway accepted the task. If another surface took ownership during IPC,
+   * leave it alone. The accepted task is still accessible from the conversation list. */
+  internal fun showSuggestion(owner: AssistantState, threadId: String, taskId: String, text: String) {
+    if (flow.value.threadId == threadId || suggestionBlocker(owner) != null) return
+    resume(threadId)
+    flow.update { it.copy(task = "queued", taskId = taskId, pending = text) }
+  }
+
   /** Sends the current shared draft or hands off a new text request. */
   fun send(text: String, keepVoiceEntry: Boolean = false) {
     if (!keepVoiceEntry && characterTextInvocation != null && pendingCharacterInputRequest != null)

@@ -22,6 +22,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import org.agentos.design.TakuText
 
 private const val SETTINGS_PACKAGE = "com.android.settings"
 private const val RESTORE_BACKUP = "com.stevesoltys.seedvault.RESTORE_BACKUP"
@@ -39,8 +40,7 @@ internal fun WizardUi.restorePage() {
     val intent = Intent(RESTORE_BACKUP).setPackage("com.stevesoltys.seedvault")
     val available = context.canOpen(intent)
     header(text(R.string.security_data), text(if (available) R.string.security_restore_hint
-        else R.string.security_restore_unavailable))
-    gap(64)
+        else R.string.security_restore_unavailable), firstContentY = 384)
     body.addView(dots("restore"))
     if (!available) {
         action(text(R.string.security_new)) { next() }
@@ -74,7 +74,6 @@ private fun WizardUi.chooseLock(quality: Int) {
     val opened = launch(target) {
         // Settings has several non-standard return codes, including for skipping.
         if (context.hasScreenLock()) {
-            if (!shouldShowBiometrics(context)) message(text(R.string.security_no_biometrics))
             next()
         } else {
             message(text(R.string.security_lock_incomplete))
@@ -91,6 +90,10 @@ internal fun WizardUi.lockPage() {
         return
     }
 
+    lockChoices()
+}
+
+private fun WizardUi.lockChoices() {
     val minimum = context.lockQuality()
     val optional = minimum == DevicePolicyManager.PASSWORD_QUALITY_UNSPECIFIED
     val supported = context.packageManager.hasSystemFeature(PackageManager.FEATURE_SECURE_LOCK_SCREEN)
@@ -114,7 +117,7 @@ internal fun WizardUi.lockPage() {
     if (optional) {
         action(text(R.string.security_later)) {
             confirm(text(R.string.security_skip_lock), text(R.string.security_skip_warning),
-                text(R.string.setup_skip)) {
+                text(R.string.setup_skip), negative = text(R.string.setup_go_back)) {
                 if (context.lockQuality() == DevicePolicyManager.PASSWORD_QUALITY_UNSPECIFIED) next()
                 else refresh()
             }
@@ -123,6 +126,36 @@ internal fun WizardUi.lockPage() {
         note(text(R.string.security_lock_required))
         if (!supported) action(text(R.string.setup_retry_button)) { refresh() }
     }
+}
+
+// Transient service failures retain the retry screen. Only a real device lock
+// without an eligible sensor can produce the confirmation.
+internal fun shouldConfirmLock(context: Context) =
+    context.hasScreenLock() && context.biometrics() == null
+
+internal fun WizardUi.lockConfirmationPage() {
+    lockChoices()
+    // The underlying lock picker is visual context only, including during dismissal.
+    content.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    fun proceed() {
+        if (!active) return
+        if (context.hasScreenLock()) next() else activity.show(Page.LOCK)
+    }
+    val present = Runnable {
+        if (!active) return@Runnable
+        if (!shouldConfirmLock(context)) return@Runnable proceed()
+        val prompt = newDialog()
+        prompt.setContent(text(R.string.lock_confirmed), text(R.string.lock_without_biometrics),
+            "", text(R.string.setup_continue), Runnable {
+                prompt.dismiss()
+                proceed()
+            })
+        prompt.cancelButton.visibility = View.GONE
+        prompt.setOnCancelListener { proceed() }
+        dialog(prompt)
+    }
+    root.post(present)
+    onDispose { root.removeCallbacks(present) }
 }
 
 private fun Context.biometrics(): Biometrics? = try {
@@ -154,11 +187,20 @@ private fun Context.readBiometrics(): Biometrics? {
 
 internal fun shouldShowBiometrics(context: Context): Boolean = context.biometrics() != null
 
-private fun WizardUi.enroll(intent: Intent) {
-    val opened = launch(intent) {
-        // An OK result alone does not guarantee enrollment. Re-read the actual state.
-        if ((context.biometrics() as? Biometrics.Sensors)?.ready != true) message(text(R.string.security_enrollment_incomplete))
-        refresh()
+private fun Context.hasFingerprint(): Boolean = runCatching {
+    getSystemService(FingerprintManager::class.java)?.hasEnrolledFingerprints() == true
+}.getOrDefault(false)
+
+private fun WizardUi.enroll(intent: Intent, initialFingerprint: Boolean = false) {
+    val opened = launch(intent) { result ->
+        // Settings already displayed 11.4. Avoid a second confirmation on returning to the wizard.
+        val state = context.biometrics()
+        if (initialFingerprint && canLeaveFingerprintSetup(result, state, context.hasFingerprint())) {
+            next()
+        } else {
+            if ((state as? Biometrics.Sensors)?.ready != true) message(text(R.string.security_enrollment_incomplete))
+            refresh()
+        }
     }
     if (!opened) message(text(R.string.security_enrollment_unavailable))
 }
@@ -176,9 +218,7 @@ internal fun WizardUi.biometricPage() {
         return
     }
     if (state.ready) {
-        val fingerprintReady = state.fingerprint && runCatching {
-            context.getSystemService(FingerprintManager::class.java)?.hasEnrolledFingerprints() == true
-        }.getOrDefault(false)
+        val fingerprintReady = state.fingerprint && context.hasFingerprint()
         // On multi-sensor devices the public SDK cannot confirm face enrollment independently.
         val title = when {
             fingerprintReady -> R.string.security_fingerprint_added
@@ -203,9 +243,10 @@ internal fun WizardUi.biometricPage() {
         state.fingerprint -> R.string.security_fingerprint
         else -> R.string.security_face
     }
-    header(text(title), text(R.string.security_enrollment_hint))
-    gap(24)
-    val diameter = dp(if (state.fingerprint) 204 else 246)
+    val fingerprintOnly = state.fingerprint && !state.face
+    header(text(title), text(R.string.security_enrollment_hint), firstContentY = if (fingerprintOnly) 324 else 302)
+    if (!tallScreen) gap(24)
+    val diameter = dp(if (state.fingerprint) 196 else 246)
     val track = FrameLayout(context).apply {
         setBackgroundResource(R.drawable.security_track)
         if (state.fingerprint) {
@@ -216,10 +257,17 @@ internal fun WizardUi.biometricPage() {
         }
     }
     body.addView(track, LinearLayout.LayoutParams(diameter, diameter).apply { gravity = Gravity.CENTER_HORIZONTAL })
-    gap(24)
-    note(text(if (state.fingerprint && !state.face) R.string.security_fingerprint_privacy
-        else R.string.security_biometric_privacy))
-    action(text(R.string.security_agree)) {
+    if (fingerprintOnly) {
+        gap(if (tallScreen) 70 else 24)
+        body.addView(label(text(R.string.security_fingerprint_local), TakuText.LABEL_16_TALL))
+        gap(12)
+        note(text(R.string.security_fingerprint_privacy))
+    } else {
+        gap(24)
+        note(text(R.string.security_biometric_privacy))
+    }
+    // Fingerprint consent is collected once by the Settings introduction, after lock verification.
+    action(text(if (state.fingerprint) R.string.setup_continue else R.string.security_agree)) {
         // Settings confirms the existing credential and obtains the enrollment token itself.
         // On dual-sensor devices it owns the ordering and the vendor face-during-setup policy.
         val intent = if (!state.fingerprint && context.packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)) {
@@ -228,7 +276,7 @@ internal fun WizardUi.biometricPage() {
             settingsIntent(Settings.ACTION_BIOMETRIC_ENROLL)
                 .putExtra("fingerprint_enrollment_only", !state.face)
         }
-        enroll(intent)
+        enroll(intent, initialFingerprint = state.fingerprint)
     }
     secondary(text(R.string.security_no_thanks)) { next() }
 }

@@ -158,6 +158,9 @@ class SetupWizardActivity : Activity() {
 
     private fun available(page: Page) = when (page) {
         Page.SIM -> shouldShowSim(this)
+        Page.DEVICE_SETTINGS -> deviceSetupIntent() != null
+        Page.RECOVERY_UPDATES -> supportsRecoveryUpdates()
+        Page.NO_BIOMETRIC -> shouldConfirmLock(this)
         Page.BIOMETRIC -> shouldShowBiometrics(this)
         else -> true
     }
@@ -187,7 +190,10 @@ class SetupWizardActivity : Activity() {
                     Page.RESTORE -> restorePage()
                     Page.LOCATION -> locationPage()
                     Page.DIAGNOSTICS -> diagnosticsPage()
+                    Page.DEVICE_SETTINGS -> deviceSettingsPage()
+                    Page.RECOVERY_UPDATES -> recoveryUpdatesPage()
                     Page.LOCK -> lockPage()
+                    Page.NO_BIOMETRIC -> lockConfirmationPage()
                     Page.BIOMETRIC -> biometricPage()
                     Page.THEME -> themePage()
                     Page.NAVIGATION -> navigationPage()

@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="device_title">Configurações do dispositivo</string>
+    <string name="device_hint">Confira as opções disponíveis neste smartphone. Você pode alterá-las depois nas Configurações.</string>
+    <string name="device_preferences">Preferências do dispositivo</string>
+    <string name="device_defaults">Manter as configurações padrão atuais</string>
+    <string name="recovery_title">Atualizações do Recovery</string>
+    <string name="recovery_hint">Escolha se quer atualizar o Lineage Recovery junto com o sistema operacional.</string>
+    <string name="recovery_name">Lineage Recovery</string>
+    <string name="recovery_devices">Apenas em dispositivos compatíveis</string>
+    <string name="recovery_enable">Atualizar com o sistema</string>
+    <string name="recovery_keep">Manter o Recovery atual</string>
+    <string name="recovery_error">Não foi possível confirmar a mudança. Volte para tentar de novo ou continue e confira a configuração mais tarde.</string>
+    <string name="lock_confirmed">Bloqueio de tela configurado</string>
+    <string name="lock_without_biometrics">O desbloqueio biométrico não está disponível neste dispositivo. Você ainda pode usar o bloqueio de tela para desbloqueá-lo.</string>
+</resources>

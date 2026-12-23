@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+package org.agentos.setupwizard
+
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+
+internal fun testWifiJoinRules() {
+    val wifi = connectedWifiSsid("Studio", handshakeComplete = true, hasNetwork = true)
+    check(networkAccess(false, wifi) == NetworkAccess.WIFI_ONLY)
+    check(networkAccess(true, wifi) == NetworkAccess.INTERNET)
+    check(networkAccess(true, null) == NetworkAccess.INTERNET)
+    check(networkAccess(false, connectedWifiSsid("Studio", true, false)) == NetworkAccess.DISCONNECTED)
+    check(networkAccess(false, connectedWifiSsid("Studio", false, true)) == NetworkAccess.DISCONNECTED)
+    check(networkAccess(false, null) == NetworkAccess.DISCONNECTED)
+    testTemporaryProfile()
+    testWifiCancellation()
+    val psk = WifiInfo.SECURITY_TYPE_PSK
+    val sae = WifiInfo.SECURITY_TYPE_SAE
+    val open = WifiInfo.SECURITY_TYPE_OPEN
+    check(wifiSecurity(setOf(open), true) == WifiSecurity.OPEN)
+    check(wifiSecurity(setOf(psk), true) == WifiSecurity.PSK)
+    check(wifiSecurity(setOf(psk, sae), true) == WifiSecurity.SAE)
+    check(wifiSecurity(setOf(psk, sae), false) == WifiSecurity.PSK)
+    check(wifiSecurity(setOf(sae), false) == WifiSecurity.SETTINGS)
+    check(wifiSecurity(setOf(sae), true) == WifiSecurity.SAE)
+    for (types in listOf(emptySet(), setOf(open, psk), setOf(WifiInfo.SECURITY_TYPE_EAP),
+        setOf(psk, WifiInfo.SECURITY_TYPE_EAP), setOf(WifiInfo.SECURITY_TYPE_WEP),
+        setOf(WifiInfo.SECURITY_TYPE_OWE, open), setOf(-100))) {
+        check(wifiSecurity(types, true) == WifiSecurity.SETTINGS)
+    }
+
+    check(!validWifiPassword(WifiSecurity.PSK, "x".repeat(7)))
+    check(validWifiPassword(WifiSecurity.PSK, " " + "x".repeat(6) + " "))
+    check(validWifiPassword(WifiSecurity.PSK, "x".repeat(63)))
+    check(validWifiPassword(WifiSecurity.PSK, "fA".repeat(32)))
+    check(!validWifiPassword(WifiSecurity.PSK, "g".repeat(64)))
+    check(!validWifiPassword(WifiSecurity.SAE, "fA".repeat(32)))
+    check(!validWifiPassword(WifiSecurity.SAE, ""))
+    check(validWifiPassword(WifiSecurity.SAE, "x"))
+    check(validWifiPassword(WifiSecurity.SAE, "云".repeat(21)))
+    check(!validWifiPassword(WifiSecurity.SAE, "云".repeat(22)))
+    check(!validWifiPassword(WifiSecurity.SAE, "x\n"))
+    check(!validWifiPassword(WifiSecurity.PSK, "\ud800".repeat(8)))
+
+    val join = WifiJoinState()
+    val ap = AccessPoint("a", WifiSecurity.PSK)
+    val cancelled = join.begin(ap)
+    check(!join.connected(-1, "a"))
+    check(!join.connected(null, null))
+    check(join.cancel() === cancelled && cancelled.cancelled)
+    check(join.cancel() == null)
+    val retry = join.begin(ap)
+    // An earlier request returns from Binder after cancellation and a new attempt has started.
+    cancelled.networkId = 12
+    check(!join.connected(12, "a") && join.current === retry)
+    retry.networkId = 14
+    check(!join.connected(14, "b"))
+    check(!join.connected(12, "a"))
+    check(!join.connected(14, connectedWifiSsid("\"a\"", true, false))) // DHCP still pending
+    check(!join.connected(14, connectedWifiSsid("\"a\"", false, true)))
+    check(!join.connected(14, connectedWifiSsid(WifiManager.UNKNOWN_SSID, true, true)))
+    check(join.current === retry)
+    check(join.connected(14, connectedWifiSsid("\"a\"", true, true)) && !retry.cancelled)
+    check(!join.connected(14, "a"))
+    check(join.cancel() == null)
+    check(!fadeWifiMark("a", "a", true))
+    check(fadeWifiMark("a", "b", true))
+    check(!fadeWifiMark("a", null, true))
+    check(fadeWifiMark(null, "a", true))
+    check(!fadeWifiMark(null, "a", false))
+    check(WIFI_MARK_MS == 570L)
+}
+
+private fun testTemporaryProfile() {
+    val owner = "org.agentos.setupwizard"
+    for (type in listOf("NONE", "WPA_PSK", "SAE")) {
+        val key = "\"Home\"$type-0"
+        check(isolatedWifiProfile(key, "${key}_$owner--1--1", owner))
+        check(!isolatedWifiProfile(key, key, owner)) // API ignores suggestion flag
+        check(!isolatedWifiProfile(key, "${key}_other--1--1", owner))
+        check(!isolatedWifiProfile(key, "${key}_$owner-1-2", owner))
+        check(!isolatedWifiProfile(key, "${key}_--1--1", ""))
+    }
+}
+
+private fun testWifiCancellation() {
+    val removals = mutableListOf<Int>()
+    val remove: (Int) -> Boolean = { removals.add(it) }
+    removeTemporaryNetwork(-1, { error("No assigned ID") }, remove)
+    removeTemporaryNetwork(2, { true }, remove)
+    removeTemporaryNetwork(3, { null }, remove)
+    removeTemporaryNetwork(4, { throw SecurityException() }, remove)
+    check(removals.isEmpty())
+    removeTemporaryNetwork(5, { false }, remove)
+    check(removals == listOf(5))
+    var reads = 0
+    removeTemporaryNetwork(6, { ++reads > 1 }) { removals.add(it); false }
+    check(reads == 2 && removals == listOf(5, 6)) // saved before retry
+    removeTemporaryNetwork(7, { false }) { removals.add(it); false }
+    check(removals == listOf(5, 6, 7, 7)) // bounded retry
+    removeTemporaryNetwork(8, { false }) {
+        removals.add(it)
+        if (removals.count { id -> id == 8 } == 1) throw IllegalStateException()
+        true
+    }
+    check(removals == listOf(5, 6, 7, 7, 8, 8))
+}

@@ -75,6 +75,11 @@ class ProviderAccessFailClosedTest {
     ShadowBinder.setCallingUid(10099)
     try {
       assertDenied(onboarding, "onboarding/get")
+      assertDenied(onboarding, "onboarding/google-connect")
+      assertDenied(onboarding, "onboarding/google-connected")
+      assertDenied(onboarding, "onboarding/suggest", """{"id":"plan_day"}""")
+      assertDenied(onboarding, "onboarding/acknowledge")
+      assertDenied(onboarding, "onboarding/close-completion")
       assertDenied(onboarding, "ai-setup/connect", """{"service":"fal","key":"secret"}""")
       assertDenied(layout, "apps/list")
       assertDenied(layout, "webapps/place")

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.agentos.setupwizard
 
+import android.app.Activity
 import android.hardware.biometrics.BiometricManager
+import java.time.DayOfWeek
+import java.time.YearMonth
 import java.util.Calendar
 import java.util.GregorianCalendar
 
@@ -51,6 +54,8 @@ fun main() {
     checkSettings()
     testFinishGesture()
     testSetupTiming()
+    testWifiJoinRules()
+    testSimRules()
     checkNavigationHandoff()
     val fresh = FakeSystem()
     repeat(3) { check(fresh.advance(false) == SetupStep.FINISH && fresh.calls.isEmpty()) }
@@ -115,23 +120,56 @@ private fun checkNavigationHandoff() {
 }
 
 private fun checkPages() {
-    val all: (Page) -> Boolean = { true }
-    val noExtras: (Page) -> Boolean = { it != Page.SIM && it != Page.BIOMETRIC }
+    val optional = setOf(Page.DEVICE_SETTINGS, Page.RECOVERY_UPDATES, Page.NO_BIOMETRIC)
+    val noExtras: (Page) -> Boolean = { it !in optional && it != Page.SIM && it != Page.BIOMETRIC }
     check(Page.entries.distinctBy { it.id }.size == Page.entries.size)
-    for (available in listOf(all, noExtras)) {
-        val flow = Page.entries.filter { available(it) && it != Page.INFO && it != Page.ACCESS }
-        flow.forEachIndexed { i, page ->
-            check(Page.restore(page.id, available) == page)
-            check(page.move(true, available) == (flow.getOrNull(i + 1) ?: page))
-            check(page.move(false, available) == (flow.getOrNull(i - 1) ?: page))
+    for (device in listOf(false, true)) for (recovery in listOf(false, true)) {
+        // An unlocked device, a real lock with biometrics, and a lock without biometrics.
+        for (afterLock in listOf(null, Page.BIOMETRIC, Page.NO_BIOMETRIC)) {
+            val available: (Page) -> Boolean = {
+                when (it) {
+                    Page.DEVICE_SETTINGS -> device
+                    Page.RECOVERY_UPDATES -> recovery
+                    Page.BIOMETRIC, Page.NO_BIOMETRIC -> it == afterLock
+                    else -> true
+                }
+            }
+            val flow = Page.entries.filter { available(it) && it != Page.INFO && it != Page.ACCESS }
+            flow.forEachIndexed { i, page ->
+                check(Page.restore(page.id, available) == page)
+                check(page.move(true, available) == (flow.getOrNull(i + 1) ?: page))
+                val back = if (page in optional) Page.LOCK
+                    else flow.take(i).lastOrNull { it !in optional } ?: page
+                check(page.move(false, available) == back)
+            }
+            check(Page.restore("D.1", available) == when {
+                device -> Page.DEVICE_SETTINGS
+                recovery -> Page.RECOVERY_UPDATES
+                else -> Page.LOCK
+            })
+            check(Page.restore("D.2", available) == if (recovery) Page.RECOVERY_UPDATES else Page.LOCK)
+            check(Page.restore("D.3", available) == if (afterLock == Page.NO_BIOMETRIC) afterLock else Page.LOCK)
         }
-        check(Page.INFO.move(false, available) == Page.WELCOME)
-        check(Page.ACCESS.move(false, available) == Page.WELCOME)
-        check(Page.restore(null, available) == Page.WELCOME)
-        check(Page.restore("unknown", available) == Page.WELCOME)
     }
+    check(Page.INFO.move(false, noExtras) == Page.WELCOME)
+    check(Page.ACCESS.move(false, noExtras) == Page.WELCOME)
+    check(Page.restore(null, noExtras) == Page.WELCOME)
+    check(Page.restore("unknown", noExtras) == Page.WELCOME)
     check(Page.restore("04", noExtras) == Page.TIME)
     check(Page.restore("11", noExtras) == Page.THEME)
+    check(Page.DIAGNOSTICS.move(true, noExtras) == Page.LOCK)
+    check(Page.LOCK.move(true, noExtras) == Page.THEME)
+
+    check(saveRecoveryPreference(false, true, { error("unexpected write") }, { error("unexpected read") })
+        == RecoveryChoice.UNSUPPORTED)
+    for (enabled in listOf(true, false)) {
+        var saved = ""
+        check(saveRecoveryPreference(true, enabled, { saved = it }, { saved }) == RecoveryChoice.SAVED)
+        check(saved == enabled.toString())
+        check(saveRecoveryPreference(true, enabled, {}, { (!enabled).toString() }) == RecoveryChoice.FAILED)
+        check(saveRecoveryPreference(true, enabled, { throw SecurityException() }, { saved }) == RecoveryChoice.FAILED)
+        check(saveRecoveryPreference(true, enabled, {}, { throw ReflectiveOperationException() }) == RecoveryChoice.FAILED)
+    }
     check(!isHomeSwipe(0f, 88f, 2f))
     check(!isHomeSwipe(-100f, 95f, 2f))
     check(!isHomeSwipe(0f, -180f, 2f))
@@ -139,6 +177,35 @@ private fun checkPages() {
 }
 
 private fun checkSettings() {
+    val december = YearMonth.of(2026, 12)
+    val cells = monthCells(december, DayOfWeek.SUNDAY)
+    check(cells[0] == null && cells[2] == december.atDay(1))
+    check(cells[19] == december.atDay(18) && cells[20] == december.atDay(19))
+    check(cells[32] == december.atEndOfMonth() && cells[33] == null)
+    check(monthCells(december, DayOfWeek.MONDAY)[1] == december.atDay(1))
+    check(monthCells(YearMonth.of(2024, 2), DayOfWeek.SUNDAY).filterNotNull().size == 29)
+    check(monthCells(YearMonth.of(2100, 2), DayOfWeek.MONDAY).filterNotNull().size == 28)
+    check(monthCells(YearMonth.of(2026, 8), DayOfWeek.SUNDAY)[36]?.dayOfMonth == 31)
+
+    val zones = setupTimeZones("UTC", arrayOf("Asia/Tokyo", "Asia/Kathmandu", "UTC", "America/St_Johns",
+        "Africa/Asmara", "Africa/Asmera", "US/Pacific")) { id ->
+        when (id) {
+            "Africa/Asmera" -> "Africa/Asmara"
+            "US/Pacific" -> "America/Los_Angeles"
+            else -> id
+        }
+    }
+    check(zones.take(7) == listOf("Asia/Tokyo", "Asia/Seoul", "Asia/Shanghai", "Asia/Singapore",
+        "Europe/London", "America/Los_Angeles", "America/New_York"))
+    check(zones.distinct() == zones && zones.containsAll(listOf("UTC", "Asia/Kathmandu", "America/St_Johns")))
+    check("Africa/Asmara" in zones && "Africa/Asmera" !in zones && "US/Pacific" !in zones)
+    fun offset(id: String, month: Int = Calendar.DECEMBER) = zoneOffsetLabel(java.util.TimeZone.getTimeZone(id),
+        GregorianCalendar(2026, month, 18, 12, 0).timeInMillis)
+    check(offset("Asia/Tokyo") == "GMT+9" && offset("Asia/Shanghai") == "GMT+8")
+    check(offset("Europe/London") == "GMT+0" && offset("Europe/London", Calendar.JULY) == "GMT+1")
+    check(offset("America/Los_Angeles") == "GMT-8" && offset("America/Los_Angeles", Calendar.JULY) == "GMT-7")
+    check(offset("Asia/Kathmandu") == "GMT+5:45" && offset("America/St_Johns") == "GMT-3:30")
+
     // Confirm a date after waiting in the dialog, then a time just after midnight.
     val confirmed = GregorianCalendar(2026, Calendar.JUNE, 22, 15, 7, 42)
     check(manualTimeTarget(false, confirmed) { set(2026, Calendar.JUNE, 26) } ==
@@ -147,6 +214,18 @@ private fun checkSettings() {
     check(manualTimeTarget(false, midnight) { set(Calendar.HOUR_OF_DAY, 9) } ==
         GregorianCalendar(2026, Calendar.JUNE, 23, 9, 0).timeInMillis)
     check(manualTimeTarget(true, midnight) { error("Automatic time must not be edited") } == null)
+    val years = 2024..2037
+    check(manualTimeTarget(false, confirmed, years) { set(2024, Calendar.FEBRUARY, 29) } != null)
+    check(manualTimeTarget(false, confirmed, years) { set(2025, Calendar.FEBRUARY, 29) } == null)
+    check(manualTimeTarget(false, confirmed, years) { set(2023, Calendar.DECEMBER, 31) } == null)
+    check(manualTimeTarget(false, confirmed, years) { set(2037, Calendar.DECEMBER, 31) } != null)
+    check(manualTimeTarget(false, confirmed, years) { set(2038, Calendar.JANUARY, 1) } == null)
+    check(confirmed[Calendar.DAY_OF_MONTH] == 22)
+    val spring = GregorianCalendar(java.util.TimeZone.getTimeZone("America/Los_Angeles")).apply {
+        set(2026, Calendar.MARCH, 8, 1, 30)
+    }
+    check(manualTimeTarget(false, spring) { set(Calendar.HOUR_OF_DAY, 2) } == null)
+    check(manualTimeTarget(false, spring) { set(Calendar.HOUR_OF_DAY, 3) } != null)
 
     for (status in listOf(null, BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE)) {
         val pending = biometricStep(true, false, status)
@@ -159,4 +238,14 @@ private fun checkSettings() {
         Biometrics.Sensors(true, false, false))
     check(biometricStep(false, true, BiometricManager.BIOMETRIC_SUCCESS) ==
         Biometrics.Sensors(false, true, true))
+    val finished = Activity.RESULT_FIRST_USER
+    val enrolled = Biometrics.Sensors(true, true, true)
+    check(canLeaveFingerprintSetup(finished, enrolled, true))
+    check(canLeaveFingerprintSetup(finished + 1, Biometrics.Unavailable, false)) // explicit skip
+    check(!canLeaveFingerprintSetup(finished, enrolled, false))
+    check(!canLeaveFingerprintSetup(finished, enrolled.copy(fingerprint = false), true))
+    check(!canLeaveFingerprintSetup(finished, enrolled.copy(ready = false), true))
+    check(!canLeaveFingerprintSetup(finished, Biometrics.Unavailable, true))
+    check(!canLeaveFingerprintSetup(finished + 2, enrolled, true)) // timeout
+    check(!canLeaveFingerprintSetup(Activity.RESULT_CANCELED, enrolled, true))
 }

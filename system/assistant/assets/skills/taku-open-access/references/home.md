@@ -28,12 +28,17 @@ activity distinguishes them. The values below are the sources the wizard uses.
 | --- | --- |
 | 01 welcome, 01.1 device, 01.2 accessibility | `getprop ro.product.model`, `getprop ro.product.device`, `getprop ro.build.version.release`, `settings --user current get system font_scale` (default 1.0, larger 1.3) |
 | 02 language/region | `settings --user current get system system_locales`, `getprop persist.sys.locale`, `am get-config` for the effective default |
-| 03 network | `cmd wifi status`, `cmd wifi list-scan-results`, `dumpsys connectivity` for validated internet access |
-| 04 SIM if needed | `getprop gsm.sim.state`, `pm list features` for telephony/eUICC. Active SIM or no cellular radio skips this page |
+| 03 network | `cmd wifi status`, `cmd wifi list-scan-results`, `dumpsys connectivity` for validated internet access. An IP-ready Wi-Fi link can show Connected before validation. Check the hint and the offline confirmation on Continue |
+| 04 SIM if needed | `getprop gsm.sim.state`, `dumpsys isub` (look for `mSimState`), `settings get global airplane_mode_on` and `pm list features` for telephony/eUICC. If a lone slot returns UNKNOWN, the wizard requires an explicit slot 0 ABSENT broadcast, no card and airplane mode off to show the missing SIM page. With all other slots absent, a NOT_READY slot only counts as empty if the mapped active eSIM port is available, the slot has no subscription and airplane mode is off. Check again queries the system before showing Still no SIM. Only an unrestricted administrator can add an eSIM. Active SIM or no cellular radio skips this page |
 | 05 date and time | `date`, `getprop persist.sys.timezone`, `settings get global auto_time`, `settings get global auto_time_zone`, `settings --user current get system time_12_24` (12, 24 or locale default). Manual edits keep the other fields as of confirmation and require automatic control to remain off |
 | 06 apps and data | `pm path com.stevesoltys.seedvault`, `dumpsys backup`. Seedvault owns restore progress, with no public per-file success or key readout |
+| 06.1–06.8 Seedvault setup restore (when installed) | `cmd package resolve-activity --brief -a com.stevesoltys.seedvault.RESTORE_BACKUP -p com.stevesoltys.seedvault`, `bmgr list transports`, `sm list-volumes public`, `dumpsys connectivity`. No matching activity means the integration is unavailable. |
 | 07 location | `cmd location is-location-enabled`, `settings get global assisted_gps_enabled` (1 enabled, 0 disabled) |
 | 08 diagnostic preference | `settings --user current get secure taku_share_diagnostics` (1 opted in, 0 or absent off). Only a local preference in this build |
+| D.1 device preferences | `cmd package resolve-activity --brief --query-flags 0x100000 -a org.lineageos.settings.device.SUW_SETTINGS` on the owner profile. Continue opens the exported system activity. Set up later preserves the defaults and proceeds to lock. |
+| D.2 Recovery updates | Check `ls /vendor/bin/install-recovery.sh`, `pm list packages -s org.lineageos.updater` and `getprop persist.vendor.recovery_update`. The wizard also checks the Updater’s visibility flag. Update with OS requests true and Keep current recovery requests false. Confirm the readback after tapping. Neither option installs anything during setup. |
+| D.3 lock confirmation | `dumpsys device_policy` for keyguard restrictions, `pm list features` for fingerprint and face. After a secure lock is set with no eligible biometrics, tap Continue or dismiss the dialog. A temporary sensor error offers retry on 11 instead. |
+| 03A initial PIN, password or pattern | `cmd package resolve-activity --brief -a com.android.settings.SETUP_LOCK_SCREEN -p com.android.settings` checks the Settings entry point. `settings --user current get secure user_setup_complete` reports provisioning (0 incomplete, 1 complete). The user chooses and confirms the lock in Settings. A mismatch stays in confirmation. Only Lineage offers larger grids. Secure windows block capture. No external API exposes the input, partial pattern or confirmation state. |
 | 09 lock, 11 biometrics | `dumpsys lock_settings`, `dumpsys fingerprint`, `dumpsys face` for supported sensors and enrollment state. A missing service can mean unsupported hardware. No credential, recovery code, token or biometric template is available to the wizard |
 | 12 theme | `cmd uimode night`, `content call --uri content://lineagesettings --method GET_secure --arg berry_black_theme` (1 pure black, default off) |
 | 13 navigation | `cmd overlay list --user 0 android` on the owner profile, `settings --user current get secure navigation_mode` (2 gestures, 0 buttons), `content call --uri content://lineagesettings --method GET_system --arg navigation_bar_hint` (0 hidden, default visible) |
@@ -41,11 +46,25 @@ activity distinguishes them. The values below are the sources the wizard uses.
 
 For an authorized test, use `adb -s emulator-PORT shell` on an isolated emulator.
 Confirm `getprop ro.kernel.qemu` prints 1 and check `getprop ro.boot.qemu.avd_name` against the intended AVD.
-Run `uiautomator dump /data/local/tmp/setup-ui.xml && cat /data/local/tmp/setup-ui.xml` after each
+Only inspect non-sensitive pages. Never dump, record or automate a credential or recovery-code form.
+On 06 choose Restore from backup through the wizard. In the Taku Seedvault build, an offline
+WebDAV choice offers Wi-Fi settings, and a mounted USB volume becomes selectable. Go back
+from an empty source to choose another. The owner verifies the code and confirms the backup
+and apps. Processed package counts drive the percentage. After interruption use Sources or
+reconnect and choose Try again. Check View details for skipped packages. Reaching 07 alone
+does not establish restore success because Set up as new also advances to 07.
+
+Run `uiautomator dump /data/local/tmp/setup-ui.xml && cat /data/local/tmp/setup-ui.xml` after each non-sensitive
 transition. Use `input tap X Y` at the center of the visible enabled row, toggle or button bounds
 (for example `[63,2193][1017,2319]` gives `input tap 540 2256`). Wait for the new hierarchy before
-tapping again. Use the same controls to change each choice, then read back its value. On 05 turn
-off the corresponding automatic switch before editing. On 12 and 13 previews apply on confirmation.
+tapping again. Use the same controls to change each choice, then read back its value. On 03, personal WPA2/WPA3 networks can open a secure password dialog on builds supporting
+per-package ephemeral profiles. Unsupported or saved profiles open Android Settings. The owner
+enters credentials in the protected UI. Cancel returns to the list. Use `cmd wifi status` to
+verify association and IP and `cmd wifi list-networks` to inspect saved networks. An ephemeral
+join need not survive a reboot. An unconfirmed join times out after 30 seconds. On 05 turn
+off the corresponding automatic switch before editing. On 05 the picker uses the device's manual date range and retains the previous time
+on validation failure. On 08 the privacy policy opens a read-only dialog and does not change
+the preference. On 12 and 13 previews apply on confirmation.
 Use `input keyevent BACK` or the visible back button to return. A failed write shows a retry message
 or a retry/skip prompt. Recheck the system value before proceeding.
 
@@ -81,28 +100,30 @@ is still loading, verifying or unreachable, or a readiness value Home cannot rea
 settled answer exists, a failed or unsettled account read keeps it for up to 15 s, so a single
 busy call or a broker restart does not hide a card the user is working in; after that the status
 is unknown again. While it is pending, Home re-checks every 3 s in the foreground (backing off to
-1 min while the account cannot be read), so the card appears once everything is confirmed. Once the user reaches the AI step (`connect_ai`), the card stays there through
-sign-in and verification, and after AI connects, until **Continue** (`onboarding/finish`), which
-moves to **You’re all set** (`all_set`). Every AI connection page also offers **Set up later**
-(`onboarding/dismiss`), including while connecting or offline. It writes `dismissed` and immediately
-restores Home without requiring AI or showing a misleading connected/all-set screen. It does not
-clear the name, accounts or keys; an already submitted connection may still complete. Configure AI
-later from Settings (Taku Agent sidebar → gear), or explicitly reset onboarding to replay it. During `intro`, `name` and
-`connect_ai` Home composes only the wallpaper, the empty-Home message and the card (no Feed, home
-pages, status bar or AI entry; assistant intents are ignored). During `all_set` Home shows the
-real Feed (its usual cards, or the Ask Taku invitation when empty) pinned to the Feed page, with
-the card on top. The AI entry shows its usual hint on arrival (`assistant/get` `hintExpanded:true`,
-folding back after 4 s as always). The entry and Feed cards work. **I’ll explore**, or tapping
-any Feed card or the Ask Taku invitation (the tap still reaches the card), completes onboarding;
-for Agents both are `onboarding/explore`. The card is
-not a Feed item and is not the SystemUI island, so `feed/list` never contains it.
+1 min while the account cannot be read), so the card appears once everything is confirmed. The AI, Google, greeting and suggestion steps stay available through changes in account status
+while the phone is ready. **Continue** requires working AI. **Set up later** defers it. Both go
+to the optional Google step. Android handles account selection and authentication. The system
+Google authenticator must be installed. Choosing an account grants no Gmail or Calendar scopes.
+Home checks the returned account against the accounts visible to this app. It exposes only the
+connection phase, never the account name, to callers.
+
+During `intro`, `name`, `connect_ai` and `google`, Home shows the empty illustration and the
+card. The greeting (`all_set`) and starter prompts (`next`) appear over the real Feed, which
+stays on screen and ignores underlying taps. The greeting reflects actual content, including
+pins and paired projects. **I’ll explore** ends onboarding. **Let’s do something** opens three
+fixed prompts. A prompt starts a separate text-only assistant conversation and leaves existing
+drafts and attachments alone. Only an accepted or queued task with matching request and thread
+IDs completes onboarding. When an accepted suggestion finishes onboarding, Got it opens
+its conversation. Back or tapping outside the confirmation leaves the task in history.
+During replay, Explore also shows a completion summary over the current Feed. A normal
+Explore goes straight to the desktop. Back on the prompt list returns to the greeting. These panels never appear in `feed/list`.
 
 Progress is per Android user in `Settings.Secure` `taku_onboarding_step`
-(`intro`, `name`, `connect_ai`, `all_set`, `completed`, `dismissed`; missing or unknown means `intro`). A factory reset
+(`intro`, `name`, `connect_ai`, `google`, `all_set`, `next`, `completed`, `dismissed`; missing or unknown means `intro`). A factory reset
 clears it, so onboarding runs again. Before the AI step, confirmed available AI
 (`aiAvailable:true`: a ChatGPT sign-in, or Magpie running with a model) writes `completed`, even
 if the card was never shown (existing users). At `connect_ai` it enables Continue instead, so Jev
-and Fal can still be added; `all_set` waits for I’ll explore. Neither `completed` nor `dismissed` restarts automatically, including after reboot or OTA. Losing AI afterwards does not
+and Fal can still be added. Neither `completed` nor `dismissed` restarts automatically, including after reboot or OTA. Losing AI afterwards does not
 restart it. An unknown account state never completes it. The name is Memory's `userName`
 (`content://org.agentos.memory.open-access`, unset value `我`); when it is already set, the name
 step is skipped and `connect_ai` is stored.
@@ -122,9 +143,19 @@ content call --uri $O --method onboarding/cancel-sign-in
 content call --uri $O --method onboarding/connect --arg '{"service":"jev"}'   # use a Jev Magpie already serves (the card tries this on opening the Jev page)
 content call --uri $O --method onboarding/connect --arg '{"service":"jev","key":"apikey_..."}'   # TypeSafe or OpenRouter key
 content call --uri $O --method onboarding/connect --arg '{"service":"fal","key":"..."}'
-content call --uri $O --method onboarding/finish                 # connect_ai → all_set (last page's "Continue" or "Skip for now"; needs available AI)
+content call --uri $O --method onboarding/finish                 # connect_ai → google (needs available AI)
+content call --uri $O --method onboarding/google-later           # connect_ai → google (defer AI)
+content call --uri $O --method onboarding/google-connect         # open Android chooser from visible Google step
+content call --uri $O --method onboarding/google-connected       # google → all_set after verified Android result
+content call --uri $O --method onboarding/google-skip            # google → all_set without an account
+content call --uri $O --method onboarding/next                   # all_set → next
+content call --uri $O --method onboarding/suggest --arg '{"id":"catch_up"}'  # next → completed on receipt, also plan_day or commute
+content call --uri $O --method onboarding/back                   # next → all_set
 content call --uri $O --method onboarding/explore                # all_set → completed ("I’ll explore")
-content call --uri $O --method onboarding/dismiss                # connect_ai → dismissed ("Set up later"); no parameters or working AI needed
+# Only while onboarding/get reports completionNotice=true in the foreground:
+content call --uri $O --method onboarding/acknowledge            # Got it
+content call --uri $O --method onboarding/close-completion      # Back or tap outside
+content call --uri $O --method onboarding/dismiss                # connect_ai → dismissed (legacy exit, no Google step)
 # Jev or Fal skipped during onboarding: the same setup page (Figma 2-3 / 2-5) at any step,
 # with the same validation as the card. Answers {service, connection[, opened]}.
 content call --uri $O --method ai-setup/get --arg '{"service":"jev"}'      # connection: not_connected | connecting | connected | unknown
@@ -158,20 +189,28 @@ harmless. On other unfinished steps it returns `WRONG_STEP`.
 
 Every method returns `{ok:true,result}` with the state (`dismiss` reads local progress only so
 it never waits for an account/network refresh; service fields retain the last observed values):
-`{setting, testModeSetting, testMode, stored, visible, step, hiddenReason, phoneReady, ai, nameSet, canFinish, canDismiss, services, chatgptSignIn}`, where
+`{setting, testModeSetting, testMode, stored, visible, step, hiddenReason, phoneReady, ai, nameSet, canFinish, canDismiss, completionNotice, services, chatgptSignIn, chatgptNeedsNewCode, googleSignIn?}`, where
 `services` is `{chatgpt, jev, fal}`, each `not_connected`, `connecting`, `connected` or `unknown`
 (`fal` is `null` when Taku Audio is not installed; the card then has no Fal page). `step` is the
 card being shown (`null` when hidden). `canDismiss` is true on `connect_ai`. `hiddenReason` is `completed`, `dismissed`, `ai_available`,
 `ai_unknown` or `phone_not_ready`. `ai` is `available`, `unavailable` or `unknown`. `nameSet` is `null` when
-Memory could not be read. `chatgptSignIn` is `{url, code}` exactly as the card shows them while a
+Memory could not be read. `completionNotice` is true only while the foreground completion
+dialog is pending. The stored step is already `completed`. A repeated close, a close after
+leaving Home or a close when no dialog is visible returns `WRONG_STEP`.
+`chatgptSignIn` is `{url, code}` exactly as the card shows them while a
 ChatGPT device-code sign-in is pending (`services.chatgpt` is `connecting` and the broker phase is
 `pending`), and `null` otherwise, including when the broker's URL is not an `https` page on
 `auth.openai.com` or `chatgpt.com` (the ChatGPT page then shows empty wells and waits).
 
+`googleSignIn` is present on `google` only. Values are `ready`, `connecting`, `connected`, `failed`
+and `unavailable`. Cancellation returns to `ready`. `chatgptNeedsNewCode` indicates expiry or the
+broker's combined expiry/approval failure. Retry with `onboarding/connect` for ChatGPT.
+
 Callers: Agents and ADB (root, system, shell) and platform-signed components have full access. A
 third-party app needs App Permission Center `taku.control` (default deny); even then
-`chatgptSignIn` is always `null` for it, and `onboarding/connect` and `ai-setup/connect` (starting
-a sign-in, saving a key) are refused with `PERMISSION_DENIED`. No method ever returns a Jev or Fal
+`chatgptSignIn` is always `null` for it, and `onboarding/connect`, `onboarding/cancel-sign-in`,
+`onboarding/google-connect`, `onboarding/google-connected`, `onboarding/suggest`, `onboarding/acknowledge`,
+`onboarding/close-completion` and `ai-setup/connect` are refused with `PERMISSION_DENIED`. No method ever returns a Jev or Fal
 key. Errors are `{ok:false,code,message}`:
 
 | Code | Meaning |
@@ -185,6 +224,11 @@ key. Errors are `{ok:false,code,message}`:
 | `UNSUPPORTED_PARAMETER` | An argument the method does not take |
 | `SETTINGS_WRITE_FAILED` | `taku_onboarding_step` could not be written |
 | `AI_NOT_CONNECTED` | `finish` before AI is available |
+| `GOOGLE_NOT_CONNECTED`, `NOT_VISIBLE` | No confirmed chooser result, or Google page is not mounted |
+| `INVALID_SUGGESTION` | Use `catch_up`, `plan_day` or `commute` |
+| `ASSISTANT_BUSY`, `DRAFT_PRESENT` | Finish the current interaction or preserve the existing draft before choosing a prompt |
+| `SUGGESTION_UNAVAILABLE` | No new task could be accepted. Check the assistant and retry |
+| `SUGGESTION_PENDING` | Retry the same prompt to look up its receipt. A different prompt cannot replace an unresolved request |
 | `INVALID_SERVICE` | `service` is not `chatgpt`, `jev` or `fal` |
 | `INVALID_KEY` | A blank key, over 4096 characters, or with whitespace or commas; for Jev, not a TypeSafe (`apikey_…`) or OpenRouter (`sk-or-v1-…`) key |
 | `KEY_NOT_SAVED`, `MAGPIE_UNAVAILABLE`, `NO_DECISION_MODEL`, `AUDIO_UNAVAILABLE` | The key store rejected or could not take the key. With a Jev `key`, `NO_DECISION_MODEL` and `MAGPIE_UNAVAILABLE` are not errors: the key is saved, `services.jev` reads `connecting`, and onboarding keeps retrying `jev/enable` every 5 s for up to 3 minutes (then `not_connected` and a card notice). Without a key, `NO_DECISION_MODEL` means a key is needed |
@@ -206,8 +250,7 @@ official link (`chatgptSignIn.url`, printed without `https://`) and the one-time
 (`chatgptSignIn.code`), each with a copy button. Connect stays disabled while the sign-in waits
 for approval on another device and asks again after a failure; the page turns connected by itself
 when the account lands. If the user leaves Home while it is pending, the island shows "Signing…"
-and a brief "Connected" when the account lands (only while Home is away), and the assistant
-brings Home back. Backing out (Back, a failed or abandoned sign-in) switches a previous Magpie
+and a brief "Connected" when the account lands (only while Home is away). Home does not force a foreground return. Backing out (Back, a failed or abandoned sign-in) switches a previous Magpie
 connection back. **Jev** first switches on a Jev model Magpie already serves (`jev/enable`); the
 page otherwise shows where to make a key, then a key field that takes a TypeSafe (`apikey_…`) or
 OpenRouter (`sk-or-v1-…`) key (`jev/connect`), configured into Magpie in the background.
@@ -216,10 +259,8 @@ key by default; the eye masks it (presentation only, no state). While a key save
 30 s) the field locks and Connect reads "Connecting…". If a Jev key is saved before Magpie lists
 its model, the page stays "Connecting…" while onboarding retries `jev/enable` (every 5 s, up to 3
 minutes); a rejected key is said under the field at once. **Skip for now** moves on unconnected.
-ChatGPT is required to finish (or Magpie with a model); Jev
-and Fal are optional. A development device that must skip onboarding without AI can run
-`settings put secure taku_onboarding_step completed` from the shell. That writes the setting
-directly, without the provider's checks.
+Continuing with connected AI requires ChatGPT or Magpie with a model. Jev and Fal are optional.
+Use `onboarding/google-later` to proceed offline and configure AI in Settings later.
 
 ## Home feed
 
@@ -442,7 +483,7 @@ taku_call "$D" account/status '{}'
 # "chatgptDeviceCode". Returns the account/status fields plus url and code (what the account page
 # shows) and opened. open:true also opens the official page in the browser for "chatgpt", or the
 # account page with the one-time code for "chatgptDeviceCode". Home's ChatGPT page uses
-# "chatgptDeviceCode" without opening anything: its card shows the url and code itself.
+# "chatgptDeviceCode" with open:false. The card displays the code and never forces Home to the foreground.
 # Trusted callers only (root, system, shell, platform-signed): it hands out the device code, so a
 # third-party app gets PERMISSION_DENIED even with a Permission Center grant. jev/connect, which
 # replaces the Jev key, is trusted-only for the same reason.

@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_fp_touch_title">Tocca il sensore</string>
+    <string name="taku_fp_touch_body">Appoggia il dito sul sensore.</string>
+    <string name="taku_fp_begin">Tocca per iniziare</string>
+    <string name="taku_fp_lift_title">Solleva il dito e tocca di nuovo</string>
+    <string name="taku_fp_lift_body">Tocca di nuovo il sensore con un’altra parte del dito.</string>
+    <string name="taku_fp_adjust_title">Ci sei quasi</string>
+    <string name="taku_fp_adjust_body">Sposta leggermente il dito per registrare i bordi dell’impronta.</string>
+    <string name="taku_fp_count">%1$d di %2$d</string>
+
+    <string name="taku_fp_added_title">Impronta aggiunta</string>
+    <string name="taku_fp_added_body">Ora puoi sbloccare il telefono con l’impronta digitale.</string>
+    <string name="taku_fp_ready_body">La tua impronta è pronta.</string>
+
+    <string name="taku_fp_find_title">Trova il sensore</string>
+    <string name="taku_fp_find_rear">Cerca il sensore di impronte sul retro del telefono.</string>
+    <string name="taku_fp_find_display">Il sensore di impronte si trova sotto lo schermo del telefono.</string>
+    <string name="taku_fp_find_side">Cerca il sensore di impronte sul lato del telefono.</string>
+
+    <string name="taku_fp_help_title">Tocca di nuovo il sensore</string>
+    <string name="taku_fp_help_body">Tieni il dito fermo finché il telefono non ha finito di leggere l’impronta.</string>
+    <string name="taku_fp_error_title">Sensore non disponibile</string>
+    <string name="taku_fp_error_body">Per ora usa il blocco schermo. Puoi riprovare ad aggiungere un’impronta dalle Impostazioni.</string>
+
+    <string name="taku_fp_continue">Continua</string>
+    <string name="taku_fp_later">Più tardi</string>
+    <string name="taku_fp_another">Aggiungi un’altra</string>
+    <string name="taku_fp_retry">Riprova</string>
+    <string name="taku_fp_back">Indietro</string>
+</resources>

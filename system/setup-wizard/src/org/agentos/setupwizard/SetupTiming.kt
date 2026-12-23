@@ -25,6 +25,12 @@ internal class Curve(private val x1: Float, private val y1: Float, private val x
 }
 
 internal val setupEase = Curve(.2f, .78f, .15f, 1f)
+// O04 / O05 share a linear clock, including on a fast reversal.
+private val toggleEase = Curve(.25f, .1f, .25f, 1f)
+internal const val TOGGLE_DURATION = 340
+internal fun toggleTrack(time: Long) = phase(time, 0, 300, toggleEase)
+internal fun toggleThumb(time: Long) = phase(time, 0, TOGGLE_DURATION)
+
 internal val easeOut = Curve(0f, 0f, .58f, 1f)
 private val easeIn = Curve(.42f, 0f, 1f, 1f)
 private val easeInOut = Curve(.42f, 0f, .58f, 1f)

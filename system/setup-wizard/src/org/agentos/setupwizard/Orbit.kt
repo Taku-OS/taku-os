@@ -14,6 +14,8 @@ import kotlin.math.sin
 /** Draw only the decorative tracks on the canvas. Repeatedly changing a View's transform
  * emits accessibility geometry events even when the clickable center is stationary. */
 internal class Orbit(ui: WizardUi, center: View, private val double: Boolean) : FrameLayout(ui.context) {
+    private val finish = ui.page == Page.READY
+    private val restore = ui.page == Page.RESTORE
     private val size = if (double) 304 else 204
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ui.colors.labelsPrimary
@@ -55,9 +57,17 @@ internal class Orbit(ui: WizardUi, center: View, private val double: Boolean) : 
     }
 
     private fun ring(canvas: Canvas, outside: Boolean, scale: Float, rotation: Float) {
-        val radius = if (outside) 147f else if (double) 115f else 97f
-        val angle = if (outside) 2.1f else -.72f
-        ink.alpha = ((if (outside) 56 else 132) * spread).toInt()
+        val radius = if (outside) 147f else if (double) 115f else if (restore) 93f else 97f
+        val angle = if (outside) 2.1f else if (restore) .75f else if (double) -.72f else -.5f
+        // The opening rings and the SIM/restore tracks have independent stroke opacities.
+        val opacity = when {
+            !double -> 84
+            // Preserve the completion animation's separate artwork.
+            finish -> if (outside) 56 else 132
+            outside -> 122
+            else -> 235
+        }
+        ink.alpha = (opacity * spread).toInt()
         canvas.save()
         canvas.rotate(rotation)
         canvas.scale(scale, scale)

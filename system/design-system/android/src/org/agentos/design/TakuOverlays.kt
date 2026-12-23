@@ -3,16 +3,19 @@ package org.agentos.design
 import android.app.Dialog
 import android.content.Context
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
+import org.agentos.design.glass.WindowBackdrop
 
 /** Window-level glass: the scrim dim and real backdrop blur that Android gives windows. */
 object TakuWindows {
@@ -124,19 +127,33 @@ private fun overlaySurface(card: View, colors: TakuColors, glass: TakuGlassPrese
     else TakuShapes.fill(card.context, fill, TakuRadius.SHEETS)
 }
 
-private fun title(context: Context, text: CharSequence, colors: TakuColors) = TextView(context).apply {
+private fun flatCardBackground(card: View, colors: TakuColors, fill: Int) =
+    TakuGlassDrawable(card, TakuGlassPreset.LIGHT, fill, colors, TakuRadius.SHEETS).apply {
+        glass.smoothing = 0f
+    }
+
+private fun flatBackdrop(window: Window, frost: Float = TakuGlassPreset.LIGHT.frost) {
+    // Flat uses the 8dp window blur radius (about 4dp Gaussian sigma on Android).
+    TakuWindows.scrim(window, TakuBlur.BASE)
+    WindowBackdrop.background(window, TakuTheme.dp(window.context, frost),
+        TakuTheme.dp(window.context, TakuRadius.SHEETS))
+}
+
+private fun title(context: Context, text: CharSequence, colors: TakuColors,
+                  style: TakuTextStyle = TakuText.LABEL_16_TALL) = TextView(context).apply {
     this.text = text
     gravity = Gravity.CENTER
     isAccessibilityHeading = true
-    TakuTheme.text(this, TakuText.LABEL_16_TALL, colors.labelsPrimary)
+    TakuTheme.text(this, style, colors.labelsPrimary)
 }
 
 /**
  * A centered confirmation, input or destructive dialog over the scrim (Figma Mobile / Dialog). Build it,
  * then call [show]. While the action runs call [setBusy]: the confirmation shows its busy label and is
- * disabled; Cancel stays enabled.
+ * disabled; Cancel stays enabled. Pass [flatSurface] for the Flat variant with a single fill,
+ * circular corners and an 18sp heading.
  */
-class TakuDialog(context: Context) : Dialog(context) {
+class TakuDialog @JvmOverloads constructor(context: Context, private val flatSurface: Int? = null) : Dialog(context) {
     private val colors = TakuTheme.colors(context)
     private val card = overlayCard(context, colors, glass = null)
     private val buttons = LinearLayout(context)
@@ -160,6 +177,18 @@ class TakuDialog(context: Context) : Dialog(context) {
     /** Glass/Light surface with backdrop blur, for dialogs over conversation content. */
     fun setGlass(value: Boolean) { glass = value }
 
+    private fun addText(view: TextView) {
+        val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        if (flatSurface != null) {
+            // TextView applies line spacing between baselines only. Center the outer lines
+            // in their design line boxes too, without fixing the number of lines.
+            val leading = view.lineHeight - view.paint.getFontMetricsInt(null)
+            params.topMargin = leading / 2
+            params.bottomMargin = leading - params.topMargin
+        }
+        card.addView(view, params)
+    }
+
     /**
      * Sets the content. [message] is the body text; [body] replaces it for input dialogs (a
      * [TakuTextField]). [destructive] makes the confirmation red (Delete, Uninstall).
@@ -168,8 +197,8 @@ class TakuDialog(context: Context) : Dialog(context) {
     fun setContent(title: CharSequence, message: CharSequence?, cancel: CharSequence, confirm: CharSequence,
                    onConfirm: Runnable, destructive: Boolean = false, body: View? = null, busy: CharSequence? = null) {
         card.removeAllViews()
-        card.addView(title(context, title, colors))
-        if (message != null) card.addView(TextView(context).apply {
+        addText(title(context, title, colors, if (flatSurface != null) TakuText.TITLE_18 else TakuText.LABEL_16_TALL))
+        if (message != null) addText(TextView(context).apply {
             text = message
             TakuTheme.text(this, TakuText.BODY_16_24, colors.labelsSecondary)
         })
@@ -194,12 +223,15 @@ class TakuDialog(context: Context) : Dialog(context) {
         super.onStart()
         val window = window ?: return
         setContentView(card)
-        card.background = overlaySurface(card, colors, if (glass) TakuGlassPreset.LIGHT else null)
+        card.background = flatSurface?.let { flatCardBackground(card, colors, it) }
+            ?: overlaySurface(card, colors, if (glass) TakuGlassPreset.LIGHT else null)
         val margin = TakuTheme.dpInt(context, TakuSpace.STANDARD)
         val width = minOf(TakuTheme.dpInt(context, TakuSize.DIALOG_WIDTH), context.resources.displayMetrics.widthPixels - 2 * margin)
         window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
-        TakuWindows.scrim(window, TakuBlur.SM)
-        if (glass) TakuWindows.glass(window, TakuGlassPreset.LIGHT.frost, TakuRadius.SHEETS)
+        if (flatSurface != null) flatBackdrop(window) else {
+            TakuWindows.scrim(window, TakuBlur.SM)
+            if (glass) TakuWindows.glass(window, TakuGlassPreset.LIGHT.frost, TakuRadius.SHEETS)
+        }
     }
 }
 
@@ -207,7 +239,9 @@ class TakuDialog(context: Context) : Dialog(context) {
  * A floating sheet near the bottom edge: title, content and a full-width Cancel (Figma Mobile / Bottom
  * Sheet). Selection sheets hold a [TakuListGroup] of select rows; action sheets hold [TakuMenuItem]s.
  */
-class TakuBottomSheet @JvmOverloads constructor(context: Context, private val actions: Boolean = false) : Dialog(context) {
+class TakuBottomSheet @JvmOverloads constructor(
+    context: Context, private val actions: Boolean = false, private val flatSelection: Boolean = false,
+) : Dialog(context) {
     private val colors = TakuTheme.colors(context)
     private val card = overlayCard(context, colors, glass = if (actions) TakuGlassPreset.SOFT else null)
     @JvmField val cancelButton = TakuButton(context)
@@ -218,9 +252,32 @@ class TakuBottomSheet @JvmOverloads constructor(context: Context, private val ac
         cancelButton.setOnClickListener { cancel() }
     }
 
+    var cardFillColor: Int? = null
+    private var widthDp = TakuSize.SHEET_WIDTH
+    private var sideInsetDp = TakuSpace.STANDARD
+    private var cornerDp = TakuRadius.SHEETS
+    private var picker = false
+
+    /** A picker owns its title, scroll area and action row. The sheet owns the window and scrim. */
+    fun setPickerContent(content: View, fill: Int, widthDp: Float, sideInsetDp: Float, radiusDp: Float) {
+        picker = true
+        this.widthDp = widthDp
+        this.sideInsetDp = sideInsetDp
+        cornerDp = radiusDp
+        cardFillColor = fill
+        card.setPadding(0, 0, 0, 0)
+        card.removeAllViews()
+        card.addView(content, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
     fun setContent(title: CharSequence, content: View, cancel: CharSequence) {
         card.removeAllViews()
-        card.addView(title(context, title, colors))
+        val heading = title(context, title, colors)
+        if (flatSelection) {
+            heading.minimumHeight = heading.lineHeight
+            cancelButton.size = TakuButtonSize.COMFORTABLE
+        }
+        card.addView(heading)
         card.addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         cancelButton.text = cancel
         card.addView(cancelButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -231,12 +288,40 @@ class TakuBottomSheet @JvmOverloads constructor(context: Context, private val ac
         val window = window ?: return
         setContentView(card)
         val margin = TakuTheme.dpInt(context, TakuSpace.STANDARD)
-        val width = minOf(TakuTheme.dpInt(context, TakuSize.SHEET_WIDTH), context.resources.displayMetrics.widthPixels - 2 * margin)
+        cardFillColor?.let {
+            card.background = when {
+                picker -> GradientDrawable().apply {
+                    setColor(it)
+                    cornerRadius = TakuTheme.dp(context, cornerDp)
+                }
+                flatSelection -> flatCardBackground(card, colors, it)
+                else -> TakuShapes.fill(context, it, cornerDp)
+            }
+        }
+        val side = TakuTheme.dpInt(context, sideInsetDp)
+        val width = minOf(TakuTheme.dpInt(context, widthDp), context.resources.displayMetrics.widthPixels - 2 * side)
         window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT)
         window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-        window.attributes = window.attributes.apply { y = margin }
-        TakuWindows.scrim(window, TakuBlur.SM)
-        TakuWindows.glass(window, if (actions) TakuGlassPreset.SOFT.frost else TakuBlur.LG, TakuRadius.SHEETS)
+        window.attributes = window.attributes.apply {
+            y = margin
+            if (flatSelection || picker) {
+                // The bottom margin and padding already clear the gesture handle. Keep the
+                // system inset for navigation buttons, cutouts and taller navigation bars.
+                val insets = window.windowManager.currentWindowMetrics.windowInsets
+                if (insets.getInsets(WindowInsets.Type.tappableElement() or WindowInsets.Type.displayCutout()).bottom == 0 &&
+                    insets.getInsets(WindowInsets.Type.navigationBars()).bottom <= 2 * margin) {
+                    fitInsetsSides = fitInsetsSides and WindowInsets.Side.BOTTOM.inv()
+                }
+            }
+        }
+        when {
+            picker -> TakuWindows.scrim(window, TakuBlur.BASE)
+            flatSelection -> flatBackdrop(window, TakuBlur.LG)
+            else -> {
+                TakuWindows.scrim(window, TakuBlur.SM)
+                TakuWindows.glass(window, if (actions) TakuGlassPreset.SOFT.frost else TakuBlur.LG, cornerDp)
+            }
+        }
     }
 }
 

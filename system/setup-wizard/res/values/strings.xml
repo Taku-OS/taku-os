@@ -6,6 +6,8 @@
     <string name="setup_continue">Continue</string>
     <string name="setup_skip">Skip</string>
     <string name="setup_cancel">Cancel</string>
+    <string name="setup_go_back">Go back</string>
+    <string name="setup_close">Close</string>
     <string name="setup_progress">Stage %1$d of 5</string>
     <string name="setup_retry_button">Retry</string>
     <string name="setup_retry">Couldn’t finish setup. Try again.</string>
@@ -27,11 +29,13 @@
     <string name="setup_version">Android version</string>
     <string name="setup_lang">Choose a language</string>
     <string name="setup_lang_note">You can change this later in Settings.</string>
-    <string name="setup_other_lang">More languages and regions</string>
     <string name="setup_time">Date &amp; time</string>
     <string name="setup_time_note">Check your time zone and local time.</string>
     <string name="setup_zone">Time zone</string>
+    <string name="setup_san_francisco">San Francisco</string>
     <string name="setup_date">Date</string>
+    <string name="setup_select_date">Select Date</string>
+    <string name="setup_select_time">Select Time</string>
     <string name="setup_clock">Time</string>
     <string name="setup_auto_clock">Set time automatically</string>
     <string name="setup_auto_zone">Set time zone automatically</string>
@@ -53,4 +57,12 @@
     <string name="setup_home">Tap to go home</string>
     <string name="setup_skip_intro">Skip animation</string>
     <string name="setup_replay">Replay Taku’s wake-up</string>
+    <string name="setup_policy">Privacy policy</string>
+    <string name="setup_done">Done</string>
+    <string name="setup_check_date">Check the date</string>
+    <string name="setup_date_error">Choose a valid date between %1$s and %2$s. Your original date has been kept.</string>
+    <string name="setup_edit_date">Edit date</string>
+    <string name="setup_info_hint">About this device.</string>
+    <string name="setup_policy_local">This setup does not send diagnostics.</string>
+    <string name="setup_policy_detail">How your choice is used</string>
 </resources>

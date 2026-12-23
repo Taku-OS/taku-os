@@ -9,6 +9,7 @@ import org.agentos.agent.home.onboarding.OnboardingFacts
 import org.agentos.agent.home.onboarding.OnboardingRules
 import org.agentos.agent.home.onboarding.OnboardingService
 import org.agentos.agent.home.onboarding.OnboardingStep
+import org.agentos.agent.home.onboarding.OnboardingSuggestion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -32,7 +33,7 @@ class OnboardingRulesTest {
   }
 
   @Test fun dismissDoesNotSkipTheNameOrClaimAiWasConnected() {
-    for (step in listOf(null, OnboardingStep.INTRO, OnboardingStep.NAME, OnboardingStep.ALL_SET)) {
+    for (step in listOf(null, OnboardingStep.INTRO, OnboardingStep.NAME, OnboardingStep.GOOGLE, OnboardingStep.ALL_SET, OnboardingStep.NEXT)) {
       try { OnboardingRules.dismiss(step); fail("dismiss at $step") }
       catch (e: OnboardingException) { assertEquals("WRONG_STEP", e.code) }
     }
@@ -83,7 +84,7 @@ class OnboardingRulesTest {
     assertTrue(OnboardingRules.canFinish(facts(stored = OnboardingStep.CONNECT_AI, ai = AiAccess.AVAILABLE)))
     assertFalse(OnboardingRules.canFinish(facts(stored = OnboardingStep.CONNECT_AI, ai = AiAccess.UNAVAILABLE)))
     assertFalse(OnboardingRules.canFinish(facts(stored = OnboardingStep.CONNECT_AI, ai = AiAccess.UNKNOWN)))
-    assertEquals(OnboardingStep.ALL_SET, OnboardingRules.advance(OnboardingStep.CONNECT_AI, OnboardingAction.FINISH))
+    assertEquals(OnboardingStep.GOOGLE, OnboardingRules.advance(OnboardingStep.CONNECT_AI, OnboardingAction.FINISH))
     assertEquals(OnboardingDecision.Hidden(OnboardingRules.HIDDEN_PHONE), OnboardingRules.decide(facts(stored = OnboardingStep.CONNECT_AI, ready = false)))
   }
 
@@ -103,6 +104,93 @@ class OnboardingRulesTest {
     } catch (e: OnboardingException) {
       assertEquals("WRONG_STEP", e.code)
     }
+  }
+
+  @Test fun googleRemainsOptionalAfterConnectingOrDeferringAi() {
+    for (action in listOf(OnboardingAction.FINISH, OnboardingAction.GOOGLE_LATER)) {
+      val google = OnboardingRules.advance(OnboardingStep.CONNECT_AI, action)
+      assertEquals(OnboardingStep.GOOGLE, google)
+      assertTrue(OnboardingRules.takesOverHome(google))
+      assertFalse(OnboardingRules.overFeed(google))
+      assertEquals(OnboardingStep.ALL_SET, OnboardingRules.advance(google, OnboardingAction.GOOGLE_CONNECTED))
+      assertEquals(OnboardingStep.ALL_SET, OnboardingRules.advance(google, OnboardingAction.GOOGLE_SKIP))
+    }
+  }
+
+  @Test fun pendingGoogleAndSuggestionsSurviveRestartAndChangingAccountAvailability() {
+    for (step in listOf(OnboardingStep.GOOGLE, OnboardingStep.NEXT)) {
+      assertEquals(step, OnboardingStep.parse(step.id))
+      for (ai in AiAccess.entries) {
+        val f = facts(stored = step, ai = ai)
+        assertFalse(OnboardingRules.shouldComplete(f))
+        assertEquals(OnboardingDecision.Show(step), OnboardingRules.decide(f))
+        assertEquals(OnboardingDecision.Hidden(OnboardingRules.HIDDEN_PHONE), OnboardingRules.decide(f.copy(phoneReady = false)))
+      }
+    }
+  }
+
+  @Test fun greetingAndSuggestionsShareTheFeedAndOnlyAnExplicitChoiceCompletes() {
+    assertTrue(OnboardingRules.overFeed(OnboardingStep.ALL_SET))
+    val next = OnboardingRules.advance(OnboardingStep.ALL_SET, OnboardingAction.NEXT)
+    assertTrue(OnboardingRules.overFeed(next))
+    assertFalse(OnboardingRules.takesOverHome(next))
+    assertEquals(OnboardingStep.ALL_SET, OnboardingRules.advance(next, OnboardingAction.BACK))
+    val done = OnboardingRules.advance(next, OnboardingAction.SUGGEST)
+    assertEquals(OnboardingStep.COMPLETED, done)
+    assertFalse(OnboardingRules.overFeed(done))
+    assertFalse(OnboardingRules.overFeed(null))
+  }
+
+  @Test fun duplicateTapsAndLateGoogleCallbacksCannotAdvanceAnotherPage() {
+    for ((step, action) in listOf(
+      OnboardingStep.ALL_SET to OnboardingAction.GOOGLE_CONNECTED,
+      OnboardingStep.INTRO to OnboardingAction.GOOGLE_CONNECTED,
+      OnboardingStep.CONNECT_AI to OnboardingAction.GOOGLE_SKIP,
+      OnboardingStep.GOOGLE to OnboardingAction.GOOGLE_LATER,
+      OnboardingStep.NEXT to OnboardingAction.NEXT,
+      OnboardingStep.ALL_SET to OnboardingAction.SUGGEST,
+      OnboardingStep.COMPLETED to OnboardingAction.SUGGEST,
+      OnboardingStep.COMPLETED to OnboardingAction.BACK,
+    )) {
+      try { OnboardingRules.advance(step, action); fail("$action at $step") }
+      catch (e: OnboardingException) { assertEquals("WRONG_STEP", e.code) }
+    }
+  }
+
+  @Test fun starterChipsAcceptOnlyTheThreeVisibleChoices() {
+    val suggestions = OnboardingSuggestion.entries
+    assertEquals(listOf("Catch me up", "Plan my day", "My commute"), suggestions.map { it.label })
+    assertEquals(suggestions, listOf("catch_up", "plan_day", "commute").map { OnboardingSuggestion.parse(it) })
+    for (bad in listOf(null, "", "catch_up ", "write my own request")) {
+      try { OnboardingSuggestion.parse(bad); fail("accepted $bad") }
+      catch (e: OnboardingException) { assertEquals("INVALID_SUGGESTION", e.code) }
+    }
+  }
+
+  @Test fun codeInvalidationUsesBrokerFailureAndNeverInfersExpiryFromADisconnect() {
+    assertTrue(OnboardingRules.needsNewCode("failed", "Authorization was not completed or has expired. Please reconnect."))
+    assertTrue(OnboardingRules.needsNewCode("expired", ""))
+    assertFalse(OnboardingRules.needsNewCode("failed", "Cannot connect to the authorization service."))
+    assertFalse(OnboardingRules.needsNewCode("pending", "expired"))
+    assertFalse(OnboardingRules.needsNewCode("disconnected", "This sign-in was cancelled."))
+  }
+
+  @Test fun firstFeedGreetingUsesStepMotionEvenWhenNoPanelWasMountedDuringTheWait() {
+    assertTrue(OnboardingRules.opensPanel(OnboardingStep.INTRO, mounted = false))
+    assertTrue(OnboardingRules.opensPanel(OnboardingStep.INTRO, mounted = true))
+    assertTrue(OnboardingRules.opensPanel(OnboardingStep.CONNECT_AI, mounted = false))
+    assertFalse(OnboardingRules.opensPanel(OnboardingStep.CONNECT_AI, mounted = true))
+    for (mounted in listOf(false, true)) for (step in listOf(OnboardingStep.ALL_SET, OnboardingStep.NEXT))
+      assertFalse(OnboardingRules.opensPanel(step, mounted))
+  }
+
+  @Test fun namesAcceptTheMemoryLimitButNeverAnUncommittedImeComposition() {
+    assertEquals(20, OnboardingRules.NAME_MAX)
+    val full = "星".repeat(18) + "🌟"
+    assertEquals(full, OnboardingRules.name(full))
+    assertTrue(OnboardingRules.canContinue(full))
+    assertFalse(OnboardingRules.canContinue(full + "x"))
+    assertFalse(OnboardingRules.canContinue(full, composing = true))
   }
 
   @Test fun keysFollowTheKeyStoreRules() {
@@ -178,7 +266,7 @@ class OnboardingRulesTest {
 
   @Test fun replayShowsEveryStepWithoutClearingExistingConnectionsOrName() {
     for (ai in AiAccess.entries) {
-      for (step in listOf(null, OnboardingStep.INTRO, OnboardingStep.NAME, OnboardingStep.CONNECT_AI, OnboardingStep.ALL_SET)) {
+      for (step in listOf(null, OnboardingStep.INTRO, OnboardingStep.NAME, OnboardingStep.CONNECT_AI, OnboardingStep.GOOGLE, OnboardingStep.ALL_SET, OnboardingStep.NEXT)) {
         val f = facts(stored = step, ai = ai, nameSet = true).copy(testMode = true)
         assertEquals(OnboardingDecision.Show(step ?: OnboardingStep.INTRO), OnboardingRules.decide(f))
         assertFalse(OnboardingRules.shouldComplete(f))

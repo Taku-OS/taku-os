@@ -37,6 +37,8 @@ import com.facebook.react.modules.core.DefaultHardwareBackBtnHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.agentos.agent.home.onboarding.OnboardingRules
+import org.agentos.agent.home.ui.onboarding.FirstRunMotion
 import org.agentos.agent.home.apps.HomePanelAnchor
 import org.agentos.agent.home.assistant.EntryMode
 import org.agentos.agent.home.assistant.SystemAssistantEntry
@@ -134,7 +136,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       }
       // "You’re all set" opens straight on the Feed (also after a restart at that step).
       val pager = rememberPagerState(
-        initialPage = if (controller.onboarding.state.value.step == org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) org.agentos.agent.home.ui.PAGE_FEED else PAGE_HOME,
+        initialPage = if (OnboardingRules.overFeed(controller.onboarding.state.value.step)) org.agentos.agent.home.ui.PAGE_FEED else PAGE_HOME,
       ) { controller.pageCount }
       val feedList = rememberLazyListState()
       val homeScroll = rememberScrollState()
@@ -159,7 +161,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
         controller.dismissWorkspaceTakeover()
         controller.setHomeEditing(false)
         // "You’re all set" keeps Home on the Feed until onboarding is done.
-        val home = if (controller.onboarding.state.value.step == org.agentos.agent.home.onboarding.OnboardingStep.ALL_SET) org.agentos.agent.home.ui.PAGE_FEED else PAGE_HOME
+        val home = if (OnboardingRules.overFeed(controller.onboarding.state.value.step)) org.agentos.agent.home.ui.PAGE_FEED else PAGE_HOME
         if (pager.currentPage != home) pager.animateScrollToPage(home) else homeScroll.animateScrollTo(0)
       }
       LaunchedEffect(panelRequest, controller.panelsLoaded, controller.directoryReads) {
@@ -234,7 +236,7 @@ class HomeActivity : AppCompatActivity(), DefaultHardwareBackBtnHandler {
       val assistantState by controller.assistant.state.collectAsStateWithLifecycle()
       val browsing = !controller.backTargetOpen && assistantState.entry == org.agentos.agent.home.assistant.EntryMode.None
       LaunchedEffect(browsing) { setSideEdgesOwned(browsing) }
-      TakuTheme { HomeScreen(controller, backdrop, pager, feedList, homeScroll, gestures) }
+      TakuTheme { FirstRunMotion { HomeScreen(controller, backdrop, pager, feedList, homeScroll, gestures) } }
     }
   }
 

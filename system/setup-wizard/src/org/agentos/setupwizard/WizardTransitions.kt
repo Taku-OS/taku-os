@@ -5,14 +5,13 @@ import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.StateListAnimator
 import android.animation.ValueAnimator
-import android.app.DatePickerDialog
 import android.app.Dialog
-import android.app.TimePickerDialog
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
+import android.widget.ImageButton
 import android.widget.Space
 import org.agentos.design.TakuBottomSheet
 import org.agentos.design.TakuButton
@@ -36,7 +35,7 @@ internal fun WizardUi.prepareMotion(old: WizardUi?) {
     for (container in listOf(top, footer)) {
         for (i in 0 until container.childCount) {
             val button = container.getChildAt(i)
-            if (button is TakuButton || button is TakuIconButton) button.pressFeedback()
+            if (button is TakuButton || button is TakuIconButton || button is ImageButton) button.pressFeedback()
         }
     }
     val clear = page == Page.WELCOME || page == Page.READY
@@ -72,7 +71,7 @@ internal fun WizardUi.prepareMotion(old: WizardUi?) {
 // Dialogs own focus, so their entrance cannot depend on the paused page's clock.
 internal fun WizardUi.showDialog(dialog: Dialog) {
     val window = dialog.window ?: return dialog.show()
-    val sheet = dialog is TakuBottomSheet || dialog is DatePickerDialog || dialog is TimePickerDialog
+    val sheet = dialog is TakuBottomSheet
     window.setWindowAnimations(0)
     if (sheet) window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
     dialog.show()
@@ -98,18 +97,22 @@ internal fun WizardUi.showDialog(dialog: Dialog) {
         interpolator = LinearInterpolator()
         addUpdateListener { present((it.animatedFraction * length).toLong()) }
     }
-    panel.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-        override fun onViewAttachedToWindow(view: View) = Unit
-        override fun onViewDetachedFromWindow(view: View) { animation.cancel() }
-    })
     // Start after layout so the first sheet translation uses the actual panel height.
-    if (panel.isLaidOut) return animation.start()
-    panel.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+    val start = object : View.OnLayoutChangeListener {
         override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int,
                                     oldL: Int, oldT: Int, oldR: Int, oldB: Int) {
             if (v.height <= 0) return
             v.removeOnLayoutChangeListener(this)
-            animation.start()
+            if (active && dialog.isShowing) animation.start()
+        }
+    }
+    panel.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(view: View) = Unit
+        override fun onViewDetachedFromWindow(view: View) {
+            view.removeOnAttachStateChangeListener(this)
+            view.removeOnLayoutChangeListener(start)
+            animation.cancel()
         }
     })
+    if (panel.isLaidOut) animation.start() else panel.addOnLayoutChangeListener(start)
 }

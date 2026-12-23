@@ -29,7 +29,8 @@
     <string name="security_face">Face unlock</string>
     <string name="security_biometric">Biometric unlock</string>
     <string name="security_enrollment_hint">Confirm your screen lock, then follow the instructions in Android settings.</string>
-    <string name="security_fingerprint_privacy">Your fingerprint stays on this device. Anyone with a matching fingerprint could unlock your phone. You can remove fingerprints in Settings.</string>
+    <string name="security_fingerprint_local">Your fingerprint stays on this device.</string>
+    <string name="security_fingerprint_privacy">Anyone with a matching fingerprint could unlock your phone. You can remove fingerprints in Settings.</string>
     <string name="security_biometric_privacy">Biometric data stays on this device. Someone with similar features may be able to unlock it. You can remove biometric data in Settings.</string>
     <string name="security_agree">I agree</string>
     <string name="security_no_thanks">No thanks</string>

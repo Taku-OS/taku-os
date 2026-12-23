@@ -47,6 +47,8 @@ class OnboardingRepository private constructor(context: Context) {
     val services: Services,
     /** The device code and official URL while a ChatGPT sign-in waits for them; else null. */
     val signIn: DeviceCodeSignIn?,
+    /** A device code has been explicitly invalidated by the broker. */
+    val needsNewCode: Boolean,
   ) {
     val step: OnboardingStep? get() = (decision as? OnboardingDecision.Show)?.step
     val canFinish: Boolean get() = step == OnboardingStep.CONNECT_AI && OnboardingRules.canFinish(facts)
@@ -55,6 +57,16 @@ class OnboardingRepository private constructor(context: Context) {
   private val app = context.applicationContext
   private val resolver = app.contentResolver
   private val gateway = AgentGateway(resolver)
+  private val login = OnboardingLogin(
+    read = {
+      val account = call("readAccount")
+      OnboardingLogin.Status(account.optString("phase"), account.optBoolean("chatgptConnected"),
+        OnboardingRules.deviceCode(account.optString("url"), account.optString("code")))
+    },
+    issue = ::issueDeviceCode,
+    cancel = { call("cancelChatGpt") },
+  )
+  internal val loginGeneration: Long get() = login.generation
   // A failed background read or write is logged; it must never take Home down.
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.w(TAG, "onboarding update failed", e) })
   private val lock = Any()
@@ -63,6 +75,7 @@ class OnboardingRepository private constructor(context: Context) {
   @Volatile private var ai = AiAccess.UNKNOWN
   @Volatile private var services = Services.UNKNOWN
   @Volatile private var signIn: DeviceCodeSignIn? = null
+  @Volatile private var needsNewCode = false
   /** Guards read-modify-write of [ai], [services] and [settledAt] from concurrent readers. */
   private val factsLock = Any()
   /** When the account last gave a settled answer ([SystemClock.elapsedRealtime]). */
@@ -75,6 +88,9 @@ class OnboardingRepository private constructor(context: Context) {
 
   private val mutable = MutableStateFlow(snapshotOf(facts()))
   val state: StateFlow<State> = mutable
+  private val completionFlow = MutableStateFlow<OnboardingCompletion.Notice?>(null)
+  internal val completionNotice: StateFlow<OnboardingCompletion.Notice?> = completionFlow
+  internal val completion = OnboardingCompletion { completionFlow.value = it }
   private val noticeFlow = MutableSharedFlow<Notice>(extraBufferCapacity = 4)
   /** One-off messages, each for the screen setting up its service (why a sign-in or a Jev key did not connect). */
   val notices: SharedFlow<Notice> = noticeFlow
@@ -108,6 +124,7 @@ class OnboardingRepository private constructor(context: Context) {
    */
   fun setForeground(foreground: Boolean) {
     this.foreground = foreground
+    completion.setForeground(foreground)
     if (foreground) island.clear()
     poll?.cancel()
     poll = if (!foreground) null else scope.launch {
@@ -127,7 +144,7 @@ class OnboardingRepository private constructor(context: Context) {
    */
   fun refresh(full: Boolean = false): State {
     val stored = stored()
-    val pending = !OnboardingRules.isTerminal(stored) && stored != OnboardingStep.ALL_SET
+    val pending = !OnboardingRules.isTerminal(stored) && !OnboardingRules.overFeed(stored)
     if (full || pending) readAccount()
     if (full || stored == OnboardingStep.CONNECT_AI) {
       // A saved key still waiting for its model stays "connecting", not "not connected".
@@ -143,19 +160,28 @@ class OnboardingRepository private constructor(context: Context) {
   }
 
   /** Runs one card action exactly as the GUI does; returns the new state. */
-  fun perform(action: OnboardingAction, rawName: String? = null): State = synchronized(lock) {
+  fun perform(action: OnboardingAction, argument: String? = null): State = synchronized(lock) {
+    val visit = completion.visit
     val facts = facts()
     val step = shownStep(facts)
     var next = OnboardingRules.advance(step, action)
+    var openConversation: (() -> Unit)? = null
     when (action) {
-      OnboardingAction.SUBMIT_NAME -> saveName(OnboardingRules.name(rawName))
+      OnboardingAction.SUBMIT_NAME -> saveName(OnboardingRules.name(argument))
       OnboardingAction.SET_UP -> readName()
-      OnboardingAction.SKIP_NAME, OnboardingAction.EXPLORE -> Unit
+      OnboardingAction.SKIP_NAME, OnboardingAction.EXPLORE, OnboardingAction.NEXT,
+      OnboardingAction.BACK, OnboardingAction.GOOGLE_LATER, OnboardingAction.GOOGLE_SKIP -> Unit
+      OnboardingAction.GOOGLE_CONNECTED -> if (GoogleSignIn.status.value != GooglePhase.CONNECTED)
+        throw OnboardingException("GOOGLE_NOT_CONNECTED", "Google sign-in is not confirmed")
+      OnboardingAction.SUGGEST -> openConversation = submitOnboardingSuggestion(app, OnboardingSuggestion.parse(argument))
       OnboardingAction.FINISH -> if (!OnboardingRules.canFinish(facts))
         throw OnboardingException("AI_NOT_CONNECTED", "connect ChatGPT (or Magpie) before finishing")
     }
     next = OnboardingRules.resolve(next, nameSet(), facts.testMode)
     write(next)
+    if (action == OnboardingAction.SUGGEST) clearOnboardingSuggestion(app)
+    if (next == OnboardingStep.COMPLETED) completion.finish(visit, action, facts.testMode, openConversation)
+    if (next == OnboardingStep.GOOGLE) leaveChatGpt()
     publish()
   }
 
@@ -171,23 +197,30 @@ class OnboardingRepository private constructor(context: Context) {
   fun connect(service: OnboardingService, rawKey: String? = null): State {
     if (shownStep(facts()) != OnboardingStep.CONNECT_AI)
       throw OnboardingException("WRONG_STEP", "services are connected on the connect_ai step")
-    when (service) {
-      OnboardingService.CHATGPT -> {
-        val result = call("connectChatGpt")
-        if (result.optString("phase") == "pending") {
-          val challenge = OnboardingRules.deviceCode(result.optString("url"), result.optString("code"))
-          // The card then shows only Cancel; the broker's URL is not one the user should be sent to.
-          if (challenge == null) Log.w(TAG, "device-code challenge missing or not on an OpenAI sign-in host")
-          synchronized(factsLock) {
-            signIn = challenge
-            services = services.copy(chatgpt = Connection.CONNECTING)
-          }
-          publish()
-          watchSignIn()
-        }
-      }
-      OnboardingService.JEV, OnboardingService.FAL -> connectKeyed(service, rawKey)
-    }
+    if (service == OnboardingService.CHATGPT) return connectChatGpt(loginGeneration)
+    connectKeyed(service, rawKey)
+    return refresh()
+  }
+
+  /** Trusted account/login/start uses the same AiConnections device-code flow, but requests no
+   * independent return-to-Home watcher. Only the still-active Home card owns presentation. */
+  private fun issueDeviceCode(): DeviceCodeSignIn? {
+    val params = JSONObject().put("type", "chatgptDeviceCode").put("open", false)
+    val reply = try {
+      resolver.call(ASSISTANT, "account/login/start", params.toString(), null)
+    } catch (_: RuntimeException) { null }
+    val answer = envelope(reply?.getString("result"), "LOGIN_UNAVAILABLE", "ChatGPT sign-in")
+    if (!answer.optBoolean("ok")) throw OnboardingException(answer.optString("code", "LOGIN_UNAVAILABLE"), "Sign-in unavailable")
+    val result = answer.optJSONObject("result") ?: throw OnboardingException("LOGIN_UNAVAILABLE", "Missing sign-in result")
+    if (result.optString("phase") != "pending") return null
+    return OnboardingRules.deviceCode(result.optString("url"), result.optString("code"))
+  }
+
+  internal fun connectChatGpt(ticket: Long): State {
+    if (ticket != loginGeneration || state.value.step != OnboardingStep.CONNECT_AI) return state.value
+    val started = login.start(ticket)
+    if (ticket != loginGeneration || state.value.step != OnboardingStep.CONNECT_AI) return state.value
+    if (started) watchSignIn(ticket)
     return refresh()
   }
 
@@ -287,12 +320,26 @@ class OnboardingRepository private constructor(context: Context) {
     }
   }
 
-  /** Cancels a pending ChatGPT sign-in, as the account page's "Cancel this sign-in". */
-  fun cancelSignIn(): State {
-    call("cancelChatGpt")
+  /** Invalidate synchronously. The UI can skip while a code or its cancellation is in flight. */
+  internal fun leaveChatGpt() {
+    val pending = retireSignIn() ?: return
+    scope.launch {
+      try { login.cancelIfPending(pending) }
+      catch (e: OnboardingException) { Log.w(TAG, "challenge cancellation unavailable: ${e.code}") }
+    }
+  }
+
+  private fun retireSignIn(): DeviceCodeSignIn? = synchronized(login) {
+    val pending = login.leave()
     signInWatch?.cancel()
-    synchronized(factsLock) { signIn = null }
     island.clear()
+    synchronized(factsLock) { signIn = null; needsNewCode = false }
+    pending
+  }
+
+  /** An Agent can retire an onboarding attempt but cannot cancel another client's sign-in. */
+  fun cancelSignIn(): State {
+    retireSignIn()?.let(login::cancelIfPending)
     return refresh()
   }
 
@@ -300,14 +347,16 @@ class OnboardingRepository private constructor(context: Context) {
   fun dismiss(): State = synchronized(lock) {
     write(OnboardingRules.dismiss(stored()))
     poll?.cancel()
-    signInWatch?.cancel()
-    island.clear()
+    leaveChatGpt()
     publish()
   }
 
   /** Start over without clearing accounts or Memory. Test mode keeps the intro visible. */
   fun reset(): State = synchronized(lock) {
     write(OnboardingStep.INTRO)
+    completion.clear()
+    clearOnboardingSuggestion(app)
+    leaveChatGpt()
     refresh().also { if (foreground) setForeground(true) }
   }
 
@@ -328,6 +377,9 @@ class OnboardingRepository private constructor(context: Context) {
       .put("nameSet", s.facts.nameSet ?: JSONObject.NULL)
       .put("canFinish", s.canFinish)
       .put("canDismiss", s.step == OnboardingStep.CONNECT_AI)
+      .put("completionNotice", completionNotice.value != null)
+      .put("chatgptNeedsNewCode", s.needsNewCode)
+      .apply { if (s.step == OnboardingStep.GOOGLE) put("googleSignIn", GoogleSignIn.status.value.id) }
       .put("services", JSONObject()
         .put("chatgpt", s.services.chatgpt.id)
         .put("jev", s.services.jev.id)
@@ -350,38 +402,48 @@ class OnboardingRepository private constructor(context: Context) {
   /**
    * Follows a device-code sign-in the user completes on another device: the card shows the code
    * while Home is in front; if they leave Home meanwhile, the island shows "Signing in…" and a
-   * brief "Connected" when it lands, and the assistant brings Home back on success.
+   * brief "Connected" when it lands. A retired watcher never changes the next island.
    */
-  private fun watchSignIn() {
+  private fun watchSignIn(ticket: Long) = synchronized(login) {
+    if (ticket != loginGeneration) return@synchronized
     signInWatch?.cancel()
     signInWatch = scope.launch {
       val deadline = SystemClock.elapsedRealtime() + SIGN_IN_MS
       try {
-        while (isActive && !OnboardingRules.isTerminal(stored()) && SystemClock.elapsedRealtime() < deadline) {
+        while (isActive && ticket == loginGeneration && state.value.step == OnboardingStep.CONNECT_AI && SystemClock.elapsedRealtime() < deadline) {
           delay(SIGN_IN_POLL_MS)
-          runCatching { readAccount(); publish() }
-          if (!isActive || OnboardingRules.isTerminal(stored())) return@launch
-          when (services.chatgpt) {
-            Connection.CONNECTING, Connection.UNKNOWN -> if (foreground) island.clear() else island.signingIn()
-            Connection.CONNECTED -> {
-              // The pill is for while Home is away; in front, the card itself turns connected.
-              if (!foreground) {
-                island.connected()
-                delay(CONNECTED_PILL_MS)
+          runCatching { readAccount(ticket); if (isActive && ticket == loginGeneration) publish() }
+          // Serialize the final ownership check and notification with leaveChatGpt(). Otherwise
+          // an old worker could post Signing… immediately after the departing page cleared it.
+          val connected = synchronized(login) {
+            if (!isActive || ticket != loginGeneration || signInWatch !== coroutineContext[Job] ||
+              state.value.step != OnboardingStep.CONNECT_AI) return@launch
+            when (services.chatgpt) {
+              Connection.CONNECTING, Connection.UNKNOWN -> {
+                if (foreground) island.clear() else island.signingIn()
+                false
               }
-              return@launch
+              Connection.CONNECTED -> {
+                if (!foreground) island.connected()
+                true
+              }
+              Connection.NOT_CONNECTED -> return@launch
             }
-            Connection.NOT_CONNECTED -> return@launch
+          }
+          if (connected) {
+            if (!foreground) delay(CONNECTED_PILL_MS)
+            return@launch
           }
         }
       } finally {
-        island.clear()
+        synchronized(login) { if (ticket == loginGeneration && signInWatch === coroutineContext[Job]) island.clear() }
       }
     }
   }
 
   private fun publish(): State = synchronized(lock) {
     var facts = facts()
+    if (facts.stored != OnboardingStep.COMPLETED || !facts.phoneReady) completion.clear()
     if (OnboardingRules.shouldComplete(facts)) {
       write(OnboardingStep.COMPLETED)
       facts = facts()
@@ -395,7 +457,8 @@ class OnboardingRepository private constructor(context: Context) {
 
   private fun snapshotOf(facts: OnboardingFacts) =
     State(facts, OnboardingRules.decide(facts), userName.takeIf { OnboardingRules.isNameSet(it) }, services,
-      signIn.takeIf { services.chatgpt == Connection.CONNECTING })
+      signIn.takeIf { services.chatgpt == Connection.CONNECTING && facts.stored == OnboardingStep.CONNECT_AI },
+      needsNewCode && facts.stored == OnboardingStep.CONNECT_AI)
 
   private fun facts() = OnboardingFacts(stored(), DeviceSetup.isReady(app), ai, nameSet(),
     Settings.Secure.getString(resolver, OnboardingRules.TEST_SETTING) == "1")
@@ -420,10 +483,11 @@ class OnboardingRepository private constructor(context: Context) {
    * busy gateway call or a broker restart does not hide a card the user is working in. Longer
    * than that, it is unknown again (and an unknown status never shows the card).
    */
-  private fun readAccount() {
+  private fun readAccount(ticket: Long = loginGeneration) {
     val account = try {
       gateway.call("readAccount").also { accountFailures = 0 }
     } catch (e: GatewayException) {
+      if (ticket != loginGeneration) return
       Log.w(TAG, "account status unavailable: ${e.code}")
       accountFailures = (accountFailures + 1).coerceAtMost(8)
       synchronized(factsLock) { if (!withinGrace()) { ai = AiAccess.UNKNOWN; services = services.copy(chatgpt = Connection.UNKNOWN); signIn = null } }
@@ -445,15 +509,18 @@ class OnboardingRepository private constructor(context: Context) {
     // Read the previous chip and write the new one atomically, so two concurrent reads of the
     // same failure report it once and neither overwrites the other's Jev or Fal update.
     val failed = synchronized(factsLock) {
+      if (ticket != loginGeneration) return
       val previous = services.chatgpt
       if (read != AiAccess.UNKNOWN) { ai = read; settledAt = SystemClock.elapsedRealtime() }
       else if (!withinGrace()) ai = AiAccess.UNKNOWN
       if (chatgpt != Connection.UNKNOWN || !withinGrace()) {
+        val expired = OnboardingRules.needsNewCode(phase, account.optString("message"))
+        needsNewCode = expired && (needsNewCode || signIn != null)
         services = services.copy(chatgpt = chatgpt)
         // Only "pending" carries a code; starting, verifying and every settled phase clear it.
         signIn = if (phase == "pending") OnboardingRules.deviceCode(account.optString("url"), account.optString("code")) else null
       }
-      previous == Connection.CONNECTING && phase == "failed"
+      previous == Connection.CONNECTING && phase == "failed" && !needsNewCode
     }
     if (failed) noticeFlow.tryEmit(Notice(OnboardingService.CHATGPT, account.optString("message").ifBlank { FAILED }))
   }
@@ -560,6 +627,7 @@ class OnboardingRepository private constructor(context: Context) {
     private const val JEV_NO_MODEL = "Jev key saved, but no Jev model is available for it yet. Try connecting Jev again."
     private val UNSETTLED_PHASES = setOf("loading", "verifying")
     private val SIGNING_IN_PHASES = setOf("starting", "pending", "verifying")
+    private val ASSISTANT: Uri = Uri.parse("content://org.agentos.assistant.open-access")
     private val MEMORY: Uri = Uri.parse("content://org.agentos.memory.open-access")
     private val AUDIO: Uri = Uri.parse("content://org.agentos.audio.open-access")
 

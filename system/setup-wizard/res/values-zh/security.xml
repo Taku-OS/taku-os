@@ -29,7 +29,8 @@
     <string name="security_face">面部解锁</string>
     <string name="security_biometric">生物识别解锁</string>
     <string name="security_enrollment_hint">请先验证屏幕锁，再按照 Android 系统提示完成录入。</string>
-    <string name="security_fingerprint_privacy">指纹信息只保存在本机。指纹匹配的人也可能解锁你的手机。你可以随时在设置中移除指纹。</string>
+    <string name="security_fingerprint_local">指纹信息只保存在本机。</string>
+    <string name="security_fingerprint_privacy">指纹匹配的人也可能解锁你的手机。你可以随时在设置中移除指纹。</string>
     <string name="security_biometric_privacy">生物识别数据只保存在本机。特征相似的人也可能解锁你的手机。你可以随时在设置中移除这些数据。</string>
     <string name="security_agree">我同意</string>
     <string name="security_no_thanks">暂不使用</string>

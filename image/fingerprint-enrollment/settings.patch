@@ -1,0 +1,577 @@
+diff --git a/src/com/android/settings/biometrics/BiometricEnrollActivity.java b/src/com/android/settings/biometrics/BiometricEnrollActivity.java
+--- a/src/com/android/settings/biometrics/BiometricEnrollActivity.java
++++ b/src/com/android/settings/biometrics/BiometricEnrollActivity.java
+@@ -55,6 +55,7 @@
+ import com.android.settings.SetupWizardUtils;
+ import com.android.settings.Utils;
+ import com.android.settings.biometrics.combination.CombinedBiometricStatusUtils;
++import com.android.settings.biometrics.fingerprint.TakuFingerprintGate;
+ import com.android.settings.biometrics.metrics.BiometricsLogger;
+ import com.android.settings.biometrics.metrics.OnboardingEvent;
+ import com.android.settings.core.InstrumentedActivity;
+@@ -783,6 +784,7 @@
+                 intent = BiometricUtils.getFingerprintFindSensorIntent(this, getIntent());
+             } else {
+                 intent = BiometricUtils.getFingerprintIntroIntent(this, getIntent());
++                TakuFingerprintGate.begin(this, intent, mUserId);
+             }
+             if (getIntent().getBooleanExtra(
+                     CombinedBiometricStatusUtils.EXTRA_LAUNCH_FROM_SAFETY_SOURCE_ISSUE, false)) {
+diff --git a/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollEnrolling.java b/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollEnrolling.java
+--- a/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollEnrolling.java
++++ b/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollEnrolling.java
+@@ -167,6 +167,8 @@
+     private boolean mExpressiveThemeEnabled;
+     private FingerprintManager mFingerprintManager;
+     private boolean mCanAssumeUdfps;
++    private TakuFingerprintUi mTakuUi;
++    private boolean mTakuOptical;
+     private boolean mCanAssumeSfps;
+     @Nullable private ProgressBar mProgressBar;
+     @VisibleForTesting
+@@ -377,6 +379,20 @@
+ 
+         final Configuration config = getApplicationContext().getResources().getConfiguration();
+         maybeHideSfpsText(config);
++        if (this instanceof SetupFingerprintEnrollEnrolling && !shouldShowSplitScreenDialog()
++                && props != null && props.size() == 1 && !props.get(0).isStandalone()) {
++            UdfpsEnrollView target = mCanAssumeUdfps ? findViewById(R.id.udfps_animation_view) : null;
++            if (!mCanAssumeUdfps || (target != null && target.getOverlayParams() != null)) {
++                mTakuUi = TakuFingerprintUi.attach(this, target == null ? null
++                        : target.getOverlayParams().getSensorBounds());
++                if (mTakuUi != null) {
++                    mTakuOptical = mCanAssumeUdfps && props.get(0).sensorType
++                            == android.hardware.fingerprint.FingerprintSensorProperties.TYPE_UDFPS_OPTICAL;
++                    mTakuUi.scan(this::onSkipButtonClick);
++                    mTakuUi.setSensorReady(target == null || target.getVisibility() == View.VISIBLE);
++                }
++            }
++        }
+     }
+ 
+     private void setHelpAnimation() {
+@@ -393,6 +409,7 @@
+ 
+     @Override
+     protected boolean shouldStartAutomatically() {
++        if (mTakuUi != null && mIsCanceled) return false;
+         if (mCanAssumeUdfps) {
+             // Continue enrollment if restoring (e.g. configuration changed). Otherwise, wait
+             // for the entry animation to complete before starting.
+@@ -419,6 +436,10 @@
+     protected void onStart() {
+         super.onStart();
+         setupScreenFoldCallbackWhenNecessary();
++        if (mTakuUi != null && mSidecar instanceof FingerprintEnrollSidecar
++                && ((FingerprintEnrollSidecar) mSidecar).hasShownSensor()) {
++            mTakuUi.setSensorReady(true);
++        }
+         updateProgress(false /* animate */);
+         updateTitleAndDescription(true);
+         if (mRestoring) {
+@@ -443,6 +464,7 @@
+     public void onEnterAnimationComplete() {
+         super.onEnterAnimationComplete();
+ 
++        if (mTakuUi != null && (mIsCanceled || isFinishing())) return;
+         if (mCanAssumeUdfps) {
+             startEnrollment();
+         }
+@@ -452,6 +474,7 @@
+     }
+ 
+     private void startIconAnimation() {
++        if (mTakuUi != null) return;
+         if (mIconAnimationDrawable != null) {
+             mIconAnimationDrawable.start();
+         }
+@@ -480,7 +503,23 @@
+     }
+ 
+     @Override
++    public void onBackPressed() {
++        if (mTakuUi != null && mTakuUi.dismissHelp()) return;
++        super.onBackPressed();
++    }
++
++    @Override
++    public void cancelEnrollment() {
++        if (mTakuUi != null) mTakuUi.stop();
++        super.cancelEnrollment();
++    }
++
++    @Override
+     protected void onStop() {
++        if (mTakuUi != null) {
++            mTakuUi.stop();
++            if (mErrorText != null) mErrorText.removeCallbacks(mTouchAgainRunnable);
++        }
+         if (!isChangingConfigurations()) {
+             if (!WizardManagerHelper.isAnySetupWizard(getIntent())
+                     && !BiometricUtils.isAnyMultiBiometricFlow(this)
+@@ -851,11 +890,22 @@
+                     R.string.fingerprint_acquired_imager_dirty_udfps);
+         }
+ 
++        if (mTakuUi != null && TextUtils.isEmpty(featuredString)
++                && (helpMsgId == FingerprintManager.FINGERPRINT_ACQUIRED_PARTIAL
++                || helpMsgId == FingerprintManager.FINGERPRINT_ACQUIRED_INSUFFICIENT)) {
++            featuredString = getText(R.string.taku_fp_help_body);
++        }
+         if (!TextUtils.isEmpty(featuredString)) {
+             if (!(mCanAssumeUdfps || mCanAssumeSfps)) {
+                 mErrorText.removeCallbacks(mTouchAgainRunnable);
+             }
+-            showError(featuredString);
++            if (mTakuUi != null) {
++                if (!mIsCanceled && mSidecar != null && !mSidecar.isDone()) {
++                    mTakuUi.help(featuredString);
++                }
++            } else {
++                showError(featuredString);
++            }
+ 
+             if (mUdfpsEnrollHelper != null) mUdfpsEnrollHelper.onEnrollmentHelp();
+         }
+@@ -883,8 +933,11 @@
+ 
+     @Override
+     public void onEnrollmentProgressChange(int steps, int remaining) {
++        if (mTakuUi != null && (mIsCanceled || isFinishing() || mSidecar == null)) return;
+         updateProgress(true /* animate */);
+-        final int percent = (int) (((float) (steps - remaining) / (float) steps) * 100);
++        final int percent = mTakuUi == null
++                ? (int) (((float) (steps - remaining) / (float) steps) * 100)
++                : getProgress(steps, remaining) * 100 / PROGRESS_BAR_MAX;
+         if (mCanAssumeSfps) {
+             mSfpsEnrollmentFeature.handleOnEnrollmentProgressChange(steps, remaining);
+             if (mIsAccessibilityEnabled) {
+@@ -901,7 +954,7 @@
+                         R.string.security_settings_udfps_enroll_progress_a11y_message, percent);
+                 announceEnrollmentProgress(announcement);
+             }
+-        } else if (!mCanAssumeSfps) {
++        } else if (!mCanAssumeSfps && mTakuUi == null) {
+             mErrorText.removeCallbacks(mTouchAgainRunnable);
+             mErrorText.postDelayed(mTouchAgainRunnable, HINT_TIMEOUT_DURATION);
+         }
+@@ -921,6 +974,7 @@
+ 
+     @Override
+     public void onAcquired(boolean isAcquiredGood) {
++        if (mTakuUi != null && mTakuOptical) mTakuUi.pointer(false);
+         if (mUdfpsEnrollHelper != null) {
+             mUdfpsEnrollHelper.onAcquired(isAcquiredGood);
+         }
+@@ -931,6 +985,10 @@
+ 
+     @Override
+     public void onUdfpsPointerDown(int sensorId) {
++        if (mTakuUi != null) {
++            mTakuUi.setSensorReady(true);
++            if (mTakuOptical) mTakuUi.pointer(true);
++        }
+         if (mUdfpsEnrollHelper != null) {
+             mUdfpsEnrollHelper.onPointerDown(sensorId);
+         }
+@@ -938,6 +996,7 @@
+ 
+     @Override
+     public void onUdfpsPointerUp(int sensorId) {
++        if (mTakuUi != null && mTakuOptical) mTakuUi.pointer(false);
+         if (mUdfpsEnrollHelper != null) {
+             mUdfpsEnrollHelper.onPointerUp(sensorId);
+         }
+@@ -947,6 +1006,7 @@
+     public void onUdfpsOverlayShown() {
+         if (mCanAssumeUdfps) {
+             findViewById(R.id.udfps_animation_view).setVisibility(View.VISIBLE);
++            if (mTakuUi != null) mTakuUi.setSensorReady(true);
+         }
+     }
+ 
+@@ -969,6 +1029,21 @@
+                     mSidecar.getEnrollmentRemaining());
+         }
+ 
++        if (mTakuUi != null) {
++            final BiometricEnrollSidecar session = mSidecar;
++            if (session.getEnrollmentSteps() >= 0) mTakuUi.setSensorReady(true);
++            mTakuUi.progress(session.getEnrollmentSteps(), session.getEnrollmentRemaining(),
++                    animate, mUdfpsEnrollHelper == null ? null
++                            : mUdfpsEnrollHelper.getNextGuidedEnrollmentPoint(),
++                    mCanAssumeUdfps && getCurrentStage() >= STAGE_FINGERTIP,
++                    () -> {
++                        if (mSidecar == session && session.isDone() && !mIsCanceled
++                                && !isFinishing() && !isDestroyed()) {
++                            mDelayedFinishRunnable.run();
++                        }
++                    });
++            return;
++        }
+         if (animate) {
+             animateProgress(progress);
+         } else {
+diff --git a/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollFindSensor.java b/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollFindSensor.java
+--- a/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollFindSensor.java
++++ b/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollFindSensor.java
+@@ -70,6 +70,8 @@
+ 
+     private FingerprintEnrollSidecar mSidecar;
+     private boolean mNextClicked;
++    private TakuFingerprintUi mTakuUi;
++    private boolean mTakuWaiting;
+     private boolean mCanAssumeUdfps;
+     private boolean mCanAssumeSfps;
+     private boolean mCanAssumeStandaloneFps;
+@@ -161,11 +163,22 @@
+ 
+         // This is an entry point for SetNewPasswordController, e.g.
+         // adb shell am start -a android.app.action.SET_NEW_PASSWORD
+-        if (mToken == null && BiometricUtils.containsGatekeeperPasswordHandle(getIntent())) {
++        // Restoring a terminal error must not reopen the detection session.
++        boolean restoringError = savedInstanceState != null && TakuFingerprintGate.enabled(this)
++                && getSupportFragmentManager().findFragmentByTag(
++                        FingerprintErrorDialog.class.getName()) != null;
++        if (!restoringError && mToken == null
++                && BiometricUtils.containsGatekeeperPasswordHandle(getIntent())) {
+             fingerprintManager.generateChallenge(mUserId, (sensorId, userId, challenge) -> {
++                if (isFinishing() || isDestroyed() || isChangingConfigurations()) {
++                    fingerprintManager.revokeChallenge(userId, challenge);
++                    return;
++                }
+                 mChallenge = challenge;
+                 mSensorId = sensorId;
+                 mToken = BiometricUtils.requestGatekeeperHat(this, getIntent(), mUserId, challenge);
++
++                if (mTakuUi != null) mTakuUi.enableContinue(mToken != null);
+ 
+                 // Put this into the intent. This is really just to work around the fact that the
+                 // enrollment sidecar gets the HAT from the activity's intent, rather than having
+@@ -178,14 +191,14 @@
+                     startLookingForFingerprint();
+                 }
+             });
+-        } else if (mToken != null) {
++        } else if (!restoringError && mToken != null) {
+             // Do not start looking for fingerprint if this activity is re-created because it is
+             // waiting for activity result from enrolling activity.
+             if (!mNextClicked) {
+                 // HAT passed in from somewhere else, such as FingerprintEnrollIntroduction
+                 startLookingForFingerprint();
+             }
+-        } else {
++        } else if (!restoringError) {
+             // There's something wrong with the enrollment flow, this should never happen.
+             throw new IllegalStateException("HAT and GkPwHandle both missing...");
+         }
+@@ -201,6 +214,36 @@
+                 mAnimation = (FingerprintFindSensorAnimation) animationView;
+             }
+         }
++        if (this instanceof SetupFingerprintEnrollFindSensor && props != null && props.size() == 1
++                && !mCanAssumeStandaloneFps && (mCanAssumeUdfps || mCanAssumeSfps
++                || !getResources().getBoolean(R.bool.config_is_front_facing_fps))) {
++            mTakuUi = TakuFingerprintUi.attach(this, null);
++            if (mTakuUi != null) {
++                boolean side = mCanAssumeSfps || getResources().getBoolean(R.bool.config_is_side_fps);
++                mTakuUi.find(mCanAssumeUdfps ? TakuFingerprintArt.Mode.DISPLAY
++                        : side ? TakuFingerprintArt.Mode.SIDE : TakuFingerprintArt.Mode.REAR,
++                        this::onTakuContinue, this::skipDetection);
++                mTakuUi.enableContinue(mToken != null);
++                if (savedInstanceState != null && savedInstanceState.getBoolean("taku_waiting")) {
++                    mTakuWaiting = true;
++                    mTakuUi.scan(this::skipDetection);
++                }
++            }
++        }
++    }
++
++    private void onTakuContinue(View view) {
++        if (mNextClicked || mToken == null || isFinishing()) return;
++        if (mCanAssumeUdfps) {
++            if (mFooterBarMixin.getPrimaryButton() != null
++                    && mFooterBarMixin.getPrimaryButton().isEnabled()) {
++                onStartButtonClick(view);
++            }
++        } else {
++            // ENROLL_FIND_SENSOR still owns the sensor. Only a real detection can advance it.
++            mTakuWaiting = true;
++            mTakuUi.scan(this::skipDetection);
++        }
+     }
+ 
+     private void enableUdfpsLottieAndNextButton() {
+@@ -299,6 +342,7 @@
+     protected void onSaveInstanceState(Bundle outState) {
+         super.onSaveInstanceState(outState);
+         outState.putBoolean(SAVED_STATE_IS_NEXT_CLICKED, mNextClicked);
++        if (mTakuWaiting) outState.putBoolean("taku_waiting", true);
+     }
+ 
+     @Override
+@@ -311,6 +355,7 @@
+ 
+     @Override
+     public void onBackPressed() {
++        if (mTakuUi != null && mTakuUi.dismissHelp()) return;
+         stopLookingForFingerprint();
+         super.onBackPressed();
+     }
+@@ -333,7 +378,10 @@
+     @Override
+     protected void onStart() {
+         super.onStart();
+-        if (mAnimation != null) {
++        if (mTakuUi != null) {
++            mTakuUi.resume();
++            if (mSidecar != null) mSidecar.setListener(this);
++        } else if (mAnimation != null) {
+             mAnimation.startAnimation();
+         }
+     }
+@@ -368,19 +416,28 @@
+ 
+     @Override
+     public void onEnrollmentProgressChange(int steps, int remaining) {
++        if (mTakuUi != null && (isFinishing() || mNextClicked || mSidecar == null)) return;
+         mNextClicked = true;
+         proceedToEnrolling(true /* cancelEnrollment */);
+     }
+ 
+     @Override
+     public void onEnrollmentHelp(int helpMsgId, CharSequence helpString) {
++        if (mTakuWaiting && !mNextClicked && !android.text.TextUtils.isEmpty(helpString)) {
++            mTakuUi.help(helpString);
++        }
+     }
+ 
+     @Override
+     public void onEnrollmentError(int errMsgId, CharSequence errString) {
++        if (mTakuUi != null) {
++            if (isFinishing() || isDestroyed()) return;
++            mTakuUi.dismissHelp();
++        }
+         if (mNextClicked && errMsgId == FingerprintManager.FINGERPRINT_ERROR_CANCELED) {
+             proceedToEnrolling(false /* cancelEnrollment */);
+         } else {
++            if (mTakuUi != null) stopLookingForFingerprint();
+             FingerprintErrorDialog.showErrorDialog(this, errMsgId,
+                     this instanceof SetupFingerprintEnrollFindSensor);
+         }
+@@ -388,6 +445,16 @@
+ 
+     @Override
+     protected void onStop() {
++        if (mTakuUi != null) {
++            mTakuUi.stop();
++            if (isChangingConfigurations() && !mNextClicked) {
++                if (mSidecar != null) mSidecar.setListener(null);
++            } else if (!mNextClicked || mSidecar != null) {
++                // Never replay an old cancellation on return from the background.
++                stopLookingForFingerprint();
++                if (!isFinishing()) finish();
++            }
++        }
+         super.onStop();
+         mScreenSizeFoldProvider.unregisterCallback(this);
+         if (mAnimation != null) {
+@@ -415,6 +482,10 @@
+     }
+ 
+     protected void onSkipButtonClick(View view) {
++        skipDetection(view);
++    }
++
++    private void skipDetection(View view) {
+         stopLookingForFingerprint();
+         setResult(RESULT_SKIP);
+         finish();
+@@ -466,6 +537,13 @@
+                 finish();
+             }
+         } else if (requestCode == ENROLL_REQUEST) {
++            if (mTakuUi != null && resultCode == RESULT_CANCELED && data != null
++                    && data.getBooleanExtra(FingerprintErrorDialog.RETURN_TO_INTRO, false)) {
++                // Never reuse a failed hardware session. Let the introduction recheck eligibility.
++                setResult(RESULT_CANCELED);
++                finish();
++                return;
++            }
+             switch (resultCode) {
+                 case RESULT_FINISHED:
+                 case RESULT_SKIP:
+diff --git a/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollFinish.java b/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollFinish.java
+--- a/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollFinish.java
++++ b/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollFinish.java
+@@ -53,6 +53,7 @@
+     private FingerprintManager mFingerprintManager;
+ 
+     private boolean mCanAssumeSfps;
++    private TakuFingerprintUi mTakuUi;
+ 
+     private boolean mIsAddAnotherOrFinish;
+ 
+@@ -93,6 +94,16 @@
+                         .setTheme(com.google.android.setupdesign.R.style.SudGlifButton_Primary)
+                         .build()
+         );
++        if (this instanceof SetupFingerprintEnrollFinish && props != null && props.size() == 1) {
++            mTakuUi = TakuFingerprintUi.attach(this, null);
++            if (mTakuUi != null) {
++                mTakuUi.added(v -> {
++                    if (!mIsAddAnotherOrFinish && getNextButton().isEnabled()) onNextButtonClick(v);
++                }, v -> {
++                    if (!mIsAddAnotherOrFinish) onAddAnotherButtonClick(v);
++                });
++            }
++        }
+     }
+ 
+     private void setDescriptionForSfps() {
+@@ -130,6 +141,9 @@
+             int maxEnrollments = props.get(0).maxEnrollmentsPerUser;
+             int enrolled = fpm.getEnrolledFingerprints(mUserId).size();
+             hideAddAnother = enrolled >= maxEnrollments;
++        }
++        if (mTakuUi != null) {
++            mTakuUi.allowAnother(fpm != null && !hideAddAnother && addButton.isEnabled());
+         }
+         if (hideAddAnother) {
+             // Don't show "Add" button if too many fingerprints already added
+diff --git a/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollSidecar.java b/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollSidecar.java
+--- a/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollSidecar.java
++++ b/src/com/android/settings/biometrics/fingerprint/FingerprintEnrollSidecar.java
+@@ -41,6 +41,13 @@
+     private static final String TAG = "FingerprintEnrollSidecar";
+ 
+     private FingerprintUpdater mFingerprintUpdater;
++    private boolean mSensorShown;
++
++    // Retained across configuration changes, never across enrollment sessions.
++    boolean hasShownSensor() {
++        return mSensorShown;
++    }
++
+     private @FingerprintManager.EnrollReason int mEnrollReason;
+     private final MessageDisplayController mMessageDisplayController;
+     private final boolean mMessageDisplayControllerFlag;
+@@ -84,6 +91,7 @@
+ 
+     @Override
+     protected void startEnrollment() {
++        mSensorShown = false;
+         super.startEnrollment();
+ 
+         if (mToken == null) {
+@@ -151,6 +159,7 @@
+ 
+         @Override
+         public void onUdfpsOverlayShown() {
++            mSensorShown = true;
+             FingerprintEnrollSidecar.super.onUdfpsOverlayShown();
+         }
+     };
+diff --git a/src/com/android/settings/biometrics/fingerprint/FingerprintErrorDialog.java b/src/com/android/settings/biometrics/fingerprint/FingerprintErrorDialog.java
+--- a/src/com/android/settings/biometrics/fingerprint/FingerprintErrorDialog.java
++++ b/src/com/android/settings/biometrics/fingerprint/FingerprintErrorDialog.java
+@@ -43,6 +43,7 @@
+     public static final String KEY_ERROR_TITLE = "error_title";
+     public static final String KEY_ERROR_ID = "error_id";
+     public static final String KEY_UDFPS = "is_udfps";
++    static final String RETURN_TO_INTRO = "com.android.settings.fingerprint.return_to_intro";
+ 
+     @Override
+     public Dialog onCreateDialog(Bundle savedInstanceState) {
+@@ -50,6 +51,12 @@
+         final CharSequence errorString = getArguments().getCharSequence(KEY_ERROR_MSG);
+         final CharSequence errorTitle = getArguments().getCharSequence(KEY_ERROR_TITLE);
+         final int errMsgId = getArguments().getInt(KEY_ERROR_ID);
++        if (errMsgId == FingerprintManager.FINGERPRINT_ERROR_HW_UNAVAILABLE
++                && TakuFingerprintUi.current(requireActivity()) != null) {
++            setCancelable(false);
++            return TakuFingerprintPrompt.unavailable(requireActivity(),
++                    () -> leaveUnavailable(false), () -> leaveUnavailable(true));
++        }
+         final boolean wasTimeout = errMsgId == BiometricConstants.BIOMETRIC_ERROR_TIMEOUT;
+         final boolean showTryAgain = errMsgId
+                 == BiometricFingerprintConstants.FINGERPRINT_ERROR_UNABLE_TO_PROCESS;
+@@ -95,6 +102,34 @@
+         return dialog;
+     }
+ 
++    private void leaveUnavailable(boolean retry) {
++        Activity host = requireActivity();
++        if (host.isFinishing()) return;
++        if (retry) {
++            host.setResult(Activity.RESULT_CANCELED, new Intent().putExtra(RETURN_TO_INTRO, true));
++        } else {
++            host.setResult(com.android.settings.biometrics.BiometricEnrollBase.RESULT_SKIP);
++        }
++        dismissAllowingStateLoss();
++        host.finish();
++    }
++
++    @Override
++    public void onStart() {
++        super.onStart();
++        if (getArguments().getInt(KEY_ERROR_ID) == FingerprintManager.FINGERPRINT_ERROR_HW_UNAVAILABLE) {
++            TakuFingerprintUi ui = TakuFingerprintUi.current(requireActivity());
++            if (ui != null) ui.blur(true);
++        }
++    }
++
++    @Override
++    public void onStop() {
++        TakuFingerprintUi ui = TakuFingerprintUi.current(requireActivity());
++        if (ui != null) ui.blur(false);
++        super.onStop();
++    }
++
+     public static void showErrorDialog(FragmentActivity host, int errMsgId, boolean isSetup) {
+         if (host.isFinishing()) {
+             return;
+diff --git a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollEnrolling.java b/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollEnrolling.java
+--- a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollEnrolling.java
++++ b/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollEnrolling.java
+@@ -27,6 +27,7 @@
+     protected Intent getFinishIntent() {
+         final Intent intent = new Intent(this, SetupFingerprintEnrollFinish.class);
+         SetupWizardUtils.copySetupExtras(getIntent(), intent);
++        TakuFingerprintGate.forward(this, intent);
+         return intent;
+     }
+ 
+diff --git a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFindSensor.java b/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFindSensor.java
+--- a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFindSensor.java
++++ b/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFindSensor.java
+@@ -48,6 +48,7 @@
+         }
+         BiometricUtils.copyMultiBiometricExtras(getIntent(), intent);
+         SetupWizardUtils.copySetupExtras(getIntent(), intent);
++        TakuFingerprintGate.forward(this, intent);
+         return intent;
+     }
+ 
+diff --git a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFinish.java b/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFinish.java
+--- a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFinish.java
++++ b/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollFinish.java
+@@ -36,6 +36,7 @@
+             intent.putExtra(Intent.EXTRA_USER_ID, mUserId);
+         }
+         SetupWizardUtils.copySetupExtras(getIntent(), intent);
++        TakuFingerprintGate.forward(this, intent);
+         return intent;
+     }
+ 
+diff --git a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollIntroduction.java b/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollIntroduction.java
+--- a/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollIntroduction.java
++++ b/src/com/android/settings/biometrics/fingerprint/SetupFingerprintEnrollIntroduction.java
+@@ -46,6 +46,7 @@
+                     BiometricUtils.getGatekeeperPasswordHandle(getIntent()));
+         }
+         SetupWizardUtils.copySetupExtras(getIntent(), intent);
++        TakuFingerprintGate.forward(this, intent);
+         return intent;
+     }
+ 

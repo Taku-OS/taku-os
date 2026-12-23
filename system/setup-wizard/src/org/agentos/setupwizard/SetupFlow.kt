@@ -49,15 +49,20 @@ internal enum class Page(val id: String, val section: Int = -1) {
     WELCOME("01"), INFO("01.1"), ACCESS("01.2"),
     LANGUAGE("02", 0), WIFI("03", 1), SIM("04", 1), TIME("05", 1),
     RESTORE("06", 2), LOCATION("07", 2), DIAGNOSTICS("08", 2),
-    LOCK("09", 3), BIOMETRIC("11", 3), THEME("12", 4), NAVIGATION("13", 4), READY("14");
+    DEVICE_SETTINGS("D.1", 3), RECOVERY_UPDATES("D.2", 3),
+    LOCK("09", 3), NO_BIOMETRIC("D.3", 3), BIOMETRIC("11", 3), THEME("12", 4), NAVIGATION("13", 4), READY("14");
 
     fun move(forward: Boolean, available: (Page) -> Boolean): Page {
         if (this == INFO || this == ACCESS) return WELCOME
+        // Both optional device screens have a return-to-lock action. Back from lock
+        // bypasses them, so the user can still get back to diagnostics.
+        if (!forward && (this == DEVICE_SETTINGS || this == RECOVERY_UPDATES)) return LOCK
         val direction = if (forward) 1 else -1
         var index = ordinal + direction
         while (index in entries.indices) {
             val page = entries[index]
-            if (page != INFO && page != ACCESS && available(page)) return page
+            val optional = page == DEVICE_SETTINGS || page == RECOVERY_UPDATES || page == NO_BIOMETRIC
+            if (page != INFO && page != ACCESS && (forward || !optional) && available(page)) return page
             index += direction
         }
         return this
@@ -66,7 +71,9 @@ internal enum class Page(val id: String, val section: Int = -1) {
     companion object {
         fun restore(id: String?, available: (Page) -> Boolean): Page {
             val saved = entries.find { it.id == id } ?: return WELCOME
-            return if (available(saved)) saved else saved.move(true, available)
+            if (available(saved)) return saved
+            // A lock may have been removed while the confirmation wasn't visible.
+            return if (saved == NO_BIOMETRIC) LOCK else saved.move(true, available)
         }
     }
 }

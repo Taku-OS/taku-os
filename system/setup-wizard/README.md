@@ -12,14 +12,25 @@ Recovery branding and the desktop account cards are separate from this module.
 
 The page clock follows Android's animator duration scale, pauses on focus loss and stops on
 disposal. A zero scale settles the page immediately. SetupTiming.kt samples the v0.6 motion.json
-tracks and SetupDots.kt reads the bundled dots.json. System-owned credential, biometric,
-network and restore screens retain their own transitions.
+tracks and SetupDots.kt reads the bundled dots.json. Initial fingerprint enrollment uses the
+[Taku renderer inside Settings](../fingerprint-enrollment/README.md). Settings retains
+consent, credentials, hardware callbacks and session cleanup. The wizard advances on
+explicit skip or a completed result with confirmed enrollment.
 
 The per-user Secure setting `taku_setup_step` stores only the current page ID. The wizard
 rebuilds the page from system settings after process death, locale change or reboot. SIM and
 biometric steps depend on available hardware, card state, policy and an existing screen lock.
-No Wi-Fi secrets, backup keys or lock credentials are read or cached. The platform handles
-network credential entry, backup restore, lock creation and biometric enrollment. A return
+On supported builds a protected dialog takes a WPA2/WPA3 Personal passphrase for a temporary
+Wi-Fi connection. The field is cleared on submission or dismissal. The wizard never stores or
+logs passwords. Reconnection after reboot is not guaranteed. Existing, enterprise and complex
+profiles go to Android Wi-Fi Settings without passing credentials. A matching Wi-Fi connection
+with an IP address shows the connected heading and Continue even while internet
+validation is pending. In that case the hint explains the limitation and Continue
+checks validation again before offering offline setup. Agents can inspect the current state
+with `cmd wifi status` and `cmd wifi list-scan-results`. Use Android's Wi-Fi controls for
+system-owned profiles. The platform handles backup restore,
+[initial screen lock creation in Settings](../credential-setup/README.md) and biometric
+enrollment. The wizard never reads backup keys or lock credentials. A return
 code alone cannot prove enrollment or restore success. Diagnostic opt-in defaults to off and
 stays local. There is no telemetry sender.
 
@@ -35,9 +46,25 @@ including its locked-user fallback. Taku Home owns account onboarding.
 The wizard never advances the desktop card. If setup is incomplete at a locked reboot,
 the wizard waits for the first user unlock before it checks hardware and restores the page.
 If the biometric service is still starting, step 11 offers retry or explicit skip.
-An absent sensor, policy restriction or missing screen lock omits the step.
+A secure lock with no eligible fingerprint or face sensor shows D.3 once on the way to
+theme selection. Skipping the lock skips both D.3 and enrollment.
+
+After diagnostics the owner sees D.1 only if a trusted, exported system activity resolves
+`org.lineageos.settings.device.SUW_SETTINGS`. Cancel returns to D.1. Set up later goes to
+lock. D.2 requires the vendor recovery installer and an enabled system Lineage Updater
+that does not hide the option. Update with OS and Keep current recovery write and verify
+`persist.vendor.recovery_update` (true and false respectively). Neither runs the installer.
+A failed readback offers a retry or continuing without confirmation. Unsupported devices
+omit the corresponding page. Back on either optional screen returns to lock.
 Date and time pickers preserve the unedited fields at confirmation and recheck automatic
 settings before writing. An appearance retry reads back the active mode first.
+
+On a dual-SIM device a NOT_READY port can be an empty eSIM. The wizard uses
+READ_BASIC_PHONE_STATE to match the active embedded port to the logical slot.
+It requires no active subscription, an available port, airplane mode off and
+all other slots absent. Insufficient evidence keeps the checking state. Check again
+queries the service before showing Still no SIM. The eSIM setup option follows
+Settings' administrator and mobile network restrictions.
 
 ## Development
 
@@ -67,6 +94,13 @@ with an explicit emulator serial. Run on the vanilla and Google products.
 On the 1.4.4 ARM64 emulator, keep the SDK's matching simulator profiles in the temporary image
 directory under `data/misc/modem_simulator`. If `getprop vendor.qemu.vport.modem` is empty,
 the modem is unavailable and the phone service may hang. This differs from an absent SIM.
+For an inactive single slot, Android can report UNKNOWN even when the phone service
+reports ABSENT. The wizard rechecks the protected SIM state broadcast only in this case.
+It requires an explicit slot 0 ABSENT report, no ICC card and airplane mode off.
+Compare `adb -s <serial> shell dumpsys isub` (`mSimState[0]`) and
+`adb -s <serial> shell getprop gsm.sim.state` with the page and Check again result.
+An unknown slot alone never establishes a missing SIM.
+
 Check manual time zone changes before reboot. On this image `/vendor/etc/init/hw/init.ranchu.rc`
 sets `persist.sys.timezone` from `vendor.qemu.timezone` on boot, even with automatic zone disabled.
 

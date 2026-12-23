@@ -3,6 +3,7 @@ package org.agentos.setupwizard
 
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.provider.Settings
 import android.content.pm.PackageManager
@@ -11,6 +12,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Space
@@ -18,10 +20,11 @@ import org.agentos.design.*
 
 private fun WizardUi.hero(image: View, heading: Int, subheading: Int): Pair<Orbit, View> {
     body.gravity = Gravity.CENTER_HORIZONTAL
-    body.addView(Space(context), LinearLayout.LayoutParams(1, 0, .8f))
+    val fullWelcome = page == Page.WELCOME && context.resources.configuration.screenHeightDp >= 900
+    if (fullWelcome) gap(100) else body.addView(Space(context), LinearLayout.LayoutParams(1, 0, .8f))
     val orbit = orbit(image, true)
     body.addView(orbit)
-    gap(36)
+    gap(if (fullWelcome) 41 else 36)
     val title = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         addView(label(text(heading), TakuText.EMPHASIS_48).apply {
@@ -30,7 +33,7 @@ private fun WizardUi.hero(image: View, heading: Int, subheading: Int): Pair<Orbi
         }, MATCH_PARENT, WRAP_CONTENT)
         addView(label(text(subheading), TakuText.BODY_18_TALL, colors.labelsSecondary).apply {
             gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) })
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(if (fullWelcome) 18 else 16) })
     }
     body.addView(title, MATCH_PARENT, WRAP_CONTENT)
     body.addView(Space(context), LinearLayout.LayoutParams(1, 0, 1f))
@@ -38,45 +41,77 @@ private fun WizardUi.hero(image: View, heading: Int, subheading: Int): Pair<Orbi
 }
 
 internal fun WizardUi.welcomePage() {
-    top.addView(label("ⓘ", TakuText.BODY_24).apply {
-        gravity = Gravity.CENTER
-        background = TakuShapes.fill(context, colors.fillsControlBackground, TakuRadius.FULL)
+    // 44dp visual within a 48dp touch target, 16dp from the trailing edge.
+    val inset = dp(2)
+    top.addView(ImageButton(context, null, 0).apply {
+        val fill = TakuShapes.fill(context, Color.WHITE, TakuRadius.FULL)
+        background = InsetDrawable(fill, inset)
+        scaleType = ImageView.ScaleType.CENTER
+        setImageResource(R.drawable.setup_info)
+        setColorFilter(colors.labelsPrimary)
         contentDescription = text(R.string.setup_info)
         isFocusable = true
         setOnClickListener { activity.show(Page.INFO) }
-    }, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END or Gravity.CENTER_VERTICAL)
-        .apply { marginEnd = dp(16) })
+    }, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL)
+        .apply { marginEnd = dp(16) - inset })
     val eyes = EyeMark(context).apply { layoutParams = LinearLayout.LayoutParams(dp(114), dp(114)) }
     val (orbit, title) = hero(eyes, R.string.setup_welcome, R.string.setup_intro)
+    // Use only the free space above the orbit. Keep the top bar above the scroll
+    // view for hit testing, without pushing the welcome artwork down.
+    top.translationZ = 1f
+    val positionInfo = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+        top.translationY = (dp(60) - top.top - inset).coerceIn(0, orbit.top.coerceAtLeast(0)).toFloat()
+    }
+    content.addOnLayoutChangeListener(positionInfo)
+    onDispose { content.removeOnLayoutChangeListener(positionInfo) }
     action(text(R.string.setup_start)) { next() }
-    val utilities = LinearLayout(context)
-    fun utility(id: Int, click: () -> Unit) {
-        utilities.addView(label(text(id), TakuText.LABEL_16).apply {
+    val utilities = LinearLayout(context).apply {
+        gravity = Gravity.CENTER
+        isBaselineAligned = false
+        val side = if (resources.configuration.screenWidthDp >= 400 && resources.configuration.fontScale <= 1f) dp(20) else 0
+        setPadding(side, 0, side, 0)
+    }
+    fun utility(id: Int, icon: Int, click: () -> Unit) {
+        utilities.addView(LinearLayout(context).apply {
             gravity = Gravity.CENTER
-            minHeight = dp(52)
+            minimumHeight = dp(48)
             isFocusable = true
+            contentDescription = text(id)
             setOnClickListener { click() }
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(ImageView(context).apply {
+                setImageResource(icon)
+                setColorFilter(colors.labelsSolid)
+            }, dp(18), dp(18))
+            addView(label(text(id), TakuText.BODY_14).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+            if (utilities.childCount != 0) marginStart = dp(16)
+        })
     }
-    utility(R.string.setup_access) { activity.show(Page.ACCESS) }
+    utility(R.string.setup_access, R.drawable.setup_accessibility) { activity.show(Page.ACCESS) }
     val emergency = Intent("com.android.phone.EmergencyDialer.DIAL")
-    if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_CALLING)) utility(R.string.setup_emergency) {
-        if (!launch(emergency)) message(text(R.string.setup_unavailable_action))
+    if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_CALLING)) {
+        utility(R.string.setup_emergency, R.drawable.setup_emergency) {
+            if (!launch(emergency)) message(text(R.string.setup_unavailable_action))
+        }
     }
-    footer.addView(utilities, MATCH_PARENT, WRAP_CONTENT)
+    footer.addView(utilities, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+        topMargin = dp(if (tallScreen) 20 else 4)
+    })
     welcome = WelcomeMotion(this, eyes, orbit, title)
 }
 
 internal fun WizardUi.infoPage() {
-    header(text(R.string.setup_info))
+    header(text(R.string.setup_info), text(R.string.setup_info_hint))
     group {
         // Development emulator builds put a distribution name in MODEL.
         val model = if (Build.MODEL.contains("lineage", ignoreCase = true)) Build.DEVICE else Build.MODEL
-        row(text(R.string.setup_model), model)
-        row(text(R.string.setup_os), "Taku OS")
-        row(text(R.string.setup_version), Build.VERSION.RELEASE)
+        valueRow(text(R.string.setup_model), model)
+        valueRow(text(R.string.setup_os), "Taku OS")
+        valueRow(text(R.string.setup_version), Build.VERSION.RELEASE)
     }
-    action(text(R.string.finish_setup)) { back() }
+    action(text(R.string.setup_done)) { back() }
 }
 
 internal fun WizardUi.accessPage() {
@@ -96,7 +131,7 @@ internal fun WizardUi.accessPage() {
             }
         }
     }
-    action(text(R.string.finish_setup)) { back() }
+    action(text(R.string.setup_done)) { back() }
 }
 
 internal fun WizardUi.readyPage() {

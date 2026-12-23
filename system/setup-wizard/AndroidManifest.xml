@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.MODIFY_DAY_NIGHT_MODE" />
     <uses-permission android:name="android.permission.NETWORK_SETTINGS" />
+    <uses-permission android:name="android.permission.READ_BASIC_PHONE_STATE" />
     <uses-permission android:name="android.permission.SET_TIME" />
     <uses-permission android:name="android.permission.SET_TIME_ZONE" />
     <uses-permission android:name="android.permission.STATUS_BAR" />
@@ -28,6 +29,10 @@
         <package android:name="com.android.internal.systemui.navbar.threebutton" />
         <package android:name="com.google.android.setupwizard" />
         <package android:name="com.stevesoltys.seedvault" />
+        <package android:name="org.lineageos.updater" />
+        <intent>
+            <action android:name="org.lineageos.settings.device.SUW_SETTINGS" />
+        </intent>
         <provider android:authorities="lineagesettings" />
         <intent>
             <action android:name="android.service.euicc.action.PROVISION_EMBEDDED_SUBSCRIPTION" />

@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="security_data">Applications et données</string>
+    <string name="security_restore_hint">Restaurez une sauvegarde Seedvault ou configurez le téléphone comme un nouvel appareil.</string>
+    <string name="security_restore">Restaurer une sauvegarde</string>
+    <string name="security_new">Configurer comme neuf</string>
+    <string name="security_restore_unavailable">La restauration via Seedvault est indisponible sur ce téléphone. Vous pouvez le configurer comme un nouvel appareil.</string>
+    <string name="security_restore_return">Vous avez quitté Seedvault. Réessayez ou continuez sans restaurer de sauvegarde.</string>
+
+    <string name="security_protect">Protégez votre téléphone</string>
+    <string name="security_lock_hint">Choisissez un mode de verrouillage de l’écran. Android vous demandera de le saisir et de le confirmer.</string>
+    <string name="security_pin">Code PIN</string>
+    <string name="security_pin_hint">Au moins quatre chiffres</string>
+    <string name="security_pattern">Schéma</string>
+    <string name="security_pattern_hint">Reliez au moins quatre points</string>
+    <string name="security_password">Mot de passe</string>
+    <string name="security_password_hint">Lettres et chiffres</string>
+    <string name="security_later">Configurer plus tard</string>
+    <string name="security_skip_lock">Ignorer le verrouillage de l’écran ?</string>
+    <string name="security_skip_warning">Tout le monde pourra accéder à votre téléphone. Le déverrouillage par empreinte ou reconnaissance faciale nécessite un verrouillage de l’écran.</string>
+    <string name="security_lock_unavailable">Impossible d’ouvrir les paramètres de verrouillage de l’écran. Réessayez plus tard.</string>
+    <string name="security_lock_incomplete">Aucun verrouillage de l’écran défini. Choisissez un mode de verrouillage pour réessayer.</string>
+    <string name="security_locked">Verrouillage de l’écran configuré</string>
+    <string name="security_locked_hint">Utilisez votre mode de verrouillage actuel pour déverrouiller ce téléphone.</string>
+    <string name="security_lock_required">Votre administrateur exige un verrouillage de l’écran.</string>
+    <string name="security_no_biometrics">Verrouillage de l’écran configuré. Le déverrouillage biométrique est indisponible.</string>
+
+    <string name="security_fingerprint">Déverrouillage par empreinte</string>
+    <string name="security_face">Déverrouillage par reconnaissance faciale</string>
+    <string name="security_biometric">Déverrouillage biométrique</string>
+    <string name="security_enrollment_hint">Confirmez le verrouillage de l’écran, puis suivez les instructions dans les paramètres Android.</string>
+    <string name="security_fingerprint_local">Votre empreinte reste sur cet appareil.</string>
+    <string name="security_fingerprint_privacy">Toute personne dont l’empreinte correspond pourrait déverrouiller votre téléphone. Vous pouvez supprimer les empreintes dans les paramètres.</string>
+    <string name="security_biometric_privacy">Vos données biométriques restent sur cet appareil. Une personne présentant des traits similaires pourrait le déverrouiller. Vous pouvez supprimer ces données dans les paramètres.</string>
+    <string name="security_agree">J’accepte</string>
+    <string name="security_no_thanks">Non merci</string>
+    <string name="security_fingerprint_added">Empreinte ajoutée</string>
+    <string name="security_face_added">Visage enregistré</string>
+    <string name="security_biometric_ready">Déverrouillage biométrique configuré</string>
+    <string name="security_ready_hint">Vous pouvez modifier les options de déverrouillage dans les paramètres.</string>
+    <string name="security_another">Ajouter une empreinte</string>
+    <string name="security_enrollment_unavailable">La configuration biométrique est indisponible. Réessayez plus tard dans les paramètres.</string>
+    <string name="security_enrollment_incomplete">Impossible de confirmer l’enregistrement. Réessayez ou utilisez le verrouillage de l’écran.</string>
+</resources>

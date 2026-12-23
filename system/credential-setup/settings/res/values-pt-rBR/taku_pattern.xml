@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_pattern_size">Tamanho da grade</string>
+    <string name="taku_pattern_size_hint">Escolha uma grade. Use pelo menos quatro pontos para criar o padrão.</string>
+    <string name="taku_pattern_choose">Escolha um padrão</string>
+    <string name="taku_pattern_grid_hint">Conecte pelo menos quatro pontos na grade de %1$d × %1$d.</string>
+    <string name="taku_pattern_drawing">Continue desenhando</string>
+    <string name="taku_pattern_draw_hint">Conecte pelo menos quatro pontos diferentes.</string>
+    <string name="taku_pattern_short">Use um padrão mais longo</string>
+    <string name="taku_pattern_short_hint">Use pelo menos quatro pontos. Levante o dedo e tente de novo.</string>
+    <string name="taku_pattern_recorded">Padrão registrado</string>
+    <string name="taku_pattern_recorded_hint">Memorize esse padrão. Você vai precisar dele para desbloquear o smartphone.</string>
+    <string name="taku_pattern_confirm_title">Confirme o padrão</string>
+    <string name="taku_pattern_confirm_hint">Desenhe o mesmo padrão novamente.</string>
+    <string name="taku_pattern_mismatch">Padrões diferentes</string>
+    <string name="taku_pattern_mismatch_hint">Tente desenhar o padrão novamente.</string>
+    <string name="taku_pattern_retry">Tentar novamente</string>
+    <string name="taku_pattern_continue">Continuar</string>
+    <string name="taku_pattern_confirm">Confirmar</string>
+</resources>

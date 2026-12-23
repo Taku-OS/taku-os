@@ -1,0 +1,275 @@
+diff --git a/src/com/android/settings/password/ChooseLockPassword.java b/src/com/android/settings/password/ChooseLockPassword.java
+--- a/src/com/android/settings/password/ChooseLockPassword.java
++++ b/src/com/android/settings/password/ChooseLockPassword.java
+@@ -261,6 +261,7 @@
+ 
+         private EditText mPasswordEntry;
+         private TextViewInputDisabler mPasswordEntryInputDisabler;
++        private TakuPasswordUi mTakuPassword;
+ 
+         // Minimum password metrics enforced by admins.
+         private PasswordMetrics mMinMetrics;
+@@ -722,6 +723,33 @@
+                 sa.setTitle(title);
+                 mLayout.setHeaderText(title);
+             }
++
++            if (activity instanceof SetupChooseLockPassword && mProfileType == ProfileType.None
++                    && mUserId == UserHandle.myUserId() && mUnificationProfileId == UserHandle.USER_NULL
++                    && !mForFingerprint && !mForFace && !mForBiometrics) {
++                mTakuPassword = TakuPasswordUi.attach(activity, view, mPasswordEntry, mIsAlphaMode,
++                        this::handleNext, this::restartTakuCredential);
++            }
++        }
++
++        private void restartTakuCredential() {
++            if (mTakuPassword == null || mSaveAndFinishWorker != null) return;
++            if (mFirstPassword != null) {
++                mFirstPassword.zeroize();
++                mFirstPassword = null;
++            }
++            mPasswordEntry.setText("");
++            updateStage(Stage.Introduction);
++        }
++
++        @Override
++        public void onDestroyView() {
++            if (mTakuPassword != null) {
++                mTextChangedHandler.removeCallbacksAndMessages(null);
++                mTakuPassword.detach();
++                mTakuPassword = null;
++            }
++            super.onDestroyView();
+         }
+ 
+         @Override
+@@ -795,10 +823,11 @@
+         @Override
+         public void onResume() {
+             super.onResume();
++            if (mTakuPassword != null) mTakuPassword.resume();
+             updateStage(mUiStage);
+             if (mSaveAndFinishWorker != null) {
+                 mSaveAndFinishWorker.setListener(this);
+-            } else {
++            } else if (mTakuPassword == null || mIsAlphaMode) {
+                 mPasswordEntry.requestFocus();
+                 if (mPasswordEntry instanceof ImeAwareEditText) {
+                     ((ImeAwareEditText) mPasswordEntry).scheduleShowSoftInput();
+@@ -814,6 +843,7 @@
+ 
+         @Override
+         public void onPause() {
++            if (mTakuPassword != null) mTakuPassword.pause();
+             if (mSaveAndFinishWorker != null) {
+                 mSaveAndFinishWorker.setListener(null);
+             }
+@@ -1073,11 +1103,12 @@
+                     ? LockscreenCredential.createPassword(mPasswordEntry.getText())
+                     : LockscreenCredential.createPin(mPasswordEntry.getText());
+             final int length = password.size();
++            String[] messages = null;
+ 
+             if (mUiStage == Stage.Introduction) {
+                 mPasswordRestrictionView.setVisibility(View.VISIBLE);
+                 final boolean passwordCompliant = validatePassword(password);
+-                String[] messages = convertErrorCodeToMessages();
++                messages = convertErrorCodeToMessages();
+                 // Update the fulfillment of requirements.
+                 mPasswordRequirementAdapter.setRequirements(messages, mIsErrorTooShort);
+                 // set the visibility of pin_auto_confirm option accordingly
+@@ -1108,6 +1139,10 @@
+             setNextText(mUiStage.buttonText);
+             mPasswordEntryInputDisabler.setInputEnabled(canInput);
+             password.zeroize();
++            if (mTakuPassword != null) {
++                mTakuPassword.render(mUiStage != Stage.Introduction, mUiStage == Stage.ConfirmWrong,
++                        canInput, mNextButton.isEnabled(), messages);
++            }
+         }
+ 
+         protected int toVisibility(boolean visibleOrGone) {
+@@ -1172,6 +1207,7 @@
+             if (mUiStage == Stage.ConfirmWrong) {
+                 mUiStage = Stage.NeedToConfirm;
+             }
++            if (mTakuPassword != null) mTakuPassword.inputChanged(s.length());
+             // Schedule the UI update.
+             mTextChangedHandler.notifyAfterTextChanged();
+         }
+@@ -1194,6 +1230,7 @@
+                     getActivity().getWindow().getDecorView());
+ 
+             mPasswordEntryInputDisabler.setInputEnabled(false);
++            if (mTakuPassword != null) mTakuPassword.saving();
+             mSaveAndFinishWorker = new SaveAndFinishWorker();
+             mSaveAndFinishWorker
+                     .setListener(this)
+diff --git a/src/com/android/settings/password/ChooseLockPattern.java b/src/com/android/settings/password/ChooseLockPattern.java
+--- a/src/com/android/settings/password/ChooseLockPattern.java
++++ b/src/com/android/settings/password/ChooseLockPattern.java
+@@ -289,11 +289,15 @@
+                         }
+                         mFooterText.setText("");
+                         mNextButton.setEnabled(inputMode == InputMode.Click);
++                        if (mTakuPattern != null) {
++                            mTakuPattern.drawing(inputMode == InputMode.Click);
++                        }
+                     }
+ 
+                     public void onPatternCleared() {
+                         mLockPatternView.removeCallbacks(mClearPatternRunnable);
+                         mInputPattern = new ArrayList<LockPatternView.Cell>();
++                        if (mTakuPattern != null) mTakuPattern.cleared();
+                     }
+ 
+                     public void onPatternDetected(List<LockPatternView.Cell> pattern,
+@@ -465,6 +469,7 @@
+         }
+ 
+         private Stage mUiStage = Stage.Introduction;
++        @Nullable private TakuPatternUi mTakuPattern;
+ 
+         private Runnable mClearPatternRunnable = new Runnable() {
+             public void run() {
+@@ -642,7 +647,7 @@
+             mLockPatternView.setClickable(false);
+             mLockPatternView.setClickInputSupported(isPatternInputClickSupported());
+             mLockPatternView.setLockPatternUtils(mLockPatternUtils);
+-            mLockPatternView.setLockPatternSize(mPatternSize);
++            // Size is applied below after the setup theme configures the native dot radii.
+ 
+             mFooterText = (TextView) view.findViewById(R.id.footerText);
+ 
+@@ -651,7 +656,13 @@
+             final LinearLayoutWithDefaultTouchRecepient topLayout
+                     = (LinearLayoutWithDefaultTouchRecepient) view.findViewById(
+                     R.id.topLayout);
+-            topLayout.setDefaultTouchRecepient(mLockPatternView);
++            if (!mIsManagedProfile && !mForFingerprint && !mForFace && !mForBiometrics
++                    && mUserId == UserHandle.myUserId()) {
++                mTakuPattern = TakuPatternUi.attach(getActivity(), view, mLockPatternView,
++                        mPatternSize, this::onNextButtonClick, this::onSkipOrClearButtonClick);
++            }
++            if (mTakuPattern == null) topLayout.setDefaultTouchRecepient(mLockPatternView);
++            mLockPatternView.setLockPatternSize(mPatternSize);
+ 
+             final boolean confirmCredentials = getActivity().getIntent()
+                     .getBooleanExtra(ChooseLockGeneric.CONFIRM_CREDENTIALS, true);
+@@ -698,11 +709,16 @@
+                             savedInstanceState.getString(KEY_INPUT_PATTERN).getBytes(),
+                             mPatternSize);
+                 }
+-                mLockPatternView.setPattern(DisplayMode.Correct,
+-                        LockPatternUtils.byteArrayToPattern(
+-                                mChosenPattern.getCredential(), mPatternSize));
+-
+-                updateStage(Stage.values()[savedInstanceState.getInt(KEY_UI_STAGE)]);
++                Stage restored = Stage.values()[savedInstanceState.getInt(KEY_UI_STAGE)];
++                // Never redisplay the first pattern as a hint during confirmation or retry.
++                if (mChosenPattern != null && (restored == Stage.FirstChoiceValid
++                        || restored == Stage.ChoiceConfirmed)) {
++                    mLockPatternView.setPattern(DisplayMode.Correct,
++                            LockPatternUtils.byteArrayToPattern(
++                                    mChosenPattern.getCredential(), mPatternSize));
++                }
++
++                updateStage(restored);
+ 
+                 // Re-attach to the exiting worker if there is one.
+                 mSaveAndFinishWorker = (SaveAndFinishWorker) getFragmentManager().findFragmentByTag(
+@@ -717,6 +733,7 @@
+ 
+             if (mSaveAndFinishWorker != null) {
+                 setRightButtonEnabled(false);
++                if (mTakuPattern != null) mTakuPattern.saving();
+                 mSaveAndFinishWorker.setListener(this);
+             }
+             if (mLockPatternView != null && mExternalHapticsPlayer != null) {
+@@ -733,6 +750,16 @@
+             if (mLockPatternView != null) {
+                 mLockPatternView.setExternalHapticsPlayer(null);
+             }
++        }
++
++        @Override
++        public void onDestroyView() {
++            if (mTakuPattern != null) {
++                mLockPatternView.removeCallbacks(mClearPatternRunnable);
++                mTakuPattern.detach();
++                mTakuPattern = null;
++            }
++            super.onDestroyView();
+         }
+ 
+         @Override
+@@ -953,6 +980,9 @@
+                 case ChoiceConfirmed:
+                     break;
+             }
++            if (mTakuPattern != null) {
++                mTakuPattern.stage(stage, mInputMode == InputMode.Click);
++            }
+         }
+ 
+         protected void updateFooterLeftButton(Stage stage) {
+@@ -979,6 +1009,7 @@
+             }
+ 
+             setRightButtonEnabled(false);
++            if (mTakuPattern != null) mTakuPattern.saving();
+ 
+             mSaveAndFinishWorker = new SaveAndFinishWorker();
+             mSaveAndFinishWorker
+diff --git a/src/com/android/settings/password/ChooseLockPatternSize.java b/src/com/android/settings/password/ChooseLockPatternSize.java
+--- a/src/com/android/settings/password/ChooseLockPatternSize.java
++++ b/src/com/android/settings/password/ChooseLockPatternSize.java
+@@ -69,6 +69,8 @@
+     }
+ 
+     public static class ChooseLockPatternSizeFragment extends SettingsPreferenceFragment {
++        private TakuCredentialUi mTakuSizes;
++
+         @Override
+         public void onCreate(Bundle savedInstanceState) {
+             super.onCreate(savedInstanceState);
+@@ -144,6 +146,20 @@
+                 // PreferenceFragment.
+                 setDivider(null);
+             }
++            if (getActivity() != null && SetupChooseLockPattern.class.getName().equals(
++                    getActivity().getIntent().getStringExtra("className"))) {
++                mTakuSizes = TakuPatternSizes.attach(getActivity(), view,
++                        size -> findPreference("lock_pattern_size_" + size));
++            }
++        }
++
++        @Override
++        public void onDestroyView() {
++            if (mTakuSizes != null) {
++                mTakuSizes.detach();
++                mTakuSizes = null;
++            }
++            super.onDestroyView();
+         }
+ 
+         @Override
+diff --git a/src/com/android/settings/password/SetupChooseLockGeneric.java b/src/com/android/settings/password/SetupChooseLockGeneric.java
+--- a/src/com/android/settings/password/SetupChooseLockGeneric.java
++++ b/src/com/android/settings/password/SetupChooseLockGeneric.java
+@@ -242,6 +242,7 @@
+             final Intent intent = SetupChooseLockPassword.modifyIntentForSetup(
+                     getContext(), super.getLockPasswordIntent(quality));
+             SetupWizardUtils.copySetupExtras(getActivity().getIntent(), intent);
++            TakuCredentialGate.mark(getActivity(), intent);
+             return intent;
+         }
+ 
+@@ -250,6 +251,7 @@
+             final Intent intent = SetupChooseLockPattern.modifyIntentForSetup(
+                     getContext(), super.getLockPatternIntent());
+             SetupWizardUtils.copySetupExtras(getActivity().getIntent(), intent);
++            TakuCredentialGate.mark(getActivity(), intent);
+             return intent;
+         }
+ 

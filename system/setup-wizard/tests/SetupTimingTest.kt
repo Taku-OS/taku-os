@@ -13,6 +13,11 @@ internal fun testSetupTiming() {
     near(pulse(2000, 2700, 5500), 0f)
     near(pulse(5450, 2700, 5500), 1f)
     near(pulse(8200, 2700, 5500), 0f)
+    check(toggleTrack(0) == 0f && toggleThumb(0) == 0f)
+    near(toggleTrack(150), .8024f)
+    near(toggleThumb(170), .9496f)
+    check(toggleTrack(300) == 1f && toggleThumb(300) < 1f)
+    check(toggleTrack(340) == 1f && toggleThumb(340) == 1f)
     val face = WelcomeFrame()
     with(face) {
         sample(0, true)

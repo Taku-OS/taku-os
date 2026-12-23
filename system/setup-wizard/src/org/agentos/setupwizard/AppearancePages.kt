@@ -135,11 +135,10 @@ private fun WizardUi.addPreview(preview: View, previewWidth: Int = WRAP_CONTENT,
 }
 
 internal fun WizardUi.themePage() {
-    header(text(R.string.appearance_theme_title), text(R.string.appearance_theme_subtitle))
+    header(text(R.string.appearance_theme_title), text(R.string.appearance_theme_subtitle), firstContentY = 276)
     val manager = context.getSystemService(UiModeManager::class.java)
     val dark = TakuTheme.isDark(context)
     val pureBlack = LineageFlag.BLACK.editableValue(context)
-    gap(if (context.resources.configuration.screenHeightDp >= 800) 36 else 8)
     val preview = ThemeCard(this)
     addPreview(preview)
     gap(36)
@@ -165,11 +164,11 @@ internal fun WizardUi.themePage() {
 }
 
 internal fun WizardUi.navigationPage() {
-    header(text(R.string.appearance_nav_title))
-    val subtitle = TextView(context).apply { minLines = 2 }
-    body.addView(subtitle)
-    gap(if (context.resources.configuration.screenHeightDp >= 800) 36 else 12)
     val initialGestures = usesGestureNavigation(context)
+    fun instructions(gestures: Boolean) = text(if (gestures) R.string.appearance_swipe else R.string.appearance_tap)
+    val subtitle = checkNotNull(header(text(R.string.appearance_nav_title), instructions(initialGestures),
+        firstContentY = 284))
+    subtitle.minLines = 2
     val hint = LineageFlag.HINT.editableValue(context)
     val selection = AppearanceSelection(initialGestures, initialGestures && hint == false)
     val canSwitch = context.navigationOverlay(GESTURES) != null && context.navigationOverlay(BUTTONS) != null &&
@@ -179,8 +178,7 @@ internal fun WizardUi.navigationPage() {
     gap(32)
     appearanceControls(preview, selection, R.string.appearance_gestures, R.string.appearance_buttons,
         R.string.appearance_hide_hint.takeIf { hint != null }, canSwitch) {
-        subtitle.setText(if (selection.first) R.string.appearance_swipe else R.string.appearance_tap)
-        TakuTheme.text(subtitle, TakuText.BODY_16_24, TakuColors.LIGHT.labelsSecondary)
+        subtitle.text = instructions(selection.first)
         preview.render(selection.first, selection.option)
     }
     applyAppearance(text(R.string.finish_setup)) {
@@ -206,7 +204,10 @@ private class ThemeCard(private val ui: WizardUi) : LinearLayout(ui.context) {
     init {
         orientation = VERTICAL
         background = surface
+        // The 08H preview is 318 × 238 with the weather card at (16, 123).
+        // Let either card grow when the user requests larger type.
         minimumWidth = dp(318)
+        minimumHeight = dp(238)
         setPadding(dp(16), dp(22), dp(16), dp(16))
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         val locale = resources.configuration.locales[0]
@@ -217,21 +218,30 @@ private class ThemeCard(private val ui: WizardUi) : LinearLayout(ui.context) {
         date.format24Hour = pattern
         TakuTheme.text(clock, TakuText.EMPHASIS_40)
         TakuTheme.text(date, TakuText.BODY_14)
-        fun line(view: TextView, height: Int, margin: Int, inset: Int = 0) {
+        // Derive the gaps from adjacent 08H edges so dp rounding does not stack up.
+        var previousBottom = paddingTop
+        fun line(view: TextView, width: Int, height: Int, top: Int) {
             view.gravity = Gravity.CENTER_VERTICAL
             view.minimumHeight = dp(height)
+            view.maxWidth = dp(width)
             view.maxLines = 1
             view.ellipsize = TextUtils.TruncateAt.END
-            addView(view, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                topMargin = dp(margin)
-                marginStart = dp(inset)
+            // TextView's single line can exceed the requested line height. Center
+            // that extra leading around the design line, without clipping the glyphs.
+            val leading = (view.paint.getFontMetricsInt(null) - view.lineHeight).coerceAtLeast(0)
+            addView(view, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                topMargin = dp(top) - previousBottom - leading / 2
+                bottomMargin = -(leading - leading / 2)
+                marginStart = dp(8)
             })
+            previousBottom = dp(top) + dp(height)
         }
-        line(clock, 48, 0, 8)
-        line(date, 20, 6, 8)
+        line(clock, 200, 48, 22)
+        line(date, 240, 20, 76)
 
         weather.orientation = VERTICAL
-        weather.setPadding(dp(18), dp(16), dp(18), dp(19))
+        weather.minimumHeight = dp(99)
+        weather.setPadding(dp(18), dp(16), dp(18), dp(16))
         val conditions = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(30)
@@ -248,13 +258,14 @@ private class ThemeCard(private val ui: WizardUi) : LinearLayout(ui.context) {
         val city = TimeZoneNames.getInstance(locale).getExemplarLocationName(zone.id)
             ?: zone.getDisplayName(false, TimeZone.SHORT, locale)
         forecast.text = context.getString(R.string.appearance_sunny, city)
+        forecast.maxWidth = dp(240)
         forecast.maxLines = 1
         forecast.ellipsize = TextUtils.TruncateAt.END
         forecast.minimumHeight = dp(22)
         forecast.gravity = Gravity.CENTER_VERTICAL
         TakuTheme.text(forecast, TakuText.BODY_16)
-        weather.addView(forecast, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
-        addView(weather, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(27) })
+        weather.addView(forecast, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        addView(weather, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(123) - previousBottom })
     }
 
     fun render(dark: Boolean, black: Boolean) {
@@ -293,7 +304,7 @@ private class ThemeCard(private val ui: WizardUi) : LinearLayout(ui.context) {
 private class NavigationHints(private val ui: WizardUi) : View(ui.context) {
     private val ease = Curve(.42f, 0f, .58f, 1f)
     private val density = resources.displayMetrics.density
-    private val arrow = TakuIcons.drawable(context, TakuIcon.ARROW_UP, ui.colors.labelsSolid, 28f)
+    private val arrow = TakuIcons.drawable(context, TakuIcon.ARROW_UP, ui.colors.labelsPrimary, 28f)
     private val finger = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ui.colors.accentsBrand }
     private var start = 0L
     var gestures = true
@@ -318,7 +329,7 @@ private class NavigationHints(private val ui: WizardUi) : View(ui.context) {
             val dy = if (ui.motionEnabled) -6f * rise - 20f * exit else 0f
             arrow.alpha = ((rise - exit) * 255).roundToInt()
             canvas.save()
-            canvas.translate(x - arrow.bounds.width() / 2f, (148f + dy) * density)
+            canvas.translate(x - arrow.bounds.width() / 2f, (162f + dy) * density)
             arrow.draw(canvas)
             canvas.restore()
         }
@@ -343,7 +354,7 @@ private class NavigationHints(private val ui: WizardUi) : View(ui.context) {
 }
 
 private class NavigationPhone(ui: WizardUi) : FrameLayout(ui.context) {
-    private val ink = TakuColors.LIGHT.labelsSolid
+    private val ink = TakuColors.LIGHT.labelsPrimary
     private val keys = FrameLayout(context)
     private val hints = NavigationHints(ui)
     private val handle = View(context)
@@ -368,15 +379,16 @@ private class NavigationPhone(ui: WizardUi) : FrameLayout(ui.context) {
         fun pill(fill: Int, radius: Float = TakuRadius.FULL) =
             View(context).apply { background = TakuShapes.fill(context, fill, radius) }
 
-        display.addView(pill(Color.BLACK), at(32, 9, 8))
+        display.addView(pill(ink), at(32, 9, 6))
         display.addView(ui.dots("star", 42), at(42, 42, 86))
         handle.background = TakuShapes.fill(context, ink, TakuRadius.FULL)
         display.addView(handle, at(54, 4, 238))
         keys.addView(ImageView(context).apply {
-            TakuIcons.apply(this, TakuIcon.CHEVRON_LEFT, ink, 17f)
-        }, at(17, 17, 221, -48))
+            TakuIcons.apply(this, TakuIcon.CHEVRON_LEFT, ink, 24f)
+            scaleType = ImageView.ScaleType.FIT_XY
+        }, at(18, 24, 219, -44))
         keys.addView(pill(ink), at(12, 12, 224))
-        keys.addView(pill(ink, 3f), at(12, 12, 224, 47))
+        keys.addView(pill(ink, 4f), at(12, 12, 224, 38))
         display.addView(keys, MATCH_PARENT, MATCH_PARENT)
         display.addView(hints, MATCH_PARENT, MATCH_PARENT)
     }
@@ -420,6 +432,7 @@ private fun WizardUi.appearanceControls(
     val option = optionLabel?.let { label ->
         val row = TakuListRow(context).apply {
             type = TakuListRowType.TOGGLE
+            toggle.motion = setupToggleMotion
             setLabel(text(label))
             checked = selection.option
             filterTouchesWhenObscured = true

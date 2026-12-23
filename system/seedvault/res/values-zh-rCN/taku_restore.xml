@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_restore_title">查找备份</string>
+    <string name="taku_restore_intro">选择存放 Seedvault 备份的位置。</string>
+    <string name="taku_restore_back">返回</string>
+    <string name="taku_restore_stage">第 3 步，共 5 步</string>
+    <string name="taku_restore_device">本设备</string>
+    <string name="taku_restore_local">本地存储</string>
+    <string name="taku_restore_cloud">云存储</string>
+    <string name="taku_restore_usb">USB 存储设备</string>
+    <string name="taku_restore_connected">已连接</string>
+    <string name="taku_restore_disconnected">未连接</string>
+    <string name="taku_restore_new">设为新设备</string>
+    <string name="taku_restore_empty">未找到备份</string>
+    <string name="taku_restore_empty_message">请选择其他来源，或跳过恢复，将手机设为新设备。</string>
+    <string name="taku_restore_go_back">返回</string>
+    <string name="taku_restore_continue">继续</string>
+    <string name="taku_restore_offline">未连接到网络</string>
+    <string name="taku_restore_offline_message">连接 Wi-Fi 即可查找 WebDAV 备份。你也可以选择本地备份。</string>
+    <string name="taku_restore_wifi">Wi-Fi</string>
+    <string name="taku_restore_wifi_missing">无法打开 Wi-Fi 设置。</string>
+    <string name="taku_restore_confirm">恢复此备份？</string>
+    <string name="taku_restore_summary">%1$s · %2$s\n接下来可选择要恢复的内容。</string>
+    <string name="taku_restore_yes">恢复</string>
+    <string name="taku_restore_running">正在恢复数据</string>
+    <string name="taku_restore_stay">恢复应用和设置期间，请保持手机连接。</string>
+    <string name="taku_restore_done">备份已恢复</string>
+    <string name="taku_restore_done_message">所选数据已就绪。接下来可设置定位服务。</string>
+    <string name="taku_restore_warning">部分项目已跳过或未能恢复。</string>
+    <string name="taku_restore_details">查看详情</string>
+    <string name="taku_restore_interrupted">恢复已中断</string>
+    <string name="taku_restore_interrupted_message">请重新连接备份来源，或尝试其他位置。</string>
+    <string name="taku_restore_sources">选择来源</string>
+    <string name="taku_restore_retry">重试</string>
+    <string name="taku_restore_read_error">无法读取此备份</string>
+    <string name="taku_restore_check_source">请检查备份位置，或选择其他来源。</string>
+    <string name="taku_restore_checking">正在查找备份…</string>
+</resources>
