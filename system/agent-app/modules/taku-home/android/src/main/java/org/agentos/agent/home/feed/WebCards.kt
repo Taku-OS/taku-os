@@ -1,5 +1,12 @@
 package org.agentos.agent.home.feed
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.agentos.agent.home.assistant.AgentGateway
+import org.agentos.agent.home.assistant.GatewayException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -327,12 +334,10 @@ internal class WebCards(
 
   // Only the host reads the directory. Send neither its results nor the
   // resolved package back to the author or to the WebView.
-  private fun navigation(doc: JSONObject): JSONObject {
+  private fun navigation(doc: JSONObject, installed: () -> JSONArray? = { runCatching { installedApps() }.getOrNull() }): JSONObject {
     val resolved = JSONObject()
     val actions = doc.getJSONObject("actions")
-    val apps by lazy {
-      installedApps()
-    }
+    val apps by lazy(installed)
     actions.keys().forEach { key ->
       val action = actions.getJSONObject(key)
       val capability = action.getString("capability")
@@ -551,8 +556,9 @@ internal class WebCards(
       "open" -> {
         val url = "://" in what
         val action = JSONObject().put("capability",if (url) "open-url" else "open-app").put("args",JSONObject().put(if (url) "url" else "label",what))
-        val target = navigation(JSONObject().put("actions",JSONObject().put(kind,action))).getJSONObject(kind)
-        if (target.has("reason")) throw FeedException(if (!url && installedApps() == null) "NEEDS_CONSENT" else "UNAVAILABLE",target.getString("reason"))
+        val apps = if (url) null else installedApps(PRESS_WAIT_MS)
+        val target = navigation(JSONObject().put("actions",JSONObject().put(kind,action))) { apps }.getJSONObject(kind)
+        if (target.has("reason")) throw FeedException("UNAVAILABLE",target.getString("reason"))
         FeedActions.web(context,action.getString("capability"),target)
       }
       "ask" -> ask(id,JSONObject().put("prompt",what))
@@ -615,11 +621,16 @@ internal class WebCards(
     return failed
   }
 
-  private fun installedApps() = runCatching {
-    kotlinx.coroutines.runBlocking {
-      org.agentos.agent.home.assistant.AgentGateway(context.contentResolver).read(JSONObject().put("source",APPS))
-    }.optJSONObject("value")?.getJSONArray("apps")
-  }.getOrNull()
+  /** The list, or why there is none. After [waitMs] it is given up, and what comes later is not used. */
+  private fun installedApps(waitMs: Long = Long.MAX_VALUE): JSONArray = runBlocking {
+    // On a thread of its own: a call that is under way cannot be interrupted, only left.
+    val reading = CoroutineScope(Dispatchers.IO).async { runCatching { AgentGateway(context.contentResolver).read(JSONObject().put("source",APPS)) } }
+    val answer = try { withTimeoutOrNull(waitMs) { reading.await() } } finally { reading.cancel() }
+    if (answer == null || (answer.exceptionOrNull() as? GatewayException)?.code == "BUSY") throw FeedException("UNAVAILABLE","手机正忙，请再试一次")
+    val o = answer.getOrNull()
+    if (o?.optString("status") in setOf("needsConsent","denied")) throw FeedException("NEEDS_CONSENT","请先授权读取已安装应用")
+    o?.optJSONObject("value")?.optJSONArray("apps") ?: throw FeedException("UNAVAILABLE","暂时读不到已安装应用")
+  }
 
   private val launching = mutableSetOf<Pair<String,String>>()
 
@@ -900,6 +911,8 @@ internal class WebCards(
     /** The format of a plain page: title, size, html, css and script as its author wrote them. What it stored is the state. */
     const val PAGE = "taku-page-1"
     const val APPS = "apps.installed"
+    /** A press answers in this time or says it could not. Nothing opens long after it. */
+    private const val PRESS_WAIT_MS = 2_000L
     fun plain(doc: JSONObject) = doc.optString("format") == PAGE
     fun needsLogic(doc: JSONObject) = !plain(doc) && (!doc.isNull("script") && doc.optString("script").isNotBlank() || doc.getJSONObject("actions").let { actions ->
       actions.keys().asSequence().any { actions.getJSONObject(it).getString("capability") == "script" }

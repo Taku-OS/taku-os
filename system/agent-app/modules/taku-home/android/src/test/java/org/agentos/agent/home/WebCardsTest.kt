@@ -1150,14 +1150,18 @@ class WebCardsTest {
   /** The assistant's sources: any number of streams, and three single readings at once, as in GatewayAdmission. */
   private class Sources : android.content.ContentProvider() {
     val room = java.util.concurrent.Semaphore(3)
+    /** Readings of the source "slow" end when this opens. */
+    val slow = java.util.concurrent.CountDownLatch(1)
+    val reads: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
+    var status = "ok"
     val open: MutableMap<String,java.io.PipedOutputStream> = java.util.concurrent.ConcurrentHashMap()
     override fun call(method: String, arg: String?, extras: android.os.Bundle?): android.os.Bundle {
       val p = JSONObject(arg!!)
-      val reading = JSONObject().put("status","ok").put("value",JSONObject().put("n",1)).put("observedAt",System.currentTimeMillis())
+      val reading = JSONObject().put("status",status).put("value",JSONObject().put("n",1)).put("observedAt",System.currentTimeMillis())
         .put("source",JSONObject().put("id",p.optString("source")).put("provider","Android"))
       val result = when (method) {
         "sources/close" -> JSONObject().also { open.remove(p.getString("lease"))?.close() }
-        "sources/read" -> if (!room.tryAcquire()) null else try { Thread.sleep(20); reading } finally { room.release() }
+        "sources/read" -> if (!room.tryAcquire()) null else try { reads += p.getString("source"); if (p.getString("source") == "slow") slow.await() else Thread.sleep(20); reading } finally { room.release() }
         "sources/watch" -> {
           val lease = java.util.UUID.randomUUID().toString()
           val out = java.io.PipedOutputStream()
@@ -1262,6 +1266,30 @@ class WebCardsTest {
     val gateway = org.agentos.agent.home.assistant.AgentGateway(RuntimeEnvironment.getApplication().contentResolver)
     val all = (1..12).map { n -> java.util.concurrent.CompletableFuture.supplyAsync { kotlinx.coroutines.runBlocking { gateway.read(JSONObject().put("source","s$n")) } } }
     assertEquals(setOf("ok"),all.map { it.get().getString("status") }.toSet())
+  }
+
+  @Test fun aPressIsAnsweredWhileReadingsHangAndOpensNothingLater() = runTest {
+    val phone = Sources().also { org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("org.agentos.assistant.agent-gateway",it) }
+    val id = pageAuthor(Streaming(listOf(counter)),backgroundScope).request("a",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val now = web.get(id)!!.getString("revision")
+    val shadow = org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication())
+    while (shadow.nextStartedActivity != null) { }
+    val gateway = org.agentos.agent.home.assistant.AgentGateway(RuntimeEnvironment.getApplication().contentResolver)
+    val hanging = (1..3).map { java.util.concurrent.CompletableFuture.supplyAsync({ kotlinx.coroutines.runBlocking { gateway.read(JSONObject().put("source","slow")) } },{ Thread(it).start() }) }
+    soon("three hang") { phone.reads.size == 3 }
+    val began = System.nanoTime()
+    val refused = assertThrows(FeedException::class.java) { web.effect(id,now,"open","设置") }
+    val took = (System.nanoTime()-began)/1_000_000
+    assertEquals("busy is not a missing consent","UNAVAILABLE",refused.code)
+    assertTrue("$took ms",took in 1900..3000)
+    phone.slow.countDown()
+    hanging.forEach { it.get() }
+    Thread.sleep(200)
+    assertEquals("what was given up is not asked later",listOf("slow","slow","slow"),phone.reads.toList())
+    assertNull(shadow.nextStartedActivity)
+    phone.status = "needsConsent"
+    assertEquals("NEEDS_CONSENT",assertThrows(FeedException::class.java) { web.effect(id,now,"open","设置") }.code)
   }
 
   @Test fun aCardMayNeedAnyNumberOfSources() {
