@@ -23,6 +23,13 @@ final class PhoneNativeTools {
     static void actionTurnEnded(String thread,String turn) {}
     static void clearActionReceipts() {}
     static JSONObject rejected(JSONObject call,String reason) throws Exception {return failure(reason);}
+    static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+        if (NativeBridge.matchesTool(call.optString("tool"), "sms")) return () -> {
+            executions.incrementAndGet();
+            return text(SmsBridge.control(call.getJSONObject("arguments"), smsConfirmation).toString());
+        };
+        return bindForDispatch(call, approved, spotifyHandoff);
+    }
     static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff) {
         return () -> {
             JSONObject result = execute(call);
@@ -166,9 +173,19 @@ final class ModelConnection {
 final class TakuChatMemory { static String typed(JSONArray input) {return null;} static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryBridge {
     static JSONObject provider(String method, JSONObject params) { throw new AssertionError(method); }
+    static JSONObject lastSmsRequest;
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.sms")) {
+            JSONObject input = new JSONObject(args[9]);
+            if (args[7].equals("resolve_recipient")) return new JSONObject().put("ok", true).put("result", new JSONObject()
+                    .put("contactName", "Alice").put("address", "+12025550123").put("addressSuffix", "0123").put("body", input.getString("body"))).toString();
+            lastSmsRequest = input;
+            if (args[7].equals("send") && !"real-ui-voucher".equals(input.getJSONObject("confirmation").optString("voucher")))
+                return new JSONObject().put("ok", false).put("code", "SMS_CONFIRMATION_REQUIRED").toString();
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("sent", args[7].equals("send"))).toString();
+        }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.contacts") && args[7].equals("get")) {
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("contactId", 42)
                     .put("displayName", "Alice").put("phones", new JSONArray().put(new JSONObject().put("suffix", "0123")))).toString();

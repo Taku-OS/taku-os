@@ -1036,6 +1036,60 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);
     }
 
+    private static void smsPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="sms-thread",turn="sms-turn";start(thread,turn);
+        int id=20100;
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"threads","list","search","get","draft_prepare","send","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("body","Hello Alice").put("query","hello");
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.sms",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==SmsBridge.observation(args),"SMS read-only gate: "+action);
+        }
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            for(String action:new String[]{"draft_prepare","send"}){
+                JSONObject args=new JSONObject().put("action",action).put("contactId",42).put("body","Hello Alice");
+                int request=id++;
+                NativeBridge.request(server,call(request,thread,turn,"taku_phone__sms",args));
+                JSONObject pending=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params");
+                check(pending.getJSONArray("approvalDetails").toString().contains("Alice")
+                        &&pending.getJSONArray("approvalDetails").toString().contains("0123")
+                        &&pending.getJSONArray("approvalDetails").toString().contains("Hello Alice"),"Full SMS approval details in "+mode);
+                check(pending.getJSONObject("arguments").getString("address").equals("+12025550123")
+                        &&!pending.getJSONObject("arguments").has("contactId"),"Approval pins resolved recipient");
+                NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+                check(!server.replies.get(request).getBoolean("success"),"SMS cancellation never dispatches");
+                request=id++;
+                NativeBridge.request(server,call(request,thread,turn,"sms",args));
+                String card=key(thread);
+                if(action.equals("send")){
+                    try{NativeBridge.respond(card,new JSONObject().put("decision","accept"));throw new AssertionError("SMS approval needs UI voucher");}
+                    catch(java.io.IOException expected){check(expected.getMessage().equals("SMS_CONFIRMATION_REQUIRED"),"CLI approval cannot fabricate confirmation");}
+                    check(NativeBridge.hasPhoneQuestion(thread),"Missing voucher leaves card pending");
+                    NativeBridge.respond(card,new JSONObject().put("decision","accept"),"real-ui-voucher");
+                }else NativeBridge.respond(card,new JSONObject().put("decision","accept"));
+                awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Approved SMS action dispatches: "+action);
+                if(action.equals("send")){
+                    JSONObject confirmation=MemoryBridge.lastSmsRequest.getJSONObject("confirmation");
+                    check(confirmation.getString("key").equals(card)&&confirmation.getString("threadId").equals(thread)
+                            &&confirmation.getString("turnId").equals(turn),"UI voucher tied to pending card/thread/turn");
+                }
+            }
+        }
+        JSONObject args=new JSONObject().put("action","send").put("address","+12025550123").put("body","Hello Alice");
+        int forged=id++;NativeBridge.request(server,call(forged,thread,turn,"sms",args));
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"forged");
+        awaitReply(server,forged);check(!server.replies.get(forged).getBoolean("success"),"Execution-side provider rejects forged token");
+        int direct=id++;NativeBridge.executePhone(server,direct,call(direct,thread,turn,"sms",args).getJSONObject("params"));
+        awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass native approval");
+        int changed=id++;NativeBridge.request(server,call(changed,thread,turn,"sms",args));
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"),"real-ui-voucher");
+        awaitReply(server,changed);check(!server.replies.get(changed).getBoolean("success"),"Read-only transition blocks queued SMS send");
+        awaitCleanup();complete(thread,turn);
+    }
+
     private static void contactsPhonePermissions(CodexAppServer server) throws Exception {
         String thread="contacts-thread",turn="contacts-turn";start(thread,turn);
         int id=19900,before=PhoneNativeTools.executions.get();
@@ -2125,6 +2179,7 @@ public final class NativeBridgeRoutingTest {
             cropHolders();
             callsPhonePermissions(server);
             contactsPhonePermissions(server);
+            smsPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

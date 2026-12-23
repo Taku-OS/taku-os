@@ -241,6 +241,7 @@ final class PhoneNativeTools {
   tools.put(CalendarBridge.definition());
   tools.put(CallsBridge.definition());
   tools.put(ContactsBridge.definition());
+  tools.put(SmsBridge.definition());
   tools.put(LocationBridge.definition());
   tools.put(TravelPlanBridge.definition());
   tools.put(PhoneSurf.definition());
@@ -327,6 +328,19 @@ final class PhoneNativeTools {
   return bindForDispatch(call,approved,null);
  }
  static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff) {
+  return bindForDispatch(call,approved,spotifyHandoff,null);
+ }
+ static Dispatch bindForDispatch(JSONObject call,boolean approved,JSONObject spotifyHandoff,JSONObject smsConfirmation) {
+  if(toolName(call).equals("sms")) {
+   String snapshot=call.optJSONObject("arguments")==null?"{}":call.optJSONObject("arguments").toString();
+   return () -> {
+    if(!NativeBridge.phoneTurnActive(call))throw new IOException("TURN_NOT_ACTIVE");
+    JSONObject args=new JSONObject(snapshot);
+    if(!SmsBridge.observation(args)&&(!approved||"readOnly".equals(NativeBridge.phonePermission(call.optString("threadId")))))
+     throw new IOException("SMS_CONFIRMATION_REQUIRED");
+    return text(SmsBridge.control(args,smsConfirmation).toString());
+   };
+  }
   if(toolName(call).equals("food_delivery")) {
    JSONObject frozen;
    try { frozen=new JSONObject(call.toString()); } catch(Exception invalid) { return () -> failure("FOOD_DELIVERY_INVALID_ARGUMENT"); }
@@ -422,6 +436,7 @@ final class PhoneNativeTools {
   if(name.equals("calendar"))return text(CalendarBridge.control(args).toString());
   if(name.equals("calls"))return text(CallsBridge.control(args).toString());
   if(name.equals("contacts"))return text(ContactsBridge.control(args).toString());
+  if(name.equals("sms"))return text(SmsBridge.control(args).toString());
   if(name.equals("location"))return LocationBridge.tool(p.optString("threadId"),args);
   if(name.equals("travel_plan"))return text(TravelPlanBridge.control(p.optString("threadId"),args).toString());
   if(name.equals("save_video"))return text(MediaDeliveryBridge.save(p.getString("threadId"),args).toString());
