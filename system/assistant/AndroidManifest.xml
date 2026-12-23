@@ -73,6 +73,7 @@
   <provider android:name=".SmsProvider" android:authorities="org.agentos.assistant.sms" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".ContactsProvider" android:authorities="org.agentos.assistant.contacts" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".ClockProvider" android:authorities="org.agentos.assistant.clock" android:exported="true" android:grantUriPermissions="false"/>
+  <provider android:name=".FilesProvider" android:authorities="org.agentos.assistant.files" android:exported="true" android:grantUriPermissions="false"/>
   <provider android:name=".MediaDeliveryProvider" android:authorities="org.agentos.assistant.media-delivery" android:exported="true"/>
   <provider android:name=".EventSourceProvider" android:authorities="org.agentos.assistant.event-sources" android:exported="true"/>
   <receiver android:name=".CalendarEventSource" android:exported="false">

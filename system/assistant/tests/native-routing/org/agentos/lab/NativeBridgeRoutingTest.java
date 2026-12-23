@@ -1216,6 +1216,67 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);
     }
 
+    private static void filesPhonePermissions(CodexAppServer server) throws Exception {
+        String thread="files-thread",turn="files-turn";start(thread,turn);
+        int id=22000,before=PhoneNativeTools.executions.get();
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        for(String action:new String[]{"list","get","read_text","trash","restore","unknown"}){
+            int request=id++;JSONObject args=new JSONObject().put("action",action).put("fileId",42);
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.files",args));
+            awaitReply(server,request);
+            check(server.replies.get(request).getBoolean("success")==FilesBridge.observation(args),"Files read-only gate: "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"Only three files reads dispatch in read-only mode");
+        for(String mode:new String[]{"ask","full"}){
+            NativeBridge.setPhonePermission(thread,mode);
+            JSONObject args=new JSONObject().put("action","trash").put("fileId",42);
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone__files",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),"Files trash always asks in "+mode);
+            String details=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getJSONArray("approvalDetails").toString();
+            check(details.contains("Invoice.pdf")&&details.contains("Download/Receipts/")&&details.contains("application/pdf")&&details.contains("12345"),"Files trash shows current filename/path/MIME/size");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","cancel"));
+            check(!server.replies.get(request).getBoolean("success"),"Cancelled file trash never dispatches");
+            request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone/files",args));
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted file trash dispatches");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"files",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Direct dispatch cannot bypass trash approval");
+        }
+        for(String action:new String[]{"restore"}){
+            JSONObject args=new JSONObject().put("action",action).put("fileId",42);
+            NativeBridge.setPhonePermission(thread,"ask");
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"files",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Ask mode direct dispatch blocked: "+action);
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"files",args));
+            check(!server.replies.containsKey(request)&&NativeBridge.hasPhoneQuestion(thread),action+" asks in ask mode");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Accepted "+action);
+            NativeBridge.setPhonePermission(thread,"full");
+            request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"files",args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),action+" runs in full mode");
+        }
+        for(String action:new String[]{"trash","restore"}){
+            JSONObject args=new JSONObject().put("action",action).put("fileId",42);
+            NativeBridge.setPhonePermission(thread,"ask");
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"files",args));
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,request);check(!server.replies.get(request).getBoolean("success"),"Read-only transition prevents queued "+action);
+            int direct=id++;
+            NativeBridge.executePhone(server,direct,call(direct,thread,turn,"files",args).getJSONObject("params"));
+            awaitReply(server,direct);check(!server.replies.get(direct).getBoolean("success"),"Read-only direct dispatch rejects "+action);
+        }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+7,"Only approved/authorized files operations dispatched");
+        complete(thread,turn);
+    }
+
     private static void contactsPhonePermissions(CodexAppServer server) throws Exception {
         String thread="contacts-thread",turn="contacts-turn";start(thread,turn);
         int id=19900,before=PhoneNativeTools.executions.get();
@@ -2306,6 +2367,7 @@ public final class NativeBridgeRoutingTest {
             callsPhonePermissions(server);
             photosPhonePermissions(server);
             clockPhonePermissions(server);
+            filesPhonePermissions(server);
             contactsPhonePermissions(server);
             smsPhonePermissions(server);
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");

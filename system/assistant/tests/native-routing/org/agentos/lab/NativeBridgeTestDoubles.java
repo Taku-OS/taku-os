@@ -191,6 +191,10 @@ final class MemoryBridge {
                     .put("displayName", "Trip.jpg").put("album", "Camera").put("relativePath", "DCIM/Camera/")
                     .put("sizeBytes", 12345).put("mimeType", "image/jpeg")).toString();
         }
+        if (args.length == 10 && args[5].equals("content://org.agentos.assistant.files") && args[7].equals("get")) {
+            return new JSONObject().put("ok", true).put("result", new JSONObject().put("fileId", 42).put("displayName", "Invoice.pdf")
+                    .put("relativePath", "Download/Receipts/").put("mimeType", "application/pdf").put("sizeBytes", 12345)).toString();
+        }
         if (args.length == 10 && args[5].equals("content://org.agentos.assistant.clock") && args[7].equals("alarms/get")) {
             return new JSONObject().put("ok", true).put("result", new JSONObject().put("alarmId", 42).put("time", "07:30")
                     .put("days", new JSONArray().put("mon")).put("label", "Wake up").put("enabled", true).put("vibrate", true)).toString();

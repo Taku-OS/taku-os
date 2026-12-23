@@ -208,6 +208,21 @@ AUDITED_PERMISSIONLESS_EXPORTS = {
             'finally { Binder.restoreCallingIdentity(identity); }',
         ),
     },
+    # Shared files authorize before parsing/identity changes and export only private snapshots.
+    ('system/assistant/AndroidManifest.xml', 'provider', '.FilesProvider'): {
+        'kind': 'provider',
+        'source': 'system/assistant/src/org/agentos/assistant/FilesProvider.java',
+        'authorities': 'org.agentos.assistant.files',
+        'guards': (
+            'NativeAppAccess.enforceTrustedCaller(getContext(), Binder.getCallingUid(), "FILES_PERMISSION_DENIED");',
+            'public Bundle call(String method, String arg, Bundle extras) { enforceCaller(); JSONObject answer;',
+            'JSONObject input = NativeAppAccess.parseRequest(arg, 32_000); long identity = Binder.clearCallingIdentity();',
+            'finally { Binder.restoreCallingIdentity(identity); }',
+            'public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException { enforceCaller();',
+            'if (!"r".equals(mode)) throw new FileNotFoundException("FILES_READ_ONLY");',
+            'if (!candidate.delete()) throw new FileNotFoundException("FILE_STAGE_UNAVAILABLE");',
+        ),
+    },
     # SMS bodies are OTP-redacted, trusted callers are checked before parsing/identity changes;
     # send additionally consumes an in-process, single-use UI voucher bound to recipient and body.
     ('system/assistant/AndroidManifest.xml', 'provider', '.SmsProvider'): {
@@ -446,7 +461,7 @@ def copy_audited_tree(target_root: pathlib.Path):
 
 class ExportedComponentSecurityTests(unittest.TestCase):
     def test_repo_permissionless_exports_match_audited_registry_and_invariants(self):
-        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 42)
+        self.assertEqual(len(AUDITED_PERMISSIONLESS_EXPORTS), 43)
         validate_exported_components(ROOT)
 
     def test_rejects_weakened_provider_permissions(self):
