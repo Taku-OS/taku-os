@@ -14,7 +14,7 @@ diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/sr
 +++ b/app/src/main/java/org/lineageos/aperture/CameraActivity.kt
 @@ -6,7 +6,9 @@
  package org.lineageos.aperture
-
+ 
  import android.animation.ValueAnimator
 +import android.app.ActivityOptions
  import android.app.KeyguardManager
@@ -39,10 +39,10 @@ diff --git a/app/src/main/java/org/lineageos/aperture/CameraActivity.kt b/app/sr
                              } else {
                                  event.output.savedUri?.let {
                                      openCapturePreview(it, MediaType.PHOTO)
-@@ -1909,6 +1914,52 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
+@@ -1925,6 +1930,52 @@ open class CameraActivity : AppCompatActivity(R.layout.activity_camera) {
          finish()
      }
-
+ 
 +    private var pendingMenuPhoto: Uri? = null
 +
 +    private fun requestTakuMenuReview(photo: Uri) {

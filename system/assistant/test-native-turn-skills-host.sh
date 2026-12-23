@@ -29,6 +29,7 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/OneTimeCodeFilter.java \
  system/assistant/broker/org/agentos/lab/SensitiveAppPolicy.java \
  system/assistant/broker/org/agentos/lab/ProactiveEventStore.java \
+ system/assistant/broker/org/agentos/lab/ProactiveDecisionCoordinator.java \
  system/assistant/broker/org/agentos/lab/ProactiveEvents.java \
  system/assistant/broker/org/agentos/lab/HarnessStore.java \
  system/assistant/broker/org/agentos/lab/AgentSkills.java \

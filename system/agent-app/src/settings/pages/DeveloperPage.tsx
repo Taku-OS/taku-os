@@ -2,7 +2,7 @@ import React, {useState} from 'react';
 import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
 import {confirm, failureText, NotedGroup, Page, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
 import {useGatewayRead} from '../hooks';
-import {CODEX, boundGroup, compatible, groupName, membersLine, type Connection, type RuntimeList} from '../model';
+import {CODEX, boundGroup, compatible, groupName, membersLine, runtimeName, type Connection, type RuntimeList} from '../model';
 
 type Jev = {enabled: boolean; selected: string; models: {id: string; name: string}[]};
 type Receipt = {undo?: Record<string, unknown>};
@@ -54,7 +54,7 @@ export function DeveloperPage() {
       <ListRow type="action" label={t('testJev')} disabled={busy || !jev.value?.enabled} onPress={testJev} />
     </ListGroup>
     <ListGroup title={t('groupCustomRuntimes')}>
-      {runtimes.value ? bridges.map(runtime => <ListRow key={runtime.id} label={runtime.name || runtime.id}
+      {runtimes.value ? bridges.map(runtime => <ListRow key={runtime.id} label={runtimeName(runtime)}
         note={runtime.endpoint ? t('bridgeNote', {transport: runtime.transport || 'acp', endpoint: runtime.endpoint}) : runtime.id}
         status={runtime.id === runtimes.value?.active ? {tone: 'active', label: t('on')} : undefined}
         onPress={() => push({name: 'bridge', params: {id: runtime.id}})} />) : <SkeletonRow note />}

@@ -1,7 +1,7 @@
 {
   "schema": "taku.lockscreen/1",
   "repository": "frameworks/base",
-  "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
+  "revision": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
   "patch": "systemui-lockscreen.patch",
   "patchSha256": "6c514f2d2acac371b72153ecb0df8d7daf1831cd719ec138bc2657a6b7c90c40",
   "files": [

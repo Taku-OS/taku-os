@@ -15,8 +15,8 @@ import zipfile
 
 DEVICE = 'tokay'
 CORE = pathlib.Path(__file__).resolve().parents[3] / 'image/core/verify-core-artifacts.py'
-REQUIRED_IMAGES = ('boot', 'init_boot', 'vendor_boot', 'vendor_kernel_boot', 'dtbo', 'system', 'system_ext',
-                   'product', 'vendor', 'vendor_dlkm', 'system_dlkm', 'vbmeta')
+REQUIRED_IMAGES = ('boot', 'init_boot', 'vendor_boot', 'vendor_kernel_boot', 'dtbo', 'pvmfw',
+                   'system', 'system_ext', 'product', 'vendor', 'vendor_dlkm', 'system_dlkm', 'vbmeta')
 # Tokay has no recovery partition: recovery, with its OTA trust store, boots from the vendor_boot ramdisk.
 RECOVERY_TRUST_IMAGES = ('vendor_boot',)
 # image/devices/tokay/board_config.py clears these; release signing trusts only releasekey.

@@ -373,6 +373,28 @@ test('a current native start rejection clears starting and reports the engine re
   assert.deepEqual(host.heard, []);
 });
 
+test('a failed start and a failed recording report the same reason for the same code', async t => {
+  for (const [code, reason] of [['PERMISSION_DENIED', 'micPermission'], ['POLICY_DISABLED', 'disabled']]) {
+    const env = environment(t), rejected = env.mount();
+    rejected.result.start();
+    env.requests[0].reject(Object.assign(new Error(code), {code}));
+    await env.settle();
+    assert.deepEqual(rejected.failures, [reason]);
+    rejected.remove();
+
+    const closed = env.mount();
+    closed.result.start();
+    const request = env.requests[1];
+    request.resolve(request.initial);
+    await env.settle();
+    env.close(snapshot(request.operationId, 'Closed', {outcome: {kind: 'Failed', code, message: null}}));
+    await env.settle();
+    assert.equal(closed.result.phase, 'idle');
+    assert.deepEqual(closed.failures, [reason]);
+    closed.remove();
+  }
+});
+
 test('a standard Android recording adopts the visible composer and excludes other threads', async t => {
   const env = environment(t), host = env.mount();
   env.emit(snapshot(1, 'Capturing', {threadId: 'other'}));

@@ -56,8 +56,13 @@ The broker opens the owner user's ROM-only TakuAcpHost provider and holds
 a reference during transfers and ACP sessions. The APK uses a separate UID
 and the stock priv_app domain with only INTERNET requested. Never sign it
 with the platform key. The host checks UID 1000, accepts only fixed launch
-modes and uses Binder for stdio. It has no access to the broker's private
-cache. It checks file lengths and SHA-256 at installation. The launcher
+modes and uses Binder for stdio. Its runtimes call phone tools through the
+broker's MCP bridge at `127.0.0.1:3429`. `taku-netguard` opens that port to
+UID 0, UID 1000 and this APK's UID only, and the APK's UID gets no other Taku
+loopback port. The port denies the APK until its UID is known; `taku-netguard`
+retries a failed Package Manager lookup, and init reruns it if those retries
+run out. The host has no access to the broker's private cache. It checks file
+lengths and SHA-256 at installation. The launcher
 checks the extracted tree against the ROM's `modules.tree` digest at startup
 and hashes each executable before passing its open descriptor to the loader.
 If the tree differs, launch stops. Retry rechecks the cached archive and
@@ -66,6 +71,14 @@ if `runtime/test` reports `RUNTIME_UNAVAILABLE`.
 Native addons, the musl loader and the Android compatibility library stay in
 the ROM. The library reports io_uring as unavailable to Linux clients so
 libuv uses epoll under Android's existing syscall policy.
+
+AOSP forbids `priv_app` to hard-link files, so the kernel denies the `link()`
+DSH uses to publish a new or migrated session log. When `link()` fails with
+`EACCES` or `EPERM`, the same library publishes that log with
+`renameat2(RENAME_NOREPLACE)`. An existing log still returns `EEXIST` and is
+never replaced. The fallback matches only DSH's staged session file names next
+to their target log. Every other denied hard link keeps its original error.
+Recheck the names in `android-compat.c` when updating the DSH pin.
 
 For acceptance, use an isolated device with the downloaded profile, install
 DSH, pause and resume, wait for installed, then test, select and switch back

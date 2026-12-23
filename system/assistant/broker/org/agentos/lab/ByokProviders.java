@@ -162,6 +162,21 @@ final class ByokProviders {
 
     JSONObject mossSettings() throws JSONException { return keySettings(MOSS_FILE); }
 
+    /** Only for the verified Settings view. Never include the result in a settings snapshot. */
+    synchronized String displayKey(JSONObject request) throws Exception {
+        String provider = request.getString("provider");
+        String key = switch (provider) {
+            case "fal" -> savedKey("fal.json");
+            case "gemini" -> savedGeminiKey();
+            case "moss" -> savedKey(MOSS_FILE);
+            case "openrouter" -> validate(findKey(request.getString("id"), request.getString("ref")));
+            default -> null;
+        };
+        if (key == null || !masked(key).equals(request.getString("masked")))
+            throw new IOException("Saved key unavailable or changed");
+        return key;
+    }
+
     /** Whether a voice key file exists at all, readable or not; decides the legacy Live default. */
     boolean hasKeyFile(String name) { return new File(directory, name).exists(); }
 

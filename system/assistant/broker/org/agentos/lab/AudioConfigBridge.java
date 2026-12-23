@@ -29,24 +29,30 @@ final class AudioConfigBridge {
  }
  /**
   * Any app can connect to the abstract socket, so connections are checked and answered by a small
-  * bounded pool and refused when it is full, never by a thread each. Only the audio host passes
-  * the check; its long-lived subscriptions get their own threads, at most [MAX_SUBSCRIPTIONS].
+  * bounded pool and refused when it is full, never by a thread each. Only the audio host can
+  * subscribe. The signed Settings UI has a separate, single-operation path for local display.
   */
  static final int REQUEST_WORKERS=4,REQUEST_QUEUE=16,MAX_SUBSCRIPTIONS=4;
  private static final ExecutorService REQUESTS=new ThreadPoolExecutor(REQUEST_WORKERS,REQUEST_WORKERS,0,TimeUnit.SECONDS,
   new ArrayBlockingQueue<>(REQUEST_QUEUE),r->{Thread t=new Thread(r,"audio-config-peer");t.setDaemon(true);return t;});
  static final Semaphore SUBSCRIPTIONS=new Semaphore(MAX_SUBSCRIPTIONS);
  private static void closeQuietly(LocalSocket socket){try{socket.close();}catch(IOException ignored){}}
- private static boolean trusted(int uid)throws Exception {
+ static String verifiedClient(int uid,String[] packages,boolean signed) {
+  if(!signed||packages==null||packages.length!=1)return null;
+  if("org.agentos.audio".equals(packages[0]))return packages[0];
+  // Credentials belong to the owner profile. Never forward them to a secondary user's UI.
+  return uid>=10000&&uid<100000&&AGENT_UI_PACKAGE.equals(packages[0])?packages[0]:null;
+ }
+ private static String clientPackage(int uid)throws Exception {
   Object pm=Class.forName("android.app.ActivityThread").getDeclaredMethod("getPackageManager").invoke(null);
   Class<?> api=Class.forName("android.content.pm.IPackageManager");
   String[] packages=(String[])api.getMethod("getPackagesForUid",int.class).invoke(pm,uid);
-  if(packages==null||packages.length!=1||!packages[0].equals("org.agentos.audio"))return false;
+  if(packages==null||packages.length!=1)return null;
   for(Method method:api.getMethods())if(method.getName().equals("checkUidSignatures")) {
    Object result=method.getParameterCount()==2?method.invoke(pm,uid,1000):method.invoke(pm,uid,1000,0);
-   return ((Integer)result)==0;
+   return verifiedClient(uid,packages,((Integer)result)==0);
   }
-  return false;
+  return null;
  }
  private static JSONObject audioSettings()throws Exception {
   File file=new File(SystemAi.ROOT,"audio-settings.json");
@@ -335,10 +341,19 @@ final class AudioConfigBridge {
  private static void serve(LocalSocket socket) {
   boolean handedOff=false;
   try{LocalSocket s=socket;
-   if(!trusted(s.getPeerCredentials().getUid()))return;
+   String client=clientPackage(s.getPeerCredentials().getUid());
+   if(client==null)return;
    s.setSoTimeout(5000);InputStream input=s.getInputStream();ByteArrayOutputStream request=new ByteArrayOutputStream();int value;
    while((value=input.read())!=-1&&value!=10){if(request.size()>=16384)return;request.write(value);}
    JSONObject message=new JSONObject(request.toString("UTF-8"));String operation=message.optString("op");
+   if(AGENT_UI_PACKAGE.equals(client)){
+    if(!"displaySavedKey".equals(operation))return;
+    // One native view, one response. Never send the value through the settings API.
+    byte[] bytes=NativeBridge.byok.displayKey(message).getBytes(StandardCharsets.UTF_8);
+    try {DataOutputStream out=new DataOutputStream(s.getOutputStream());out.writeInt(bytes.length);out.write(bytes);}
+    finally {Arrays.fill(bytes,(byte)0);}
+    return;
+   }
    if(!operation.equals("subscribe")){
     JSONObject response;
     try {

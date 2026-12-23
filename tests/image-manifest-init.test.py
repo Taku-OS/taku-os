@@ -297,6 +297,13 @@ class ManifestInitialization(unittest.TestCase):
             self.assertEqual((parent / '.repo/manifest.xml').read_bytes(), selected)
             self.assertEqual((parent / '.repo/manifests.git/config').read_bytes(), manifest_config)
 
+    def test_build_scripts_use_force_sync_for_remote_switches(self):
+        for rel in ('image/devices/tokay/build.sh', 'image/build-kernel.sh'):
+            lines = [line.strip() for line in (ROOT / rel).read_text().splitlines()
+                     if line.strip().startswith('repo sync ')]
+            self.assertEqual(len(lines), 1, rel)
+            self.assertIn('--force-sync', lines[0].split(), rel)
+
 
 if __name__ == '__main__':
     unittest.main()

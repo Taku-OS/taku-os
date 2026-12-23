@@ -53,6 +53,20 @@ public final class LiveProviderDefaultsTest {
     JSONObject saved = byok.mossSettings();
     check(saved.getBoolean("configured") && saved.getString("masked").equals("•••• abcd") && saved.isNull("error"), "masked MOSS key");
     check(!saved.toString().contains("moss-fixture-key"), "settings never expose the key");
+    JSONObject display = new JSONObject().put("provider", "moss").put("masked", saved.getString("masked"));
+    check("moss-fixture-key-abcd".equals(byok.displayKey(display)), "native display receives the whole value");
+    for (String provider : new String[]{"gemini", "other", "../moss"}) {
+      try {
+        byok.displayKey(display.put("provider", provider));
+        throw new AssertionError("unexpected display for stale or invalid provider");
+      } catch (java.io.IOException expected) { }
+    }
+    String ui = "org.agentos.agent";
+    check(ui.equals(AudioConfigBridge.verifiedClient(10187, new String[]{ui}, true)), "signed owner UI");
+    check(AudioConfigBridge.verifiedClient(10187, new String[]{ui}, false) == null, "unsigned UI");
+    check(AudioConfigBridge.verifiedClient(110187, new String[]{ui}, true) == null, "secondary user");
+    check(AudioConfigBridge.verifiedClient(10187, new String[]{ui, "other"}, true) == null, "shared UID");
+    check(AudioConfigBridge.verifiedClient(10187, new String[]{"other"}, true) == null, "other signed app");
     check(byok.geminiSettings().getBoolean("configured"), "Gemini key independent of MOSS");
 
     write(dir, "moss.json", "{\"key\":42}");
