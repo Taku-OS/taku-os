@@ -42,6 +42,7 @@ M4_DEFINITIONS = {
 TARGET_ARCHES = ('arm64', 'x86_64')
 BUILD_VARIANTS = ('user', 'userdebug')
 HARD_LINK_GRANTS = {'taku_data_file': {'taku_broker'}, 'taku_secret_file': set()}
+BROKER_GRANT = 'allow taku_broker taku_data_file:file link;'
 # The SELinux lexer accepts upper-case keywords and needs no space before `{`, `~` or `*`.
 ALLOW_RULE = re.compile(r'\b(?i:allow)\b([^;]*);')
 
@@ -157,6 +158,15 @@ def hard_link_grants(policy):
     return grants
 
 
+def unexpected_literal_grants(directories):
+    """Find excess grants in every m4 branch, whatever the build flags are.
+
+    A required grant may come from a macro, so only the expanded policy can show that one is missing.
+    """
+    grants = hard_link_grants(literal_policy(policy_source(*directories)))
+    return {name: domains - HARD_LINK_GRANTS[name] for name, domains in grants.items() if domains - HARD_LINK_GRANTS[name]}
+
+
 class SepolicyContractTests(unittest.TestCase):
     def test_broker_can_report_enforcement_without_changing_it(self):
         broker = self.read_te('taku_broker.te')
@@ -187,12 +197,14 @@ class SepolicyContractTests(unittest.TestCase):
 
     def test_only_broker_can_hard_link_runtime_data(self):
         """DSH publishes a new session log with link(2); create_file_perms does not include it."""
-        # The unexpanded source names a literal grant in every m4 branch, whatever the build flags are.
-        self.assertEqual(hard_link_grants(literal_policy(policy_source(*POLICY_DIRS))), HARD_LINK_GRANTS)
+        self.assert_hard_link_contract(POLICY_DIRS)
+
+    def assert_hard_link_contract(self, directories):
+        self.assertEqual(unexpected_literal_grants(directories), {})
         for arch in TARGET_ARCHES:
             for variant in BUILD_VARIANTS:
                 with self.subTest(arch=arch, variant=variant):
-                    self.assertEqual(hard_link_grants(expand_policy(POLICY_DIRS, arch, variant)), HARD_LINK_GRANTS)
+                    self.assertEqual(hard_link_grants(expand_policy(directories, arch, variant)), HARD_LINK_GRANTS)
 
     def test_hard_link_contract_ignores_unrelated_grants(self):
         for extra in (
@@ -210,14 +222,23 @@ class SepolicyContractTests(unittest.TestCase):
     def test_hard_link_contract_accepts_every_spelling_of_the_broker_grant(self):
         publish = "define(`publish_access', `allow $1 taku_data_file:file link; # (broker only)\n')\n"
         for files in (
+            {'extra.te': BROKER_GRANT},
             {'extra.te': 'allow { taku_broker } taku_data_file:file link;'},
             {'extra.te': 'allow { taku_broker shell -shell } taku_data_file:file link;'},
             {'extra.te': publish + 'publish_access(taku_broker)'},
             {'te_macros': publish, 'extra.te': 'publish_access({ taku_broker })'},
         ):
+            # Each spelling must pass next to the literal grant and as its only replacement.
+            for broker_grant in (BROKER_GRANT, ''):
+                with self.subTest(files=files, broker_grant=broker_grant):
+                    with self.policy_with(files, broker_grant) as directories:
+                        self.assert_hard_link_contract(directories)
+
+    def test_hard_link_contract_catches_a_missing_broker_grant(self):
+        unused_macro = "define(`publish_access', `allow $1 taku_data_file:file link;')"
+        for files in ({}, {'extra.te': unused_macro}):
             with self.subTest(files=files):
-                self.assertEqual(self.literal_grants(files), HARD_LINK_GRANTS)
-                self.assertEqual(self.expanded_grants(files), HARD_LINK_GRANTS)
+                self.assertEqual(self.expanded_grants(files, broker_grant=''), {**HARD_LINK_GRANTS, 'taku_data_file': set()})
 
     def test_hard_link_contract_catches_literal_grants(self):
         for extra, name, sources in (
@@ -234,9 +255,11 @@ class SepolicyContractTests(unittest.TestCase):
             ("define(`unused', `(') allow shell taku_data_file:file link;", 'taku_data_file', {'shell'}),
         ):
             with self.subTest(extra=extra):
-                expected = {**HARD_LINK_GRANTS, name: HARD_LINK_GRANTS[name] | sources}
-                self.assertEqual(self.literal_grants({'extra.te': extra}), expected)
-                self.assertEqual(self.expanded_grants({'extra.te': extra}), expected)
+                with self.policy_with({'extra.te': extra}) as directories:
+                    self.assertEqual(unexpected_literal_grants(directories), {name: sources - HARD_LINK_GRANTS[name]})
+                self.assertEqual(
+                    self.expanded_grants({'extra.te': extra}),
+                    {**HARD_LINK_GRANTS, name: HARD_LINK_GRANTS[name] | sources})
 
     def test_hard_link_contract_catches_macro_grants(self):
         link_macro = "define(`publish_access', `allow $1 $2:file link;')\n"
@@ -267,21 +290,18 @@ class SepolicyContractTests(unittest.TestCase):
             with self.subTest(files=files), self.assertRaisesRegex(ValueError, 'unresolved policy macros.*publish_access'):
                 self.expanded_grants(files)
 
-    def literal_grants(self, files):
-        with self.policy_with(files) as directories:
-            return hard_link_grants(literal_policy(policy_source(*directories)))
-
-    def expanded_grants(self, files):
-        with self.policy_with(files) as directories:
+    def expanded_grants(self, files, broker_grant=BROKER_GRANT):
+        with self.policy_with(files, broker_grant) as directories:
             return hard_link_grants(expand_policy(directories, 'arm64', 'userdebug'))
 
     @contextlib.contextmanager
-    def policy_with(self, files):
-        """Add one more policy directory with these files to the Taku policy."""
+    def policy_with(self, files, broker_grant=BROKER_GRANT):
+        """Build a minimal policy of its own, so that these cases do not depend on how the Taku policy is written."""
+        base = f'type taku_data_file, file_type;\ntype taku_secret_file, file_type;\n{broker_grant}'
         with tempfile.TemporaryDirectory() as directory:
-            for name, text in files.items():
+            for name, text in {'base.te': base, **files}.items():
                 (pathlib.Path(directory) / name).write_text(text + '\n', encoding='utf-8')
-            yield (*POLICY_DIRS, pathlib.Path(directory))
+            yield (pathlib.Path(directory),)
 
     def test_no_permissive_or_su_domains_in_sepolicy_or_init_rc(self):
         for path in sorted(SEPOLICY_DIR.glob('*.te')):
