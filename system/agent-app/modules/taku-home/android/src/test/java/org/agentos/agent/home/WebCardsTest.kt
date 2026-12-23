@@ -985,6 +985,24 @@ class WebCardsTest {
     assertEquals(1,web.get(id)!!.getJSONArray("completed").length())
   }
 
+  /** host.js does not ask for one, but a page can change what host.js runs on. */
+  @Test fun aPageThatAsksForAnUnknownSourceIsRefusedAndHomeStaysUp() = runTest {
+    val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).get()
+    val controller = org.agentos.agent.home.ui.HomeController(activity,repo,org.agentos.agent.home.ui.ReactCardPool(activity),backgroundScope)
+    val id = pageAuthor(Streaming(listOf(counter)),backgroundScope).request("a",null,CardPlacement.FEED).getString("id")
+    testScheduler.runCurrent()
+    val view = org.agentos.agent.home.ui.WebCardView(activity,repo.card(id)!!,controller,0,0) {}
+    var uncaught: Throwable? = null
+    val before = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { _,error -> uncaught = error }
+    try {
+      assertTrue(view.page(JSONObject().put("event","watch").put("name","x").put("source","no.such").put("args",JSONObject())))
+      kotlinx.coroutines.runBlocking { view.following.values.toList().forEach { it.join() } }
+    } finally { Thread.setDefaultUncaughtExceptionHandler(before) }
+    uncaught?.let { throw AssertionError("Home would have gone down",it) }
+    assertTrue(view.following.isEmpty())
+  }
+
   /** The lines are the ones the prompt was measured with, by rig/directory.py. */
   @Test fun aSourceIsOneLine() {
     val battery = JSONObject("{\"id\":\"device.battery\",\"title\":\"电池\",\"examples\":[{\"percent\":72}],\"argsSchema\":{\"properties\":{\"day\":{\"description\":\"which day.\"}},\"required\":[\"day\"]},"+

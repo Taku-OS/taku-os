@@ -240,7 +240,7 @@ private class WebDraftView(context: Context, private val draft: CardDraft, priva
 }
 
 /** Native chrome and permissions remain outside the permissionless surface. */
-private class WebCardView(context: Context, val card: FeedCard, private val controller: HomeController, canvas: Int, ink: Int,
+internal class WebCardView(context: Context, val card: FeedCard, private val controller: HomeController, canvas: Int, ink: Int,
     private val onContentHeight: (Int) -> Unit) :
     LinearLayout(context), SurfaceHolder.Callback, ServiceConnection {
   private val store = controller.repo.web
@@ -347,12 +347,14 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
   }
 
   /** What only a plain page says. True when it was one of these. */
-  private fun page(message: JSONObject): Boolean {
+  internal fun page(message: JSONObject): Boolean {
     when (message.getString("event")) {
       "store" -> writes.launch {
         runCatching { store.state(card.id,revision,message.getJSONObject("values")) }.onFailure { post { if (visible) fail("内容未保存") } }
       }
       "watch" -> {
+        // host.js asks for no other, but what it runs on is the page's to change.
+        if (!store.knows(message.getString("source"))) return true
         val name = message.getString("name")
         if (sources.length() >= SOURCES && !sources.has(name)) forget(sources.keys().next())
         val request = JSONObject().put("source",message.getString("source")).put("args",message.getJSONObject("args"))
@@ -382,7 +384,7 @@ private class WebCardView(context: Context, val card: FeedCard, private val cont
     return true
   }
 
-  private val following = HashMap<String,Job>()
+  internal val following = HashMap<String,Job>()
   private val keepSources = Runnable {
     val asked = JSONObject(sources.toString())
     val known = store.get(card.id)?.getJSONObject("card")?.optJSONObject("needs") ?: JSONObject()
