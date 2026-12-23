@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="appearance_theme_title">Escolha um tema</string>
+    <string name="appearance_theme_subtitle">Veja como seu smartphone vai ficar.</string>
+    <string name="appearance_dark">Escuro</string>
+    <string name="appearance_light">Claro</string>
+    <string name="appearance_black">Fundo totalmente preto</string>
+    <string name="appearance_sunny">Ensolarado em %1$s</string>
+    <string name="appearance_nav_title">Escolha como navegar</string>
+    <string name="appearance_gestures">Gestos</string>
+    <string name="appearance_buttons">3 botões</string>
+    <string name="appearance_hide_hint">Ocultar barra de gestos</string>
+    <string name="appearance_swipe">Deslize para cima para ir à tela inicial. Deslize a partir de uma das laterais para voltar.</string>
+    <string name="appearance_tap">Use os botões Voltar, Início e Recentes na parte inferior da tela.</string>
+    <string name="appearance_error">Algumas mudanças não foram aplicadas</string>
+    <string name="appearance_error_detail">Tente de novo ou pule esta etapa e confira suas escolhas depois nas configurações.</string>
+</resources>

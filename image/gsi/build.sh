@@ -105,6 +105,7 @@ if [ "$compressed_apex" != false ]; then
     exit 1
 fi
 rm -rf out/taku-gsi
+python3 /taku/image/bootanimation/invalidate.py --source-root /src
 m -j"${TAKU_GSI_JOBS:-24}" droid checkvintf simg2img debugfs
 product=out/target/product/generic_arm64
 tools=out/host/linux-x86/bin

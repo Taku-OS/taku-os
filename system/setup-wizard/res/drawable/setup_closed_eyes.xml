@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp" android:height="288dp" android:viewportWidth="288" android:viewportHeight="288">
+    <!-- W01 at t=0. Centers are 44dp apart, each closed eye is 21.6 × 4.8dp. -->
+    <path android:fillColor="@color/setup_eyes"
+        android:pathData="M111.2,142.8 a10.8,1.2 0,0 1,21.6,0 v2.4 a10.8,1.2 0,0 1,-21.6,0 Z M155.2,142.8 a10.8,1.2 0,0 1,21.6,0 v2.4 a10.8,1.2 0,0 1,-21.6,0 Z" />
+</vector>

@@ -1,0 +1,9 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <item name="setup_back" type="id" />
+    <item name="setup_primary" type="id" />
+    <item name="setup_secondary" type="id" />
+    <item name="finish_setup" type="id" />
+    <item name="setup_replay" type="id" />
+    <item name="setup_skip_intro" type="id" />
+</resources>

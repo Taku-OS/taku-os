@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="taku_restore_title">Backup suchen</string>
+    <string name="taku_restore_intro">Wo hast du dein Seedvault-Backup gespeichert?</string>
+    <string name="taku_restore_back">Zurück</string>
+    <string name="taku_restore_stage">Schritt 3 von 5</string>
+    <string name="taku_restore_device">Dieses Gerät</string>
+    <string name="taku_restore_local">Lokaler Speicher</string>
+    <string name="taku_restore_cloud">Cloud-Speicher</string>
+    <string name="taku_restore_usb">USB-Laufwerk</string>
+    <string name="taku_restore_connected">Verbunden</string>
+    <string name="taku_restore_disconnected">Nicht verbunden</string>
+    <string name="taku_restore_new">Neu einrichten</string>
+    <string name="taku_restore_empty">Kein Backup gefunden</string>
+    <string name="taku_restore_empty_message">Wähle eine andere Quelle oder richte dein Smartphone neu ein.</string>
+    <string name="taku_restore_go_back">Zurück</string>
+    <string name="taku_restore_continue">Weiter</string>
+    <string name="taku_restore_offline">Du bist offline</string>
+    <string name="taku_restore_offline_message">Verbinde dich mit einem WLAN, um ein WebDAV-Backup zu suchen. Du kannst auch ein lokales Backup wählen.</string>
+    <string name="taku_restore_wifi">WLAN</string>
+    <string name="taku_restore_wifi_missing">Die WLAN-Einstellungen sind nicht verfügbar.</string>
+    <string name="taku_restore_confirm">Backup wiederherstellen?</string>
+    <string name="taku_restore_summary">%1$s · %2$s\nWähle als Nächstes aus, was du wiederherstellen möchtest.</string>
+    <string name="taku_restore_yes">Wiederherstellen</string>
+    <string name="taku_restore_running">Daten wiederherstellen</string>
+    <string name="taku_restore_stay">Lass dein Smartphone verbunden, bis die Apps und Einstellungen wiederhergestellt sind.</string>
+    <string name="taku_restore_done">Backup wiederhergestellt</string>
+    <string name="taku_restore_done_message">Die ausgewählten Daten sind bereit. Weiter zu den Standortdiensten.</string>
+    <string name="taku_restore_warning">Einige Elemente wurden übersprungen oder konnten nicht wiederhergestellt werden.</string>
+    <string name="taku_restore_details">Details ansehen</string>
+    <string name="taku_restore_interrupted">Wiederherstellung unterbrochen</string>
+    <string name="taku_restore_interrupted_message">Verbinde die Backup-Quelle erneut oder wähle einen anderen Speicherort.</string>
+    <string name="taku_restore_sources">Quellen</string>
+    <string name="taku_restore_retry">Erneut versuchen</string>
+    <string name="taku_restore_read_error">Backup nicht lesbar</string>
+    <string name="taku_restore_check_source">Prüfe den Speicherort des Backups oder wähle eine andere Quelle.</string>
+    <string name="taku_restore_checking">Backups werden gesucht…</string>
+</resources>

@@ -13,6 +13,7 @@ IMAGE = Path(__file__).resolve().parents[1]
 # fresh, incremental and verify-only builds alike.
 PATCHES = (
     'apply-home-policy.py',
+    'apply-trust-onboarding.py',
     'apply-launcher-patches.py',
     'apply-recents-patches.py',
     'apply-display-audio-patch.py',
@@ -22,6 +23,10 @@ PATCHES = (
     'apply-localapp-install-policy.py',
     'apply-island-patches.py',
     'apply-lockscreen-patches.py',
+    'apply-fingerprint-enrollment.py',
+    'apply-credential-setup.py',
+    'apply-seedvault-setup.py',
+    'apply-emergency-dialer.py',
 )
 
 

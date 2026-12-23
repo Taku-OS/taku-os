@@ -105,6 +105,7 @@ source vendor/lineage/vars/aosp_target_release
 TARGET_PRODUCT="$target_product" TARGET_RELEASE="$aosp_target_release" TARGET_BUILD_VARIANT=userdebug \
     build/soong/soong_ui.bash --dumpvar-mode TARGET_PRODUCT
 lunch "${target_product}-${aosp_target_release}-userdebug"
+python3 /taku/image/bootanimation/invalidate.py --source-root /src
 m -j"${TAKU_EMULATOR_JOBS:-24}" droid apksigner
 product="out/target/product/$target_device"
 python3 /taku/image/privapp_permissions.py --product "$product" \
