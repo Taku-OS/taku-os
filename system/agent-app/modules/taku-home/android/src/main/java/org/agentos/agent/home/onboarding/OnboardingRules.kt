@@ -39,6 +39,8 @@ enum class Connection(val id: String) {
   UNKNOWN("unknown"),
   NOT_CONNECTED("not_connected"),
   CONNECTING("connecting"),
+  /** Key or model configuration is saved locally; remote connectivity has not been verified. */
+  SAVED_PENDING("saved_pending"),
   CONNECTED("connected"),
 }
 
@@ -169,6 +171,15 @@ object OnboardingRules {
   /** A03 on first mount or restarting setup. Entry from the Feed is always A04. */
   fun opensPanel(step: OnboardingStep, mounted: Boolean): Boolean =
     step == OnboardingStep.INTRO || (!mounted && !overFeed(step))
+
+  /** The first Home surface waits for a settled route, without exposing the app grid. */
+  fun awaitsInitialRoute(facts: OnboardingFacts): Boolean =
+    !isTerminal(facts.stored) && (!facts.phoneReady ||
+      (!facts.testMode && !midSetup(facts.stored) && facts.ai == AiAccess.UNKNOWN))
+
+  /** A local configuration read alone never proves the credential works. */
+  fun configuredConnection(configured: Boolean): Connection =
+    if (configured) Connection.SAVED_PENDING else Connection.NOT_CONNECTED
 
   fun takesOverHome(step: OnboardingStep?): Boolean = step != null && !overFeed(step) && !isTerminal(step)
 

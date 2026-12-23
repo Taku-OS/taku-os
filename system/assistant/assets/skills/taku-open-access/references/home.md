@@ -158,7 +158,7 @@ content call --uri $O --method onboarding/close-completion      # Back or tap ou
 content call --uri $O --method onboarding/dismiss                # connect_ai → dismissed (legacy exit, no Google step)
 # Jev or Fal skipped during onboarding: the same setup page (Figma 2-3 / 2-5) at any step,
 # with the same validation as the card. Answers {service, connection[, opened]}.
-content call --uri $O --method ai-setup/get --arg '{"service":"jev"}'      # connection: not_connected | connecting | connected | unknown
+content call --uri $O --method ai-setup/get --arg '{"service":"jev"}'      # connection: not_connected | connecting | saved_pending | connected | unknown
 content call --uri $O --method ai-setup/connect --arg '{"service":"jev","key":"apikey_..."}'   # no key: a Jev model Magpie already serves
 content call --uri $O --method ai-setup/connect --arg '{"service":"fal","key":"..."}'
 content call --uri $O --method ai-setup/open --arg '{"service":"fal"}'      # shows the page over the current screen
@@ -190,8 +190,10 @@ harmless. On other unfinished steps it returns `WRONG_STEP`.
 Every method returns `{ok:true,result}` with the state (`dismiss` reads local progress only so
 it never waits for an account/network refresh; service fields retain the last observed values):
 `{setting, testModeSetting, testMode, stored, visible, step, hiddenReason, phoneReady, ai, nameSet, canFinish, canDismiss, completionNotice, services, chatgptSignIn, chatgptNeedsNewCode, googleSignIn?}`, where
-`services` is `{chatgpt, jev, fal}`, each `not_connected`, `connecting`, `connected` or `unknown`
-(`fal` is `null` when Taku Audio is not installed; the card then has no Fal page). `step` is the
+`services` is `{chatgpt, jev, fal}`, each `not_connected`, `connecting`, `saved_pending`, `connected` or `unknown`
+(`fal` is `null` when Taku Audio is not installed; the card then has no Fal page). For Jev and Fal,
+`saved_pending` means a key or model configuration was saved locally. Their settings readbacks
+do not verify a remote credential, so the card offers edit/retry or an explicit skip. `step` is the
 card being shown (`null` when hidden). `canDismiss` is true on `connect_ai`. `hiddenReason` is `completed`, `dismissed`, `ai_available`,
 `ai_unknown` or `phone_not_ready`. `ai` is `available`, `unavailable` or `unknown`. `nameSet` is `null` when
 Memory could not be read. `completionNotice` is true only while the foreground completion
@@ -231,7 +233,7 @@ key. Errors are `{ok:false,code,message}`:
 | `SUGGESTION_PENDING` | Retry the same prompt to look up its receipt. A different prompt cannot replace an unresolved request |
 | `INVALID_SERVICE` | `service` is not `chatgpt`, `jev` or `fal` |
 | `INVALID_KEY` | A blank key, over 4096 characters, or with whitespace or commas; for Jev, not a TypeSafe (`apikey_…`) or OpenRouter (`sk-or-v1-…`) key |
-| `KEY_NOT_SAVED`, `MAGPIE_UNAVAILABLE`, `NO_DECISION_MODEL`, `AUDIO_UNAVAILABLE` | The key store rejected or could not take the key. With a Jev `key`, `NO_DECISION_MODEL` and `MAGPIE_UNAVAILABLE` are not errors: the key is saved, `services.jev` reads `connecting`, and onboarding keeps retrying `jev/enable` every 5 s for up to 3 minutes (then `not_connected` and a card notice). Without a key, `NO_DECISION_MODEL` means a key is needed |
+| `KEY_NOT_SAVED`, `MAGPIE_UNAVAILABLE`, `NO_DECISION_MODEL`, `AUDIO_UNAVAILABLE` | The key store rejected or could not take the key. With a Jev `key`, `NO_DECISION_MODEL` and `MAGPIE_UNAVAILABLE` are not errors: the key is saved, `services.jev` reads `saved_pending`, and onboarding keeps retrying `jev/enable` every 5 s for up to 3 minutes (then a card notice, still `saved_pending`). Without a key, `NO_DECISION_MODEL` means a key is needed |
 | `TASK_RUNNING`, `LOGIN_UNAVAILABLE`, `ACCOUNT_UNAVAILABLE` | ChatGPT sign-in could not start (see `account/login/start`) |
 | `PERMISSION_DENIED` | A third-party app without a `taku.control` grant, or one calling a credential method (`connect`) |
 | `UNKNOWN_METHOD` | Not one of the methods above |
@@ -256,9 +258,10 @@ page otherwise shows where to make a key, then a key field that takes a TypeSafe
 OpenRouter (`sk-or-v1-…`) key (`jev/connect`), configured into Magpie in the background.
 **Fal** shows the same steps for a fal key (Taku Audio `settings` `saveFalKey`). Key fields show the
 key by default; the eye masks it (presentation only, no state). While a key saves (Jev up to about
-30 s) the field locks and Connect reads "Connecting…". If a Jev key is saved before Magpie lists
-its model, the page stays "Connecting…" while onboarding retries `jev/enable` (every 5 s, up to 3
-minutes); a rejected key is said under the field at once. **Skip for now** moves on unconnected.
+30 s) the field locks and Connect reads "Connecting…". Once saved locally, the page shows
+"Saved · verification pending" with an editable field and Retry. If Jev's model is not yet listed,
+onboarding retries `jev/enable` (every 5 s, up to 3 minutes); a rejected key is reported at once.
+**Skip for now** moves on without claiming a verified connection.
 Continuing with connected AI requires ChatGPT or Magpie with a model. Jev and Fal are optional.
 Use `onboarding/google-later` to proceed offline and configure AI in Settings later.
 

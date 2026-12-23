@@ -97,6 +97,10 @@ class OnboardingRepository private constructor(context: Context) {
 
   private var poll: Job? = null
   private var signInWatch: Job? = null
+  // A key can be durably saved before Magpie lists a model. Keep that successful local-save
+  // result across Home restarts, without retaining the key itself.
+  private val jevSaveState = app.getSharedPreferences("onboarding-key-state", Context.MODE_PRIVATE)
+
   /** Finishes a saved Jev key whose model Magpie had not listed yet ([finishJev]). */
   @Volatile private var jevWatch: Job? = null
 
@@ -147,8 +151,7 @@ class OnboardingRepository private constructor(context: Context) {
     val pending = !OnboardingRules.isTerminal(stored) && !OnboardingRules.overFeed(stored)
     if (full || pending) readAccount()
     if (full || stored == OnboardingStep.CONNECT_AI) {
-      // A saved key still waiting for its model stays "connecting", not "not connected".
-      val jev = readJev().let { if (it != Connection.CONNECTED && jevWatch?.isActive == true) Connection.CONNECTING else it }
+      val jev = readJev()
       val fal = readFal()
       updateServices { it.copy(jev = jev, fal = fal) }
     }
@@ -191,7 +194,7 @@ class OnboardingRepository private constructor(context: Context) {
    * code in [State.signIn] (nothing opens: the card shows them, to use on another device); Jev
    * and Fal save the pasted key. Jev with no key switches on a Jev model Magpie already serves
    * (`NO_DECISION_MODEL` when there is none). A Jev key is saved even when Magpie has not listed
-   * its model yet (the broker waits about 30 s): the chip then stays "connecting" while
+   * its model yet (the broker waits about 30 s): the chip then shows saved, pending verification while
    * [finishJev] keeps trying, rather than failing a key that will work in a moment.
    */
   fun connect(service: OnboardingService, rawKey: String? = null): State {
@@ -237,11 +240,11 @@ class OnboardingRepository private constructor(context: Context) {
 
   /**
    * The current Jev or Fal connection, read from its authority. A saved Jev key whose model is
-   * still being listed is `connecting`; Fal is `unknown` when Taku Audio is not installed.
+   * still being listed is `saved_pending`; Fal is `unknown` when Taku Audio is not installed.
    */
   fun serviceStatus(service: OnboardingService): Connection {
     val status = when (service) {
-      OnboardingService.JEV -> readJev().let { if (it != Connection.CONNECTED && jevWatch?.isActive == true) Connection.CONNECTING else it }
+      OnboardingService.JEV -> readJev()
       OnboardingService.FAL -> readFal() ?: Connection.UNKNOWN
       OnboardingService.CHATGPT -> throw OnboardingException("INVALID_SERVICE", "set up jev or fal here; chatgpt has its own account page")
     }
@@ -281,6 +284,7 @@ class OnboardingRepository private constructor(context: Context) {
     publish()
     try {
       call("connectJev", JSONObject().put("key", key))
+      jevSaveState.edit().putBoolean("saved", true).apply()
     } catch (e: OnboardingException) {
       if (e.code != "NO_DECISION_MODEL" && e.code != "MAGPIE_UNAVAILABLE") {
         // Not connecting after all: say so at once (the gateway read stays outside factsLock).
@@ -290,6 +294,7 @@ class OnboardingRepository private constructor(context: Context) {
         throw e
       }
       Log.i(TAG, "jev key saved; waiting for its model (${e.code})")
+      jevSaveState.edit().putBoolean("saved", true).apply()
       finishJev()
     }
   }
@@ -306,7 +311,7 @@ class OnboardingRepository private constructor(context: Context) {
         delay(JEV_POLL_MS)
         try {
           call("enableJev")
-          updateServices { it.copy(jev = Connection.CONNECTED) }
+          updateServices { it.copy(jev = Connection.SAVED_PENDING) }
           publish()
           return@launch
         } catch (e: OnboardingException) {
@@ -314,7 +319,7 @@ class OnboardingRepository private constructor(context: Context) {
         }
       }
       if (!isActive) return@launch
-      updateServices { it.copy(jev = Connection.NOT_CONNECTED) }
+      updateServices { it.copy(jev = Connection.SAVED_PENDING) }
       publish()
       noticeFlow.tryEmit(Notice(OnboardingService.JEV, if (last == "MAGPIE_UNAVAILABLE") JEV_NO_MAGPIE else JEV_NO_MODEL))
     }
@@ -427,7 +432,7 @@ class OnboardingRepository private constructor(context: Context) {
                 if (!foreground) island.connected()
                 true
               }
-              Connection.NOT_CONNECTED -> return@launch
+              Connection.NOT_CONNECTED, Connection.SAVED_PENDING -> return@launch
             }
           }
           if (connected) {
@@ -531,18 +536,23 @@ class OnboardingRepository private constructor(context: Context) {
   private fun updateServices(change: (Services) -> Services) = synchronized(factsLock) { services = change(services) }
 
   private fun readJev(): Connection = try {
-    if (gateway.call("readJev").optBoolean("ready")) Connection.CONNECTED else Connection.NOT_CONNECTED
+    val status = gateway.call("readJev")
+    val bound = status.optString("model").isNotEmpty()
+    // Once a model is bound the live settings readback takes over (including a later disable).
+    if (bound) jevSaveState.edit().remove("saved").apply()
+    OnboardingRules.configuredConnection(status.optBoolean("ready") ||
+      (!bound && jevSaveState.getBoolean("saved", false)))
   } catch (e: GatewayException) {
     Log.w(TAG, "jev status unavailable: ${e.code}")
-    Connection.UNKNOWN
+    if (jevSaveState.getBoolean("saved", false)) Connection.SAVED_PENDING else Connection.UNKNOWN
   }
 
   /** Null when Taku Audio is not installed (component builds): the Fal chip is hidden. */
   private fun readFal(): Connection? {
     if (app.packageManager.resolveContentProvider(AUDIO.authority!!, 0) == null) return null
     return try {
-      if (audio(JSONObject().put("action", "read")).optJSONObject("fal")?.optBoolean("configured") == true) Connection.CONNECTED
-      else Connection.NOT_CONNECTED
+      OnboardingRules.configuredConnection(
+        audio(JSONObject().put("action", "read")).optJSONObject("fal")?.optBoolean("configured") == true)
     } catch (e: OnboardingException) {
       Log.w(TAG, "fal status unavailable: ${e.code}")
       Connection.UNKNOWN

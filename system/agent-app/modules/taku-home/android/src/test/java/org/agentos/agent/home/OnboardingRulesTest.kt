@@ -1,6 +1,7 @@
 package org.agentos.agent.home
 
 import org.agentos.agent.home.onboarding.AiAccess
+import org.agentos.agent.home.onboarding.Connection
 import org.agentos.agent.home.onboarding.DeviceCodeSignIn
 import org.agentos.agent.home.onboarding.OnboardingAction
 import org.agentos.agent.home.onboarding.OnboardingDecision
@@ -18,6 +19,22 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class OnboardingRulesTest {
+  @Test fun freshHomeWaitsForItsRouteWithoutDelayingCompletedUsers() {
+    assertTrue(OnboardingRules.awaitsInitialRoute(facts(ai = AiAccess.UNKNOWN)))
+    assertTrue(OnboardingRules.awaitsInitialRoute(facts(ready = false)))
+    assertFalse(OnboardingRules.awaitsInitialRoute(facts(ai = AiAccess.UNAVAILABLE)))
+    assertFalse(OnboardingRules.awaitsInitialRoute(facts(ai = AiAccess.AVAILABLE)))
+    assertFalse(OnboardingRules.awaitsInitialRoute(facts(OnboardingStep.COMPLETED, ai = AiAccess.UNKNOWN)))
+    assertFalse(OnboardingRules.awaitsInitialRoute(facts(OnboardingStep.DISMISSED, ai = AiAccess.UNKNOWN)))
+    assertFalse(OnboardingRules.awaitsInitialRoute(facts(OnboardingStep.CONNECT_AI, ai = AiAccess.UNKNOWN)))
+  }
+
+  @Test fun localCredentialConfigurationNeverReportsVerifiedConnection() {
+    assertEquals(Connection.NOT_CONNECTED, OnboardingRules.configuredConnection(false))
+    assertEquals(Connection.SAVED_PENDING, OnboardingRules.configuredConnection(true))
+    assertEquals("saved_pending", OnboardingRules.configuredConnection(true).id)
+  }
+
   @Test fun dismissUnlocksHomeRegardlessOfAiAndSurvivesReplayOrRestart() {
     val saved = OnboardingRules.dismiss(OnboardingStep.CONNECT_AI)
     assertEquals(OnboardingStep.DISMISSED, saved)

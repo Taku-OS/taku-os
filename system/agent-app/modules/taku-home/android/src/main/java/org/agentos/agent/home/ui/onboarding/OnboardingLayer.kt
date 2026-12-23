@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -134,6 +135,7 @@ fun BoxScope.OnboardingLayer(
   repository: OnboardingRepository,
   hasFeedContent: Boolean,
   scene: GraphicsLayer,
+  onFeedPanelBottom: (Int) -> Unit,
 ) {
   if (state.facts.stored == OnboardingStep.COMPLETED && state.facts.phoneReady) {
     val pending by repository.completionNotice.collectAsStateWithLifecycle()
@@ -164,7 +166,10 @@ fun BoxScope.OnboardingLayer(
       awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
     })
   }
-  OnboardingCard(step, state, actions, hasFeedContent, scene, Modifier.align(Alignment.TopCenter))
+  // The outer bounds include the panel's 8 dp top inset and its full measured height.
+  val panel = Modifier.align(Alignment.TopCenter)
+    .then(if (OnboardingRules.overFeed(step)) Modifier.onSizeChanged { onFeedPanelBottom(it.height) } else Modifier)
+  OnboardingCard(step, state, actions, hasFeedContent, scene, panel)
 }
 
 /**
@@ -836,13 +841,15 @@ private fun KeyPageContent(
   // Keep the draft and error callback in this composition while a key is validated.
   if (waitingPanel) return
   ServiceTitle(service, connected = false)
+  val saved = connection == Connection.SAVED_PENDING
+  if (saved) ConnectionNotice("Saved · verification pending")
   Step(1, "Sign up or sign in to $who") {
     CopyWell("link", keysUrl, type.bodyLg.copy(color = c.islandTextStrong), copied, waiting = false) {
       if (actions.copy("Link", keysUrl)) copied = true
     }
   }
   Step(2, "Create and copy an API key")
-  Step(3, "Paste the key below") {
+  Step(3, if (saved) "Edit or paste the key to retry" else "Paste the key below") {
     BasicTextField(
       value = draft,
       onValueChange = { if (it.length <= 4096) { draft = it; error = null } },
@@ -895,7 +902,7 @@ private fun KeyPageContent(
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     if (connecting) ConnectionNotice("Connecting to $who…")
     else Row(Modifier.fillMaxWidth()) {
-      IslandButton("Connect", IslandButtonStyle.Primary, enabled = ready) { save() }
+      IslandButton(if (saved) "Retry" else "Connect", IslandButtonStyle.Primary, enabled = ready) { save() }
     }
     // A text action, 40 dp tall: Body/Medium/lg in Surface/800, no fill.
     Box(

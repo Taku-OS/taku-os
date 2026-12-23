@@ -194,6 +194,10 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   SideEffect { previousStep = onboarding.step }
   val ready = hasFeedContent || state.emptyState != null || state.error != null
   val animate = motionEnabled()
+  val greetingVisible = feedPanel && !(pendingGreeting && animate)
+  // Forget the prior panel's height on Next/Back, including a change in font scale.
+  var feedPanelBottom by remember(onboarding.step, density.fontScale) { mutableStateOf<Int?>(null) }
+  val measuredBottom = if (greetingVisible) feedPanelBottom?.let { with(density) { it.toDp() } } else null
   if (pendingGreeting) {
     // Leaving the foreground cancels the pause, as does a touch or Back. The delay owns
     // no repository action and cannot advance a later instance of the card.
@@ -207,7 +211,12 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
   }
   // Continue composes the pager for the first time, still at its initial Home page. Ask for the
   // Feed in the apply phase, before that first layout, so Home never flashes before the Feed.
-  SideEffect { if (feedPanel && pager.currentPage != PAGE_FEED) pager.requestScrollToPage(PAGE_FEED) }
+  SideEffect {
+    if (feedPanel && pager.currentPage != PAGE_FEED) pager.requestScrollToPage(PAGE_FEED)
+  }
+  LaunchedEffect(greetingVisible, onboarding.step) {
+    if (greetingVisible) feedList.requestScrollToItem(0)
+  }
   LaunchedEffect(feedPanel) {
     if (!feedPanel) return@LaunchedEffect
     runCatching { controller.assistant.setHint(true) }
@@ -271,8 +280,9 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
                 when {
                   page == PAGE_FEED -> FeedPage(
                     state, controller, backdrop, feedList,
-                    feedHeaderTop(statusInset, greetingVisible = feedPanel && !(pendingGreeting && animate)),
+                    feedHeaderTop(statusInset, measuredBottom),
                     bottomInset, paired, feedPanel || feedVisible, entrances, onboarding = feedPanel,
+                    greetingVisible = greetingVisible, awaitingPanel = greetingVisible && measuredBottom == null,
                   )
                   page == PAGE_HOME -> HomePage(controller, 0, state, backdrop, homeScroll, topInset - 1.dp + if (controller.editingHome) 48.dp else 0.dp, bottomInset)
                   page == controller.myProjectsPage -> org.agentos.agent.home.steward.MyProjectsPage(
@@ -336,7 +346,7 @@ internal fun HomeScreen(controller: HomeController, backdrop: Backdrop?, pager: 
             pendingGreeting = false
           }
         })
-      } else OnboardingLayer(onboarding, controller.onboarding, hasFeedContent, scene)
+      } else OnboardingLayer(onboarding, controller.onboarding, hasFeedContent, scene) { feedPanelBottom = it }
     }
   }
 }

@@ -13,12 +13,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FirstRunMotionTest {
-  @Test fun onlyTheExpandedFirstRunPanelIncreasesFeedClearance() {
-    assertEquals(64.dp, feedHeaderTop(24.dp, greetingVisible = false))
-    assertEquals(64.dp, feedHeaderTop(52.dp, greetingVisible = false))
-    assertEquals(128.dp, feedHeaderTop(52.dp, greetingVisible = true))
-    assertEquals(92.dp, feedHeaderTop(80.dp, greetingVisible = false))
-    assertEquals(152.dp, feedHeaderTop(140.dp, greetingVisible = true))
+  @Test fun measuredPanelBottomSetsFeedClearanceAtAnyFontSize() {
+    assertEquals(64.dp, feedHeaderTop(24.dp))
+    assertEquals(64.dp, feedHeaderTop(52.dp))
+    assertEquals(92.dp, feedHeaderTop(80.dp))
+    assertEquals(152.dp, feedHeaderTop(140.dp, panelBottom = 128.dp))
+    // The panel height can grow with text scaling, and shrinks/grows as Next and Back replace it.
+    for (panelBottom in listOf(184.dp, 140.dp, 184.dp, 352.dp, 264.dp, 352.dp)) {
+      assertEquals(panelBottom, feedHeaderTop(52.dp, panelBottom))
+    }
   }
 
   @Test fun feedSnapshotOnlyInvitesOnSuccessfulEmptyResult() {

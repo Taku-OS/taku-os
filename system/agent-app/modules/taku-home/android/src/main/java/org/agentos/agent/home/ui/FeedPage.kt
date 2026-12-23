@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -94,15 +95,16 @@ private fun rows(cards: List<FeedCard>): List<FeedRow> {
 /** The feed list index of [cardId]'s row (after the header and the pinned row), or null when not loaded. */
 fun feedIndex(cards: List<FeedCard>, cardId: String): Int? = rows(cards).indexOfFirst { row -> row.cards.any { it.id == cardId } }.takeIf { it >= 0 }?.plus(2)
 
-/** 19.1/19.2 leave 64 dp more room under the expanded island than 19 and 20. */
-internal fun feedHeaderTop(statusInset: Dp, greetingVisible: Boolean): Dp =
-  maxOf(statusInset + 12.dp, if (greetingVisible) 128.dp else 64.dp)
+/** The first card follows the measured panel bottom; its own row adds the design gap. */
+internal fun feedHeaderTop(statusInset: Dp, panelBottom: Dp? = null): Dp =
+  maxOf(statusInset + 12.dp, panelBottom ?: 64.dp)
 
 /** Feed page (0, 0-0…0-5): date header, pinned row and the infinite card list. */
 @Composable
 internal fun FeedPage(
   state: FeedState, controller: HomeController, backdrop: Backdrop?, listState: LazyListState,
   topInset: Dp, bottomInset: Dp, paired: Boolean, visible: Boolean, entrances: FeedEntrances, onboarding: Boolean,
+  greetingVisible: Boolean, awaitingPanel: Boolean,
 ) {
   val kind = when {
     paired || state.cards.isNotEmpty() || state.pins.isNotEmpty() -> FeedEntrances.CONTENT
@@ -150,15 +152,24 @@ internal fun FeedPage(
     }
     LazyColumn(
       state = listState,
-      contentPadding = PaddingValues(top = topInset, bottom = bottomInset),
-      modifier = Modifier.fillMaxSize().graphicsLayer {
-        translationY = size.height * 1.2f * (1f - (slide?.value ?: 1f))
-      },
+      contentPadding = PaddingValues(top = if (greetingVisible) 0.dp else topInset, bottom = bottomInset),
+      modifier = Modifier.fillMaxSize()
+        // A reduced viewport also keeps animated placement and any previous scroll offset below
+        // the greeting. Otherwise an item could scroll underneath the reserved content padding.
+        .then(if (greetingVisible) Modifier.padding(top = topInset).clipToBounds() else Modifier)
+        .graphicsLayer {
+          // The panel is measured on its first layout; avoid drawing an overlapping header/card
+          // on that frame or when switching between the two overlay steps.
+          alpha = if (awaitingPanel) 0f else 1f
+          translationY = size.height * 1.2f * (1f - (slide?.value ?: 1f))
+        },
     ) {
       // Keep the pins index stable for feedIndex. Empty pins must not create a second
       // 16 dp gap between the date and the first card.
       val nextRow = Modifier.padding(top = TakuSpacing.lg)
-      item(key = "header", contentType = "header") { Header(Modifier.padding(horizontal = TakuSpacing.gutter)) }
+      item(key = "header", contentType = "header") {
+        if (!greetingVisible) Header(Modifier.padding(horizontal = TakuSpacing.gutter))
+      }
       item(key = "pins", contentType = "pins") {
         PinnedRow(state.pins, controller, backdrop, nextRow.onGloballyPositioned { pinnedBounds = it.boundsInRoot() })
       }
