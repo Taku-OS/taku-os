@@ -742,21 +742,29 @@ class TakuAgentModule : Module() {
       }
     }
 
-    Function("selectConversation") { threadId: String? ->
-      panelLaunch.path()?.takeIf { it.panelId != null }?.launchId?.let(panelLaunch::consume)
-      panelLaunch.clear()
+    /** The route as it is now, for [selectConversation]; an intent that arrives later changes it. */
+    Function("conversationRoute") { panelLaunch.generation().toString() }
+
+    /**
+     * Names the conversation the chat shows (null: one without a thread) in place of the route [since].
+     * Returns the new route, or "" when an intent arrived after [since]: it is kept and announces itself.
+     */
+    Function("selectConversation") { threadId: String?, since: String ->
+      val activity = conversationActivity()
+      val leaving = activity?.intent
+      val route = panelLaunch.leave(since.toLong(), threadId?.let { LaunchRoute.Path(it, null, null) }) ?: return@Function ""
       latestThreadId = threadId ?: ""
       // A card for this conversation must not stay over the chat that now shows it.
       if (threadId != null && conversationVisibility?.visible == true)
         appContext.reactContext?.applicationContext?.let { reclaimIsland(it, threadId) }
-      if (threadId != null) panelLaunch.observe(LaunchRoute.Path(threadId, null, null))
-      conversationActivity()?.let { activity ->
-        val intent = Intent(activity.intent).apply {
+      if (activity != null && activity.intent === leaving) {
+        val intent = Intent(leaving).apply {
           PanelLaunchIntents.clearPanel(this)
         }
         if (threadId == null) intent.removeExtra(EXTRA_THREAD_ID) else intent.putExtra(EXTRA_THREAD_ID, threadId)
         activity.intent = intent
       }
+      route.toString()
     }
 
     /**
