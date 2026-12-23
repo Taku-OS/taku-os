@@ -108,6 +108,41 @@ class AndroidCompatTests(unittest.TestCase):
                     self.assertEqual(Path(stage).read_text(), 'data')
                     self.assertFalse(log.exists())
 
+    def test_non_normalized_directory_keeps_the_error(self):
+        directory = self.root / 'nested'
+        directory.mkdir()
+        for spelling in (
+            f'{self.root}/./nested', f'{directory}/.', f'/.{directory}',
+            f'{directory}/../nested', f'{directory}/..', f'/..{directory}',
+            f'{self.root}//nested', f'{directory}/', f'/{directory}',
+        ):
+            for stage_name in (NEW_STAGE, MIGRATION_STAGE):
+                # Both paths share the spelling, so only its components can reject it.
+                stage, log = f'{spelling}/{stage_name}', f'{spelling}/{LOG}'
+                Path(stage).write_text('events')
+                for denied in (errno.EACCES, errno.EPERM):
+                    with self.subTest(stage=stage, denied=denied):
+                        self.assertEqual(self.link(stage, log, denied), (-1, denied, 1, 0))
+                        self.assertEqual(Path(stage).read_text(), 'events')
+                        self.assertFalse(Path(log).exists())
+
+    def test_relative_directory_keeps_the_error(self):
+        for directory in ('', 'nested/', './', '../'):
+            with self.subTest(directory=directory):
+                self.assertEqual(self.link(directory + NEW_STAGE, directory + LOG, errno.EACCES),
+                                 (-1, errno.EACCES, 1, 0))
+
+    def test_directory_names_may_contain_dots(self):
+        for name in ('.hidden', '..hidden', '...', 'dir.', 'dir..', 'dir..v1', '.h', 'a'):
+            with self.subTest(name=name):
+                directory = self.root / name / 'sessions'
+                directory.mkdir(parents=True)
+                stage, log = directory / NEW_STAGE, directory / LOG
+                stage.write_text('events')
+                self.assertEqual(self.link(stage, log, errno.EACCES), (0, 0, 1, 1))
+                self.assertEqual(log.read_text(), 'events')
+                self.assertFalse(stage.exists())
+
     def test_denied_null_paths_keep_their_error(self):
         # The kernel may deny access to one path before it looks at the other pointer.
         stage, log = self.root / NEW_STAGE, self.root / LOG

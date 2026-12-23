@@ -61,6 +61,21 @@ static int consume_hex(const char **cursor, int digits) {
     return 1;
 }
 
+// Whether the directory part of path, which ends where name begins, is absolute and
+// has no empty, "." or ".." component.
+static int has_normalized_directory(const char *path, const char *name) {
+    if (*path != '/') return 0;
+    for (const char *component = path + 1; component != name;) {
+        const char *end = component;
+        while (*end != '/') ++end;
+        long length = end - component;
+        if (length == 0 || (length == 1 && component[0] == '.') ||
+            (length == 2 && component[0] == '.' && component[1] == '.')) return 0;
+        component = end + 1;
+    }
+    return 1;
+}
+
 // dsh-session-persistence-jsonl links a synced stage to the log beside it, then
 // removes the stage and tolerates its absence. Only there is a rename equivalent:
 //   new session: session.vN.jsonl[.zstd].<12 hex>.tmp
@@ -73,7 +88,8 @@ static int is_dsh_session_publish(const char *stage, const char *log) {
     const char *stage_name = base_name(stage);
     const char *log_name = base_name(log);
     unsigned long directory = (unsigned long)(log_name - log);
-    if (*log != '/' || (unsigned long)(stage_name - stage) != directory ||
+    if (!has_normalized_directory(log, log_name) ||
+        (unsigned long)(stage_name - stage) != directory ||
         memcmp(stage, log, directory)) return 0;
 
     const char *p = log_name;
