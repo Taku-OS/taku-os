@@ -182,6 +182,9 @@ class AssistantSession private constructor(private val context: Context, private
   private var adoptBaseline = false
   private var streamJob: Job? = null
   private var pollJob: Job? = null
+  /** Waits for the figurine reminder of [reminderHandoff]; any other handoff, or none, cancels it. */
+  private var reminderJob: Job? = null
+  private var reminderHandoff: Handoff? = null
   private var voiceJob: Job? = null
   private var liveLaunchJob: Job? = null
   private var handoffOperation: Long? = null
@@ -194,6 +197,20 @@ class AssistantSession private constructor(private val context: Context, private
   private val liveIslandFlow = MutableStateFlow(false)
   /** Live Talk is open and its chat is not on screen: the island's Live capsule hosts it. */
   internal val liveIsland = liveIslandFlow.asStateFlow()
+  /**
+   * The Live session a Hey Taku wake started over an unlocked app, while its presentation lasts: the
+   * expanded Live card with the edge glow and the bottom light field. It ends when the card folds,
+   * the chat opens or the call ends; null otherwise.
+   */
+  private val liveWakeFlow = MutableStateFlow<String?>(null)
+  internal val liveWake = liveWakeFlow.asStateFlow()
+  /** The Live session a wake started: it runs without a chat from its first connection on. */
+  private var wakeSessionId: String? = null
+  /** A wake session whose card folded: its glow stays off while the island hosts it. */
+  private var wakeFolded: String? = null
+  private val liveGlowFoldedFlow = MutableStateFlow(false)
+  /** The open Live call is a wake call whose card folded: no surface draws its edge glow, Home included. */
+  internal val liveGlowFolded = liveGlowFoldedFlow.asStateFlow()
   private val liveDelivery = LiveTalkDelivery(context, gateway, worker)
   /**
    * Taku Audio's `live.allowLockedReads`, read when Live Talk opens and whenever the phone locks. Until the
@@ -327,6 +344,7 @@ class AssistantSession private constructor(private val context: Context, private
   private fun watchHandoff() {
     scope.launch {
       flow.collect { s ->
+        followReminder(s.handoff)
         val movedOn = s.entry != EntryMode.None || live.snapshot?.open == true
         if (s.revealPending && movedOn) flow.update { it.copy(revealPending = false) }
         val handoff = s.handoff ?: return@collect
@@ -337,27 +355,77 @@ class AssistantSession private constructor(private val context: Context, private
         // Status polling stops when the stream first shows an older, finished turn; a question
         // asked later in this turn only arrives through it.
         if (s.working && s.threadId == handoff.threadId) ensurePolling(handoff.threadId)
-        val step = IslandHandoff.step(handoff, s.threadId, s.turn, s.task, s.taskId, s.error)
+        val step = IslandHandoff.step(handoff, s.threadId, s.turn, s.task, s.taskId, s.error, android.os.SystemClock.elapsedRealtime())
         when (step.outcome) {
           IslandHandoff.Outcome.WAIT -> flow.update { current ->
             if (current.handoff != handoff) current
-            // An app build keeps its own capsule while it runs; nothing else is drawn.
+            // Keep the task reachable without expanding its result before it is ready.
             else current.copy(handoff = step.handoff,
-              island = if (current.buildingApp && current.island == IslandMode.Hidden) IslandMode.Collapsed else current.island)
+              island = if (current.island == IslandMode.Hidden && (current.working || current.needsUser))
+                IslandMode.Collapsed else current.island)
           }
-          IslandHandoff.Outcome.DROP -> flow.update { if (it.handoff == handoff) it.copy(handoff = null) else it }
-          IslandHandoff.Outcome.REVEAL -> flow.update { current ->
-            if (current.handoff != handoff) current
-            else current.copy(handoff = null, revealPending = true, island = IslandMode.Expanded,
-              expansionRequest = ++expansionSequence)
-          }
+          else -> settleHandoff(handoff, step.outcome)
         }
       }
     }
   }
 
   /**
-   * The full chat left [threadId] running (Home, Back or Recents): follow it with nothing on screen,
+   * Ends [handoff] with [outcome] (drop or reveal) unless another handoff, or none, replaced it
+   * meanwhile. A handoff waiting for a reminder reveals only while the session still shows the reply
+   * it waits for; otherwise it ends with nothing opened.
+   */
+  private fun settleHandoff(handoff: Handoff, outcome: IslandHandoff.Outcome) = flow.update { current ->
+    when {
+      current.handoff != handoff -> current
+      outcome == IslandHandoff.Outcome.REVEAL && (handoff.reminder == null || current.awaitsReminder(handoff)) ->
+        current.copy(handoff = null, revealPending = true, island = IslandMode.Expanded, expansionRequest = ++expansionSequence)
+      else -> current.copy(handoff = null)
+    }
+  }
+
+  private fun AssistantState.awaitsReminder(handoff: Handoff) =
+    this.handoff == handoff && IslandHandoff.awaitsReminder(handoff, threadId, turn)
+
+  /**
+   * Starts waiting for [handoff]'s figurine reminder once it has one, and stops the wait of any
+   * handoff that is no longer the session's. The wait asks, and claims, only while the session still
+   * holds that exact handoff (thread, turn and package) and shows its finished reply, and its answer
+   * settles only that handoff, so a late one changes nothing after a reclaim, a new request or a new
+   * handoff.
+   */
+  private fun followReminder(handoff: Handoff?) {
+    val waiting = handoff?.takeIf { it.reminder != null }
+    if (waiting == reminderHandoff) return
+    reminderJob?.cancel()
+    reminderHandoff = waiting
+    val reminder = waiting?.reminder ?: return
+    reminderJob = scope.launch {
+      val outcome = awaitIslandReminder(reminder, { flow.value.awaitsReminder(waiting) },
+        { claim -> askIsland(reminder.packageName, claim) }, android.os.SystemClock::elapsedRealtime)
+      settleHandoff(waiting, outcome)
+    }
+  }
+
+  /** The Assistant's `figurine/island` for [packageName]; failures come back as their gateway code. */
+  private suspend fun askIsland(packageName: String, claim: Boolean): IslandHandoff.IslandAnswer = withContext(Dispatchers.IO) {
+    val params = JSONObject().put("package", packageName)
+    if (claim) params.put("claim", true)
+    try {
+      IslandHandoff.IslandAnswer.Island(gateway.call("figurine/island", params).optString("island"))
+    } catch (e: GatewayException) {
+      Log.w(TAG, "figurine island: ${e.code}")
+      IslandHandoff.IslandAnswer.Failure(e.code)
+    } catch (e: java.io.IOException) {
+      // A large answer's result stream that could not be read: the gateway may serve the next one.
+      IslandHandoff.IslandAnswer.Failure("GATEWAY_UNAVAILABLE")
+    } catch (e: org.json.JSONException) {
+      IslandHandoff.IslandAnswer.Failure("INVALID_RESPONSE")
+    }
+  }
+
+  /**
+   * The full chat left [threadId] running (Home, Back or Recents): keep its compact status,
    * and open the card once when it has a result. See docs/dynamic-island-chat-handoff-spec.md.
    */
   fun handoff(threadId: String, turnId: String?, taskId: String?, knownTurnIds: Set<String>? = null): JSONObject {
@@ -685,6 +753,50 @@ class AssistantSession private constructor(private val context: Context, private
     connectLiveTalk()
   }
 
+  /**
+   * Hey Taku: Taku Audio heard the wake word and keeps what followed under [LiveWake.Request.wakeId].
+   * This starts a Live call with the user's Live provider (the engine's selection; none is named
+   * here) in a new conversation, and never opens the chat. Unlocked, the call shows over the current
+   * app ([liveWake]); locked, it is the locked Live call with the locked card. The engine decides
+   * between answering the captured speech and greeting, so no greeting is asked for here.
+   */
+  internal fun wakeLiveTalk(request: LiveWake.Request): LiveTalkSnapshot {
+    val current = live.snapshot
+    val voiceBusy = live.handingOff || gesture.held || voiceStartPending || voice.state.value.listening
+    LiveWake.refusal(current?.open == true, current?.lifecycle, voiceBusy)?.let {
+      throw AssistantException(it, "Voice is already active")
+    }
+    if (!EngineVoiceInput.available(context)) throw AssistantException("VOICE_UNAVAILABLE", "The Taku Audio Engine is not installed")
+    liveLaunchJob?.cancel(); liveLaunchJob = null
+    revokeVoice(cancelCapture = false)
+    flow.update { it.copy(entry = EntryMode.None, island = IslandMode.Hidden) }
+    val sessionId = live.beginWake(request.wakeId) ?: throw AssistantException("VOICE_BUSY", "Live Talk is already active")
+    wakeSessionId = sessionId
+    wakeFolded = null
+    liveWakeFlow.value = sessionId.takeIf { LiveWake.overApp(request.locked, !voiceDeviceUnavailable()) }
+    // No chat host and no video: the island hosts the call from its first connection.
+    live.connect(sessionId)
+    refreshLiveIsland()
+    return live.snapshot ?: throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
+  }
+
+  internal fun canOpenLiveConversation(sessionId: String) = live.canOpenConversation(sessionId)
+
+  internal suspend fun openLiveConversation(sessionId: String) {
+    val id = live.conversationForOpen(sessionId)
+    context.startActivity(Intent().setClassName(context.packageName, CHAT_ACTIVITY)
+      .putExtra("threadId", id).putExtra("openLive", true)
+      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+  }
+
+  /** The wake card of [sessionId] folded (or could not be shown): the overlay goes with it. */
+  internal fun liveWakeFolded(sessionId: String) {
+    if (liveWakeFlow.value != sessionId) return
+    liveWakeFlow.value = null
+    wakeFolded = sessionId
+    refreshLiveIsland()
+  }
+
   fun stopLiveTalk(threadId: String? = null, sessionId: String? = null) {
     requireLiveSession(threadId, sessionId)
     endLiveTalk()
@@ -761,11 +873,19 @@ class AssistantSession private constructor(private val context: Context, private
     val inChat = startedChats.isNotEmpty() && !voiceDeviceUnavailable()
     liveIslandFlow.value = current != null && current.open && !live.handingOff &&
       current.generation > 0L && !inChat
+    // A wake call whose chat opened is an ordinary Live call from then on.
+    if (current == null || !current.open || current.sessionId != wakeSessionId || current.threadId != null && chatVisible(current.threadId)) {
+      wakeSessionId = null; wakeFolded = null; liveWakeFlow.value = null
+    }
+    val running = liveIslandFlow.value && current?.lifecycle in setOf("connecting", "active") && !voiceDeviceUnavailable()
+    val wakeShown = running && current != null && liveWakeFlow.value == current.sessionId
+    liveGlowFoldedFlow.value = current != null && current.sessionId == wakeFolded
+    val overlay = org.agentos.agent.home.ui.assistant.WorkingGlowOverlay.get(context)
     // Spec B 2.6: screen-edge-glow is only for active delegated background tasks outside fullscreen Live.
     val activeDelegatedTask = current != null && current.open &&
       (listOfNotNull(current.task) + current.tasks).any { it.state in setOf("queued", "running", "needs_user") }
-    org.agentos.agent.home.ui.assistant.WorkingGlowOverlay.get(context).request(this,
-      liveIslandFlow.value && activeDelegatedTask && !voiceDeviceUnavailable())
+    overlay.request(this, wakeShown || (running && activeDelegatedTask && !liveGlowFoldedFlow.value))
+    overlay.requestLightField(this, wakeShown, current?.takeIf { it.capturing }?.levels?.lastOrNull() ?: 0f)
   }
 
   /**
@@ -841,7 +961,8 @@ class AssistantSession private constructor(private val context: Context, private
   private fun liveDetached(): Boolean {
     val current = live.snapshot ?: return false
     return current.open && !live.handingOff && current.generation > 0L &&
-      (current.lifecycle in DETACHABLE || current.lifecycle == "connecting" && current.connection.phase == "reconnecting")
+      (current.lifecycle in DETACHABLE || current.lifecycle == "connecting" &&
+        (current.connection.phase == "reconnecting" || current.sessionId == wakeSessionId))
   }
 
   private fun releaseLiveHost() { if (!liveDetached()) endLiveTalk() }
@@ -1685,7 +1806,9 @@ class AssistantSession private constructor(private val context: Context, private
       activityId = if (steerTurn == null && !(keepVoiceEntry && it.entry == EntryMode.Voice)) UUID.randomUUID().toString() else it.activityId,
       island = if (it.voiceContinuous) IslandMode.Hidden else if (it.island == IslandMode.Full) IslandMode.Full else IslandMode.Expanded,
       task = if (menu == null && steerTurn == null) null else it.task,
-      turn = if (menu == null && steerTurn == null) null else it.turn) }
+      turn = if (menu == null && steerTurn == null) null else it.turn,
+      // A Home request is the user moving on: a handed-off reply no longer opens, nor claims the island.
+      handoff = null) }
     scope.launch {
       var target = current
       try {
@@ -2200,13 +2323,22 @@ class AssistantSession private constructor(private val context: Context, private
         try {
           val read = gateway.call("readSession", JSONObject().put("threadId", threadId).put("statusOnly", true))
           val task = read.optJSONObject("task")
-          val taskState = task?.optString("state")?.ifEmpty { null }
+          // ask_user can leave the broker task running. Use the same thread-scoped requests
+          // as the full chat; unrelated runtime requests must not change this capsule.
+          val requests = read.optJSONObject("native")?.optJSONArray("requests")
+          val waiting = requests != null && (0 until requests.length()).any { i ->
+            val question = requests.optJSONObject(i)
+            !question?.optString("key").isNullOrBlank() &&
+              question?.optJSONObject("params")?.optString("threadId") == threadId
+          }
+          val taskState = if (waiting) "needs_user" else task?.optString("state")?.ifEmpty { null }
           val taskId = task?.optString("id")?.ifEmpty { null }
           withContext(Dispatchers.Main.immediate) {
             if (editor !== current) return@withContext
             val before = flow.value
             if (before.sending || before.abandoned) return@withContext
-            flow.update { s -> s.copy(task = taskState ?: s.task, taskId = taskId ?: s.taskId,
+            flow.update { s -> s.copy(task = taskState ?: s.task?.takeUnless { it == "needs_user" && requests != null },
+              taskId = taskId ?: s.taskId,
               pending = if (taskState in setOf("failed", "cancelled") && s.turn?.active != true) null else s.pending) }
             if (taskState == "failed" && before.turn?.active != true && before.error != "TASK_FAILED")
               recoverFailure(current, "TASK_FAILED", before.pending ?: before.turn?.userText, taskId)
@@ -2279,6 +2411,7 @@ class AssistantSession private constructor(private val context: Context, private
       .put("threadId", s.threadId ?: JSONObject.NULL).put("activityId", s.activityId ?: JSONObject.NULL)
       .put("buildingApp", s.buildingApp).put("appBuildTurnId", s.appBuildTurnId ?: JSONObject.NULL)
       .put("handoff", s.handoff != null).put("handoffTurnId", s.handoff?.turnId ?: JSONObject.NULL)
+      .put("handoffReminder", s.handoff?.reminder?.packageName ?: JSONObject.NULL)
       .put("revealPending", s.revealPending)
       .put("working", s.working).put("needsUser", s.needsUser).put("online", s.online)
       .put("pending", s.pending ?: JSONObject.NULL).put("task", s.task ?: JSONObject.NULL).put("error", s.error ?: JSONObject.NULL)

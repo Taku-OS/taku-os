@@ -2,7 +2,7 @@ import type {Language} from './index';
 import type {PermissionErrorCode, PermissionMode, PermissionScope, RelativeTime} from '../model/appPermissions';
 
 const en = {
-  title: 'App permissions', back: 'Back', close: 'Close', cancel: 'Cancel', retry: 'Try again',
+  title: 'App access', back: 'Back', close: 'Close', cancel: 'Cancel', retry: 'Try again',
   entrySubtitle: 'Third-party access to memory, Taku modules and Root', entryAllowed: '{n} allowed', entryRootForAll: 'Root for all apps',
   loading: 'Reading permissions…', updating: 'Updating…',
   readFailed: 'Couldn’t read app permissions', refreshFailed: 'Couldn’t refresh. Showing the last read.', updateFailed: 'Couldn’t update',
@@ -11,9 +11,9 @@ const en = {
   errorNotFound: 'This app is no longer installed.', errorConflict: 'Permissions changed elsewhere. Showing the latest.', errorGeneric: 'Check the system service and try again.',
   modeSection: 'Access mode', recommended: 'Recommended',
   'mode.deny': 'Block third-party apps', 'mode.deny.body': 'Only Taku system apps, the main Agent and ADB have access.',
-  'mode.manual': 'Ask & manage manually', 'mode.manual.body': 'You allow each app yourself. Agent can’t grant access for you.',
+  'mode.manual': 'Manual approval', 'mode.manual.body': 'You allow each app yourself. Agent can’t grant access for you.',
   'mode.auto': 'Agent auto-review', 'mode.auto.body': 'Agent grants memory read and Taku modules to safe apps. Memory changes, AI actions and Root still need you.',
-  'mode.yolo': 'Open access (YOLO)', 'mode.yolo.body': 'All installed apps share memory, Taku modules and AI actions automatically.',
+  'mode.yolo': 'Open access', 'mode.yolo.body': 'All installed apps share memory, Taku modules and AI actions automatically.',
   rootForAll: 'Allow Root execution for all apps', rootForAllOff: 'Root still needs approval for each app.', rootForAllOn: 'Every app has full control of this device.',
   recentSection: 'Recent requests', blocked: 'Blocked', allowed: 'Allowed', agentBlocked: 'Blocked by Agent', agentAllowed: 'Allowed by Agent', notInstalled: 'Not installed',
   appsSection: 'Third-party apps', search: 'Search apps or package names', clearSearch: 'Clear search',
@@ -42,7 +42,7 @@ const en = {
 export type PermissionTextKey = keyof typeof en;
 
 const zh: Record<PermissionTextKey, string> = {
-  title: '应用权限', back: '返回', close: '关闭', cancel: '取消', retry: '重试',
+  title: '应用访问权限', back: '返回', close: '关闭', cancel: '取消', retry: '重试',
   entrySubtitle: '管理第三方应用对记忆、Taku 模块与 Root 的访问', entryAllowed: '{n} 个应用已允许', entryRootForAll: '所有应用可用 Root',
   loading: '正在读取权限…', updating: '正在更新…',
   readFailed: '无法读取应用权限', refreshFailed: '刷新失败，当前显示上次读取的状态。', updateFailed: '未能更新',
@@ -53,7 +53,7 @@ const zh: Record<PermissionTextKey, string> = {
   'mode.deny': '禁止第三方应用', 'mode.deny.body': '仅 Taku 系统应用、主 Agent 与 ADB 可以访问。',
   'mode.manual': '手动授权', 'mode.manual.body': '每个第三方应用都需你逐项允许，Agent 无权代为授权。',
   'mode.auto': 'Agent 自动评估', 'mode.auto.body': 'Agent 为安全应用授予记忆读取与 Taku 模块，修改记忆、AI 操作与 Root 仍需你批准。',
-  'mode.yolo': '完全开放（YOLO）', 'mode.yolo.body': '所有已安装应用自动共享记忆、Taku 模块与 AI 操作。',
+  'mode.yolo': '完全开放', 'mode.yolo.body': '所有已安装应用自动共享记忆、Taku 模块与 AI 操作。',
   rootForAll: '允许所有应用执行 Root 命令', rootForAllOff: 'Root 仍需逐个应用批准。', rootForAllOn: '所有应用都能完全控制这台设备。',
   recentSection: '最近请求', blocked: '已拦截', allowed: '已允许', agentBlocked: 'Agent 已拦截', agentAllowed: 'Agent 已允许', notInstalled: '已卸载',
   appsSection: '第三方应用', search: '搜索应用名称或包名', clearSearch: '清除搜索',

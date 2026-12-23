@@ -11,13 +11,21 @@ type NativeProps = ViewProps & {
 const NativeSecretField: React.ComponentType<NativeProps> | null =
   Platform.OS === 'android' ? requireNativeView<NativeProps>('TakuAgent', 'SecretFieldView') : null;
 
+type SavedKeyProps = ViewProps & {
+  source: string; textColor: string; onConceal: (event: {nativeEvent: {failed: boolean}}) => void;
+};
+
+/** Read-only, scrollable and protected. Only the key descriptor crosses the JS bridge. */
+export const SavedKeyView = Platform.OS === 'android' ? requireNativeView<SavedKeyProps>('TakuAgent', 'SavedKeyView') : null;
+
 export type SecretFieldHandle = {
   /**
    * Sends [action] to the system gateway with this field's text as its secret. The text goes
    * from the native field to the gateway as a file descriptor and never reaches JavaScript.
    * Rejects with `SECRET_EMPTY` when nothing was typed. The field is emptied once accepted.
    */
-  submit<T>(action: Extract<AgentAction, 'accounts/saveKey' | 'accounts/agyCode' | 'manageAssistant' | 'takuAccountLogin'>, params?: Record<string, unknown>): Promise<T>;
+  submit<T>(action: Extract<AgentAction, 'accounts/saveKey' | 'accounts/agyCode' | 'manageAssistant' | 'takuAccountLogin'
+    | 'runtime/account/save' | 'runtime/account/auth' | 'runtime/configure'>, params?: Record<string, unknown>): Promise<T>;
 };
 
 export type SecretFieldProps = ViewProps & {

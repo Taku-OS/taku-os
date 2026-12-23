@@ -172,8 +172,9 @@ def main():
     identity = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
     if not identity or identity[1] != 'org.agentos.audio':
         raise ValueError('Wrong audio package')
-    if "launchable-activity: name='org.agentos.audio.AudioHomeActivity'" not in badging:
-        raise ValueError('Taku Audio must include its launcher-visible AudioHomeActivity')
+    # Settings › Voice in Taku Agent holds Taku Audio's settings (TAKU-581); the app has no launcher entry.
+    if "launchable-activity:" in badging:
+        raise ValueError('Taku Audio must not have a launcher entry; its settings are in Taku Agent')
     xml = subprocess.check_output([str(tools / 'aapt2'), 'dump', 'xmltree', str(apk), '--file', 'AndroidManifest.xml'], text=True)
     if not re.search(r':extractNativeLibs\([^\n]+\)=false', xml):
         raise ValueError('Native extraction must be disabled')
@@ -181,8 +182,8 @@ def main():
     pack = HERE / 'out/model-pack'
     manifest = json.loads((pack / 'manifest.json').read_text())
     models = [entry['path'] for entry in manifest['files']]
-    if len(models) != len(set(models)) or not {'tts/model.onnx', 'asr/tokens.txt', 'asr-zh/tokens.txt'} <= set(models):
-        raise ValueError('ROM requires both recognition languages and TTS')
+    if len(models) != len(set(models)) or not {'tts/model.onnx', 'asr/tokens.txt', 'asr-zh/tokens.txt', 'vad/silero_vad.onnx', 'kws/encoder.onnx', 'kws/decoder.onnx', 'kws/joiner.onnx', 'kws/tokens.txt'} <= set(models):
+        raise ValueError('ROM requires both recognition languages, TTS, VAD and KWS')
     for entry in manifest['files']:
         path = ordinary(pack, entry['path'])
         if sha(path) != entry['sha256'] or path.stat().st_size != entry['size']:

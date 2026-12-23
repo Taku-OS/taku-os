@@ -100,6 +100,17 @@ class DeploymentTest(unittest.TestCase):
                               restore_system=restore_system, no_build=no_build),
                     tool.time.monotonic())
 
+    def test_notebook_version_defaults_to_installed(self):
+        self.component = "notebook"
+        self.package = "org.agentos.notebook"
+        self.candidate = self.root / tool.COMPONENTS[self.component].artifact
+        self.candidate.parent.mkdir(parents=True)
+        self.candidate.write_text("80")
+        with patch.dict(tool.os.environ, {}, clear=True):
+            self.deploy()
+        self.assertEqual(self.build_env["TAKU_NOTEBOOK_VERSION_CODE"], "80")
+        self.assertEqual(self.installed, "80")
+
     def test_push_and_rollback(self):
         self.deploy()
         self.assertEqual(self.installed, "81")

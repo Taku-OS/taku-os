@@ -78,9 +78,11 @@ test('any other refusal is final, and so is BUSY after the last attempt', async 
 });
 
 test('only reads are asked again by themselves; anything that changes or starts something is not', () => {
-  for (const action of ['listThreads', 'readSession', 'resumeThread', 'composer/read', 'composer/receipt', 'getWorkspaces', 'requests/list'])
+  // Everything the chat reads on opening a conversation, the draft and its selection included.
+  for (const action of ['listThreads', 'readSession', 'resumeThread', 'readMainThread', 'markThreadRead', 'composer/read', 'composer/receipt',
+    'composer/options/read', 'getWorkspaces', 'requests/list'])
     assert.equal(isGatewayRead(action), true, action);
-  for (const action of ['answer', 'sendMessage', 'steer', 'composer/submit', 'composer/write', 'createThread', 'interrupt', 'cancelQueued',
+  for (const action of ['answer', 'sendMessage', 'steer', 'composer/submit', 'composer/write', 'setMainThread', 'createThread', 'interrupt', 'cancelQueued',
     'requests/submit', 'panels', 'cardView', 'dispatchMatter', 'pluginManager', 'generateUi', 'openWorkspace'])
     assert.equal(isGatewayRead(action), false, action);
 });

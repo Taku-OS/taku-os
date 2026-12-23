@@ -8,6 +8,9 @@ import org.json.JSONObject;
 
 /** Routing-only tests opt into this double; projection tests compile the production AgentViews. */
 final class AgentViews {
+    static JSONArray delivered;
+    static void memoryToolDelivered(String thread, String turn, JSONArray records) { delivered=records; }
+    static JSONArray citationGroups(String thread, JSONArray requests) { throw new AssertionError("Unexpected check"); }
     interface EventHook { void accept(JSONObject event) throws Exception; }
     static EventHook eventHook;
     static final java.io.File ROOT=new java.io.File(System.getProperty("java.io.tmpdir"),"unused-agent-view");

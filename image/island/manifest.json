@@ -3,7 +3,7 @@
   "repository": "frameworks/base",
   "revision": "7f6de40b6429462d47ba9ba351b99943269c8067",
   "patch": "systemui-probe.patch",
-  "patchSha256": "230441723323f13481c8d0cb1cc043592e65baf8c2e9aafa88adbd08c9e1f205",
+  "patchSha256": "d9ccd1694d7f5ec31a011f1cb5a22b8929da94814eaa0b66799e9c547ff2c2fd",
   "files": [
     {
       "path": "packages/SystemUI/AndroidManifest.xml",
@@ -117,13 +117,19 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandLiveCallCard.kt",
       "beforeSha256": null,
-      "afterSha256": "6718f2595f65f62813ddc50977068ca4bbd0bef79c2096340fa9af0b1566ec78",
+      "afterSha256": "fe49c0327e6c9fb4b30ed29eef5ce1e23b5ab952483e2ce5d91ebdba4b99b283",
       "source": "system/island/src/com/android/systemui/taku/island/IslandLiveCallCard.kt"
+    },
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandLiveWaveform.java",
+      "beforeSha256": null,
+      "afterSha256": "6cbfd1da307c11b9b3d6aed9cf2a398f5f164be70f3dc6de90103a2924e2aff6",
+      "source": "system/island/src/com/android/systemui/taku/island/IslandLiveWaveform.java"
     },
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandLockScreenCard.kt",
       "beforeSha256": null,
-      "afterSha256": "7cfb9b04ff46181bafc1216180789aa9d0d79b89e3ac663ff2d983198ff7213d",
+      "afterSha256": "fb3fa42eed5c9cce602a06c29197d343cf81610bec4f82839f1e307436fd7a12",
       "source": "system/island/src/com/android/systemui/taku/island/IslandLockScreenCard.kt"
     },
     {
@@ -243,7 +249,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandStyle.kt",
       "beforeSha256": null,
-      "afterSha256": "2ab0b628f96d30780f20c525172ae7cfa803220ca5c9446727cd59183a241bdd",
+      "afterSha256": "62001804ac682eb4c3f69dd263b5fe0844a386726fa79272e04e3f39a7d35679",
       "source": "system/island/src/com/android/systemui/taku/island/IslandStyle.kt"
     },
     {
@@ -255,7 +261,7 @@
     {
       "path": "packages/SystemUI/src/com/android/systemui/taku/island/IslandSystemSources.kt",
       "beforeSha256": null,
-      "afterSha256": "1fc2436f3046761178f0feaabdce52eb73423b455e284919c50fef2db0cd154e",
+      "afterSha256": "a5cc2288dae81bba94155cc5601196e505a04261ce1e665e816cf6addda19211",
       "source": "system/island/src/com/android/systemui/taku/island/IslandSystemSources.kt"
     },
     {

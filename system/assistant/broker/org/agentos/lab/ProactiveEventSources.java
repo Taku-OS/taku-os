@@ -167,7 +167,15 @@ final class ProactiveEventSources {
             default: event = subagent(in); break;
         }
         if (event.skip != null) return skipped(event.skip);
-        return bus.publish(ProactiveEventBus.Producer.firstParty(producer, event.origin), source, event.matchKey, event.dedupeKey, event.payload);
+        JSONObject receipt = bus.publish(ProactiveEventBus.Producer.firstParty(producer, event.origin),
+                source, event.matchKey, event.dedupeKey, event.payload);
+        // A local comparison consumes the accepted notification without creating a conversation
+        // binding. Return the normalized version even if the bus had no durable subscribers.
+        if (NOTIFICATION.equals(source) && in.optBoolean("compareSchedule") && !in.optString("key").isBlank()
+                && !event.payload.optBoolean("textTruncated")) {
+            receipt.put("notificationVersion", event.dedupeKey);
+        }
+        return receipt;
     }
 
     /** What one source makes of its fields. {@code origin} is a conversation the event must never wake. */

@@ -1,0 +1,12 @@
+{
+  "$description": "Font faces bundled by the design system: one file per family and weight in res/font/ (an Android resource directory that React Native and CSS bundles also read). `android` is the font resource name; `reactNative` the family each React Native bundle registers (useTakuFonts, expo-font). Licenses are in licenses/.",
+  "faces": [
+    {"family": "Hanken Grotesk", "weight": 400, "file": "res/font/hanken_grotesk_regular.ttf", "android": "hanken_grotesk_regular", "reactNative": "TakuBody", "license": "licenses/HankenGrotesk-OFL.txt"},
+    {"family": "Hanken Grotesk", "weight": 500, "file": "res/font/hanken_grotesk_medium.ttf", "android": "hanken_grotesk_medium", "reactNative": "TakuBodyMedium", "license": "licenses/HankenGrotesk-OFL.txt"},
+    {"family": "Hanken Grotesk", "weight": 600, "file": "res/font/hanken_grotesk_semibold.ttf", "android": "hanken_grotesk_semibold", "reactNative": "TakuBodySemiBold", "license": "licenses/HankenGrotesk-OFL.txt"},
+    {"family": "Space Grotesk", "weight": 400, "file": "res/font/space_grotesk_regular.ttf", "android": "space_grotesk_regular", "reactNative": "TakuDisplay", "license": "licenses/SpaceGrotesk-OFL.txt"},
+    {"family": "Noto Sans SC", "weight": 400, "file": "res/font/noto_sans_sc_regular.ttf", "android": "noto_sans_sc_regular", "reactNative": "TakuChinese", "license": "licenses/NotoSansSC-OFL.txt"},
+    {"family": "Noto Sans SC", "weight": 500, "file": "res/font/noto_sans_sc_medium.ttf", "android": "noto_sans_sc_medium", "reactNative": "TakuChineseMedium", "license": "licenses/NotoSansSC-OFL.txt"},
+    {"family": "JetBrains Mono", "weight": 400, "file": "res/font/jetbrains_mono_regular.ttf", "android": "jetbrains_mono_regular", "reactNative": "TakuCode", "license": "licenses/JetBrainsMono-OFL.txt"}
+  ]
+}

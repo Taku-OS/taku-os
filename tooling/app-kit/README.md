@@ -2,6 +2,14 @@
 
 Start with an available Web or Mini-App shell for menus, forms and other small utilities. Updating the content can take seconds and avoids recompiling an APK. Choose on-device Java when the request needs Android components, platform APIs or a separately installed native package.
 
+## Local Web apps in Chat
+
+For interactive HTML/CSS/JS projects, first run `/system_ext/bin/taku-web check`.
+The [local preview host](../../system/web-preview/README.md) supplies versioned source,
+offline ES modules, touch tests, screenshots and a verified Chat launch path. It uses
+the current Agent and requires neither this kit's toolchain nor its API service.
+See the [on-device workflow](../../system/assistant/assets/skills/taku-app-development/references/web.md).
+
 ## React / WebView path
 
 This is the sole source for JSX/API seeds, on-device generation/build/packaging scripts, app API service, native APK shell, and web-preview Activity. Models freely write `App.jsx` and `api.mjs`; interfaces do not constrain apps to business configuration.
@@ -40,7 +48,7 @@ sh "$kit/install-toolchain.sh" --verify
 sh "$kit/install-toolchain.sh" --install --archive /data/local/tmp/toolchain.tar.gz
 ```
 
-The read-only installer checks (`--check` and `--verify`) verify compiler integrity. Both take a shared lock and return 69 for a missing or invalid installation. Installation takes an exclusive lock, removes abandoned slots and staging files, and skips transfer when the active slot verifies. Before reading an archive or contacting the release server, it copies the ROM's Toybox binary into staging and runs its `true` command there. Local files must be regular files of the pinned size. The installer reads at most one extra byte from a file or stdin to detect oversized input. It verifies the archive hash, paths, member types and extracted inventory, runs the staged `aapt2 version`, then atomically publishes the slot.
+The read-only installer checks (`--check` and `--verify`) verify compiler integrity. Both take a shared lock and return 69 for a missing or invalid installation. Installation takes an exclusive lock, removes abandoned slots and staging files, and skips transfer when the active slot verifies. Before reading an archive or contacting the release server, it runs `aapt2 version` from `/system_ext/bin/taku-app-kit`, the copy the builders execute. Local files must be regular files of the pinned size. The installer reads at most one extra byte from a file or stdin to detect oversized input. It verifies the archive hash, paths, member types and extracted inventory, then atomically publishes the slot. The slot's native copies are only hashed, never executed.
 
 To prewarm a development device, select a serial whose adb shell can write the install directory. Supply a local archive for offline use, or omit it to use the pinned release.
 
@@ -95,6 +103,8 @@ at APK session validation for the dedicated installer UID.
 The approval window hides non-system overlays. Actions require a new, unobscured touch
 starting at least 500 ms after the buttons appear. Accessibility clicks cannot confirm.
 The Agent CLI supplies `CODEX_THREAD_ID` at `begin`. Missing owner IDs default to `legacy`.
+A caller may also name the `package` it means at `begin`; the installer then rejects an APK that
+declares any other package before signing or asking for approval.
 Updates require a strictly increasing versionCode and show the existing label, versions and
 installation time. A different or unknown owner requires an explicit replacement confirmation.
 The owner is caller-supplied provenance. Same-UID system input injection requires separate

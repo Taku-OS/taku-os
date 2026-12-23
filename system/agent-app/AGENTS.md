@@ -47,7 +47,8 @@ state, approvals and workspace ownership remain in the existing native runtime.
 Never replace a failed connection with demo conversation data. Chat and task views
 must project the same thread; hiding the interface must not stop its task.
 
-Use the imported `../assistant/design-system` tokens and interaction contract.
+Use the shared design system (`@taku/design-system`, `../design-system`) for tokens, fonts, icons and
+base components, and the `../assistant/design-system` interaction contract.
 Device acceptance is scoped to the assigned emulator. Pixel and full-ROM results
 must be verified independently. Keep generated Android changes in config plugins.
 

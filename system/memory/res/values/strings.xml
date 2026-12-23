@@ -50,7 +50,7 @@
  <string name="no_edits">This memory has no edits. Classification never changes the original text. Up to five previous versions are retained.</string>
  <string name="done">Done</string>
  <string name="delete_title">Delete this memory?</string>
- <string name="delete_help">This removes the text, edit history, and search results, and takes out what the board and user card drew from it; they are reorganized shortly. The same page will not be captured again for 30 days.</string>
+ <string name="delete_help">Remove the text, edits and derived entries. Matching automatic copies stay in local management only. Automatic capture of the same content pauses for 30 days.</string>
  <string name="delete">Delete</string>
  <string name="deleted">Memory deleted</string>
  <string name="edit_help">Edits update only this memory and retain the previous version.</string>
@@ -95,7 +95,7 @@
  <string name="a11y_enable">Disconnected · Enable in Android settings</string>
  <string name="analysis_section">Analysis &amp; assistance</string>
  <string name="model_analysis">Model analysis</string>
- <string name="analysis_summary">Uses the system text model through Taku AI, or a selected Jev model. Pause independently of capture; resume to analyze queued memories in batches.</string>
+ <string name="analysis_summary">Uses the Memory model in Settings › Agent › Feature models, or a selected Jev model. Pause independently of capture; resume to analyze queued memories in batches.</string>
  <string name="analysis_model">Analysis model</string>
  <string name="model_not_selected">Not selected · Analysis must be enabled separately</string>
  <string name="agent_access">Access automatic records</string>
@@ -292,17 +292,17 @@
  <string name="error_vector_model_copy">Could not set up the vector model file</string>
  <string name="organize_model">Organizing model</string>
  <string name="organize_model_recommended">Recommended: a stronger model for the graph and card, a faster one for the board</string>
- <string name="organize_model_system">Follow the Taku AI memory scene route</string>
+ <string name="organize_model_system">Same as Settings › Agent › Feature models (Memory)</string>
  <string name="organize_model_recommended_detail">Recommended (%1$s / %2$s)</string>
- <string name="organize_model_system_detail">Follow Taku AI (%1$s)</string>
- <string name="organize_model_system_unavailable">Follow Taku AI (%1$s · needs a Magpie connection)</string>
- <string name="organize_model_system_needs_magpie">Needs a Magpie connection and a memory route group in Taku AI</string>
+ <string name="organize_model_system_detail">Same as Feature models (%1$s)</string>
+ <string name="organize_model_system_unavailable">Same as Feature models (%1$s · needs a Magpie connection)</string>
+ <string name="organize_model_system_needs_magpie">Needs a Magpie connection and a Memory model group in Settings › Agent › Feature models</string>
  <string name="last_organize">Last run: %1$s · %2$s · %3$s</string>
  <string name="token_count">about %1$sk tokens</string>
  <integer name="token_unit">1000</integer>
  <string name="nudges">Speak up first (experimental)</string>
- <string name="nudges_summary">A bedtime brief after nightly organizing, and a short note when a new notification touches something remembered. Uses your model account through Taku AI.</string>
- <string name="nudges_consent">Taku Memory will send your user card at night, and a new notification with the few remembered lines it touches, to the organizing model through Taku AI, then show a notification when there is something worth saying. At most 8 message notes a day. You can turn this off at any time.</string>
+ <string name="nudges_summary">A bedtime brief after nightly organizing, and a short note when a new notification touches something remembered. Uses the model set in Settings › Agent › Feature models.</string>
+ <string name="nudges_consent">Taku Memory will send your user card at night, and a new notification with the few remembered lines it touches, to the organizing model set in Settings › Agent › Feature models, then show a notification when there is something worth saying. At most 8 message notes a day. You can turn this off at any time.</string>
  <string name="nudges_recent">Reminders Taku brought up</string>
  <string name="nudge_kind_evening">Bedtime brief</string>
  <string name="nudge_kind_message">About a new message</string>
@@ -360,7 +360,7 @@
  <string name="explicit_private">Private to this device</string>
  <string name="explicit_edit">Edit</string>
  <string name="explicit_forget">Forget</string>
- <string name="explicit_forget_help">Remove this memory and stop future use. The original chat is kept separately.</string>
+ <string name="explicit_forget_help">Forget this entry and stop using matching automatic copies. The original chat is kept separately. Automatic capture of the same content pauses for 30 days.</string>
  <string name="explicit_allow">Allow use</string>
  <string name="explicit_stop">Stop use</string>
  <string name="explicit_stop_help">Keep this entry only on this device. Answers already sent remain in chat.</string>
@@ -372,4 +372,10 @@
  <string name="explicit_more">Show more</string>
  <string name="explicit_shared_settings">Some saved memories can be used</string>
  <string name="explicit_settings_help">Manage the entries allowed independently of general access.</string>
+ <string name="plan_time">My plan · %1$s – %2$s (%3$s) · Taku only</string>
+ <string name="invitation_title">Compare invitations</string>
+ <string name="invitation_off">Off · Choose one app</string>
+ <string name="invitation_active">Compare with shared plans</string>
+ <string name="invitation_consent">Allow Taku to send new notification text from this app to your selected AI to check for invitations that overlap your shared plans? This uses model quota. Comparison does not turn on capture, save notification text, change your calendar or send replies.</string>
+ <string name="plan_edit_hint">Editing the text clears the confirmed time. To reschedule, confirm the new time in chat.</string>
 </resources>

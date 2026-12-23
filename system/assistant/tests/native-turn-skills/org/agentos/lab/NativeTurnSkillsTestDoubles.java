@@ -90,10 +90,14 @@ final class NativeBridge {
         call.result.complete(response.getJSONObject("result"));
         return true;
     }
+    static List<GeneratedFiles.Submitted> pictures(JSONArray input) { return List.of(); }
+    static void imagesSubmitted(String thread, String turn, List<GeneratedFiles.Submitted> pictures) {}
+    static void attachmentsSubmitted(String thread, List<ComposerInput.Attachment> attachments) {}
     static void event(JSONObject event) {}
     static void request(CodexAppServer server, JSONObject request) { throw new AssertionError("Unexpected server request"); }
     static void cancellation(String thread, JSONObject cleanup) {}
     static void setPhonePermission(String thread, String permission) { phonePermissions.put(thread, permission); }
+    static void setPhonePermission(String thread, String permission, boolean chosen) { phonePermissions.put(thread, permission); }
     static void stopPhoneTurn(String thread, String turn) {}
     static JSONObject state(String thread) { return state.get(thread); }
     static JSONArray toolDefinitions() { return new JSONArray(); }
@@ -130,9 +134,15 @@ final class HarnessEnvironment {
     }
 }
 final class MemoryBridge {
-    static JSONObject provider(String method, JSONObject params) { return new JSONObject(); }
+    static JSONObject context;
+    static String prompt;
+    static JSONObject provider(String method, JSONObject params) {
+        if (!method.equals("context")) throw new AssertionError(method);
+        prompt = params.optString("text");
+        return context;
+    }
 }
-final class TakuChatMemory { static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
+final class TakuChatMemory { static String typed(JSONArray input) {return input==null?null:input.optJSONObject(0).optString("text");}  static boolean userWords(JSONObject request) { return request.optBoolean("userWords"); } static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryGen {
     static final Set<String> threads = new HashSet<>();
     static boolean owns(String thread) { return threads.contains(thread); }
@@ -149,6 +159,7 @@ final class AgentViews {
     static final File ROOT = new File("unused-view-fixture");
     static final Map<String, JSONObject> threads = new HashMap<>();
     static void prepareReply(String thread, JSONObject contract, boolean enabled) {}
+    static void prepareReply(String thread, JSONObject contract, boolean enabled, JSONArray provided) {}
     static void interruptReply(String thread, String turn) {}
     static void event(JSONObject event) {}
     static void runtimeClosed() {}

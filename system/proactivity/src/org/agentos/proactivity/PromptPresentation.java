@@ -7,6 +7,11 @@ import org.agentos.surfaces.SurfaceSpec;
 /** Maps an approved declaration to the existing renderer without granting execution capability. */
 final class PromptPresentation {
     private PromptPresentation() {}
+    // Match both the Binder-derived package and the approved LIVE declaration.
+    static boolean liveChoice(String pkg, ObserverSpec spec) {
+        return "org.agentos.shopping".equals(pkg) && "org.agentos.shopping.tiktok".equals(spec.id())
+            && "org.agentos.shopping.garment_ready".equals(spec.eventType()) && spec.prompt()!=null;
+    }
     static String type(ObserverSpec spec){return spec.prompt()==null?"hint":"choice";}
     static boolean accepts(ObserverSpec spec,String actionId) {
         return "accept".equals(actionId) || (spec.prompt()!=null && "cancel".equals(actionId));

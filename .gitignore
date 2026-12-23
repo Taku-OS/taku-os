@@ -56,3 +56,4 @@ evidence/**/*.jsonl
 /screenshots/
 
 /system/localapp-installer/prebuilt/
+/system/web-preview/assets/three.*.min.js

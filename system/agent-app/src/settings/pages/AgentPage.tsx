@@ -1,0 +1,107 @@
+import React, {useState} from 'react';
+import {ListGroup, ListRow, SkeletonRow} from '../../design-system';
+import {hasSettingsText} from '../../i18n/settings';
+import {readCardImageFetch, saveCardImageFetch} from '../../native/cardImageFetch';
+import {NotedGroup, Page, SelectSheet, useOperation, useSettings, type SelectOption} from '../kit';
+import {useGatewayRead} from '../hooks';
+import {CODEX, bindingView, boundGroup, compatible, featureScenes, groupName, membersLine, runtimeEntry, runtimeName, sceneName, type RuntimeList} from '../model';
+import {useAssistantModel} from './ModelPage';
+
+type Receipt = {undo?: Record<string, unknown>};
+type Sheet = {kind: 'runtime'} | {kind: 'scene'; scene: string} | null;
+
+/**
+ * Agent: the runtime (harness) that runs the assistant and the model it uses (chosen on the Model
+ * page), the model group each feature uses, and which Taku features may use AI. Group editing and
+ * routing are in Developer.
+ */
+export function AgentPage() {
+  const {t, call, push, toast, system, refreshSystem, preview} = useSettings();
+  // Photos in cards (`taku_card_image_fetch`): whether Interactive cards may fetch a public photo from its page.
+  const [cardPhotos, setCardPhotos] = useState(() => preview || readCardImageFetch());
+  const {busy, run} = useOperation();
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const runtimes = useGatewayRead<RuntimeList>('runtime/list', {}, {intervalMs: 1500,
+    follow: list => sheet?.kind === 'runtime' && list.runtimes.some(r => runtimeEntry(r, r.id === list.active, t).poll)});
+  const model = useAssistantModel(runtimes);
+  if (!system || !model) return null;
+
+  const active = runtimes.value?.runtimes.find(runtime => runtime.id === runtimes.value?.active);
+  const activeId = runtimes.value?.active ?? CODEX;
+
+  const withUndo = async (action: 'bindSystemAi' | 'manageSystemAi', params: Record<string, unknown>) => {
+    const result = await call<Receipt>(action, params);
+    refreshSystem();
+    const receipt = result.undo;
+    toast(t('updated'), 'success', receipt ? {label: t('undo'), onPress: () => void run(async () => {
+      await call('restoreSystemAi', {undo: receipt});
+      refreshSystem();
+      toast(t('undone'));
+    })} : undefined);
+  };
+  const changed = () => { model.refresh(); refreshSystem(); toast(t('updated')); };
+
+  const runtimeOptions: SelectOption[] = (runtimes.value?.runtimes ?? []).map(runtime => {
+    const selected = runtime.id === activeId;
+    const entry = runtimeEntry(runtime, selected, t);
+    const setup = entry.target !== 'select';
+    return {
+      key: runtime.id, label: runtimeName(runtime), selected, next: setup, note: entry.note,
+      navigation: setup && !selected, download: entry.download,
+      onSelect: () => {
+        if (entry.target !== 'select') {
+          push({name: entry.target, params: {id: runtime.id, from: 'agent'}});
+          return;
+        }
+        void run(async () => { await call('runtime/select', {id: runtime.id}); changed(); });
+      },
+    };
+  });
+
+  const sceneOptions = (scene: string): SelectOption[] => system.groups.filter(group => compatible(scene, group, system.models)).map(group => ({
+    key: group.id, label: groupName(group, t), note: membersLine(group, system.models, t), selected: boundGroup(system, scene)?.id === group.id,
+    onSelect: () => void run(() => withUndo('bindSystemAi', {scene, group: group.id})),
+  }));
+
+  return <Page title={t('agent')}>
+    <NotedGroup note={t('agentSwitchNote')}>
+      {runtimes.value ? <ListRow label={t('agentRuntime')} note={t('agentRuntimeNote')} value={active && runtimeName(active)} disabled={busy}
+        onPress={() => { void runtimes.read(); setSheet({kind: 'runtime'}); }} /> : runtimes.failed
+        ? <ListRow type="action" label={t('retry')} note={t('unavailableTitle')} onPress={() => void runtimes.read()} />
+        : <SkeletonRow note />}
+      <ListRow label={t('agentModel')} value={model.magpieMissing || model.unresolved ? undefined : model.value ?? t('notSet')} disabled={busy}
+        status={model.magpieMissing ? {tone: 'error', label: t('groupUnavailable')} : undefined}
+        onPress={() => push({name: 'model'})} />
+    </NotedGroup>
+    <ListGroup title={t('groupFeatureModels')}>
+      {featureScenes.map(scene => {
+        const view = bindingView(system, scene, t);
+        return <ListRow key={scene} label={sceneName(scene, t) ?? scene} value={view.unavailable ? undefined : view.value}
+          status={view.unavailable ? {tone: 'error', label: view.value} : undefined} disabled={busy}
+          onPress={() => setSheet({kind: 'scene', scene})} />;
+      })}
+    </ListGroup>
+    <ListGroup title={t('groupAiAccess')}>
+      {system.apps.flatMap(app => {
+        const label = hasSettingsText(`app.${app.id}`) ? t(`app.${app.id}` as 'app.ime') : app.name;
+        const note = hasSettingsText(`app.${app.id}.note`) ? t(`app.${app.id}.note` as 'app.ime.note') : t('app.other.note');
+        const row = <ListRow key={app.id} type="toggle" label={label} note={note} selected={app.enabled} disabled={busy}
+          onValueChange={enabled => void run(() => withUndo('manageSystemAi', {operation: 'setApp', app: app.id, enabled}))} />;
+        if (app.id !== 'agent-ui') return [row];
+        // Photos in cards sits under Interactive cards, the only feature it affects. Separate rows, so the group divides them.
+        return [row, <ListRow key="card-photos" type="toggle" label={t('cardPhotos')} note={t('cardPhotosNote')} selected={cardPhotos}
+          onValueChange={value => {
+            const saved = saveCardImageFetch(value);
+            if (saved === null) toast(t('cardPhotosFailed'), 'error'); else setCardPhotos(saved);
+          }} />];
+      })}
+    </ListGroup>
+    <ListGroup>
+      <ListRow label={t('advancedRouting')} onPress={() => push({name: 'routing'})} />
+    </ListGroup>
+    <SelectSheet visible={sheet?.kind === 'runtime'} title={t('agentRuntime')} note={t('agentSwitchNote')} options={runtimeOptions}
+      onClose={() => setSheet(null)} />
+    <SelectSheet visible={sheet?.kind === 'scene'} title={sheet?.kind === 'scene' ? sceneName(sheet.scene, t) ?? sheet.scene : ''}
+      options={sheet?.kind === 'scene' ? sceneOptions(sheet.scene) : []} empty={t('noCompatibleGroups')} onClose={() => setSheet(null)} />
+  </Page>;
+}

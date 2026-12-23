@@ -1,0 +1,125 @@
+import React, {useEffect, useMemo, useState} from 'react';
+import {AppState, View} from 'react-native';
+import {AccountCard, ListGroup, ListRow, space, type StatusTone} from '../../design-system';
+import {useChatAppearance} from '../../chat/chatTheme';
+import {saveChatAppearance} from '../../native/chatAppearance';
+import {createNativeAppPermissionsRepository} from '../../model/appPermissionsRepository';
+import {hasAnyGrant, rootExposure, type AppPermissionsSnapshot} from '../../model/appPermissions';
+import {permissionTextFor} from '../../i18n/permissions';
+import type {SettingsText} from '../../i18n/settings';
+import {failureText, Note, Page, SelectSheet, useOperation, useSettings} from '../kit';
+import {useGatewayRead} from '../hooks';
+import {callSections, initials, runtimeName, type RuntimeList, type TakuAccountSummary} from '../model';
+
+type Receipt = {undo?: Record<string, unknown>};
+
+/** Keep the email visible here even after the account page has loaded a balance. */
+export function accountSummary(account: TakuAccountSummary | undefined, enabled: boolean, t: SettingsText):
+  {name: string; initial: string; status: {tone: StatusTone; label: string}} {
+  const signedIn = account?.authState === 'signed_in' || account?.authState === 'refreshing';
+  const email = account?.email || '';
+  const name = signedIn && email ? email.replace(/@.*/, '') : t('accountName');
+  const initial = signedIn && email ? initials(email) : 'T';
+  if (!enabled) return {name, initial, status: {tone: 'idle', label: t('accountPaused')}};
+  switch (account?.authState) {
+    case 'signed_in':
+    case 'refreshing':
+      return {name, initial, status: {tone: account.transientOffline ? 'idle' : 'active', label: email}};
+    case 'oauth_pending': return {name, initial, status: {tone: 'idle', label: t('accountSigningIn')}};
+    case 'expired': return {name, initial, status: {tone: 'error', label: t('accountExpired')}};
+    case 'locked_boot': return {name, initial, status: {tone: 'idle', label: t('accountLocked')}};
+    default: return {name, initial, status: {tone: 'idle', label: t('accountSignedOut')}};
+  }
+}
+
+/**
+ * Settings home: the account card, then Taku, Intelligence, Access, Activity and Appearance, with
+ * Developer last. Turning Taku off greys the rows that depend on it; their values are kept.
+ */
+export function HomePage() {
+  const {t, call, push, route, toast, system, refreshSystem, language} = useSettings();
+  const {busy, run} = useOperation();
+  const appearance = useChatAppearance();
+  const [themeSheet, setThemeSheet] = useState(false);
+  const [now] = useState(Date.now);
+  const runtimes = useGatewayRead<RuntimeList>('runtime/list');
+  const permissionText = permissionTextFor(language);
+  const [permissions, setPermissions] = useState<AppPermissionsSnapshot | null>(null);
+  const permissionRepository = useMemo(() => createNativeAppPermissionsRepository((action, params) => call(action, params)), [call]);
+
+  useEffect(() => {
+    let active = true;
+    const read = () => {
+      void permissionRepository.read().then(result => { if (active && result.ok) setPermissions(result.value); });
+    };
+    read();
+    const subscription = AppState.addEventListener('change', state => { if (state === 'active') read(); });
+    return () => { active = false; subscription.remove(); };
+  }, [permissionRepository]);
+
+  if (!system) return null;
+  const enabled = system.enabled;
+  const account = accountSummary(system.takuAccount, enabled, t);
+  const activeRuntime = runtimes.value?.runtimes.find(runtime => runtime.id === runtimes.value?.active);
+  const memoryApp = system.apps.find(app => app.id === 'memory');
+  const today = callSections(system.usage, now).today.length;
+
+  const mutate = (action: 'setSystemAi' | 'manageSystemAi', params: Record<string, unknown>) => void run(async () => {
+    const result = await call<Receipt>(action, params);
+    refreshSystem();
+    const receipt = result.undo;
+    if (receipt) toast(t('updated'), 'success', {label: t('undo'), onPress: () => void run(async () => {
+      await call('restoreSystemAi', {undo: receipt});
+      refreshSystem();
+      toast(t('undone'));
+    })});
+  });
+  const openFeature = (feature: 'memory') => void run(async () => {
+    await call('manageSystemAi', {operation: 'openFeature', feature});
+  }, problem => failureText(problem, t));
+
+  const permissionSummary = permissions ? [permissionText.mode(permissions.mode),
+    permissions.apps.some(app => hasAnyGrant(app.effectiveScopes))
+      ? permissionText('entryAllowed', {n: permissions.apps.filter(app => hasAnyGrant(app.effectiveScopes)).length}) : null,
+  ].filter(Boolean).join(' · ') : undefined;
+  const rootForAll = permissions ? rootExposure(permissions) === 'all' : false;
+
+  return <Page title={t('title')}>
+    <AccountCard initial={account.initial} name={account.name} status={account.status} onPress={() => push({name: 'account'})} />
+    <ListGroup title={t('groupTaku')}>
+      <ListRow type="toggle" label={t('enableTaku')} note={enabled ? t('enableTakuNote') : t('enableTakuOffNote')} selected={enabled}
+        disabled={busy} onValueChange={value => mutate('setSystemAi', {enabled: value})} />
+    </ListGroup>
+    <ListGroup title={t('groupIntelligence')}>
+      <ListRow label={t('agent')} value={activeRuntime && runtimeName(activeRuntime)} disabled={!enabled} onPress={() => push({name: 'agent'})} />
+      <ListRow type="external" label={t('memory')} value={memoryApp ? (memoryApp.enabled ? t('on') : t('off')) : undefined}
+        disabled={!enabled} onPress={() => openFeature('memory')} />
+      <ListRow label={t('voice')} disabled={!enabled || !system.audioAvailable} onPress={() => push({name: 'voice'})} />
+      <ListRow label={t('keyboard')} disabled={!enabled} onPress={() => push({name: 'keyboard'})} />
+    </ListGroup>
+    <ListGroup title={t('groupAccess')}>
+      <ListRow label={t('appAccess')} value={rootForAll ? undefined : permissionSummary}
+        status={rootForAll ? {tone: 'error', label: permissionText('entryRootForAll')} : undefined} onPress={() => push({name: 'appAccess'})} />
+      <ListRow type="toggle" label={t('screenshots')} note={t('screenshotsNote')} selected={system.assistScreenshotsEnabled}
+        disabled={busy || !enabled} onValueChange={value => mutate('manageSystemAi', {operation: 'setAssistScreenshots', enabled: value})} />
+      <ListRow label={t('proactivity')} disabled={!enabled} onPress={() => route('/proactive-events')} />
+    </ListGroup>
+    <ListGroup title={t('groupActivity')}>
+      <ListRow label={t('usage')} onPress={() => push({name: 'usage'})} />
+      <ListRow label={t('workspaces')} onPress={() => push({name: 'workspaces'})} />
+      <ListRow label={t('recentCalls')} value={today ? String(today) : undefined} onPress={() => push({name: 'calls'})} />
+    </ListGroup>
+    <ListGroup title={t('groupAppearance')}>
+      <ListRow label={t('theme')} value={appearance === 'dark' ? t('themeDark') : t('themeLight')} onPress={() => setThemeSheet(true)} />
+    </ListGroup>
+    <View style={{gap: space.small}}>
+      <ListGroup><ListRow label={t('developer')} onPress={() => push({name: 'developer'})} /></ListGroup>
+      {!enabled ? <Note>{t('enableTakuOffNote')}</Note> : null}
+    </View>
+    <SelectSheet visible={themeSheet} title={t('theme')} onClose={() => setThemeSheet(false)} options={(['dark', 'light'] as const).map(option => ({
+      key: option, label: option === 'dark' ? t('themeDark') : t('themeLight'), note: option === 'dark' ? t('themeDarkNote') : t('themeLightNote'),
+      selected: appearance === option,
+      onSelect: () => { if (!saveChatAppearance(option)) toast(t('themeFailed'), 'error'); },
+    }))} />
+  </Page>;
+}

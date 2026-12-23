@@ -23,12 +23,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.agentos.ai.AiClient;
+import org.agentos.shopping.LiveFrameFeedback.Recovery;
+import org.agentos.shopping.LiveFrameFeedback.Wait;
 import org.json.*;
 
 /** Normal-UID LIVE observer. Only an explicit Try on click or authenticated command captures a reference. */
 public final class ShoppingObserverService extends AccessibilityService {
     private static volatile ShoppingObserverService instance;
     private static volatile String displayStatus = "Enable Live Try-On Observer in accessibility settings";
+    private static final String CHECKING_SELECTION = "live_frame_checking_selection";
     private static final AtomicBoolean MODEL_CALL_ACTIVE = new AtomicBoolean();
     public static boolean connected() { return instance != null && !instance.destroyed; }
     public static String status() { return displayStatus; }
@@ -82,12 +85,20 @@ public final class ShoppingObserverService extends AccessibilityService {
         }
     }
 
-    static void requestAfterSettings() {
+    static boolean requestAfterSettings() {
         ShoppingObserverService service = instance;
-        if (service == null) return;
-        service.main.postDelayed(() -> {
+        if (service == null || service.destroyed) return false;
+        return service.main.postDelayed(() -> {
             Bundle result = service.executeCommand("tryOn", Bundle.EMPTY);
-            if (!result.getBoolean("ok")) Toast.makeText(service, "Could not start: " + result.getString("code"), Toast.LENGTH_LONG).show();
+            if (result.getBoolean("ok")) return;
+            String code = result.getString("code");
+            // beginExplicit may already have posted a specific failure or synchronously cancelled.
+            if ("start_unavailable".equals(code)) {
+                if (service.failedLiveFrame != null || "progress_unavailable".equals(service.acceptanceStage)
+                        || "accepted".equals(service.acceptanceStage)) return;
+                code = service.acceptanceCode;
+            }
+            Toast.makeText(service, LiveFrameFeedback.startError(code), Toast.LENGTH_LONG).show();
         }, 500);
     }
     static Bundle reply(boolean ok, String code) {
@@ -97,6 +108,9 @@ public final class ShoppingObserverService extends AccessibilityService {
         if (destroyed) return reply(false, "service_not_connected");
         if ("status".equals(method)) {
             Bundle result = reply(true, "ok");
+            ReminderConnection peer=reminders!=null ? reminders : acceptedReminder;
+            result.putString("reminderState",peer==null ? "not_connected" : peer.stateCode);
+            result.putString("progressNotifications",progressNotifications());
             result.putString("phase", phase); result.putString("recognitionStage", liveAnalysisStage);
             result.putString("recognitionCode", liveAnalysisCode);
             result.putString("acceptanceStage", acceptanceStage); result.putString("acceptanceCode", acceptanceCode);
@@ -200,6 +214,8 @@ public final class ShoppingObserverService extends AccessibilityService {
     private CapturedOutfit capturedOutfit;
     private LiveOutfitPicker outfitPicker;
     private String lastLiveFrameFailure = "";
+    private Recovery recovery = Recovery.RETRY;
+    private boolean confirmWhenReady;
     private String eventId = "", activityName = "", phase = "starting", hostStatus = "";
     private String lastVerifiedLiveActivity = "";
     private int activityWindowId = -1, lastVerifiedLiveWindowId = -1;
@@ -317,6 +333,14 @@ public final class ShoppingObserverService extends AccessibilityService {
         PowerManager power=getSystemService(PowerManager.class);KeyguardManager keyguard=getSystemService(KeyguardManager.class);
         return power!=null&&power.isInteractive()&&keyguard!=null&&!keyguard.isDeviceLocked()&&!keyguard.isKeyguardLocked();
     }
+    private String progressNotifications() { return progressNotifications(this); }
+    static String progressNotifications(Context context) {
+        android.app.NotificationManager manager=context.getSystemService(android.app.NotificationManager.class);
+        if(manager==null || !manager.areNotificationsEnabled())return "notifications_disabled";
+        android.app.NotificationChannel channel=manager.getNotificationChannel(LiveFrameProgress.CHANNEL);
+        return channel!=null && channel.getImportance()==android.app.NotificationManager.IMPORTANCE_NONE
+            ? "channel_disabled" : "ready";
+    }
     private void refresh(boolean force) {
         refresh(force,false);
     }
@@ -373,7 +397,10 @@ public final class ShoppingObserverService extends AccessibilityService {
             if (reminders == null || !reminders.allowed) { phase = "needs_permission"; displayStatus = hostStatus.isEmpty() ? "Allow system reminders first" : hostStatus; return; }
             if (offer != null && !policy.isCurrent(offer, now())) { policy.dismiss(offer, now()); withdraw(); }
             if (offer != null || captureBusy || decisionBusy) return;
-            phase = "watching"; displayStatus = page.hostName() + (page.hasProduct() ? " · Viewing a product" : " · No product card yet");
+            if(reminders.notificationProgress && !"ready".equals(progressNotifications())){
+                phase="needs_progress_notifications";displayStatus="Enable Live Try-On notifications first";return;
+            }
+            phase = "watching"; displayStatus = page.hostName() + (page.hasProduct() ? " · Viewing a product" : " · No readable product title");
             if (ObservationHistory.suppressed(this)) return;
             if (!page.hasProduct() && ObservationHistory.visionCoolingDown(this)) return;
             if (page.hasProduct()) {
@@ -608,7 +635,9 @@ public final class ShoppingObserverService extends AccessibilityService {
         };
     }
     private void ensureHost() {
-        if (reminders != null && (reminders.connected || now() - lastConnect < 5000)) return;
+        // Permission results can arrive after approval. Re-register a blocked connection
+        // at the normal reconnect interval, without polling a healthy or pending observer.
+        if (reminders != null && ((reminders.connected && !reminders.displayBlocked()) || now() - lastConnect < 5000)) return;
         withdraw(); lastConnect = now();
         final long connectionLife = lifecycle;
         reminders = new ReminderConnection(this, true, new ReminderConnection.Listener() {
@@ -741,11 +770,15 @@ public final class ShoppingObserverService extends AccessibilityService {
     private void showConfirmation(ObservationPolicy.Candidate candidate) {
         if (candidate == null || !refreshCurrent(candidate)) { withdraw(); return; }
         if (confirmation != null) confirmation.close();
-        confirmation = new LiveFrameProgress(this, null, this::cancelConfirmation);
-        confirmation.showConfirmation(() -> {
-            if (confirmation != null) { confirmation.close(); confirmation = null; }
+        LiveFrameProgress prompt = new LiveFrameProgress(this, null, this::cancelConfirmation);
+        confirmation = prompt;
+        prompt.showConfirmation(() -> {
+            if (confirmation != prompt) return;
+            prompt.close(); confirmation = null;
             beginExplicit(candidate, false);
         });
+        // A failed post invokes cancelConfirmation synchronously.
+        if (confirmation != prompt) return;
         phase = "awaiting_try_on_confirmation";
         displayStatus = "Choose Try on to capture the current LIVE outfit. Camera video uses billed cloud AI for up to 60 seconds.";
     }
@@ -770,6 +803,15 @@ public final class ShoppingObserverService extends AccessibilityService {
         if(MODEL_CALL_ACTIVE.get())return rejectAcceptance("begin_rejected","model_busy");
         if(!Preferences.enabled(this))return rejectAcceptance("begin_rejected","disabled");
         if(!unlocked())return rejectAcceptance("begin_rejected","screen_locked");
+        if(presentation==null){
+            String status=progressNotifications();
+            if(!"ready".equals(status)){
+                // Manual starts and retries have no automatic rejection callback.
+                policy.dismiss(candidate, now());
+                Toast.makeText(this,"Enable Live Try-On notifications first",Toast.LENGTH_SHORT).show();
+                return rejectAcceptance("progress_unavailable",status);
+            }
+        }
         if(!refreshCurrent(candidate))return rejectAcceptance("strict_read_rejected",
             "live_room".equals(lastRefreshReason) ? "candidate_stale" : lastRefreshReason);
         int revision = (int)(candidate.generation() & 0x7fffffff);
@@ -800,7 +842,10 @@ public final class ShoppingObserverService extends AccessibilityService {
         lastLiveWindows = failureLiveWindows = "{}"; failureProgressWindowId = -1;
         liveAnalysisStartedAt = now(); liveAiElapsedMs = -1; liveAnswerChars = -1; liveFrameWidth = liveFrameHeight = 0;
         phase = "live_frame_waiting"; displayStatus = "Finding the outfit…";
-        if (!LiveTryOnHandoff.directAvailable(this)) { failLiveFrame(session, "Update Live Try-On, then tap Try on again."); return false; }
+        if (!LiveTryOnHandoff.directAvailable(this)) {
+            failLiveFrame(session, "source_unavailable", "Install or update Live Try-On, then return to the LIVE.", Recovery.CLOSE);
+            return false;
+        }
         main.postDelayed(() -> {
             if (liveFrame == session) {
                 String code = session.stage() == LiveFrameCapturePolicy.Stage.WAITING_SELECTION
@@ -812,6 +857,10 @@ public final class ShoppingObserverService extends AccessibilityService {
             if (session.claimRetainedSelection(capturedOutfit.x, capturedOutfit.y, now())) startLiveAnalysis(session, true);
             else failLiveFrame(session, "recognition_timeout", liveFrameFailureText("recognition_timeout"));
         } else {
+            // Sampling takes multiple frames. Give the user a way to stop before model work starts.
+            if (!ensureLiveProgress(session)) return false;
+            liveProgress.showSampling();
+            if (liveFrame != session) return false;
             // Let the host's reminder depart; sample only after this explicit action, never on LIVE entry.
             main.postDelayed(() -> captureLiveFrame(session), 250);
         }
@@ -915,16 +964,13 @@ public final class ShoppingObserverService extends AccessibilityService {
             failLiveFrame(session, "source_changed", liveFrameFailureText("source_changed")); return;
         }
         if (!selected && !session.claimAnalysis(now())) { failLiveFrame(session, "recognition_timeout", liveFrameFailureText("recognition_timeout")); return; }
-        if (liveProgress == null) {
-            LiveFrameProgress progress = new LiveFrameProgress(this, livePresentationSession, () -> cancelLiveFrame(session));
-            progress.show();
-            // A publication failure can synchronously cancel the attempt from show().
-            if (liveFrame != session || !session.isActive(now())) { progress.close(); return; }
-            liveProgress = progress;
-        } else liveProgress.show();
+        if (!ensureLiveProgress(session)) return;
+        // Recheck publication after sampling. The channel can be disabled in the meantime.
+        liveProgress.show(selected);
         if (destroyed || liveFrame != session || !session.isActive(now())
                 || !Preferences.enabled(this) || !unlocked()) return;
         decisionBusy = true; phase = selected ? "live_frame_selected_analysis" : "live_frame_analyzing";
+        if (selected) displayStatus = "Matching the selected top…";
         final int x = frame.x, y = frame.y; final long choice = frame.selectionVersion;
         if (selected && frame.prepared != null) {
             decisionBusy = false;
@@ -992,8 +1038,9 @@ public final class ShoppingObserverService extends AccessibilityService {
             }
             if (ready == null) {
                 if (!selected && selectionFailure(resultCode) && session.waitForSelection(now())) {
-                    phase = "live_frame_selection_ready"; lastLiveFrameFailure = liveFrameFailureText(resultCode);
-                    renderLiveFailure(session); return;
+                    phase = "live_frame_selection_ready"; recovery = Recovery.PICK;
+                    lastLiveFrameFailure = liveFrameFailureText(resultCode);
+                    renderLiveFailure(session, LiveFrameContinuity.Result.VERIFIED); return;
                 }
                 failLiveFrame(session, resultCode, liveFrameFailureText(resultCode)); return;
             }
@@ -1009,8 +1056,7 @@ public final class ShoppingObserverService extends AccessibilityService {
     }
 
     private static boolean selectionFailure(String code) {
-        return java.util.Set.of("model_unclear", "multiple_targets", "not_worn", "screen_or_photo", "invalid_bounds",
-            "target_outside_video", "garment_too_small", "invalid_selection", "selection_outside_target").contains(code);
+        return LiveFrameFeedback.recovery(code) == Recovery.PICK && !"selection_confirmation_needed".equals(code);
     }
     private void closeOutfitPicker() {
         if (outfitPicker != null) { outfitPicker.close(); outfitPicker = null; }
@@ -1023,10 +1069,36 @@ public final class ShoppingObserverService extends AccessibilityService {
         ObservationPolicy.Candidate candidate = liveFrame == session ? liveFrameCandidate : failedLiveCandidate;
         return capturedOutfit != null && candidate != null && capturedOutfit.matches(session.source(), candidate.generation(), now());
     }
-    private void renderLiveFailure(LiveFrameCapturePolicy session) {
-        if (liveProgress == null || outfitPicker != null) return;
-        boolean canSelect = selectable(session) && !decisionBusy && !captureBusy && !MODEL_CALL_ACTIVE.get();
-        liveProgress.showFailure(lastLiveFrameFailure, () -> retryLiveFrame(session), canSelect ? () -> openOutfitPicker(session) : null);
+    private boolean ensureLiveProgress(LiveFrameCapturePolicy session) {
+        if (liveFrame != session && failedLiveFrame != session) return false;
+        if (liveProgress != null) return true;
+        LiveFrameProgressHost.Session presentation = liveFrame == session ? livePresentationSession : failedPresentationSession;
+        LiveFrameProgress progress = new LiveFrameProgress(this, presentation, () -> cancelLiveFrame(session));
+        // A host can fail during binding, before construction even returns.
+        if (liveFrame != session && failedLiveFrame != session) { progress.close(); return false; }
+        liveProgress = progress;
+        return true;
+    }
+    private void renderLiveFailure(LiveFrameCapturePolicy session, LiveFrameContinuity.Result room) {
+        if (outfitPicker != null || confirmation != null) return;
+        Wait wait = room != LiveFrameContinuity.Result.VERIFIED ? Wait.ROOM
+            : decisionBusy || captureBusy || MODEL_CALL_ACTIVE.get() ? Wait.MODEL : Wait.NONE;
+        if (confirmWhenReady && wait == Wait.NONE) {
+            confirmWhenReady = false;
+            showRetainedSelectionConfirmation(session);
+            return;
+        }
+        if (!ensureLiveProgress(session)) return;
+        boolean canSelect = recovery == Recovery.PICK && selectable(session);
+        boolean selected = capturedOutfit != null && capturedOutfit.selected();
+        displayStatus = switch (wait) {
+            case ROOM -> LiveFrameProgress.ROOM_CHECK_TITLE + "…";
+            case MODEL -> "Finishing the previous check…";
+            case NONE -> lastLiveFrameFailure;
+        };
+        liveProgress.showFailure(lastLiveFrameFailure,
+            recovery == Recovery.CLOSE ? null : () -> retryLiveFrame(session),
+            canSelect ? () -> openOutfitPicker(session) : null, wait, selected);
     }
     private boolean pickerRoomMatches(LiveFrameCapturePolicy session) {
         clearCache(); WindowSnapshot.ReadResult read = WindowSnapshot.read(this, activityName);
@@ -1043,11 +1115,13 @@ public final class ShoppingObserverService extends AccessibilityService {
             && read.packageName().equals(session.source().packageName());
     }
     private void continuePickedOutfit(LiveFrameCapturePolicy session, CapturedOutfit frame, long choice, long until) {
-        if (capturedOutfit != frame || frame.selectionVersion != choice || !unlocked()
-                || (liveFrame != session && failedLiveFrame != session) || !selectable(session)) return;
-        if (liveFrame == session && !session.isActive(now()))
+        if (capturedOutfit != frame || frame.selectionVersion != choice
+                || (liveFrame != session && failedLiveFrame != session)) return;
+        if (!unlocked() || !selectable(session)) { cancelLiveFrame(session); return; }
+        LiveFrameContinuity.Result room = liveFrame == session ? observeLiveFrame(session) : LiveFrameContinuity.Result.CANCEL;
+        if (liveFrame == session && now() >= session.deadlineAt())
             failLiveFrame(session, "selection_confirmation_needed", liveFrameFailureText("selection_confirmation_needed"));
-        LiveFrameContinuity.Result room = liveFrame == session ? observeLiveFrame(session) : failedLiveRoom(session);
+        if (failedLiveFrame == session) room = failedLiveRoom(session);
         if (room == LiveFrameContinuity.Result.WAIT && now() < until) {
             main.postDelayed(() -> continuePickedOutfit(session, frame, choice, until), 100); return;
         }
@@ -1063,11 +1137,17 @@ public final class ShoppingObserverService extends AccessibilityService {
         if (failedLiveFrame != session || capturedOutfit == null || !capturedOutfit.selected()) return;
         closeLiveProgress();
         if (confirmation != null) confirmation.close();
-        confirmation = new LiveFrameProgress(this, failedPresentationSession, () -> cancelLiveFrame(session));
-        confirmation.showConfirmation(() -> {
-            if (confirmation != null) { confirmation.close(); confirmation = null; }
+        LiveFrameProgress prompt = new LiveFrameProgress(this, failedPresentationSession, () -> cancelLiveFrame(session));
+        if (failedLiveFrame != session) { prompt.close(); return; }
+        confirmation = prompt;
+        prompt.showConfirmation(() -> {
+            if (confirmation != prompt || failedLiveFrame != session) return;
+            prompt.close(); confirmation = null;
+            // A temporary loss of the room must restore this choice, not consume consent and wait invisibly.
+            confirmWhenReady = true;
             retryLiveFrame(session, true);
-        });
+        }, true);
+        if (confirmation != prompt || failedLiveFrame != session) return;
         phase = "awaiting_selected_try_on_confirmation";
         displayStatus = "Outfit selected. Choose Try on to start a new attempt.";
     }
@@ -1081,12 +1161,21 @@ public final class ShoppingObserverService extends AccessibilityService {
                 || decisionBusy || captureBusy || MODEL_CALL_ACTIVE.get()) return false;
         CapturedOutfit frame = capturedOutfit;
         frame.select(x, y); manualPicks++; closeOutfitPicker();
-        continuePickedOutfit(session, frame, frame.selectionVersion, now()+1500);
+        if (confirmation != null) { confirmation.close(); confirmation = null; }
+        if (!ensureLiveProgress(session)) return false;
+        phase = CHECKING_SELECTION; displayStatus = LiveFrameProgress.ROOM_CHECK_TITLE + "…";
+        liveProgress.showCheckingRoom();
+        if (liveFrame != session && failedLiveFrame != session) return false;
+        continuePickedOutfit(session, frame, frame.selectionVersion, now()+LiveFrameContinuity.MISSING_GRACE_MS);
         return true;
     }
     private void openOutfitPicker(LiveFrameCapturePolicy session) {
+        if (outfitPicker != null) return;
         if (!choiceStage(session) || !selectable(session)
-                || decisionBusy || captureBusy || MODEL_CALL_ACTIVE.get()) return;
+                || decisionBusy || captureBusy || MODEL_CALL_ACTIVE.get()) {
+            if (failedLiveFrame == session) updateLiveFrameFailure();
+            return;
+        }
         CapturedOutfit frame = capturedOutfit;
         LiveOutfitPicker picker = new LiveOutfitPicker(this, frame.preview, new LiveOutfitPicker.Callback() {
             public void onPick(int x, int y) {
@@ -1097,8 +1186,18 @@ public final class ShoppingObserverService extends AccessibilityService {
             public void onCancel() { cancelLiveFrame(session); }
         });
         outfitPicker = picker;
-        try { picker.show(); phase = "live_frame_selecting"; }
-        catch (RuntimeException unavailable) { closeOutfitPicker(); renderLiveFailure(session); }
+        try {
+            picker.show();
+            // The picker owns Cancel now. Never leave a consumed action row visible behind it.
+            closeLiveProgress();
+            if (confirmation != null) { confirmation.close(); confirmation = null; }
+            phase = "live_frame_selecting"; displayStatus = "Tap the top you want to try on.";
+        } catch (RuntimeException unavailable) {
+            closeOutfitPicker();
+            recovery = Recovery.RETRY;
+            lastLiveFrameFailure = "The outfit picker couldn’t open.";
+            renderLiveFailure(session, LiveFrameContinuity.Result.VERIFIED);
+        }
     }
 
     /** A brief missing node can delay delivery, but it never authorizes a native start. */
@@ -1156,10 +1255,10 @@ public final class ShoppingObserverService extends AccessibilityService {
         acceptedReminder = null; acceptedReminderSession = null;
         if (retained != null) retained.close();
     }
-    private void failLiveFrame(LiveFrameCapturePolicy session, String message) {
-        failLiveFrame(session, "source_unavailable", message);
-    }
     private void failLiveFrame(LiveFrameCapturePolicy session, String code, String message) {
+        failLiveFrame(session, code, message, LiveFrameFeedback.recovery(code));
+    }
+    private void failLiveFrame(LiveFrameCapturePolicy session, String code, String message, Recovery next) {
         session.cancel();
         if (liveFrame != session) return;
         liveFrame = null; failedLiveFrame = session; failedLiveCandidate = liveFrameCandidate; liveFrameCandidate = null;
@@ -1168,20 +1267,21 @@ public final class ShoppingObserverService extends AccessibilityService {
         liveFailureExpiresAt = liveAcceptedAt + ObservationPolicy.ACCEPTED_RETRY_TTL_MS;
         if (capturedOutfit != null) liveFailureExpiresAt = Math.min(liveFailureExpiresAt, capturedOutfit.expiresAt);
         if (code.startsWith("source_") || "cancelled".equals(code)) clearCapturedOutfit();
-        phase = "live_frame_failed";
+        boolean checkingSelection = CHECKING_SELECTION.equals(phase) && "selection_confirmation_needed".equals(code);
         finishLiveDiagnostic(session, liveAnalysisStage, code);
         long failedAt = now();
         failureContinuity = new LiveFrameContinuity(session.source(), failedAt, failedAt + LiveFrameCapturePolicy.DEADLINE_MS);
-        displayStatus = lastLiveFrameFailure = message;
-        if (destroyed || !unlocked()) { dismissLiveFrameFailure(); return; }
-        if (liveProgress == null) {
-            LiveFrameProgress progress = new LiveFrameProgress(this, failedPresentationSession, () -> cancelLiveFrame(session));
-            if (failedLiveFrame != session) { progress.close(); return; }
-            liveProgress = progress;
+        lastLiveFrameFailure = message;
+        recovery = next;
+        if (checkingSelection) {
+            // The selection continuation owns the room check and will ask for consent if verified.
+            if (destroyed || !unlocked() || failedAt >= liveFailureExpiresAt) cancelLiveFrame(session);
+            return;
         }
-        if (liveProgress == null) { dismissLiveFrameFailure(); return; }
-        renderLiveFailure(session);
-        if (outfitPicker == null) liveProgress.setRetryEnabled(!decisionBusy && !captureBusy && !MODEL_CALL_ACTIVE.get());
+        phase = "live_frame_failed"; displayStatus = message;
+        if (destroyed || !unlocked() || failedAt >= liveFailureExpiresAt) { dismissLiveFrameFailure(); return; }
+        // The explicit retry below immediately rechecks the page and either waits or starts.
+        if (!"manual_retry".equals(code)) renderLiveFailure(session, LiveFrameContinuity.Result.VERIFIED);
     }
     private synchronized void traceLiveFrame(LiveFrameCapturePolicy session, String stage, String code) {
         if (diagnosticLiveFrame == session && !liveDiagnosticTerminal) {
@@ -1207,9 +1307,9 @@ public final class ShoppingObserverService extends AccessibilityService {
             case "invalid_selection", "selection_outside_target" -> "The clothing at that spot couldn't be isolated. Select the middle of the item and try again.";
             case "malformed_json", "invalid_bounds", "invalid_description" -> "The recognizer returned an unusable result. Please try again.";
             case "target_outside_video", "garment_too_small" -> "The top couldn't be isolated from this frame. Wait for a closer, clearer view and try again.";
-            case "recognition_timeout" -> "Outfit recognition took too long. Please try again.";
+            case "recognition_timeout" -> "Outfit recognition took too long.";
             case "selection_confirmation_needed" -> "Choose an outfit in the image, then confirm Try on to continue.";
-            case "ai_permission_denied" -> "Allow Live Try-On Suggestions to use system AI, then try again.";
+            case "ai_permission_denied" -> "In System AI settings, let Live Try-On Suggestions use an image model. Then return to the LIVE.";
             case "ai_resolve_failed", "ai_request_failed", "model_busy" -> "The recognition service couldn't finish. Please try again.";
             case "source_changed" -> "The LIVE room changed. Return to the presenter and try again.";
             default -> "The LIVE frame couldn't be prepared. Please try again.";
@@ -1232,7 +1332,7 @@ public final class ShoppingObserverService extends AccessibilityService {
         if (confirmation != null) { confirmation.close(); confirmation = null; }
         if (failedLiveCandidate != null) policy.dismiss(failedLiveCandidate, now());
         failedLiveFrame = null; failedLiveCandidate = null;
-        failedPresentationSession = null;
+        failedPresentationSession = null; confirmWhenReady = false;
         liveFailureExpiresAt = 0; failureContinuity = null; closeLiveProgress(); clearCapturedOutfit();
         if (!keepPresentation) closeAcceptedReminder();
     }
@@ -1260,14 +1360,19 @@ public final class ShoppingObserverService extends AccessibilityService {
         return result;
     }
     private void updateLiveFrameFailure() {
-        if (failedLiveFrame == null) return;
-        LiveFrameContinuity.Result room = failedLiveRoom(failedLiveFrame);
+        LiveFrameCapturePolicy session = failedLiveFrame;
+        if (session == null || CHECKING_SELECTION.equals(phase)) return;
+        LiveFrameContinuity.Result room = failedLiveRoom(session);
+        if (failedLiveFrame != session) return;
         if (now() >= liveFailureExpiresAt || room == LiveFrameContinuity.Result.CANCEL) { dismissLiveFrameFailure(); return; }
-        if (liveProgress != null && outfitPicker == null) {
-            boolean canSelect = selectable(failedLiveFrame) && !decisionBusy && !captureBusy && !MODEL_CALL_ACTIVE.get();
-            if (canSelect != liveProgress.hasSelectionAction()) renderLiveFailure(failedLiveFrame);
-            liveProgress.setRetryEnabled(room == LiveFrameContinuity.Result.VERIFIED
-                && !decisionBusy && !captureBusy && !MODEL_CALL_ACTIVE.get());
+        renderLiveFailure(session, room);
+    }
+    private void rejectRetry(String reason) {
+        retryState = reason;
+        dismissLiveFrameFailure();
+        if (!destroyed && unlocked()) {
+            displayStatus = LiveFrameFeedback.startError(reason);
+            Toast.makeText(this, displayStatus, Toast.LENGTH_SHORT).show();
         }
     }
     private void retryLiveFrame(LiveFrameCapturePolicy session) {
@@ -1278,13 +1383,14 @@ public final class ShoppingObserverService extends AccessibilityService {
         if (liveFrame == session && session.stage() == LiveFrameCapturePolicy.Stage.WAITING_SELECTION)
             failLiveFrame(session, "manual_retry", "Preparing a new LIVE frame.");
         if (failedLiveFrame != session) { retryState = "stale_session"; return; }
-        if (now() >= liveFailureExpiresAt) { retryState = "expired"; dismissLiveFrameFailure(); return; }
+        if (now() >= liveFailureExpiresAt) { rejectRetry("expired"); return; }
         LiveFrameContinuity.Result room = failedLiveRoom(session);
-        if (room == LiveFrameContinuity.Result.CANCEL) { retryState = "source_unverified"; dismissLiveFrameFailure(); return; }
+        if (room == LiveFrameContinuity.Result.CANCEL) { rejectRetry("source_unverified"); return; }
         if (room != LiveFrameContinuity.Result.VERIFIED || decisionBusy || captureBusy || MODEL_CALL_ACTIVE.get()) {
             retryState = room != LiveFrameContinuity.Result.VERIFIED ? "waiting_page" : "waiting_model";
-            if (liveProgress != null) liveProgress.showFailure(lastLiveFrameFailure, () -> retryLiveFrame(session));
-            updateLiveFrameFailure(); return;
+            phase = "live_frame_failed";
+            renderLiveFailure(session, room);
+            return;
         }
         // This method is called only by a fresh user click / authenticated command.
         // A retry never re-registers with Proactivity or runs an automatic paid loop.
@@ -1300,10 +1406,18 @@ public final class ShoppingObserverService extends AccessibilityService {
                 || candidate.page().windowId() != previous.page().windowId()
                 || !candidate.page().hostKey().equals(previous.page().hostKey())
                 || !candidate.page().packageName().equals(previous.page().packageName())) {
-            retryState = "source_unverified"; clearCapturedOutfit(); closeAcceptedReminder(); return;
+            policy.dismiss(candidate, now());
+            rejectRetry("source_unverified"); return;
         }
         retryState = beginExplicit(candidate, retained != null && retained.selected(), presentation) ? "started" : "unavailable";
-        if (!"started".equals(retryState) && liveFrame == null && failedLiveFrame == null) closeAcceptedReminder();
+        if (!"started".equals(retryState) && liveFrame == null && failedLiveFrame == null) {
+            clearCapturedOutfit(); closeAcceptedReminder();
+            if (!"accepted".equals(acceptanceStage) && !"progress_unavailable".equals(acceptanceStage)
+                    && !destroyed && unlocked()) {
+                displayStatus = LiveFrameFeedback.startError(acceptanceCode);
+                Toast.makeText(this, displayStatus, Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     private void prepareVision(ObservationPolicy.Candidate candidate) {

@@ -7,6 +7,7 @@ signing="${TAKU_NOTEBOOK_SIGNING_DIR:-}"
 case "$signing" in ""|/*) ;; *) signing="$PWD/$signing" ;; esac
 cd "$(dirname "$0")"
 source ../../scripts/android-env.sh
+source ../../scripts/compile-jvm.sh
 if [ -z "$signing" ]; then
     signing=../../out/development-signing
     python3 ../../scripts/aosp-test-keys.py "$signing"
@@ -14,15 +15,28 @@ fi
 mkdir -p out
 work=$(mktemp -d out/.notebook-build.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/classes" "$work/dex"
+mkdir -p "$work/classes" "$work/dex" "$work/shared-assets/licenses"
+# The files Android.bp lists in "assets", at the same paths.
+cp ../design-system/generated/tokens.css "$work/shared-assets/"
+cp ../design-system/licenses/*.txt ../assistant/assets/licenses/Kotlin-*.txt "$work/shared-assets/licenses/"
+version_args=()
+if [ -n "${TAKU_NOTEBOOK_VERSION_CODE:-}" ]; then
+    [[ "$TAKU_NOTEBOOK_VERSION_CODE" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid Notebook versionCode' >&2; exit 2; }
+    version_args=(--replace-version --version-code "$TAKU_NOTEBOOK_VERSION_CODE")
+fi
 "$TOOLS/aapt2" compile --dir res -o "$work/resources.zip"
-"$TOOLS/aapt2" link -o "$work/unsigned.apk" -I "$ANDROID_JAR" --manifest AndroidManifest.xml -A assets \
-    --java "$work/generated" "$work/resources.zip"
-"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$work/classes" src/org/agentos/notebook/*.java \
+"$TOOLS/aapt2" compile --dir ../design-system/res -o "$work/design-system-res.zip"
+"$TOOLS/aapt2" compile --dir ../design-system/generated/android/res -o "$work/design-system-generated.zip"
+"$TOOLS/aapt2" link -o "$work/unsigned.apk" -I "$ANDROID_JAR" --manifest AndroidManifest.xml \
+    -A assets -A "$work/shared-assets" ${version_args[@]+"${version_args[@]}"} --java "$work/generated" "$work/resources.zip" \
+    --auto-add-overlay -R "$work/design-system-res.zip" -R "$work/design-system-generated.zip"
+compile_jvm "$work/classes" "$ANDROID_JAR" src/org/agentos/notebook/*.java \
     ../ai/client/org/agentos/ai/AiClient.java ../ai/client/org/agentos/ai/NotebookSocialSource.java \
-    "$work/generated/org/agentos/notebook/R.java"
+    "$work/generated/org/agentos/notebook/R.java" \
+    ../design-system/android/src/org/agentos/design/*.kt ../design-system/android/glass/org/agentos/design/glass/*.kt \
+    ../design-system/generated/android/src/org/agentos/design/*.kt
 "$JDK/bin/jar" --create --file "$work/classes.jar" -C "$work/classes" .
-"$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$work/dex" "$work/classes.jar"
+"$TOOLS/d8" --min-api 36 --lib "$ANDROID_JAR" --output "$work/dex" "$work/classes.jar" "$KOTLIN_LIB/kotlin-stdlib.jar"
 (cd "$work/dex" && zip -q ../unsigned.apk classes.dex)
 "$TOOLS/zipalign" -f 4 "$work/unsigned.apk" "$work/aligned.apk"
 apk="$work/TakuNotebook.apk"

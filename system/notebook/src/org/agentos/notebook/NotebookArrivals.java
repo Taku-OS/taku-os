@@ -83,12 +83,7 @@ final class NotebookArrivals {
 
     private static JSONObject cachedResolution(Context context, NotebookStore.Entry entry,
             NotebookArrivalIntent.Hint hint) {
-        try {
-            JSONObject saved = new JSONObject(resolutions(context).getString(entry.id, "{}"));
-            return NotebookPlaces.key(hint).equals(saved.optString("query")) ? saved : null;
-        } catch (JSONException invalid) {
-            return null;
-        }
+        return NotebookPlaceCache.read(resolutions(context).getString(entry.id, "{}"), NotebookPlaces.key(hint));
     }
 
     static void refresh(Context context) throws IOException, JSONException, InterruptedException {
@@ -123,7 +118,8 @@ final class NotebookArrivals {
                             && cached.optLong("retry") <= System.currentTimeMillis())) {
                     lookups++;
                     var resolution = NotebookPlaces.resolve(context, hint);
-                    cached = new JSONObject().put("query", query).put("status", resolution.status());
+                    cached = new JSONObject().put("query", query).put("status", resolution.status())
+                            .put("matchVersion", NotebookPlaceCache.MATCH_VERSION);
                     if (resolution.place() != null) {
                         cached.put("place", resolution.place().json());
                     } else {

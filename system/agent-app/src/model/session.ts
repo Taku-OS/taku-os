@@ -2,7 +2,8 @@
 import {phoneToolKeys, phoneToolResultText} from './phoneTools.ts';
 import {isStateCardItem, parseUiRequest, type CardPresentation, type MainReply, type UiRequest} from './genui.ts';
 import {parseMainReply} from './genuiCompose.ts';
-import {menuAppReply} from './menuAppReply.ts';
+import {appReply, type WebAppReceipt} from './appReply.ts';
+import type {LocalAppReceipt} from './localAppReply.ts';
 
 import {mcpPresentation, mcpTool} from './mcpTools.ts';
 import {parseWakeFrame, type WakeFrame} from './proactiveEvents.ts';
@@ -23,7 +24,8 @@ export interface MessagePart {
   text: string;
   active: boolean;
   card?: CardPresentation;
-  menuAppPackage?: string;
+  localApp?: LocalAppReceipt;
+  webApp?: WebAppReceipt;
   replyState?: MainReply['lifecycle'];
   superseded?: boolean;
 }
@@ -117,6 +119,8 @@ export interface TaskFailure {
   /** False means no positive start evidence; it never proves the request was not executed. */
   turnStarted: boolean;
 }
+/** readSession's `nativeStatus` for a first frame whose runtime state did not arrive in time. */
+export const NATIVE_PENDING = 'pending';
 export interface SessionView {
   id: string;
   title: string;
@@ -127,6 +131,8 @@ export interface SessionView {
   /** Every native turn in order, including turns that produced no visible block. */
   turnIds: string[];
   ready: boolean;
+  /** The saved history is shown but the runtime state has not arrived yet (readSession firstFrame): not ready, not sendable. */
+  nativePending: boolean;
   error: string;
   historyComplete: boolean;
   knownEmpty: boolean;
@@ -183,6 +189,17 @@ const millis = (v: unknown): number => typeof v !== 'number' || !Number.isFinite
 export function continuedSessionRoot(root: Json, continuationTaskId: string): Json {
   return {...root, task: {id: continuationTaskId, state: 'queued', published: true, turnStarted: false},
     request: {prompt: ''}, runtime: {}};
+}
+
+/**
+ * The root once the user closed [taskId]'s failed card: the gateway no longer shows that task. A
+ * root that already shows another task (published while the close was on its way) is kept.
+ */
+export function dismissedSessionRoot(root: Json, taskId: string): Json {
+  const shown = label(record(root.task).id);
+  if (shown && shown !== taskId) return root;
+  const {task: _task, request: _request, runtime: _runtime, ...rest} = root;
+  return rest;
 }
 
 /** Restore is a local draft operation. A newer draft must never be overwritten. */
@@ -397,19 +414,21 @@ export function projectSession(value: unknown): SessionView {
           const reply = parseMainReply(replies[replyId], id, turnId);
           if (reply && reply.id === replyId) {
             const replyActive = reply.lifecycle.phase === 'streaming' || reply.lifecycle.phase === 'sealed';
-            const menu = menuAppReply(reply.readableText, active || replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted');
-            const menuReceipt = menu.text !== reply.readableText || !!menu.menuAppPackage;
-            parts.push({id: `${turnId}/reply/${reply.id}`, ...menu,
-              active: replyActive, ...(!menu.menuAppPackage ? {replyState: reply.lifecycle} : {}),
-              ...(!menuReceipt && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});
+            // Only render the original card while its full readable text is still visible.
+            // An installed local app can still use a proven text receipt if rich rendering failed.
+            const app = appReply(reply.readableText, replyActive, status !== 'completed' || reply.lifecycle.phase === 'interrupted',
+              reply.lifecycle.phase === 'completed');
+            parts.push({id: `${turnId}/reply/${reply.id}`, ...app,
+              active: replyActive, ...(!app.localApp && !app.webApp ? {replyState: reply.lifecycle} : {}),
+              ...(app.text === reply.readableText && reply.card ? {card: {kind: 'primary', reply: reply as MainReply & {card: NonNullable<MainReply['card']>}} as CardPresentation} : {})});
           }
           else {
             const readableText = string(record(replies[replyId]).readableText);
             const carrier = segment.find(source => source.replyId === replyId && source.text === readableText);
             const safeText = carrier && !readableText.startsWith('@taku.reply') ? readableText : '';
-            const menu = menuAppReply(safeText, active, status !== 'completed');
-            parts.push({id: `${turnId}/reply/${replyId}`, ...menu, active: false,
-              ...(!menu.menuAppPackage ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
+            const app = appReply(safeText, active, status !== 'completed', false);
+            parts.push({id: `${turnId}/reply/${replyId}`, ...app, active: false,
+              ...(!app.localApp && !app.webApp ? {replyState: {phase: 'failed' as const, code: 'INVALID_REPLY_VIEW'}} : {})});
           }
           return;
         }
@@ -429,9 +448,10 @@ export function projectSession(value: unknown): SessionView {
             && !['completed', 'failed', 'stopped'].includes(statusOfItem);
           const rawText = trimPartialSurrogate(string(item.text), itemActive);
           const reply = type === 'agentMessage'
-            ? menuAppReply(rawText, itemActive, [status, statusOfItem].some(value => value === 'failed' || value === 'stopped'))
+            ? appReply(rawText, itemActive, [status, statusOfItem].some(value => value === 'failed' || value === 'stopped'),
+              !active && status === 'completed' && (statusOfItem === 'completed' || item.status == null && item._streamCompleted !== false))
             : {text: rawText};
-          if (reply.text || reply.menuAppPackage) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, active: itemActive, ...reply});
+          if (reply.text || reply.localApp || reply.webApp) parts.push({id: `${turnId}/${label(item.id) || `part-${i}`}`, active: itemActive, ...reply});
         }
       });
       // A finished reply never ends up empty: without an answer, its last progress message is the reply.
@@ -481,12 +501,14 @@ export function projectSession(value: unknown): SessionView {
   // Keep a failed TaskBroker submission separate from native turn/message history.
   const running = Boolean(activeTurnId) || blocks.some(b => b.active) || queued;
   // The failure card is for a conversation that is idle on that failure. A running turn (e.g. after
-  // Continue) or a newer native turn that completed after the failed one supersedes it.
+  // Continue) or a newer native turn that has ended after the failed one supersedes it: completed,
+  // stopped or failed, that turn is now what the conversation stands on (TAKU-587: a stopped reply
+  // used to leave the old failure stuck above the composer for good).
   const nativeTurns = turns.filter(turn => !string(record(turn).id).startsWith('live-call:'));
   const failedTurnId = label(record(root.runtime).turnId), lastTurn = record(nativeTurns[nativeTurns.length - 1]);
   const failedTurnIndex = nativeTurns.findIndex(turn => label(record(turn).id) === failedTurnId);
   const superseded = failedTurnIndex >= 0 && failedTurnIndex < nativeTurns.length - 1
-    && itemStatus(lastTurn) === 'completed';
+    && ['completed', 'stopped', 'failed'].includes(itemStatus(lastTurn));
   const taskFailure: TaskFailure | null = !running && !superseded && id && label(task.id) && ['failed', 'needs_user'].includes(string(task.state)) ? {
     taskId: string(task.id), message: string(task.message), messageCode: string(task.messageCode),
     messageNotes: list(task.messageNotes).filter((note): note is string => typeof note === 'string'), prompt: taskPrompt, hasAttachments: request.hasAttachments === true,
@@ -496,7 +518,7 @@ export function projectSession(value: unknown): SessionView {
     id, title: label(thread.name) || label(thread.preview), blocks,
     questions: list(native.requests).map(record).filter(q => label(q.key) && id && record(q.params).threadId === id)
       .map(q => ({key: string(q.key), method: string(q.method), params: record(q.params)})),
-    running, activeTurnId, ready: native.ready === true,
+    running, activeTurnId, ready: native.ready === true, nativePending: root.nativeStatus === NATIVE_PENDING,
     turnIds: turns.map((raw, turnIndex) => label(record(raw).id) || `turn-${turnIndex}`),
     error: string(native.error), historyComplete: complete, knownEmpty,
     historyStatus: complete ? 'complete' : root.historyStatus === 'partial' || blocks.length ? 'partial' : 'unknown',

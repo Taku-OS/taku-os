@@ -29,6 +29,8 @@ internal object ComposerAttachments {
     private const val VIEW_PX = 2048
     private const val SENT_THUMBNAIL_PX = 512
     private val FILE_ID = Regex("[0-9a-fA-F-]{36}")
+    /** Inside the attachments folder: files [sweep] took out of place, deleted outside the composer lock. */
+    private const val SWEEP_FOLDER = ".sweep"
     /** An attachment path as stored in preferences; JSON text may escape the slash. */
     private val STORED_NAME = Regex("""composer-attachments\\?/([0-9a-fA-F-]{36})""")
 
@@ -57,23 +59,35 @@ internal object ComposerAttachments {
      * reference so a queued or failed task that still names one can use or restore it.
      */
     @JvmStatic
-    fun sweep(context: Context) {
+    fun sweep(context: Context) = sweep(context) { it.delete() }
+
+    /** [sweep], with [free] deleting each file it condemned once the composer lock is released. */
+    @JvmStatic
+    fun sweep(context: Context, free: (File) -> Unit) {
         val root = if (File(TaskRuntime.ROOT, "composer-attachments").isDirectory) TaskRuntime.ROOT else context.filesDir
-        val files = File(root, "composer-attachments").listFiles() ?: return
+        val folder = File(root, "composer-attachments")
+        val trash = File(folder, SWEEP_FOLDER)
+        // What an earlier sweep took out of place but did not get to delete.
+        trash.listFiles()?.forEach { it.delete() }
+        val files = folder.listFiles() ?: return
         val now = System.currentTimeMillis()
         val cutoff = now - UNREFERENCED_MS
         val stale = files.filter { it.isFile && !it.name.startsWith("screen-") && it.lastModified() < cutoff &&
             (it.lastModified() < now - SENT_IMAGE_MS || !isImage(it)) }
         if (stale.isEmpty()) return
         val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
-        // The lock composer state changes under, so a file is never judged while it is being referenced.
-        synchronized(ComposerPreferences::class.java) {
+        if (!trash.isDirectory && !trash.mkdirs() && !trash.isDirectory) return
+        // Judged and moved out of place under the lock composer state changes under, so a file is never
+        // judged while it is being referenced, nor referenced once judged. Freeing its storage (up to
+        // 20 MB a file) happens after, so drafts stay readable meanwhile.
+        val condemned = synchronized(ComposerPreferences::class.java) {
             val referenced = HashSet<String>()
             for (value in prefs.all.values)
                 if (value is String && value.contains("composer-attachments"))
                     STORED_NAME.findAll(value).forEach { referenced.add(it.groupValues[1]) }
-            for (file in stale) if (file.name !in referenced) file.delete()
+            stale.filter { it.name !in referenced }.mapNotNull { file -> File(trash, file.name).takeIf(file::renameTo) }
         }
+        for (file in condemned) free(file)
     }
 
     private fun isImage(file: File): Boolean {
@@ -146,6 +160,7 @@ internal object ComposerAttachments {
         var saved = false
         try {
             var size = 0L
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
                 val access = Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_GETFL, 0) and OsConstants.O_ACCMODE
                 if (access != OsConstants.O_RDONLY) throw IOException("ATTACHMENT_ACCESS_DENIED")
@@ -159,6 +174,7 @@ internal object ComposerAttachments {
                         if (count < 0) break
                         size += count
                         if (size > LIMIT) throw IOException("ATTACHMENT_TOO_LARGE")
+                        digest.update(bytes, 0, count)
                         output.write(bytes, 0, count)
                     }
                     output.fd.sync()
@@ -167,6 +183,7 @@ internal object ComposerAttachments {
             if (size == 0L) throw IOException("ATTACHMENT_UNAVAILABLE")
             val item = JSONObject().put("path", file.path).put("name", input.getString("name"))
                 .put("mime", input.getString("mime")).put("size", size)
+                .put("songDigest", java.util.Base64.getEncoder().encodeToString(digest.digest()))
             input.optJSONObject("menuContext")?.let { item.put("menuContext", it) }
             val prefs = context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE)
             val updated = ComposerState.addAttachment(prefs, input.getString("threadId"), input.getString("expectedRevision"), item)

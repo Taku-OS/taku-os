@@ -16,6 +16,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
@@ -26,11 +27,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.agentos.agent.home.assistant.AgentGateway
 import org.agentos.agent.home.assistant.AssistantSession
 import org.agentos.agent.home.assistant.AssistantState
@@ -134,6 +137,9 @@ class IslandPublisherService : Service() {
   }
 
   private var liveFingerprint: String? = null
+  /** The wake call whose Live card was asked to expand, and the watch that folds its overlay with the card. */
+  private var wakeCardSession: String? = null
+  private var wakeCardWatch: Job? = null
   private var botAvatarIcon: Icon? = null
 
   /**
@@ -175,8 +181,44 @@ class IslandPublisherService : Service() {
     if (live == null || !live.open) {
       if (liveFingerprint != null) runCatching { manager.cancel(LiveIslandCard.TAG, ID) }
       liveFingerprint = null
+      wakeCardWatch?.cancel(); wakeCardWatch = null
+      wakeCardSession = null
       return
     }
+    postLive(live)
+    if (liveFingerprint != null) presentWakeCard(live.sessionId)
+  }
+
+  /**
+   * A Hey Taku call over an unlocked app opens its Live card expanded at the top of the screen. When
+   * SystemUI folds the card (the user, the keyguard, the shade, another card) or cannot show it,
+   * the call's edge glow and light field fade with it; the call keeps running in the capsule.
+   *
+   * The watch alone decides when the overlay folds: it does not rely on the expand request's result
+   * (a newer island request supersedes it without one) nor on a snapshot catching a brief expansion.
+   * A card not seen expanded within [WAKE_CARD_WAIT_MS] folds the overlay at once.
+   */
+  private fun presentWakeCard(sessionId: String) {
+    val session = AssistantSession.get(this)
+    if (session.liveWake.value != sessionId || wakeCardSession == sessionId) return
+    wakeCardSession = sessionId
+    wakeCardWatch?.cancel()
+    val watch = scope.launch {
+      val expanded = SystemIslandBridge.snapshots.map { SystemIslandBridge.liveCardExpanded(this@IslandPublisherService, it) }
+      if (withTimeoutOrNull(WAKE_CARD_WAIT_MS) { expanded.first { it } } != null) expanded.first { !it }
+      if (wakeCardSession == sessionId) session.liveWakeFolded(sessionId)
+    }
+    wakeCardWatch = watch
+    SystemIslandBridge.expandLive(this) { accepted ->
+      if (!accepted) scope.launch {
+        if (wakeCardSession != sessionId || wakeCardWatch !== watch) return@launch
+        watch.cancel()
+        session.liveWakeFolded(sessionId)
+      }
+    }
+  }
+
+  private fun postLive(live: org.agentos.agent.home.assistant.LiveTalkSnapshot) {
     val labels = LiveIslandCard.Labels(
       title = getString(org.agentos.agent.home.R.string.live_island_title),
       open = getString(org.agentos.agent.home.R.string.live_island_open),
@@ -201,16 +243,16 @@ class IslandPublisherService : Service() {
       // The lock as the system reports it now: Live Talk's own flag follows it only on its next check, and
       // a card posted in between must not offer screen sharing on the lock screen.
       locked = live.lockScreenMode || !org.agentos.agent.home.ScreenState.usable(this),
-      canOpen = live.threadId != null,
+      canOpen = AssistantSession.get(this).canOpenLiveConversation(live.sessionId),
       labels = labels,
     )
     val payload = LiveIslandCard.payload(view)
     val actionIds = LiveIslandCard.actions(view)
     val value = payload.toString() + "|" + live.sessionId + "|" + live.threadId
     if (value == liveFingerprint) return
-    val open = PendingIntent.getActivity(this, ID + 10, Intent().setClassName(packageName, "org.agentos.agent.MainActivity")
-      .putExtra("threadId", live.threadId)
-      .putExtra("openLive", true)
+    val open = PendingIntent.getActivity(this, ID + 10, Intent(this, LiveOpenActivity::class.java)
+      .setData(Uri.parse("taku-island://live-open/${live.sessionId}"))
+      .putExtra(LiveIslandCard.EXTRA_SESSION, live.sessionId)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     // Bound to this session; Mute carries the state its label offers, so a tap never toggles a newer state.
@@ -326,7 +368,7 @@ class IslandPublisherService : Service() {
       state.working -> "Taku is working"
       else -> "Taku"
     }
-    val body = poll?.body ?: assistantCardHeadline(state, voice)
+    val body = poll?.body ?: assistantCardHeadline(state, voice, zh = resources.configuration.locales[0].language == "zh")
     val listening = assistantCardListening(state, voice)
     val short = if (state.buildingApp) "Building..." else ""
     val actions = Bundle()
@@ -380,15 +422,10 @@ class IslandPublisherService : Service() {
         .put("assistant", JSONObject().put("token", token).put("phase", if (listening) "listening" else if (poll?.working ?: state.working) "working" else "message")
           .put("suggestions", suggestions)
           .put("heightDp", if (listening) kotlin.math.ceil(68 + 27.9 * resources.configuration.fontScale).toInt().coerceIn(96, 340) else 300)))
-    // Taku Agent supplies its own capsule (AI animation plus "Building...") only while building an
-    // app; otherwise it has none.
-    if (state.buildingApp) payload.put("compact", JSONObject()
-      .put("a", when {
-        state.working -> JSONObject().put("type", "animation").put("name", "ai-working")
-        voice.listening && !holdStarting -> JSONObject().put("type", "animation").put("name", "ai-listening")
-        else -> JSONObject().put("type", "icon").put("pic", "taku")
-      })
-      .put("b", JSONObject().put("type", "text").put("text", short)))
+    // While an app builds or a task runs or waits for the user, the card folds into a capsule rather
+    // than vanishing, so the task keeps an entry at the top of the screen (tap to expand it again).
+    AssistantCapsule.payload(state.buildingApp, state.working, state.needsUser, voice.listening && !holdStarting,
+      zh = resources.configuration.locales[0].language == "zh")?.let { payload.put("compact", it) }
     // UTF-8, not String.length: leave ample headroom for CJK/emoji and structural overhead.
     while (payload.toString().toByteArray(Charsets.UTF_8).size > 8192 && payload.getJSONObject("expanded").getString("body").isNotEmpty()) {
       val text = payload.getJSONObject("expanded").getString("body")
@@ -551,5 +588,7 @@ class IslandPublisherService : Service() {
   companion object {
     const val CHANNEL = "taku_island"; const val TAG = "taku-island"; const val ID = 2801
     private const val REVEAL_RETRY_MS = 3_000L
+    /** The expand request retries for about 1.5 s while the card's notification lands; then SystemUI reports it. */
+    private const val WAKE_CARD_WAIT_MS = 4_000L
   }
 }

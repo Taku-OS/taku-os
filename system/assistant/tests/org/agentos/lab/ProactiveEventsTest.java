@@ -7,6 +7,8 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -55,6 +57,8 @@ public final class ProactiveEventsTest {
         try {
             preauthorizedWakeBecomesQueuedJob(new File(root, "wake"));
             agentProposalAwaitsUser(new File(root, "proposal"));
+            serializedBroadcasts(new File(root, "broadcasts"));
+            pendingProposalDelivery(new File(root, "outbox"));
             silentBufferRidesTheNextTurn(new File(root, "buffer"));
             restartAndCrashRecovery(new File(root, "restart"));
             toolSurface(new File(root, "tool"));
@@ -110,6 +114,79 @@ public final class ProactiveEventsTest {
         JSONObject truncated = big.getJSONArray("events").getJSONObject(0);
         check(truncated.getBoolean("truncated") && truncated.getString("payload").length() == ProactiveEventContext.MAX_PAYLOAD_CHARS, "Large payloads are truncated with a marker");
         check(events.context(new JSONObject().put("conversationId", B)) == null, "An untouched conversation gets no module");
+    }
+
+    static void serializedBroadcasts(File root) throws Exception {
+        ProactiveEventBus bus = new ProactiveEventBus(new ProactiveEventStore(new File(root, "events")), clock::get, ZoneId.of("UTC"));
+        CompletableFuture<String> queued = new CompletableFuture<>();
+        CompletableFuture<Void> alarmFinished = new CompletableFuture<>();
+        ProactiveEventJobs jobs = new ProactiveEventJobs(new File(root, "tasks"), id -> {
+            // Android delivers the pending task broadcast only after the alarm receiver finishes.
+            queued.complete(id);
+            try { alarmFinished.get(3, TimeUnit.SECONDS); }
+            catch (Exception e) { throw new AssertionError("Task broadcast waited on a blocked alarm", e); }
+        });
+        ProactiveEvents events = new ProactiveEvents(bus, jobs, clock::get);
+        events.tool(A, new JSONObject().put("action", "subscribe").put("source", "agenda").put("matchKey", "*"));
+        events.control(new JSONObject().put("action", "publish").put("source", "agenda").put("matchKey", "work").put("payload", new JSONObject()));
+        CompletableFuture<Integer> dispatch = CompletableFuture.supplyAsync(() -> {
+            try { return tick(events); }
+            catch (Exception e) { throw new AssertionError(e); }
+        });
+        String id = queued.get(3, TimeUnit.SECONDS);
+        try {
+            JSONArray rows = events.control(new JSONObject().put("action", "proposals")).getJSONArray("proposals");
+            check(rows.length() == 1 && rows.getJSONObject(0).getString("taskId").equals(id),
+                    "Alarm can read the committed proposal while task broadcast delivery is blocked");
+        } finally { alarmFinished.complete(null); }
+        check(dispatch.get(3, TimeUnit.SECONDS) == 1, "Task broadcast completed after the alarm");
+    }
+
+    static void pendingProposalDelivery(File root) throws Exception {
+        notified.clear();
+        ProactiveEvents first = open(root);
+        first.tool(A, new JSONObject().put("action", "subscribe").put("source", "agenda").put("matchKey", "*"));
+        first.control(new JSONObject().put("action", "publish").put("source", "agenda")
+                .put("matchKey", "work").put("payload", new JSONObject()));
+        JSONObject wake = first.bus.flushDue(at -> Long.toString(at)).get(0);
+        String id = wake.getString("taskId");
+        first.jobs.materialize(wake, clock.get());
+        first.bus.materialized(id); // Stop exactly between the durable commit and broadcast.
+        check(notified.isEmpty(), "Creating a task does not dispatch under the event lock");
+        ProactiveEventBus.Notice original = first.bus.pendingNotices().get(0);
+        check(!first.control(new JSONObject().put("action", "proposals")).getJSONArray("proposals")
+                .getJSONObject(0).has("noticePending"), "Delivery metadata stays private to the broker");
+        ProactiveEvents restarted = open(root);
+        tick(restarted);
+        check(notified.equals(List.of(id)), "Restart dispatches the committed proposal");
+        tick(open(root));
+        check(notified.size() == 1, "Acknowledged proposals stay dismissed across restart");
+
+        ProactiveEvents snoozed = open(root);
+        snoozed.control(new JSONObject().put("action", "snooze").put("taskId", id).put("delayMinutes", 2));
+        clock.addAndGet(120_000);
+        snoozed.bus.resurfaceDue(); // Crash before the task state was refreshed.
+        snoozed.bus.noticeDispatched(original);
+        check(snoozed.bus.pendingNotices().size() == 1, "A late acknowledgement cannot clear a newer reminder");
+        ProactiveEvents failure = open(root);
+        List<String> attempts = new ArrayList<>();
+        ProactiveEvents interrupted = new ProactiveEvents(failure.bus, new ProactiveEventJobs(new File(root, "tasks"), task -> {
+            attempts.add(task);
+            throw new IllegalStateException("unavailable");
+        }), clock::get);
+        tick(interrupted);
+        check(attempts.equals(List.of(id)), "Resurfaced delivery survives restart");
+        check(!read(new File(task(root, id), "state.json")).has("snoozeUntil"), "Refresh the record before dispatch");
+        tick(open(root));
+        tick(open(root));
+        check(notified.equals(List.of(id, id)), "Failed dispatch retries once and persists its acknowledgement");
+        ProactiveEvents settled = open(root);
+        settled.control(new JSONObject().put("action", "snooze").put("taskId", id).put("delayMinutes", 2));
+        clock.addAndGet(120_000);
+        settled.bus.resurfaceDue();
+        settled.control(new JSONObject().put("action", "decline").put("taskId", id));
+        tick(open(root));
+        check(notified.size() == 2, "Never replay a settled proposal");
     }
 
     static void agentProposalAwaitsUser(File root) throws Exception {

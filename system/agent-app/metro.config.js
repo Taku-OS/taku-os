@@ -1,6 +1,6 @@
 const path = require('path');
 const { getDefaultConfig } = require('expo/metro-config');
 const config = getDefaultConfig(__dirname);
-// Consume the pinned design team's token file; do not fork a second palette.
-config.watchFolders = [path.resolve(__dirname, '../assistant/design-system')];
+// The shared design system's generated tokens and icons, and its fonts, live outside this package.
+config.watchFolders = [path.resolve(__dirname, '../design-system')];
 module.exports = config;

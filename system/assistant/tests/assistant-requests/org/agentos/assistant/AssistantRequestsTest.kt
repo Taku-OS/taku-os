@@ -1,6 +1,7 @@
 package org.agentos.assistant
 
 import java.io.IOException
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -132,42 +133,107 @@ object AssistantRequestsTest {
             "A trusted cancel rejects the question")
     }
 
-    private fun takuServiceUiOnly() {
-        val serviceKey = "44444444-4444-4444-8444-444444444401"
+    private fun brokerCardsUiOnly(marker: String, serviceKey: String) {
         NativeClient.pending = JSONArray().put(JSONObject()
             .put("key", serviceKey)
             .put("method", "phone/confirmAction")
             .put("params", JSONObject()
                 .put("threadId", THREAD)
                 .put("turnId", "turn")
-                .put("takuService", JSONObject().put("confirmedByBroker", true))
-                .put("arguments", JSONObject().put("title", "Run hyper3d /rodin"))))
+                .put(marker, JSONObject().put("confirmedByBroker", true))
+                .put("arguments", JSONObject().put("title", "Confirm the broker action"))))
         NativeClient.sent.clear()
 
         val readInput = JSONObject().put("threadId", THREAD).put("key", serviceKey)
         val respondInput = JSONObject().put("threadId", THREAD).put("key", serviceKey)
             .put("response", JSONObject().put("decision", "confirm"))
+        val cancelInput = JSONObject().put("threadId", THREAD).put("key", serviceKey)
+            .put("response", JSONObject().put("decision", "cancel"))
 
-        refused("SECURE_INPUT_REQUIRED", "Untrusted read of takuService card") {
+        refused("SECURE_INPUT_REQUIRED", "Untrusted read of $marker card") {
             AssistantRequests.execute("requests/read", readInput, null, false)
         }
-        refused("SECURE_INPUT_REQUIRED", "Untrusted respond to takuService card") {
+        refused("SECURE_INPUT_REQUIRED", "Untrusted respond to $marker card") {
             AssistantRequests.execute("requests/respond", respondInput, null, false)
         }
-        refused("UI_CONFIRMATION_REQUIRED", "Trusted OpenAccess read without uiContext") {
+        refused("UI_CONFIRMATION_REQUIRED", "Trusted OpenAccess read of $marker without uiContext") {
             AssistantRequests.execute("requests/read", readInput, null, true)
         }
-        refused("UI_CONFIRMATION_REQUIRED", "Trusted OpenAccess respond without uiContext") {
+        refused("UI_CONFIRMATION_REQUIRED", "Trusted OpenAccess respond to $marker without uiContext") {
             AssistantRequests.execute("requests/respond", respondInput, null, true)
         }
-        check(NativeClient.sent.isEmpty(), "OpenAccess takuService read/respond never reaches broker")
+        refused("UI_CONFIRMATION_REQUIRED", "Trusted OpenAccess decline of $marker without uiContext") {
+            AssistantRequests.execute("requests/respond", cancelInput, null, true)
+        }
+        refused("SECURE_INPUT_REQUIRED", "Untrusted requests/cancel of $marker card") {
+            AssistantRequests.execute("requests/cancel", readInput, null, false)
+        }
+        refused("UI_CONFIRMATION_REQUIRED", "Trusted OpenAccess requests/cancel of $marker without uiContext") {
+            AssistantRequests.execute("requests/cancel", readInput, null, true)
+        }
+        check(NativeClient.sent.isEmpty(), "OpenAccess $marker read/respond/cancel never reaches broker")
+        val card = AssistantRequests.visible(THREAD).single { it.key == serviceKey }
+        check(card.uiOnly && card.trustedOnly, "a $marker card is answered only in the trusted UI")
+    }
+
+    private fun budgetApprovals() {
+        val method = "phone/action/requestApproval"
+        val args = JSONObject().put("action", "set_budget").put("packageName", "com.instagram.android")
+            .put("dailyLimitMinutes", 1).put("appLabel", "Not trusted")
+        val params = JSONObject().put("threadId", THREAD).put("tool", "taku_phone.content_wellbeing")
+            .put("reason", "Confirm set_budget. Strict mode offers pause_app.").put("arguments", args)
+        fun reason(locale: Locale, label: String? = "Instagram") =
+            AppBudgetApproval.reason(method, params, locale) { label }
+        val before = params.toString()
+        val en = reason(Locale.US)!!
+        check(en.contains("Instagram") && en.contains("1 minute?") && en.contains("once each day") &&
+            en.contains("total time") && en.contains("won't pause or restrict") && !en.contains("pause_app"),
+            "old broker reason replaced with a singular daily reminder")
+        check(before == params.toString(), "presentation must not change the pending command")
+        params.put("namespace", "taku_phone").put("tool", "content_wellbeing")
+        args.put("dailyLimitMinutes", 30).put("packageName", "com.google.android.youtube")
+        val zh = reason(Locale.CHINA, "YouTube")!!
+        check(zh.contains("YouTube") && zh.contains("每天") && zh.contains("累计满 30 分钟") &&
+            zh.contains("只提醒") && zh.contains("不会暂停或限制"), "localized total and effect")
+        check(reason(Locale.UK, null)!!.contains("com.google.android.youtube"), "missing label uses real package")
+        check(reason(Locale.UK, "Fake\u202eapp")!!.contains("com.google.android.youtube"), "unsafe label rejected")
+        for (n in listOf<Any>(0, 1441, 1.5, "1", JSONObject.NULL)) {
+            args.put("dailyLimitMinutes", n)
+            check(reason(Locale.US)!!.contains("could not be verified"), "do not invent a duration")
+        }
+        args.remove("dailyLimitMinutes")
+        check(reason(Locale.CHINA)!!.contains("无法核实"), "missing duration")
+        args.put("action", "clear_budget")
+        check(reason(Locale.UK, "YouTube") == "Cancel the daily usage reminder for YouTube?", "cancel without minutes")
+        check(reason(Locale.CHINA, "YouTube") == "取消 YouTube 的每日使用时长提醒？", "localized cancellation")
+        check(AppBudgetApproval.reason("phone/confirmAction", params, Locale.US) { error("unexpected lookup") } == null,
+            "other request types unchanged")
+        for (tool in listOf("taku_phone__content_wellbeing", "taku_phone/content_wellbeing")) {
+            params.put("tool", tool)
+            check(reason(Locale.US) != null, "supported qualified tool")
+        }
+        params.put("tool", "other.content_wellbeing")
+        check(reason(Locale.US) == null, "unrelated tool")
+        params.put("tool", "content_wellbeing").put("namespace", "other")
+        check(reason(Locale.US) == null, "unrelated namespace")
+        params.put("namespace", "taku_phone")
+        for (action in listOf("pause_app", "evaluate", "clear_budget ")) {
+            args.put("action", action)
+            check(reason(Locale.US) == null, "no changes to other actions")
+        }
+        args.put("action", "set_budget").remove("packageName")
+        check(reason(Locale.US) == null, "do not guess package from text")
+        params.remove("arguments")
+        check(reason(Locale.US) == null, "do not guess missing request arguments")
     }
 
     @JvmStatic
     fun main(args: Array<String>) {
+        budgetApprovals()
         untrusted()
         trusted()
-        takuServiceUiOnly()
+        brokerCardsUiOnly("takuService", "44444444-4444-4444-8444-444444444401")
+        brokerCardsUiOnly("lanPrinter", "44444444-4444-4444-8444-444444444402")
         println("AssistantRequestsTest passed")
     }
 }

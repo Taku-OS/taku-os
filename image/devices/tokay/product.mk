@@ -32,6 +32,8 @@ endif
 endif
 
 # Include in the existing product node to preserve Android inheritance ordering.
+# Offline QA defaults to preinstalled. The Nightly publisher stages pinned downloads.
+TAKU_PREINSTALL_ACP ?= true
 include vendor/taku/image/core/taku-core.mk
 _taku_device_debug_packages :=
 _taku_device_system_ext_properties :=

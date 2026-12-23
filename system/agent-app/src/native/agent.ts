@@ -2,6 +2,7 @@ import {requireOptionalNativeModule} from 'expo';
 import type {SessionCursor} from '../model/sessionStream';
 import type {ImeGeometry} from '../model/sheetGeometry';
 import {record} from '../model/session';
+import type {LocalAppKind, LocalAppReceipt} from '../model/localAppReply';
 import {createGatewayLoad, isGatewayRead, retryWhileBusy} from './gatewayLoad';
 
 /** The app's gateway calls in flight; background reads wait on it (see gatewayLoad). */
@@ -26,7 +27,9 @@ type AgentNativeModule = {
   submitSecretFields(fields: Record<string, string>, action: string, params: string): Promise<string>;
   collapseToIsland(threadId: string): Promise<void>;
   showKeyboard(): Promise<void>;
-  readMenuApp(packageName: string): Promise<MenuAppInfo | null>;
+  checkWebApp(project: string, revision: string): Promise<boolean>;
+  openWebApp(project: string, revision: string): Promise<boolean>;
+  readMenuApp(packageName: string): Promise<LocalAppInfo | null>;
   openMenuApp(packageName: string): Promise<boolean>;
   addListener(event: 'onSessionEventBatch', listener: (event: NativeSessionBatch) => void): {remove(): void};
   addListener(event: 'onMatterEventBatch', listener: (event: NativeMatterBatch) => void): {remove(): void};
@@ -45,7 +48,8 @@ type AgentNativeModule = {
 
 /** Where a desktop Continue came from. Only navigation context: the send still asks the gateway. */
 export interface PanelTarget {panelId: string; sourceVersion: number; originThreadId: string; launchId: string}
-export interface MenuAppInfo {title: string; coverUri?: string}
+/** [opening]: a View of the app is still in progress (a figurine waiting for install approval). */
+export interface LocalAppInfo {title: string; coverUri?: string; opening?: boolean}
 
 const nativeModule = requireOptionalNativeModule<AgentNativeModule>('TakuAgent');
 
@@ -54,7 +58,7 @@ export type AgentAction =
   | 'composer/read' | 'composer/write' | 'composer/import' | 'composer/move' | 'composer/receipt'
   | 'composer/removeAttachment' | 'composer/plugin/add' | 'composer/plugin/remove' | 'composer/quote/set' | 'composer/quote/clear' | 'composer/options/read' | 'composer/options/write'
   | 'composer/submit' | 'composer/settle' | 'composer/release'
-  | 'composer/handoff' | 'composer/restore' | 'composer/restoreTask' | 'composer/preserveDraft'
+  | 'composer/handoff' | 'composer/restore' | 'composer/restoreTask' | 'composer/dismissTask' | 'composer/preserveDraft'
   | 'sendMessage' | 'steer' | 'interrupt' | 'cancelQueued' | 'answer'
   | 'getWorkspaces' | 'openWorkspace' | 'openSettings'
   | 'requests/list' | 'requests/read' | 'requests/submit' | 'requests/cancel'
@@ -66,15 +70,20 @@ export type AgentAction =
   | 'accounts/read' | 'accounts/refresh' | 'accounts/login' | 'accounts/cancel' | 'accounts/keys' | 'accounts/saveKey' | 'accounts/removeKey'
   | 'accounts/agyRead' | 'accounts/agyRefresh' | 'accounts/agySignIn' | 'accounts/agyCancel' | 'accounts/agyCode' | 'accounts/agyUse'
   | 'decide' | 'generateUi' | 'panels' | 'cardView'
-  | 'mainReply' | 'readMatter' | 'subscribeMatter' | 'unsubscribeMatter' | 'dispatchMatter' | 'analyzeCameraFrame'
+  | 'mainReply' | 'memoryCitation' | 'readMatter' | 'subscribeMatter' | 'unsubscribeMatter' | 'dispatchMatter' | 'analyzeCameraFrame'
   | 'audioCapabilities' | 'audioCommand'
   | 'readSystemAi' | 'setSystemAi' | 'bindSystemAi' | 'bindSystemAiModel' | 'reorderSystemAi' | 'restoreSystemAi' | 'deleteSystemAiGroup' | 'openMagpieManagement' | 'pluginManager'
   // Connector page: `{operation: 'list' | 'connect' | 'disconnect', id?}`, see connectors/repository.
   | 'connectors'
-  | 'takuAccountRead' | 'takuAccountLogin' | 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountLogout' | 'takuAccountClearExpired'
+  | 'takuAccountRead' | 'takuAccountLogin' | 'takuAccountSendCode' | 'takuAccountCodeLogin' | 'takuAccountGoogle' | 'takuAccountCancel' | 'takuAccountRefresh' | 'takuAccountLogout' | 'takuAccountClearExpired'
   | 'readAppPermissions' | 'setAppPermissionMode' | 'setAppPermissionScope' | 'resetAppPermission'
+  // Agent runtimes (Codex, Claude Code, DSH, ACP bridges) and their sign-ins: RuntimeUiBridge.
+  | 'runtime/install' | 'runtime/install/cancel' | 'runtime/uninstall'
+  | 'runtime/list' | 'runtime/read' | 'runtime/select' | 'runtime/configure' | 'runtime/test' | 'runtime/remove'
+  | 'runtime/account/read' | 'runtime/account/save' | 'runtime/account/clear' | 'runtime/account/login' | 'runtime/account/cancel' | 'runtime/account/auth'
   // The event bus's user surface: `{operation, args}`, see model/proactiveEvents.
-  | 'events';
+  | 'events'
+  | 'figurine/read' | 'figurine/view';
 
 /** App Permission Center request/response contract; each of the four actions resolves with `AppPermissionsSnapshot`. */
 export type {
@@ -185,13 +194,34 @@ export const onOpenThread = (listener: (threadId: string, target: PanelTarget | 
 
 export const selectConversation = (threadId: string | null) => requireAgentNative().selectConversation(threadId);
 
-export async function readMenuApp(packageName: string): Promise<MenuAppInfo | null> {
-  return (await requireAgentNative().readMenuApp(packageName)) ?? null;
+export async function checkWebApp(project: string, revision: string): Promise<boolean> {
+  return requireAgentNative().checkWebApp(project, revision);
 }
 
-export async function openMenuApp(packageName: string): Promise<boolean> {
-  return requireAgentNative().openMenuApp(packageName);
+export async function openWebApp(project: string, revision: string): Promise<boolean> {
+  return requireAgentNative().openWebApp(project, revision);
 }
+
+const localApps: Record<LocalAppKind, {read(packageName: string): Promise<LocalAppInfo | null>; open(packageName: string): Promise<boolean>}> = {
+  // Its build installed the menu app; the chat verifies its origin and opens it itself.
+  menu: {
+    read: async packageName => (await requireAgentNative().readMenuApp(packageName)) ?? null,
+    open: packageName => requireAgentNative().openMenuApp(packageName),
+  },
+  // A figurine app waits for View: the Assistant installs it through the device's approval card, then opens it.
+  figurine: {
+    read: packageName => callAgent<LocalAppInfo>('figurine/read', {package: packageName}).catch(error => {
+      if (error instanceof AgentGatewayError && error.code === 'FIGURINE_APP_MISSING') return null;
+      throw error;
+    }),
+    open: packageName => callAgent('figurine/view', {package: packageName}).then(() => true),
+  },
+};
+
+/** The card's title and picture for an app receipt; null once the app is gone, a rejection while it cannot be read. */
+export const readLocalApp = ({kind, packageName}: LocalAppReceipt) => localApps[kind].read(packageName);
+/** Opens the app a receipt names; false or a rejection when it cannot. */
+export const openLocalApp = ({kind, packageName}: LocalAppReceipt) => localApps[kind].open(packageName);
 
 /**
  * The conversation whose turn is still running ("" for none). Leaving the chat hands it to the

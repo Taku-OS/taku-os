@@ -2728,10 +2728,11 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLiveCallCard.kt
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,347 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
++import android.animation.ValueAnimator
 +import android.content.Context
 +import android.graphics.Canvas
 +import android.graphics.Color
@@ -2741,25 +2742,21 @@
 +import android.graphics.drawable.GradientDrawable
 +import android.os.Handler
 +import android.os.Looper
++import android.os.SystemClock
++import android.util.PathParser
 +import android.view.Gravity
 +import android.view.View
-+import android.widget.ImageView
 +import android.widget.LinearLayout
 +import org.json.JSONObject
-+import kotlin.math.sin
 +
 +/**
 + * Native SystemUI Live Talk call card for `template = "call"` (Spec B 2.4 & 2.5). Zero text status:
 + * mute and sharing show only as button states.
 + *
-+ * - Expanded island (`lockScreen = false`), laid out like the iPhone's in-call Dynamic Island on the
-+ *   island's black card: a top row with the Bot avatar, the call's name and its running duration, and
-+ *   the live waveform at the right; below it the round Share screen (when supported), Mic and Hang up
-+ *   buttons spread across the card's width, the first under the avatar and the last at the right
-+ *   edge. A tap on the blank card opens the chat in full-screen Live; the grabber collapses it.
-+ * - Lock screen (`lockScreen = true`), drawn like the lock screen's notification cards (Figma 979:835
-+ *   "Slack Card": a 24 dp rounded rect of white at 64 %, 12 dp padding, a 48 dp picture, Label/18 title
-+ *   over a Body/14 line): avatar, name, duration, then Mic and Hang up only (no Share, no transcript).
++ * - Expanded island: Bot, live waveform and the three call controls share a single glass row.
++ *   Tap the card to reopen Live or the bottom handle to collapse it.
++ * - Lock screen: the Agent face, title and timer on dark glass, with only Mic and Hang up.
++ *   No Share, transcript or tap to open the conversation.
 + */
 +internal class IslandLiveCallCard(
 +    context: Context,
@@ -2771,29 +2768,20 @@
 +    private val mainHandler = Handler(Looper.getMainLooper())
 +    private var current: IslandActivity? = null
 +    private var connectedAtMs = 0L
-+    private val ink = if (lockScreen) LOCK_INK else IslandStyle.TEXT_PRIMARY
-+
-+    private val avatar = ImageView(context).apply {
-+        scaleType = ImageView.ScaleType.CENTER_CROP
-+        background = GradientDrawable().apply {
-+            shape = GradientDrawable.OVAL
-+            setColor(if (lockScreen) 0x14000000 else IslandStyle.CHIP)
-+        }
-+        clipToOutline = true
-+    }
-+
-+    private val wave = LiveWaveView(context)
-+    private val titleView = IslandStyle.label(context, 18f, ink, IslandStyle.medium(context)).apply { maxLines = 1 }
-+    private val timerView = IslandStyle.label(context, 14f, if (lockScreen) LOCK_SECONDARY else IslandStyle.TEXT_SECONDARY).apply {
++    private val wave = if (lockScreen) null else LiveWaveView(context)
++    private val titleView = if (lockScreen) IslandStyle.label(context, 18f, IslandStyle.TEXT_PRIMARY, IslandStyle.medium(context)).apply {
++        maxLines = 1
++    } else null
++    private val timerView = if (lockScreen) IslandStyle.label(context, 14f, IslandStyle.TEXT_BODY).apply {
 +        maxLines = 1
 +        fontFeatureSettings = "tnum"
-+    }
++    } else null
 +
-+    private val shareBtn = CircleCallButton(context, CircleCallButton.Kind.SHARE, lockScreen)
-+    private val micBtn = CircleCallButton(context, CircleCallButton.Kind.MIC, lockScreen)
-+    private val stopBtn = CircleCallButton(context, CircleCallButton.Kind.HANGUP, lockScreen)
++    private val shareBtn = CircleCallButton(context, CircleCallButton.Kind.SHARE)
++    private val micBtn = CircleCallButton(context, CircleCallButton.Kind.MIC)
++    private val stopBtn = CircleCallButton(context, CircleCallButton.Kind.HANGUP)
 +
-+    /** The duration ticks once a second while the card is shown, in both forms. */
++    /** Only the lock screen draws a timer. The collapsed capsule has its own clock. */
 +    private val tick = object : Runnable {
 +        override fun run() {
 +            updateTimerText()
@@ -2809,11 +2797,11 @@
 +        stopBtn.setOnClickListener { sendAction("live_stop") }
 +    }
 +
-+    /** One horizontal row: avatar, name over duration, and [trailing] buttons at the right. */
-+    private fun infoRow(avatarDp: Int, vararg trailing: Pair<View, Int>): LinearLayout = LinearLayout(context).apply {
++    private fun buildLockScreen() {
++        setPadding(dp(16), dp(LOCK_PADDING_DP), dp(16), dp(LOCK_PADDING_DP))
 +        orientation = HORIZONTAL
 +        gravity = Gravity.CENTER_VERTICAL
-+        addView(avatar, LayoutParams(dp(avatarDp), dp(avatarDp)).apply { marginEnd = dp(INFO_GAP_DP) })
++        addView(BotFace(context, square = true), LayoutParams(dp(LOCK_AVATAR_DP), dp(LOCK_AVATAR_DP)).apply { marginEnd = dp(12) })
 +        val info = LinearLayout(context).apply {
 +            orientation = VERTICAL
 +            gravity = Gravity.CENTER_VERTICAL
@@ -2821,32 +2809,26 @@
 +            addView(timerView)
 +        }
 +        addView(info, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-+        trailing.forEachIndexed { index, (view, size) ->
-+            addView(view, LayoutParams(dp(size), dp(size)).apply { if (index > 0) marginStart = dp(BUTTON_GAP_DP) })
-+        }
-+    }
-+
-+    private fun buildLockScreen() {
-+        setPadding(dp(LOCK_PADDING_DP), dp(LOCK_PADDING_DP), dp(LOCK_PADDING_DP), dp(LOCK_PADDING_DP))
-+        addView(infoRow(LOCK_AVATAR_DP, micBtn to LOCK_BUTTON_DP, stopBtn to LOCK_BUTTON_DP),
-+            LayoutParams(LayoutParams.MATCH_PARENT, dp(LOCK_AVATAR_DP)))
++        addView(micBtn, LayoutParams(dp(BUTTON_DP), dp(BUTTON_DP)))
++        addView(stopBtn, LayoutParams(dp(BUTTON_DP), dp(BUTTON_DP)).apply { marginStart = dp(12) })
 +    }
 +
 +    private fun buildIsland() {
-+        val pad = dp(IslandStyle.PADDING_DP)
-+        setPadding(pad, pad, pad, 0)
-+        // The waveform takes the iPhone card's top-right place (its info button).
-+        val top = infoRow(ISLAND_AVATAR_DP)
-+        top.addView(wave, LayoutParams(dp(WAVE_WIDTH_DP), dp(WAVE_HEIGHT_DP)))
-+        addView(top, LayoutParams(LayoutParams.MATCH_PARENT, dp(ISLAND_AVATAR_DP)))
-+
-+        // The buttons spread across the card, as the iPhone's row does: first and last on the edges.
-+        val buttons = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-+        listOf(shareBtn, micBtn, stopBtn).forEachIndexed { index, button ->
-+            if (index > 0) buttons.addView(View(context), LayoutParams(0, 1, 1f))
-+            buttons.addView(button, LayoutParams(dp(ISLAND_BUTTON_DP), dp(ISLAND_BUTTON_DP)))
++        val row = LinearLayout(context).apply {
++            orientation = HORIZONTAL
++            gravity = Gravity.CENTER_VERTICAL
++            setPadding(dp(20), 0, dp(HANDLE_AREA_DP), 0)
++            addView(BotFace(context), LayoutParams(dp(32), dp(32)))
++            addView(wave, LayoutParams(0, dp(28), 1f).apply { marginStart = dp(10) })
++            for (button in listOf(shareBtn, micBtn, stopBtn)) {
++                addView(button, LayoutParams(dp(BUTTON_DP), dp(BUTTON_DP)).apply { marginStart = dp(10) })
++            }
 +        }
-+        addView(buttons, LayoutParams(LayoutParams.MATCH_PARENT, dp(ISLAND_BUTTON_DP)).apply { topMargin = dp(ROW_GAP_DP) })
++        addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(BUTTON_DP)).apply { topMargin = dp(HANDLE_AREA_DP) })
++        foreground = GradientDrawable().apply {
++            cornerRadius = dp(ISLAND_HEIGHT_DP / 2).toFloat()
++            setStroke(dp(1).coerceAtLeast(1), 0x29ffffff)
++        }
 +
 +        val handleWrap = LinearLayout(context).apply {
 +            gravity = Gravity.CENTER
@@ -2888,16 +2870,14 @@
 +        val speaking = call.optBoolean("speaking", false)
 +        val level = call.optDouble("level", 0.0).toFloat().coerceIn(0f, 1f)
 +
-+        val icon = activity.pics["taku"] ?: activity.pics[IslandActivity.APP_PIC]
-+        if (icon != null) avatar.setImageIcon(icon)
-+
-+        titleView.text = activity.title
-+        updateTimerText()
-+        mainHandler.removeCallbacks(tick)
-+        if (isAttachedToWindow && connectedAtMs > 0L) mainHandler.postDelayed(tick, 1_000L)
-+
-+        if (!lockScreen) {
-+            wave.setState(level, speaking, muted)
++        if (lockScreen) {
++            titleView?.text = activity.title
++            updateTimerText()
++            mainHandler.removeCallbacks(tick)
++            if (isAttachedToWindow && connectedAtMs > 0L) mainHandler.postDelayed(tick, 1_000L)
++        } else {
++            contentDescription = activity.title
++            wave?.setState(level, speaking, muted)
 +            shareBtn.isEnabled = shareSupported
 +            shareBtn.alpha = if (shareSupported) 1f else 0.35f
 +            shareBtn.setInverted(sharing)
@@ -2910,12 +2890,12 @@
 +    }
 +
 +    private fun updateTimerText() {
-+        timerView.text = formatDuration(connectedAtMs, System.currentTimeMillis())
++        timerView?.text = formatDuration(connectedAtMs, System.currentTimeMillis())
 +    }
 +
 +    override fun onAttachedToWindow() {
 +        super.onAttachedToWindow()
-+        if (connectedAtMs > 0L) {
++        if (lockScreen && connectedAtMs > 0L) {
 +            mainHandler.removeCallbacks(tick)
 +            mainHandler.post(tick)
 +        }
@@ -2927,37 +2907,29 @@
 +    }
 +
 +    fun desiredHeight(): Int = dp(
-+        if (lockScreen) LOCK_PADDING_DP * 2 + LOCK_AVATAR_DP
-+        else IslandStyle.PADDING_DP + ISLAND_AVATAR_DP + ROW_GAP_DP + ISLAND_BUTTON_DP + HANDLE_AREA_DP)
++        if (lockScreen) LOCK_PADDING_DP * 2 + BUTTON_DP
++        else ISLAND_HEIGHT_DP)
 +
 +    fun state(): JSONObject = JSONObject()
 +        .put("lockScreen", lockScreen)
 +        .put("connectedAt", connectedAtMs)
-+        .put("title", titleView.text.toString())
-+        .put("duration", timerView.text.toString())
++        .put("title", current?.title.orEmpty())
++        .put("duration", formatDuration(connectedAtMs, System.currentTimeMillis()))
 +        .put("muted", micBtn.inverted)
 +        .put("sharing", shareBtn.inverted)
 +
 +    private fun dp(value: Int) = (value * d).toInt()
 +
 +    companion object {
-+        /** The lock screen's notification card (Figma 979:835): surface/700, white at 64 %, 24 dp corners. */
-+        val LOCK_FILL = Color.argb(0.64f, 1f, 1f, 1f)
++        // Dark Backgrounds/Translucent Primary and Glass/Rim over the keyguard's blurred wallpaper.
++        const val LOCK_FILL = 0xA31B1B1B.toInt()
++        const val LOCK_RIM = 0x29FFFFFF
 +        const val LOCK_CORNER_DP = 24
-+        /** content/900 and /700 on the light card. */
-+        private const val LOCK_INK = 0xeb000000.toInt()
-+        private const val LOCK_SECONDARY = 0xa3000000.toInt()
-+        private const val LOCK_PADDING_DP = 12
-+        private const val LOCK_AVATAR_DP = 48
-+        private const val LOCK_BUTTON_DP = 44
-+        private const val ISLAND_AVATAR_DP = 48
-+        private const val ISLAND_BUTTON_DP = 52
-+        private const val INFO_GAP_DP = 12
-+        private const val BUTTON_GAP_DP = 12
-+        private const val ROW_GAP_DP = 16
-+        private const val HANDLE_AREA_DP = 20
-+        private const val WAVE_WIDTH_DP = 44
-+        private const val WAVE_HEIGHT_DP = 24
++        private const val LOCK_PADDING_DP = 14
++        private const val LOCK_AVATAR_DP = 40
++        private const val BUTTON_DP = 44
++        private const val HANDLE_AREA_DP = 14
++        private const val ISLAND_HEIGHT_DP = BUTTON_DP + 2 * HANDLE_AREA_DP
 +
 +        /** `m:ss`, or `h:mm:ss` from an hour; `0:00` before the call connects. */
 +        fun formatDuration(connectedAtMs: Long, nowMs: Long): String {
@@ -2970,48 +2942,60 @@
 +        }
 +    }
 +
-+    /** Compact 5-bar waveform drawn directly on Canvas; pure visual with zero text status. */
-+    private class LiveWaveView(context: Context) : View(context) {
-+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-+            color = Color.WHITE
-+            style = Paint.Style.FILL
++    /** Draw the Agent even when an older publisher sends its launcher icon. */
++    private class BotFace(context: Context, private val square: Boolean = false) : View(context) {
++        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
++        override fun onDraw(canvas: Canvas) {
++            // 80-unit TakuBotAvatar grid. The lock screen matches the compact capsule's idle gaze.
++            canvas.save()
++            canvas.scale(width / 80f, height / 80f)
++            paint.color = if (square) 0xFFF1F1F3.toInt() else Color.WHITE
++            val radius = if (square) 24f else 40f
++            canvas.drawRoundRect(0f, 0f, 80f, 80f, radius, radius, paint)
++            paint.color = 0xff1b1b1b.toInt()
++            val cx = if (square) 51f else 40f
++            val cy = if (square) 32f else 40f
++            val offset = if (square) 9f else 11.2f
++            val eye = if (square) 5f else 4.8f
++            val halfHeight = if (square) 12f else 9.6f
++            for (side in -1..1 step 2) {
++                val x = cx + side * offset
++                canvas.drawRoundRect(x - eye, cy - halfHeight, x + eye, cy + halfHeight, eye, eye, paint)
++            }
++            canvas.restore()
 +        }
-+        private var level = 0f
-+        private var active = false
-+        private var phase = 0f
++    }
++
++    private class LiveWaveView(context: Context) : View(context) {
++        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
++        private val waveform = IslandLiveWaveform()
++        private val density = resources.displayMetrics.density
++        private var flat = false
 +
 +        fun setState(level: Float, speaking: Boolean, muted: Boolean) {
-+            this.level = if (muted && !speaking) 0f else level.coerceIn(0f, 1f)
-+            this.active = speaking || (!muted && level > 0.04f)
-+            phase += 0.45f
++            flat = muted && !speaking
++            waveform.sample(SystemClock.uptimeMillis(), if (flat) 0f else level)
 +            invalidate()
 +        }
 +
 +        override fun onDraw(canvas: Canvas) {
-+            val bars = 5
-+            val gap = width / (bars * 2f)
-+            val barW = gap * 0.85f
-+            val totalW = bars * barW + (bars - 1) * gap
-+            var x = (width - totalW) * 0.5f
-+            val cy = height * 0.5f
-+            val weights = floatArrayOf(0.45f, 0.85f, 1.0f, 0.80f, 0.45f)
-+            paint.alpha = if (active) 235 else 110
-+            for (i in 0 until bars) {
-+                val wobble = if (active) (0.5f + 0.5f * sin(phase + i * 0.9f)) else 0.12f
-+                val amp = (0.18f + (0.25f + 0.75f * level) * wobble) * weights[i]
-+                val h = (height * amp).coerceIn(barW, height * 0.86f)
-+                canvas.drawRoundRect(RectF(x, cy - h * 0.5f, x + barW, cy + h * 0.5f), barW * 0.5f, barW * 0.5f, paint)
-+                x += barW + gap
++            val animate = !flat && ValueAnimator.areAnimatorsEnabled()
++            val now = SystemClock.uptimeMillis()
++            val bar = 3f * minOf(density, width / 66f)
++            val span = minOf(width.toFloat(), 138f * density)
++            val step = (span - bar) / (IslandLiveWaveform.COUNT - 1)
++            val cy = height / 2f
++            for (i in 0 until IslandLiveWaveform.COUNT) {
++                val x = (width - span) / 2f + i * step
++                val h = if (flat) bar else waveform.height(i, now, animate) * height / 28f
++                canvas.drawRoundRect(x, cy - h / 2, x + bar, cy + h / 2, bar / 2, bar / 2, paint)
 +            }
++            if (animate && isShown && windowVisibility == VISIBLE) postInvalidateOnAnimation()
 +        }
 +    }
 +
-+    /**
-+     * A round call button (Figma 297:447): on the island's dark card a white-8 % glass disc with a white
-+     * glyph, inverted to white with a dark glyph when on; on the light lock-screen card a black-8 % disc
-+     * with a dark glyph, inverted to main/foreground with a white glyph. Hang up is the red #F14E42.
-+     */
-+    private class CircleCallButton(context: Context, private val kind: Kind, private val light: Boolean) : View(context) {
++    /** The mic and sharing controls invert on activation. Hang up stays red. */
++    private class CircleCallButton(context: Context, private val kind: Kind) : View(context) {
 +        enum class Kind { SHARE, MIC, HANGUP }
 +        var inverted = false
 +            private set
@@ -3022,7 +3006,6 @@
 +            strokeJoin = Paint.Join.ROUND
 +            strokeWidth = resources.displayMetrics.density * 1.8f
 +        }
-+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 +
 +        init {
 +            isClickable = true
@@ -3042,19 +3025,11 @@
 +            val r = minOf(width, height) * 0.5f
 +            bgPaint.color = when {
 +                kind == Kind.HANGUP -> HANGUP
-+                inverted -> if (light) FOREGROUND else Color.WHITE
-+                light -> 0x14000000
-+                else -> 0x14FFFFFF
++                inverted -> Color.WHITE
++                else -> IslandStyle.CHIP
 +            }
 +            canvas.drawCircle(cx, cy, r, bgPaint)
-+            val fg = when {
-+                kind == Kind.HANGUP -> Color.WHITE
-+                inverted -> if (light) Color.WHITE else FOREGROUND
-+                light -> FOREGROUND
-+                else -> Color.WHITE
-+            }
-+            iconPaint.color = fg
-+            fillPaint.color = fg
++            iconPaint.color = if (inverted && kind != Kind.HANGUP) FOREGROUND else Color.WHITE
 +            val s = r * 0.40f
 +            when (kind) {
 +                Kind.SHARE -> {
@@ -3077,24 +3052,67 @@
 +                    }
 +                }
 +                Kind.HANGUP -> {
-+                    // Phone receiver bar rotated down.
-+                    val p = Path().apply {
-+                        moveTo(cx - s * 1.05f, cy + s * 0.15f)
-+                        quadTo(cx, cy - s * 0.55f, cx + s * 1.05f, cy + s * 0.15f)
-+                        lineTo(cx + s * 0.85f, cy + s * 0.55f)
-+                        quadTo(cx, cy + s * 0.05f, cx - s * 0.85f, cy + s * 0.55f)
-+                        close()
-+                    }
-+                    canvas.drawPath(p, fillPaint)
++                    // Match LiveHangupIcon's 30-unit viewport centred on (12, 11).
++                    canvas.save()
++                    canvas.translate(cx, cy)
++                    canvas.scale(s / 15f, s / 15f)
++                    canvas.translate(-12f, -11f)
++                    canvas.rotate(135f, 12f, 12f)
++                    iconPaint.strokeWidth = 2.5f
++                    canvas.drawPath(phone, iconPaint)
++                    canvas.restore()
 +                }
 +            }
 +        }
 +
 +        private companion object {
++            // Lucide phone (ISC). See the source and license in system/island/README.md.
++            val phone = PathParser.createPathFromPathData(
++                "M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384"
++            )
 +            const val HANGUP = 0xFFF14E42.toInt()
 +            /** main/foreground. */
 +            const val FOREGROUND = 0xFF1B1B1B.toInt()
 +        }
++    }
++}
+--- /dev/null
++++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandLiveWaveform.java
+@@ -0,0 +1,36 @@
++/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
++package com.android.systemui.taku.island;
++
++/** Canvas counterpart of the designer's voice-waveform/waveform.ts. All times are uptime ms. */
++final class IslandLiveWaveform {
++    private static final int[] REST = {4, 6, 10, 15, 28, 15, 20, 10, 6, 4};
++    static final int COUNT = REST.length;
++
++    // The outermost bars look back 63 ms. Retain at most one change per millisecond.
++    private final long[] times = new long[64];
++    private final float[] levels = new float[times.length];
++    private int latest;
++    private long start = -1;
++
++    void sample(long now, float level) {
++        if (start < 0) start = now;
++        if (times[latest] != now) latest = (latest + 1) % times.length;
++        times[latest] = now;
++        levels[latest] = Float.isFinite(level) ? Math.max(0f, Math.min(1f, level)) : 0f;
++    }
++
++    float height(int i, long now, boolean animate) {
++        double seconds = animate ? (now - start) / 1000.0 : 0;
++        long at = animate ? now - Math.abs(2 * i - 9) * 7L : now;
++        int slot = latest;
++        while (times[slot] > at) {
++            slot = (slot + times.length - 1) % times.length;
++            if (slot == latest) break;
++        }
++        double level = at < start ? 0 : levels[slot];
++        double texture = 0.82 + 0.18 * Math.sin(seconds * 11.3 + i * 1.9);
++        double idle = 0.06 * Math.sin(seconds * 2.1 + i * 0.8);
++        double h = REST[i] * (0.3 + idle + 1.05 * level * texture);
++        return (float) Math.max(3, Math.min(28, h));
 +    }
 +}
 --- /dev/null
@@ -3114,9 +3132,8 @@
 +/**
 + * The island's expanded card as an ordinary view, for the lock screen's card column. It draws the
 + * same native cards as [IslandCardWindow] ([IslandAssistantCard], [IslandProgressCard],
-+ * [IslandTemplateCard]) with the same fill and corners (a Live call instead looks like the lock
-+ * screen's notification cards, [IslandLiveCallCard]), but it is part of the page: no window, no
-+ * backdrop blur, never over the camera, and no remote surface from the publisher (an app's live
++ * [IslandTemplateCard], [IslandLiveCallCard]) over the keyguard backdrop. It is part of the page:
++ * no separate window, never over the camera, and no remote surface from the publisher (an app's live
 + * surface stays off the keyguard, so the native template always shows).
 + *
 + * [command] is the island operation a control asks for (`open`, `action`), as (method, key, extra);
@@ -3198,12 +3215,13 @@
 +            }
 +            addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 +        }
-+        // A Live call sits among the lock screen's notifications and is drawn as one of them (Figma
-+        // 979:835): white at 64 % with 24 dp corners, instead of the island's black card.
-+        corner = (if (next.nativeLiveCall) IslandLiveCallCard.LOCK_CORNER_DP else IslandStyle.CORNER_DP) * density
++        // The keyguard already blurs static wallpaper by 24 dp. Keep the controls sharp above it.
++        val live = next.nativeLiveCall
++        corner = (if (live) IslandLiveCallCard.LOCK_CORNER_DP else IslandStyle.CORNER_DP) * density
 +        fill.cornerRadius = corner
 +        invalidateOutline()
-+        fill.setColor(if (next.nativeLiveCall) IslandLiveCallCard.LOCK_FILL else IslandStyle.cardFill(next))
++        fill.setColor(if (live) IslandLiveCallCard.LOCK_FILL else IslandStyle.cardFill(next))
++        fill.setStroke(if (live) density.toInt().coerceAtLeast(1) else 0, IslandLiveCallCard.LOCK_RIM)
 +        assistant?.update(next)
 +        liveCall?.update(next)
 +        progress?.update(next)
@@ -5796,7 +5814,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandStyle.kt
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,145 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -5850,8 +5868,9 @@
 +    /** The publisher's validated `#RRGGBB` card background, or null for the Taku card. */
 +    fun background(activity: IslandActivity): Int? = activity.backgroundColor
 +
-+    /** The card fill drawn over the backdrop blur: the background at 92 % (content/900's alpha). */
-+    fun cardFill(activity: IslandActivity): Int = background(activity)?.let { (it and 0xffffff) or 0xeb000000.toInt() } ?: CARD
++    /** The call pill lets more of the blurred wallpaper through. Other cards keep content/900. */
++    fun cardFill(activity: IslandActivity): Int = if (activity.nativeLiveCall) 0x99202022.toInt()
++        else background(activity)?.let { (it and 0xffffff) or 0xeb000000.toInt() } ?: CARD
 +
 +    fun opaqueFill(activity: IslandActivity): Int = background(activity) ?: CARD_OPAQUE
 +
@@ -5983,7 +6002,7 @@
 +}
 --- /dev/null
 +++ b/packages/SystemUI/src/com/android/systemui/taku/island/IslandSystemSources.kt
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,89 @@
 +/* Copyright 2026 Taku OS. SPDX-License-Identifier: Apache-2.0 */
 +package com.android.systemui.taku.island
 +
@@ -5995,6 +6014,7 @@
 +import com.android.systemui.dagger.qualifiers.Main
 +import com.android.systemui.screenrecord.ScreenRecordUxController
 +import com.android.systemui.settings.UserTracker
++import com.android.systemui.statusbar.chips.screenrecord.domain.interactor.ScreenRecordChipInteractor
 +import com.android.systemui.statusbar.policy.CastController
 +import com.android.systemui.statusbar.policy.CastDevice
 +import java.util.concurrent.Executor
@@ -6007,6 +6027,7 @@
 +    private val context: Context,
 +    private val engine: IslandEngine,
 +    private val recording: ScreenRecordUxController,
++    private val recordingChip: ScreenRecordChipInteractor,
 +    private val casting: CastController,
 +    private val users: UserTracker,
 +    @Main private val handler: Handler,
@@ -6036,7 +6057,11 @@
 +            current += key
 +            publish(key, "Screen recording", "Recording your screen", "recording") {
 +                check(recording.isRecording) { "source_ended" }
-+                recording.stopRecording(StopReason.STOP_QS_TILE)
++                // Stop the way the status bar chip does. Android 17 records through its recording
++                // toolbar's service, which the controller's own stopRecording cannot reach: that
++                // only cleared SystemUI's recording flag, so the island dropped the entry while the
++                // recording went on (TAKU-587). The chip's path stops whichever recorder runs.
++                recordingChip.stopRecording()
 +            }
 +        }
 +        casting.castDevices.filter { it.isCasting }.forEach { device ->

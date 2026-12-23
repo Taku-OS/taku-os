@@ -38,7 +38,7 @@ export interface MainReply {
   key: string;
   revision: number;
   readableText: string;
-  provenance: {kind: 'primary-assistant-reply'; threadId: string; turnId: string; anchorOrdinal: number; anchorHash: string; sourceItemIds: string[]; contractHash: string};
+  provenance: {kind: 'primary-assistant-reply'; threadId: string; turnId: string; anchorOrdinal: number; anchorHash: string; sourceItemIds: string[]; memoryCitations?: {id: string; revision: number}[]; contractHash: string};
   lifecycle: {phase: 'streaming' | 'sealed' | 'completed' | 'failed' | 'interrupted'; code?: string};
   card: {request: UiRequest; view: UiView; assembly: CardAssembly} | null;
 }

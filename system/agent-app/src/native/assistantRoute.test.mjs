@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import {redirectSystemPath} from './assistantRoute.ts';
 
 const open = (path, initial = true) => redirectSystemPath({path, initial});
@@ -16,12 +17,31 @@ test('invalid task links land on the readable task error without an ID', () => {
   }
 });
 
+test('Google sign-in keeps its account destination on cold and warm starts', () => {
+  for (const initial of [true, false]) {
+    const route = '/system-ai?section=taku';
+    const link = 'taku-agent://' + route;
+    assert.equal(open(link, initial), route);
+    assert.equal(open(link + '&from=connectors', initial), route + '&from=connectors');
+    assert.equal(open(link + '&from=other', initial), route);
+    assert.equal(open(link + '&from=connectors&from=other', initial), route);
+    assert.equal(open(link + '&section=account', initial), '/system-ai');
+  }
+});
+
 test('other assistant links keep their own destinations and validated parameters', () => {
   const threadId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const lease = `threadId=${threadId}&screenKey=task-1234567890abcdef1234&generation=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb`;
   assert.equal(open('taku-agent:///'), '/');
   assert.equal(open('taku-agent:///system-ai?section=usage'), '/system-ai?section=usage');
   assert.equal(open('taku-agent:///system-ai?section=constructor'), '/system-ai');
+  // Every section Settings opens, and the native caller's nonce, so a repeated link still rebuilds the pages.
+  for (const section of ['app-access', 'workspaces', 'voice-input', 'audio-status']) {
+    assert.equal(open(`taku-agent:///system-ai?section=${section}&open=1234`), `/system-ai?section=${section}&open=1234`);
+  }
+  assert.equal(open('taku-agent:///system-ai?open=99'), '/system-ai?open=99');
+  assert.equal(open('taku-agent:///system-ai?section=voice&open=x1'), '/system-ai?section=voice');
+  assert.equal(open('taku-agent:///system-ai?section=voice&open=1&open=2'), '/system-ai?section=voice');
   assert.equal(open(`taku-agent:///workspaces?${lease}`), `/workspaces?${lease}`);
   assert.equal(open('taku-agent://plugin-market'), '/plugin-market');
   assert.equal(open('taku-agent://proactive-events'), '/proactive-events');
@@ -32,4 +52,18 @@ test('other assistant links keep their own destinations and validated parameters
   const management = `section=queue&threadId=${threadId}&taskId=42`;
   assert.equal(open(`taku-agent:///assistant-management?${management}`), `/assistant-management?${management}`);
   assert.equal(open('taku-agent:///assistant-management?threadId=invalid&taskId=1%2f2'), '/assistant-management');
+});
+
+test('the direct Audio entry and the Assistant launcher accept the same repeatable Settings links', () => {
+  const entry = readFileSync(new URL('../../modules/taku-agent/android/src/main/java/org/agentos/agent/bridge/SystemAiEntryActivity.kt', import.meta.url), 'utf8');
+  const launcher = readFileSync(new URL('../../../assistant/src/org/agentos/assistant/AgentFrontendLauncher.kt', import.meta.url), 'utf8');
+  const sections = source => [...source.match(/sections = setOf\(([^)]+)\)/i)[1].matchAll(/"([^"]+)"/g)].map(match => match[1]).sort();
+  assert.deepEqual(sections(entry), sections(launcher));
+  assert.match(entry, /appendQueryParameter\("open", [^)]*elapsedRealtime/);
+  for (const section of sections(entry)) {
+    for (const nonce of [1001, 1002]) {
+      const path = `/system-ai?section=${section}&open=${nonce}`;
+      assert.equal(open('taku-agent://' + path, false), path);
+    }
+  }
 });

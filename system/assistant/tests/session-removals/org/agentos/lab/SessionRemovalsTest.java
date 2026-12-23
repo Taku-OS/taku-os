@@ -110,6 +110,41 @@ public final class SessionRemovalsTest {
                     "only the latest target is retried after upgrade");
         }
     }
+    static void childNotifications() throws Exception {
+        for (String target : List.of("archive", "delete")) {
+            Path root = Files.createTempDirectory("family-notices");
+            Path tasks = Files.createDirectory(root.resolve("tasks"));
+            for (int n = 1; n <= 6; n++) {
+                Path dir = Files.createDirectory(tasks.resolve(String.valueOf(n)));
+                // Root, two children, unrelated thread, new task in a restored child, mismatched ID.
+                JSONObject request = new JSONObject().put("id", n == 6 ? "9" : String.valueOf(n))
+                        .put("conversationId", id(n > 4 ? 2 : n)).put("createdAt", n == 5 ? 1001 : 999);
+                Files.writeString(dir.resolve("request.json"), request.toString());
+            }
+            List<String> history = new CopyOnWriteArrayList<>();
+            Fake fake = new Fake() {
+                public void deleteCalls(String thread) { history.add(thread); }
+                public void retireChildNotifications(String parent, Set<String> family, long cutoff) throws Exception {
+                    SessionRemovals.retireChildTasks(tasks.toFile(), parent, family, cutoff,
+                            (file, value) -> Files.writeString(file.toPath(), value));
+                }
+            };
+            try (SessionRemovals store = store(root.resolve("jobs"), fake, new AtomicLong(1000))) {
+                store.submit(id(1), target);
+                cycle(store);
+                check(store.query(id(1), "").getBoolean("completed"), "family cleanup completes");
+                check(history.size() == (target.equals("archive") ? 0 : 3), "only deletion cleans call history");
+                for (int n = 1; n <= 6; n++) {
+                    Path marker = tasks.resolve(n + "/notification-retired.json");
+                    if (n == 2 || n == 3) {
+                        JSONObject saved = new JSONObject(Files.readString(marker));
+                        check(saved.getString("id").equals(String.valueOf(n)) && saved.getString("conversationId").equals(id(n))
+                                && saved.getLong("createdAt") == 999, "retire the exact child request");
+                    } else check(!Files.exists(marker), "leave other requests alone");
+                }
+            }
+        }
+    }
     static void callCleanupAfterDelete() throws Exception {
         Path path = Files.createTempDirectory("call-removal");
         AtomicLong clock = new AtomicLong(1_000);
@@ -415,7 +450,7 @@ public final class SessionRemovalsTest {
         if (arguments.length > 0 && arguments[0].equals("empty-sessions")) {
             emptySessions(); System.out.println("Empty session removals: " + checks + " checks passed"); return;
         }
-        callCleanupAfterDelete(); durableDedupAndUpgrade(); inFlightUpgrade(false); inFlightUpgrade(true); partialCleanupAndRestart();
+        childNotifications(); callCleanupAfterDelete(); durableDedupAndUpgrade(); inFlightUpgrade(false); inFlightUpgrade(true); partialCleanupAndRestart();
         failedEnumerationAndQueries(); boundedWorkers(); locksAndCommands(); completedRetention(); abruptProcessRecovery();
         commandTimeoutInsideWorker(); overlappingFamilies(); corruptAndFailedPersistence();
         archivedGoalRevalidation();

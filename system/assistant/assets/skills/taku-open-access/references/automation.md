@@ -2,6 +2,87 @@
 
 Use the [shell helpers and access rules](../SKILL.md) for these commands.
 
+### Daily app usage reminders
+
+Use `taku_phone.apps` to resolve the exact installed package for the current
+Android user. Respect `agentAllowed`. If multiple packages match, clarify
+which one the user means. Use `taku_phone.content_wellbeing` for each app.
+For example, to remind the user after 15 minutes of YouTube each day, send
+
+```json
+{"action":"set_budget","packageName":"com.google.android.youtube","dailyLimitMinutes":15}
+```
+
+- `set_budget` creates or replaces that package's rule. Supply an integer
+  `dailyLimitMinutes` from 1 to 1440. Optional `warnAtPercent` (1–99, default 80)
+  only changes the warning state in `evaluate`.
+- `evaluate` reads the rule and today's progress. Supply only `action` and
+  `packageName`. Check `usedMinutes`, `limitMinutes`, `percentUsed`, `coverage`,
+  `monitoringSince` (epoch ms), `remindedToday` and `state`. States are
+  `within_budget`, `warning_80` (at the configured `warnAtPercent`) and
+  `limit_reached`. Reading the rule does not trigger a reminder. An older
+  on-demand limit has `monitoringSince:null`; `evaluate` reads Android usage
+  since local midnight for that rule.
+- `clear_budget` removes that package's rule. To avoid overwriting a newer
+  rule, pass its last known `revision` as `expectedRevision` on a change.
+
+Call `set_budget` or `clear_budget` once per requested change. Each includes
+native approval, even in full mode. Never call `confirm_action` before or after
+either action. Wait for the tool result. On success the change is already in
+effect. Tell the user what was set or removed. If declined, stop. After an
+error, report the failure. Read-only conversations cannot make changes.
+Never pass approval flags to the model tool or bypass a decline through the shell.
+
+Taku adds up foreground sessions on the unlocked main screen across app
+switches, excluding background and virtual displays. Counting starts after
+the user confirms `set_budget` for that app. Older limits remain available
+for on-demand checks until the user confirms enabling reminders. Earlier
+activity cannot reliably be attributed to a display. At the limit, Taku sends
+one reminder per app per local day, even with chat closed. Android notification
+settings control visibility. Editing a rule preserves today's count. Clearing
+it stops monitoring and removes its count. Neither editing nor re-adding a rule
+allows a second reminder that day. The app stays available. Do not schedule
+repeated checks or suspend the app.
+
+For historical usage, `taku_phone.app_usage` takes `packageName`, `from` and
+`to` (epoch ms, start inclusive and end exclusive, up to 31 days). Android
+usage events include activities on other displays, including agent work.
+This can differ from reminder progress. Limited retention or missing events
+can undercount usage. Zero with `coverage:"lower_bound"` does not prove no use.
+Neither counter measures attention or video watch time.
+
+Trusted callers (root, system, ADB shell or platform-signed components) use
+the same rules through `nativeContentWellbeing`. Run in the current unlocked
+Android user. Select the command for the requested action. A shell change
+has no approval card. Only after approval for that exact change, include
+`permissionMode:"ask"` or `"full"` and JSON boolean `confirmed:true`.
+
+```sh
+android_user="$(am get-current-user)"
+D=content://org.agentos.assistant.open-access
+content call --user "$android_user" --uri "$D" --method nativeContentWellbeing \
+  --arg '{"action":"set_budget","packageName":"com.instagram.android","dailyLimitMinutes":30,"permissionMode":"full","confirmed":true}'
+content call --user "$android_user" --uri "$D" --method nativeContentWellbeing \
+  --arg '{"action":"evaluate","packageName":"com.instagram.android"}'
+content call --user "$android_user" --uri "$D" --method nativeContentWellbeing \
+  --arg '{"action":"clear_budget","packageName":"com.instagram.android","permissionMode":"full","confirmed":true}'
+```
+
+Check `ok` and `code` in the Bundle's JSON result. `PERMISSION_DENIED` rejects
+ordinary apps even with a delegated scope. Missing or read-only permission
+gives `CONTENT_BUDGET_READ_ONLY`, missing approval gives
+`CONTENT_BUDGET_CONFIRMATION_REQUIRED`. `BUDGET_NOT_FOUND` means no rule,
+`BUDGET_REVISION_CHANGED` means read it again, and `BUDGET_LIMIT` means the
+32-rule store is full. For `INVALID_APP_PACKAGE` or `APP_NOT_INSTALLED`, check the exact installed ID.
+`USAGE_USER_LOCKED` requires an unlocked user. `USAGE_CURRENT_USER_ONLY`
+and `ANDROID_USER_CHANGED` require checking the current profile again.
+Blocking an app in Taku's app access settings pauses its reminder and
+prevents reading or setting its budget. No usage from the blocked period
+is imported when access returns. The user can still confirm `clear_budget`
+for that exact package without re-enabling it. This also works if the
+policy is unreadable. Do not bypass `APP_NOT_ALLOWED` or
+`USAGE_ACCESS_UNAVAILABLE` by changing permissions or using another user.
+
 ### Proactive events
 
 The event bus routes events to conversations through bindings (`source` × `matchKey`, `*` = any key). Design notes live in the source repository at `docs/proactive-event-bus.md`. On the unlocked owner profile, root, system, ADB shell (UID 0/1000/2000) and trusted platform-signed components can call `$D` with `events/<action>`. An untrusted caller receives `PERMISSION_DENIED`. A trusted caller on a different Android user or a locked device receives `USER_UNAVAILABLE` or `USER_LOCKED`, respectively. Unknown fields return `UNSUPPORTED_PARAMETER`.
@@ -43,7 +124,9 @@ taku_call "$D" events/purge '{"threadId":"THREAD_UUID"}'
 | `proposals`, `confirm`, `decline` | A due proposal is a task in state `needs_user` without the `ready` marker and a task notification. Confirm writes `ready` with optional `permissionMode`; decline cancels it. Either on a closed proposal returns `EVENT_PROPOSAL_NOT_OPEN`. Proposals expire after 24 hours. `proposals` lists `proposed` and `snoozed` ones (with `snoozeUntil`). |
 | `snooze` | `taskId` and exactly one of `delayMinutes` (1–1440) or `snoozeUntil` (epoch ms, 1 minute to 24 hours ahead). The proposal becomes `snoozed`; its task keeps `needs_user` without `ready`, `state.json` carries `snoozeUntil`, and no notification is posted. At `snoozeUntil` it is `proposed` again with a new 24-hour window and a fresh notification. Confirm or decline still work while snoozed. Errors: `EVENT_SNOOZE_OUT_OF_RANGE`, `EVENT_PROPOSAL_NOT_OPEN`, `EVENT_WAKE_NOT_FOUND`. `status` reports `snoozedProposals`. |
 | `log` | Recent events, newest first; payloads only with `payloads:true`. |
-| `purge` | Removes a conversation's bindings, buffer and open proposals (also done automatically when a conversation is deleted or archived). |
+| `purge` | Removes a conversation's bindings, buffer and open proposals (also done automatically when a conversation is deleted or archived), and cancels that conversation's task notifications. Other conversations' notifications are unchanged. |
+
+Task notifications use the exact `task-<taskId>` tag and ID `1`, with `task_id` and `threadId` extras from the saved request. `sessions/removals` (also the GUI's `manageAssistant` operation) cancels the root conversation's notices on acceptance. Reconciliation removes notices for missing tasks and checks the broker's availability record to suppress late updates after archive or deletion. On completion the updated broker also marks existing child tasks for cleanup. Old brokers cover only the root. The next task update or non-wakeup minute check removes marked notices. Android can defer this check while asleep. Archiving preserves call history.
 
 For user-authorized creative detection, use the user surface to bind `album_photo`, `screenshot` or a relevant `memory_nudge` key with `authorization:"proposal", permissionMode:"ask"`. First quote the agreed template; include its estimated credits and authorized cap in the user-owned binding's `label`, which the Proposal card and notification display. If no quote exists, label it `Estimate unavailable — confirm analysis only`. In `instructions`, require `taku-higgsfield` after confirmation, relevance review, a fresh quote and renewed approval for any changed cost/scope. New material does not authorize uploads or purchases. The bus never interprets creative intent or computes prices. Agent tool private-source subscriptions return `EVENT_SOURCE_USER_GRANT_REQUIRED`; only the authorized user surface can create them.
 

@@ -19,7 +19,16 @@ final class ReminderConnection implements AutoCloseable {
     private final Listener listener;
     private boolean closed;
     private String pendingRegistrationRequest, pendingEventRequest;
-    boolean allowed, connected;
+    boolean allowed, connected, notificationProgress;
+    String stateCode="connecting";
+    private static String presentationError(JSONObject result) {
+        return switch(result.optString("presentationError")) {
+            case "notifications_disabled" -> "notifications_disabled";
+            case "channel_disabled" -> "channel_disabled";
+            case "notification_unavailable" -> "notification_unavailable";
+            default -> "";
+        };
+    }
     ReminderConnection(Context c, boolean subscribe, Listener listener) {
         this.listener = listener;
         client = new ProactivityClient(c, new ProactivityClient.Listener() {
@@ -28,7 +37,7 @@ final class ReminderConnection implements AutoCloseable {
                 connected = true;
                 try { pendingRegistrationRequest = client.register(new ObserverSpec(ID, "TikTok Live Try-On", EVENT, 500, 60000, 1, 60000,
                     "See how the host’s outfit looks on you?", CONSENT_SUMMARY, new PromptSpec("Try on", "Not now")), subscribe); }
-                catch (Exception unavailable) { connected = false; listener.state(false, "Reminder service is unavailable"); }
+                catch (Exception unavailable) { stateCode="registration_failed"; connected = false; listener.state(false, "Reminder service is unavailable"); }
             }
             public void onMessage(JSONObject message) {
                 if (closed) return;
@@ -43,13 +52,15 @@ final class ReminderConnection implements AutoCloseable {
                 if (eventReply) pendingEventRequest = null;
                 if (!message.optBoolean("ok")) {
                     if ("not_authorized".equals(code)) {
-                        allowed = false;
+                        stateCode="not_authorized"; allowed = false;
                         listener.authorizationRevoked();
                         listener.state(false, "Allow this observer in Proactivity settings");
                     } else if ("error".equals(type) && result != null && ID.equals(result.optString("observerId"))) {
+                        String error=presentationError(result);
+                        if(!error.isEmpty()){stateCode=error; allowed=false;}
                         listener.event(type, result);
                     } else if (registrationReply && !allowed) {
-                        connected = false;
+                        stateCode="registration_failed"; connected = false;
                         listener.state(false, "Reminder registration is temporarily unavailable");
                     } else if (eventReply) {
                         listener.eventRejected();
@@ -58,20 +69,34 @@ final class ReminderConnection implements AutoCloseable {
                 }
                 if (result == null) return;
                 if (type.equals("register") || type.equals("inspect") || type.equals("policy_changed")) {
+                    notificationProgress="island_v2".equals(result.optString("presentation"));
                     allowed = result.optBoolean("approved") && result.optBoolean("enabled")
                         && result.optLong("activeRevision") > 0 && result.optLong("pendingRevision") == 0;
                     if (!allowed) listener.authorizationRevoked();
+                    String error=presentationError(result);
+                    if(allowed && !error.isEmpty()){
+                        // Keep user approval separate. Do not spend a classification request for an
+                        // invitation we know cannot be posted. A fresh host connection rechecks access.
+                        stateCode=error; allowed=false;
+                        listener.state(false,"Enable LIVE notifications in Proactivity settings");
+                        return;
+                    }
+                    stateCode=allowed ? "ready" : result.optLong("pendingRevision")>0 ? "pending_approval" : "not_authorized";
                     listener.state(allowed, allowed ? "System reminders are allowed" : "Allow the Live Try-On observer");
                 } else if (ID.equals(result.optString("observerId"))) listener.event(type, result);
             }
             public void onDisconnected() {
-                connected = false; allowed = false;
+                stateCode="disconnected"; connected = false; allowed = false;
                 pendingRegistrationRequest = null; pendingEventRequest = null;
                 if (!closed) listener.state(false, "Reminder service disconnected");
             }
         });
     }
-    void connect() { try { client.connect(); } catch (Exception e) { listener.state(false, "Install the Taku Proactivity component first"); } }
+    boolean displayBlocked() {
+        return "notifications_disabled".equals(stateCode) || "channel_disabled".equals(stateCode)
+            || "notification_unavailable".equals(stateCode);
+    }
+    void connect() { try { client.connect(); } catch (Exception e) { stateCode="disconnected"; listener.state(false, "Install the Taku Proactivity component first"); } }
     /** Host ownership and event freshness are checked before this explicit-choice marker is used. */
     static boolean isTryOnAcceptance(JSONObject receipt) {
         return receipt != null && "choice".equals(receipt.opt("promptType")) && "accept".equals(receipt.opt("actionId"));

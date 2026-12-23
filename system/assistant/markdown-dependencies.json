@@ -1,5 +1,5 @@
 {
-  "description": "Pinned CommonMark parser for Memory. Build cache only; no binaries tracked.",
+  "description": "Pinned CommonMark parser for Memory and the task broker (scripts/task-broker.sh). Build cache only; no binaries tracked.",
   "assets": [
     {
       "name": "commonmark",

@@ -1,6 +1,6 @@
 # Taku Proactivity
 
-An independent native Android app that stores observer authorization and policies, combines events, and publishes hints through Taku Surfaces after changes settle. Community extensions run in their own processes, with independent signatures and updates, and connect through the [public protocol](API.md) or optional SDK.
+An independent native Android app that stores observer authorization and policies, combines events, and publishes hints after changes settle. Community extensions run in their own processes, with independent signatures and updates, and connect through the [public protocol](API.md) or optional SDK.
 
 The host implements the `settled_event` rule. Plugins produce their own namespaced events, and the host applies a settling delay, hint interval, and latest-N context selection. The host does not collect event bodies; the example reports metadata about its own page revision. This validates the community development loop. Global screen observation, Jev decisions, and background Agent execution are not connected yet.
 
@@ -12,7 +12,11 @@ The heatmap shows 24 consecutive hours, including the current hour, in the local
 
 In details, users can allow or disable an observer, adjust four policy parameters, or roll back. New policies and plugin version changes require confirmation. Edits check the expected revision and save a new revision. Removing an observer revokes authorization and deletes its history. Refresh preserves scroll position. The full-screen policy editor keeps Save above the keyboard, preserves unsaved input across rotation, and supports large system text. See [design and emulator screenshots](../../docs/reviews/proactivity-2026-10-24/README.md).
 
-Observers may optionally declare a `PromptSpec`, such as `Try on` / `Not now`. After approval, it uses the existing initially expanded Surfaces top choice card and returns fixed `accept` / `cancel` action IDs. Legacy nine-field declarations keep the single `Viewed` hint. Receipts distinguish `promptType=choice` from `hint`; a choice consumer checks `accepted` and `actionId=accept` together. The host does not execute any service or invoke a model. The management preview includes both labels, and timing edits preserve the approved prompt.
+Observers may optionally declare a `PromptSpec`, such as `Try on` / `Not now`. After approval, it normally uses the initially expanded Surfaces top choice card and returns fixed `accept` / `cancel` action IDs. Legacy nine-field declarations keep the single `Viewed` hint. Receipts distinguish `promptType=choice` from `hint`; a choice consumer checks `accepted` and `actionId=accept` together. The host does not execute any service or invoke a model. The management preview includes both labels, and timing edits preserve the approved prompt.
+
+Version 11 routes the approved TikTok LIVE clothing choice from `org.agentos.shopping` through an ongoing Android notification with `taku.island.v2`. It does not bind the retired Assistant island view host. The notification requires permission for **Taku Proactivity** and the LIVE try-on suggestions channel. Observer details link to notification settings and request permission after approval. Other prompts still use Surfaces. The observer's preparation controls need their own notification permission.
+
+The invitation expires within 60 seconds. Tapping the capsule expands the choice. Only **Try on** returns an acceptance. An old Pixel action declaration remains readable for review/removal, but cannot be executed or rolled back into use. Open the updated observer and review the new registration after upgrading.
 
 ## Build
 
@@ -36,7 +40,7 @@ The host uses the platform development test signature to call the existing Surfa
 | `contract/`, `client/` | Exportable data contract and optional Messenger client, without the host implementation |
 | `RegistryStore` | Atomic persistence of authorization, policy revisions, activity records, and last successful publication time |
 | `SettledObserver` | Bounded metadata records, settling timers, deduplication, cooldown, and deterministic latest-N selection |
-| `HostRuntime` | Binder identity, protocol validation, authorization gates, candidate invalidation, and Surfaces bridge |
+| `HostRuntime` | Binder identity, protocol validation, authorization gates, candidate invalidation, Surfaces bridge and LIVE notification callbacks |
 | `ProactivityActivity`, `ProactivityUi` | User operations inside the host and native UI |
 | `OverviewStats`, `OverviewCharts` | Read-only aggregation and charts from the existing registry/trace, without additional collection or analytics libraries |
 | [Independent observer](../../examples/proactivity-observer/README.md) | Depends only on the exported SDK; the event source, page, and debugging features belong to the plugin |

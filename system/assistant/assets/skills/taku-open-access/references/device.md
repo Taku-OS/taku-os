@@ -15,6 +15,17 @@ The framework rejects direct `pm install` for this namespace with exit 1 and
 `INSTALL_FAILED_VERIFICATION_FAILURE: Local apps require the system local app installer`;
 use the shared installer above to preserve signing, policy validation, and approval.
 
+Callers that drive `content://org.agentos.localinstaller` directly upload through
+`begin`, `append`, `finish` and `status`, and may bind the request to one package with the
+optional string extra `package` at `begin`. Without that key the request accepts any valid
+local app package. A `package` key that is null, not a string or not a valid
+`org.agentos.localapp.*` name fails `begin` with
+`SecurityException: Package outside the local app namespace` and creates no request.
+With a valid name, `finish` still returns at once; if the uploaded APK declares another
+package, `status` later reports `state=failed` with
+`error=SecurityException: APK is not the requested package`, before signing or approval.
+`LocalAppCli` does not send `package`, so the binding is active only on the direct provider path.
+
 ## Default desktop on Taku images
 
 ```sh
@@ -134,7 +145,7 @@ Common errors include `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `USER_LOCKED`, `PERM
 
 #### Native Agent Surf tool
 
-When the active thread advertises `taku_phone.surf`, send `{action,...fields}`. Threads retain the tools they received at creation. Start a new thread if an older one lacks Surf. Results use the same `ok`, `result`, `code` and `message` envelope as the device methods. `SCRIPT_EXCEPTION` includes bounded exception details. `SURF_UNAVAILABLE` means the Surf provider could not be reached.
+When the active thread advertises `taku_phone.surf`, send `{action,...fields}`. Threads retain the tools they received at creation. Start a new thread if an older one lacks Surf. Results use the same `ok`, `result`, `code` and `message` envelope as the device methods. `SCRIPT_EXCEPTION` includes bounded exception details. `SURF_UNAVAILABLE` means the Surf provider could not be reached; a refusal keeps its own code (for example `PERMISSION_DENIED`).
 
 | Actions | Additional fields |
 | --- | --- |
@@ -228,7 +239,23 @@ Ordinary applications get `SecurityException("permission_denied")` even with
 `taku.control` or `taku.root`, because the LIVE session is global, not caller-owned.
 
 Read `content://org.agentos.shopping.api` method `status` for consent switches,
-connection, current LIVE eligibility and preparation state. `configure` only
+connection, current LIVE eligibility and preparation state. When connected,
+`progressNotifications` reports the observer's `ready`, `notifications_disabled`
+or `channel_disabled`. Blocked progress can yield `phase=needs_progress_notifications`
+or `acceptanceStage=progress_unavailable` with the reason in `acceptanceCode`.
+`reminderState=not_connected` is expected outside LIVE. In a verified room,
+check for `connecting`, `ready`, `pending_approval`, `not_authorized`,
+`registration_failed`, `disconnected`, or a Proactivity notification error
+(`notifications_disabled`, `channel_disabled`, `notification_unavailable`).
+Review updated observer approval and both apps' notification permissions.
+A publication receipt does not establish that SystemUI displayed the choice.
+When a product title is unreadable, vision can send a LIVE screenshot to
+system AI before Try on, even with a visible product card. Upgrading from the
+older no-card policy leaves `vision` off and keeps the other two settings.
+Explain this scope and obtain fresh consent before setting `vision=true`.
+Closing XMax does not remove the uploaded outfit reference from provider storage.
+
+`configure` only
 changes the actual boolean switches `enabled`, `classification` and `vision`.
 Call `tryOn` after the user's explicit request. It uses the verified current
 LIVE reference and the saved Outfit provider. Recognition and model usage may be

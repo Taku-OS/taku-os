@@ -21,9 +21,23 @@ import java.util.*;
 final class MemoryStore extends SQLiteOpenHelper {
  static final Uri URI=Uri.parse("content://org.agentos.memory");
  static MemoryStore instance;
- static synchronized MemoryStore get(Context c){if(instance==null){instance=new MemoryStore(c.getApplicationContext());instance.startSystemSettings();}return instance;}
+ static synchronized MemoryStore get(Context c){if(instance==null){instance=new MemoryStore(c.getApplicationContext());instance.startSystemSettings();instance.decisions.start();}return instance;}
+ private MemoryValidity validity;
+ synchronized MemoryValidity validity(long now) throws Exception {
+    if (validity == null || !validity.covers(now)) validity = new MemoryValidity(getReadableDatabase(), now);
+    return validity;
+ }
+ synchronized void invalidateGraph() { validity = null; Recall.invalidateNodes(); }
+ final ForgetPolicy forgotten = new ForgetPolicy(this);
  final MemoryIntents intents;
+ final ImmediateRecall immediate;
  final ExplicitMemory explicit = new ExplicitMemory(this);
+ final ScheduleDecisions decisions=new ScheduleDecisions(this);
+ final InvitationSessions sessions=new InvitationSessions(this);
+ final InvitationConflicts invitations = new InvitationConflicts(this);
+ synchronized JSONObject invitationStatus() throws Exception {
+    return invitations.read(now());
+ }
  final Context context; final SharedPreferences prefs; final Runnable notification;
  final java.util.concurrent.ExecutorService systemSettingsWorker=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-system-settings");t.setDaemon(true);return t;});
  ContentObserver systemSettingsObserver;
@@ -32,6 +46,7 @@ final class MemoryStore extends SQLiteOpenHelper {
     super(c, "memories.db", null, 3);
     context = c;
     this.notification = notification;
+    immediate = new ImmediateRecall(this);
     intents = new MemoryIntents(c.getResources().openRawResource(R.raw.memory_intents), text -> {
         Embedder encoder = Recall.embedder(context);
         return encoder == null ? null : encoder.encode(text);
@@ -104,7 +119,7 @@ final class MemoryStore extends SQLiteOpenHelper {
   // Legacy whole-page records: first line becomes head, the rest incremental content; maintenance computes missing vectors.
   d.execSQL("UPDATE memories SET head=CASE WHEN instr(body,char(10))>0 THEN substr(body,1,instr(body,char(10))-1) ELSE body END,fresh=CASE WHEN instr(body,char(10))>0 THEN substr(body,instr(body,char(10))+1) ELSE '' END");
  }
- @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);ExplicitMemory.open(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
+ @Override public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){speakers(d);MemoryValidity.open(d);ForgetPolicy.open(d);ExplicitMemory.open(d);ScheduleDecisions.open(d);ImmediateRecall.open(d);d.execSQL("DROP TABLE IF EXISTS profiles");d.execSQL("CREATE TABLE IF NOT EXISTS profiles2(t INTEGER PRIMARY KEY,data TEXT NOT NULL)");d.execSQL("CREATE TABLE IF NOT EXISTS nudges(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,body TEXT NOT NULL,anchor TEXT NOT NULL DEFAULT '')");
   Set<String> nc=new HashSet<>();try(Cursor c=d.rawQuery("PRAGMA table_info(nudges)",null)){while(c.moveToNext())nc.add(c.getString(1));}
   for(String col:new String[]{"context","task","card","feedback"})if(!nc.contains(col))d.execSQL("ALTER TABLE nudges ADD COLUMN "+col+" TEXT NOT NULL DEFAULT ''");}}
  static void createQueue(SQLiteDatabase d){d.execSQL("CREATE TABLE analysis_queue(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,queued_at INTEGER NOT NULL,due_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,lease TEXT NOT NULL DEFAULT '',lease_until INTEGER NOT NULL DEFAULT 0)");}
@@ -116,9 +131,28 @@ final class MemoryStore extends SQLiteOpenHelper {
  /** Only the first-party reader can use per-entry grants. An allow decision never
   * changes queryEnabled or expands access to old captures, profiles, or graphs. */
  synchronized JSONObject agentQuery(String method, JSONObject p) throws Exception {
+    JSONObject result = agentResult(method, p);
+    // Mark only first-party tool results, under the same lock as the read.
+    if (method.equals("get")) immediate.markCitationEligibility(result);
+    if (method.equals("search")) {
+        JSONArray items = result.getJSONArray("items");
+        for (int i = 0; i < items.length(); i++) immediate.markCitationEligibility(items.getJSONObject(i));
+    }
+    return result;
+ }
+
+ private JSONObject agentResult(String method, JSONObject p) throws Exception {
+    if (method.equals("context")) {
+        prune();
+        return immediate.context(bounded(p.optString("text").strip(), 500));
+    }
     pruneSoon();
-    if (method.equals("get") && p.optString("id").startsWith("m-"))
-        return explicit.get(p.getString("id"), false, true);
+    if (method.equals("get") && p.optString("id").startsWith("m-")) {
+        JSONObject entry = explicit.get(p.getString("id"), false, true);
+        if (!historical(p) && ScheduleMemory.ended(entry))
+            throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));
+        return entry;
+    }
     if (method.equals("explicitList")) {
         int limit = Math.max(1, Math.min(50, p.optInt("limit", 20)));
         return new JSONObject().put("items", explicit.list(false, p.optString("query"), scope(p),
@@ -127,8 +161,9 @@ final class MemoryStore extends SQLiteOpenHelper {
     if (method.equals("search") && explicit.shared()) {
         int limit = Math.max(1, Math.min(50, p.optInt("limit", 10)));
         String text = p.optString("query");
+        if (text.length() > 500) throw new IllegalArgumentException(context.getString(R.string.error_query_too_long));
         Recall.Scope window = scope(p);
-        JSONArray items = explicit.list(false, text, window, limit, 0);
+        JSONArray items = immediate.search(text, window, limit);
         if (prefs.getBoolean("queryEnabled", false) && items.length() < limit) {
             JSONArray history = search(text, limit - items.length(), window, null);
             for (int i = 0; i < history.length(); i++) items.put(history.get(i));
@@ -136,6 +171,12 @@ final class MemoryStore extends SQLiteOpenHelper {
         return new JSONObject().put("items", items).put("revokedAt", revokedAt());
     }
     return query(method, p, true, true);
+ }
+
+ /** Check the original grant and revision under the same lock as any requested correction. */
+ synchronized JSONObject citation(JSONObject input) throws Exception {
+    prune();
+    return immediate.citation(input);
  }
 
  synchronized JSONArray explicitPage(int limit) throws Exception {
@@ -167,21 +208,32 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(requireEnabled&&!prefs.getBoolean("queryEnabled",false))throw new SecurityException("Agent memory queries are disabled");
   switch(method){
    case "search":return new JSONObject().put("items",search(p.optString("query"),p.optInt("limit",10),scope(p),null));
-   case "get":return readAny(p.getString("id"),p.optBoolean("history",false));
+   case "get":return readAny(p.getString("id"),p.optBoolean("history",false),historical(p));
    case "board":return (managementView&&!p.optBoolean("forAgent")?boardView():agentBoardView()).put("revokedAt",revokedAt());
    case "profile":return (managementView&&!p.optBoolean("forAgent")?profileView():agentProfileFor(p.optString("text",""))).put("revokedAt",revokedAt());
    case "agenda":return new JSONObject().put("items",Recall.agenda(this,Math.max(0,Math.min(14,p.optInt("days",3))),Math.max(1,Math.min(20,p.optInt("limit",15)))));
    case "nudges":return new JSONObject().put("items",nudges(now()-Math.max(1,Math.min(7,p.optInt("days",7)))*86400000L,Math.max(1,Math.min(30,p.optInt("limit",30)))));
-   case "browse":return browse(p.optString("query"),p.optString("category"),p.optString("source"),p.optInt("limit",100),p.optInt("offset",0));
+   case "browse":return browse(p.optString("query"),p.optString("category"),p.optString("source"),p.optInt("limit",100),p.optInt("offset",0),false);
    case "graph":{
     JSONArray items=new JSONArray();int limit=Math.max(1,Math.min(100,p.optInt("limit",100))),offset=Math.max(0,p.optInt("offset",0));
-    try(Cursor c=getReadableDatabase().rawQuery("SELECT DISTINCT nid FROM nodes WHERE t<=? ORDER BY nid LIMIT ? OFFSET ?",new String[]{Long.toString(now()),Integer.toString(limit),Integer.toString(offset)})){
-     while(c.moveToNext())items.put(readNode(c.getString(0)));
+    int visible=0;
+    try(Cursor c=getReadableDatabase().rawQuery("SELECT nid,data,MAX(ver) FROM nodes WHERE t<=? GROUP BY nid ORDER BY nid",
+            new String[]{Long.toString(now())})){
+     while(items.length()<limit && c.moveToNext()){
+      if(new JSONObject(c.getString(1)).optBoolean("hidden") || visible++ < offset)continue;
+      items.put(readNode(c.getString(0)));
+     }
     }
     return new JSONObject().put("items",items).put("offset",offset);
    }
    default:throw new IllegalArgumentException("Unknown memory query: "+method);
   }
+ }
+ // Live prompts never survive a process restart. Dropping a source token
+ // makes revocation permanent even if the user immediately grants access again.
+ private final Map<String,Object> reminderGrants=new HashMap<>();
+ synchronized Object reminderGrant(String source){
+  return reminderGrants.computeIfAbsent(source,key->new Object());
  }
  synchronized JSONObject configure(JSONObject input)throws Exception{
   SharedPreferences.Editor e=prefs.edit();boolean feedWas=feedOn(),chatsWere=chatsOn();lastPrune=0;   // Retention may have changed: prune before the next search.
@@ -198,9 +250,17 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(input.has("agendaFields")){if(!BuildFlags.DEBUG)throw new SecurityException(context.getString(R.string.error_debug_only));e.putBoolean("agendaFields",input.getBoolean("agendaFields"));}   // Replay comparison: omit due / stake / related.
   if(input.has("testNow")){if(!BuildFlags.DEBUG)throw new SecurityException(context.getString(R.string.error_debug_only));long t=input.getLong("testNow");if(t<0)throw new IllegalArgumentException(context.getString(R.string.error_invalid_test_time));e.putLong("testNow",t);}
   boolean revoke=input.has("analysisEnabled")||input.has("model")||input.has("followSystem")||input.has("sources");
+  boolean withdrewRead=false;
+  for(String key:List.of("queryEnabled","agentProfile","agentBoard"))
+   if(input.has(key) && !input.getBoolean(key) && prefs.getBoolean(key,!key.equals("queryEnabled"))) withdrewRead=true;
   if(revoke)e.putLong("analysisGeneration",prefs.getLong("analysisGeneration",0)+1);
-  e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
+  e.putLong("generation",prefs.getLong("generation",0)+1);if(!e.commit())throw new IllegalStateException(context.getString(R.string.error_settings_not_saved));
+  if(!Proactive.enabled(this))reminderGrants.clear();
+  else reminderGrants.keySet().removeIf(source->!observing(source));
+  if(revoke)getWritableDatabase().execSQL("UPDATE analysis_queue SET lease='',lease_until=0");cleanQueue();changed();ObservationService.policyChanged();requestAnalysis();
   if(input.has("queryEnabled") && !input.getBoolean("queryEnabled")) explicit.revokeAll();
+  if(withdrewRead)markRevoked();
+  if(input.has("retentionDays"))decisions.signal();
   if(feedWas&&!feedOn())ProactiveNotice.withdrawLater(context,this);   // Home cards or proactive speech disabled: retract Memory's Home cards.
   if(chatsWere!=chatsOn())tellBroker();
   return config();
@@ -232,18 +292,23 @@ final class MemoryStore extends SQLiteOpenHelper {
  java.time.LocalDate retentionCutoff(){int days=prefs.getInt("retentionDays",0);return days<=0?null:today().minusDays(days);}
  void failed(String what,Exception e){StackTraceElement[] st=e.getStackTrace();String at=st.length>0?st[0].getFileName()+":"+st[0].getLineNumber():"";android.util.Log.w("TakuMemory",what+" write failed",e);prefs.edit().putString("lastError",what+"："+e.getClass().getSimpleName()+" "+e.getMessage()+" @"+at).putLong("errors",prefs.getLong("errors",0)+1).apply();}
  /** Never forgets by default (retentionDays 0). A user-chosen 1–30 day limit still removes old evidence and what depends on it. */
+ long retentionMillis(){return prefs.getInt("retentionDays",0)*86400000L;}
+ long retentionStartMillis(){
+  long retention=retentionMillis();
+  return retention==0?Long.MIN_VALUE:System.currentTimeMillis()-retention;
+ }
  boolean pruning;   // prune → remove → read must not recurse into prune while retention is enabled.
  synchronized void prune(){
   if(pruning)return;pruning=true;try{pruneOnce();}finally{pruning=false;}
  }
  void pruneOnce(){
   SQLiteDatabase d=getWritableDatabase();d.delete("forgotten","until_at<?",new String[]{""+System.currentTimeMillis()});
-  int days=prefs.getInt("retentionDays",0);if(days<=0)return;
-  long until=System.currentTimeMillis()-days*86400000L;List<String> old=new ArrayList<>();
+  long until=retentionStartMillis();if(until==Long.MIN_VALUE)return;
+  List<String> old=new ArrayList<>();
   explicit.expire(until);
   d.delete("boards","t<?",new String[]{""+until});d.delete("profiles2","t<?",new String[]{""+until});
   try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE first_seen<?",new String[]{""+until})){while(c.moveToNext())old.add(c.getString(0));}
-  for(String id:old)try{remove(id,false);}catch(Exception ignored){}
+  for(String id:old)try{remove(id,Removal.EXPIRED);}catch(Exception ignored){}
  }
  final Map<String,ArrayDeque<String[]>> recentPages=new HashMap<>();final Map<String,Set<String>> pairCache=new HashMap<>();
  final java.util.concurrent.ExecutorService embedWorker=java.util.concurrent.Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"memory-embed");t.setDaemon(true);return t;});
@@ -258,13 +323,32 @@ final class MemoryStore extends SQLiteOpenHelper {
   return out;
  }
  Set<String> pairs(SQLiteDatabase d,String ck){Set<String> p=pairCache.get(ck);if(p!=null)return p;p=new HashSet<>();try(Cursor c=d.rawQuery("SELECT k FROM line_pairs WHERE ck=?",new String[]{ck})){while(c.moveToNext())p.add(c.getString(0));}pairCache.put(ck,p);return p;}
- synchronized JSONObject ingest(String source,String page,String title,String body,long generation)throws Exception{
+ JSONObject ingest(String source,String page,String title,String body,long generation)throws Exception{
+  return ingest(source,page,title,body,generation,null);
+ }
+ synchronized JSONObject ingest(String source,String page,String title,String body,long generation,InvitationConflicts.Ticket ticket)throws Exception{
   if(!observing(source)||generation!=prefs.getLong("generation",0))return null;
   boolean note=page.equals("notification");
   body=bounded(body.replaceAll("[ \\t]+"," ").trim(),8000);if(body.length()<(note?8:16))return null;
-  prune();SQLiteDatabase d=getWritableDatabase();String hash=digest(source+"\n"+body);
+  prune();
+  // NotificationTap prefixes the sender. Match the message independently of its transport.
+  if (note && !title.isEmpty() && body.startsWith(title+"\n")) {
+   if(validity(now()).correctedStatement(body.substring(title.length()+1)))return null;
+   String message=forgotten.capture(body.substring(title.length()+1),false);
+   if(message.isBlank())return null;
+   body=title+"\n"+message;
+  } else body=forgotten.capture(body,!note);
+  if(body.length()<(note?8:16))return null;
+  SQLiteDatabase d=getWritableDatabase();String hash=digest(source+"\n"+body);
   try(Cursor c=d.rawQuery("SELECT 1 FROM forgotten WHERE digest=?",new String[]{hash})){if(c.moveToFirst())return null;}
-  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE digest=?",new String[]{hash})){if(c.moveToFirst())return null;}
+  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE digest=?",new String[]{hash})){
+   if(c.moveToFirst()){
+    String existing=c.getString(0);
+    if(note && ticket!=null && ticket.attach(existing,false))
+     Proactive.captured(context,this,source,title,body,now(),existing,ticket);
+    return null;
+   }
+  }
   title=bounded(title,100);String[] lines=body.split("\n",-1);
   // Incremental storage: compare recent pages with the same title; save only new lines, excluding previously seen (previous,current) line pairs.
   ArrayDeque<String[]> recent=recent(d,source,title);String ck=Delta.key(source+"\n"+title+"\n"+lines[0]);Set<String> seen=pairs(d,ck);Set<String> before=new HashSet<>(seen);
@@ -284,7 +368,11 @@ final class MemoryStore extends SQLiteOpenHelper {
   if(r.fresh.isEmpty())return null;   // Every page line is already stored.
   embedLater(id,Recall.evidenceText(title,r.head,r.show),now);changed();requestAnalysis();
   // Proactive speech defaults off and currently uses only notifications with one clear sender. Multi-person page captures caused replay false positives.
-  if(note)Proactive.captured(context,this,source,title,body,now());
+  // A keyless accessibility observation may be stored but cannot track Android removal.
+  if(note && ticket!=null){
+   ticket.attach(id,true);
+   Proactive.captured(context,this,source,title,body,now(),id,ticket);
+  }
   return read(id,false);
  }
  /** Check hand-offs and classify short messages outside the SQLite monitor. */
@@ -337,6 +425,11 @@ final class MemoryStore extends SQLiteOpenHelper {
     String text = Privacy.mask(turn.text(), Privacy.CARD_NUMBER);
     String hash = turn.digest();
     if (explicit.owns(turn, hash)) return no.put("reason", "explicit");
+    text = forgotten.capture(text,false);
+    if (text.isBlank()) {
+        if (turn.user()) skipChatTurn(turn.key());
+        return no.put("reason", "forgotten");
+    }
     prune();
     SQLiteDatabase db = getWritableDatabase();
     try (Cursor known = db.rawQuery("SELECT 1 FROM forgotten WHERE digest=? UNION ALL "
@@ -449,11 +542,15 @@ final class MemoryStore extends SQLiteOpenHelper {
  void embedLater(String id,String text,long seen){embedWorker.execute(()->{try{embedNow(id,text,seen);}catch(Exception ignored){}});}
  void embedNow(String id,String text,long seen)throws Exception{
   Embedder e=Recall.embedder(context);if(e==null)return;float[] v=e.encode(bounded(text,600));boolean taku;
-  synchronized(this){try(Cursor c=getReadableDatabase().rawQuery("SELECT speaker FROM memories WHERE id=?",new String[]{id})){if(!c.moveToFirst())return;taku=c.getString(0).equals("assistant");}ContentValues c=new ContentValues();c.put("id",id);c.put("v",Embedder.pack(v));getWritableDatabase().insertWithOnConflict("vectors",null,c,SQLiteDatabase.CONFLICT_REPLACE);}
-  Recall.removeVector(id);Recall.addVector(id,seen,v,taku);
+  synchronized(this){try(Cursor c=getReadableDatabase().rawQuery("SELECT speaker,title,head,body FROM memories WHERE id=?",new String[]{id})){
+   if(!c.moveToFirst() || !text.equals(Recall.evidenceText(c.getString(1),c.getString(2),c.getString(3))))return;
+   taku=c.getString(0).equals("assistant");}ContentValues c=new ContentValues();c.put("id",id);c.put("v",Embedder.pack(v));getWritableDatabase().insertWithOnConflict("vectors",null,c,SQLiteDatabase.CONFLICT_REPLACE);
+   Recall.removeVector(id);Recall.addVector(id,seen,v,taku);
+  }
  }
  /** Vectors missing after a crash, an upgrade or before the model was ready. */
  int ensureVectors()throws Exception{
+  immediate.indexMissing();
   if(!kvGet("vectorModel","").equals(Embedder.MODEL_ID)){
    // Vector model changed (quantized since 0.8): recompute document/node vectors, then record the new model.
    Embedder e=Recall.embedder(context);if(e==null)return 0;List<Object[]> nodesTodo=new ArrayList<>();
@@ -468,16 +565,31 @@ final class MemoryStore extends SQLiteOpenHelper {
  }
  synchronized float[] vectorOf(String id){try(Cursor c=getReadableDatabase().rawQuery("SELECT v FROM vectors WHERE id=?",new String[]{id})){return c.moveToFirst()?Embedder.unpack(c.getBlob(0)):null;}}
  synchronized String fullText(String keys){return String.join("\n",resolve(getReadableDatabase(),keys));}
+ static boolean historical(JSONObject p){
+  String view=p.optString("view",p.optBoolean("history",false)?"history":"current");
+  if(!view.equals("current") && !view.equals("history"))throw new IllegalArgumentException("INVALID_MEMORY_VIEW");
+  return view.equals("history");
+ }
  synchronized JSONObject readAny(String id,boolean history)throws Exception{
-  if(id.matches("n[0-9]{1,7}"))return readNode(id);
+  return readAny(id,history,history);
+ }
+ private JSONObject readAny(String id,boolean history,boolean past)throws Exception{
+  if(id.matches("n[0-9]{1,7}"))return readNode(id,past);
   if(id.matches("e[0-9]{1,9}")){try(Cursor c=getReadableDatabase().rawQuery("SELECT id FROM memories WHERE rowid=?",new String[]{id.substring(1)})){if(!c.moveToFirst())throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));id=c.getString(0);}}
-  JSONObject r=read(id,history);r.put("fullText",fullText(r.optString("lines"))).put("seenAt",localTime(r.getLong("first_seen")));r.remove("lines");r.remove("fresh");return r;
+  prune();
+  JSONObject r=readRow(id,history && past,false);
+  MemoryValidity policy=validity(now());
+  if(!policy.allows(id,past))throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));
+  r.put("validity",policy.state(id)).put("fullText",fullText(r.optString("lines"))).put("seenAt",localTime(r.getLong("first_seen")));r.remove("lines");r.remove("fresh");return r;
  }
  synchronized JSONObject read(String id,boolean history)throws Exception{requireId(id);prune();return readRow(id,history);}
  synchronized JSONObject readRow(String id,boolean history)throws Exception{
+  return readRow(id,history,true);
+ }
+ private JSONObject readRow(String id,boolean history,boolean local)throws Exception{
   requireId(id);JSONObject r;
   try(Cursor c=getReadableDatabase().rawQuery("SELECT rowid AS ref,* FROM memories WHERE id=?",new String[]{id})){if(!c.moveToFirst())throw new IllegalArgumentException(context.getString(R.string.error_memory_not_found));r=row(c);r.put("ref","e"+r.getLong("ref"));r.put("text",visible(r.optString("title"),r.optString("head"),r.optString("body")));}
-  if(history){JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT revision,title,body,at FROM revisions WHERE id=? ORDER BY revision DESC LIMIT 5",new String[]{id})){while(c.moveToNext())a.put(row(c));}r.put("history",a);}
+  if(history){JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT revision,title,body,at FROM revisions WHERE id=?"+(local?"":" AND local_only=0")+" ORDER BY revision DESC LIMIT 5",new String[]{id})){while(c.moveToNext())a.put(row(c));}r.put("history",a);}
   return r;
  }
  /** Agent search: hybrid keyword + on-device vector + memory graph (see Recall). */
@@ -492,14 +604,18 @@ final class MemoryStore extends SQLiteOpenHelper {
   * Optional search parameters: takuReplies (true includes Taku's own earlier replies, false leaves them out; absent decides
   * from the query), from and to (YYYY-MM-DD in the device's time zone, inclusive) to search only records first seen then.
   */
- Recall.Scope scope(JSONObject p){
+ Recall.Scope scope(JSONObject p)throws Exception{
   Boolean taku=p.has("takuReplies")?p.optBoolean("takuReplies"):null;long from=0,to=Long.MAX_VALUE;java.time.ZoneId zone=java.time.ZoneId.systemDefault();
   try{
    if(!p.optString("from").isEmpty())from=java.time.LocalDate.parse(p.getString("from")).atStartOfDay(zone).toInstant().toEpochMilli();
    if(!p.optString("to").isEmpty())to=java.time.LocalDate.parse(p.getString("to")).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()-1;
   }catch(java.time.format.DateTimeParseException|JSONException bad){throw new IllegalArgumentException(context.getString(R.string.error_invalid_search_dates));}
   if(from>to)throw new IllegalArgumentException(context.getString(R.string.error_invalid_search_dates));
-  return new Recall.Scope(taku,from,to);
+  String thread=p.optString("excludeThread"), turn=p.optString("excludeTurn");
+  String exclude=thread.isEmpty()||turn.isEmpty()?null:ChatTurn.page(thread,turn,"user");
+  String view = p.optString("view","current");
+  if (!view.equals("current") && !view.equals("history")) throw new IllegalArgumentException("INVALID_MEMORY_VIEW");
+  return new Recall.Scope(taku,from,to,exclude,view.equals("history"));
  }
  volatile long lastPrune;
  /**
@@ -523,14 +639,33 @@ final class MemoryStore extends SQLiteOpenHelper {
  /** When a record was first seen, in the device's time zone ("2026-11-27 Fri 09:15"): epoch milliseconds are easy to misread, and questions about time need the date. */
  static String localTime(long ms){java.time.ZonedDateTime d=java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault());return d.toLocalDate()+" "+Organizer.WD[d.getDayOfWeek().getValue()-1]+" "+String.format(Locale.ROOT,"%02d:%02d",d.getHour(),d.getMinute());}
  synchronized List<String> refsToIds(JSONArray refs){List<String> out=new ArrayList<>();for(int i=0;refs!=null&&i<refs.length();i++){String r=refs.optString(i);if(!r.matches("e[0-9]{1,9}"))continue;try(Cursor c=getReadableDatabase().rawQuery("SELECT id FROM memories WHERE rowid=?",new String[]{r.substring(1)})){if(c.moveToFirst())out.add(c.getString(0));}}return out;}
- JSONObject nodeItem(String nid,JSONObject v)throws Exception{
-  return new JSONObject().put("kind","n").put("id",nid).put("title","["+v.optString("type")+"] "+v.optString("title")).put("body",Recall.nrender(v)).put("when",v.optString("when")).put("status",v.optString("status")).put("evidence",new JSONArray(refsToIds(v.optJSONArray("evidence")))).put("first_seen",v.optLong("t")).put("source","memory-graph");
+ JSONObject nodeItem(String nid,JSONObject v)throws Exception{return nodeItem(nid,v,false);}
+ JSONObject nodeItem(String nid,JSONObject v,boolean history)throws Exception{
+  JSONArray refs=v.optJSONArray(history || !v.has("support") ? "evidence" : "support");
+  return new JSONObject().put("kind","n").put("id",nid)
+          .put("title","["+v.optString("type")+"] "+v.optString("title")).put("body",Recall.nrender(v,refs))
+          .put("when",v.optString("when")).put("status",v.optString("status"))
+          .put("validity",MemoryValidity.active(v)?"active":"historical").put("evidence",new JSONArray(refsToIds(refs)))
+          .put("first_seen",v.optLong("t")).put("source","memory-graph");
  }
- synchronized JSONObject readNode(String nid)throws Exception{
-  JSONArray versions=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT data FROM nodes WHERE nid=? AND t<=? ORDER BY ver",new String[]{nid,""+now()})){while(c.moveToNext())versions.put(new JSONObject(c.getString(0)));}
-  if(versions.length()==0)throw new IllegalArgumentException(context.getString(R.string.error_node_not_found));
-  JSONObject latest=versions.getJSONObject(versions.length()-1);JSONArray ev=new JSONArray();for(String id:refsToIds(latest.optJSONArray("evidence")))try{ev.put(evidenceItem(id));}catch(Exception gone){}
-  return nodeItem(nid,latest).put("versions",versions).put("evidenceItems",ev);
+ synchronized JSONObject readNode(String nid)throws Exception{return readNode(nid,true);}
+ private JSONObject readNode(String nid,boolean past)throws Exception{
+  JSONArray versions=new JSONArray();
+  JSONObject latest=null;
+  try(Cursor c=getReadableDatabase().rawQuery("SELECT data FROM nodes WHERE nid=? AND t<=? ORDER BY ver",new String[]{nid,""+now()})){
+   while(c.moveToNext()){
+    latest=new JSONObject(c.getString(0));
+    if(!latest.optBoolean("hidden"))versions.put(latest);
+   }
+  }
+  if(latest==null || latest.optBoolean("hidden") || (!past && !MemoryValidity.active(latest)))throw new IllegalArgumentException(context.getString(R.string.error_node_not_found));
+  JSONObject item=nodeItem(nid,latest,past);
+  if(past)item.put("versions",versions);
+  JSONArray ev=new JSONArray();
+  MemoryValidity policy=validity(now());
+  for(String id:Recall.strings(item.getJSONArray("evidence")))if(policy.allows(id,past))
+   ev.put(evidenceItem(id).put("validity",policy.state(id)));
+  return item.put("evidenceItems",ev);
  }
  // Graph: append revisions while retaining old ones.
  void applyGraph(JSONArray ups,List<JSONObject> batch,long t)throws Exception{applyGraph(ups,batch,t,-1);}
@@ -540,10 +675,25 @@ final class MemoryStore extends SQLiteOpenHelper {
   Set<String> types=Set.of("person","event","task","preference","item","place","fact"),states=Set.of("active","done","cancelled","superseded");
   List<JSONObject> clean=new ArrayList<>();
   for(int i=0;i<ups.length();i++){JSONObject u=ups.getJSONObject(i);if(!types.contains(u.optString("type"))||!states.contains(u.optString("status"))||u.optString("title").isEmpty()||u.optString("id").isEmpty())continue;clean.add(u);}
+  Set<String> rebuilt = new HashSet<>();
   Map<String,JSONObject> plan=new LinkedHashMap<>();int[] next={0};
   synchronized(this){
+   ForgetPolicy.Rules rules = forgotten.rules();
+   for(Iterator<JSONObject> it=clean.iterator();it.hasNext();){
+    JSONObject node=it.next();
+    if(forgotten.blockedFact(node)){
+     Set<String> refs=Recall.strings(node.optJSONArray("evidence"));
+     rebuilt.addAll(refs);
+     it.remove();
+    }
+   }
    SQLiteDatabase d=getReadableDatabase();Set<String> existing=new HashSet<>();Map<String,JSONObject> latest=new HashMap<>();
    try(Cursor c=d.rawQuery("SELECT nid,data FROM nodes ORDER BY ver",null)){while(c.moveToNext()){existing.add(c.getString(0));latest.put(c.getString(0),new JSONObject(c.getString(1)));}}
+   if(!rebuilt.isEmpty()){
+    rebuilt.retainAll(eids);
+    for(JSONObject node:latest.values())rebuilt.removeAll(Recall.strings(node.optJSONArray("evidence")));
+    for(JSONObject node:clean)rebuilt.removeAll(Recall.strings(node.optJSONArray("evidence")));
+   }
    Map<String,String> newmap=new LinkedHashMap<>();int count=0;   // New node IDs follow the maximum; deleted node IDs are never reused.
    try(Cursor c=d.rawQuery("SELECT COALESCE(MAX(CAST(SUBSTR(nid,2) AS INTEGER)),-1)+1 FROM nodes",null)){c.moveToFirst();count=Math.max(c.getInt(0),Integer.parseInt(kvGet("nextNid","0")));}
    for(JSONObject u:clean){String id=u.getString("id");if((id.startsWith("new:")||!existing.contains(id))&&!newmap.containsKey(id))newmap.put(id,"n"+(count+newmap.size()));}
@@ -554,8 +704,26 @@ final class MemoryStore extends SQLiteOpenHelper {
     if(u.has("attend"))v.put("attend",u.optBoolean("attend"));   // Whether when requires physical attendance; organizer-supplied, absent from old graphs.
     JSONArray people=new JSONArray();for(String p:Recall.strings(u.optJSONArray("people")))if(!p.isEmpty()&&p.length()<=30)people.put(p);v.put("people",people);
     JSONArray rel=new JSONArray();for(String r:Recall.strings(u.optJSONArray("related"))){String m=newmap.getOrDefault(r,r);if((existing.contains(m)||newmap.containsKey(r))&&!m.equals(nid))rel.put(m);}v.put("related",rel);
+    if(rules.blocks(v))v.put("hidden",true);
     LinkedHashSet<String> ev=new LinkedHashSet<>();for(String x:Recall.strings(u.optJSONArray("evidence")))if(eids.contains(x))ev.add(x);
-    JSONObject prev=plan.containsKey(nid)?plan.get(nid):latest.get(nid);if(prev!=null)ev.addAll(Recall.strings(prev.optJSONArray("evidence")));
+    JSONObject prev=plan.containsKey(nid)?plan.get(nid):latest.get(nid);
+    // Keep the complete lineage for deletion, and a separate set for current retrieval.
+    Set<String> support = new LinkedHashSet<>();
+    if (MemoryValidity.active(v)) {
+     if (u.has("currentEvidence")) {
+      support.addAll(Recall.strings(u.getJSONArray("currentEvidence")));
+      Set<String> permitted = new HashSet<>(ev);
+      if (prev!=null && MemoryValidity.active(prev)) permitted.addAll(MemoryValidity.support(prev));
+      if (!permitted.containsAll(support)) throw new IllegalArgumentException("INVALID_CURRENT_EVIDENCE");
+     } else if (ev.size()==1) {
+      // Old producers only declare lineage. A mixed batch does not identify a winner.
+      support.addAll(ev);
+     } else if (ev.isEmpty() && prev!=null && MemoryValidity.active(prev)) {
+      support.addAll(MemoryValidity.support(prev));
+     }
+    }
+    v.put("support",new JSONArray(support));
+    if(prev!=null)ev.addAll(Recall.strings(prev.optJSONArray("evidence")));
     v.put("evidence",new JSONArray(ev));v.put("t",t);plan.put(nid,v);existing.add(nid);
    }
   }
@@ -566,10 +734,16 @@ final class MemoryStore extends SQLiteOpenHelper {
    SQLiteDatabase d=getWritableDatabase();d.beginTransaction();try{
     for(Map.Entry<String,JSONObject> x:plan.entrySet()){int ver=0;try(Cursor c=d.rawQuery("SELECT COALESCE(MAX(ver),0) FROM nodes WHERE nid=?",new String[]{x.getKey()})){c.moveToFirst();ver=c.getInt(0)+1;}
      ContentValues v=new ContentValues();v.put("nid",x.getKey());v.put("ver",ver);v.put("t",t);v.put("data",x.getValue().toString());if(vec.containsKey(x.getKey()))v.put("v",vec.get(x.getKey()));d.insertOrThrow("nodes",null,v);}
+    if(!rebuilt.isEmpty())for(JSONObject source:batch){
+     String ref=source.getString("ref");
+     if(rebuilt.contains(ref))forgotten.excludeRebuilt(d,ref,source.getString("id"));
+    }
+    MemoryValidity.linkCopies(d,plan.values(),t);
     kvSetIn(d,"nextNid",""+next[0]);
     d.setTransactionSuccessful();}finally{d.endTransaction();}
+   invalidateGraph();
   }
-  Recall.invalidateNodes();changed();
+  changed();
  }
  // Board: append nightly revisions chronologically; apply Privacy before saving, displaying, or handing to the assistant.
  synchronized JSONObject board()throws Exception{return boardAt(now());}
@@ -577,7 +751,12 @@ final class MemoryStore extends SQLiteOpenHelper {
  synchronized long boardTime(long t){try(Cursor c=getReadableDatabase().rawQuery("SELECT t FROM boards WHERE t<=? ORDER BY t DESC LIMIT 1",new String[]{""+t})){return c.moveToFirst()?c.getLong(0):0;}}
  synchronized JSONObject boardView()throws Exception{long t=boardTime(now());JSONObject b=Privacy.cleanBoard(Privacy.suppressBoard(board(),suppressed("board")),today(),retentionCutoff());return new JSONObject().put("updated",t).put("text",Organizer.render(b)).put("board",b);}
  /** What the assistant receives: empty when the user turns the board off for the assistant. */
- synchronized JSONObject agentBoardView()throws Exception{return prefs.getBoolean("agentBoard",true)?boardView():new JSONObject().put("updated",0).put("text","");}
+ synchronized JSONObject agentBoardView()throws Exception{
+  if(!prefs.getBoolean("agentBoard",true))return new JSONObject().put("updated",0).put("text","");
+  JSONObject view=boardView(), board=view.getJSONObject("board");
+  validity(now()).filter(board.optJSONArray("active"), "name", "state");
+  return view.put("text",Organizer.render(board));
+ }
  synchronized void saveBoard(long t,JSONObject b)throws Exception{ContentValues v=new ContentValues();v.put("t",t);v.put("data",Privacy.cleanBoard(Privacy.suppressBoard(b,suppressed("board")),today(),null).toString());getWritableDatabase().insertWithOnConflict("boards",null,v,SQLiteDatabase.CONFLICT_REPLACE);changed();}
  // User card: facts about the user and important people, appended chronologically.
  synchronized long profileTime(long t){try(Cursor c=getReadableDatabase().rawQuery("SELECT t FROM profiles2 WHERE t<=? ORDER BY t DESC LIMIT 1",new String[]{""+t})){return c.moveToFirst()?c.getLong(0):0;}}
@@ -590,19 +769,25 @@ final class MemoryStore extends SQLiteOpenHelper {
  JSONObject agentProfileFor(String text)throws Exception{
   if(!prefs.getBoolean("agentProfile",true))return new JSONObject().put("updated",0).put("text","");
   long started=android.os.SystemClock.elapsedRealtime(),now,t;JSONObject p;
-  synchronized(this){now=now();t=profileTime(now);if(t==0)return new JSONObject().put("updated",0).put("text","");p=profile();}
+  synchronized(this){now=now();t=profileTime(now);if(t==0)return new JSONObject().put("updated",0).put("text","");p=validity(now).currentProfile(profile());}
   String card=Recall.profileFor(this,p,text==null?"":text,t,now);
   return new JSONObject().put("updated",t).put("text",card).put("ms",android.os.SystemClock.elapsedRealtime()-started);
  }
  /** The same card at a given moment, for speaking up unprompted (Proactive); independent of the assistant's card switch. */
  JSONObject agentProfileAt(String text,long now)throws Exception{
-  long t;JSONObject p;synchronized(this){t=profileTime(now);if(t==0)return new JSONObject().put("updated",0).put("text","");p=Privacy.cleanProfile(Privacy.suppressProfile(profileAt(now),suppressed("profile")),today(),retentionCutoff());}
+  long t;JSONObject p;synchronized(this){t=profileTime(now);if(t==0)return new JSONObject().put("updated",0).put("text","");p=validity(now).currentProfile(Privacy.cleanProfile(Privacy.suppressProfile(profileAt(now),suppressed("profile")),today(),retentionCutoff()));}
   return new JSONObject().put("updated",t).put("text",Recall.profileFor(this,p,text==null?"":text,t,now));
  }
  // Previously spoken reminders: settings/suggestions display and duplicate-reminder prevention.
  synchronized long saveNudge(String kind,String title,String body,String anchor,long at){return saveNudge(kind,title,body,anchor,"",at);}
  synchronized long saveNudge(String kind,String title,String body,String anchor,String context,long at){ContentValues v=new ContentValues();v.put("at",at);v.put("kind",kind);v.put("title",bounded(title,120));v.put("body",bounded(body,1200));v.put("anchor",bounded(anchor,120));v.put("context",bounded(context==null?"":context,4000));long id=getWritableDatabase().insert("nudges",null,v);getWritableDatabase().execSQL("DELETE FROM nudges WHERE at<?",new Object[]{at-30L*86400000L});if(id!=-1)nudgeSaved(at,bounded(body,1200));changed();return id;}
  /** The home-feed card a reminder was published as; `nudge` returns it with the reminder. */
+ synchronized void discardNudge(long id){
+  if(getWritableDatabase().delete("nudges","id=?",new String[]{Long.toString(id)})!=0){
+   reminders.lines=null;
+   changed();
+  }
+ }
  synchronized void nudgeCard(long id,String card){getWritableDatabase().execSQL("UPDATE nudges SET card=? WHERE id=?",new Object[]{card,id});}
  synchronized JSONArray nudges(long since,int limit)throws Exception{JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT id,at,kind,title,body,anchor,task,card,feedback FROM nudges WHERE at>=? ORDER BY at DESC LIMIT ?",new String[]{""+since,""+limit})){while(c.moveToNext()){JSONArray f=FeedFeedback.parse(c.getString(8));a.put(new JSONObject().put("id",c.getLong(0)).put("at",c.getLong(1)).put("kind",c.getString(2)).put("title",c.getString(3)).put("body",c.getString(4)).put("anchor",c.getString(5)).put("task",c.getString(6)).put("card",c.getString(7)).put("feedback",f).put("reactions",new JSONArray(FeedFeedback.reactions(f))));}}return a;}
  /** Reminders since then that have a home feed card: {id, card, feedback}, for reading the user's reactions back. */
@@ -617,11 +802,29 @@ final class MemoryStore extends SQLiteOpenHelper {
  static final int SUPPRESS_LIMIT=60;
  synchronized JSONArray suppressed(String kind)throws Exception{return new JSONArray(kvGet("suppress_"+kind,"[]"));}
  /** entry: {kind: board|me|person|note, name?, item?, note?}; newest last, at most SUPPRESS_LIMIT kept. */
- synchronized void suppress(String kind,JSONObject entry)throws Exception{JSONArray a=suppressed(kind),o=new JSONArray();String key=entry.toString();for(int i=Math.max(0,a.length()-SUPPRESS_LIMIT+1);i<a.length();i++)if(!String.valueOf(a.opt(i)).equals(key))o.put(a.opt(i));o.put(entry);kvSet("suppress_"+kind,o.toString());}
+ synchronized void suppress(String kind,JSONObject entry)throws Exception{JSONArray a=suppressed(kind),o=new JSONArray();String key=entry.toString();for(int i=Math.max(0,a.length()-SUPPRESS_LIMIT+1);i<a.length();i++)if(!String.valueOf(a.opt(i)).equals(key))o.put(a.opt(i));o.put(entry);kvSet("suppress_"+kind,o.toString());forgotten.suppressVersions(getWritableDatabase());}
  synchronized void deleteBoardItem(String part,String name)throws Exception{
-  JSONObject b=board();JSONArray a=b.optJSONArray(part),o=new JSONArray();boolean hit=false;
-  for(int i=0;a!=null&&i<a.length();i++){JSONObject x=a.getJSONObject(i);if(!hit&&x.optString("name").equals(name)){hit=true;continue;}o.put(x);}
-  if(!hit)throw new IllegalArgumentException(context.getString(R.string.error_board_changed));b.put(part,o);suppress("board",new JSONObject().put("kind","board").put("name",bounded(name,200)));saveBoard(Math.max(now(),boardTime(Long.MAX_VALUE)+1),b);bumpDerived();markRevoked();
+  deleteBoardItem(part,name,null);
+ }
+ synchronized void deleteBoardItem(String part,String name,String state)throws Exception{
+  JSONObject b=board(),hit=null;
+  JSONArray rows=b.optJSONArray(part), keep=new JSONArray();
+  for(int i=0;rows!=null && i<rows.length();i++){
+   JSONObject row=rows.getJSONObject(i);
+   if(row.optString("name").equals(name) && (state==null || row.optString("state").equals(state))){
+    if(hit!=null)throw new IllegalArgumentException("AMBIGUOUS_BOARD_ITEM");
+    hit=row;
+   }else keep.put(row);
+  }
+  if(hit==null)throw new IllegalArgumentException(context.getString(R.string.error_board_changed));
+  b.put(part,keep);
+  JSONObject rule=Privacy.boardRule(name,hit.optString("state"));
+  // Free-form state selects a row for this edit only. If two rows have no
+  // distinct occurrence key, a persistent rule would also erase its sibling.
+  if(!Privacy.matchesRemainingRow(rule,b))suppress("board",rule);
+  saveBoard(Math.max(now(),boardTime(Long.MAX_VALUE)+1),b);
+  bumpDerived();
+  markRevoked();
  }
  /** kind: me (item is the entry), person (item is the name), or note (item is the name; note is the note/date). */
  synchronized void deleteProfileItem(String kind,String item,String note)throws Exception{
@@ -666,21 +869,74 @@ final class MemoryStore extends SQLiteOpenHelper {
  // Organization jobs: token plus readback; model requests go only through Assistant Broker.
  synchronized String kvGet(String k,String def){try(Cursor c=getReadableDatabase().rawQuery("SELECT v FROM kv WHERE k=?",new String[]{k})){return c.moveToFirst()?c.getString(0):def;}}
  synchronized void kvSet(String k,String v){getWritableDatabase().execSQL("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)",new Object[]{k,v});}
- JSONObject generate(String kind,String input)throws Exception{
-  String token=UUID.randomUUID().toString();
-  synchronized(this){getWritableDatabase().execSQL("DELETE FROM gen_jobs WHERE created<?",new Object[]{System.currentTimeMillis()-86400000L});ContentValues v=new ContentValues();v.put("token",token);v.put("kind",kind);v.put("input",input);v.put("created",System.currentTimeMillis());v.put("state","queued");getWritableDatabase().insertOrThrow("gen_jobs",null,v);}
-  BrokerClient.call("generate",new JSONObject().put("token",token).put("kind",kind));
-  long deadline=android.os.SystemClock.elapsedRealtime()+8*60000L;   // Simulated clocks can jump; use elapsed boot time for timeouts.
-  while(android.os.SystemClock.elapsedRealtime()<deadline){
-   Thread.sleep(800);String st,res;
-   synchronized(this){try(Cursor c=getReadableDatabase().rawQuery("SELECT state,result FROM gen_jobs WHERE token=?",new String[]{token})){if(!c.moveToFirst())throw new IllegalStateException(context.getString(R.string.error_organize_batch_lost));st=c.getString(0);res=c.getString(1);}}
-   if(st.equals("done")){synchronized(this){getWritableDatabase().execSQL("DELETE FROM gen_jobs WHERE token=?",new Object[]{token});}JSONObject r=new JSONObject(res);if(!r.optBoolean("ok"))throw new IllegalStateException(r.optString("message",context.getString(R.string.error_organize_failed)));return r;}
-  }
-  synchronized(this){getWritableDatabase().execSQL("DELETE FROM gen_jobs WHERE token=?",new Object[]{token});}
-  throw new IllegalStateException(context.getString(R.string.error_organize_timeout));
+ // A message prompt belongs to its live capture. Never persist it in the generic
+ // job queue or let a restarted process send it without the originating permission.
+ private record PendingPrompt(Proactive.Capture capture,String input){}
+ private final Map<String,PendingPrompt> livePrompts=new HashMap<>();
+ JSONObject generate(String kind,String input)throws Exception{return generate(kind,input,null);}
+ JSONObject generate(String kind,String input,Proactive.Capture capture)throws Exception{
+  String token=queueGeneration(kind,input,capture);
+  try{
+   BrokerClient.call("generate",new JSONObject().put("token",token).put("kind",kind));
+   long deadline=android.os.SystemClock.elapsedRealtime()+8*60000L;
+   while(android.os.SystemClock.elapsedRealtime()<deadline){
+    Thread.sleep(800);
+    synchronized(this){
+     if(capture!=null&&!capture.current(this))throw new java.util.concurrent.CancellationException();
+     try(Cursor c=getReadableDatabase().rawQuery("SELECT state,result FROM gen_jobs WHERE token=?",new String[]{token})){
+      if(!c.moveToFirst())throw new IllegalStateException(context.getString(R.string.error_organize_batch_lost));
+      if(!"done".equals(c.getString(0)))continue;
+      JSONObject r=new JSONObject(c.getString(1));
+      if(!r.optBoolean("ok"))throw new IllegalStateException(r.optString("message",context.getString(R.string.error_organize_failed)));
+      return r;
+     }
+    }
+   }
+   throw new IllegalStateException(context.getString(R.string.error_organize_timeout));
+  }finally{finishGeneration(token);}
  }
- synchronized JSONObject jobInput(String token)throws Exception{
-  try(Cursor c=getReadableDatabase().rawQuery("SELECT kind,input,state FROM gen_jobs WHERE token=?",new String[]{token})){if(!c.moveToFirst()||!(c.getString(2).equals("queued")||c.getString(2).equals("running")))throw new IllegalStateException(context.getString(R.string.error_organize_batch_expired));getWritableDatabase().execSQL("UPDATE gen_jobs SET state='running' WHERE token=?",new Object[]{token});return new JSONObject().put("kind",c.getString(0)).put("input",c.getString(1)).put("model",organizeModel());}
+ synchronized String queueGeneration(String kind,String input,Proactive.Capture capture){
+  if(capture!=null&&!capture.current(this))throw new java.util.concurrent.CancellationException();
+  String token=UUID.randomUUID().toString();
+  var db=getWritableDatabase();
+  db.execSQL("DELETE FROM gen_jobs WHERE created<?",new Object[]{System.currentTimeMillis()-86400000L});
+  ContentValues v=new ContentValues();
+  v.put("token",token);v.put("kind",kind);v.put("input",capture==null?input:"");
+  v.put("created",System.currentTimeMillis());v.put("state","queued");
+  db.insertOrThrow("gen_jobs",null,v);
+  if(capture!=null)livePrompts.put(token,new PendingPrompt(capture,input));
+  return token;
+ }
+ synchronized void finishGeneration(String token){
+  livePrompts.remove(token);
+  getWritableDatabase().delete("gen_jobs","token=?",new String[]{token});
+ }
+ JSONObject jobInput(String token)throws Exception{
+  // A receipt is resolved under the store lock. Never hold it while waiting.
+  while(true){
+   java.util.concurrent.CompletableFuture<InvitationConflicts.Route> receipt;
+   synchronized(this){
+    PendingPrompt prompt=livePrompts.get(token);
+    receipt=prompt==null?null:prompt.capture.pendingReceipt();
+    if(receipt==null)return readJobInput(token);
+   }
+   receipt.get();
+  }
+ }
+ private JSONObject readJobInput(String token)throws Exception{
+  try(Cursor c=getReadableDatabase().rawQuery("SELECT kind,input,state FROM gen_jobs WHERE token=?",new String[]{token})){
+   if(!c.moveToFirst()||!(c.getString(2).equals("queued")||c.getString(2).equals("running")))
+    throw new IllegalStateException(context.getString(R.string.error_organize_batch_expired));
+   String input=c.getString(1);
+   var pending=livePrompts.get(token);
+   if(pending!=null){
+    if(!pending.capture.current(this))throw new java.util.concurrent.CancellationException();
+    input=pending.input;
+   }else if(input.isEmpty() && ("nudge".equals(c.getString(0))||"check".equals(c.getString(0))))
+    throw new IllegalStateException(context.getString(R.string.error_organize_batch_expired));
+   getWritableDatabase().execSQL("UPDATE gen_jobs SET state='running' WHERE token=?",new Object[]{token});
+   return new JSONObject().put("kind",c.getString(0)).put("input",input).put("model",organizeModel());
+  }
  }
  synchronized void jobResult(String token,JSONObject result){getWritableDatabase().execSQL("UPDATE gen_jobs SET state='done',result=? WHERE token=? AND state IN ('queued','running')",new Object[]{result.toString(),token});}
  /** "" recommended models per task, "system" the Taku AI text model, or a model id. */
@@ -698,7 +954,10 @@ final class MemoryStore extends SQLiteOpenHelper {
  }
  /** Internal library browsing only. The signed Agent API caps search at 50. */
  synchronized JSONObject browse(String query,String category,String source,int limit,int offset)throws Exception{
-  if(query.length()>500)throw new IllegalArgumentException(context.getString(R.string.error_query_too_long));prune();List<String> args=new ArrayList<>();StringBuilder where=new StringBuilder("1=1");
+  return browse(query,category,source,limit,offset,true);
+ }
+ private JSONObject browse(String query,String category,String source,int limit,int offset,boolean local)throws Exception{
+  if(query.length()>500)throw new IllegalArgumentException(context.getString(R.string.error_query_too_long));prune();List<String> args=new ArrayList<>();StringBuilder where=new StringBuilder(local?"1=1":"id NOT IN (SELECT id FROM recall_exclusions)");
   for(String token:query.trim().split("\\s+")){if(token.isEmpty())continue;where.append(" AND (body LIKE ? ESCAPE '\\' OR head LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\')");String t="%"+token.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%";args.add(t);args.add(t);args.add(t);args.add(t);}
   if(!category.isEmpty()){where.append(" AND category=?");args.add(category);}
   if(!source.isEmpty()){where.append(" AND source=?");args.add(source);}
@@ -710,65 +969,181 @@ final class MemoryStore extends SQLiteOpenHelper {
  }
  synchronized List<String> recordedSources(){prune();List<String> result=new ArrayList<>();try(Cursor c=getReadableDatabase().rawQuery("SELECT DISTINCT source FROM memories ORDER BY source",null)){while(c.moveToNext())result.add(c.getString(0));}return result;}
  synchronized JSONArray suggestionRecords()throws Exception{prune();JSONArray a=new JSONArray();try(Cursor c=getReadableDatabase().rawQuery("SELECT * FROM memories WHERE task_id<>'' OR suggested_at>0 ORDER BY last_seen DESC,id DESC LIMIT 1000",null)){while(c.moveToNext())a.put(row(c));}return a;}
+ // Keep the old version in local management. An edit may make the new revision
+ // readable, but must not restore a previously excluded version through history.
+ void replaceContent(SQLiteDatabase db,JSONObject old,String title,String body,boolean localHistory)throws Exception{
+  String id=old.getString("id");
+  int revision=old.getInt("revision");
+  long now=System.currentTimeMillis();
+  String prior=old.optString("lines").isEmpty()?old.getString("text"):fullText(old.getString("lines"));
+  db.execSQL("INSERT INTO revisions(id,revision,title,body,at,local_only) VALUES(?,?,?,?,?,?)",
+          new Object[]{id,revision,old.getString("title"),prior,now,localHistory?1:0});
+  StringJoiner keys=new StringJoiner(",");
+  for(String line:body.split("\n",-1)){
+   String key=Delta.key(line);
+   keys.add(key);
+   db.execSQL("INSERT OR IGNORE INTO line_store(k,x) VALUES(?,?)",new Object[]{key,line});
+  }
+  db.execSQL("UPDATE memories SET title=?,body=?,head='',fresh=?,lines=?,revision=revision+1,last_seen=?,"
+          +"analysis='corrected',decision='none',suggested_at=0 WHERE id=?",
+          new Object[]{title,body,body,keys.toString(),now,id});
+  db.execSQL("DELETE FROM revisions WHERE id=? AND revision<?",new Object[]{id,revision-4});
+  for(String k:old.optString("lines").split(",")){
+   if(!k.isEmpty())db.execSQL("DELETE FROM line_store WHERE k=? AND NOT EXISTS"
+           +" (SELECT 1 FROM memories WHERE lines LIKE ?)",new Object[]{k,"%"+k+"%"});
+  }
+  db.delete("analysis_queue","id=?",new String[]{id});
+  db.delete("vectors","id=?",new String[]{id});
+  Recall.removeVector(id);
+  recentPages.clear();
+  embedLater(id,Recall.evidenceText(title,"",body),old.getLong("first_seen"));
+ }
  synchronized JSONObject update(String id,int revision,String title,String body)throws Exception{
-  if(body.isBlank()||body.length()>8000||title.isBlank()||title.length()>100)throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));JSONObject old=read(id,false);if(old.getInt("revision")!=revision)throw new IllegalStateException(context.getString(R.string.error_memory_changed));SQLiteDatabase d=getWritableDatabase();d.beginTransaction();try{
-   ContentValues h=new ContentValues();h.put("id",id);h.put("revision",revision);h.put("title",old.getString("title"));h.put("body",old.getString("text"));h.put("at",System.currentTimeMillis());d.insertOrThrow("revisions",null,h);
-   StringBuilder keys=new StringBuilder();for(String l:body.split("\n",-1)){if(keys.length()>0)keys.append(',');keys.append(Delta.key(l));d.execSQL("INSERT OR IGNORE INTO line_store(k,x) VALUES(?,?)",new Object[]{Delta.key(l),l});}
-   ContentValues v=new ContentValues();v.put("title",title);v.put("body",body);v.put("head","");v.put("fresh",body);v.put("lines",keys.toString());v.put("revision",revision+1);v.put("last_seen",System.currentTimeMillis());v.put("analysis","corrected");v.put("decision","none");v.put("suggested_at",0);d.update("memories",v,"id=?",new String[]{id});d.execSQL("DELETE FROM revisions WHERE id=? AND revision<?",new Object[]{id,revision-4});d.delete("analysis_queue","id=?",new String[]{id});d.setTransactionSuccessful();
-  }finally{d.endTransaction();}
-  d.beginTransaction();try{
-   for(String k:old.optString("lines").split(",")){if(k.isEmpty())continue;try(Cursor c=d.rawQuery("SELECT 1 FROM memories WHERE lines LIKE ? LIMIT 1",new String[]{"%"+k+"%"})){if(!c.moveToFirst())d.delete("line_store","k=?",new String[]{k});}}
-   d.delete("vectors","id=?",new String[]{id});purgeNodes(d,old.getString("ref"),id);d.setTransactionSuccessful();}finally{d.endTransaction();}
-  Recall.removeVector(id);Recall.invalidateNodes();recentPages.clear();embedLater(id,Recall.evidenceText(title,"",body),old.getLong("first_seen"));
-  invalidateDerived(old.getLong("first_seen"));markRevoked();changed();ObservationService.withdraw(id);return read(id,true);
+  if(body.isBlank()||body.length()>8000||title.isBlank()||title.length()>100)
+   throw new IllegalArgumentException(context.getString(R.string.error_invalid_content));
+  JSONObject old=read(id,false);
+  if(old.getInt("revision")!=revision)throw new IllegalStateException(context.getString(R.string.error_memory_changed));
+  boolean excluded=!validity(now()).allows(id,true);
+  if(excluded && ForgetPolicy.value(old.getString("text")).equals(ForgetPolicy.value(body))
+          || forgotten.matches(body))throw new IllegalArgumentException("MEMORY_FORGOTTEN");
+  SQLiteDatabase db=getWritableDatabase();
+  db.beginTransaction();
+  try{
+   replaceContent(db,old,title,body,excluded);
+   db.delete("recall_exclusions","id=?",new String[]{id});
+   purgeNodes(db,Set.of(old.getString("ref")),Set.of(id),false);
+   invalidateDerived(old.getLong("first_seen"));
+   markRevoked();
+   db.setTransactionSuccessful();
+  }finally{db.endTransaction();invalidateGraph();}
+  changed();
+  ObservationService.withdraw(id);
+  return readRow(id,true,false);
  }
  /** An explicit edit remains available while queries are off, but cannot return old evidence. */
  synchronized JSONObject updateFromOpenAccess(JSONObject p)throws Exception{
   JSONObject result=update(p.getString("id"),p.getInt("revision"),p.getString("title"),p.getString("body"));
   return prefs.getBoolean("queryEnabled",false)?result:new JSONObject().put("id",result.getString("id")).put("revision",result.getInt("revision"));
  }
- synchronized void forget(String id)throws Exception{remove(id,true);}
- /**
-  * A deleted or corrected record may live on in graph node text. Every node version that cites it is dropped (evidence lists
-  * accumulate, so that is exactly the versions written after it was organized); what those versions also cited goes back to the
-  * next graph run, which rebuilds the nodes from the remaining records — and from the corrected text when `corrected` is given.
-  */
+ enum Removal { FORGOTTEN, PROMOTED, EXPIRED }
+ synchronized void forget(String id)throws Exception{remove(id,Removal.FORGOTTEN);}
  /** Before any node is deleted: remember the next free id, so a later node never takes a deleted node's id. */
  void reserveNodeIds(SQLiteDatabase d){try(Cursor c=d.rawQuery("SELECT COALESCE(MAX(CAST(SUBSTR(nid,2) AS INTEGER)),-1)+1 FROM nodes",null)){c.moveToFirst();int n=c.getInt(0);if(n>Integer.parseInt(kvGet("nextNid","0")))kvSetIn(d,"nextNid",""+n);}}
- void purgeNodes(SQLiteDatabase d,String ref,String corrected)throws Exception{
-  reserveNodeIds(d);
-  Map<String,List<Object[]>> byNode=new LinkedHashMap<>();
-  try(Cursor c=d.rawQuery("SELECT nid,ver,data FROM nodes ORDER BY ver",null)){while(c.moveToNext())byNode.computeIfAbsent(c.getString(0),k->new ArrayList<>()).add(new Object[]{c.getInt(1),new JSONObject(c.getString(2))});}
-  LinkedHashSet<String> redo=new LinkedHashSet<>();
-  for(Map.Entry<String,List<Object[]>> n:byNode.entrySet()){
-   Set<String> kept=new HashSet<>(),dropped=new LinkedHashSet<>();boolean hit=false;
-   for(Object[] v:n.getValue()){Set<String> ev=Recall.strings(((JSONObject)v[1]).optJSONArray("evidence"));if(ev.contains(ref)){hit=true;dropped.addAll(ev);d.delete("nodes","nid=? AND ver=?",new String[]{n.getKey(),""+v[0]});}else kept.addAll(ev);}
-   if(!hit)continue;dropped.removeAll(kept);dropped.remove(ref);redo.addAll(dropped);
+ private record GraphVersion(int version, JSONObject data) {}
+
+ // Deleting a supplement can expose a still-valid earlier version. Deleting a
+ // correction, cancellation or unsupported revision must not promote old evidence.
+ private void projectAfterRemoval(SQLiteDatabase db,String nid,GraphVersion latest,GraphVersion survivor,
+                                  Set<String> removed,Set<String> redo,Set<String> historical)throws Exception{
+  Set<String> remaining=Recall.strings(latest.data.optJSONArray("evidence"));
+  remaining.removeAll(removed);
+  Set<String> live=MemoryValidity.active(latest.data)?MemoryValidity.support(latest.data):new HashSet<>();
+  live.retainAll(remaining);
+  Set<String> retired=new LinkedHashSet<>(remaining);
+  retired.removeAll(live);
+  historical.addAll(retired);
+
+  Set<String> previous=survivor!=null && MemoryValidity.active(survivor.data)
+          ? MemoryValidity.support(survivor.data) : Set.of();
+  boolean keepPrior=!previous.isEmpty() && live.containsAll(previous);
+  if(keepPrior)live.removeAll(previous);
+  redo.addAll(live);
+  Set<String> kept=survivor==null?Set.of():Recall.strings(survivor.data.optJSONArray("evidence"));
+  if(keepPrior && kept.containsAll(retired))return;
+  if(survivor==null && retired.isEmpty())return;
+
+  long at=now();
+  if(survivor!=null && (keepPrior || retired.containsAll(kept))){
+   // Preserve a wholly supported supplement or a wholly historical version.
+   // No removed data is copied from the latest version.
+   Set<String> lineage=new LinkedHashSet<>(retired);
+   lineage.addAll(kept);
+   JSONObject prior=survivor.data.put("t",at).put("evidence",new JSONArray(lineage));
+   if(keepPrior)prior.put("support",new JSONArray(previous));
+   else if(MemoryValidity.active(prior))prior.put("status","superseded").put("support",new JSONArray());
+   db.execSQL("INSERT INTO nodes(nid,ver,t,data,v) SELECT nid,?,?,?,v FROM nodes WHERE nid=? AND ver=?",
+           new Object[]{latest.version+1,at,prior.toString(),nid,survivor.version});
+  }else{
+   // Keep only historical references here. A surviving subset of current
+   // sources remains searchable while the organizer rebuilds the fact.
+   JSONObject marker=new JSONObject().put("t",at).put("hidden",true).put("status","superseded")
+           .put("evidence",new JSONArray(retired)).put("support",new JSONArray());
+   db.execSQL("INSERT INTO nodes(nid,ver,t,data) VALUES(?,?,?,?)",new Object[]{nid,latest.version+1,at,marker.toString()});
   }
-  JSONArray ids=new JSONArray(kvGet("graphRedo","[]"));Set<String> have=new HashSet<>();for(int i=0;i<ids.length();i++)have.add(ids.optString(i));
-  for(String r:redo){if(!r.matches("e[0-9]{1,9}"))continue;try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE rowid=?",new String[]{r.substring(1)})){if(c.moveToFirst()&&have.add(c.getString(0)))ids.put(c.getString(0));}}
-  if(corrected!=null&&have.add(corrected))ids.put(corrected);
-  kvSetIn(d,"graphRedo",ids.toString());
+ }
+
+ /** Remove affected revisions together so copies never enqueue one another for rebuilding. */
+ void purgeNodes(SQLiteDatabase d, Set<String> refs, Set<String> corrected, boolean forgetFacts)throws Exception{
+  reserveNodeIds(d);
+  Set<String> editedRefs=new HashSet<>();
+  for(String id:corrected)editedRefs.add(readRow(id,false).getString("ref"));
+  Map<String,List<GraphVersion>> byNode=new LinkedHashMap<>();
+  try(Cursor c=d.rawQuery("SELECT nid,ver,data FROM nodes ORDER BY nid,ver",null)){
+   while(c.moveToNext())byNode.computeIfAbsent(c.getString(0),k->new ArrayList<>())
+           .add(new GraphVersion(c.getInt(1),new JSONObject(c.getString(2))));
+  }
+  Set<String> redo=new LinkedHashSet<>(), historical=new HashSet<>();
+  for(var entry:byNode.entrySet()){
+   String nid=entry.getKey();
+   List<GraphVersion> versions=entry.getValue();
+   GraphVersion latest=versions.get(versions.size()-1), survivor=null;
+   for(GraphVersion version:versions){
+    Set<String> evidence=Recall.strings(version.data.optJSONArray("evidence"));
+    if(Collections.disjoint(evidence,refs)){
+     survivor=version;
+     continue;
+    }
+    // A mixed document can still support other facts after redaction.
+    if(forgetFacts && refs.containsAll(evidence) && Collections.disjoint(evidence,editedRefs))
+        forgotten.rememberFact(d,version.data);
+    d.delete("nodes","nid=? AND ver=?",new String[]{nid,Integer.toString(version.version)});
+   }
+   if(survivor!=latest)projectAfterRemoval(d,nid,latest,survivor,refs,redo,historical);
+  }
+  // A previous rebuild request must not bring a now-retired observation back.
+  // Another affected fact may still independently need the same source.
+  historical.removeAll(redo);
+  Set<String> queue=Recall.strings(graphRedo());
+  queue.removeAll(refsToIds(new JSONArray(historical)));
+  queue.addAll(refsToIds(new JSONArray(redo)));
+  queue.addAll(corrected);
+  kvSetIn(d,"graphRedo",new JSONArray(queue).toString());
  }
  synchronized JSONArray graphRedo()throws Exception{return new JSONArray(kvGet("graphRedo","[]"));}
  synchronized void graphRedone(Collection<String> ids)throws Exception{JSONArray a=graphRedo(),o=new JSONArray();for(int i=0;i<a.length();i++)if(!ids.contains(a.optString(i)))o.put(a.optString(i));kvSet("graphRedo",o.toString());}
  /** Removes a record and everything derived only from it: its vector, lines no other record holds, and graph nodes it alone supported. */
- synchronized void remove(String id,boolean tombstone)throws Exception{
+ synchronized void remove(String id, Removal reason)throws Exception{
+  boolean tombstone = reason != Removal.EXPIRED;
   JSONObject old=readRow(id,false);String ref=old.getString("ref");SQLiteDatabase d=getWritableDatabase();d.beginTransaction();try{
-   if(tombstone){ContentValues v=new ContentValues();v.put("digest",old.getString("digest"));v.put("until_at",System.currentTimeMillis()+30*86400000L);d.insertWithOnConflict("forgotten",null,v,SQLiteDatabase.CONFLICT_REPLACE);}
+   if(reason == Removal.FORGOTTEN){
+    String text=old.optString("lines").isEmpty()?old.getString("body"):fullText(old.getString("lines"));
+    if ("notification".equals(old.optString("page")) && !old.optString("body").isBlank()
+            && old.optString("title").equals(old.optString("head"))) text=old.getString("body");
+    forgotten.forget(text,id,ref);
+   }
+   if(tombstone){
+    ContentValues v=new ContentValues();v.put("digest",old.getString("digest"));v.put("until_at",System.currentTimeMillis()+30*86400000L);d.insertWithOnConflict("forgotten",null,v,SQLiteDatabase.CONFLICT_REPLACE);}
    d.delete("revisions","id=?",new String[]{id});d.delete("memories","id=?",new String[]{id});d.delete("analysis_queue","id=?",new String[]{id});d.delete("vectors","id=?",new String[]{id});
    for(String k:old.optString("lines").split(",")){if(k.isEmpty())continue;try(Cursor c=d.rawQuery("SELECT 1 FROM memories WHERE lines LIKE ? LIMIT 1",new String[]{"%"+k+"%"})){if(!c.moveToFirst())d.delete("line_store","k=?",new String[]{k});}}
-   if(tombstone)purgeNodes(d,ref,null);
+   if(tombstone){
+    if(reason==Removal.PROMOTED)purgeNodes(d,Set.of(ref),Set.of(),false);
+    invalidateDerived(old.getLong("first_seen"));
+    markRevoked();
+   }
    else{   // Retention expiry removes references and nodes supported only by this record, without daily graph rebuilds.
     List<String[]> touched=new ArrayList<>();try(Cursor c=d.rawQuery("SELECT nid,ver,data FROM nodes",null)){while(c.moveToNext()){JSONObject v=new JSONObject(c.getString(2));if(Recall.strings(v.optJSONArray("evidence")).contains(ref))touched.add(new String[]{c.getString(0),""+c.getInt(1),c.getString(2)});}}
     Set<String> drop=new HashSet<>();
-    for(String[] n:touched){JSONObject v=new JSONObject(n[2]);LinkedHashSet<String> ev=new LinkedHashSet<>(Recall.strings(v.optJSONArray("evidence")));ev.remove(ref);if(ev.isEmpty())drop.add(n[0]);else{v.put("evidence",new JSONArray(ev));d.execSQL("UPDATE nodes SET data=? WHERE nid=? AND ver=?",new Object[]{v.toString(),n[0],n[1]});}}
+    for(String[] n:touched){JSONObject v=new JSONObject(n[2]);LinkedHashSet<String> ev=new LinkedHashSet<>(Recall.strings(v.optJSONArray("evidence")));ev.remove(ref);if(ev.isEmpty())drop.add(n[0]);else{v.put("evidence",new JSONArray(ev));
+      if (v.has("support")) {
+       Set<String> support = MemoryValidity.support(v);
+       support.remove(ref);
+       v.put("support", new JSONArray(support));
+      }
+      d.execSQL("UPDATE nodes SET data=? WHERE nid=? AND ver=?",new Object[]{v.toString(),n[0],n[1]});}}
     if(!drop.isEmpty())reserveNodeIds(d);for(String nid:drop)d.delete("nodes","nid=?",new String[]{nid});
    }
    d.setTransactionSuccessful();}finally{d.endTransaction();}
-  recentPages.clear();Recall.removeVector(id);Recall.invalidateNodes();
-  // User deletion also removes derived board/card content. Retention pruning instead filters last-seen time through retentionCutoff without rebuilding.
-  if(tombstone){invalidateDerived(old.getLong("first_seen"));markRevoked();}
+  recentPages.clear();Recall.removeVector(id);invalidateGraph();
   changed();ObservationService.withdraw(id);
  }
  synchronized boolean analyzed(String id,int revision,long generation,String model,String category,double score,String decision,double confidence,String error)throws Exception{

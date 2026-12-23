@@ -32,6 +32,11 @@ final class PhoneNativeTools {
             return result;
         };
     }
+    // Names the pictures the crop was bound to when it arrived, instead of cropping on the host.
+    static Dispatch subjectCrop(JSONObject call) throws Exception {
+        String pinned = NativeBridge.media(call).pictures().stream().map(GeneratedFiles.Submitted::path).toList().toString();
+        return () -> { executions.incrementAndGet(); return text(pinned); };
+    }
     static void bookingTurnStarted(String thread, String turn) {}
     static void clearBookingTurns() {}
     static final AtomicInteger executions=new AtomicInteger();
@@ -158,8 +163,9 @@ final class ModelConnection {
     static JSONObject read() {return new JSONObject();}
     static JSONObject control(JSONObject input) {return new JSONObject();}
 }
-final class TakuChatMemory { static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
+final class TakuChatMemory { static String typed(JSONArray input) {return null;} static void request(String method,JSONObject params,boolean userWords,java.util.concurrent.CompletableFuture<JSONObject> result) {} static void taskTurn(JSONObject task,JSONObject params) {} static void event(JSONObject event) {} static void switched(boolean on) {} }
 final class MemoryBridge {
+    static JSONObject provider(String method, JSONObject params) { throw new AssertionError(method); }
     static String locationOutput;
     static Exception locationFailure;
     static String command(String... args) throws Exception {
@@ -306,15 +312,21 @@ final class WorkspaceJevClose {
     static DedicatedScreens.CloseDecision forTurn(String thread,JSONObject completed){return close -> {};}
 }
 final class PhoneAppCatalog {
-    static int currentUser() { return 0; }
+    static volatile int user;
+    static int currentUser() { return user; }
     static JSONObject requireLaunchable(String pkg){return new JSONObject();}
 }
 final class PluginCreator {static JSONObject catalogAdd(java.nio.file.Path path){return new JSONObject();}}
 final class SkillCredentials {static JSONObject control(JSONObject input){return new JSONObject();}}
 final class MagpieSettings {
+    static android.os.Handler handler;
     static void schedule() {}
     static void migrate() { throw new AssertionError("Magpie migration is outside this routing test"); }
+    static void migrate(SystemAiSettings.Store store, java.io.File source, java.io.File secretFile) { migrate(); }
     static void sync() { throw new AssertionError("Magpie sync is outside this routing test"); }
+    static void sync(SystemAiSettings.Store store, java.io.File source, java.io.File secretFile) { sync(); }
+    static JSONObject file(java.io.File file) { throw new AssertionError("Magpie secrets are outside this routing test"); }
+    static void save(java.io.File file, JSONObject value) { throw new AssertionError("Magpie secrets are outside this routing test"); }
 }
 
 /** These tests route phone tools; unrelated credential endpoints must not execute. */
@@ -383,10 +395,11 @@ final class ThreadActivity {
     }
 }
 
-/** The routing fixtures exercise Codex. ACP runs separately against the loopback fixture. */
+/** The routing fixtures exercise Codex; ACP runs against the loopback fixture, except acpThreads' steers. */
 final class RuntimeManager {
+    static final java.util.Set<String> acpThreads = ConcurrentHashMap.newKeySet();
     static boolean isActiveCodex() { return true; }
-    static boolean isCodexThread(String threadId) { return true; }
+    static boolean isCodexThread(String threadId) { return !acpThreads.contains(threadId); }
     static boolean isAnyRuntimeReady() { return CodexAppServer.shared != null; }
     static String threadRuntimeId(String threadId) { return "codex"; }
     static JSONObject control(JSONObject input) { throw new AssertionError("Unexpected runtime control"); }
@@ -395,5 +408,8 @@ final class RuntimeManager {
     static void restoreAcpThreads() {}
     static boolean readyForThread(String threadId) { return isAnyRuntimeReady(); }
     static JSONObject readAcpThread(String threadId) { throw new AssertionError("Unexpected ACP read"); }
-    static JSONObject controlAcpTurn(String method, JSONObject params) { throw new AssertionError("Unexpected ACP control"); }
+    static JSONObject controlAcpTurn(String method, JSONObject params) {
+        if (method.equals("turn/steer") && acpThreads.contains(params.optString("threadId"))) return new JSONObject();
+        throw new AssertionError("Unexpected ACP control");
+    }
 }

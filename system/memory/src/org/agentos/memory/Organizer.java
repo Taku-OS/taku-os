@@ -2,7 +2,6 @@ package org.agentos.memory;
 
 import android.content.*;
 import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
 import org.json.*;
 import java.util.*;
 
@@ -36,7 +35,7 @@ final class Organizer {
  /** New records since the cursor. Taku's own replies are left out: organizing them would feed memory its own output. */
  static List<JSONObject> pending(MemoryStore s,String cursorKey,long now)throws Exception{
   long cursor=Long.parseLong(s.kvGet(cursorKey,"0"));List<JSONObject> out=new ArrayList<>();
-  try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,id,title,head,body,first_seen,speaker FROM memories WHERE first_seen>? AND first_seen<=? AND speaker<>'assistant' ORDER BY first_seen,id",new String[]{""+cursor,""+now})){
+  try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,id,title,head,body,first_seen,speaker FROM memories WHERE first_seen>? AND first_seen<=? AND speaker<>'assistant' AND id NOT IN (SELECT id FROM recall_exclusions) ORDER BY first_seen,id",new String[]{""+cursor,""+now})){
    while(c.moveToNext())out.add(new JSONObject().put("ref","e"+c.getLong(0)).put("id",c.getString(1)).put("show",Recall.organizerText(c.getString(6),c.getString(2),c.getString(3),c.getString(4))).put("t",c.getLong(5)));
   }
   return out;
@@ -48,17 +47,17 @@ final class Organizer {
  }
 
  static void graph(MemoryStore s,long now)throws Exception{
+  long gen=s.derivedGen();
   // First rebuild nodes affected by deletion/correction using remaining evidence and corrected source text.
   List<JSONObject> redo=redoItems(s,now);
-  if(!redo.isEmpty()){List<List<JSONObject>> rb=split(redo,GRAPH_LIMIT);for(int b=0;b<rb.size();b++){state=s.context.getString(R.string.organize_graph_redo,b+1,rb.size());graphBatch(s,now,rb.get(b));List<String> done=new ArrayList<>();for(JSONObject e:rb.get(b))done.add(e.getString("id"));s.graphRedone(done);}}
+  if(!redo.isEmpty()){List<List<JSONObject>> rb=split(redo,GRAPH_LIMIT);for(int b=0;b<rb.size();b++){state=s.context.getString(R.string.organize_graph_redo,b+1,rb.size());graphBatch(s,now,rb.get(b),gen);List<String> done=new ArrayList<>();for(JSONObject e:rb.get(b))done.add(e.getString("id"));s.graphRedone(done);}}
   List<List<JSONObject>> batches=split(pending(s,"graphCursor",now),GRAPH_LIMIT);
   for(int b=0;b<batches.size();b++){
    List<JSONObject> batch=batches.get(b);state=s.context.getString(R.string.organize_graph,b+1,batches.size());
-   graphBatch(s,now,batch);s.kvSet("graphCursor",""+batch.get(batch.size()-1).getLong("t"));
+   graphBatch(s,now,batch,gen);s.kvSet("graphCursor",""+batch.get(batch.size()-1).getLong("t"));
   }
  }
- static void graphBatch(MemoryStore s,long now,List<JSONObject> batch)throws Exception{
-  long gen=s.derivedGen();
+ static void graphBatch(MemoryStore s,long now,List<JSONObject> batch,long gen)throws Exception{
   StringBuilder in=new StringBuilder("User's name: "+s.userName()+"\nCurrent time: "+stamp(now)+".\n\n# Existing nodes (possibly related)\n");
   List<JSONObject> cands=candidates(s,batch);
   if(cands.isEmpty())in.append("(none)");else for(int i=0;i<cands.size();i++){if(i>0)in.append('\n');in.append(cands.get(i).toString());}
@@ -71,7 +70,7 @@ final class Organizer {
  static List<JSONObject> redoItems(MemoryStore s,long now)throws Exception{
   JSONArray ids=s.graphRedo();List<JSONObject> out=new ArrayList<>();if(ids.length()==0)return out;List<String> gone=new ArrayList<>();
   for(int i=0;i<ids.length();i++){String id=ids.optString(i);
-   try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,id,title,head,body,first_seen,speaker FROM memories WHERE id=? AND first_seen<=? AND speaker<>'assistant'",new String[]{id,""+now})){
+   try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,id,title,head,body,first_seen,speaker FROM memories WHERE id=? AND first_seen<=? AND speaker<>'assistant' AND id NOT IN (SELECT id FROM recall_exclusions)",new String[]{id,""+now})){
     if(c.moveToFirst())out.add(new JSONObject().put("ref","e"+c.getLong(0)).put("id",c.getString(1)).put("show",Recall.organizerText(c.getString(6),c.getString(2),c.getString(3),c.getString(4))).put("t",c.getLong(5)));else gone.add(id);}}
   if(!gone.isEmpty())s.graphRedone(gone);
   out.sort((a,b)->Long.compare(a.optLong("t"),b.optLong("t")));return out;
@@ -79,8 +78,7 @@ final class Organizer {
 
  /** Existing nodes that may need rewriting: people or title mentioned in the batch, plus nearest by vector. */
  static List<JSONObject> candidates(MemoryStore s,List<JSONObject> batch)throws Exception{
-  SQLiteDatabase d=s.getReadableDatabase();synchronized(Recall.class){Recall.loadNodes(d);}
-  List<Object[]> nv=Recall.nodeView(Long.MAX_VALUE);if(nv.isEmpty())return new ArrayList<>();
+  List<Object[]> nv=Recall.nodeView(s.getReadableDatabase(),Long.MAX_VALUE);if(nv.isEmpty())return new ArrayList<>();
   StringBuilder text=new StringBuilder();for(JSONObject e:batch)text.append(e.getString("show")).append('\n');String all=text.toString(),me=s.userName();
   Map<String,Double> pick=new LinkedHashMap<>();
   for(Object[] n:nv){JSONObject v=(JSONObject)n[1];if(v.optString("status").equals("superseded"))continue;int hits=0;for(String p:Recall.strings(v.optJSONArray("people")))if(!p.isEmpty()&&!p.equals(me)&&all.contains(p))hits++;if(!v.optString("title").isEmpty()&&all.contains(v.optString("title")))hits++;if(hits>0)pick.put((String)n[0],(double)hits);}
@@ -94,15 +92,17 @@ final class Organizer {
   Map<String,JSONObject> latest=new HashMap<>();for(Object[] n:nv)latest.put((String)n[0],(JSONObject)n[1]);
   List<JSONObject> out=new ArrayList<>();
   for(String nid:best.subList(0,Math.min(CANDIDATES,best.size()))){JSONObject v=latest.get(nid);
-   out.add(new JSONObject().put("id",nid).put("type",v.optString("type")).put("title",v.optString("title")).put("summary",v.optString("summary")).put("when",v.optString("when")).put("status",v.optString("status")).put("people",v.optJSONArray("people")));}
+   out.add(new JSONObject().put("id",nid).put("type",v.optString("type")).put("title",v.optString("title")).put("summary",v.optString("summary")).put("when",v.optString("when")).put("status",v.optString("status")).put("people",v.optJSONArray("people"))
+           .put("currentEvidence",MemoryValidity.active(v)?new JSONArray(MemoryValidity.support(v)):new JSONArray()));}
   return out;
  }
 
  static void board(MemoryStore s,long now)throws Exception{
+  long gen=s.derivedGen();
   List<List<JSONObject>> segs=split(pending(s,"boardCursor",now),BOARD_LIMIT);
   for(int i=0;i<segs.size();i++){
    List<JSONObject> seg=segs.get(i);state=s.context.getString(R.string.organize_board,i+1,segs.size());
-   long gen=s.derivedGen();JSONObject current=s.boardAt(now);
+   JSONObject current=s.boardAt(now);
    StringBuilder in=new StringBuilder("User's name: "+s.userName()+"\nCurrent time: "+stamp(now)+".\n\n[Current board]\n"+render(current)+suppressed(s,"board")+"\n\n[New content in this period]\n");
    for(int j=0;j<seg.size();j++){JSONObject e=seg.get(j);if(j>0)in.append("\n\n");in.append('[').append(e.getString("ref")).append("] ").append(stamp(e.getLong("t"))).append('\n').append(e.getString("show"));}
    JSONObject r=s.generate("board",in.toString());s.addUsage("board",r);JSONObject next=new JSONObject(r.getString("final"));
@@ -118,9 +118,10 @@ final class Organizer {
   return true;
  }
  static void profile(MemoryStore s,long now)throws Exception{
+  long gen=s.derivedGen();
   List<List<JSONObject>> segs=split(pending(s,"profile2Cursor",now),BOARD_LIMIT);
   for(int i=0;i<segs.size();i++){
-   List<JSONObject> seg=segs.get(i);state=s.context.getString(R.string.organize_card,i+1,segs.size());long gen=s.derivedGen();JSONObject current=s.profileAt(now);current.remove("through");
+   List<JSONObject> seg=segs.get(i);state=s.context.getString(R.string.organize_card,i+1,segs.size());JSONObject current=s.profileAt(now);current.remove("through");
    StringBuilder in=new StringBuilder("User's name: "+s.userName()+"\nCurrent time: "+stamp(now)+".\n\n[Current user card]\n"+current+suppressed(s,"profile")+"\n\n[New content in this period]\n");
    for(int j=0;j<seg.size();j++){JSONObject e=seg.get(j);if(j>0)in.append("\n\n");in.append('[').append(e.getString("ref")).append("] ").append(stamp(e.getLong("t"))).append('\n').append(e.getString("show"));}
    JSONObject r=s.generate("profile2",in.toString());s.addUsage("profile2",r);JSONObject next=new JSONObject(r.getString("final"));

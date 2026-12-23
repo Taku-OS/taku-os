@@ -36,6 +36,28 @@ public final class ComposerStateTest {
         check(AgentGatewayProtocol.request("composer/restoreTask", restore.put("afresh", true).toString()).getBoolean("afresh"),
                 "restoreTask accepts an explicit fresh target");
         rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/restoreTask", restore.put("afresh", "true").toString()));
+        String dismissThread = "00000000-0000-4000-8000-000000000001";
+        check(AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"" + dismissThread + "\",\"taskId\":\"42\"}").getString("taskId").equals("42"),
+                "dismissTask accepts a conversation and task");
+        rejects("INVALID_TASK_ID", () -> AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"\",\"taskId\":\"42\"}"));
+        rejects("INVALID_TASK_ID", () -> AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"" + dismissThread + "\",\"taskId\":\"x\"}"));
+        rejects("INVALID_ARGUMENT", () -> AgentGatewayProtocol.request("composer/dismissTask", "{\"threadId\":\"" + dismissThread + "\",\"taskId\":\"42\",\"x\":1}"));
+        // Closing failure A while task B is published (here: during A's own state check, between the
+        // pointer check and the commit) leaves B shown, also on the next read.
+        MemoryPreferences pointers = new MemoryPreferences();
+        pointers.edit().putString("task-" + dismissThread, "41").commit();
+        TaskPointers.dismiss(pointers, dismissThread, "41", () -> {
+            pointers.edit().putString("task-" + dismissThread, "42").commit();
+            return true;
+        });
+        check("42".equals(TaskPointers.shown(new MemoryPreferences(pointers), dismissThread)), "task published during a close stays shown");
+        rejects("TASK_FAILURE_CHANGED", () -> TaskPointers.dismiss(pointers, dismissThread, "41", () -> true));
+        TaskPointers.dismiss(pointers, dismissThread, "42", () -> true);
+        check(TaskPointers.shown(pointers, dismissThread).isEmpty(), "the closed failure is no longer shown");
+        rejects("TASK_FAILURE_CHANGED", () -> TaskPointers.dismiss(pointers, dismissThread, "42", () -> true));
+        pointers.edit().putString("task-" + dismissThread, "43").commit();
+        check("43".equals(TaskPointers.shown(pointers, dismissThread)), "a later task is shown after a close");
+        rejects("TASK_FAILURE_CHANGED", () -> TaskPointers.dismiss(pointers, dismissThread, "43", () -> false));
         check(AgentGatewayProtocol.request("composer/write", "{\"threadId\":\"\",\"revision\":\"\",\"text\":\"\"}").length() == 3,
                 "the new slot accepts explicit empty thread, revision and text");
         check(AgentGatewayProtocol.request("composer/import", "{\"threadId\":\"\",\"text\":\" \"}").getString("text").equals(" "),
@@ -171,23 +193,24 @@ public final class ComposerStateTest {
     }
 
     /**
-     * Drives the real [InvocationGrant] through ComposerState: the power-key screenshot goes with
-     * the first message that is actually sent, returns when that message was not sent, and is
-     * spent once the runtime accepts it. (Writing the PNG itself needs Android and is not here.)
+     * Drives the real [InvocationScreenshots] reservation through ComposerState: the power-key
+     * screenshot goes with the first message that is actually sent, returns when that message was
+     * not sent, and is spent once the runtime accepts it. (Writing the PNG itself needs Android and
+     * is simulated here as a successful save.)
      */
     private static void invocationCaptureIsReservedOnlyForSendableRequests() throws Exception {
         MemoryPreferences prefs = new MemoryPreferences();
         prefs.edit().putBoolean("includeScreenshot", false).commit();
-        InvocationGrant[] grant = {new InvocationGrant(true, null)};
+        String invocation = "00000000-0000-4000-8000-0000000000a1";
+        kotlin.jvm.functions.Function0<Boolean> allowed = () -> true;
+        InvocationScreenshots<String> shots = new InvocationScreenshots<>(120_000L, () -> 1_000L);
+        String token = shots.begin(1_000L, invocation, true);
+        shots.receive(token, "Maps", false, () -> "screen");
         String[] request = {""};
         int[] consulted = {0};
         kotlin.jvm.functions.Function2<String, JSONObject, kotlin.Unit> reserveCapture = (thread, options) -> {
             consulted[0]++;
-            InvocationGrant claimed = grant[0].claim(request[0]);
-            if (claimed != null) {
-                grant[0] = claimed;
-                options.put("includeScreenshot", true).put("invocationScreenshot", request[0]);
-            }
+            shots.reserve(request[0], options, invocation, "What is on screen?", allowed, image -> true);
             return kotlin.Unit.INSTANCE;
         };
         String first = "00000000-0000-4000-8000-000000000016", retry = "00000000-0000-4000-8000-000000000017",
@@ -199,23 +222,24 @@ public final class ComposerStateTest {
         JSONObject sent = STORE.reserveSubmission(prefs, input, reserveCapture).getFirst();
         check(sent.getJSONObject("options").getBoolean("includeScreenshot"), "the first message after a power-key invocation carries the screenshot");
         check(!prefs.getBoolean("includeScreenshot", true), "the one-shot grant never writes the global screenshot preference");
-        check(first.equals(grant[0].getClaimedBy()) && !grant[0].getPending(), "the first message holds the grant while it is delivered");
+        InvocationGrant grant = shots.current(allowed).getGrant();
+        check(first.equals(grant.getClaimedBy()) && !grant.getPending(), "the first message holds the grant while it is delivered");
         check(!STORE.reserveSubmission(prefs, input, reserveCapture).getSecond() && consulted[0] == 1,
                 "a replay uses the frozen capture without reserving a new one");
-        check(grant[0].claim(other) == null, "another request cannot take a grant a request is delivering");
+        check(grant.claim(other) == null, "another request cannot take a grant a request is delivering");
 
         // The runtime did not send it: the draft stays, and the retry (a new request) carries the screenshot.
         STORE.finishSubmission(prefs, sent, false);
-        grant[0] = grant[0].settle(first, "notSent");
-        check(grant[0].getPending(), "a message that was not sent returns the grant");
+        shots.settle(first, "notSent");
+        check(shots.grantPending(allowed), "a message that was not sent returns the grant");
         request[0] = retry;
         String again = ComposerState.read(prefs, THREAD).getString("revision");
         JSONObject resent = STORE.reserveSubmission(prefs, new JSONObject(input.toString()).put("revision", again)
                 .put("requestId", retry), reserveCapture).getFirst();
         check(resent.getJSONObject("options").getBoolean("includeScreenshot"), "the retry after a failed send still carries the screenshot");
         STORE.finishSubmission(prefs, resent, true);
-        grant[0] = grant[0].settle(retry, "accepted");
-        check(!grant[0].getAvailable(), "an accepted message spends the grant");
+        shots.settle(retry, "accepted");
+        check(!shots.current(allowed).getGrant().getAvailable(), "an accepted message spends the grant");
 
         request[0] = later;
         String next = ComposerState.write(prefs, THREAD, ComposerState.read(prefs, THREAD).getString("revision"), "And now?").getString("revision");
@@ -225,10 +249,8 @@ public final class ComposerStateTest {
 
         MemoryPreferences empty = new MemoryPreferences();
         String blank = ComposerState.write(empty, THREAD, "", "").getString("revision");
-        InvocationGrant fresh = new InvocationGrant(true, null);
         rejects("INVALID_TEXT", () -> STORE.reserveSubmission(empty, new JSONObject(input.toString()).put("revision", blank)
                 .put("requestId", other), (thread, options) -> { throw new AssertionError("an unsendable draft must not reserve"); }));
-        check(fresh.getPending(), "an unsendable draft keeps the grant for the real first message");
     }
 
     private static void handoffPreservesDisplacedDraft() throws Exception {

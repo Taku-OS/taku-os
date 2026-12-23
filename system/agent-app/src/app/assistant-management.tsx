@@ -1,13 +1,19 @@
 import {useLocalSearchParams, useRouter} from 'expo-router';
-import {ScrollView, StyleSheet, Text, View} from 'react-native';
-import {SafeAreaView} from 'react-native-safe-area-context';
-import {Button, Card, Copy} from '../management/controls';
+import {useLocales} from 'expo-localization';
+import {Platform} from 'react-native';
+import {StatusBar} from 'expo-status-bar';
+import {Button, Card, ConfirmHost, Copy} from '../management/controls';
 import {ConversationCleanupPanel, ConversationTitlePanel, FilesPanel, GoalPanel, HarnessPanel, QueuePanel} from '../management/ConversationManagement';
 import {CodexPluginsPanel, McpPanel} from '../management/CodexManagement';
 import {RequestsPanel} from '../management/RequestsManagement';
 import {SkillsPanel} from '../management/SkillsManagement';
-import {colors, typography} from '../theme';
+import {TakuThemeProvider} from '../design-system';
+import {languageFor} from '../i18n';
+import {settingsTextFor} from '../i18n/settings';
+import {PageFrame} from '../settings/kit';
 import {useTakuFonts} from '../theme/useTakuFonts';
+import {useChatAppearance} from '../chat/chatTheme';
+import {useChatBackdrop} from '../chat/useChatBackdrop';
 
 const titles = {
   requests: 'Pending requests',
@@ -26,6 +32,8 @@ const sections = Object.keys(titles) as Section[];
 
 export default function AssistantManagementRoute() {
   useTakuFonts();
+  // Opened from Settings › Developer, it follows the app's theme.
+  const appearance = useChatAppearance();
   const router = useRouter();
   const query = useLocalSearchParams<{section?: Section; threadId?: string; taskId?: string; requestKey?: string}>();
   const section = sections.find(name => name === query.section);
@@ -38,12 +46,15 @@ export default function AssistantManagementRoute() {
     else if (section) router.replace({pathname: '/assistant-management', params: threadId ? {threadId} : {}});
     else router.replace('/');
   };
-  return <SafeAreaView style={styles.root}>
-    <View style={styles.header}>
-      <Button label="Back" onPress={back}/>
-      <Text accessibilityRole="header" style={styles.heading}>{section ? titles[section] : 'Assistant management'}</Text>
-    </View>
-    <ScrollView key={`${section ?? 'index'}/${threadId ?? ''}/${taskId ?? ''}`} contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+  // Settings › Developer opens three of these pages; they carry the row's own (localized) title.
+  const settings = settingsTextFor(languageFor(useLocales()[0]?.languageTag));
+  const title = section === 'codex-plugins' ? settings('codexPlugins') : section === 'mcp' ? settings('mcp') : section === 'skills' ? settings('skills')
+    : section ? titles[section] : 'Assistant management';
+  // A Settings page: the same frame and Back, over the window's backdrop blur.
+  useChatBackdrop();
+  return <TakuThemeProvider appearance={appearance}>
+    <StatusBar style={appearance === 'dark' ? 'light' : 'dark'}/>
+    <PageFrame key={`${section ?? 'index'}/${threadId ?? ''}/${taskId ?? ''}`} title={title} backLabel={settings('back')} onBack={back} preview={Platform.OS === 'web'}>
       {!section && <>
         {query.section ? <Copy>That management page is unavailable.</Copy> : null}
         <Card>
@@ -63,13 +74,7 @@ export default function AssistantManagementRoute() {
       {section === 'skills' && <SkillsPanel threadId={threadId}/>}
       {section === 'codex-plugins' && <CodexPluginsPanel/>}
       {section === 'mcp' && <McpPanel threadId={threadId}/>}
-    </ScrollView>
-  </SafeAreaView>;
+    </PageFrame>
+    <ConfirmHost/>
+  </TakuThemeProvider>;
 }
-
-const styles = StyleSheet.create({
-  root: {flex: 1, backgroundColor: colors.page},
-  header: {paddingHorizontal: 16, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 12},
-  heading: {...typography('heading'), flex: 1},
-  body: {padding: 16, paddingBottom: 32, gap: 12},
-});

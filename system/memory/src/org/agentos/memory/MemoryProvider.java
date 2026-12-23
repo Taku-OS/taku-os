@@ -5,9 +5,23 @@ import android.net.Uri;
 import android.os.*;
 import org.json.*;
 
-/** Versioned signature-protected API. No observation-injection endpoint. */
+/** Signature-protected API. Live adapters can submit only session-bound schedule evidence. */
 public final class MemoryProvider extends ContentProvider {
- public boolean onCreate(){MemoryMaintenance.schedule(getContext());AnalysisJob.schedule(getContext());return true;}
+ public boolean onCreate(){
+  Context app=getContext().getApplicationContext();
+  // The first foreground request should not pay for opening the library and
+  // initializing ONNX after an update. No prompt or recalled text is cached.
+  new Thread(()->{
+   MemoryStore store=MemoryStore.get(app);
+   boolean needed;
+   synchronized(store){
+    needed=store.explicit.shared() || (store.prefs.getBoolean("queryEnabled",false)
+            && store.prefs.getBoolean("agentProfile",true));
+   }
+   if(needed)Recall.embedder(app);
+  },"memory-prepare-recall").start();
+  MemoryMaintenance.schedule(app);AnalysisJob.schedule(app);return true;
+ }
  @Override public Bundle call(String method,String arg,Bundle extras){
   try{
    MemoryStore s=MemoryStore.get(getContext());JSONObject p=arg==null||arg.isEmpty()?new JSONObject():new JSONObject(arg),r;
@@ -15,6 +29,33 @@ public final class MemoryProvider extends ContentProvider {
    if(!own&&!root)getContext().enforceCallingPermission("org.agentos.memory.ACCESS_MEMORY","Memory access denied");
    switch(method){
     case "status":r=s.status().put("explicitSharing",s.explicit.shared());break;
+    case "context":if(!root&&!own)throw new SecurityException("Only the Broker may assemble turn context");
+     r=s.agentQuery(method,p);break;
+    case "invitationOpen": case "invitationUpdate": case "invitationClose":{
+     // A signed session owner retains the binder and closes it when consent ends.
+     // Neither shell JSON nor a model tool can manufacture the owner's live binder.
+     int uid=Binder.getCallingUid();
+     IBinder grant=extras==null?null:extras.getBinder("grant");
+     long identity=Binder.clearCallingIdentity();
+     try{
+      synchronized(s){
+       r=s.sessions.call(uid,grant,method,p);
+       s.invitationStatus();
+      }
+     }finally{Binder.restoreCallingIdentity(identity);}
+     break;
+    }
+    case "invitationModel": case "invitationInput": case "invitationResult":{
+     if(!root)throw new SecurityException("Only the Broker can process a pending invitation");
+     long identity=Binder.clearCallingIdentity();
+     try{
+      String token=p.getString("token");
+      if(method.equals("invitationModel"))r=s.invitations.prepare(token);
+      else if(method.equals("invitationInput"))r=s.invitations.input(token,p.getString("model"));
+      else{s.invitations.complete(token,p.getJSONObject("result"));r=new JSONObject();}
+     }finally{Binder.restoreCallingIdentity(identity);}
+     break;
+    }
     case "explicitList":r=s.agentQuery(method,p);break;
     case "search":case "get":case "board":case "profile":case "agenda":case "nudges":
      r=root?s.agentQuery(method,p):s.query(method,p,!own,own);break;
@@ -97,6 +138,9 @@ public final class MemoryProvider extends ContentProvider {
          out.write(x.put("row",c.getLong(0)).put("at",c.getLong(1)).put("title",c.getString(3)).put("text",text.length()>400?text.substring(0,400):text).toString());out.write("\n");}
        }
        r=new JSONObject().put("checked",n).put("woke",w);break;}
+      case "memoryCitation":
+       if(!root)throw new SecurityException("Only the Broker can resolve reply references");
+       r=s.citation(p);break;
       case "manageExplicit":
        if(!root)throw new SecurityException("Only TaskBroker may confirm changes from a conversation");
        r=s.explicitAction(method,p,false);break;
@@ -112,7 +156,7 @@ public final class MemoryProvider extends ContentProvider {
       case "nudgeTask":if(!root)throw new SecurityException("Only TaskBroker may record reminder tasks");s.nudgeTask(p.getLong("id"),p.getString("taskId"));ProactiveNotice.handedOff(getContext(),s,p.getLong("id"));r=new JSONObject();break;
       case "maintain":if(p.has("now")&&(!BuildFlags.DEBUG||!root))throw new SecurityException("A specified organization time is available only in debug builds");r=new JSONObject().put("started",Organizer.start(getContext(),p.optLong("now",0),BuildFlags.DEBUG&&root&&p.optBoolean("graphOnly")));break;
       case "clearDerived":s.clearDerived();r=new JSONObject().put("cleared",true);break;
-      case "deleteBoardItem":s.deleteBoardItem(p.getString("part"),p.getString("name"));r=new JSONObject();break;
+      case "deleteBoardItem":s.deleteBoardItem(p.getString("part"),p.getString("name"),p.has("state")?p.getString("state"):null);r=new JSONObject();break;
       case "deleteProfileItem":s.deleteProfileItem(p.getString("kind"),p.getString("item"),p.optString("note",""));r=new JSONObject();break;
       case "genInput":if(!root)throw new SecurityException("Only the runtime may read organization batches");r=s.jobInput(p.getString("token"));break;
       case "genResult":if(!root)throw new SecurityException("Only the runtime may return organization results");s.jobResult(p.getString("token"),p.getJSONObject("result"));r=new JSONObject();break;

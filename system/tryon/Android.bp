@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Prepare pinned archives with app/prepare-native-deps.py --download --soong.
+filegroup { name: "taku-island-v2-payload-source", srcs: ["common/org/taku/tryon/common/IslandPayloadV2.java"] }
 filegroup { name: "taku-tryon-common-sources", srcs: ["common/**/*.java"] }
 filegroup { name: "taku-tryon-contract-sources", srcs: ["contract/**/*.java"] }
 java_library {
@@ -104,7 +105,16 @@ taku_tryon_android_app {
     srcs: ["app/src/**/*.java"],
     resource_dirs: ["app/res"],
     asset_dirs: ["app/third-party"],
-    static_libs: ["taku-tryon-common", "taku-tryon-contract", "taku-tryon-webrtc", "taku-tryon-agora", "taku-tryon-aosl", "taku-tryon-websocket", "taku-tryon-slf4j"],
+    static_libs: [
+        "taku-design-system",
+        "taku-tryon-common",
+        "taku-tryon-contract",
+        "taku-tryon-webrtc",
+        "taku-tryon-agora",
+        "taku-tryon-aosl",
+        "taku-tryon-websocket",
+        "taku-tryon-slf4j",
+    ],
     platform_apis: true,
     certificate: "platform",
     system_ext_specific: true,

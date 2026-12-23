@@ -117,7 +117,7 @@ npm run check
 npm run verify
 ```
 
-`npm test` and `npm run check` need only Node.js. `npm run verify` also needs Python 3.11+ (3.12 recommended) and JDK 17+. It stops at the first failure.
+`npm test` and `npm run check` need only Node.js. `npm run verify` also needs Python 3.11+ (3.12 recommended), JDK 17+, and Android SDK Platform 36 with Build-Tools 36.0.0 for the app usage reminder tests. It stops at the first failure.
 
 ### Build components
 

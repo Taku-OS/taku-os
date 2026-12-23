@@ -74,8 +74,8 @@ checks the saved voice after a GUI speed change rather than pinning button text.
 The script checks that the GUI and shell report the same Live Talk provider and
 that each provider uses its own key. It loads a `gemini-live.json` file saved in
 the original format, replaces its key in the GUI, and checks that selecting or
-configuring Gemini preserves the fal translation model. It checks root ownership
-and file permissions for both key files, password masking in the GUI, and key
+configuring Gemini preserves the fal translation model. It checks that both key files are owned
+by the Broker (system on Lineage, root on the legacy fixture) with mode 0600, password masking in the GUI, and key
 retrieval through the protected Audio Engine configuration socket. Voice policy
 and key removal both deny retrieval.
 

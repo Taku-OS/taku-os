@@ -93,12 +93,13 @@ class TakuVoiceModule : Module() {
     AsyncFunction("openSettings") {
       val activity = appContext.currentActivity
         ?: throw CodedException("VOICE_UNAVAILABLE", "Open the conversation first", null)
-      activity.startActivity(Intent().setClassName("org.agentos.audio", "org.agentos.audio.DictationSettingsActivity"))
+      // Voice settings are Settings › Voice in this app (TAKU-581).
+      activity.startActivity(Intent("org.agentos.action.AI_SETTINGS").setPackage(activity.packageName).putExtra("section", "voice-input"))
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("openAudioSettings") {
       val activity = appContext.currentActivity
         ?: throw CodedException("VOICE_UNAVAILABLE", "Open the conversation first", null)
-      activity.startActivity(Intent().setClassName("org.agentos.audio", "org.agentos.audio.AudioHomeActivity"))
+      activity.startActivity(Intent("org.agentos.action.AI_SETTINGS").setPackage(activity.packageName).putExtra("section", "voice"))
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("start") { owner: String, threadId: String -> voiceCall { chat.start(threadId, owner).snapshot() } }.runOnQueue(Queues.MAIN)
     AsyncFunction("finish") { operationId: Long -> chat.finish(operationId) }.runOnQueue(Queues.MAIN)

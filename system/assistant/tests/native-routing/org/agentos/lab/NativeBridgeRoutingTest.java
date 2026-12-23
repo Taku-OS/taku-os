@@ -1,6 +1,7 @@
 package org.agentos.lab;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -41,6 +42,39 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.request(server,call(id,thread,turn,"memory_remember",quote));
         awaitReply(server,id);
         check(!server.replies.get(id++).optBoolean("success"),"no source in an agent-only turn");
+
+        MemoryChoice.started(thread,turn,"Please remember Friday evening review");
+        JSONObject slot=new JSONObject().put("zone","America/Los_Angeles")
+                .put("start","2026-12-25T19:00").put("end","2026-12-25T20:00");
+        JSONObject args=new JSONObject().put("text","Friday evening review").put("schedule",slot);
+        MemoryChoice plan=new MemoryChoice(call(id,thread,turn,"memory_remember",args).getJSONObject("params"),true);
+        String preview=plan.card().getJSONObject("arguments").getString("question");
+        check(preview.contains("2026-12-25 19:00") && preview.contains("20:00 America/Los_Angeles"),"show normalized schedule");
+        slot.put("start","2026-12-25T18:00");
+        check(plan.approved(0).getJSONObject("arguments").getJSONObject("schedule").getString("start")
+                .equals("2026-12-25T19:00"),"bind the confirmed time");
+        check(!plan.approved(1).getJSONObject("arguments").getBoolean("allowUse") && plan.approved(2)==null,
+                "schedules respect private and cancel");
+        String previous="I have a product review on December 25 from 7 to 8 pm";
+        String changed=previous.replace("25","26");
+        JSONObject moved=new JSONObject().put("zone","America/Los_Angeles")
+                .put("start","2026-12-26T19:00").put("end","2026-12-26T20:00");
+        MemoryChoice.started(thread,turn,"Move it to this time. "+changed);
+        JSONObject edit=new JSONObject().put("id","m-review").put("revision",1).put("action","edit")
+                .put("previous",previous).put("text",changed).put("schedule",moved);
+        MemoryChoice change=new MemoryChoice(call(id,thread,turn,"memory_manage",edit).getJSONObject("params"),false);
+        JSONObject shown=PhoneAskUser.validate(change.card().getJSONObject("arguments"));
+        check(shown.getString("question").contains("2026-12-26 19:00–20:00 America/Los_Angeles")
+                && shown.getString("summary").contains(previous) && shown.getString("summary").contains(changed),
+                "rescheduling shows both complete quotes and normalized time");
+        check(change.approved(0).getJSONObject("arguments").getJSONObject("schedule").similar(moved)
+                && change.approved(1)==null,"reschedule binds the displayed time or cancels");
+        String longPlan="I have a quarterly product strategy review on December 26 from 7 to 8 pm";
+        MemoryChoice.started(thread,turn,"Remember "+longPlan);
+        JSONObject savePlan=new JSONObject().put("text",longPlan).put("schedule",moved);
+        MemoryChoice longer=new MemoryChoice(call(id,thread,turn,"memory_remember",savePlan).getJSONObject("params"),true);
+        check(PhoneAskUser.validate(longer.card().getJSONObject("arguments")).getString("summary").contains(longPlan),
+                "long quote is displayed unabridged on the save card");
 
         MemoryChoice.started(thread,turn,"记住，我喜欢安静的餐厅");
         NativeBridge.request(server,call(id,thread,turn,"memory_remember",new JSONObject().put("text"," invented ")));
@@ -156,6 +190,100 @@ public final class NativeBridgeRoutingTest {
         complete(thread,turn);awaitCleanup();PhoneNativeTools.executions.set(initial);
     }
 
+    private static List<String> pictures(JSONObject params) throws IOException {
+        return NativeBridge.media(params).pictures().stream().map(GeneratedFiles.Submitted::path).toList();
+    }
+    private static void steerPicture(String thread, String turn, int id, String path, boolean userWords, boolean accepted) throws Exception {
+        JSONObject steer = new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
+                .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path",path)));
+        NativeBridge.Call call = new NativeBridge.Call("turn/steer", steer);
+        if (userWords) call.fromUser(null);
+        NativeBridge.calls.put(id,call);
+        NativeBridge.complete(new JSONObject().put("id",id).put(accepted ? "result" : "error", new JSONObject()));
+    }
+    private static void turnImages(CodexAppServer server) throws Exception {
+        String thread = "images", turn = "capture";
+        JSONObject params = call(0, thread, turn, "crop_subject_image", new JSONObject()).getJSONObject("params");
+        String screen = "/data/local/agentos/runtime/tasks/123/context.png";
+        NativeBridge.imagesSubmitted(thread, turn, NativeBridge.pictures(new JSONArray().put(new JSONObject().put("type","localImage").put("path",screen))));
+        start(thread, turn);
+        check(pictures(params).equals(List.of(screen)), "Bound before turn started");
+        steerPicture(thread, turn, 6010, "attached", false, true);
+        check(pictures(params).equals(List.of(screen)), "A steer that is not the user's words keeps the pictures");
+        steerPicture(thread, turn, 6011, "attached", true, false);
+        check(pictures(params).equals(List.of(screen)), "A refused steer keeps the pictures");
+        steerPicture(thread, turn, 6012, "attached", true, true);
+        check(pictures(params).equals(List.of("attached")), "An accepted steer from the user replaces the pictures");
+
+        // A crop waiting for approval keeps the picture it named; a later steer cannot swap it.
+        int id = 6020;
+        NativeBridge.setPhonePermission(thread,"ask");
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.containsKey(id), "Saving a crop requires approval in ask mode");
+        steerPicture(thread, turn, 6013, "replacement", true, true);
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,id);
+        check(server.replies.get(id).getBoolean("success") && server.replies.get(id).getString("text").equals("[attached]"),
+                "The approved crop reads the picture bound when it was requested: " + server.replies.get(id));
+        awaitCleanup();
+
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.get(id).getBoolean("success"), "crop_subject_image blocked in read-only mode");
+        NativeBridge.setPhonePermission(thread,"ask");
+        NativeBridge.request(server, call(++id, thread, turn, "crop_subject_image", new JSONObject()));
+        check(!server.replies.containsKey(id), "Saving a crop requires approval in ask mode");
+        NativeBridge.setPhonePermission(thread,"readOnly");
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,id);
+        check(!server.replies.get(id).getBoolean("success"), "An old approval cannot override a downgrade");
+        awaitCleanup();
+        complete(thread, turn);
+        try { NativeBridge.media(params); throw new AssertionError("Completed turn retained its images"); }
+        catch (IOException expected) { check("TURN_NOT_ACTIVE".equals(expected.getMessage()),"Images released"); }
+    }
+    // An ACP runtime's steer records the user's pictures through the same entry as Codex.
+    private static void acpTurnImages() throws Exception {
+        String thread = "acp-images", turn = "acp-capture";
+        RuntimeManager.acpThreads.add(thread);
+        try {
+            start(thread, turn);
+            JSONObject params = call(0, thread, turn, "crop_subject_image", new JSONObject()).getJSONObject("params");
+            check(pictures(params).isEmpty(), "An ACP turn starts with the pictures it was given");
+            NativeBridge.Call steer = new NativeBridge.Call("turn/steer", new JSONObject().put("threadId",thread).put("expectedTurnId",turn)
+                    .put("input",new JSONArray().put(new JSONObject().put("type","localImage").put("path","acp-attached"))));
+            steer.fromUser(null);
+            check(NativeBridge.enqueue(steer), "ACP steer dispatched");
+            steer.result.get(5, TimeUnit.SECONDS);
+            check(pictures(params).equals(List.of("acp-attached")), "An accepted ACP steer from the user records its pictures");
+            complete(thread, turn);
+        } finally { RuntimeManager.acpThreads.remove(thread); }
+    }
+    // A turn's hold on its subject crops ends when the turn completes, stops or the runtime closes.
+    private static void cropHolders() throws Exception {
+        String thread = "crop-holders";
+        start(thread, "completed");
+        java.util.function.BooleanSupplier completed = NativeBridge.turnHolder(call(0, thread, "completed", "crop_subject_image", new JSONObject()).getJSONObject("params"));
+        check(completed.getAsBoolean(), "An active turn holds its crops");
+        complete(thread, "completed");
+        check(!completed.getAsBoolean(), "A completed turn's hold ends");
+        start(thread, "completed");
+        check(!completed.getAsBoolean(), "The same turn id started again is a new holder");
+        complete(thread, "completed");
+        start(thread, "stopped");
+        java.util.function.BooleanSupplier stopped = NativeBridge.turnHolder(call(0, thread, "stopped", "crop_subject_image", new JSONObject()).getJSONObject("params"));
+        check(stopped.getAsBoolean(), "A second turn holds its crops");
+        NativeBridge.stopPhoneTurn(thread, "stopped");
+        check(!stopped.getAsBoolean(), "A stopped turn's hold ends");
+        complete(thread, "stopped");
+        start(thread, "closed");
+        java.util.function.BooleanSupplier closed = NativeBridge.turnHolder(call(0, thread, "closed", "crop_subject_image", new JSONObject()).getJSONObject("params"));
+        check(closed.getAsBoolean(), "A third turn holds its crops");
+        NativeBridge.closed();
+        check(!closed.getAsBoolean(), "Closing the runtime ends every hold");
+        check(!NativeBridge.turnHolder(call(0, thread, "never", "crop_subject_image", new JSONObject()).getJSONObject("params")).getAsBoolean(),
+                "A turn that never started holds nothing");
+    }
     private static void steerRejectionClassification() throws Exception {
         String[] methods={"turn/steer","turn/steer","turn/start","turn/steer"};
         int[] codes={-32600,-32603,-32600,-32600};
@@ -441,25 +569,56 @@ public final class NativeBridgeRoutingTest {
     private static void contentBudgetPermissions(CodexAppServer server) throws Exception {
         String thread="content-budget-thread",turn="content-budget-turn";start(thread,turn);
         int id=15600,before=PhoneNativeTools.executions.get();
+        String pkg="com.google.android.youtube";
         NativeBridge.setPhonePermission(thread,"readOnly");
         for(String tool:new String[]{"content_wellbeing","app_usage","content_assess"}) {
-            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone."+tool,new JSONObject().put("action","evaluate")));
-            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"Instagram observation allowed "+tool);
+            JSONObject args=switch(tool){
+                case "app_usage"->new JSONObject().put("packageName",pkg).put("from",1).put("to",2);
+                case "content_assess"->new JSONObject().put("action","entities").put("input",new JSONObject()
+                    .put("packageName","com.instagram.android").put("entities",new JSONArray()));
+                default->new JSONObject().put("action","evaluate").put("packageName",pkg);
+            };
+            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone."+tool,args));
+            awaitReply(server,request);check(server.replies.get(request).getBoolean("success"),"observation allowed "+tool);
         }
         int fetch=id++;
         NativeBridge.request(server,call(fetch,thread,turn,"taku_phone.fetch_card_image",cardImage()));
         check(!server.replies.get(fetch).getBoolean("success"),"An app usage observation cannot be followed by a read-only fetch");
         for(String action:new String[]{"set_budget","clear_budget"}) {
-            int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action",action).put("confirmed",true)));
-            check(!server.replies.get(request).getBoolean("success"),"readOnly budget mutation rejected "+action);
+            JSONObject args=new JSONObject().put("packageName",pkg).put("action",action).put("confirmed",true);
+            if(action.equals("set_budget"))args.put("dailyLimitMinutes",30);
+            NativeBridge.setPhonePermission(thread,"readOnly");
+            int blocked=id++;
+            NativeBridge.request(server,call(blocked,thread,turn,"taku_phone.content_wellbeing",args));
+            check(!server.replies.get(blocked).getBoolean("success"),"readOnly budget mutation rejected "+action);
+            NativeBridge.setPhonePermission(thread,"full");
+            int request=id++;
+            NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",args));
+            check(!server.replies.containsKey(request),"model confirmed flag cannot bypass full-mode confirmation");
+            String reason=NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getString("reason");
+            check(reason.contains(pkg)&&reason.contains(action.equals("set_budget")?"30 minutes":"Remove"),"approval describes this change");
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));awaitReply(server,request);
+            check(!server.replies.get(request).getBoolean("success"),"declined budget change never executes");
         }
-        NativeBridge.setPhonePermission(thread,"full");
-        int request=id++;NativeBridge.request(server,call(request,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action","set_budget").put("confirmed",true)));
-        check(!server.replies.containsKey(request),"model confirmed flag cannot bypass full-mode confirmation");
-        check(NativeBridge.state(thread).getJSONArray("requests").getJSONObject(0).getJSONObject("params").getString("reason").contains("system app budget"),"approval describes the system budget rather than a screen tap");
-        NativeBridge.respond(key(thread),new JSONObject().put("decision","decline"));awaitReply(server,request);
-        check(!server.replies.get(request).getBoolean("success"),"declined budget change never executes");
-        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"only Instagram reads executed");
+        JSONObject switched=call(id,thread,turn,"taku_phone.content_wellbeing",new JSONObject().put("action","clear_budget").put("packageName",pkg));
+        switched.getJSONObject("params").put("_budgetUser",10);
+        NativeBridge.request(server,switched);
+        try {
+            PhoneAppCatalog.user=10;
+            NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+            awaitReply(server,id);
+            check(!server.replies.get(id).getBoolean("success") && server.replies.get(id).getString("text").equals("ANDROID_USER_CHANGED"),
+                    "a pending approval cannot cross Android users");
+        } finally { PhoneAppCatalog.user=0; }
+        awaitCleanup();check(PhoneNativeTools.executions.get()==before+3,"only reads executed");
+        NativeBridge.setPhonePermission(thread,"ask");
+        int accepted=++id;
+        NativeBridge.request(server,call(accepted,thread,turn,"taku_phone.content_wellbeing",
+                new JSONObject().put("action","set_budget").put("dailyLimitMinutes",15).put("packageName",pkg)));
+        NativeBridge.respond(key(thread),new JSONObject().put("decision","accept"));
+        awaitReply(server,accepted);awaitCleanup();
+        check(server.replies.get(accepted).getBoolean("success")&&PhoneNativeTools.executions.get()==before+4,
+                "a confirmed change for the same user reaches the tool exactly once");
         NativeBridge.closed();server.replies.clear();PhoneNativeTools.executions.set(before);
     }
 
@@ -726,6 +885,61 @@ public final class NativeBridgeRoutingTest {
         PhoneNativeTools.executions.set(before);
     }
 
+    private static void songPermissions(CodexAppServer server) throws Exception {
+        String thread = "song-thread", turn = "song-turn", tool = "taku_phone__identify_song";
+        int id = 19600, before = PhoneNativeTools.executions.get();
+        start(thread, turn);
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        NativeBridge.request(server, call(id, thread, turn, tool, new JSONObject().put("action", "capabilities")));
+        awaitReply(server, id);
+        awaitCleanup();
+        check(server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread),
+                "Song capabilities are local");
+        JSONObject identify = new JSONObject().put("action", "identify").put("source", "ambient");
+        NativeBridge.request(server, call(id, thread, turn, tool, identify));
+        check(!server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread)
+                && PhoneNativeTools.executions.get() == before + 1, "Read-only blocks audio access");
+
+        NativeBridge.setPhonePermission(thread, "ask");
+        NativeBridge.request(server, call(id, thread, turn, tool, new JSONObject(identify.toString()).put("confirmed", true)));
+        check(!server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread),
+                "Model cannot grant its own consent");
+        String attachment = "731dcda3-3480-4552-aebc-845da3341147";
+        JSONObject input = new JSONObject().put("action", "identify").put("source", "audio_file").put("attachmentId", attachment);
+        NativeBridge.request(server, call(id, thread, turn, "taku_phone.identify_song", input));
+        input.put("source", "ambient").put("duration_seconds", 5);
+        JSONObject card = NativeBridge.requests.get(key(thread));
+        JSONObject visible = card.getJSONObject("params");
+        check(!server.replies.containsKey(id) && card.getString("method").equals("phone/action/requestApproval")
+                && visible.getString("reason").contains("audio clip") && visible.getString("reason").contains("Shazam Core")
+                && visible.getString("reason").contains("RapidAPI") && visible.getString("reason").contains("3 credits")
+                && visible.getJSONArray("approvalDetails").toList().containsAll(List.of(
+                    "source: audio_file", "attachmentId: " + attachment, "duration_seconds: 8"))
+                && visible.getJSONObject("arguments").getString("source").equals("audio_file"),
+                "Ask mode freezes the exact attachment, duration, provider and billing disclosure");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "decline"));
+        check(!server.replies.get(id++).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                "Declined card does not open the system confirmation");
+
+        NativeBridge.request(server, call(id, thread, turn, tool, identify));
+        NativeBridge.setPhonePermission(thread, "readOnly");
+        NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+        check(!server.replies.get(id++).getBoolean("success") && PhoneNativeTools.executions.get() == before + 1,
+                "A downgrade invalidates pending song approval");
+        for (String mode : List.of("ask", "full")) {
+            NativeBridge.setPhonePermission(thread, mode);
+            NativeBridge.request(server, call(id, thread, turn, tool, identify));
+            if (mode.equals("ask")) NativeBridge.respond(key(thread), new JSONObject().put("decision", "accept"));
+            awaitReply(server, id);
+            awaitCleanup();
+            check(server.replies.get(id++).getBoolean("success") && !NativeBridge.hasPhoneQuestion(thread),
+                    "Dispatch to the system confirmation in " + mode);
+        }
+        check(PhoneNativeTools.executions.get() == before + 3, "Exactly one dispatch per accepted identification");
+        complete(thread, turn);
+        PhoneNativeTools.executions.set(before);
+    }
+
     private static void slackPhonePermissions(CodexAppServer server) throws Exception {
         String thread = "slack-routing", turn = "slack-turn";
         start(thread, turn);
@@ -865,6 +1079,9 @@ public final class NativeBridgeRoutingTest {
         String payload = java.util.Base64.getUrlEncoder().withoutPadding()
                 .encodeToString("{\"sub\":\"sub-u1\",\"email\":\"u@taku.ai\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         String jwt = header + "." + payload + ".sig";
+        String noEmailJwt = header + "." + java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"sub\":\"sub-u1\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8)) + ".sig";
+        java.util.concurrent.atomic.AtomicReference<String> token = new java.util.concurrent.atomic.AtomicReference<>(jwt);
 
         java.util.concurrent.atomic.AtomicInteger upstreamHits = new java.util.concurrent.atomic.AtomicInteger();
         java.net.ServerSocket mockHttp = new java.net.ServerSocket(0, 10, java.net.InetAddress.getByName("127.0.0.1"));
@@ -909,7 +1126,7 @@ public final class NativeBridgeRoutingTest {
         NativeBridge.UiVoucherVerifier prevVerifier = NativeBridge.uiVoucherVerifier;
         TakuServices svc = new TakuServices(
                 "http://127.0.0.1:" + mockHttp.getLocalPort(),
-                force -> { tokenFetches.incrementAndGet(); return TakuProxyRelay.TokenResult.ok(jwt); },
+                force -> { tokenFetches.incrementAndGet(); return TakuProxyRelay.TokenResult.ok(token.get()); },
                 java.util.Collections.singletonList(work.toFile()),
                 stage.toFile(),
                 true,
@@ -1039,6 +1256,26 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, 710);
             check(!server.replies.get(710).getBoolean("success") && upstreamHits.get() == hitsBeforeReadOnlyFree,
                     "cancelling ask-mode /status sends no request");
+            // A free call charges no one: without an account email it is still carded, just without an Account row.
+            token.set(noEmailJwt);
+            NativeBridge.request(server, new JSONObject().put("id", 719).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tu)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", statusArgs)));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            JSONObject noAccountStatusReq = null;
+            while (System.nanoTime() < deadline && noAccountStatusReq == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) noAccountStatusReq = reqs.getJSONObject(0);
+                else Thread.sleep(15);
+            }
+            token.set(jwt);
+            check(noAccountStatusReq != null && noAccountStatusReq.toString().contains("sub-secret-ro")
+                    && !noAccountStatusReq.getJSONObject("params").getJSONObject("arguments").toString().contains("\"Account\""),
+                    "ask mode still cards a free /status whose token has no email, without an Account row");
+            NativeBridge.respond(noAccountStatusReq.getString("key"), new JSONObject().put("decision", "cancel"));
+            awaitReply(server, 719);
+            check(!server.replies.get(719).getBoolean("success") && upstreamHits.get() == hitsBeforeReadOnlyFree,
+                    "cancelling the account-less ask-mode /status sends no request");
 
             // ask mode requires confirmation card for disk-writing /download; cancel declines cleanly
             NativeBridge.setPhonePermission(th, "ask");
@@ -1168,6 +1405,10 @@ public final class NativeBridgeRoutingTest {
             JSONObject deepSvcMarker = deepPending.getJSONObject("params").getJSONObject("takuService");
             check(!deepSvcMarker.has("call") && !deepSvcMarker.has("pin") && !deepSvcMarker.has("stageId"),
                     "pending takuService snapshot keeps execution call, pin, and stageId broker-private");
+            JSONObject deepGlance = deepSvcMarker.getJSONObject("glance");
+            check(deepGlance.getString("service").equals("Images")
+                    && deepGlance.getJSONObject("estimate").getString("credits").equals("Billed in Taku credits"),
+                    "pending takuService card carries the broker's glance of the prepared call");
             check(maxJsonDepth(deepPending) <= 10,
                     "pending confirmation snapshot stays well under 40-level gateway depth limit (depth=" + maxJsonDepth(deepPending) + ")");
             expectedDecision.set("confirm");
@@ -1230,6 +1471,171 @@ public final class NativeBridgeRoutingTest {
             awaitReply(server, 711);
             check(server.replies.get(711).getBoolean("success") && upstreamHits.get() == 3,
                     "off-lock confirmed taku_service.call executed once");
+
+            // The broker's own card shows more than the model's 8 facts, and answering it follows the same rule.
+            String tuWide = "turn-svc-wide";
+            start(th, tuWide);
+            JSONObject wideFields = new JSONObject().put("tier", "Gen-2.5-High").put("prompt", "lamp");
+            for (int i = 1; i <= 6; i++) wideFields.put("option_" + i, "v" + i);
+            NativeBridge.request(server, new JSONObject().put("id", 12713).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuWide)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", new JSONObject()
+                                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("json_body", "")
+                                    .put("fields_json", wideFields.toString()).put("files_json", "")
+                                    .put("query_json", "").put("save_dir", "").put("request_id", ""))));
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            JSONObject widePending = null;
+            while (System.nanoTime() < deadline && widePending == null) {
+                JSONArray reqs = NativeBridge.state(th).getJSONArray("requests");
+                if (reqs.length() > 0) widePending = reqs.getJSONObject(0);
+                else Thread.sleep(15);
+            }
+            JSONArray wideFacts = widePending == null ? new JSONArray() : widePending.getJSONObject("params").getJSONObject("arguments").getJSONArray("fields");
+            check(wideFacts.length() == 11 && wideFacts.getJSONObject(2).getString("label").equals("Account")
+                    && wideFacts.getJSONObject(2).getString("value").equals("u@taku.ai"),
+                    "a taku_service card holds all eleven of its facts, the paying account third");
+            NativeBridge.respond(widePending.getString("key"), new JSONObject().put("decision", "cancel"));
+            awaitReply(server, 12713);
+            check(!server.replies.get(12713).getBoolean("success") && upstreamHits.get() == 3 && NativeBridge.state(th).getJSONArray("requests").length() == 0,
+                    "an eleven-fact taku_service card is answered and its cancel spends nothing");
+
+            // A paid call that cannot be shown in full, or whose paying account cannot be named, gets no card and sends nothing.
+            String tuLarge = "turn-svc-too-large";
+            start(th, tuLarge);
+            NativeBridge.request(server, new JSONObject().put("id", 715).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuLarge)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", new JSONObject()
+                                    .put("service", "hyper3d").put("method", "POST").put("path", "/rodin").put("json_body", "")
+                                    .put("fields_json", new JSONObject().put("prompt", "a".repeat(12_000)).toString()).put("files_json", "")
+                                    .put("query_json", "").put("save_dir", "").put("request_id", ""))));
+            awaitReply(server, 715);
+            check(!server.replies.get(715).getBoolean("success") && server.replies.get(715).getString("text").startsWith("TOO_LARGE_TO_CONFIRM")
+                    && NativeBridge.state(th).getJSONArray("requests").length() == 0 && upstreamHits.get() == 3,
+                    "an oversized paid call is refused with TOO_LARGE_TO_CONFIRM, without a card or an upstream request");
+            token.set(noEmailJwt);
+            String tuNoAccount = "turn-svc-no-account";
+            start(th, tuNoAccount);
+            NativeBridge.request(server, new JSONObject().put("id", 717).put("method", "item/tool/call")
+                    .put("params", new JSONObject().put("threadId", th).put("turnId", tuNoAccount)
+                            .put("namespace", "taku_service").put("tool", "taku_service.call").put("arguments", offLockArgs)));
+            awaitReply(server, 717);
+            token.set(jwt);
+            check(!server.replies.get(717).getBoolean("success") && server.replies.get(717).getString("text").startsWith("ACCOUNT_UNIDENTIFIED")
+                    && NativeBridge.state(th).getJSONArray("requests").length() == 0 && upstreamHits.get() == 3,
+                    "a paid call whose account has no email is refused with ACCOUNT_UNIDENTIFIED, without a card or an upstream request");
+
+            // An entire six-image batch has only one card, no socket/self-approval, and no repeat.
+            String batchTurn = "turn-svc-rodin-batch";
+            start(th, batchTurn);
+            JSONArray images = new JSONArray();
+            for (int i = 1; i <= 6; i++) {
+                java.nio.file.Path file = work.resolve("sticker-" + i + ".png");
+                java.nio.file.Files.write(file, new byte[]{(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10, (byte) i});
+                images.put(file.toString());
+            }
+            JSONObject batchArgs = new JSONObject().put("images_json", images.toString());
+            NativeBridge.uiVoucherVerifier = (k, thread, turn, dec, v) ->
+                    th.equals(thread) && batchTurn.equals(turn) && "confirm".equals(dec) && "trusted-batch".equals(v);
+            // The bridge pins the Android workspace root. On the host, verify admission
+            // and ClawPipeline's own argument checks without touching that device path.
+            String[] clawModes = {"readOnly", "ask", "full"};
+            String[] clawErrors = {"read-only; billable call", "INVALID_ARGUMENT: Expected a local sticker workspace",
+                    "INVALID_ARGUMENT: Only the workspace returned by from-chat.sh is accepted"};
+            int beforeClaw = tokenFetches.get(), hitsBeforeClaw = upstreamHits.get();
+            for (String clawTool : java.util.List.of("claw_game","claw_start")) for (int i = 0; i < clawModes.length; i++) {
+                int id = ("claw_game".equals(clawTool) ? 736 : 12501) + i;
+                NativeBridge.setPhonePermission(th, clawModes[i]);
+                JSONObject clawArgs = new JSONObject().put("workspace", i == 1
+                        ? work.resolve("claw.AbcD1245").toString() : "/data/local/agentos/work/claw.AbcD1245");
+                if (i == 2) clawArgs.put("confirmed", true);
+                NativeBridge.request(server, new JSONObject().put("id", id).put("method", "item/tool/call")
+                        .put("params", new JSONObject().put("threadId", th).put("turnId", batchTurn)
+                                .put("namespace", "taku_service").put("tool", i == 1 ? "taku_service." + clawTool : clawTool)
+                                .put("arguments", clawArgs)));
+                awaitReply(server, id);
+                JSONObject reply = server.replies.get(id);
+                check(!reply.getBoolean("success") && reply.getString("text").contains(clawErrors[i]),
+                        clawTool + " reaches the expected admission check in " + clawModes[i]);
+                check(tokenFetches.get() == beforeClaw && upstreamHits.get() == hitsBeforeClaw
+                                && NativeBridge.state(th).getJSONArray("requests").length() == 0,
+                        "rejected " + clawTool + " does not access the account, send requests or queue a card");
+            }
+            NativeBridge.request(server, new JSONObject().put("id",12504).put("method","item/tool/call")
+                    .put("params",new JSONObject().put("threadId",th).put("turnId",batchTurn)
+                            .put("namespace","taku_service").put("tool","claw_status")
+                            .put("arguments",new JSONObject().put("confirmed",true))));
+            awaitReply(server,12504);
+            check(!server.replies.get(12504).getBoolean("success")
+                    && server.replies.get(12504).getString("text").contains("wait_seconds")
+                    && tokenFetches.get() == beforeClaw && upstreamHits.get() == hitsBeforeClaw
+                    && NativeBridge.state(th).getJSONArray("requests").length()==0,
+                    "malformed claw_status cannot request a card, token or network call");
+            JSONObject vinylArgs = new JSONObject().put("images_json", new JSONArray().put(images.getString(0)).toString());
+            for (int id = 734; id <= 735; id++) {
+                NativeBridge.setPhonePermission(th, id == 734 ? "readOnly" : "ask");
+                int before = tokenFetches.get();
+                NativeBridge.request(server, new JSONObject().put("id", id).put("method", "item/tool/call")
+                        .put("params", new JSONObject().put("threadId", th).put("turnId", batchTurn)
+                                .put("namespace", "taku_service").put("tool", "vinyl_batch").put("arguments", vinylArgs)));
+                if (id == 734) {
+                    awaitReply(server, id);
+                    check(!server.replies.get(id).getBoolean("success") && tokenFetches.get() == before,
+                            "readOnly blocks figure uploads before staging");
+                } else {
+                    deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (NativeBridge.state(th).getJSONArray("requests").length() == 0 && System.nanoTime() < deadline)
+                        Thread.sleep(10);
+                    String cardKey = key(th);
+                    JSONObject shown = NativeBridge.state(th).getJSONArray("requests").getJSONObject(0)
+                            .getJSONObject("params").getJSONObject("arguments");
+                    check(shown.getString("title").contains("Nano Banana Pro") && shown.getJSONArray("fields").length()==5,
+                            "figure paid card discloses the preset and local upload");
+                    rejectReply(cardKey, "confirm");
+                    NativeBridge.respond(cardKey, new JSONObject().put("decision", "cancel"));
+                    awaitReply(server, id);
+                    check(!server.replies.get(id).getBoolean("success") && upstreamHits.get()==3,
+                            "no charge after forged approval or cancel");
+                }
+            }
+            for (int id = 712; id <= 714; id++) {
+                NativeBridge.setPhonePermission(th, id == 712 ? "readOnly" : "ask");
+                int oldFetches = tokenFetches.get();
+                NativeBridge.request(server, new JSONObject().put("id", id).put("method", "item/tool/call")
+                        .put("params", new JSONObject().put("threadId", th).put("turnId", batchTurn)
+                                .put("namespace", "taku_service").put("tool", "rodin_batch").put("arguments", batchArgs)));
+                if (id == 712) {
+                    awaitReply(server, id);
+                    check(!server.replies.get(id).getBoolean("success") && tokenFetches.get() == oldFetches,
+                            "readOnly rejects batch before staging or account access");
+                    continue;
+                }
+                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (NativeBridge.state(th).getJSONArray("requests").length() == 0 && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
+                String batchKey = key(th);
+                JSONObject card = NativeBridge.state(th).getJSONArray("requests").getJSONObject(0)
+                        .getJSONObject("params").getJSONObject("arguments");
+                check(card.getString("summary").contains("648 credits") && card.getJSONArray("fields").length() == 8,
+                        "batch card shows all six inputs and 648-credit ceiling");
+                rejectReply(batchKey, "confirm");
+                check(upstreamHits.get() == 3, "no batch requests without trusted UI approval");
+                if (id == 713) {
+                    NativeBridge.respond(batchKey, new JSONObject().put("decision", "cancel"));
+                    awaitReply(server, id);
+                    check(!server.replies.get(id).getBoolean("success") && upstreamHits.get() == 3,
+                            "declining a batch sends nothing");
+                } else {
+                    NativeBridge.respond(batchKey, new JSONObject().put("decision", "confirm"), "trusted-batch");
+                    awaitReply(server, id);
+                    check(server.replies.get(id).getBoolean("success") && upstreamHits.get() == 9,
+                            "one trusted approval sends six independent requests");
+                    rejectReply(batchKey, "confirm");
+                }
+                try (var files = java.nio.file.Files.list(stage)) {
+                    check(files.findAny().isEmpty(), "all stages removed after decision");
+                }
+            }
         } finally {
             NativeBridge.uiVoucherVerifier = prevVerifier;
             TakuServices.setSharedForTest(null);
@@ -1435,7 +1841,29 @@ public final class NativeBridgeRoutingTest {
         check(!result.get(2,TimeUnit.SECONDS).optBoolean("success"),"declined MCP action succeeded");
         complete(thread,turn);
     }
+    // This routing suite's PhoneNativeTools double returns bare text. Use the
+    // production dynamic tool envelope when exercising delivery of evidence.
+    private static JSONObject memoryResult(String text) throws Exception {
+        return new JSONObject().put("success",true).put("contentItems",new JSONArray().put(
+                new JSONObject().put("type","inputText").put("text",text)));
+    }
+
+    private static void memoryReadReceipts() throws Exception {
+        JSONObject request = new JSONObject().put("threadId","thread").put("turnId","turn").put("tool","memory_search");
+        JSONObject item = new JSONObject().put("id","m-test").put("revision",3);
+        JSONObject result = memoryResult(new JSONObject().put("items",new JSONArray().put(item)).toString());
+        NativeBridge.recordMemoryRead(request,result);
+        check(AgentViews.delivered.getJSONObject(0).getInt("revision")==3,"successful memory search");
+        AgentViews.delivered=null;
+        NativeBridge.recordMemoryRead(request,result.put("success",false));
+        NativeBridge.recordMemoryRead(request,memoryResult("removed"));
+        check(AgentViews.delivered==null,"failed and scrubbed results supply nothing");
+        NativeBridge.recordMemoryRead(request.put("tool","memory_get"),memoryResult(item.toString()));
+        check(AgentViews.delivered.getJSONObject(0).getString("id").equals("m-test"),"successful memory get");
+    }
+
     public static void main(String[] unused) throws Exception {
+        memoryReadReceipts();
         steerRejectionClassification();
         NativeBridge.closed();CodexAppServer server=new CodexAppServer();CodexAppServer.shared=server;
         try {
@@ -1450,6 +1878,7 @@ public final class NativeBridgeRoutingTest {
             contentBudgetPermissions(server);
             notebookPhonePermissions(server);
             offDevicePermissions(server);
+            songPermissions(server);
             slackPhonePermissions(server);
             localPaymentDoesNotWaitForUi(server);
             redditPhonePermissions(server);
@@ -1488,6 +1917,10 @@ public final class NativeBridgeRoutingTest {
             check(PhoneNativeTools.executions.get()==0,"Confirmation itself never performs the action");
             JSONObject bad=args().put("title",42);NativeBridge.request(server,call(6,THREAD,TURN,"confirm_action",bad));
             check(!server.replies.get(6).getBoolean("success") && NativeBridge.requests.isEmpty(),"Malformed confirmation rejected");
+            JSONObject nine=args();for(int i=0;i<8;i++)nine.getJSONArray("fields").put(new JSONObject().put("label","Detail "+i).put("value","v").put("style","fact"));
+            NativeBridge.request(server,call(7,THREAD,TURN,"confirm_action",nine));
+            check(!server.replies.get(7).getBoolean("success") && server.replies.get(7).toString().contains("1 to 8 facts")
+                && NativeBridge.requests.isEmpty(),"The model's confirm_action keeps its 8 facts: "+server.replies.get(7));
 
             // A synchronous send callback may immediately dispatch the next tool for this turn.
             NativeBridge.request(server,call(40,THREAD,TURN,"confirm_action",args()));String racing=key(THREAD);
@@ -1605,6 +2038,9 @@ public final class NativeBridgeRoutingTest {
             takuServiceConfirmationBoundary(server);
             acpApprovalRouting();
             explicitMemory(server);
+            turnImages(server);
+            acpTurnImages();
+            cropHolders();
             System.out.println("NativeBridgeRoutingTest: "+checks+" checks passed (test doubles; no device actions)");
         } finally { NativeBridge.closed(); }
     }

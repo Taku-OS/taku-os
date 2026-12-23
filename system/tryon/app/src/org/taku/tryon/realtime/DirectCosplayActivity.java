@@ -2,7 +2,6 @@
 package org.taku.tryon.realtime;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.KeyguardManager;
 import android.content.Intent;
 import android.os.Bundle;
@@ -20,6 +19,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
+import org.agentos.design.TakuButtonHierarchy;
+import org.agentos.design.TakuDialog;
 import org.taku.cosplay.api.CosplayContract;
 import org.taku.tryon.data.FalKeyStore;
 
@@ -33,7 +34,7 @@ public final class DirectCosplayActivity extends Activity {
     private static final AtomicReference<MattingJob> ACTIVE_PREPARATION = new AtomicReference<>();
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService work=Executors.newSingleThreadExecutor();
-    private AlertDialog failureDialog, preparingDialog;
+    private TakuDialog failureDialog, preparingDialog;
     private MattingJob preparing;
     private Future<?> preparingWorker;
     private Runnable queuedImport;
@@ -98,7 +99,7 @@ public final class DirectCosplayActivity extends Activity {
         if (selected.provider == RealtimeCallConfiguration.Provider.XMAX) {
             if (!FalKeyStore.forMatting(this).hasKey()) {
                 Arrays.fill(screenshot, (byte) 0);
-                fail("Save the fal Key for TikTok reference preparation, then ask again.");
+                fail("Add your fal matting key in AI try-on, then ask again from TikTok.");
                 return;
             }
             prepareXMax(screenshot, selected, request.sourcePackage());
@@ -139,10 +140,9 @@ public final class DirectCosplayActivity extends Activity {
             return;
         }
         preparing = job;
-        preparingDialog = new AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
-                .setTitle("Preparing outfit reference").setMessage("Separating the character from the background…")
-                .setNegativeButton("Cancel", (dialog, which) -> cancelAndFinish())
-                .setOnCancelListener(dialog -> cancelAndFinish()).create();
+        preparingDialog = statusDialog("Preparing outfit reference",
+                "Separating the character from the background…", "Cancel", this::cancelAndFinish);
+        preparingDialog.confirmButton.setHierarchy(TakuButtonHierarchy.SECONDARY);
         preparingDialog.setCanceledOnTouchOutside(false);
         preparingDialog.show();
         main.postDelayed(mattingTimeout, Math.max(0, expires - SystemClock.elapsedRealtime()));
@@ -165,7 +165,7 @@ public final class DirectCosplayActivity extends Activity {
                 } else imported = importPrepared(job, matte, originalRevision);
             }
         } catch (Exception | OutOfMemoryError unavailable) {
-            failure = "Could not prepare the outfit reference. Check the fal Key or connection, then ask again.";
+            failure = "Could not prepare the outfit reference. Check your fal matting key or connection, then ask again.";
         } finally {
             Arrays.fill(screenshot, (byte) 0);
             if (matte != null) Arrays.fill(matte, (byte) 0);
@@ -247,7 +247,7 @@ public final class DirectCosplayActivity extends Activity {
                 result = preparedTikTok ? TryOnController.startPreparedTikTokOutfit(this)
                         : TryOnController.start(this, new Bundle());
             }
-            if (!result.getBoolean("ok")) { fail("Could not start character preview: " + result.getString("code", "unavailable")); return; }
+            if (!result.getBoolean("ok")) { fail(TryOnFeedback.message(result.getString("code", "unavailable"))); return; }
             if (job != null && endPreparation()) {
                 // A Stop may arrive from Binder between the last check and service admission.
                 // Cancel this exact admission on the UI thread before Android can deliver its start.
@@ -289,7 +289,7 @@ public final class DirectCosplayActivity extends Activity {
         if (preparingWorker != null) preparingWorker.cancel(true);
         preparingWorker = null;
         main.removeCallbacks(mattingTimeout);
-        AlertDialog dialog = preparingDialog;
+        TakuDialog dialog = preparingDialog;
         preparingDialog = null;
         if (dialog != null) dialog.dismiss();
         return wasCancelled;
@@ -343,14 +343,20 @@ public final class DirectCosplayActivity extends Activity {
         // Invalid creation-time envelopes wait only for the first safe resumed frame.
         // Pausing clears the outcome, so a late callback cannot reopen a background Activity.
         if(pendingFailure==null||!resumed||destroyed||isFinishing()||isDestroyed()||failureDialog!=null)return;
-        failureDialog=new AlertDialog.Builder(this,android.R.style.Theme_Material_Light_Dialog_Alert)
-                .setTitle("Couldn't start try-on").setMessage(pendingFailure)
-                .setPositiveButton("Close",(dialog,which)->finish())
-                .setOnCancelListener(dialog->finish()).create();
+        failureDialog = statusDialog("Couldn’t start try-on", pendingFailure, "Close", this::finish);
         failureDialog.show();
     }
+    private TakuDialog statusDialog(String title, String message, String label, Runnable action) {
+        TakuDialog dialog = new TakuDialog(this);
+        dialog.setGlass(true);
+        // These are single-action status messages. Back follows the same path as the button.
+        dialog.setContent(title, message, "", label, action);
+        dialog.cancelButton.setVisibility(View.GONE);
+        dialog.setOnCancelListener(ignored -> action.run());
+        return dialog;
+    }
     private void dismissFailureDialog(){
-        AlertDialog previous=failureDialog;failureDialog=null;
+        TakuDialog previous=failureDialog;failureDialog=null;
         if(previous!=null)previous.dismiss();
     }
     @Override protected void onPause(){resumed=false;pendingFailure=null;endPreparation();dismissFailureDialog();TryOnController.visible(false);if(!handedOff){closed=true;if(started)TryOnController.stop(this);CosplayRequestStore.discard(ticket);ticket=null;}super.onPause();}

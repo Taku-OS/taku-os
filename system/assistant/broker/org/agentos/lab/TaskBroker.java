@@ -197,22 +197,16 @@ public final class TaskBroker {
     }
 
     static void notifyUser(String id) {
-        // The automatic reminders conversation is hidden: its turns are never announced.
+        try { dispatchTaskUpdate(id); }
+        catch (Exception e) { System.err.println("notification: " + e); }
+    }
+
+    // Proposal delivery must see command failures to retain its durable retry marker.
+    // The automatic reminders conversation is hidden: its turns are never announced.
+    private static void dispatchTaskUpdate(String id) throws Exception {
         if (FeedTurns.hiddenTask(TASKS, id)) return;
-        try {
-            command(
-                    "/system/bin/am",
-                    "broadcast",
-                    "-a",
-                    "org.agentos.assistant.TASK_UPDATE",
-                    "-n",
-                    "org.agentos.assistant/.TaskNotificationReceiver",
-                    "--es",
-                    "task_id",
-                    id);
-        } catch (Exception e) {
-            System.err.println("notification: " + e);
-        }
+        command("/system/bin/am", "broadcast", "-a", "org.agentos.assistant.TASK_UPDATE",
+                "-n", "org.agentos.assistant/.TaskNotificationReceiver", "--es", "task_id", id);
     }
 
     static void recoverInterrupted() throws Exception {
@@ -282,7 +276,7 @@ public final class TaskBroker {
         // Before the native socket: agent tools and the user surface may use the bus as soon as they are served.
         // The bus runs its own one-second timer, since this loop is blocked while a task runs. Before
         // recoverInterrupted, so a turn the restart ends as failed still reaches `subagent` bindings.
-        ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::notifyUser);
+        ProactiveEvents.install(new File(ROOT, "events"), TASKS, TaskBroker::dispatchTaskUpdate);
         // Reads the connected apps' event queue into the bus on its own thread; it only starts a timer here.
         ConnectorEvents.install();
         recoverInterrupted();

@@ -3,6 +3,7 @@ package org.agentos.agent.home.assistant
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Deferred
@@ -253,10 +254,21 @@ internal class LiveTalk(
 
   private class Session(threadId: String?, var handoff: Boolean) {
     var view = LiveTalkSnapshot(UUID.randomUUID().toString(), threadId)
+    /**
+     * The Hey Taku capture this call starts with (Taku Audio's `wakeId`), sent with the first open
+     * only: the engine uses a capture once, and a reconnect must neither replay it nor greet again.
+     */
+    var wake: String? = null
+    /** A Hey Taku call: Taku Audio already runs the microphone foreground service, so a refused promotion is no failure. */
+    var wakeCall = false
     var timing = ConnectTiming("chat")
     var client: AudioClient? = null
     var engineId: String? = null
     var openId: String? = null
+    /** The open's arguments, to ask again while the microphone is still being released. */
+    var openArgs: JSONObject? = null
+    /** Elapsed realtime of this connection's first RESOURCE_BUSY refusal, or 0. */
+    var busySince = 0L
     var openMuted = false
     var muteId: String? = null
     var engineSequence = 0L
@@ -374,6 +386,66 @@ internal class LiveTalk(
     preload(next)
   }
 
+  /**
+   * Starts the Live call of a Hey Taku wake [wakeId], without a chat. Its conversation is created
+   * only at the first final words or an explicit card tap. An unattended wake leaves no chat. Taku Audio already played its start cue, so none is
+   * played here. Returns the session id, or null while another Live call is connecting or running
+   * (that one is left alone). The caller connects it.
+   */
+  fun beginWake(wakeId: String): String? {
+    val prior = session
+    if (prior?.view?.open == true) return null
+    close()
+    val next = Session(null, handoff = false)
+    scope.launch { delivery.recoverCalls() }
+    next.wake = wakeId
+    next.wakeCall = true
+    next.timing = ConnectTiming("wake")
+    session = next
+    refreshLockedRead()
+    update(next) { it }
+    return next.view.sessionId
+  }
+
+  fun canOpenConversation(sessionId: String): Boolean {
+    val s = session ?: return false
+    return s.view.sessionId == sessionId && s.view.open && (s.wakeCall || s.view.threadId != null)
+  }
+
+  /** The island, first final input, delegation and hangup all await the same creation. */
+  suspend fun conversationForOpen(sessionId: String): String {
+    fun checked(): Session {
+      if (!canOpenConversation(sessionId)) throw AssistantException("SESSION_CHANGED", "Live Talk has changed")
+      if (locked()) throw AssistantException("DEVICE_LOCKED", "Unlock before opening Live Talk")
+      return checkNotNull(session)
+    }
+    val s = checked()
+    val id = try {
+      historyThread(s)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      checked()
+      throw AssistantException("THREAD_UNAVAILABLE", "Could not open the conversation. Try again.")
+    }
+    // A late Broker response must never open a different call or show content over the keyguard.
+    checked()
+    return id
+  }
+
+  /** A wake call's conversation, created beside the call at the user's first final words and bound once it exists. */
+  private fun createWakeThread(s: Session) {
+    if (!s.wakeCall || s.view.threadId != null || s.historyThread != null) return
+    val started = android.os.SystemClock.elapsedRealtime()
+    scope.launch {
+      try {
+        s.preloadThread = historyThread(s)
+        noteConnectStage(s.view.sessionId, "createThreadMs", android.os.SystemClock.elapsedRealtime() - started)
+      } catch (cancelled: CancellationException) { throw cancelled }
+      catch (_: Exception) { /* Retry on delegation or hangup. */ }
+    }
+  }
+
   fun bindHandoff(threadId: String) {
     val s = session?.takeIf { it.view.lifecycle == "connecting" && it.view.generation == 0L } ?: return
     check(s.view.threadId == null || s.view.threadId == threadId)
@@ -423,9 +495,16 @@ internal class LiveTalk(
         // Sharing starts off. Only a replacement connection of a conversation whose user turned the screen
         // on resumes it, before any capture starts. The start was cued when the entry was accepted (a
         // reconnect is no new start): never again here.
-        s.openId = send(s, "audio.session.open", JSONObject().put("purpose", "LIVE_TALK")
+        // A wake call names its capture once; the engine answers it, or greets when there is none.
+        val wake = s.wake
+        s.wake = null
+        val open = JSONObject().put("purpose", "LIVE_TALK")
           .put("requestKey", UUID.randomUUID().toString()).put("muted", s.view.muted).put("history", history).put("startCue", false)
-          .apply { if (s.videoIntent == "screen") put("video", "screen") })
+          .apply { if (s.videoIntent == "screen") put("video", "screen") }
+          .apply { if (wake != null) put("wake", wake) }
+        s.openArgs = open
+        s.busySince = 0L
+        s.openId = send(s, "audio.session.open", open)
       }
 
       override fun event(event: String) {
@@ -454,7 +533,9 @@ internal class LiveTalk(
       // Promote AudioEngineService from our foreground process before binding so Android grants WIU microphone access.
       // Reconnect keeps the engine's existing foreground ownership. A failed best-effort
       // re-promotion must not prevent the normal bind/open path from rechecking admission.
-      if (!client.promoteForeground() && generation == 1L) {
+      // A wake call may start while Home is in the background or the phone is locked: Taku Audio
+      // already runs its microphone foreground service for the listener, so a refused promotion is no failure.
+      if (!client.promoteForeground() && generation == 1L && !s.wakeCall) {
         disconnect(s, "FOREGROUND_REQUIRED")
         return
       }
@@ -556,16 +637,34 @@ internal class LiveTalk(
   // Call persistence and delegation share one creation, even if hangup races the first task.
   private suspend fun historyThread(s: Session): String {
     s.view.threadId?.takeIf(String::isNotBlank)?.let { return it }
-    val creation = s.historyThread ?: scope.async { delivery.createThread() }.also { s.historyThread = it }
-    val id = try { creation.await() } finally {
-      if (creation.isCancelled && s.historyThread === creation) s.historyThread = null
+    return (s.historyThread ?: createHistoryThread(s)).await()
+  }
+
+  /**
+   * The session-owned creation binds its conversation to [s] itself: a waiter that stops waiting (an
+   * island tap whose Activity left) never leaves a created conversation unbound. A failed creation is
+   * cleared here as well, so the next waiter tries again. A replaced session is never updated.
+   */
+  private fun createHistoryThread(s: Session): Deferred<String> {
+    lateinit var creation: Deferred<String>
+    creation = scope.async(start = CoroutineStart.LAZY) {
+      val id = try { delivery.createThread() } catch (failure: Throwable) {
+        if (s.historyThread === creation) s.historyThread = null
+        throw failure
+      }
+      if (s.threads.add(id) && session === s) update(s) { it.copy(threadId = id) }
+      id
     }
-    if (s.threads.add(id) && session === s) update(s) { it.copy(threadId = id) }
-    return id
+    s.historyThread = creation
+    creation.start()
+    return creation
   }
 
   private fun persistCallOnce(s: Session, endReason: String) {
     if (s.callSaved || s.savePending || !s.everConnected) return
+    // A false wake has no chat. Only user speech or a delegated request creates one.
+    if (s.wakeCall && s.view.threadId == null && s.historyThread == null &&
+      s.transcript.none { it.role == "user" && it.final && it.text.isNotBlank() }) return
     s.savePending = true
     val startedAt = if (s.connectedWallAt > 0L) s.connectedWallAt else wallClock()
     val endedAt = wallClock().coerceAtLeast(startedAt)
@@ -743,6 +842,28 @@ internal class LiveTalk(
     null
   }
 
+  /**
+   * The engine refused the open because the microphone is still held: a dictation or hold that just
+   * ended keeps it until its recognizer finishes loading, which can take seconds on a cold start.
+   * Ask again for a few seconds instead of failing the call (TAKU-587: "the mic is on but voice
+   * fails, then works a moment later"). The call stays in its connecting state meanwhile.
+   */
+  private fun retryBusyOpen(s: Session): Boolean {
+    val args = s.openArgs ?: return false
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (s.busySince == 0L) s.busySince = now
+    if (now - s.busySince > BUSY_WAIT_MS) return false
+    val client = s.client
+    val refused = s.openId
+    scope.launch {
+      delay(BUSY_RETRY_MS)
+      if (s.client !== client || s.connected || s.openId != refused) return@launch
+      // A refused open created nothing, so the retry is a new request.
+      s.openId = send(s, "audio.session.open", JSONObject(args.toString()).put("requestKey", UUID.randomUUID().toString()))
+    }
+    return true
+  }
+
   private fun receive(s: Session, message: JSONObject) {
     if (message.optString("type") == "response") {
       val id = message.getString("id")
@@ -750,7 +871,10 @@ internal class LiveTalk(
       val code = message.optJSONObject("error")?.optString("code").orEmpty().ifBlank { "ENGINE_UNAVAILABLE" }
       when (id) {
         s.openId -> {
-          if (!ok) return disconnect(s, code)
+          if (!ok) {
+            if (code == "RESOURCE_BUSY" && retryBusyOpen(s)) return
+            return disconnect(s, code)
+          }
           val result = message.getJSONObject("result")
           val engine = result.getString("sessionId")
           if (s.engineId != null && s.engineId != engine) return disconnect(s, "PROVIDER_PROTOCOL_ERROR")
@@ -971,7 +1095,7 @@ internal class LiveTalk(
           s.everConnected = true
           s.connectedAt = android.os.SystemClock.elapsedRealtime()
           s.connectedWallAt = wallClock()
-          if (s.view.threadId.isNullOrBlank()) scope.launch {
+          if (!s.wakeCall && s.view.threadId.isNullOrBlank()) scope.launch {
             try { historyThread(s) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { /* Retry on delegation or hangup. */ }
@@ -1020,6 +1144,7 @@ internal class LiveTalk(
           s.seenInputs.add(key)
           s.input = LiveInput(key, caption.text)
           remember(s, "user", caption.text)
+          createWakeThread(s)
         }
       }
       "Output" -> {
@@ -2118,6 +2243,9 @@ internal class LiveTalk(
 
   companion object {
     val VIDEO_SOURCES = setOf("none", "screen")
+    /** How long an open refused with RESOURCE_BUSY is asked again, and how often. */
+    private const val BUSY_WAIT_MS = 8_000L
+    private const val BUSY_RETRY_MS = 400L
     /** Connection phases during which an engine-side reconnect is still in progress. */
     private val ENGINE_RECONNECT_PHASES = setOf("connecting", "handshaking", "reconnecting")
     /** Idle auto-hangup timeout (Spec B 2.1: 10 minutes without speech or active delegated tasks). */

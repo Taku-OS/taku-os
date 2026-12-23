@@ -52,3 +52,18 @@ test('a cold broker with no active turn is initialized by read even when native 
   // A healthy subscription with a transient unavailable sideband does not restart reads.
   assert.deepEqual(sessionReadOptions({...base, ready: false, sideband: {native: {ready: false}}}), {statusOnly: true});
 });
+
+
+test('the opening read asks for a first frame once, and never while a stream is attached', () => {
+  const opening = {...base, attached: false, cacheFirst: true, firstFrame: true};
+  assert.deepEqual(sessionReadOptions(opening), {refresh: false, firstFrame: true});
+  assert.deepEqual(sessionReadOptions({...opening, cacheFirst: false}), {refresh: false});
+  assert.deepEqual(sessionReadOptions({...opening, firstFrame: false}), {refresh: false});
+  assert.deepEqual(sessionReadOptions({...opening, attached: true}), {statusOnly: true});
+});
+
+test('a pending first frame is followed by one full read, never status-only and never a history refresh', () => {
+  for (const attached of [false, true])
+    for (const streamFailed of [false, true])
+      assert.deepEqual(sessionReadOptions({...base, attached, streamFailed, hydrate: true, cacheFirst: false, firstFrame: true, afterPending: true}), {refresh: false});
+});

@@ -55,7 +55,7 @@ export function CodexPluginsPanel() {
       {plugin.installed ? <>
         <Button label={plugin.enabled ? 'Disable plugin' : 'Enable plugin'} disabled={busy} onPress={() =>
           change('plugin/set-enabled', {pluginId: plugin.id, enabled: !plugin.enabled})}/>
-        <Button label="Uninstall plugin" disabled={busy} onPress={() => confirm('Uninstall Codex plugin?',
+        <Button label="Uninstall plugin" destructive disabled={busy} onPress={() => confirm('Uninstall Codex plugin?',
           'This plugin’s skills and tools will be unavailable after uninstalling.', () => change('plugin/uninstall', {pluginId: plugin.id}), true)}/>
       </> : market.path && <Button label="Install plugin" disabled={busy} onPress={() => confirm('Install Codex plugin?',
         'Confirm that you trust this source. Plugin MCP services run with system-runtime privileges.', () =>

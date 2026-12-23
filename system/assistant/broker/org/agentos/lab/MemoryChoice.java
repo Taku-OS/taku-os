@@ -26,6 +26,18 @@ final class MemoryChoice {
     private final Words words;
     private final String action, quote, previous, id;
     private final int revision;
+    private final JSONObject schedule;
+
+    private static JSONObject slot(JSONObject value) throws Exception {
+        java.time.ZoneId zone = java.time.ZoneId.of(value.getString("zone"));
+        java.time.LocalDateTime start = java.time.LocalDateTime.parse(value.getString("start"));
+        java.time.LocalDateTime end = java.time.LocalDateTime.parse(value.getString("end"));
+        if (!end.isAfter(start) || start.getSecond()!=0 || start.getNano()!=0 || end.getSecond()!=0 || end.getNano()!=0
+                || zone.getRules().getValidOffsets(start).size()!=1
+                || zone.getRules().getValidOffsets(end).size()!=1)
+            throw new IOException("MEMORY_AMBIGUOUS_TIME");
+        return new JSONObject().put("start",start.toString()).put("end",end.toString()).put("zone",zone.getId());
+    }
 
     private static String line(JSONObject args, String field) throws Exception {
         String text = args.getString(field).strip();
@@ -45,6 +57,8 @@ final class MemoryChoice {
         action = save ? "remember" : args.getString("action");
         if (!save && !java.util.Set.of("edit", "stop", "forget").contains(action))
             throw new IOException("INVALID_MEMORY_ACTION");
+        if (args.has("schedule") && !(save || action.equals("edit"))) throw new IOException("INVALID_MEMORY_ACTION");
+        schedule = args.has("schedule") ? slot(args.getJSONObject("schedule")) : null;
         previous = save ? "" : line(args, "previous");
         id = save ? "" : args.getString("id");
         revision = save ? 0 : args.getInt("revision");
@@ -54,7 +68,7 @@ final class MemoryChoice {
 
     JSONObject card() throws Exception {
         boolean zh = words.text.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN);
-        String question;
+        String question, summary = null;
         JSONArray options = new JSONArray();
         if (action.equals("remember")) {
             question = zh ? "要记住你说的「" + quote + "」吗？允许使用后，相关回答可将这条内容提供给所选模型。不会开启其他记录。"
@@ -68,10 +82,27 @@ final class MemoryChoice {
             };
             options.put(zh ? "确认" : "Confirm");
         }
+        if (schedule != null) {
+            String start = schedule.getString("start").replace('T',' ');
+            String end = schedule.getString("end").replace('T',' ');
+            if (start.regionMatches(0,end,0,10)) end = end.substring(11);
+            String when = start + "–" + end + " " + schedule.getString("zone");
+            // The chat card renders summary separately. Keep both exact quotes visible even
+            // when a reschedule would exceed the generic 160-character question limit.
+            if (action.equals("edit")) {
+                question = zh ? "把我的安排改到 "+when+"？" : "Move my plan to "+when+"?";
+                summary = zh ? "原安排「"+previous+"」\n新安排「"+quote+"」\n仅更改 Taku 中的记忆。"
+                        : "From “"+previous+"”\nTo “"+quote+"”\nOnly the memory in Taku will change.";
+            } else {
+                question = zh ? "记住我的安排 "+when+"？" : "Save my plan for "+when+"?";
+                summary = zh ? "「"+quote+"」\n仅存 Taku，不写日历。允许使用后可用于回答和邀请比对。"
+                        : "“"+quote+"”\nSaved in Taku only. Allow use for answers and invitation checks.";
+            }
+        }
         if (question.length() > 160) throw new IOException("MEMORY_USE_LOCAL_EDITOR");
         options.put(zh ? (action.equals("remember") ? "暂不保存" : "取消") : "Cancel");
         return new JSONObject().put("threadId", thread).put("turnId", words.turn).put("memoryChoice", true)
-                .put("arguments", new JSONObject().put("question", question).put("options", options));
+                .put("arguments", new JSONObject().put("question", question).put("summary", summary).put("options", options));
     }
 
     JSONObject approved(int choice) throws Exception {
@@ -84,6 +115,7 @@ final class MemoryChoice {
                     .put("text", words.text).put("quote", quote).put("allowUse", choice == 0)
                 : new JSONObject().put("id", id).put("revision", revision).put("previous", previous)
                     .put("action", action.equals("stop") ? "use" : action).put("allowUse", false).put("text", quote);
+        if (schedule != null) args.put("schedule", new JSONObject(schedule.toString()));
         if (!save) args.put("sourceTurn", new JSONObject().put("thread",thread).put("turn",words.turn)
                 .put("speaker","user").put("text",words.text));
         return new JSONObject().put("threadId", thread).put("turnId", words.turn)

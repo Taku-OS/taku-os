@@ -3,7 +3,14 @@ android_app {
     manifest: "AndroidManifest.xml",
     srcs: ["src/**/*.java", ":taku-notebook-ai-sources"],
     resource_dirs: ["res"],
+    static_libs: ["taku-design-system"],
     asset_dirs: ["assets"],
+    // build.sh packages the same files at the same paths.
+    assets: [
+        ":taku-design-system-tokens-css",
+        ":taku-design-system-licenses",
+        ":taku-kotlin-licenses",
+    ],
     sdk_version: "current",
     certificate: "platform",
     system_ext_specific: true,

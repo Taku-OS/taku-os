@@ -3,6 +3,8 @@ package org.agentos.agent.home
 import org.agentos.agent.home.assistant.*
 import org.agentos.agent.home.island.assistantCardHeadline
 import org.agentos.agent.home.island.assistantCardListening
+import org.agentos.localapp.LocalAppKind
+import org.agentos.localapp.LocalAppReceipt
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -22,6 +24,15 @@ class AssistantCardPresentationTest {
   @Test fun completedTurnUsesTheActualReplyInsteadOfAHeadlineOrGreeting() {
     val turn = TurnView("turn", "summary", false, false, "question", "The actual agent response.", emptyList(), emptyList())
     assertEquals("The actual agent response.", assistantCardHeadline(AssistantState(turn = turn), VoiceState()))
+  }
+  @Test fun aReceiptOnlyAnswerSaysItsAppIsReady() {
+    val id = "ab".repeat(16)
+    fun done(kind: LocalAppKind, pkg: String) = AssistantState(turn = TurnView("turn", "question", false, false, null, null,
+      emptyList(), emptyList(), localApp = LocalAppReceipt(kind, pkg)))
+    val menu = done(LocalAppKind.Menu, "org.agentos.localapp.menu.m$id")
+    assertEquals("Menu App is ready", assistantCardHeadline(menu, VoiceState()))
+    assertEquals("菜单 App 已就绪", assistantCardHeadline(menu, VoiceState(), zh = true))
+    assertEquals("3D 手办 已就绪", assistantCardHeadline(done(LocalAppKind.Figurine, "org.agentos.localapp.figurine.f$id"), VoiceState(), zh = true))
   }
   @Test fun emptyFinalKeepsListeningAndNeverReusesAnOlderReply() {
     val old = TurnView("old", "old headline", false, false, "old question", "old reply", emptyList(), emptyList())

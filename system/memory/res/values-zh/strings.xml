@@ -50,7 +50,7 @@
  <string name="no_edits">这条记忆还没有被纠正。模型分类不会修改原文。最多保留最近五个修改前版本。</string>
  <string name="done">完成</string>
  <string name="delete_title">删除这条记忆？</string>
- <string name="delete_help">正文、修改历史与检索结果一起删除；看板和用户卡里由它整理出的内容也会去掉，稍后自动重新整理。相同页面在 30 天内不会自动重新保存。</string>
+ <string name="delete_help">删除正文、修改历史和相关的整理结果。其他来源自动采集的相同内容将退出召回，仍可在本机管理。30 天内不会再次自动采集相同内容。</string>
  <string name="delete">删除</string>
  <string name="deleted">记忆已删除</string>
  <string name="edit_help">纠正只更新这条记忆，并保留修改前版本。</string>
@@ -95,7 +95,7 @@
  <string name="a11y_enable">尚未连接 · 前往 Android 设置启用</string>
  <string name="analysis_section">分析与使用</string>
  <string name="model_analysis">模型分析</string>
- <string name="analysis_summary">默认使用 Taku AI 系统文字模型；关闭不影响本地记录，开启后批量补分析。</string>
+ <string name="analysis_summary">默认使用「设置 › 模型」中的记忆模型；关闭不影响本地记录，开启后批量补分析。</string>
  <string name="analysis_model">分析模型</string>
  <string name="model_not_selected">未选择 · 选择后仍需开启模型分析</string>
  <string name="agent_access">允许查询自动采集的记录</string>
@@ -292,17 +292,17 @@
  <string name="error_vector_model_copy">模型文件无法就位</string>
  <string name="organize_model">整理模型</string>
  <string name="organize_model_recommended">推荐：图谱和用户卡用较强的模型，看板用较快的模型</string>
- <string name="organize_model_system">跟随 Taku AI 的记忆场景路由</string>
+ <string name="organize_model_system">与「设置 › 模型」一致（记忆）</string>
  <string name="organize_model_recommended_detail">推荐（%1$s / %2$s）</string>
- <string name="organize_model_system_detail">跟随 Taku AI（%1$s）</string>
- <string name="organize_model_system_unavailable">跟随 Taku AI（%1$s · 需要 Magpie 连接）</string>
- <string name="organize_model_system_needs_magpie">需要先在 Taku AI 中配置 Magpie 连接和记忆路由组</string>
+ <string name="organize_model_system_detail">与「功能模型」一致（%1$s）</string>
+ <string name="organize_model_system_unavailable">与「功能模型」一致（%1$s · 需要 Magpie 连接）</string>
+ <string name="organize_model_system_needs_magpie">需要先在「设置 › 模型」中配置 Magpie 连接和记忆模型组</string>
  <string name="last_organize">最近一次：%1$s · %2$s · %3$s</string>
  <string name="token_count">约 %1$s 万 token</string>
  <integer name="token_unit">10000</integer>
  <string name="nudges">主动开口（实验）</string>
- <string name="nudges_summary">每晚整理后给一段睡前提醒；新通知碰到记忆里的事时提醒一句。经 Taku AI 使用你的模型账号。</string>
- <string name="nudges_consent">开启后，Taku 记忆会在晚上把用户卡、在新通知碰到记忆里的事时把这条通知和相关的几行记忆，经 Taku AI 交给整理模型，有值得说的再用通知提醒你。消息提醒每天最多 8 条，随时可以关掉。</string>
+ <string name="nudges_summary">每晚整理后给一段睡前提醒；新通知碰到记忆里的事时提醒一句。使用「设置 › 模型」中选择的模型。</string>
+ <string name="nudges_consent">开启后，Taku 记忆会在晚上把用户卡、在新通知碰到记忆里的事时把这条通知和相关的几行记忆，交给「设置 › 模型」中选择的整理模型，有值得说的再用通知提醒你。消息提醒每天最多 8 条，随时可以关掉。</string>
  <string name="nudges_recent">Taku 主动提醒过的</string>
  <string name="nudge_kind_evening">睡前提醒</string>
  <string name="nudge_kind_message">新消息相关</string>
@@ -360,7 +360,7 @@
  <string name="explicit_private">只保存，不用于回答</string>
  <string name="explicit_edit">修改</string>
  <string name="explicit_forget">忘记</string>
- <string name="explicit_forget_help">删除这条记忆并停止后续引用。原始聊天会单独保留。</string>
+ <string name="explicit_forget_help">删除这条记忆并停止引用。原始聊天单独保留。其他来源自动采集的相同内容将退出召回，30 天内不再自动采集。</string>
  <string name="explicit_allow">允许使用</string>
  <string name="explicit_stop">停止使用</string>
  <string name="explicit_stop_help">仅在本机保留此条。已发送的回答仍保留在对话里。</string>
@@ -372,4 +372,10 @@
  <string name="explicit_more">显示更多</string>
  <string name="explicit_shared_settings">有单独授权的指定记忆</string>
  <string name="explicit_settings_help">在这里管理单独授权的条目，关闭整库访问也会撤销这些授权。</string>
+ <string name="plan_time">我的安排 · %1$s 至 %2$s（%3$s）· 仅存 Taku</string>
+ <string name="invitation_title">邀请冲突比对</string>
+ <string name="invitation_off">已关闭 · 选择一个应用</string>
+ <string name="invitation_active">与已授权的安排比对</string>
+ <string name="invitation_consent">允许 Taku 将这个应用的新通知正文发给所选模型，判断邀请是否与已授权的安排冲突？此功能会消耗模型额度。比对不会开启自动采集、保存通知原文、修改日历或发送回复。</string>
+ <string name="plan_edit_hint">直接修改原文会清除已确认的时段。要改期，请在聊天里确认新时间。</string>
 </resources>

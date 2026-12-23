@@ -1,0 +1,39 @@
+<!DOCTYPE html><html lang="zh-CN" translate="no"><head>
+<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; connect-src blob: data:; worker-src blob:; media-src blob: data:; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#fff5dc"><meta name="google" content="notranslate">
+<title>@@TITLE@@ · 口袋娃娃机</title>
+<meta name="description" content="选中喜欢的表情玩偶，按下爪印抓取，再把自己的成绩分享给朋友。">
+<meta property="og:title" content="@@TITLE@@ · 口袋娃娃机">
+<meta property="og:description" content="@@COUNT@@ 个表情变成了 3D 玩偶，来抓一只吧！">
+<link rel="icon" href="@@ICON@@">
+<style>@@CSS@@</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+<symbol id="paw" viewBox="0 0 32 32"><g fill="currentColor" stroke="none"><ellipse cx="5" cy="13.8" rx="3.5" ry="4.7" transform="rotate(-30 5 13.8)"/><ellipse cx="11.9" cy="8" rx="3.7" ry="5" transform="rotate(-13 11.9 8)"/><ellipse cx="20.4" cy="8" rx="3.7" ry="5" transform="rotate(13 20.4 8)"/><ellipse cx="27" cy="13.8" rx="3.5" ry="4.7" transform="rotate(30 27 13.8)"/><path d="M6 23q0-3 5-7a7 7 0 0 1 10 0q5 4 5 7c0 6-6 5-10 4s-10 3-10-4Z"/></g></symbol>
+<symbol id="bag" viewBox="0 0 24 24"><path d="M4.2 8.5Q4.4 7 6.4 7h11.2q2 0 2.2 1.5l1.2 10Q21.2 21 18 21H6q-3 0-3-2.5z"/><path d="M8.5 9V6a3.5 3.5 0 1 1 7 0v3M9.5 14s2.4 3.2 5 0"/></symbol>
+<symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Z"/><path d="M16 9q2.5 3 0 6m3-9q5 6 0 12"/></symbol>
+<symbol id="muted" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Zm13 1 5 5m0-5-5 5"/></symbol>
+<symbol id="send" viewBox="0 0 24 24"><path d="M21 3 4 10q-2.5 1-.4 2L10 14l2 6q.8 2.4 2 .2L21 3zM10 14l10-10"/></symbol>
+<symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+<symbol id="link" viewBox="0 0 24 24"><path d="M10 14l4-4m-6 1-2 2a4 4 0 0 0 5.7 5.7l2-2M16 13l2-2a4 4 0 0 0-5.7-5.7l-2 2"/></symbol>
+<symbol id="wa" viewBox="0 0 24 24"><path d="M21.8 11.9A9.8 9.8 0 0 1 7.1 20.4l-5 .9 1.2-4.7a9.8 9.8 0 1 1 18.5-4.7Z"/><path fill="currentColor" stroke="none" d="M8.5 6.8q.5-.2.8.4l1.1 2.3q.2.4-.6 1.2l-.5.6a8 8 0 0 0 3.9 3.4l1-1.4q.3-.4.8-.2l2.2 1.1q.5.2.3 1c-.5 2.7-3.4 2.5-6 .9-2.9-1.7-5.4-5-4.8-7.3q.4-1.8 1.8-2Z"/></symbol>
+</svg>
+<div id="paper"></div>
+<div id="app">
+<header><div class="brand"><img id="brandCat" alt=""><b>@@TITLE@@</b></div>
+<div class="actions"><button id="audio" aria-label="切换音效" title="音效"><svg><use href="#sound"/></svg></button>
+<button id="closet" aria-label="我的收藏"><svg><use href="#bag"/></svg><b id="count">0/@@COUNT@@</b></button>
+<button id="share" aria-label="分享娃娃机" title="分享"><svg><use href="#send"/></svg><span>分享</span></button></div></header>
+<main id="stage" inert>
+<canvas id="game" tabindex="0" aria-label="三维娃娃机。轻点想抓的玩偶，或使用方向键移动。按空格抓取。"></canvas>
+<div id="loader"><img id="previewCat" alt=""><span>玩偶入场中…</span></div>
+<div id="note" hidden></div>
+<button id="stick" class="hotspot" aria-label="控制摇杆，按住并拖动"></button>
+<button id="go" class="hotspot" aria-label="抓取"></button>
+</main>
+<footer id="tips"><i></i><span id="hint" aria-live="polite">轻点娃娃或拖动摇杆，按红键抓取</span><i></i></footer>
+</div>
+<dialog id="panel" aria-labelledby="caption"><button id="closePanel" class="round" aria-label="关闭"><svg><use href="#close"/></svg></button><section id="content"></section></dialog>
+<div id="message" role="status" hidden></div>
+<script type="application/json" id="machine">@@DATA@@</script><script>@@JS@@</script></body></html>

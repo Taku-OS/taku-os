@@ -88,6 +88,9 @@ interface TakuAccountClient {
     String authUrl();
     SessionResult signInWithPassword(String email, String password) throws IOException;
     SessionResult exchangePkceCode(String authCode, String codeVerifier) throws IOException;
+    /** Emails a one-time code to an existing account; never creates one. */
+    void sendEmailCode(String email) throws IOException;
+    SessionResult verifyEmailCode(String email, String code) throws IOException;
     SessionResult refreshSession(String refreshToken) throws IOException;
     UserInfo verifyUser(String accessToken) throws IOException;
     BalanceInfo fetchBalance(String accessToken) throws IOException;
@@ -148,6 +151,44 @@ interface TakuAccountClient {
             }
             if (resp.status == 400 || resp.status == 401 || resp.status == 403) {
                 throw new InvalidCredentialsException("ERR_OAUTH_EXCHANGE_FAILED");
+            }
+            throw new TransientAuthException("ERR_TRANSIENT_OFFLINE");
+        }
+
+        @Override
+        public void sendEmailCode(String email) throws IOException {
+            JSONObject body = new JSONObject();
+            try {
+                body.put("email", email).put("create_user", false);
+            } catch (Exception e) {
+                throw new IOException("INVALID_ARGUMENT", e);
+            }
+            HttpResult resp = request("POST", authUrl + "/auth/v1/otp", body, null, true);
+            if (resp.status == 200) return;
+            if (resp.status == 429) throw new InvalidCredentialsException("ERR_RATE_LIMITED");
+            String error = collectErrorFields(resp.json);
+            // Auth answers an unknown address, with sign-ups off for codes, as otp_disabled.
+            if (error.contains("otp_disabled") || error.contains("signups not allowed")
+                    || error.contains("user_not_found")) {
+                throw new InvalidCredentialsException("ERR_ACCOUNT_NOT_FOUND");
+            }
+            if (resp.status == 400 || resp.status == 422) throw new InvalidCredentialsException("ERR_INVALID_ARGUMENT");
+            throw new TransientAuthException("ERR_TRANSIENT_OFFLINE");
+        }
+
+        @Override
+        public SessionResult verifyEmailCode(String email, String code) throws IOException {
+            JSONObject body = new JSONObject();
+            try {
+                body.put("type", "email").put("email", email).put("token", code);
+            } catch (Exception e) {
+                throw new IOException("INVALID_ARGUMENT", e);
+            }
+            HttpResult resp = request("POST", authUrl + "/auth/v1/verify", body, null, true);
+            if (resp.status == 200) return parseSession(resp.json);
+            if (resp.status == 429) throw new InvalidCredentialsException("ERR_RATE_LIMITED");
+            if (resp.status == 400 || resp.status == 401 || resp.status == 403 || resp.status == 422) {
+                throw new InvalidCredentialsException("ERR_EMAIL_CODE_INVALID");
             }
             throw new TransientAuthException("ERR_TRANSIENT_OFFLINE");
         }

@@ -34,6 +34,15 @@ PY
 for task_test in org.agentos.notebook.NotebookNoteRequestTest org.agentos.notebook.NotebookRecallTest org.agentos.lab.NotebookVideoSourceTest org.agentos.lab.NotebookVideoProjectionProbe org.agentos.lab.NotebookBridgeUserTest; do
   "$JDK/bin/java" -cp "$task_out/classes:$task_json:$ANDROID_JAR" "$task_test"
 done
+# The source sheet's locking runs on stand-ins for Android's views, whose SDK stubs only throw.
+mkdir -p "$task_out/source-form"
+"$JDK/bin/javac" --release 17 -cp "$ANDROID_JAR" -d "$task_out/source-form" \
+  $(find system/notebook/tests/fakes -name '*.java') \
+  system/notebook/src/org/agentos/notebook/NotebookSourceForm.java \
+  system/notebook/tests/org/agentos/notebook/NotebookSourceFormTest.java
+"$JDK/bin/java" -cp "$task_out/source-form:$ANDROID_JAR" org.agentos.notebook.NotebookSourceFormTest
 node --check system/notebook/assets/library/library.js
 
 node system/notebook/tests/note-ui-test.cjs
+node system/notebook/tests/form-ui-test.cjs
+node system/notebook/tests/design-system-test.cjs

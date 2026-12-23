@@ -31,9 +31,16 @@ class HomeAssistantProvider : ContentProvider() {
     val parsed = try { if (arg.isNullOrBlank()) JSONObject() else JSONObject(arg) } catch (_: Exception) { null }
     val scope = HomeAssistantAccess.requiredScope(method, parsed)
     // The Home session, drafts and character reference are global, not caller-owned.
+    // Fail closed when the provider is not attached; a wake is accepted only from the
+    // platform-signed Audio Engine, never via a grant.
     val allowed = appCtx != null && allowsHomeAssistantCall(method,
       systemGesture = { TakuCallerAccess.canDeliverSystemGesture(appCtx, callerUid, Binder.getCallingPid(), callingPackage) },
       permitted = { TakuCallerAccess.isTrusted(appCtx, callerUid) },
+      audioEngine = {
+        LiveWake.callerAllowed(callingPackage, appCtx.packageManager.getPackagesForUid(callerUid)) {
+          appCtx.packageManager.checkSignatures("android", LiveWake.ENGINE_PACKAGE) == android.content.pm.PackageManager.SIGNATURE_MATCH
+        }
+      },
     )
     if (!allowed) {
       out.putString("result", JSONObject().put("ok", false).put("code", "PERMISSION_DENIED").put("message", "Assistant access denied by App Permission Center").toString())
@@ -48,9 +55,19 @@ class HomeAssistantProvider : ContentProvider() {
       val onUiThread = Looper.myLooper() == Looper.getMainLooper()
       val writesDraft = method == "assistant/draft" || method == "assistant/release"
       // live-text waits for Taku Audio to accept the text, so the caller never sees a false success.
-      val awaitsEngine = method == "assistant/live-text"
+      val awaitsLive = method == "assistant/live-text" || method == "assistant/live-open"
       val characterRequest = method == "assistant/character-request"
-      val result = if (writesDraft || awaitsEngine || characterRequest || (method == "assistant/get" && !onUiThread)) {
+      val result = if (method == LiveWake.METHOD) {
+        // Checked on the Binder thread; the call starts on the main thread, which owns the session.
+        // A queue timeout means it never started, so the engine may drop its capture.
+        val request = LiveWake.parse(parsed, extras?.isEmpty != false)
+        val started = try {
+          org.agentos.agent.home.MainThread.mutate { AssistantSession.get(ctx).wakeLiveTalk(request) }
+        } catch (_: org.agentos.agent.home.feed.FeedException) {
+          throw AssistantException("TIMEOUT", "home did not respond")
+        }
+        JSONObject().put("sessionId", started.sessionId).put("lockScreenMode", started.lockScreenMode)
+      } else if (writesDraft || awaitsLive || characterRequest || (method == "assistant/get" && !onUiThread)) {
         if (onUiThread) throw AssistantException("BUSY", "This command must be called off the UI thread")
         runBlocking {
           withContext(Dispatchers.Main.immediate) {
@@ -70,6 +87,7 @@ class HomeAssistantProvider : ContentProvider() {
               when (method) {
                 "assistant/draft" -> session.commitDraft(p.requiredString("text"))
                 "assistant/release" -> session.releaseSubmission()
+                "assistant/live-open" -> session.openLiveConversation(p.requiredString("sessionId"))
                 "assistant/live-text" -> session.sendLiveText(p.requiredString("sessionId"), p.requiredString("text"))
                 else -> try { session.readDraftProjection() } catch (_: GatewayException) { }
               }
@@ -237,5 +255,6 @@ class HomeAssistantProvider : ContentProvider() {
   }
 }
 
-internal fun allowsHomeAssistantCall(method: String, systemGesture: () -> Boolean, permitted: () -> Boolean): Boolean =
-  method == "gesture/event" && systemGesture() || permitted()
+internal fun allowsHomeAssistantCall(method: String, systemGesture: () -> Boolean, permitted: () -> Boolean,
+  audioEngine: () -> Boolean = { false }): Boolean =
+  if (method == LiveWake.METHOD) audioEngine() else method == "gesture/event" && systemGesture() || permitted()

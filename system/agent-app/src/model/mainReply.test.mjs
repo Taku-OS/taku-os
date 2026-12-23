@@ -126,28 +126,43 @@ test('completed Menu App rich replies promote the proven readable receipt to one
     const block = project(reply);
     assert.equal(block.parts.length, 1);
     assert.equal(block.text, body);
-    assert.equal(block.parts[0].menuAppPackage, packageName);
+    assert.deepEqual(block.parts[0].localApp, {kind: 'menu', packageName});
     assert.equal(block.parts[0].card, undefined);
     assert.equal(block.parts[0].replyState, undefined);
   }
   const invalid = mainReply('thread', 'menu-invalid', 1, 'completed', {readableText});
   invalid.card.view.catalogVersion = 'old';
-  assert.equal(project(invalid).parts[0].menuAppPackage, packageName);
+  assert.deepEqual(project(invalid).parts[0].localApp, {kind: 'menu', packageName});
   const untrusted = project(invalid, 'completed', [{id: 'answer', type: 'agentMessage', replyId: invalid.id, text: 'different'}]);
-  assert.equal(untrusted.parts[0].menuAppPackage, undefined);
+  assert.equal(untrusted.parts[0].localApp, undefined);
   assert.equal(untrusted.text, '');
   for (const status of ['failed', 'interrupted']) {
     const reply = mainReply('thread', `menu-turn-${status}`, 1, 'failed', {readableText});
     const block = project(reply, status);
     assert.equal(block.text, body);
-    assert.equal(block.parts[0].menuAppPackage, undefined);
+    assert.equal(block.parts[0].localApp, undefined);
     assert.equal(block.parts[0].card, undefined);
   }
   const streaming = mainReply('thread', 'menu-stream', 1, 'streaming', {readableText});
   const block = project(streaming, 'inProgress');
-  assert.equal(block.parts[0].menuAppPackage, undefined);
+  assert.equal(block.parts[0].localApp, undefined);
   assert.equal(block.parts[0].card, undefined);
   assert.equal(block.text.trimEnd(), body);
   const ordinary = mainReply('thread', 'ordinary-stream', 1, 'streaming');
   assert.ok(project(ordinary, 'inProgress').parts[0].card);
+});
+
+test('completed memory references carry only an ID and positive revision through the chat projection', () => {
+  const reply = mainReply('thread', 'memory', 7, 'completed');
+  const reference = {id: 'm-entry', revision: 3};
+  reply.provenance.memoryCitations = [reference];
+  const state = reduceSessionEvent(emptySessionStream('thread'), snapshot(0, reply));
+  assert.deepEqual(replyPart(display(state)).card.reply.provenance.memoryCitations, [reference]);
+  for (const bad of [[], [reference, reference], [{...reference, body: 'stale text'}], [{...reference, revision: 0}]]) {
+    reply.provenance.memoryCitations = bad;
+    assert.equal(parseMainReply(reply, 'thread'), null);
+  }
+  reply.provenance.memoryCitations = [reference];
+  reply.lifecycle.phase = 'streaming';
+  assert.equal(parseMainReply(reply, 'thread'), null);
 });

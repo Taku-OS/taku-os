@@ -441,6 +441,12 @@ print(200, end='')
             self.assertEqual(ready.returncode, 0, ready.stderr)
             self.assertEqual(ready.stdout.splitlines(), ['APP_KIT_TOOLCHAIN_SOURCE=verified',
                              f'APP_KIT_TOOLCHAIN_DIR={(self.root / "toolchain").resolve()}', 'APP_KIT_STATUS=ready'])
+            for name in pack['NATIVE']:
+                (self.root / 'toolchain' / name).chmod(0o644)
+            unexecutable = self.build(*entry)
+            self.assertEqual(unexecutable.returncode, 0, unexecutable.stderr)
+            for name in pack['NATIVE']:
+                (self.root / 'toolchain' / name).chmod(0o755)
             denied = self.build(*entry, TEST_COMPILER_EXIT='126')
             self.assertEqual(denied.returncode, 77, denied)
             self.assertIn('APP_KIT_STATUS=native_exec_denied', denied.stderr)

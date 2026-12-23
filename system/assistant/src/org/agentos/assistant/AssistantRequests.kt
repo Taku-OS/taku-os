@@ -20,11 +20,12 @@ internal object AssistantRequests {
         val isPhoneCard: Boolean get() = method in phoneCards
         val trustedOnly: Boolean get() = isPhoneCard || secret || method in AgentGatewayProtocol.QUESTIONS || method in approvals
         /**
-         * Service approvals and personal memory choices may only be answered
-         * through a trusted first-party UI channel, never over OpenAccess (even by system/shell).
+         * Broker cards (a Taku service call that spends credits or writes files, or a local-network
+         * printer upload, print or cancel) and personal memory choices may only be answered through
+         * a trusted first-party UI channel, never over OpenAccess (even by system/shell).
          */
         val uiOnly: Boolean
-            get() = (method == "phone/confirmAction" && params.has("takuService")) ||
+            get() = (method == "phone/confirmAction" && brokerMarkers.any(params::has)) ||
                     (method == "phone/askUser" && params.optBoolean("memoryChoice"))
         fun questions(): List<JSONObject> {
             val rows = params.getJSONArray("questions")
@@ -41,6 +42,8 @@ internal object AssistantRequests {
     private val approvals = legacyApproval + setOf("item/commandExecution/requestApproval",
         "item/fileChange/requestApproval", "item/permissions/requestApproval")
     private val phoneCards = setOf("phone/askUser", "phone/confirmAction", "phone/action/requestApproval")
+    /** The markers the broker puts on the cards it queues for actions it runs itself (NativeBridge.BROKER_MARKERS). */
+    private val brokerMarkers = listOf("takuService", "lanPrinter")
 
     /**
      * The gateway or open-access provider determines [trusted] from the original caller.
@@ -54,6 +57,7 @@ internal object AssistantRequests {
         extras: Bundle?,
         trusted: Boolean,
         uiContext: Context? = null,
+        displayContext: Context? = uiContext,
     ): JSONObject {
         val fields = when (method) {
             "requests/list" -> setOf("threadId")
@@ -72,13 +76,15 @@ internal object AssistantRequests {
         if (method != "requests/read" && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
         val request = find(thread, key)
         if (request.trustedOnly && !trusted) throw IOException("SECURE_INPUT_REQUIRED")
+        // A broker card or memory choice is read, answered and cancelled only in the trusted UI:
+        // cancelling it over OpenAccess would decline the user's card on their behalf.
+        if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
         return when (method) {
             "requests/read" -> {
-                if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
+                displayContext?.let { AppBudgetApproval.localize(it, request.method, request.params) }
                 form(request)
             }
             "requests/submit" -> {
-                if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
                 // A phone question or approval requires an explicit response.
                 if (request.isPhoneCard) throw IOException("INVALID_ARGUMENT")
                 val values = input.optJSONObject("values") ?: JSONObject()
@@ -269,7 +275,6 @@ internal object AssistantRequests {
         ?: throw IOException("REQUEST_EXPIRED")
 
     private fun respond(request: Request, response: JSONObject, uiContext: Context? = null): JSONObject {
-        if (request.uiOnly && uiContext == null) throw IOException("UI_CONFIRMATION_REQUIRED")
         val normalized = when (request.method) {
             "phone/askUser" -> {
                 PanelProtocol.exact(response, setOf("optionIndex"))

@@ -5,7 +5,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.util.function.Consumer;
 import org.json.JSONObject;
 
 /**
@@ -24,10 +23,11 @@ final class ProactiveEventJobs {
     static final String DECLINED = "Event proposal declined. Nothing was run.";
     static final String SNOOZED = "Event proposal snoozed until %s. It will ask again then; nothing runs before you confirm.";
     final File tasks;
-    private final Consumer<String> notify;
+    interface Notifier { void dispatch(String taskId) throws Exception; }
+    private final Notifier notify;
     private long last;
 
-    ProactiveEventJobs(File tasks, Consumer<String> notify) {
+    ProactiveEventJobs(File tasks, Notifier notify) {
         this.tasks = tasks;
         this.notify = notify;
     }
@@ -73,7 +73,9 @@ final class ProactiveEventJobs {
         return request;
     }
 
-    /** Create the job for a committed wake. A wake is queued at once; a proposal waits for the user. */
+    void notifyUser(String taskId) throws Exception { notify.dispatch(taskId); }
+
+    /** Write the task files before the bus commits the proposal and its notification marker. */
     void materialize(JSONObject wake, long now) throws Exception {
         File directory = directory(wake.getString("taskId"));
         File request = new File(directory, "request.json");
@@ -84,7 +86,7 @@ final class ProactiveEventJobs {
         // TaskBroker announces a queued job itself when it starts; only a proposal needs the user now.
         if (auto) {
             if (!new File(directory, "ready").exists()) write(new File(directory, "ready"), "1");
-        } else notify.accept(wake.getString("taskId"));
+        }
     }
 
     /** Show the user's binding label on the confirmation card/notification without interpreting event data. */
@@ -124,13 +126,13 @@ final class ProactiveEventJobs {
     }
 
     /** A snoozed proposal's time came: it asks the user again exactly like a new proposal. */
-    void resurfaced(JSONObject wake, long now) throws Exception {
+    boolean resurfaced(JSONObject wake, long now) throws Exception {
         File directory = directory(wake.getString("taskId"));
         File request = new File(directory, "request.json");
         JSONObject saved = request.isFile() ? new JSONObject(read(request)) : request(wake, now);
-        if (new File(directory, "ready").exists() || new File(directory, "done").exists()) return;
+        if (new File(directory, "ready").exists() || new File(directory, "done").exists()) return false;
         state(directory, saved, "needs_user", proposalMessage(wake));
-        notify.accept(wake.getString("taskId"));
+        return true;
     }
 
     /** The job's terminal marker, or null while it has not finished. */

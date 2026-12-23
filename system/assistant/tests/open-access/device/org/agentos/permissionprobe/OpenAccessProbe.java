@@ -139,7 +139,7 @@ public final class OpenAccessProbe extends Instrumentation {
                 }
                 for (String method : new String[]{"panels/list", "panels/get", "panels/navigation", "panels/open",
                         "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",
-                        "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read"}) {
+                        "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read", "reply/memory"}) {
                     JSONObject result = call(open, method, method.equals("panels/list") || method.equals("panels/navigation") ? "{}" : "{");
                     if ("PERMISSION_DENIED".equals(result.optString("code")) == trusted)
                         throw new AssertionError("Wrong card boundary: " + method + " " + result);

@@ -9,6 +9,7 @@ import {noteJevSetupOpened, useGenUiCard} from '../hooks/useGenUi';
 import {registry, ChatReplySurface} from './genuiRegistry';
 import {isTextReplySpec} from '../model/chatReplySurface';
 import {CardLanguage, CardMatter, openSafeUrl} from './genuiWidgets';
+import {MemoryCitations} from './MemoryCitations';
 import {MatterSourceStatus} from './MatterSourceStatus';
 import {assemblySpec} from '../model/genuiAssembly';
 import {FeedButton, FeedPressable, FeedStatus, FeedText} from '../feed/feedVisual';
@@ -99,6 +100,8 @@ function LiveCard({threadId, presentation, language, active = true, preload = fa
         ? <View><FeedText text={primary.readableText} variant="body-md"/><FeedStatus state="error" text={t('cardUnavailable')}/></View>
         : render(assemblySpec(templateSpec(card.request)))}>{render(renderSpec)}</CardBoundary>
       {(busy || presentationFailed) && <FeedStatus state={presentationFailed ? 'error' : 'pending'} text={t(primary?.lifecycle.phase === 'interrupted' ? 'cardReplyInterrupted' : presentationFailed ? 'cardPresentationFailed' : 'cardUpdating')}/>}
+      {surface !== 'panel' && active && !preload && primary?.lifecycle.phase === 'completed' &&
+        <MemoryCitations key={primary.id + '/' + primary.revision} reply={primary} language={language}/>}
       <MatterSourceStatus meta={card.meta} language={language}/>
       {card.syncError && <FeedStatus state="error" text={t(card.syncError === 'DRAFT_VALUE_REQUIRED' ? 'cardValueRequired'
         : card.syncError === 'DRAFT_REVIEW_REQUIRED' ? 'cardDraftReviewRequired'

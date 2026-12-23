@@ -18,6 +18,7 @@ mkdir -p "$task_out/classes"
  system/assistant/broker/org/agentos/lab/MagpieWorkerRelay.java \
  system/assistant/broker/org/agentos/lab/TaskExecution.java \
  system/assistant/broker/org/agentos/lab/ComposerInput.java \
+ system/assistant/broker/org/agentos/lab/GeneratedFiles.java \
  system/assistant/broker/org/agentos/lab/LiveTaskProgress.java \
  system/assistant/broker/org/agentos/lab/HarnessContext.java \
  system/assistant/broker/org/agentos/lab/ProactiveCron.java \

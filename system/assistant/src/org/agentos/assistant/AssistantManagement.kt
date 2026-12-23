@@ -91,7 +91,7 @@ internal object AssistantManagement {
 
         val result = when (operation) {
             "sessions/removals" -> {
-                NativeClient.exchange(params.put("op", "sessionRemovals"))
+                TaskNotifications.removals(context, params)
             }
             // The chat sidebar's own list and read mark (ThreadActivity), not a copy.
             "threads/list" -> AgentGatewayProtocol.clean(TaskRequests.control("thread/list", JSONObject()), 0) as JSONObject

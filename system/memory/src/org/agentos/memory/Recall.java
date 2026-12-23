@@ -40,8 +40,20 @@ final class Recall {
   if(embedder!=null||embedderUnlinkable)return embedder;
   embedder=load(()->{
    new File(c.getFilesDir(),"bge-small-zh-v1.5.onnx").delete();   // the model before 0.17
-   File model=copied(c,"embed/model.onnx","embed-model.onnx");
-   return new Embedder(table(c),model.getPath());
+   // ONNX Runtime accepts a direct buffer. Map the uncompressed asset exactly as
+   // we map the tokenizer, so an APK update never copies the model on a chat turn.
+   Bpe tokenizer=table(c);
+   try(android.content.res.AssetFileDescriptor fd=c.getAssets().openFd("embed/model.onnx")){
+    java.nio.ByteBuffer model=new FileInputStream(fd.getFileDescriptor()).getChannel()
+            .map(java.nio.channels.FileChannel.MapMode.READ_ONLY,fd.getStartOffset(),fd.getLength());
+    Embedder encoder=new Embedder(tokenizer,model);
+    for(String old:new String[]{"embed-model.onnx","embed-model.onnx.stamp"})new File(c.getFilesDir(),old).delete();
+    return encoder;
+   }catch(FileNotFoundException missing){
+    // Development APKs may deliberately omit the model and supply it separately.
+    if(!BuildFlags.DEBUG)throw missing;
+    return new Embedder(tokenizer,new File(c.getFilesDir(),"embed-model.onnx").getPath());
+   }
   });
   return embedder;
   }
@@ -61,7 +73,7 @@ final class Recall {
   }catch(IOException|RuntimeException unmapped){return Bpe.open(copied(c,"embed/tokenizer.bin","embed-tokenizer.bin"));}
  }
  /**
-  * An asset copied into app storage (ONNX Runtime needs the model as a real file). It is copied again
+  * An unmappable tokenizer asset copied into app storage. It is copied again
   * whenever the app was installed or updated since the last copy (the package's lastUpdateTime, kept beside the copy), so
   * an update that ships a same-size model or table replaces the stale one. Without the asset (a development build that
   * skips the model) the last copy is reused.
@@ -118,21 +130,26 @@ final class Recall {
  }
  static synchronized void invalidateNodes(){nodes=null;nodeVecs=null;nodeVers=null;}
  static synchronized void resetVectors(){vecLoaded=false;vecIds=new String[0];vecSeen=new long[0];vecs=new float[0][];vecTaku=new boolean[0];vecCount=0;vecSet.clear();}
- static synchronized void loadNodes(SQLiteDatabase d)throws Exception{
+ private static synchronized void loadNodes(SQLiteDatabase d)throws Exception{
   if(nodes!=null)return;Map<String,List<JSONObject>> n=new LinkedHashMap<>();Map<String,List<float[]>> nv=new HashMap<>();Map<String,List<NodeVer>> vers=new LinkedHashMap<>();
   try(Cursor c=d.rawQuery("SELECT nid,data,v FROM nodes ORDER BY CAST(SUBSTR(nid,2) AS INTEGER),ver",null)){while(c.moveToNext()){String nid=c.getString(0);JSONObject v=new JSONObject(c.getString(1));float[] vec=c.isNull(2)?null:Embedder.unpack(c.getBlob(2));
    n.computeIfAbsent(nid,k->new ArrayList<>()).add(v);nv.computeIfAbsent(nid,k->new ArrayList<>()).add(vec);vers.computeIfAbsent(nid,k->new ArrayList<>()).add(new NodeVer(nid,v,vec));}}
   nodes=n;nodeVecs=nv;nodeVers=vers;
  }
- /** Latest version of each node visible at time t (ms). */
- static synchronized List<Object[]> nodeView(long t){
-  List<Object[]> out=new ArrayList<>();if(nodes==null)return out;
-  for(Map.Entry<String,List<JSONObject>> e:nodes.entrySet()){JSONObject v=null;float[] vec=null;List<JSONObject> vs=e.getValue();List<float[]> fv=nodeVecs.get(e.getKey());for(int i=0;i<vs.size();i++)if(vs.get(i).optLong("t")<=t){v=vs.get(i);vec=fv.get(i);}if(v!=null)out.add(new Object[]{e.getKey(),v,vec});}
+ /**
+  * Get the database before taking the Recall lock. The index writer already holds
+  * MemoryStore when updating vectors. Acquiring the store here would invert that order.
+  * Loading and snapshotting under one lock also prevents invalidation between them.
+  */
+ static synchronized List<Object[]> nodeView(SQLiteDatabase db,long t)throws Exception{
+  loadNodes(db);
+  List<Object[]> out=new ArrayList<>();
+  for(Map.Entry<String,List<JSONObject>> e:nodes.entrySet()){JSONObject v=null;float[] vec=null;List<JSONObject> vs=e.getValue();List<float[]> fv=nodeVecs.get(e.getKey());for(int i=0;i<vs.size();i++)if(vs.get(i).optLong("t")<=t){v=vs.get(i);vec=fv.get(i);}if(v!=null && !v.optBoolean("hidden"))out.add(new Object[]{e.getKey(),v,vec});}
   return out;
  }
  static String ntext(JSONObject v){return v.optString("title")+"｜"+v.optString("summary")+"｜"+v.optString("when")+"｜"+v.optString("amount")+"｜"+join(v.optJSONArray("people")," ")+(v.optString("stake").isEmpty()?"":"｜"+v.optString("stake"));}
- static String nrender(JSONObject v){
-  JSONArray ev=v.optJSONArray("evidence");StringBuilder e=new StringBuilder();for(int i=0;ev!=null&&i<Math.min(3,ev.length());i++){if(i>0)e.append(' ');e.append(ev.optString(i));}
+ static String nrender(JSONObject v,JSONArray ev){
+  StringBuilder e=new StringBuilder();for(int i=0;ev!=null&&i<Math.min(3,ev.length());i++){if(i>0)e.append(' ');e.append(ev.optString(i));}
   return "["+v.optString("type")+"] "+v.optString("title")+"："+v.optString("summary")+"（"+(v.optString("when").isEmpty()?"—":v.optString("when"))+(v.optString("amount").isEmpty()?"":"，"+v.optString("amount"))+(v.optString("due").isEmpty()?"":", by "+v.optString("due")+" at the latest")+(v.optString("stake").isEmpty()?"":", stakes: "+v.optString("stake"))+"；"+v.optString("status")+"; evidence "+e+"）";
  }
  static String join(JSONArray a,String sep){StringBuilder b=new StringBuilder();for(int i=0;a!=null&&i<a.length();i++){if(i>0)b.append(sep);b.append(a.optString(i));}return b.toString();}
@@ -141,7 +158,7 @@ final class Recall {
  /** Latest version of each node visible at time t, in the node cache's order, as {@link NodeVer}. */
  static synchronized List<NodeVer> view(long t){
   List<NodeVer> out=new ArrayList<>();if(nodeVers==null)return out;
-  for(List<NodeVer> vs:nodeVers.values()){NodeVer v=null;for(NodeVer x:vs)if(x.t<=t)v=x;if(v!=null)out.add(v);}
+  for(List<NodeVer> vs:nodeVers.values()){NodeVer v=null;for(NodeVer x:vs)if(x.t<=t)v=x;if(v!=null && !v.v.optBoolean("hidden"))out.add(v);}
   return out;
  }
  /**
@@ -166,13 +183,16 @@ final class Recall {
  static final class Scope{
   static final Scope AUTO=new Scope(null,0,Long.MAX_VALUE);
   final Boolean taku;final long from,to;
-  Scope(Boolean taku,long from,long to){this.taku=taku;this.from=from;this.to=to;}
+  final String excludePage;
+  final boolean history;
+  Scope(Boolean taku,long from,long to){this(taku,from,to,null,false);}
+  Scope(Boolean taku,long from,long to,String excludePage,boolean history){this.history=history;this.taku=taku;this.from=from;this.to=to;this.excludePage=excludePage;}
   boolean bounded(){return from>0||to<Long.MAX_VALUE;}
  }
  private record VectorHits(float[] query, List<String> evidence, long encodingNs, long rankingNs) {}
 
  private static VectorHits rankEvidence(MemoryStore store, SQLiteDatabase db, String query,
-                                        long from, long until, int size) throws Exception {
+                                        long from, long until, int size, MemoryValidity policy, boolean history) throws Exception {
     long start = System.nanoTime();
     float[] vector = queryVector(store.context, query);
     long encoded = System.nanoTime();
@@ -180,7 +200,7 @@ final class Recall {
     if (vector != null) {
         synchronized (Recall.class) {
             loadVectors(db);
-            hits = topK(vector, from, until, false, size);
+            hits = topK(vector, from, until, false, size, policy, history);
         }
     }
     return new VectorHits(vector, hits, encoded - start, System.nanoTime() - encoded);
@@ -188,13 +208,13 @@ final class Recall {
 
  /** Only this lane reads assistant rows. An explicit scope overrides inference in either direction. */
  private static void addReplies(List<List<String>> lists, SQLiteDatabase db, List<String> terms,
-                                float[] vector, long from, long until, int size) {
+                                float[] vector, long from, long until, int size, MemoryValidity policy, boolean history) {
     List<String> subject = new ArrayList<>();
     for (String term : terms) if (!SearchTerms.askWord(term)) subject.add(term);
     if (!subject.isEmpty()) lists.add(takuReplies(db, subject, from, until, size));
     if (vector != null) {
         synchronized (Recall.class) {
-            lists.add(topK(vector, from, until, true, size));
+            lists.add(topK(vector, from, until, true, size, policy, history));
         }
     }
  }
@@ -205,14 +225,15 @@ final class Recall {
     SQLiteDatabase db = store.getReadableDatabase();
     long now = store.now(), from = scope.from, until = Math.min(now, scope.to);
     int size = Math.max(LIST, k);
-    var vectors = QUERY.submit(() -> rankEvidence(store, db, query, from, until, size));
+    MemoryValidity policy = store.validity(now);
+    var vectors = QUERY.submit(() -> rankEvidence(store, db, query, from, until, size, policy, scope.history));
 
     List<List<String>> lists = new ArrayList<>();
     List<String> terms = SearchTerms.forQuery(query);
     StringBuilder where = new StringBuilder("first_seen<=? AND first_seen>=?");
     List<String> args = new ArrayList<>(List.of(Long.toString(until), Long.toString(from)));
     for (String term : terms) keyword(where, args, term);
-    lists.add(keywordList(db, where, args, size));
+    lists.add(keywordList(db, where, args, size, policy, scope.history));
     long mark = lap(times, 0, start);
 
     // A date window bounds observation time. Node versions carry organization time instead.
@@ -221,6 +242,7 @@ final class Recall {
         synchronized (Recall.class) {
             loadNodes(db);
             nodes = view(now);
+            if (!scope.history) nodes.removeIf(n -> !MemoryValidity.active(n.v));
         }
     }
     Map<String, NodeVer> byId = new HashMap<>();
@@ -246,7 +268,7 @@ final class Recall {
     boolean replies = scope.taku != null ? scope.taku
             : store.intents.matches(MemoryIntents.Task.REPLY, query, hits.query());
     if (replies) {
-        addReplies(lists, db, terms, hits.query(), from, until, size);
+        addReplies(lists, db, terms, hits.query(), from, until, size, policy, scope.history);
         mark = lap(times, 0, mark);
     }
     if (!nodes.isEmpty()) {
@@ -259,6 +281,14 @@ final class Recall {
         for (int i = 0; i < list.size(); i++) score.merge(list.get(i), 1.0 / (60 + i), Double::sum);
     }
     if (!nodes.isEmpty()) hop(score, nodes, byId);
+    // Capture and the tool worker race. Exclude this turn, including steers, by
+    // its Broker identity. An identical question from an earlier turn is valid.
+    if (scope.excludePage != null) {
+        try (Cursor c = db.rawQuery("SELECT id FROM memories WHERE source=? AND page=?",
+                new String[]{ChatTurn.SOURCE, scope.excludePage})) {
+            while (c.moveToNext()) score.remove("e:" + c.getString(0));
+        }
+    }
     List<String> ranked = new ArrayList<>(score.keySet());
     ranked.sort((a, b) -> Double.compare(score.get(b), score.get(a)));
     mark = lap(times, 5, mark);
@@ -266,7 +296,8 @@ final class Recall {
     JSONArray result = new JSONArray();
     for (String item : ranked.subList(0, Math.min(k, ranked.size()))) {
         String id = item.substring(2);
-        result.put(item.startsWith("e:") ? store.evidenceItem(id) : store.nodeItem(id, byId.get(id).v));
+        result.put(item.startsWith("e:") ? store.evidenceItem(id).put("validity",policy.state(id))
+                : store.nodeItem(id, byId.get(id).v, scope.history));
     }
     lap(times, 6, mark);
     if (times != null) times[7] = System.nanoTime() - start;
@@ -282,13 +313,15 @@ final class Recall {
   for(String t:terms){if(conds.length()>0)conds.append(" AND ");conds.append(cond(t,ca));}
   List<String> args=new ArrayList<>();args.add(""+until);args.add(""+from);args.addAll(ca);args.add(ChatTurn.SOURCE);args.addAll(ca);
   List<String> out=new ArrayList<>();
-  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE speaker='assistant' AND first_seen<=? AND first_seen>=? AND (("+conds+") OR page IN (SELECT replace(page,':user',':assistant') FROM memories WHERE speaker='user' AND source=? AND "+conds+")) ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
+  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE speaker='assistant' AND id NOT IN (SELECT id FROM recall_exclusions) AND first_seen<=? AND first_seen>=? AND (("+conds+") OR page IN (SELECT replace(page,':user',':assistant') FROM memories WHERE speaker='user' AND source=? AND "+conds+")) ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
   return out;
  }
  /** Evidence ids matching the filter, newest first, leaving out Taku's replies (takuReplies reads those). */
- static List<String> keywordList(SQLiteDatabase d,CharSequence where,List<String> args,int size){
+ static List<String> keywordList(SQLiteDatabase d,CharSequence where,List<String> args,int size,MemoryValidity policy,boolean history){
   List<String> out=new ArrayList<>();
-  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE "+where+" AND speaker<>'assistant' ORDER BY first_seen DESC,id DESC LIMIT "+size,args.toArray(new String[0]))){while(c.moveToNext())out.add("e:"+c.getString(0));}
+  try(Cursor c=d.rawQuery("SELECT id FROM memories WHERE "+where+" AND speaker<>'assistant' ORDER BY first_seen DESC,id DESC",args.toArray(new String[0]))){
+   while(out.size()<size && c.moveToNext())if(policy.allows(c.getString(0),history))out.add("e:"+c.getString(0));
+  }
   return out;
  }
  /**
@@ -339,16 +372,16 @@ final class Recall {
   best[p]=i;bs[p]=sc;return Math.min(n+1,best.length);
  }
  /** The size rows closest to the query vector among those first seen in [from, until]: Taku's replies only, or the rest. */
- static List<String> topK(float[] qv,long from,long until,boolean taku,int size){
+ static List<String> topK(float[] qv,long from,long until,boolean taku,int size,MemoryValidity policy,boolean history){
   int[] best=new int[size];float[] bs=new float[size];int n=0;
-  for(int i=0;i<vecCount;i++)if(vecSeen[i]<=until&&vecSeen[i]>=from&&vecTaku[i]==taku)n=offer(best,bs,n,i,Embedder.dot(vecs[i],qv));
+  for(int i=0;i<vecCount;i++)if(vecSeen[i]<=until&&vecSeen[i]>=from&&vecTaku[i]==taku&&policy.allows(vecIds[i],history))n=offer(best,bs,n,i,Embedder.dot(vecs[i],qv));
   List<String> out=new ArrayList<>();for(int i=0;i<n;i++)out.add("e:"+vecIds[best[i]]);return out;
  }
 
  /** Upcoming items: active nodes due in the next days, plus related ones (links, or same person's wishes, tasks, items). */
  static JSONArray agenda(MemoryStore s,int days,int k)throws Exception{
-  SQLiteDatabase d=s.getReadableDatabase();long now=s.now();synchronized(Recall.class){loadNodes(d);}
-  List<Object[]> nv=nodeView(now);java.time.LocalDate base=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+  SQLiteDatabase d=s.getReadableDatabase();long now=s.now();
+  List<Object[]> nv=nodeView(d,now);java.time.LocalDate base=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
   Set<String> win=new HashSet<>();for(int i=0;i<=days;i++){java.time.LocalDate x=base.plusDays(i);win.add(x.getMonthValue()+"-"+x.getDayOfMonth());}
   List<Object[]> due=new ArrayList<>();
   for(Object[] n:nv){JSONObject v=(JSONObject)n[1];java.util.regex.Matcher m=java.util.regex.Pattern.compile("^(\\d{1,2})-(\\d{1,2})").matcher(v.optString("when"));if(v.optString("status").equals("active")&&m.find()&&win.contains(Integer.parseInt(m.group(1))+"-"+Integer.parseInt(m.group(2))))due.add(n);}
@@ -418,12 +451,21 @@ final class Recall {
  static float[] cardVec(Embedder e,String text)throws Exception{return vector(e,text);}
  static void clearProfileCache(){synchronized(textVecs){textVecs.clear();}}
  static String profileFor(MemoryStore s,JSONObject p,String text,long builtAt,long now)throws Exception{
-  JSONArray me=p.optJSONArray("me"),ps=p.optJSONArray("people");if(me==null)me=new JSONArray();if(ps==null)ps=new JSONArray();
   Embedder e=embedder(s.context);float[] qv=null;if(e!=null&&!text.isEmpty())try{qv=vector(e,text);}catch(Exception ignored){}
+  return renderProfile(s,p,text,builtAt,now,e,qv,false);
+ }
+
+ // Per-turn habits have already been selected and budgeted by ImmediateRecall.
+ static String turnProfile(MemoryStore s,JSONObject p,String text,long builtAt,long now,float[] qv)throws Exception{
+  return renderProfile(s,p,text,builtAt,now,qv==null?null:embedder(s.context),qv,true);
+ }
+
+ private static String renderProfile(MemoryStore s,JSONObject p,String text,long builtAt,long now,Embedder e,float[] qv,boolean turn)throws Exception{
+  JSONArray me=p.optJSONArray("me"),ps=p.optJSONArray("people");if(me==null)me=new JSONArray();if(ps==null)ps=new JSONArray();
   java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
-  StringBuilder out=new StringBuilder("About you: ");List<Object[]> scored=new ArrayList<>();
-  for(int i=0;i<me.length();i++){JSONObject x=me.getJSONObject(i);out.append("\n· ").append(x.optString("item"));float sc=-1;if(qv!=null)sc=Embedder.dot(cardVec(e,x.optString("applies")+"："+x.optString("item")),qv);scored.add(new Object[]{"me",x,sc});}
-  out.append("\nImportant people: ");List<JSONObject> matched=new ArrayList<>(),near=new ArrayList<>();Set<String> names=new LinkedHashSet<>(),all=new HashSet<>();
+  StringBuilder out=new StringBuilder(me.length()>0?"About you: ":"");List<Object[]> scored=new ArrayList<>();
+  for(int i=0;i<me.length();i++){JSONObject x=me.getJSONObject(i);out.append("\n· ").append(x.optString("item"));if(turn)continue;float sc=-1;if(qv!=null)sc=Embedder.dot(cardVec(e,x.optString("applies")+"："+x.optString("item")),qv);scored.add(new Object[]{"me",x,sc});}
+  if(ps.length()>0)out.append("\nImportant people: ");List<JSONObject> matched=new ArrayList<>(),near=new ArrayList<>();Set<String> names=new LinkedHashSet<>(),all=new HashSet<>();
   for(int i=0;i<ps.length();i++){JSONObject x=ps.getJSONObject(i);all.add(x.optString("name"));for(String a:strings(x.optJSONArray("aliases")))all.add(a);
    if("核心".equals(x.optString("closeness")))out.append("\n· ").append(x.optString("name")).append("（").append(x.optString("relation")).append("）");
    boolean hit=!x.optString("name").isEmpty()&&text.contains(x.optString("name"));for(String a:strings(x.optJSONArray("aliases")))if(a.length()>=2&&text.contains(a))hit=true;
@@ -453,8 +495,12 @@ final class Recall {
   Set<String> namedSet=new HashSet<>();for(JSONObject x:matched){namedSet.add(x.optString("name"));for(String a:strings(x.optJSONArray("aliases")))if(a.length()>=2)namedSet.add(a);}
   List<Object[]> cand=new ArrayList<>();
   String user=s.userName().isEmpty()?"user":s.userName();
-  try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,title,head,body,first_seen,speaker FROM memories WHERE first_seen>? AND first_seen<=? AND speaker<>'assistant' ORDER BY first_seen DESC LIMIT 400",new String[]{""+builtAt,""+now})){
-   while(c.moveToNext()){String title=c.getString(1),head=c.getString(2);String[] lines=c.getString(3).split("\n");boolean dm=names.contains(head),mine=c.getString(5).equals("user");
+  String speakers=turn?"speaker NOT IN ('assistant','user')":"speaker<>'assistant'";
+  MemoryValidity validity=s.validity(now);
+  try(Cursor c=s.getReadableDatabase().rawQuery("SELECT rowid,title,head,body,first_seen,speaker,id FROM memories WHERE first_seen>? AND first_seen<=? AND "+speakers+" ORDER BY first_seen DESC LIMIT 400",new String[]{""+builtAt,""+now})){
+   while(c.moveToNext()){
+    if(!validity.allows(c.getString(6),false))continue;
+    String title=c.getString(1),head=c.getString(2);String[] lines=c.getString(3).split("\n");boolean dm=names.contains(head),mine=c.getString(5).equals("user");
     for(int i=0;i<lines.length;i++){String l=lines[i].trim();if(l.length()<6||l.matches("[\\d/: ]+"))continue;
      String spk=mine?user:i>0&&all.contains(lines[i-1].trim())?lines[i-1].trim():(dm?head:"");   // A Taku chat message is the user's own words, not Taku's.
      int ov=0;for(String g:grams)if(l.contains(g))ov++;String flat=l.replace(" ","");for(String n:nums)if(flat.contains(n))ov++;
@@ -481,10 +527,9 @@ final class Recall {
   * ("13 号起可领取") stay while still open, for a week. The user's own appointments stay; other people's conditions do not.
   */
  static List<String> dueSoon(MemoryStore s,long now,int days,int k)throws Exception{
-  synchronized(Recall.class){loadNodes(s.getReadableDatabase());}
   java.time.ZonedDateTime at=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault());java.time.LocalDate today=at.toLocalDate();
   String user=s.userName();List<Object[]> hit=new ArrayList<>();boolean fields=s.agendaFields();Map<String,JSONObject> view=new HashMap<>();
-  for(Object[] n:nodeView(now)){JSONObject v=(JSONObject)n[1];view.put((String)n[0],v);
+  for(Object[] n:nodeView(s.getReadableDatabase(),now)){JSONObject v=(JSONObject)n[1];view.put((String)n[0],v);
    if(!v.optString("status").equals("active")||!Set.of("event","task","item").contains(v.optString("type")))continue;
    String text=v.optString("title")+"："+v.optString("summary");
    // If the latest action date due precedes the event date, schedule by due: an inspection on the 4th may need rescheduling before the 3rd.
@@ -533,10 +578,15 @@ final class Recall {
   * node's latest version at `since` with its latest at `now`; new nodes are left to newlyAdded and the agenda.
   */
  static List<String> changes(MemoryStore s,long since,long now,int k)throws Exception{
-  synchronized(Recall.class){loadNodes(s.getReadableDatabase());}
-  Map<String,JSONObject> before=new HashMap<>();for(Object[] n:nodeView(since))before.put((String)n[0],(JSONObject)n[1]);
+  SQLiteDatabase db=s.getReadableDatabase();
+  List<Object[]> earlier,current;
+  synchronized(Recall.class){
+   earlier=nodeView(db,since);
+   current=nodeView(db,now);
+  }
+  Map<String,JSONObject> before=new HashMap<>();for(Object[] n:earlier)before.put((String)n[0],(JSONObject)n[1]);
   String user=s.userName();List<String> out=new ArrayList<>();java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
-  for(Object[] n:nodeView(now)){JSONObject v=(JSONObject)n[1],b=before.get((String)n[0]);if(b==null||out.size()>=k)continue;
+  for(Object[] n:current){JSONObject v=(JSONObject)n[1],b=before.get((String)n[0]);if(b==null||out.size()>=k)continue;
    if(!Set.of("event","task","item").contains(v.optString("type")))continue;
    String text=v.optString("title")+"："+v.optString("summary");if(Privacy.instruction(text)||Privacy.agendaSensitive(text,user,strings(v.optJSONArray("people"))))continue;
    String st=v.optString("status"),was=b.optString("status"),what=null;
@@ -601,11 +651,19 @@ final class Recall {
   * (or have no date yet): the evening is when the user should hear about a new commitment, not the night before it is due.
   */
  static List<String> newlyAdded(MemoryStore s,long now,int days,int k)throws Exception{
-  synchronized(Recall.class){loadNodes(s.getReadableDatabase());}
+  SQLiteDatabase db=s.getReadableDatabase();
+  List<Object[]> current;
   java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate();
   String user=s.userName();List<Object[]> out=new ArrayList<>();Map<String,Long> first=new HashMap<>();
-  synchronized(Recall.class){for(Map.Entry<String,List<JSONObject>> e:nodes.entrySet()){long f=Long.MAX_VALUE;for(JSONObject x:e.getValue())f=Math.min(f,x.optLong("t"));first.put(e.getKey(),f);}}
-  for(Object[] n:nodeView(now)){JSONObject v=(JSONObject)n[1];Long f=first.get((String)n[0]);
+  synchronized(Recall.class){
+   current=nodeView(db,now);
+   for(Map.Entry<String,List<JSONObject>> e:nodes.entrySet()){
+    long f=Long.MAX_VALUE;
+    for(JSONObject x:e.getValue())f=Math.min(f,x.optLong("t"));
+    first.put(e.getKey(),f);
+   }
+  }
+  for(Object[] n:current){JSONObject v=(JSONObject)n[1];Long f=first.get((String)n[0]);
    if(f==null||now-f>86400000L||!v.optString("status").equals("active")||!Set.of("task","item").contains(v.optString("type")))continue;
    java.util.regex.Matcher m=WHEN.matcher(v.optString("when").trim());String label="Date not set yet";
    if(m.find()){java.time.LocalDate d;try{d=near(Integer.parseInt(m.group(1)),Integer.parseInt(m.group(2)),today);}catch(RuntimeException bad){continue;}

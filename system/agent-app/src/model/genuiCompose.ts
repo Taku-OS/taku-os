@@ -85,7 +85,7 @@ export function parseMainReply(raw: unknown, threadId: string, turnId?: string):
     || !Number.isSafeInteger(raw.revision) || Number(raw.revision) < 1
     || typeof raw.readableText !== 'string' || raw.readableText.length > 262144) return null;
   const provenance = raw.provenance, lifecycle = raw.lifecycle;
-  if (!object(provenance) || Object.keys(provenance).some(key => !['kind', 'threadId', 'turnId', 'anchorOrdinal', 'anchorHash', 'sourceItemIds', 'contractHash'].includes(key))
+  if (!object(provenance) || Object.keys(provenance).some(key => !['kind', 'threadId', 'turnId', 'anchorOrdinal', 'anchorHash', 'sourceItemIds', 'memoryCitations', 'contractHash'].includes(key))
     || provenance.kind !== 'primary-assistant-reply' || provenance.threadId !== threadId
     || typeof provenance.turnId !== 'string' || !provenance.turnId || turnId !== undefined && provenance.turnId !== turnId
     || !Number.isSafeInteger(provenance.anchorOrdinal) || Number(provenance.anchorOrdinal) < 0
@@ -96,6 +96,11 @@ export function parseMainReply(raw: unknown, threadId: string, turnId?: string):
     || !object(lifecycle) || Object.keys(lifecycle).some(key => !['phase', 'code'].includes(key))
     || !['streaming', 'sealed', 'completed', 'failed', 'interrupted'].includes(String(lifecycle.phase))
     || lifecycle.code !== undefined && (typeof lifecycle.code !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(lifecycle.code))) return null;
+  const refs = provenance.memoryCitations;
+  if (refs !== undefined && (lifecycle.phase !== 'completed' || !Array.isArray(refs) || !refs.length || refs.length > 2
+    || refs.some(ref => !object(ref) || Object.keys(ref).some(k => k !== 'id' && k !== 'revision')
+      || typeof ref.id !== 'string' || !ref.id || !Number.isSafeInteger(ref.revision) || Number(ref.revision) < 1)
+    || new Set(refs.map(ref => ref.id)).size !== refs.length)) return null;
   if (raw.card === null) return ['sealed', 'completed'].includes(String(lifecycle.phase)) ? null : raw as unknown as MainReply;
   if (!object(raw.card) || Object.keys(raw.card).some(key => !['request', 'view', 'assembly'].includes(key))) return null;
   const request = parseUiRequest(raw.card.request), assembly = parseCardAssembly(raw.card.assembly);

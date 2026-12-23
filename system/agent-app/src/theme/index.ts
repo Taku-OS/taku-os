@@ -1,24 +1,22 @@
 import type {TextStyle} from 'react-native';
-import design from '../../../assistant/design-system/tokens.json';
+import {colors as design, palette} from '../../../design-system/generated/tokens';
+import {getChatAppearance, themed} from '../chat/chatTheme';
 
-// Resolve the imported design-team handoff rather than inventing another palette.
-const tokens = design.tokens as Record<string, {value: string}>;
-const token = (name: string): string => {
-  const value = tokens[name]?.value;
-  if (!value) throw new Error(`Missing Taku token: ${name}`);
-  const alias = /^var\(--tk-(.+)\)$/.exec(value);
-  return alias ? token(alias[1]) : value;
-};
+// App roles read from the shared design system (system/design-system), light appearance. Each
+// role keeps the value it had under the previous handoff; dark appearance and the move to the
+// library's components follow screen by screen.
+const light = design.light;
 export const colors = {
-  page: token('semantic-surface-page'), surface: token('semantic-surface-card'), ink: token('semantic-text-primary'),
-  secondary: token('semantic-text-secondary'), muted: token('semantic-text-disabled'), border: token('semantic-border'),
-  subtle: token('content-50'), control: token('semantic-surface-control'), sage: token('color-sage'),
-  peach: token('color-peach'), lavender: token('color-lavender'), mist: token('color-mist'), rose: token('color-rose'), sand: token('color-sand'),
-  brand: token('color-brand'), error: token('semantic-status-error'), errorSurface: token('semantic-status-error-surface'),
-  success: token('semantic-status-success-strong'), white: token('color-surface'),
-  // Status dots (status.md) and the off track of the DS switch drawing (controls/switch-off.svg).
-  attention: token('semantic-status-attention'), successDot: token('semantic-status-success'), switchOff: token('content-300'),
-  overlay: token('color-overlay'),
+  page: light.backgrounds.secondary, surface: light.backgrounds.primary, ink: light.labels.solid,
+  secondary: light.labels.tertiary, muted: light.labels.quaternary, border: light.separators.default,
+  subtle: light.fills.tagBackground, control: light.fills.controlBackground,
+  brand: light.accents.brand, white: palette.neutral['0'],
+  attention: light.status.low, successDot: light.status.positive, overlay: light.overlays.scrimSubtle,
+  // The Lift accents, error tints and strong success have no design-system role: app style variables.
+  sage: '#C4DFCB', peach: '#F3CEB9', lavender: '#D8D5F1', mist: '#C5DCEF', rose: '#F0C9CF', sand: '#ECE5CF',
+  error: '#CC2A4A', errorSurface: 'rgba(204,42,74,.08)', success: '#36A246',
+  // The previous switch drawing's off track; the library's Toggle uses separators.default.
+  switchOff: palette.black.a16,
 };
 export const layout = {gutter: 16, gap: 12, touch: 48, glyph: 20, radius: 16, buttonRadius: 6};
 export type TypeRole = 'heading' | 'context' | 'body' | 'label' | 'meta' | 'caption';
@@ -37,3 +35,27 @@ export function typography(role: TypeRole = 'body', chinese = false): TextStyle 
   }
 }
 export const containsChinese = (text: string): boolean => /[\u3400-\u9fff]/.test(text);
+
+/**
+ * [colors]' roles in the app's appearance (Settings › Appearance › Theme, the chat's), for screens
+ * opened from Settings that keep their own layout: the same names, design-system values in light
+ * and dark. Read it at render time or through `themed(...)` style sheets.
+ */
+export const appColors: Record<keyof typeof colors, string> = themed<Record<keyof typeof colors, string>>(() => {
+  if (getChatAppearance() === 'light') return colors;
+  const dark = design.dark;
+  return {
+    ...colors,
+    page: dark.backgrounds.primary, surface: dark.backgrounds.secondary, ink: dark.labels.solid,
+    secondary: dark.labels.tertiary, muted: dark.labels.quaternary, border: dark.separators.default,
+    subtle: dark.fills.tagBackground, control: dark.fills.controlBackground, overlay: dark.overlays.scrim,
+    sage: 'rgba(196,223,203,.24)', peach: 'rgba(243,206,185,.24)', lavender: 'rgba(216,213,241,.24)', mist: 'rgba(197,220,239,.2)',
+    rose: 'rgba(240,201,207,.24)', sand: 'rgba(236,229,207,.2)', error: dark.accents.red, errorSurface: 'rgba(241,78,66,.14)',
+    switchOff: palette.white.a16,
+  };
+});
+
+/** [typography] with the text color of [appColors]. */
+export function appTypography(role: TypeRole = 'body', chinese = false): TextStyle {
+  return {...typography(role, chinese), color: appColors.ink};
+}

@@ -30,7 +30,11 @@ appearance's tint, Dark σ 12 dp under 88 % black (on trial; the design says 92 
 (Backdrop Blur/3xl) under Surface/400. Where Android reports cross-window blur off
 (`WindowManager.isCrossWindowBlurEnabled()`: no SurfaceFlinger blur support, Settings →
 Developer options → "Allow window-level blurs" off, Battery Saver, or tunnelled video) the window
-is an opaque #121212 / #E3E3E3 instead, and switches back by itself when blur returns. Android 17
+is an opaque #121212 / #E3E3E3 instead, and switches back by itself when blur returns. The window
+uses Android's blur-behind layer outside the chat task. Capturing the task alone then preserves
+the tint's alpha, so Quickstep can composite the saved thumbnail over the appearance's opaque
+task background (#121212 / #E3E3E3). The blur on the live card comes from the matching
+Quickstep patch in `image/recents/`. Install both components together when testing #308. Android 17
 renders this radius smoothly; Android 16's Kawase blur shows a grid at it. The conversation blurs and fades progressively where it
 scrolls under the title row and the composer (`EdgeBlurView`, Android 13+).
 Dark chat uses only the native window tint for backdrop shading. The extra top and
@@ -85,7 +89,8 @@ its first entry). Back still leaves the chat as before. The title is the Task's 
 it), the capsule row is hidden and the composer reads "Reply in this task...". The statuses come from `readSession {statusOnly:true}` of each followed thread,
 one read at a time and only while TAKU is on screen; nothing is inferred from message text. An
 empty TAKU conversation greets the user with quick starts that put an opening line in the composer
-and send nothing. When a request fails in TAKU's own conversation (or that conversation can no
+and send nothing. The card's close (×) removes it for good (`composer/dismissTask`), and a later
+turn that ends, completed, stopped or failed, replaces it. When a request fails in TAKU's own conversation (or that conversation can no
 longer be read), the failure card offers "Continue in a new TAKU conversation": the conversation it
 leaves stays in Tasks, the unsent request comes along as a draft, and TAKU's next first message
 creates and claims its new thread. Nothing is removed, so TAKU is never stuck on a thread the
@@ -115,7 +120,7 @@ Back from Taku Home returns to the chat. The chat and Taku Home lists blur and
 fade under the status bar and title row and along the bottom edge. Collapse (top right) hands the thread to the
 home Dynamic Island (`assistant/resume`). Leaving the chat by Home, Back or Recents while a turn
 runs hands it over silently instead (`assistant/handoff`): nothing shows while it works, and the
-island card opens with the reply, question or error once the turn has one. It opens from the island's expand button, a double tap
+island card opens with the reply, question or error once the turn has one (a figurine reply leaves the island to the Assistant's ready reminder, and gets the card only if none is posted within 10 s). It opens from the island's expand button, a double tap
 on the gesture handle or the Taku icon, and swiping up on the handle leaves it like any app.
 Long-pressing a finished reply opens the 0-3 style menu (dimmed, lightly blurred list, the
 reply lifted on a card, Copy and Select pills); replies carry no copy button. An image the user sent stays in its message as a thumbnail that opens full screen, read back from
@@ -139,7 +144,8 @@ off in Taku AI, a toast says so and nothing records.
 Settings → **Proactivity** ([route](src/app/proactive-events.tsx), `taku-agent://proactive-events`, optional
 `?source=<source>`) is the user's page over the task service's
 [proactive event bus](../../docs/proactive-event-bus.md): what can wake Taku without a message, and
-what is waiting for the user's word. The app keeps none of these settings. It reads and writes the
+what is waiting for the user's word. It is laid out as a Settings page (the same frame, Back and
+design-system rows), and each source opens a page of its own. The app keeps none of these settings. It reads and writes the
 bus through the gateway's `events {operation, args}` action, the same `proactiveEvents` control an
 Agent reaches as `events/<operation>`; the mapping of each control is in
 [the bus document](../../docs/proactive-event-bus.md#user-surface-in-taku-agent).
@@ -247,11 +253,12 @@ Screenshot input must remain an original image; this frontend does not convert i
 to text or discard it during a handoff.
 
 The source of truth for the appearance is the imported
-[mobile design system](../assistant/design-system/README.md) and
+[shared design system](../design-system/README.md) and
 [interaction contract](../assistant/design-system/interaction-contract.md).
-The current handoff defines light appearance. Interface copy follows the Android
-locale (English and Chinese). Font and icon licenses are retained under
-[`src/theme`](src/theme/README.md).
+The design system defines light and dark appearances; the app's screens still use
+the light roles through [`src/theme`](src/theme/README.md). Interface copy follows the
+Android locale (English and Chinese). Font and icon licenses are retained under
+[`system/design-system/licenses`](../design-system/licenses).
 
 ## Local component gallery
 
@@ -384,6 +391,7 @@ Use the installed CLI's `install --fix` to align the dependencies and commit bot
   ESLint's own minimatch 3 is not affected and is not overridden. Remove the
   overrides once upstream depends on the fixed majors.
 - **SVG selector parser.** `react-native-svg` keeps its SDK-aligned native version; only its `css-select` dependency's `css-what` is overridden to 8.1.0 for GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff. The host regressions cover the selector engine's CommonJS interop, SVG matching, escaped rule delimiters and deeply nested parse/stringify. Remove this scoped override once upstream requests a fixed version.
+- **Expo plist parser.** Only `simple-plist`'s `plist` dependency is overridden to 5.0.1 for [GHSA-rwwr-mcmf-whxp](https://github.com/advisories/GHSA-rwwr-mcmf-whxp). On the CI Node version, the CommonJS wrapper can load the updated parser and round-trip XML. Remove the override once upstream requests a fixed version.
 - **Navigation peers.** `react-native-reanimated`, `react-native-worklets` and
   `react-native-gesture-handler` are declared at the SDK-aligned versions,
   because `expo-router`'s drawer requires them as peers. Left undeclared, npm

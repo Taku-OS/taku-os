@@ -9,6 +9,7 @@ import android.os.SystemClock
 import com.android.systemui.dagger.qualifiers.Main
 import com.android.systemui.screenrecord.ScreenRecordUxController
 import com.android.systemui.settings.UserTracker
+import com.android.systemui.statusbar.chips.screenrecord.domain.interactor.ScreenRecordChipInteractor
 import com.android.systemui.statusbar.policy.CastController
 import com.android.systemui.statusbar.policy.CastDevice
 import java.util.concurrent.Executor
@@ -21,6 +22,7 @@ class IslandSystemSources @Inject constructor(
     private val context: Context,
     private val engine: IslandEngine,
     private val recording: ScreenRecordUxController,
+    private val recordingChip: ScreenRecordChipInteractor,
     private val casting: CastController,
     private val users: UserTracker,
     @Main private val handler: Handler,
@@ -50,7 +52,11 @@ class IslandSystemSources @Inject constructor(
             current += key
             publish(key, "Screen recording", "Recording your screen", "recording") {
                 check(recording.isRecording) { "source_ended" }
-                recording.stopRecording(StopReason.STOP_QS_TILE)
+                // Stop the way the status bar chip does. Android 17 records through its recording
+                // toolbar's service, which the controller's own stopRecording cannot reach: that
+                // only cleared SystemUI's recording flag, so the island dropped the entry while the
+                // recording went on (TAKU-587). The chip's path stops whichever recorder runs.
+                recordingChip.stopRecording()
             }
         }
         casting.castDevices.filter { it.isCasting }.forEach { device ->

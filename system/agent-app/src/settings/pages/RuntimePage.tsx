@@ -1,0 +1,221 @@
+import React, {useEffect, useState} from 'react';
+import {Linking} from 'react-native';
+import {ListGroup, ListRow, SkeletonRow, TextField} from '../../design-system';
+import {holdSecureScreen} from '../../native/agent';
+import * as Clipboard from 'expo-clipboard';
+import {ChatGptAccount} from '../AccountSettings';
+import {CodeTile, SignInStep, StepButton, StepLink, StepLinks, useCopy} from '../signIn';
+import {confirm, failureText, HIDDEN_KEY, Note, NotedGroup, Page, SecretDialog, SelectSheet, useOperation, useOverlay, useSettings} from '../kit';
+import {useGatewayRead} from '../hooks';
+import {CODEX, acceptsRuntimeQuote, modelName, planName, runtimeName, runtimeDownload, runtimeStatus, type AgentRuntime, type Connection, type RuntimeAccount, type RuntimeList} from '../model';
+
+/** Sign-in pages a runtime may open; anything else is shown as unavailable. */
+const signInHosts = ['claude.ai', 'console.anthropic.com', 'platform.claude.com', 'auth.openai.com', 'chatgpt.com',
+  'platform.deepseek.com', 'accounts.google.com'];
+
+/**
+ * One agent runtime's sign-in: Codex signs in with ChatGPT; Claude Code, DSH and other runtimes
+ * with their own subscription or an API key. Whether the runtime uses this or a Magpie model is
+ * chosen in Agent › Model.
+ */
+export function RuntimePage({params}: {params: Record<string, string>}) {
+  const id = params.id ?? CODEX;
+  const {t, refreshSystem} = useSettings();
+  const list = useGatewayRead<RuntimeList>('runtime/list', {}, {intervalMs: 1500,
+    follow: value => value.runtimes.some(runtime => runtime.id === id &&
+      (runtimeStatus(runtime, t).signingIn || runtimeDownload(runtime, value.active === id, t)?.poll === true))});
+  const runtime = list.value?.runtimes.find(item => item.id === id);
+  const name = runtimeName(runtime ?? {id});
+  if (id === CODEX) {
+    return <Page title={name}>
+      <ChatGptAccount onChanged={() => { refreshSystem(); void list.read(); }} />
+      <Note>{t('codexAccountNote')}</Note>
+    </Page>;
+  }
+  if (!runtime) return <Page title={name}>
+    <ListGroup>{list.failed || list.value
+      ? <ListRow type="action" label={t('retry')} note={t('unavailableTitle')} onPress={() => void list.read()} />
+      : <SkeletonRow note />}</ListGroup>
+  </Page>;
+  const active = list.value?.active === id;
+  return <Page title={name}>
+    {!runtime.installed || runtime.download ? <RuntimeFiles runtime={runtime} active={active} refresh={list.read} /> : null}
+    {runtime.installed && runtime.download?.state !== 'removing' ? <RuntimeAccountGroups runtime={runtime}
+      fromAgent={params.from === 'agent' && !active} onChanged={account => {
+        if (list.value) list.show({...list.value, runtimes: list.value.runtimes.map(item => item.id === id ? {...item, account} : item)});
+        void list.read();
+        refreshSystem();
+      }} /> : null}
+  </Page>;
+}
+
+function RuntimeFiles({runtime, active, refresh}: {runtime: AgentRuntime; active: boolean; refresh: () => Promise<void>}) {
+  const {call, refreshSystem, t} = useSettings();
+  const {busy, run} = useOperation();
+  const overlay = useOverlay();
+  const view = runtimeDownload(runtime, active, t);
+  const name = runtimeName(runtime);
+  const error = runtime.download?.error;
+  const change = (action: 'runtime/install' | 'runtime/install/cancel' | 'runtime/uninstall' | 'runtime/select') =>
+    void run(async () => {
+      try {
+        if (action === 'runtime/install') {
+          const current = await call<AgentRuntime>('runtime/read', {id: runtime.id});
+          if (!acceptsRuntimeQuote(runtime, current, t)) {
+            if (!current.installed) throw new Error('RUNTIME_COST_CHANGED');
+            return;
+          }
+        }
+        await call(action, {id: action === 'runtime/select' ? CODEX : runtime.id});
+      } finally {
+        await refresh();
+        refreshSystem();
+      }
+    });
+  if (!view || (runtime.download?.state === 'installed' && !runtime.installed)) {
+    return <NotedGroup note={t('rtNeedsImage', {name})}>
+      <ListRow type="info" label={name} value={t('rtUnavailableShort')} />
+      {active ? <ListRow type="action" label={t('rtCodex')} disabled={busy} onPress={() => change('runtime/select')} /> : null}
+    </NotedGroup>;
+  }
+  const retryStatus = runtime.download?.state === 'unavailable' && error === 'RUNTIME_UNAVAILABLE';
+  if (!view.summary && !view.remove && !view.install && !view.fallback && !error) return null;
+  return <>
+    {view.summary ? <Note>{view.summary}</Note> : null}
+    {error && runtime.download?.state !== 'unavailable' ? <Note>{failureText(error, t)}</Note> : null}
+    {view.fallback ? <Note>{t('rtFallback')}</Note> : null}
+    {retryStatus || view.pause || view.install || view.remove || view.fallback ? <ListGroup>
+      {retryStatus ? <ListRow type="action" label={t('retry')} onPress={() => void refresh()} /> : null}
+      {view.pause ? <ListRow type="action" label={t('rtPause')} disabled={busy}
+        onPress={() => change('runtime/install/cancel')} /> : null}
+      {view.install ? <ListRow type="action" label={view.install} disabled={busy} onPress={() => confirm(overlay, t, {
+        title: t('rtInstallTitle', {name}), message: view.cost, confirmLabel: view.install!,
+        onConfirm: () => change('runtime/install'),
+      })} /> : null}
+      {view.fallback ? <ListRow type="action" label={t('rtCodex')} disabled={busy} onPress={() => change('runtime/select')} /> : null}
+      {view.remove ? <ListRow type="destructive" label={t('rtRemove')} disabled={busy} onPress={() => confirm(overlay, t, {
+        title: t('rtRemoveTitle', {name}), message: t('rtKeep'), confirmLabel: t('rtRemove'), destructive: true,
+        onConfirm: () => change('runtime/uninstall'),
+      })} /> : null}
+    </ListGroup> : null}
+  </>;
+}
+
+function RuntimeAccountGroups({runtime, onChanged, fromAgent}: {
+  runtime: AgentRuntime; onChanged: (account: RuntimeAccount) => void; fromAgent: boolean;
+}) {
+  const {t, call, toast, back, refreshSystem} = useSettings();
+  const connection = useGatewayRead<Connection>('manageSystemAi', {operation: 'readConnection'});
+  const [chooseModel, setChooseModel] = useState(false);
+  const overlay = useOverlay();
+  const {busy, run} = useOperation();
+  const account = runtime.account ?? {};
+  const subscription = account.subscription ?? {};
+  const status = runtimeStatus(runtime, t);
+  const name = runtimeName(runtime);
+  const pending = subscription.phase === 'pending';
+  const code = pending ? subscription.code ?? '' : '';
+  const page = pending && subscription.url ? (() => {
+    const match = /^https:\/\/([^/?#@]+)(?:[/?#]|$)/.exec(subscription.url);
+    return match && signInHosts.includes(match[1].toLowerCase()) ? subscription.url : null;
+  })() : null;
+  useEffect(() => (status.signingIn ? holdSecureScreen() : undefined), [status.signingIn]);
+
+  const act = (action: 'runtime/account/login' | 'runtime/account/cancel' | 'runtime/account/clear', done?: string) => void run(async () => {
+    const next = await call<RuntimeAccount>(action, {id: runtime.id});
+    onChanged(next);
+    if (done) toast(done);
+    if (action === 'runtime/account/login' && next.subscription?.url && !next.subscription.code) {
+      const match = /^https:\/\/([^/?#@]+)(?:[/?#]|$)/.exec(next.subscription.url);
+      if (match && signInHosts.includes(match[1].toLowerCase())) void Linking.openURL(next.subscription.url).catch(() => undefined);
+    }
+  });
+  const openPage = () => {
+    if (!page) return;
+    // The code is on the clipboard when the page asks for it.
+    if (code) void Clipboard.setStringAsync(code).catch(() => undefined);
+    void Linking.openURL(page).catch(() => toast(t('openFailed'), 'error'));
+  };
+  const copy = useCopy();
+  const enterCode = () => overlay.present(<SecretDialog title={t('enterCodeTitle', {name})} placeholder={t('codePlaceholder')} revealed
+    confirmLabel={t('confirm')} onSubmit={async field => {
+      // The code goes from the native field to the gateway as the credential of runtime/account/auth.
+      onChanged(await field.submit<RuntimeAccount>('runtime/account/auth', {id: runtime.id}));
+    }} />);
+  const editKey = () => overlay.present(<ApiKeyDialog runtime={runtime} onSaved={onChanged} />);
+  const signOut = () => confirm(overlay, t, {
+    title: t('signOutRuntimeTitle', {name}), message: t('signOutRuntimeBody', {name}), confirmLabel: t('signOut'), destructive: true,
+    onConfirm: () => act('runtime/account/clear', t('signedOut')),
+  });
+
+  const models = connection.value?.models ?? [];
+  const supportsLogin = account.supportsSubscription || subscription.supported;
+  const label = account.subscriptionLabel || t('subscription');
+  const cancel = <StepLink label={t('cancel')} icon="chevronLeft" disabled={busy} onPress={() => act('runtime/account/cancel')} />;
+  return <>
+    {!supportsLogin && !status.connected ? <Note>{t(models.length ? 'rtKeyOrMagpie' : 'rtKeyOnly', {name})}</Note> : null}
+    {fromAgent && status.connected ? <ListGroup>
+      <ListRow type="action" label={t('rtUse', {name})} disabled={busy} onPress={() => void run(async () => {
+        await call('runtime/select', {id: runtime.id});
+        refreshSystem();
+        toast(t('updated'));
+        back();
+      })} />
+    </ListGroup> : null}
+    {supportsLogin ? subscription.connected ? <ListGroup title={label}>
+      <ListRow type="info" label={name} status={{tone: 'active',
+        label: subscription.plan ? t('runtimeSignedInPlan', {plan: planName(subscription.plan)}) : t('runtimeSignedIn')}} />
+    </ListGroup> : pending && code ? <SignInStep title={label} line={t('rtCodeLine')}>
+      <CodeTile code={code} label={t('signInCode')} copyLabel={t('copyCode')} onCopy={() => copy(code, t('codeCopied'))} />
+      <StepButton label={t('openPage')} icon="arrowTopRight" iconPosition="right" hierarchy="primary" disabled={busy || !page} onPress={openPage} />
+      <StepLinks left={cancel} right={page ? <StepLink label={t('copyLink')} disabled={busy} onPress={() => copy(page, t('linkCopied'))} /> : null} />
+    </SignInStep> : pending ? <SignInStep title={label} line={t('rtBrowserLine')}>
+      <StepButton label={t('enterCode')} hierarchy="primary" disabled={busy} onPress={enterCode} />
+      <StepLinks left={cancel} right={page ? <StepLink label={t('openPage')} icon="arrowTopRight" iconPosition="right" disabled={busy} onPress={openPage} /> : null} />
+    </SignInStep> : status.signingIn ? <SignInStep title={label} line={t('runtimeSigningIn')}>
+      <StepLinks left={cancel} />
+    </SignInStep> : <SignInStep title={label}
+      line={subscription.phase === 'reauth_required' ? t('rtReauth') : t('rtConnect', {name})}>
+      <StepButton label={t('signIn')} icon="arrowTopRight" iconPosition="right" hierarchy="primary" disabled={busy}
+        onPress={() => act('runtime/account/login')} />
+    </SignInStep> : null}
+    <ListGroup title={t('apiKey')}>
+      <ListRow label={t('apiKey')} value={account.keyMasked ? HIDDEN_KEY : t('apiKeyNotSet')} disabled={busy} onPress={editKey} />
+      {account.baseUrl ? <ListRow type="info" label={t('baseUrl').replace(/ \(.*\)|（.*）/, '')} value={account.baseUrl} /> : null}
+    </ListGroup>
+    {!status.connected && !status.signingIn && models.length ? <ListGroup>
+      <ListRow label="Magpie" note={t('magpieModelNote')} disabled={busy} onPress={() => setChooseModel(true)} />
+    </ListGroup> : null}
+    <SelectSheet visible={chooseModel} title="Magpie" onClose={() => setChooseModel(false)}
+      options={models.map(model => ({key: model.id, label: modelName(model.id, models, t), selected: false,
+        onSelect: () => void run(async () => {
+          const next = await call<RuntimeAccount>('runtime/account/save', {id: runtime.id, connectionMode: 'magpie',
+            authKind: 'none', magpieModel: model.id, baseUrl: account.baseUrl ?? ''});
+          onChanged(next);
+          toast(t('updated'));
+        }),
+      }))} />
+    {account.configured || subscription.connected || account.keyMasked ? <ListGroup>
+      <ListRow type="destructive" label={t('signOut')} disabled={busy} onPress={signOut} />
+    </ListGroup> : null}
+    {!fromAgent ? <Note>{t('runtimeChooseInAgent')}</Note> : null}
+  </>;
+}
+
+/** The API key and its optional base URL; the key goes from the native field to the gateway. */
+function ApiKeyDialog({runtime, onSaved}: {runtime: AgentRuntime; onSaved: (account: RuntimeAccount) => void}) {
+  const {t, toast} = useSettings();
+  const account = runtime.account ?? {};
+  const name = runtimeName(runtime);
+  const [baseUrl, setBaseUrl] = useState(account.baseUrl ?? '');
+  return <SecretDialog title={t('apiKeyTitle', {name})} message={t('keySwitchesDirect', {name})}
+    placeholder={t('keyFieldPlaceholder')} confirmLabel={t('save')}
+    footer={<TextField value={baseUrl} onChangeText={setBaseUrl} label={t('baseUrl')} placeholder={t('baseUrlPlaceholder')}
+      autoCapitalize="none" autoCorrect={false} keyboardType="url" />}
+    onSubmit={async field => {
+      const next = await field.submit<RuntimeAccount>('runtime/account/save',
+        {id: runtime.id, connectionMode: 'direct', authKind: 'api_key', magpieModel: '', baseUrl: baseUrl.trim()});
+      onSaved(next);
+      toast(t('keySaved'));
+    }} />;
+}

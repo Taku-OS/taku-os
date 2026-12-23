@@ -27,13 +27,19 @@ public final class InstallProvider extends ContentProvider {
     private static final class Job {
         final String id = UUID.randomUUID().toString();
         final int callerUid;
+        final String requestedPackage;
         final CompletableFuture<Boolean> approval = new CompletableFuture<>();
         volatile String state = "uploading";
         volatile String error = "";
+        /** For a failed job: APPROVAL_TIMEOUT, APPROVAL_FAILED or INSTALL_FAILED. */
+        volatile String code = "";
         volatile String packageName = "";
         final long created = SystemClock.elapsedRealtime();
         int received;
-        Job(int callerUid) { this.callerUid = callerUid; }
+        Job(int callerUid, String requestedPackage) {
+            this.callerUid = callerUid;
+            this.requestedPackage = requestedPackage;
+        }
     }
 
     @Override public boolean onCreate() {
@@ -66,10 +72,15 @@ public final class InstallProvider extends ContentProvider {
         }
         if ("begin".equals(method)) {
             if (latest != null && SystemClock.elapsedRealtime() - latest.created > 60000) expireUpload(latest);
-            ApkPolicy.require(latest == null || Set.of("installed", "failed", "cancelled").contains(latest.state), "Installer is busy");
+            // The code is the message: a caller tells a busy installer from a refused request by it.
+            if (latest != null && !Set.of("installed", "failed", "cancelled").contains(latest.state))
+                throw new IllegalStateException("INSTALLER_BUSY");
             String owner = extras == null ? "legacy" : extras.getString("owner", "legacy");
             ApkPolicy.require(owner != null && owner.matches("[a-zA-Z0-9_.:/-]{1,256}"), "Invalid install owner");
-            Job job = new Job(uid);
+            // A caller that names the package it means gets that package or nothing.
+            boolean named = extras != null && extras.containsKey("package");
+            String requested = ApkPolicy.requestedPackage(named, named ? extras.getString("package") : null);
+            Job job = new Job(uid, requested);
             try {
                 Files.createDirectories(staging().toPath(), PosixFilePermissions.asFileAttribute(
                         PosixFilePermissions.fromString("rwx------")));
@@ -93,6 +104,7 @@ public final class InstallProvider extends ContentProvider {
             Bundle result = new Bundle();
             result.putString("state", job.state);
             result.putString("error", job.error);
+            result.putString("code", job.code);
             result.putString("package", job.packageName);
             return result;
         }
@@ -104,7 +116,7 @@ public final class InstallProvider extends ContentProvider {
             try { Files.write(unsigned(job).toPath(), bytes, StandardOpenOption.APPEND); }
             catch (IOException failure) {
                 unsigned(job).delete();
-                job.state = "failed";
+                fail(job, ApprovalDecision.INSTALL_FAILED, "Cannot write APK");
                 retire(job);
                 throw new IllegalStateException("Cannot write APK", failure);
             }
@@ -122,12 +134,19 @@ public final class InstallProvider extends ContentProvider {
 
     private File unsigned(Job job) { return new File(staging(), job.id + ".unsigned.apk"); }
 
+    /** An upload left unfinished is the caller's failure, never the user declining. */
     private synchronized void expireUpload(Job job) {
         if (job.state.equals("uploading")) {
             unsigned(job).delete();
-            job.state = "cancelled";
+            fail(job, ApprovalDecision.INSTALL_FAILED, "Upload expired");
             retire(job);
         }
+    }
+
+    private static void fail(Job job, String code, String error) {
+        job.error = error;
+        job.code = code;
+        job.state = "failed";
     }
 
     private void retire(Job job) {
@@ -148,6 +167,7 @@ public final class InstallProvider extends ContentProvider {
             Context context = Objects.requireNonNull(getContext());
             ApkPolicy.checkUnsigned(raw);
             PackageInfo build = ApkPolicy.inspect(context, raw);
+            ApkPolicy.checkRequested(job.requestedPackage, build.packageName);
             DeviceIdentity identity = DeviceIdentity.load();
             PackageManager pm = context.getPackageManager();
             PackageInfo previous = ApkPolicy.checkInstalled(pm, build, identity.certificate());
@@ -166,7 +186,7 @@ public final class InstallProvider extends ContentProvider {
             SurfaceSpec card = InstallApproval.card(pm, job.id, info, digest, previous, owner, previousOwner);
             job.state = "waiting_for_user";
             main.post(() -> showApproval(job, card));
-            if (!job.approval.get(3, TimeUnit.MINUTES)) {
+            if (!ApprovalDecision.await(job.approval, 3, TimeUnit.MINUTES)) {
                 job.state = "cancelled";
                 return;
             }
@@ -190,8 +210,8 @@ public final class InstallProvider extends ContentProvider {
                     && digest.equals(digest(new File(installed.applicationInfo.sourceDir))), "Installed APK differs from the approved build");
             job.state = "installed";
         } catch (Exception failure) {
-            job.error = failure.getClass().getSimpleName() + ": " + Objects.toString(failure.getMessage(), "Installation failed");
-            job.state = "failed";
+            fail(job, ApprovalDecision.code(failure),
+                    failure.getClass().getSimpleName() + ": " + Objects.toString(failure.getMessage(), "Installation failed"));
         } finally {
             job.approval.complete(false);
             raw.delete();
@@ -220,9 +240,7 @@ public final class InstallProvider extends ContentProvider {
                 } catch (Exception unavailable) { job.approval.completeExceptionally(unavailable); }
             }
             @Override public void onEvent(String type, String id, long revision, String value) {
-                if (!job.id.equals(id)) return;
-                if ("action".equals(type) && revision == 1) job.approval.complete("install".equals(value));
-                else if (Set.of("dismissed", "expired", "error").contains(type)) job.approval.complete(false);
+                if (job.id.equals(id)) ApprovalDecision.settle(job.approval, type, revision, value);
             }
         }
         PackageManager pm = getContext().getPackageManager();

@@ -22,6 +22,7 @@ public final class AppPermissionPolicyTest {
                 "jev/status", "jev/connect", "jev/enable", "jev/futureOperation",
                 "account/login/start", "account/login/cancel", "account/login/futureOperation",
                 "taku_account/login_password", "taku_account_login_password", "taku_account/login_oauth_start",
+                "taku_account/send_email_code", "taku_account/login_email_code",
                 "taku_account/refresh", "taku_account/logout", "taku_account/futureMutation",
                 "capture/read", "capture/request", "capture/accept", "capture/dismiss",
                 "capture/openConversation", "capture/futureOperation",
@@ -31,8 +32,12 @@ public final class AppPermissionPolicyTest {
                 try { return store.check(app, scope).getBoolean("allowed"); }
                 catch (Exception failure) { throw new AssertionError(failure); }
             })), "control-only caller must receive PERMISSION_DENIED: " + method);
-            check(AgentOpenAccessPolicy.denial(method, scope -> true) == null,
-                    "explicit root/local-agent access remains available: " + method);
+            // A taku.root grant opens the method, except a credential method, which stays with trusted callers.
+            boolean credential = AgentOpenAccessPolicy.CREDENTIAL_METHODS.contains(method);
+            check((AgentOpenAccessPolicy.denial(method, scope -> true) == null) != credential,
+                    "explicit root access remains available, credentials excepted: " + method);
+            check(AgentOpenAccessPolicy.denial(method, true, scope -> true) == null,
+                    "the local agent keeps access: " + method);
         }
         for (String method : new String[]{"readSystemAi", "requests/list", "requests/read", "accounts/read",
                 "accounts/keys", "accounts/agyRead", "taku_account/status", "taku_account_status",
@@ -43,9 +48,10 @@ public final class AppPermissionPolicyTest {
         }
         for (String method : new String[]{"panels/list", "panels/get", "panels/navigation", "panels/open",
                 "panels/pin", "panels/unpin", "panels/rename", "panels/move", "panels/continue",
-                "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read",
+                "card-view/read", "card-view/apply", "matter/read", "matter/dispatch", "reply/read", "reply/memory",
                 "panels/future", "card-view/future", "matter/future", "workspaces/frame",
-                "interrupt", "cancelQueued", "readTaskDetail"}) {
+                "interrupt", "cancelQueued", "readTaskDetail", "nativeFigurineDelivery", "nativeFigurineReady",
+                "figurine/read", "figurine/view", "figurine/island"}) {
             String denied = method.equals("workspaces/frame") ? "WORKSPACE_PERMISSION_DENIED" : "PERMISSION_DENIED";
             check(denied.equals(AgentOpenAccessPolicy.denial(method, scope -> true)),
                     "all scope grants must not expose the owner's cards, screens or tasks: " + method);
@@ -57,7 +63,7 @@ public final class AppPermissionPolicyTest {
         // conversation's options (its permission mode among them), and the event bus acts as the user
         // (confirming a proposal starts its turn): no grant extends to them. Their reads stay on taku.control.
         for (String method : new String[]{"composer/submit", "composer/write", "composer/options/write",
-                "composer/restoreTask", "composer/restore", "composer/removeAttachment", "composer/attach",
+                "composer/restoreTask", "composer/dismissTask", "composer/restore", "composer/removeAttachment", "composer/attach",
                 "composer/plugin/add", "composer/plugin/remove", "composer/quote/set", "composer/quote/clear",
                 "composer/move", "composer/createThread", "composer/preserveDraft", "composer/handoff",
                 "composer/settle", "composer/release", "composer/import", "composer/futureMutation",

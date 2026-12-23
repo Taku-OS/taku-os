@@ -174,6 +174,9 @@ public final class MemoryActivity extends Activity {
         add(panel,ui.text(s(R.string.explicit_meta,source,time(item.getLong("updatedAt")),
                 item.getInt("revision")),12,MUTED),0,10);
         add(panel,ui.bold(item.getString("body"),17,INK),0,10);
+        JSONObject plan=item.optJSONObject("schedule");
+        if(plan!=null)add(panel,ui.text(s(R.string.plan_time,plan.getString("start").replace('T',' '),
+                plan.getString("end").replace('T',' '),plan.getString("zone")),13,MUTED),0,10);
         add(panel,ui.text(s(allowed?R.string.explicit_shared:R.string.explicit_private),13,
                 allowed?GREEN:MUTED),0,12);
         rule(panel);
@@ -226,6 +229,7 @@ public final class MemoryActivity extends Activity {
     CheckBox grant=new CheckBox(this);
     grant.setText(s(R.string.explicit_allow));
     if(create)add(content,grant,0,3);
+    else if(item.has("schedule"))add(content,ui.text(s(R.string.plan_edit_hint),13,MUTED),2,0);
     add(content,ui.text(s(create?R.string.explicit_allow_help:
             item.optBoolean("allowUse")?R.string.explicit_shared:R.string.explicit_private),13,MUTED),2,0);
     AlertDialog dialog=new AlertDialog.Builder(this)
@@ -325,6 +329,10 @@ public final class MemoryActivity extends Activity {
    LinearLayout shared=card(body);
    settingRow(shared,s(R.string.explicit_shared_settings),s(R.string.explicit_settings_help),()->{screen="explicit";render();});
   }
+  String invitationApp=store.invitations.source();
+  LinearLayout compare=card(body);
+  settingRow(compare,s(R.string.invitation_title),invitationApp.isEmpty()?s(R.string.invitation_off):
+          source(invitationApp)+" · "+s(notificationAccess()?R.string.invitation_active:R.string.notification_off),this::chooseInvitationSource);
   section(s(R.string.analysis_section));LinearLayout analyze=card(body);toggle(analyze,s(R.string.model_analysis),s(R.string.analysis_summary),"analysisEnabled",cfg.getBoolean("analysisEnabled"));add(analyze,ui.text(s(R.string.queue_counts,cfg.getInt("analysisQueued"),cfg.getInt("analysisInFlight")),12,cfg.getInt("analysisQueued")>0?ORANGE:MUTED),0,12);rule(analyze);settingRow(analyze,s(R.string.analysis_model),cfg.optBoolean("followsSystem")?s(R.string.follow_system_model,modelName(cfg.getString("model"))):modelName(cfg.getString("model")),this::models);rule(analyze);toggle(analyze,s(R.string.agent_access),s(R.string.agent_access_summary),"queryEnabled",cfg.getBoolean("queryEnabled"));rule(analyze);toggle(analyze,s(R.string.proactive),s(R.string.proactive_summary),"proactive",cfg.getBoolean("proactive"));
   settingRow(analyze,s(R.string.system_ai),s(R.string.system_ai_summary),this::systemAi);
   organizeSection(cfg);
@@ -382,7 +390,7 @@ public final class MemoryActivity extends Activity {
   int shown=0;
   for(String part:new String[]{"active","done"}){JSONArray a=b.optJSONArray(part);if(a==null||a.length()==0)continue;section(s(part.equals("active")?R.string.board_active:R.string.board_done));
    for(int i=0;i<a.length();i++){JSONObject x=a.getJSONObject(i);String nm=x.optString("name");shown++;LinearLayout c=card(body);
-    itemRow(c,nm,16,INK,null,s(R.string.board_remove),()->confirmDerived(s(R.string.board_remove_title,nm),s(R.string.board_remove_help),()->store.deleteBoardItem(part,nm)));
+    itemRow(c,nm,16,INK,null,s(R.string.board_remove),()->confirmDerived(s(R.string.board_remove_title,nm),s(R.string.board_remove_help),()->store.deleteBoardItem(part,nm,x.optString("state"))));
     add(c,ui.text(x.optString("state"),14,INK),2,8);add(c,ui.text(s(R.string.board_aliases,Recall.join(x.optJSONArray("aliases")," / "),x.optString("last")),12,MUTED),0,0);}
   }
   if(shown==0)empty(body,"document",s(R.string.board_empty),s(R.string.board_empty_help),null,null);
@@ -405,12 +413,31 @@ public final class MemoryActivity extends Activity {
  String modelName(String id){if(id.isEmpty())return s(R.string.not_selected);String s=id.substring(id.lastIndexOf('/')+1);return s.isEmpty()?id:s;}
  void retention(){new AlertDialog.Builder(this).setTitle(s(R.string.local_retention)).setItems(new String[]{s(R.string.retention_forever),s(R.string.one_day),s(R.string.seven_days),s(R.string.thirty_days)},(d,n)->{try{store.configure(new JSONObject().put("retentionDays",new int[]{0,1,7,30}[n]));render();}catch(Exception e){message(e.getMessage());}}).setNegativeButton(s(R.string.cancel),null).show();}
  void diagnostics()throws Exception{JSONObject cfg=store.status();section(s(R.string.analysis_queue));LinearLayout queue=card(body);queue.addView(ui.bold(cfg.getBoolean("analysisEnabled")?s(R.string.analysis_on):s(R.string.analysis_off),20,INK));add(queue,ui.text(s(R.string.queue_details,cfg.getInt("analysisQueued"),cfg.getInt("analysisInFlight"),cfg.getLong("analysisBatchAttempts"),cfg.getInt("lastBatchSize")),14,MUTED),12,12);rule(queue);add(queue,ui.text(s(R.string.last_status,MemoryText.status(this,store.prefs.getString("analysisLastStatus",""))),12,MUTED),14,0);section(s(R.string.processing_policy));LinearLayout policy=card(body);policy.addView(ui.text(s(R.string.queue_policy),14,MUTED));section(s(R.string.connections));LinearLayout service=card(body);service.addView(ui.text(s(R.string.connection_details,cfg.getBoolean("observationConnected")?s(R.string.connected):s(R.string.disconnected),cfg.getString("model").isEmpty()?s(R.string.not_selected):cfg.getString("model"),MemoryText.status(this,store.prefs.getString("surfaceStatus","disconnected"))),12,MUTED));}
+ void chooseInvitationSource(){
+  ArrayList<String> packages=new ArrayList<>(),labels=new ArrayList<>();
+  packages.add("");labels.add(s(R.string.invitation_off));
+  for(ResolveInfo app:getPackageManager().queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)){
+   String pkg=app.activityInfo.packageName;
+   if(InvitationConflicts.supported(pkg)&&!packages.contains(pkg)){
+    packages.add(pkg);labels.add(app.loadLabel(getPackageManager()).toString());
+   }
+  }
+  new AlertDialog.Builder(this).setTitle(s(R.string.invitation_title)).setItems(labels.toArray(new String[0]),(dialog,index)->{
+   if(index==0){setInvitationSource("");return;}
+   if(!notificationAccess()){startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));return;}
+   new AlertDialog.Builder(this).setTitle(labels.get(index)).setMessage(s(R.string.invitation_consent))
+     .setNegativeButton(s(R.string.cancel),null).setPositiveButton(s(R.string.enable),(d,w)->setInvitationSource(packages.get(index))).show();
+  }).show();
+ }
+ void setInvitationSource(String pkg){
+  try{store.invitations.select(pkg);render();}catch(Exception e){message(e.getMessage());}
+ }
  void sources(){try{
   List<ResolveInfo> all=getPackageManager().queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0);TreeMap<String,String> apps=new TreeMap<>();for(ResolveInfo r:all){String p=r.activityInfo.packageName;if(!p.equals(getPackageName())&&!MemoryStore.NEVER_OBSERVED.contains(p))apps.put(p,r.loadLabel(getPackageManager()).toString());}
   Set<String> current=store.prefs.getStringSet("sources",Set.of());for(String p:current)if(!MemoryStore.NEVER_OBSERVED.contains(p))apps.putIfAbsent(p,source(p));String[] pkgs=apps.keySet().toArray(new String[0]),labels=new String[pkgs.length];boolean[] selected=new boolean[pkgs.length];for(int i=0;i<pkgs.length;i++){labels[i]=apps.get(pkgs[i]);selected[i]=current.contains(pkgs[i]);}
   new AlertDialog.Builder(this).setTitle(s(R.string.capture_apps_title)).setMultiChoiceItems(labels,selected,(d,i,on)->selected[i]=on).setPositiveButton(s(R.string.save),(d,w)->{try{JSONArray result=new JSONArray();for(int i=0;i<pkgs.length;i++)if(selected[i])result.put(pkgs[i]);store.configure(new JSONObject().put("sources",result));render();}catch(Exception e){message(e.getMessage());}}).setNegativeButton(s(R.string.cancel),null).show();
  }catch(Exception e){message(e.getMessage());}}
- void systemAi(){try{startActivity(new Intent("org.agentos.action.AI_SETTINGS").setPackage("org.agentos.agent"));}catch(Exception e){message(s(R.string.service_unavailable));}}
+ void systemAi(){try{startActivity(new Intent("org.agentos.action.AI_SETTINGS").setPackage("org.agentos.agent").putExtra("section","connection"));}catch(Exception e){message(s(R.string.service_unavailable));}}
  void refreshSystemModel(){async(()->BrokerClient.call("systemModel",new JSONObject().put("model",store.followsSystem()?"":store.prefs.getString("model",""))),r->{try{store.syncSystemModel(r);if(tab.equals("settings"))render();}catch(Exception e){message(s(R.string.service_unavailable));}});}
  void models(){async(()->BrokerClient.call("models",null),r->{try{
   JSONArray a=r.getJSONArray("models");String[] labels=new String[a.length()+1];labels[0]=s(R.string.follow_system_model,modelName(r.optString("systemModel")));for(int i=0;i<a.length();i++)labels[i+1]=a.getJSONObject(i).getString("name");

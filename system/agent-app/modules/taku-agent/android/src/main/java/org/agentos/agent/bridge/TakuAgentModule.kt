@@ -5,6 +5,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -22,7 +23,9 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -47,6 +50,12 @@ internal data class PanelTarget(val panelId: String, val sourceVersion: Long, va
 /** No execution or credentials live in this client; the system gateway owns all decisions. */
 class TakuAgentModule : Module() {
   companion object {
+    /**
+     * Gateway calls a [SecretFieldView]'s text may be sent with: saved keys, sign-in codes and
+     * passwords, and an agent runtime's API key, sign-in code or bridge token (Settings).
+     */
+    val SECRET_ACTIONS = setOf("accounts/saveKey", "accounts/agyCode", "manageAssistant", "takuAccountLogin",
+      "runtime/account/save", "runtime/account/auth", "runtime/configure")
 
     /**
      * Standard Android extras the exported conversation Activity accepts. A Panel target is
@@ -248,7 +257,11 @@ class TakuAgentModule : Module() {
     content.addView(observer, ViewGroup.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT))
   }
 
+  private val BACKDROP_FLAGS = WindowManager.LayoutParams.FLAG_BLUR_BEHIND or WindowManager.LayoutParams.FLAG_DIM_BEHIND
+
   private class Backdrop(val sigmaDp: Double, val tint: Int, val fallback: Int) {
+    var originalFlags = 0
+    var originalDim = 0f
     var listener: Consumer<Boolean>? = null
     /** Where [listener] is registered; unregistering must not depend on the current activity. */
     var windowManager: android.view.WindowManager? = null
@@ -258,7 +271,12 @@ class TakuAgentModule : Module() {
   private fun releaseBackdrop(previous: Backdrop?) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       previous?.listener?.let { listener -> previous.windowManager?.removeCrossWindowBlurEnabledListener(listener) }
-      previous?.activity?.window?.setBackgroundBlurRadius(0)
+      previous?.activity?.window?.let { window ->
+        window.attributes = window.attributes.apply {
+          flags = (flags and BACKDROP_FLAGS.inv()) or previous.originalFlags
+          dimAmount = previous.originalDim
+        }
+      }
     }
     previous?.activity?.window?.setBackgroundDrawableResource(R.color.taku_conversation_background)
     previous?.listener = null
@@ -276,6 +294,10 @@ class TakuAgentModule : Module() {
     val previous = backdrop
     val activity = if (next == null) null else conversationActivity()
     if (next != null && next === previous && next.activity === activity) return
+    if (next != null && activity != null && previous != null && previous.activity === activity && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      retintBackdrop(previous, next, activity)
+      return
+    }
     backdrop = null
     releaseBackdrop(previous)
     // JS can mount before ReactActivity resumes. Keep the request and attach on foreground;
@@ -284,23 +306,79 @@ class TakuAgentModule : Module() {
     if (next == null || activity == null) return
     val window = activity.window
     next.activity = activity
+    showRecentsColor(next, activity)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
       window.setBackgroundDrawable(ColorDrawable(next.fallback))
       return
     }
-    // Figma blur R is a Gaussian of σ = R/2; SurfaceFlinger's blur radius r gives σ ≈ 0.57735 r.
-    val sigmaPx = next.sigmaDp * activity.resources.displayMetrics.density
-    val radius = (sigmaPx / 0.57735).toInt().coerceAtLeast(0)
+    val radius = blurRadius(next, activity)
+    // The blur belongs behind the task. A window background blur samples black during
+    // task-only capture and bakes opaque grey into the saved light snapshot (#308).
+    window.attributes = window.attributes.apply {
+      next.originalFlags = flags and BACKDROP_FLAGS
+      next.originalDim = dimAmount
+      // On Android 17 a zero-alpha task dim layer may be culled even with a blur radius.
+      flags = flags or BACKDROP_FLAGS
+      dimAmount = 0.01f
+      blurBehindRadius = radius
+    }
+    followBlur(next, activity, radius)
+  }
+
+  /**
+   * Recents draws this translucent window's snapshot over the task's background colour, which the
+   * theme leaves at the dark #121212 even in light mode. Use the appearance's opaque fallback
+   * instead: the stored card then looks like the chat without blur (#308).
+   */
+  private fun showRecentsColor(next: Backdrop, activity: android.app.Activity) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    activity.setTaskDescription(
+      android.app.ActivityManager.TaskDescription.Builder().setBackgroundColor(next.fallback or 0xFF000000.toInt()).build(),
+    )
+  }
+
+  /** Figma blur R is a Gaussian of σ = R/2; SurfaceFlinger's blur radius r gives σ ≈ 0.57735 r. */
+  private fun blurRadius(next: Backdrop, activity: android.app.Activity): Int =
+    (next.sigmaDp * activity.resources.displayMetrics.density / 0.57735).toInt().coerceAtLeast(0)
+
+  /**
+   * Paints [next]'s tint while the system can blur and its opaque fallback while it cannot, for as
+   * long as [next] is the backdrop on [activity]. Android dispatches the current blur state to a
+   * newly registered listener.
+   */
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun followBlur(next: Backdrop, activity: android.app.Activity, radius: Int) {
+    val window = activity.window
     val listener = Consumer<Boolean> { enabled ->
       if (backdrop !== next || next.activity !== activity) return@Consumer
       window.setBackgroundDrawable(ColorDrawable(if (enabled) next.tint else next.fallback))
-      window.setBackgroundBlurRadius(if (enabled) radius else 0)
       android.util.Log.d("TakuBackdrop", "blur=$enabled radius=${if (enabled) radius else 0} window=${activity.javaClass.simpleName}")
     }
     next.listener = listener
     next.windowManager = activity.windowManager
-    // Android dispatches the current blur state to a newly registered listener.
     activity.windowManager.addCrossWindowBlurEnabledListener(listener)
+  }
+
+  /**
+   * A new appearance on the window that already has the backdrop (Light and Dark switched while it
+   * shows): only the blur radius, the tint and the Recents colour change. The blur and dim flags stay
+   * set. Clearing and setting them again in one frame starts the task's dim layer, which carries the
+   * blur, fading out, and the window then showed what lies behind it nearly unblurred under the new tint.
+   */
+  @android.annotation.TargetApi(Build.VERSION_CODES.S)
+  private fun retintBackdrop(previous: Backdrop, next: Backdrop, activity: android.app.Activity) {
+    previous.listener?.let { listener -> previous.windowManager?.removeCrossWindowBlurEnabledListener(listener) }
+    next.originalFlags = previous.originalFlags
+    next.originalDim = previous.originalDim
+    next.activity = activity
+    previous.listener = null
+    previous.windowManager = null
+    previous.activity = null
+    backdrop = next
+    showRecentsColor(next, activity)
+    val radius = blurRadius(next, activity)
+    activity.window.attributes = activity.window.attributes.apply { blurBehindRadius = radius }
+    followBlur(next, activity, radius)
   }
 
   /**
@@ -596,6 +674,27 @@ class TakuAgentModule : Module() {
       callGateway(context.contentResolver, action, params, null)
     }.runOnQueue(appContext.backgroundCoroutineScope)
 
+    AsyncFunction("checkWebApp") { project: String, revision: String ->
+      appContext.reactContext?.let { WebAppLaunch.resolve(it, project, revision) } != null
+    }.runOnQueue(appContext.backgroundCoroutineScope)
+
+    AsyncFunction("openWebApp") Coroutine { project: String, revision: String ->
+      val activity = withContext(Dispatchers.Main) {
+        conversationActivity()?.takeIf { it === appContext.currentActivity }
+      } ?: return@Coroutine false
+      val intent = withContext(Dispatchers.IO) {
+        WebAppLaunch.resolve(activity, project, revision)
+      } ?: return@Coroutine false
+      withContext(Dispatchers.Main) {
+        if (activity !== conversationActivity() || activity !== appContext.currentActivity || !activity.hasWindowFocus()) false
+        else try {
+          activity.startActivity(intent)
+          true
+        } catch (_: android.content.ActivityNotFoundException) { false }
+          catch (_: SecurityException) { false }
+      }
+    }
+
     AsyncFunction("readMenuApp") { packageName: String ->
       appContext.reactContext?.let { MenuAppLaunch.read(it, packageName) }
     }.runOnQueue(appContext.backgroundCoroutineScope)
@@ -712,6 +811,21 @@ class TakuAgentModule : Module() {
 
     Function("requestId") { UUID.randomUUID().toString() }
 
+    // The design system's liquid glass (GlassSurface) and the frosted window behind a Modal (Scrim).
+    View(TakuGlassView::class) {
+      Prop("optics") { view: TakuGlassView, value: List<Float> -> view.optics(value) }
+      Prop("radius") { view: TakuGlassView, value: Float -> view.glass.radius = value }
+      Prop("smoothing") { view: TakuGlassView, value: Float -> view.glass.smoothing = value }
+      Prop("surface") { view: TakuGlassView, value: Color? -> view.glass.surface = value?.toArgb() ?: 0 }
+      Prop("rim") { view: TakuGlassView, value: Color? -> view.glass.rim = value?.toArgb() ?: 0 }
+      Prop("highlight") { view: TakuGlassView, value: Color? -> view.glass.highlight = value?.toArgb() ?: 0 }
+      Prop("rimWidth") { view: TakuGlassView, value: Float -> view.glass.rimWidth = value }
+    }
+
+    View(TakuWindowBlurView::class) {
+      Prop("sigma") { view: TakuWindowBlurView, value: Float -> view.sigma = value }
+    }
+
     View(EdgeBlurView::class) {
       Prop("topSharp") { view: EdgeBlurView, value: Float -> view.topSharp = value }
       Prop("topFull") { view: EdgeBlurView, value: Float -> view.topFull = value }
@@ -730,6 +844,12 @@ class TakuAgentModule : Module() {
       applyBackdrop(if (enabled) Backdrop(sigmaDp, Color.parseColor(tint), Color.parseColor(fallback)) else null)
     }.runOnQueue(Queues.MAIN)
 
+    View(SavedKeyView::class) {
+      Events("onConceal")
+      Prop("source") { view: SavedKeyView, value: String -> view.source = value }
+      Prop("textColor") { view: SavedKeyView, value: String -> view.textColor(value) }
+    }
+
     View(SecretFieldView::class) {
       Prop("fieldId") { view: SecretFieldView, value: String -> view.fieldId = value }
       Prop("placeholder") { view: SecretFieldView, value: String -> view.placeholder(value) }
@@ -745,7 +865,7 @@ class TakuAgentModule : Module() {
      * The field is emptied once the gateway accepts it.
      */
     AsyncFunction("submitSecret") { fieldId: String, action: String, params: String, promise: Promise ->
-      if (action != "accounts/saveKey" && action != "accounts/agyCode" && action != "manageAssistant" && action != "takuAccountLogin") {
+      if (action !in SECRET_ACTIONS) {
         promise.reject("INVALID_ARGUMENT", "Unsupported secret action", null); return@AsyncFunction
       }
       submitCredential(action, params, listOf(fieldId), promise) { SecretFields.bytes(fieldId) }
@@ -767,6 +887,50 @@ class TakuAgentModule : Module() {
         }
         secrets.toString().toByteArray(Charsets.UTF_8)
       }
+    }.runOnQueue(Queues.MAIN)
+
+    // Settings › Voice and Keyboard: the settings owners Agents use too (DeviceSettingsBridge).
+    AsyncFunction("deviceSettings") { target: String, arg: String ->
+      val context = appContext.reactContext ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.call(context, target, arg)
+    }.runOnQueue(appContext.backgroundCoroutineScope)
+
+    AsyncFunction("deviceSettingsKey") { fieldId: String, action: String, promise: Promise ->
+      val context = appContext.reactContext
+      if (context == null) { promise.reject("NATIVE_UNAVAILABLE", "Agent UI is not ready", null); return@AsyncFunction }
+      if (action !in DeviceSettingsBridge.SECRET_ACTIONS) { promise.reject("INVALID_ARGUMENT", "Unsupported key action", null); return@AsyncFunction }
+      val bytes = try { SecretFields.bytes(fieldId) } catch (error: IOException) {
+        promise.reject(error.message ?: "SECRET_FIELD_UNAVAILABLE", "Secret field is unavailable", null); return@AsyncFunction
+      }
+      appContext.backgroundCoroutineScope.launch {
+        try {
+          val envelope = DeviceSettingsBridge.callWithKey(context, action, bytes)
+          if (JSONObject(envelope).optBoolean("ok")) mainHandler.post { SecretFields.clear(fieldId) }
+          promise.resolve(envelope)
+        } catch (error: Exception) {
+          val code = error.message?.takeIf { Regex("[A-Z][A-Z_]{2,80}").matches(it) } ?: "CONFIG_UNAVAILABLE"
+          promise.reject(code, "Could not save the key", null)
+        }
+      }
+    }.runOnQueue(Queues.MAIN)
+
+    Function("voicePermissions") {
+      appContext.reactContext?.let { DeviceSettingsBridge.voicePermissions(it) } ?: mapOf("microphone" to false, "notifications" to false)
+    }
+
+    AsyncFunction("requestVoicePermissions") { wake: Boolean ->
+      val activity = appContext.currentActivity ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.requestVoicePermissions(activity, wake)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("ensureWake") {
+      val activity = appContext.currentActivity ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.ensureWake(activity)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("openDevicePage") { page: String ->
+      val activity = appContext.currentActivity ?: throw IOException("NATIVE_UNAVAILABLE")
+      DeviceSettingsBridge.openPage(activity, page)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("clearSecret") { fieldId: String ->

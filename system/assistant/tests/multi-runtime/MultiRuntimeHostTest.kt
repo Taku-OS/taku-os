@@ -24,10 +24,365 @@ object MultiRuntimeHostTest {
     @JvmStatic
     fun main(args: Array<String>) {
         if ("--mock-only" !in args) testRuntimeRegistry()
+        testSelectionSurvivesMissingDownload()
+        testRuntimeDownloads()
         testPromptAndRegistry()
         testMcpBridgeAuthAndTools()
         testAcpRuntimeWithMcpCallback()
         println("MultiRuntimeHostTest passed: prompt, history, permissions, control, outcomes, MCP / ACP loopback")
+    }
+
+    /**
+     * A selected on-demand runtime whose host does not answer, or whose files an update's new pins
+     * invalidated, stays selected: new tasks go to its ACP path (and fail there with a runtime
+     * error), never to Codex. The selection is not rewritten, so it does not come back later either.
+     */
+    private fun testSelectionSurvivesMissingDownload() {
+        val root = Files.createTempDirectory("taku-rt-selection").toFile()
+        try {
+            File(root, "agent-runtime.json").writeText(JSONObject().put("active", "dsh").toString())
+            var hostState = "unavailable"
+            val registry = RuntimeRegistry(root, File(root, "secrets"), hosted = true,
+                managed = { it.id == "dsh" || it.id == "claude" }, hostInstalled = { hostState == "installed" })
+            for (state in listOf("unavailable", "available", "paused", "failed")) {
+                hostState = state
+                check(registry.activeRuntimeId() == "dsh") { "selection kept while the host reports $state" }
+                check(!registry.isInstalled(registry.profile("dsh")!!)) { "not runnable while $state" }
+                // TaskExecution and NativeBridge send a request without a conversation to Codex only when Codex is active.
+                check(registry.activeRuntimeId() != RuntimeRegistry.CODEX_ID) { "no Codex dispatch while $state" }
+            }
+            check(JSONObject(File(root, "agent-runtime.json").readText()).getString("active") == "dsh") { "selection never rewritten" }
+            println("Runtime selection passed: an unavailable or invalidated download keeps DSH selected")
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private fun sha(s: String) = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+    /** Pins for [contents] (name to bytes); every URL names its hash so a fake server can answer by it. */
+    private fun writePins(pins: File, contents: Map<String, String>) {
+        pins.writeText(listOf("node", "modules.tar.gz", "claude").joinToString("\n") {
+            val body = contents.getValue(it)
+            val url = if (it == "claude") "https://downloads.claude.ai/fixture/${sha(body)}/claude"
+                else "https://nightly.taku.ai/runtimes/sha256/${sha(body)}/$it"
+            "$it ${sha(body)} ${body.length} $url"
+        })
+    }
+
+    /** A pinned-object server: answers by the hash in the URL, as [mode] says. */
+    private class FakeServer(contents: Collection<String>) : org.taku.acphost.Transport {
+        val bodies = contents.associateBy { java.security.MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) } }
+        val requests = CopyOnWriteArrayList<String>()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val resume = java.util.concurrent.CountDownLatch(1)
+        @Volatile var mode = "normal"
+        override fun get(url: URL, offset: Long): org.taku.acphost.Response {
+            val name = url.path.substringAfterLast('/')
+            val body = bodies.getValue(url.path.split('/').dropLast(1).last())
+            val start = offset.toInt()
+            requests += "$name:$start"
+            if (mode == "pause") {
+                started.countDown()
+                check(resume.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            val code = when (mode) {
+                "redirect" -> 302
+                "full" -> 200
+                else -> if (start == 0) 200 else 206
+            }
+            val whole = code == 200
+            val headers = mutableMapOf<String, String>()
+            if (code != 302) headers["content-length"] = (if (whole) body.length else body.length - start).toString()
+            if (code == 206) headers["content-range"] = if (mode == "badRange") "bytes 0-1/3" else "bytes $start-${body.length - 1}/${body.length}"
+            val sent = when {
+                code == 302 -> ""
+                mode == "corrupt" -> "X".repeat(body.length)
+                mode == "short" -> body.take(2)
+                whole -> body
+                else -> body.drop(start)
+            }
+            return org.taku.acphost.Response(code, headers, sent.byteInputStream()) {}
+        }
+    }
+
+    private fun testRuntimeDownloads() {
+        val root = Files.createTempDirectory("runtime-downloads").toFile()
+        try {
+            val pins = File(root, "pins")
+            val cache = File(root, "cache")
+            val names = listOf("node", "modules.tar.gz", "claude")
+            writePins(pins, names.associateWith { it })
+            val server = FakeServer(names)
+            val requests = server.requests
+            fun downloads() = org.taku.acphost.RuntimeDownloads(pins, cache, transport = server)
+            var manager = downloads()
+            fun settled(id: String): JSONObject {
+                val deadline = System.nanoTime() + 5_000_000_000
+                while (System.nanoTime() < deadline) {
+                    val status = manager.status(id)
+                    if (!status.getBoolean("busy") && status.getBoolean("costConfirmed")) return status
+                    Thread.sleep(10)
+                }
+                return manager.status(id)
+            }
+            fun expect(state: String, id: String = "dsh") {
+                val status = settled(id)
+                check(status.getString("state") == state) { status }
+            }
+            fun install(test: String, state: String, id: String = "dsh") {
+                server.mode = test
+                manager.change(id, "install")
+                expect(state, id)
+            }
+            expect("available")
+            check(runCatching { manager.change("codex", "install") }.isFailure)
+            server.mode = "pause"
+            manager.change("dsh", "install")
+            check(server.started.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            check(runCatching { manager.change("claude", "install") }.exceptionOrNull()?.message == "RUNTIME_DOWNLOAD_BUSY")
+            manager.change("dsh", "cancelInstall")
+            server.resume.countDown()
+            expect("paused")
+            install("redirect", "failed")
+            install("corrupt", "failed")
+            check(manager.status("dsh").getString("error") == "RUNTIME_INTEGRITY_FAILED")
+            install("short", "failed")
+            manager = downloads()
+            expect("paused")
+            install("badRange", "failed")
+            install("short", "failed")
+            install("normal", "installed")
+            check(requests.takeLast(2) == listOf("node:2", "modules.tar.gz:0"))
+            check(manager.status("claude").getLong("remainingBytes") == 6L)
+            val count = requests.size
+            install("normal", "installed", "claude")
+            check(requests.size == count + 1 && requests.last() == "claude:0")
+            manager.change("dsh", "uninstall")
+            check(manager.installed("claude") && !manager.installed("dsh"))
+            val outside = File(root, "outside").apply { mkdir() }
+            val marker = File(outside, "keep").apply { writeText("untouched") }
+            Files.createSymbolicLink(File(cache, "modules").toPath(), outside.toPath())
+            manager.change("claude", "uninstall")
+            expect("available", "claude")
+            check(marker.isFile && cache.listFiles()!!.isEmpty())
+            install("short", "failed")
+            // The server ignores Range: the whole file is more than the quoted rest, so the install pauses first.
+            install("full", "paused")
+            check(manager.status("dsh").getString("error") == "RUNTIME_COST_CHANGED" && requests.last() == "node:2")
+            install("full", "installed")
+            check(requests.takeLast(2) == listOf("node:0", "modules.tar.gz:0"))
+            pins.writeText(pins.readText().replace("nightly.taku.ai", "bad.invalid"))
+            manager = downloads()
+            expect("unavailable")
+            check(!manager.installed("dsh"))
+            println("RuntimeDownloads passed: pause, resume, retry, pins, shared assets, uninstall")
+        } finally {
+            root.deleteRecursively()
+        }
+        testDownloadCost()
+        testPinRotation()
+        testCheckedTransport()
+        testHostAccess()
+    }
+
+    /** The internal host answers the system server only: root, ADB shell, apps and a host running as a system UID are refused. */
+    private fun testHostAccess() {
+        val access = org.taku.acphost.RuntimeHostAccess
+        check(access.allowed(1000, 10123))
+        for (caller in listOf(0, 1001, 2000, 10123, 10456, 99000)) check(!access.allowed(caller, 10123)) { "caller $caller refused" }
+        for (host in listOf(0, 1000, 2000, 9999, 20000)) check(!access.allowed(1000, host)) { "host uid $host refused" }
+        println("Runtime host access passed: system server only")
+    }
+
+    /**
+     * A quote counts a complete local file only after its digest was checked, and an install never
+     * transfers more than the quote it started with: a same-length invalid file, or a server that
+     * answers a resume with the whole object, pauses it with RUNTIME_COST_CHANGED and a new quote.
+     */
+    private fun testDownloadCost() {
+        val root = Files.createTempDirectory("runtime-cost").toFile()
+        try {
+            val pins = File(root, "pins")
+            val cache = File(root, "cache").apply { mkdirs() }
+            val names = listOf("node", "modules.tar.gz", "claude")
+            writePins(pins, names.associateWith { it })
+            val server = FakeServer(names)
+            val manager = org.taku.acphost.RuntimeDownloads(pins, cache, transport = server)
+            fun settled(): JSONObject {
+                val deadline = System.nanoTime() + 5_000_000_000
+                while (System.nanoTime() < deadline) {
+                    val status = manager.status("dsh")
+                    if (!status.getBoolean("busy") && status.getBoolean("costConfirmed")) return status
+                    Thread.sleep(10)
+                }
+                error("download status did not settle")
+            }
+            val node = File(cache, sha("node"))
+            val modules = File(cache, sha("modules.tar.gz"))
+            // A same-length file that fails verification is quoted as a full transfer, never as local reuse.
+            node.writeText("XXXX")
+            modules.writeText("modules.tar.gz")
+            val first = manager.status("dsh")
+            check(!first.getBoolean("costConfirmed") && first.getString("state") == "checking") { first }
+            check(first.getLong("remainingBytes") == 18L) { "unchecked files are quoted as needed: $first" }
+            var status = settled()
+            check(status.getString("state") == "available" && status.getLong("remainingBytes") == 4L) { status }
+            server.mode = "normal"
+            manager.change("dsh", "install")
+            status = settled()
+            check(status.getString("state") == "installed" && server.requests == listOf("node:0")) { "$status ${server.requests}" }
+            // A file that changes after its check: the install finds it invalid and pauses rather than spend unquoted data.
+            manager.change("dsh", "uninstall")
+            settled()
+            node.writeText("node")
+            modules.writeText("modules.tar.gz")
+            status = settled()
+            check(status.getLong("remainingBytes") == 0L) { status }
+            val stamp = node.lastModified()
+            node.writeText("NODE")
+            node.setLastModified(stamp)
+            manager.change("dsh", "install")
+            status = settled()
+            check(status.getString("state") == "paused" && status.getString("error") == "RUNTIME_COST_CHANGED") { status }
+            check(status.getLong("remainingBytes") == 4L && server.requests.size == 1) { "$status ${server.requests}" }
+            manager.change("dsh", "install")
+            check(settled().getString("state") == "installed" && server.requests.last() == "node:0")
+            // A resume answered with the whole object needs more than the quoted rest of the file.
+            manager.change("dsh", "uninstall")
+            settled()
+            File(cache, "${sha("node")}.part").writeText("no")
+            modules.writeText("modules.tar.gz")
+            status = settled()
+            check(status.getLong("remainingBytes") == 2L) { status }
+            server.mode = "full"
+            manager.change("dsh", "install")
+            status = settled()
+            check(status.getString("error") == "RUNTIME_COST_CHANGED" && status.getLong("remainingBytes") == 4L) { status }
+            check(server.requests.last() == "node:2")
+            manager.change("dsh", "install")
+            check(settled().getString("state") == "installed" && server.requests.last() == "node:0")
+            println("Runtime download cost passed: checked reuse, invalid same-length file, resume answered in full")
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    /** After an update changes the pins, everything only the old pins named is reclaimed; shared files and accounts stay. */
+    private fun testPinRotation() {
+        val root = Files.createTempDirectory("runtime-pins").toFile()
+        try {
+            val pins = File(root, "pins")
+            val cache = File(root, "acp").apply { mkdirs() }
+            val account = File(root, "dsh/config/keep").apply { parentFile.mkdirs(); writeText("account") }
+            val old = mapOf("node" to "node", "modules.tar.gz" to "modules.tar.gz", "claude" to "claude")
+            val new = mapOf("node" to "node22", "modules.tar.gz" to "modules2.tar.gz", "claude" to "claude")
+            val server = FakeServer(old.values + new.values)
+            writePins(pins, old)
+            var manager = org.taku.acphost.RuntimeDownloads(pins, cache, transport = server)
+            fun settled(id: String): JSONObject {
+                val deadline = System.nanoTime() + 5_000_000_000
+                while (System.nanoTime() < deadline) {
+                    val status = manager.status(id)
+                    if (!status.getBoolean("busy") && status.getBoolean("costConfirmed")) return status
+                    Thread.sleep(10)
+                }
+                error("download status did not settle")
+            }
+            manager.change("dsh", "install")
+            check(settled("dsh").getString("state") == "installed")
+            manager.change("claude", "install")
+            check(settled("claude").getString("state") == "installed")
+            val modules = File(cache, "modules")
+            File(modules, "${sha("modules.tar.gz")}/node_modules").mkdirs()
+            File(modules, "${sha("modules.tar.gz")}/node_modules/a.js").writeText("old")
+            val abandoned = File(modules, ".install.abandoned").apply { mkdirs(); setLastModified(System.currentTimeMillis() - 2 * 3600_000L) }
+            val extracting = File(modules, ".install.running").apply { mkdirs() }
+            File(cache, "${"0".repeat(64)}.part").writeText("stale")
+            val outside = File(root, "outside").apply { mkdir() }
+            File(outside, "keep").writeText("untouched")
+            Files.createSymbolicLink(File(modules, "linked").toPath(), outside.toPath())
+
+            writePins(pins, new)
+            manager = org.taku.acphost.RuntimeDownloads(pins, cache, transport = server)
+            val status = settled("dsh")
+            check(status.getString("state") == "available" && status.getLong("downloadedBytes") == 0L) { status }
+            check(cache.list()!!.toSet() == setOf(sha("claude"), "modules")) { cache.list()!!.toList() }
+            check(modules.list()!!.toSet() == setOf(".install.running")) { modules.list()!!.toList() }
+            check(!abandoned.exists() && extracting.isDirectory && File(outside, "keep").isFile)
+            check(!manager.installed("claude") && settled("claude").getLong("remainingBytes") == (new.getValue("node").length + new.getValue("modules.tar.gz").length).toLong())
+
+            manager.change("dsh", "install")
+            check(settled("dsh").getString("state") == "installed")
+            manager.change("dsh", "uninstall")
+            check(settled("dsh").getString("state") == "available")
+            check(cache.list()!!.toSet() == setOf(sha("claude"))) { cache.list()!!.toList() }
+            check(account.readText() == "account")
+            println("Runtime pin rotation passed: old files, partial files, receipts and trees reclaimed; shared files and accounts kept")
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    /** Downloads connect only to a checked public address, keep the host name for TLS and never follow redirects. */
+    private fun testCheckedTransport() {
+        val policy = org.taku.acphost.AddressPolicy
+        for (address in listOf("1.1.1.1", "8.8.8.8", "2606:4700:4700::1111", "64:ff9b::101:101")) {
+            check(policy.isPublic(InetAddress.getByName(address))) { "$address is public" }
+        }
+        for (address in listOf("0.0.0.0", "10.1.2.3", "127.0.0.1", "100.64.0.1", "169.254.169.254", "172.16.0.1", "192.168.1.1",
+            "192.0.2.1", "198.18.0.1", "203.0.113.5", "224.0.0.1", "255.255.255.255", "::", "::1", "fe80::1", "fc00::1",
+            "2001:db8::1", "ff02::1", "64:ff9b::a00:1", "::ffff:10.0.0.1")) {
+            check(!policy.isPublic(InetAddress.getByName(address))) { "$address is refused" }
+        }
+        val url = URL("https://nightly.taku.ai/runtimes/sha256/${"a".repeat(64)}/node")
+        val connected = CopyOnWriteArrayList<String>()
+        fun transport(answer: List<String>, server: ServerSocket? = null, failFirst: Boolean = false) = org.taku.acphost.CheckedTransport(
+            resolve = { host -> check(host == "nightly.taku.ai"); answer.map { InetAddress.getByName(it) } },
+            connect = { address, port ->
+                connected += "${address.hostAddress}:$port"
+                if (failFirst && connected.size == 1) throw java.io.IOException("unreachable")
+                java.net.Socket(InetAddress.getLoopbackAddress(), requireNotNull(server).localPort)
+            },
+            secure = { socket, host, port -> check(host == "nightly.taku.ai" && port == 443); socket },
+        )
+        // Any private answer refuses the request before a connection is made (DNS rebinding).
+        for (answer in listOf(listOf("10.0.0.7"), listOf("1.1.1.1", "127.0.0.1"), listOf("::ffff:192.168.0.1"), emptyList())) {
+            val error = runCatching { transport(answer).get(url, 0) }.exceptionOrNull()
+            check(error?.message == "RUNTIME_ADDRESS_REFUSED") { "$answer: $error" }
+        }
+        check(connected.isEmpty()) { connected }
+        check(runCatching { transport(listOf("1.1.1.1")).get(URL("http://nightly.taku.ai/x"), 0) }.isFailure)
+        check(connected.isEmpty())
+        ServerSocket(0, 4, InetAddress.getLoopbackAddress()).use { server ->
+            val seen = CopyOnWriteArrayList<String>()
+            fun answer(reply: String) = kotlin.concurrent.thread(isDaemon = true) {
+                server.accept().use { socket ->
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))
+                    val head = generateSequence { reader.readLine()?.takeIf { it.isNotEmpty() } }.toList()
+                    seen += head.joinToString("|")
+                    socket.getOutputStream().write(reply.toByteArray(StandardCharsets.US_ASCII))
+                    socket.getOutputStream().flush()
+                }
+            }
+            var thread = answer("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-3/4\r\nContent-Length: 2\r\n\r\ndeEXTRA")
+            transport(listOf("1.1.1.1", "8.8.4.4"), server, failFirst = true).get(url, 2).use { response ->
+                check(response.code == 206 && response.header("Content-Range") == "bytes 2-3/4")
+                check(response.body.readBytes().toString(Charsets.US_ASCII) == "de") { "body bounded by Content-Length" }
+            }
+            thread.join(3000)
+            check(connected == listOf("1.1.1.1:443", "8.8.4.4:443")) { "connects only to checked addresses: $connected" }
+            check(seen.single().startsWith("GET /runtimes/sha256/${"a".repeat(64)}/node HTTP/1.1|Host: nightly.taku.ai|") &&
+                "Range: bytes=2-" in seen.single()) { seen }
+            thread = answer("HTTP/1.1 302 Found\r\nLocation: https://127.0.0.1/\r\nContent-Length: 0\r\n\r\n")
+            transport(listOf("1.1.1.1"), server).get(url, 0).use { response -> check(response.code == 302) { "redirects are not followed" } }
+            thread.join(3000)
+            thread = answer("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nnode\r\n0\r\n\r\n")
+            check(runCatching { transport(listOf("1.1.1.1"), server).get(url, 0) }.exceptionOrNull()?.message == "RUNTIME_DOWNLOAD_FAILED")
+            thread.join(3000)
+        }
+        println("Runtime download transport passed: address policy, checked connection, bounded body, no redirects")
     }
 
     private fun testPromptAndRegistry() {
@@ -145,6 +500,8 @@ object MultiRuntimeHostTest {
             check(savedClaude.getString("keyMasked").contains("9876"))
             check(registry.readApiKey("claude") == "sk-ant-api03-supersecret9876")
 
+            val migrated = RuntimeRegistry(root, secrets, hosted = true)
+            check(migrated.accountStatus("claude").getBoolean("configured"))
             // Switch Claude to Via Magpie with explicit model selection
             val claudeMagpie = registry.saveAccount(
                 id = "claude",
@@ -158,6 +515,7 @@ object MultiRuntimeHostTest {
             check(claudeMagpie.getString("connectionMode") == "magpie")
             check(claudeMagpie.getString("magpieModel") == "anthropic/claude-sonnet-4")
 
+            check(migrated.accountStatus("claude").getString("magpieModel") == "anthropic/claude-sonnet-4")
             // Subscription pending -> connected lifecycle for Claude
             val claudePending = registry.updateSubscriptionState("claude", "pending", "", "ABCD-1234", "https://claude.ai/device")
             val claudePendingSub = claudePending.getJSONObject("subscription")
@@ -169,6 +527,11 @@ object MultiRuntimeHostTest {
             check(claudeConnected.getJSONObject("subscription").getBoolean("connected"))
             check(claudeConnected.getJSONObject("subscription").getString("plan") == "Max")
 
+            val stale = migrated.accountStatus("claude")
+            check(!stale.getBoolean("configured"))
+            check(stale.getJSONObject("subscription").getString("phase") == "reauth_required")
+            check(migrated.updateSubscriptionState("claude", "connected", "Max").getBoolean("configured"))
+            check(!registry.accountStatus("claude").getBoolean("configured"))
             // DSH does not offer subscription login -> must reject with UNSUPPORTED_RUNTIME_CAPABILITY
             var dshSubRejected = false
             try {
@@ -297,6 +660,7 @@ object MultiRuntimeHostTest {
                 val reader = BufferedReader(InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))
                 val writer = BufferedWriter(OutputStreamWriter(client.getOutputStream(), StandardCharsets.UTF_8))
                 var delayedId: Any? = null
+                var checks = 0
                 var mcpUrl = ""
                 var mcpAuth = ""
                 fun send(obj: JSONObject) {
@@ -341,6 +705,42 @@ object MultiRuntimeHostTest {
                                 send(JSONObject().put("id",id).put("result",JSONObject().put("stopReason",text)))
                                 continue
                             }
+                            fun update(body: JSONObject) = send(JSONObject().put("jsonrpc", "2.0").put("method", "session/update")
+                                .put("params", JSONObject().put("sessionId", sid).put("update", body)))
+                            fun tool(kind: String, toolCallId: String, status: String) =
+                                update(JSONObject().put("sessionUpdate", kind).put("toolCallId", toolCallId).put("title", "device_info").put("status", status))
+                            if (text == "late-a") {
+                                // Task A starts a tool and settles (cancelled) before the tool reports back.
+                                tool("tool_call", "tc-late", "in_progress")
+                                send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "cancelled")))
+                                continue
+                            }
+                            if (text.startsWith("flood:")) {
+                                // Many later tool calls, each with its own id, started and finished in their own turn.
+                                val (_, tag, count) = text.split(":")
+                                for (i in 0 until count.toInt()) {
+                                    tool("tool_call", "fl-$tag-$i", "in_progress")
+                                    tool("tool_call_update", "fl-$tag-$i", "completed")
+                                }
+                                send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "end_turn")))
+                                continue
+                            }
+                            if (text == "late-b") {
+                                // Task B, same session: A's tool update and permission request arrive first, with no turn id.
+                                tool("tool_call_update", "tc-late", "completed")
+                                val opts = JSONArray().put(JSONObject().put("kind", "allow_once").put("optionId", "once"))
+                                send(JSONObject().put("method", "session/request_permission").put("id", 901).put("params", JSONObject()
+                                    .put("sessionId", sid).put("toolCall", JSONObject().put("toolCallId", "tc-late")).put("options", opts)))
+                                val late = JSONObject(reader.readLine()).getJSONObject("result").getJSONObject("outcome")
+                                tool("tool_call", "tc-b", "in_progress")
+                                send(JSONObject().put("method", "session/request_permission").put("id", 902).put("params", JSONObject()
+                                    .put("sessionId", sid).put("toolCall", JSONObject().put("toolCallId", "tc-b")).put("options", opts)))
+                                val own = JSONObject(reader.readLine()).getJSONObject("result").getJSONObject("outcome")
+                                tool("tool_call_update", "tc-b", "completed")
+                                send(JSONObject().put("id", id).put("result", JSONObject().put("stopReason", "end_turn")
+                                    .put("text", late.getString("outcome") + "/" + own.optString("optionId", own.getString("outcome")))))
+                                continue
+                            }
                             if (text.startsWith("mode-")) {
                                 val opts = JSONArray().put(JSONObject().put("kind","allow_always").put("optionId","persist"))
                                     .put(JSONObject().put("kind","allow_once").put("optionId","once"))
@@ -361,13 +761,14 @@ object MultiRuntimeHostTest {
                                     ),
                                 ),
                             )
-                            // Emit tool call & invoke TakuMcpBridge over HTTP
+                            // Emit tool call & invoke TakuMcpBridge over HTTP. Tool call ids are unique within the session.
+                            val callId = "tc-check-${++checks}"
                             send(
                                 JSONObject().put("jsonrpc", "2.0").put("method", "session/update").put(
                                     "params",
                                     JSONObject().put("sessionId", sid).put(
                                         "update",
-                                        JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", "tc-1").put("title", "device_info").put("status", "in_progress"),
+                                        JSONObject().put("sessionUpdate", "tool_call").put("toolCallId", callId).put("title", "device_info").put("status", "in_progress"),
                                     ),
                                 ),
                             )
@@ -383,7 +784,7 @@ object MultiRuntimeHostTest {
                                     "params",
                                     JSONObject().put("sessionId", sid).put(
                                         "update",
-                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", "tc-1").put("title", "device_info").put("status", "completed"),
+                                        JSONObject().put("sessionUpdate", "tool_call_update").put("toolCallId", callId).put("title", "device_info").put("status", "completed"),
                                     ),
                                 ),
                             )
@@ -439,7 +840,7 @@ object MultiRuntimeHostTest {
             val first = RuntimeManager.attach(runtime, bridge, "thread-acp", "first", saved) { saved = it }
             val sessionId = first.session
             val text = ComposerInput.text("Check device")
-            check(runtime.runPrompt("thread-acp", sessionId, "first", AcpPrompt(text, text), "full").outcome == TurnOutcome.DONE)
+            check(runtime.runPrompt("thread-acp", sessionId, "first", AcpPrompt(text, text, emptyList()), "full").outcome == TurnOutcome.DONE)
             bridge.revokeToken(first.binding)
             check(callbackTurns.remove() == "first")
             check(runCatching {
@@ -452,12 +853,19 @@ object MultiRuntimeHostTest {
 
             fun run(text: String, mode: String = "full"): RuntimeReply {
                 val input = ComposerInput.text(text)
-                return runtime.runPrompt("thread-acp", sessionId, "turn-acp", AcpPrompt(input, input), mode)
+                return runtime.runPrompt("thread-acp", sessionId, "turn-acp", AcpPrompt(input, input, emptyList()), mode)
             }
             val reply = run("Check device")
             check(reply.outcome == TurnOutcome.DONE && reply.text == "Phone says: android-17-ok") { "unexpected reply: $reply" }
 
             check(callbackTurns.remove() == "turn-acp")
+            // Each tool event, as (method, turnId).
+            fun toolEvents(toolCallId: String) = events.filter { it.getJSONObject("params").optJSONObject("item")?.optString("id") == toolCallId }
+                .map { it.getString("method") to it.getJSONObject("params").getString("turnId") }
+            fun lifecycle(turnId: String) = listOf("item/started" to turnId, "item/completed" to turnId)
+            // Both normal prompts keep their own tool call: started and completed under their own turn.
+            check(toolEvents("tc-check-1") == lifecycle("first")) { "first prompt's tool: ${toolEvents("tc-check-1")}" }
+            check(toolEvents("tc-check-2") == lifecycle("turn-acp")) { "second prompt's tool: ${toolEvents("tc-check-2")}" }
             val methods = events.map { it.getString("method") }
             check("turn/started" in methods)
             check("item/reasoning/summaryTextDelta" in methods)
@@ -470,6 +878,22 @@ object MultiRuntimeHostTest {
                 check(result.outcome.task == if (reason == "cancelled") "cancelled" else "failed")
                 check(events.last().getJSONObject("params").getJSONObject("turn").getString("status") == result.outcome.event)
             }
+            // Cancel task A, start task B in the same session: A's late tool update and permission request stay out of B.
+            val lateA = ComposerInput.text("late-a")
+            check(runtime.runPrompt("thread-acp", sessionId, "turn-a", AcpPrompt(lateA, lateA, emptyList()), "full").outcome == TurnOutcome.STOPPED)
+            // Well over 1,024 later tool calls settle in between: A's ownership of its tool call does not age out.
+            for (tag in 1..3) {
+                val flood = ComposerInput.text("flood:$tag:400")
+                check(runtime.runPrompt("thread-acp", sessionId, "turn-flood-$tag", AcpPrompt(flood, flood, emptyList()), "full").outcome == TurnOutcome.DONE)
+            }
+            for (tag in 1..3) for (i in listOf(0, 399)) {
+                check(toolEvents("fl-$tag-$i") == lifecycle("turn-flood-$tag")) { "flood tool: ${toolEvents("fl-$tag-$i")}" }
+            }
+            val lateB = ComposerInput.text("late-b")
+            val replyB = runtime.runPrompt("thread-acp", sessionId, "turn-b", AcpPrompt(lateB, lateB, emptyList()), "full")
+            check(replyB.text == "cancelled/once") { "A's permission request is refused, B's own is answered: ${replyB.text}" }
+            check(toolEvents("tc-late") == listOf("item/started" to "turn-a")) { "late update attributed: ${toolEvents("tc-late")}" }
+            check(toolEvents("tc-b") == lifecycle("turn-b")) { "B's tool: ${toolEvents("tc-b")}" }
             check(run("mode-full").text == "once")
             check(run("mode-read","readOnly").text == "denied")
             check(run("mode-ask","ask").text == "once")

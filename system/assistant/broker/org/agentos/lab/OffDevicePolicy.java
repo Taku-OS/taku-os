@@ -26,7 +26,7 @@ final class OffDevicePolicy {
     private static final Set<String> CONTAINED = Set.of("inspect_ui", "vault_list", "list_shortcuts", "device_info",
             "crop_card_image", "card_layout_guide", "screen_status", "inspect_uber_upcoming", "observe_background",
             "memory_search", "memory_get", "notebook_recall", "notebook_read_video", "video_provider_status",
-            "notebook_lists", "notebook_query", "apps", "matter", "events", "audio", "calendar", "location",
+            "notebook_lists", "notebook_query", "apps", "matter", "events", "audio", "identify_song", "calendar", "location",
             "travel_plan", "surf", "run_shortcut", "payment_split", "media_playback", "slack", "mail",
             "app_usage", "content_assess", "content_wellbeing", "feed");
     /**
@@ -43,6 +43,42 @@ final class OffDevicePolicy {
 
     /** Whether this tool may be an observation; any tool not declared contained is an action. */
     static boolean contained(String tool) { return matches(tool, CONTAINED); }
+
+    // The only local observation for identify_song. Identifying sends audio only after separate on-device confirmation.
+    static boolean songCapabilities(JSONObject args) {
+        return args != null && args.length() == 1 && "capabilities".equals(args.opt("action"));
+    }
+
+    static boolean songAllowed(String mode, boolean approved) {
+        return "full".equals(mode) || "ask".equals(mode) && approved;
+    }
+
+    // Freeze exactly what the user can approve. Never forward model-supplied paths, URIs,
+    // credentials, approval flags or server-owned operation IDs to the system picker.
+    static final String SONG_UUID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
+
+    static JSONObject songArguments(JSONObject args) throws IOException, org.json.JSONException {
+        if (songCapabilities(args)) return new JSONObject().put("action", "capabilities");
+        if (args == null || !"identify".equals(args.opt("action"))) throw new IOException("SONG_INVALID_ARGUMENT");
+        for (Iterator<String> keys = args.keys(); keys.hasNext();) {
+            if (!Set.of("action", "source", "duration_seconds", "attachmentId").contains(keys.next()))
+                throw new IOException("SONG_INVALID_ARGUMENT");
+        }
+        if (!(args.opt("source") instanceof String source) || !Set.of("ambient", "audio_file").contains(source))
+            throw new IOException("SONG_INVALID_SOURCE");
+        Object duration = args.has("duration_seconds") ? args.opt("duration_seconds") : 8;
+        if (!(duration instanceof Integer || duration instanceof Long)
+                || ((Number) duration).longValue() < 5 || ((Number) duration).longValue() > 10)
+            throw new IOException("SONG_INVALID_DURATION");
+        JSONObject frozen = new JSONObject().put("action", "identify").put("source", source)
+                .put("duration_seconds", ((Number) duration).intValue());
+        if (args.has("attachmentId")) {
+            if (!source.equals("audio_file") || !(args.opt("attachmentId") instanceof String id) || !id.matches(SONG_UUID))
+                throw new IOException("SONG_INVALID_ATTACHMENT");
+            frozen.put("attachmentId", id);
+        }
+        return frozen;
+    }
 
     static boolean sendsArguments(String tool) { return matches(tool, SENDS_ARGUMENTS); }
 

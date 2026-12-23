@@ -42,6 +42,11 @@
        widget content/clicks and assistant capture/transcripts. These exports are not
        signature-only boundaries. See docs/agent-open-access.md and the preinstalled skill. -->
   <application>
+    <!-- The app receipts this chat turns into app cards (src/model/localAppReply.ts), so a skill
+         can check the installed chat shows its app before it starts a paid build. -->
+    <meta-data
+      android:name="org.agentos.agent.LOCAL_APP_RECEIPTS"
+      android:value="taku-menu-app taku-figurine-app" />
     <provider
       android:name="org.agentos.agent.home.menuscan.MenuCaptureProvider"
       android:authorities="org.agentos.agent.menu-capture"
@@ -54,6 +59,9 @@
       android:theme="@android:style/Theme.Material.NoActionBar" />
     <service android:name="org.agentos.agent.home.island.IslandPublisherService"
       android:exported="true" android:permission="org.agentos.permission.BIND_ISLAND_CONTENT" />
+    <activity android:name="org.agentos.agent.home.island.LiveOpenActivity" android:exported="false"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar"
+      android:excludeFromRecents="true" android:taskAffinity="org.agentos.agent.liveopen" />
     <receiver android:name="org.agentos.agent.home.island.IslandActionReceiver" android:exported="false" />
     <service android:name="org.agentos.agent.home.assistant.SystemAssistantService"
       android:exported="true" android:permission="android.permission.BIND_VOICE_INTERACTION">

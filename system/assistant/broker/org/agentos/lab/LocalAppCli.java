@@ -9,12 +9,11 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.SystemClock;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.lang.reflect.Method;
-import java.util.Arrays;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardOpenOption;
 
 public final class LocalAppCli {
     private static final String SERVICE = "org.agentos.localinstaller";
@@ -36,8 +35,13 @@ public final class LocalAppCli {
             if (holder == null) throw new IOException("Local app installer unavailable");
             provider = holder.getClass().getField("provider").get(holder);
         }
+        /** The installer's own exception, as a direct provider call would throw it. */
         Bundle call(String method, String arg, Bundle extras) throws Exception {
-            return (Bundle) call.invoke(provider, identity, SERVICE, method, arg, extras);
+            try {
+                return (Bundle) call.invoke(provider, identity, SERVICE, method, arg, extras);
+            } catch (java.lang.reflect.InvocationTargetException thrown) {
+                throw thrown.getCause() instanceof Exception cause ? cause : thrown;
+            }
         }
         @Override public void close() throws Exception {
             managerType.getMethod("removeContentProviderExternalAsUser", String.class, IBinder.class, int.class)
@@ -71,47 +75,17 @@ public final class LocalAppCli {
     }
 
     private static int upload(Provider client, File file) throws Exception {
-        try (FileInputStream apk = new FileInputStream(file)) {
-            long size = apk.getChannel().size();
-            if (size <= 0 || size > 64 * 1024 * 1024) throw new IOException("APK exceeds the size limit");
-            Bundle request = new Bundle();
-            String thread = System.getenv("CODEX_THREAD_ID");
-            if (thread != null && !thread.isBlank()) request.putString("owner", thread);
-            String id = client.call("begin", null, request).getString("id");
-            byte[] buffer = new byte[131072];
-            int offset = 0, count;
-            while ((count = apk.read(buffer)) != -1) {
-                Bundle chunk = new Bundle();
-                chunk.putInt("offset", offset);
-                chunk.putByteArray("bytes", count == buffer.length ? buffer : Arrays.copyOf(buffer, count));
-                client.call("append", id, chunk);
-                offset += count;
-            }
-            Bundle complete = new Bundle();
-            complete.putLong("size", size);
-            client.call("finish", id, complete);
-            long deadline = SystemClock.elapsedRealtime() + 420000;
-            boolean shown = false;
-            while (SystemClock.elapsedRealtime() < deadline) {
-                Bundle status = client.call("status", id, null);
-                String state = status.getString("state"), name = status.getString("package");
-                if ("installed".equals(state)) {
-                    System.out.println("INSTALL_STATUS=installed PACKAGE=" + name);
-                    return 0;
-                }
-                if ("cancelled".equals(state)) {
-                    System.err.println("INSTALL_STATUS=cancelled PACKAGE=" + name);
-                    return 4;
-                }
-                if ("failed".equals(state)) throw new IOException(status.getString("error"));
-                if ("waiting_for_user".equals(state) && !shown) {
-                    System.err.println("INSTALL_STATUS=waiting_for_user PACKAGE=" + name);
-                    shown = true;
-                }
-                SystemClock.sleep(250);
-            }
-            throw new IOException("Timed out waiting for installation");
+        LocalAppUpload.Result result;
+        try (FileChannel apk = FileChannel.open(file.toPath(), StandardOpenOption.READ)) {
+            result = LocalAppUpload.submit(client::call, apk, System.getenv("CODEX_THREAD_ID"), null,
+                    name -> System.err.println("INSTALL_STATUS=waiting_for_user PACKAGE=" + name));
         }
+        if (!result.installed()) {
+            System.err.println("INSTALL_STATUS=cancelled PACKAGE=" + result.packageName());
+            return 4;
+        }
+        System.out.println("INSTALL_STATUS=installed PACKAGE=" + result.packageName());
+        return 0;
     }
 
     public static void main(String[] args) {
@@ -120,7 +94,7 @@ public final class LocalAppCli {
         } catch (Exception failure) {
             Throwable cause = failure instanceof java.lang.reflect.InvocationTargetException && failure.getCause() != null
                     ? failure.getCause() : failure;
-            System.err.println("INSTALL_STATUS=failed " + cause);
+            System.err.println("INSTALL_STATUS=failed " + (cause instanceof LocalAppUpload.Failure coded ? coded.getMessage() : cause));
             System.exit(1);
         }
     }

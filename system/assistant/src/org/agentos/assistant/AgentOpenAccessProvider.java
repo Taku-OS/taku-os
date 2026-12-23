@@ -47,14 +47,6 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean opened;
         Payload(int uid, byte[] bytes) { this.uid = uid; this.bytes = bytes; }
     }
-    /** Methods that hand out or replace a credential; trusted callers only. */
-    private static final Set<String> CREDENTIAL_METHODS = new HashSet<>(Arrays.asList("account/login/start", "jev/connect",
-            // Signing in or out moves the device's Taku Credits spending to another account.
-            "taku_account/login_password", "taku_account_login_password",
-            "taku_account/login_oauth_start", "taku_account_login_oauth_start",
-            "taku_account/logout", "taku_account_logout",
-            "runtime/configure", "runtime/select", "runtime/remove",
-            "runtime/account/save", "runtime/account/clear", "runtime/account/login", "runtime/account/cancel", "runtime/account/auth"));
     private static final int MAX_PASSWORD_BYTES = 4096;
     @Override public boolean onCreate() {
         Context context = getContext();
@@ -74,6 +66,8 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     ? "UI_INSPECT_UNAVAILABLE" : "SOURCE_UNAVAILABLE").toString());
             return out;
         }
+        if (AppBudgetAccess.OWNER_QUERY.equals(method))
+            return AppBudgetAccess.ownerPolicy(caller, getCallingPackage());
         if ("live/cleanupDeletedThread".equals(method)) {
             // Private acknowledgement to the root Broker's durable removal worker.
             if (caller != 0) {
@@ -83,12 +77,21 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             try {
                 JSONObject input = AgentGatewayProtocol.request("live/calls", arg);
                 LiveCallStore.INSTANCE.deleteThread(ctx, input.getString("threadId"));
+                long identity = Binder.clearCallingIdentity();
+                try { TaskNotifications.cancelForThread(ctx, input.getString("threadId")); }
+                catch (Exception failure) {
+                    // The call history was already removed. A notification error must not retry deletion.
+                    android.util.Log.w("AgentOSNotify", "Thread notification cleanup deferred", failure);
+                }
+                finally { Binder.restoreCallingIdentity(identity); }
                 out.putString("result", "{\"ok\":true}");
             } catch (Exception failed) {
                 out.putString("result", error("LIVE_CALL_CLEANUP_FAILED").toString());
             }
             return out;
         }
+        if (method.startsWith(WebPreviewGateway.PREFIX))
+            return WebPreviewGateway.call(ctx, caller, method, arg, extras);
         boolean diningPoll = method.startsWith("dining/poll/");
         boolean diningCallback = method.equals("dining/poll/send-native-v1");
         if (diningCallback && caller != 0 && caller != android.os.Process.SYSTEM_UID) {
@@ -118,25 +121,18 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         boolean agent = caller == 0 || caller == android.os.Process.SYSTEM_UID || caller == android.os.Process.SHELL_UID;
         boolean composer = method.startsWith("composer/") && !AgentGatewayProtocol.COMPOSER_IMPORT.equals(method);
         Context context = getContext();
-        if (composer || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
+        if (composer || method.startsWith("song/") || AgentGatewayProtocol.FIGURINE_ACTIONS.contains(method) || method.equals("nativeFigurineReady") ||
+                method.equals("nativeFigurineDelivery") || method.startsWith("capture/") || method.startsWith("accounts/") || method.startsWith("requests/") ||
                 method.startsWith("runtime/") ||
                 method.startsWith("taku_account/") || method.startsWith("taku_account_") || method.startsWith("taku_relay/") ||
                 method.startsWith("connectors/") || method.startsWith("taku_service/") || method.startsWith("events/") ||
-                method.equals("nativeContentWellbeing") || method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
+                method.equals("readTaskDetail") || SYSTEM_AI.contains(method) || TURN_CONTROL.contains(method) ||
                 method.equals("manageAssistant") || method.equals("sessions/removals") || diningPoll && !diningCallback) {
             String code = ComposerState.userError(context, caller);
             if (code != null) {
                 out.putString("result", error(code).toString());
                 return out;
             }
-        }
-        // Credentials stay with trusted callers (root, system, shell, platform-signed), whatever
-        // the Permission Center grants: a ChatGPT sign-in hands out its device code, a Jev key
-        // replaces the user's own, and a Taku sign-in or sign-out changes whose Credits the device
-        // spends, as Taku Audio refuses Fal key changes.
-        if (CREDENTIAL_METHODS.contains(method) && !trusted) {
-            out.putString("result", error("PERMISSION_DENIED").toString());
-            return out;
         }
         JSONObject management = null;
         if (method.equals("manageAssistant")) {
@@ -156,6 +152,23 @@ public final class AgentOpenAccessProvider extends ContentProvider {
         long identity = Binder.clearCallingIdentity();
         JSONObject envelope;
         try {
+            // The chat gateway requires a signature permission that adb shell cannot hold.
+            // Reuse its two native methods after the trusted-caller and owner checks above.
+            if (method.equals("nativeFigurineReady") || method.equals("nativeFigurineDelivery")) {
+                return context.getContentResolver().call(android.net.Uri.parse("content://org.agentos.assistant.agent-gateway"),
+                        method, arg, null);
+            }
+            if (AgentGatewayProtocol.FIGURINE_ACTIONS.contains(method)) {
+                JSONObject input = AgentGatewayProtocol.request(method, arg);
+                JSONObject result = switch (method) {
+                    case "figurine/read" -> FigurineAppHost.read(context, input);
+                    case "figurine/view" -> FigurineAppHost.view(context, input);
+                    case "figurine/island" -> FigurineAppHost.island(context, input);
+                    default -> throw new java.io.IOException("UNKNOWN_METHOD");
+                };
+                return transport(out, new JSONObject().put("ok", true).put("result", result), caller);
+            }
+            if (method.startsWith("song/")) return transport(out, SongRecognition.call(context, caller, method, arg), caller);
             if (composer) {
                 JSONObject input = AgentGatewayProtocol.request(method, arg);
                 JSONObject result;
@@ -180,6 +193,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     case AgentGatewayProtocol.COMPOSER_HANDOFF: result = ComposerState.handoff(prefs, thread, input.getString("handoffId"), input.getString("text")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE: result = ComposerState.restore(prefs, thread, input.getString("expectedRevision"), input.getString("recoveryId")); break;
                     case AgentGatewayProtocol.COMPOSER_RESTORE_TASK: result = ComposerDelivery.restoreTask(context, input); break;
+                    case AgentGatewayProtocol.COMPOSER_DISMISS_TASK: result = ComposerDelivery.dismissTask(context, input); break;
                     case AgentGatewayProtocol.COMPOSER_OPTIONS_READ:
                     case AgentGatewayProtocol.COMPOSER_OPTIONS_WRITE: result = ComposerOptions.call(context, method, input); break;
                     default: throw new IOException("UNKNOWN_METHOD");
@@ -204,11 +218,17 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     RuntimeUiBridge.redactChallenges(result);
                 }
             }
-            else if (method.equals("nativeContentWellbeing")) result = ContentBudgetManager.execute(context, input);
+            else if (method.equals("nativeContentWellbeing")) {
+                // Unlike owner-only conversation data, usage belongs to the active Android user.
+                if (!AppPermissionCatalog.isSystemOrShellUid(caller)
+                        && !android.os.UserHandle.getUserHandleForUid(caller).equals(android.os.Process.myUserHandle()))
+                    throw new SecurityException("USAGE_CURRENT_USER_ONLY");
+                result = ContentBudgetManager.execute(context, input);
+            }
             else if (method.startsWith("panels/")) result = PanelRegistry.get(getContext()).call(method.substring(7), input);
             else if (method.startsWith("events/")) {
                 if (input.has("op") || input.has("action")) throw new IOException("UNSUPPORTED_PARAMETER");
-                result = NativeClient.exchange(new JSONObject(input.toString()).put("op", "proactiveEvents").put("action", method.substring(7)));
+                result = TaskNotifications.events(context, method.substring(7), input);
             }
             else if (method.startsWith("card-view/")) result = PanelRegistry.get(getContext()).cardView(method.substring(10), input);
             // The Connector page's source of truth. Trusted callers only (AgentOpenAccessPolicy.denial).
@@ -221,6 +241,9 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             } else if (method.equals("matter/dispatch")) {
                 PanelProtocol.parse(method, input);
                 result = MatterRuntime.get(getContext()).dispatch(input);
+            } else if (method.equals("reply/memory")) {
+                JSONObject params = AgentGatewayProtocol.request("memoryCitation", arg);
+                result = NativeClient.exchange(params.put("op", "memoryCitation"));
             } else if (method.equals("reply/read")) {
                 envelope = AgentGatewayProtocol.replyRead(input, NativeClient::exchange);
                 if (!envelope.optBoolean("ok")) {
@@ -278,7 +301,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
             else if (method.equals("jev/enable")) { only(input); result = AiConnections.enableJev(getContext()); }
             else if (method.equals("jev/connect")) { only(input, "key"); result = AiConnections.connectJev(getContext(), input.getString("key")); }
             else if (method.equals("sessions/removals")) {
-                result = NativeClient.exchange(input.put("op", "sessionRemovals"));
+                result = TaskNotifications.removals(context, input);
             }
             else if (method.startsWith("workspaces/")) result = WorkspaceCommands.call(context, method, input, caller);
             else if (method.startsWith("capture/")) result = AssistantCaptureBackend.execute(context, method, input);
@@ -286,7 +309,7 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                 // A granted third-party app sees sign-in progress, not the one-time code or its page.
                 result = AssistantAccounts.command(context, method, input, extras, agent);
             }
-            else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, trusted);
+            else if (method.startsWith("requests/")) result = AssistantRequests.execute(method, input, extras, trusted, null, context);
             else if (method.equals("manageAssistant")) result = AssistantManagement.execute(context, management, extras);
             else if (method.equals("readTaskDetail")) {
                 String taskId = AgentGatewayProtocol.request(method, arg).getString("taskId");
@@ -313,6 +336,14 @@ public final class AgentOpenAccessProvider extends ContentProvider {
                     password = readPasswordFile(input.optString("passwordFile", "").trim());
                 }
                 result = TakuAuthManager.get(context).loginWithPassword(email, password);
+            } else if (method.equals("taku_account/send_email_code") || method.equals("taku_account_send_email_code")) {
+                only(input, "email");
+                TakuAccountTokenServer.ensureStarted(context);
+                result = TakuAuthManager.get(context).sendEmailCode(input.optString("email", ""));
+            } else if (method.equals("taku_account/login_email_code") || method.equals("taku_account_login_email_code")) {
+                only(input, "email", "code");
+                TakuAccountTokenServer.ensureStarted(context);
+                result = TakuAuthManager.get(context).loginWithEmailCode(input.optString("email", ""), input.optString("code", ""));
             } else if (method.equals("taku_account/login_oauth_start") || method.equals("taku_account_login_oauth_start")) {
                 only(input, "redirectUri", "redirect_uri", "launchBrowser");
                 if (input.has("launchBrowser") && !(input.get("launchBrowser") instanceof Boolean)) {
