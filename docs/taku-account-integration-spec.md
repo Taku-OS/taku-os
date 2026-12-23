@@ -151,14 +151,14 @@ v2 集成链路横跨“本机环回 → 跨进程 IPC → 登录签发 → 上�
 
 `taku-credits` Provider 向 Magpie 注册 `responses`（`http://127.0.0.1:3426/models/v1`）、`anthropic`（`http://127.0.0.1:3426/models`）、`gemini`（`http://127.0.0.1:3426/gemini/v1beta`）与 `decide`（`http://127.0.0.1:3426/decide`）四组端点，省略旧 `chat` 端点以避免 Magpie 将统一目录模型打回 legacy Chat Completions 路径。所有已放行模型均无需 `Execution Policy v3` 头，仅需 `Authorization: Bearer <taku_access_token>`。
 
-数据来源：`taku-workers` 统一模型目录（`MODEL_CATALOG`）、`taku-ai-proxy-go` Legacy 兼容目录与 `/typesafe/v1` 决策路由，共注册 **23** 个模型（见 [TakuCreditsCatalog.java](../system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java)）。
+数据来源：`taku-workers` 统一模型目录（`MODEL_CATALOG`）、`taku-ai-proxy-go` Legacy 兼容目录与 `/typesafe/v1` 决策路由，共注册 **28** 个模型（见 [TakuCreditsCatalog.java](../system/assistant/broker/org/agentos/lab/TakuCreditsCatalog.java)）。
 
 ### 3.1 注册到 `taku-credits` 的模型与协议矩阵
 
 | 类别 / 上游路由 | 注册模型 ID | 协议与兼容说明 | 是否可用于 Codex (`wire_api=responses`) |
 | :--- | :--- | :--- | :--- |
-| **Unified Catalog Responses**<br>(`POST /models/v1/responses`) | `glm-5.3`、`doubao-seed-turbo`、`doubao-seed-pro`、`gpt-5.6-luna`、`gpt-5.6-sol`、`deepseek-v4-pro`、`deepseek-v4-flash`、`kimi-k2.7-code`、`minimax-m4` | 全员原生支持 Responses API；升级注册时自动迁移已有分组及 Provider fallback 中的旧 `taku-credits/*` 成员引用（保留顺序、`:effort` 后缀、权重与规则），且 `TakuProxyRelay` 在转发前将旧前缀别名的请求体 `model` 改写为标准 ID | **是** |
-| **Unified Catalog Messages**<br>(`POST /models/v1/messages`) | `claude-opus-5`、`claude-sonnet-5` | 必须走 `/models/v1/messages`（统一目录计费，不可回退 `/claude/v1/messages`）；Magpie 对非 Anthropic 客户端自动翻译 | 经 Magpie 翻译可用（原生 Messages） |
+| **Unified Catalog Responses**<br>(`POST /models/v1/responses`) | `glm-5.3`、`doubao-seed-turbo`、`doubao-seed-pro`、`gpt-5.6-luna`、`gpt-5.6-sol`、`deepseek-v4-pro`、`deepseek-v4-flash`、`kimi-k2.7-code`、`minimax-m4`、`muse-ember-1.1`、`deepseek-v4-flash-fast`、`inkling-2-small`、`gpt-6-luna` | 全员原生支持 Responses API；升级注册时自动迁移已有分组及 Provider fallback 中的旧 `taku-credits/*` 成员引用（保留顺序、`:effort` 后缀、权重与规则），且 `TakuProxyRelay` 在转发前将旧前缀别名的请求体 `model` 改写为标准 ID | **是** |
+| **Unified Catalog Messages**<br>(`POST /models/v1/messages`) | `claude-opus-5`、`claude-sonnet-5`、`claude-haiku-5.5` | 必须走 `/models/v1/messages`（统一目录计费，不可回退 `/claude/v1/messages`）；Magpie 对非 Anthropic 客户端自动翻译 | 经 Magpie 翻译可用（原生 Messages） |
 | **Legacy Responses**<br>(`POST /openai/v1/responses`) | `gpt-5.6-terra`、`glm-5.2` | `TakuProxyRelay` 在 `/models/v1/responses` 自动分流至 `/openai/v1/responses`；`glm-5.2` 在 `/models/v1/messages` 同步分流至 `/claude/v1/messages` | **是** |
 | **Legacy Claude Messages**<br>(`POST /claude/v1/messages`) | `claude-opus-4-8`、`claude-opus-4-7`、`claude-opus-4-6`、`claude-sonnet-4-6`、`claude-opus-4-5-20251101`、`claude-sonnet-4-5-20250929`、`claude-haiku-4-5-20251001` | `TakuProxyRelay` 在 `/models/v1/messages` 自动分流至 `/claude/v1/messages`；Claude 4.5 必须使用带日期的精确 ID | 经 Magpie 翻译可用（原生 Messages） |
 | **Legacy Gemini Native**<br>(`POST /gemini/v1beta/models/{model}:{action}`) | `gemini-3.1-pro-preview`、`gemini-3.5-flash` | 仅支持 Gemini 原生协议；若 Magpie 先探测 Responses/Messages，Relay 本地秒返 `400 unsupported_api_for_model` 触发 Magpie 记住并直切 Gemini 协议 | 经 Magpie 翻译可用（原生 Gemini） |
