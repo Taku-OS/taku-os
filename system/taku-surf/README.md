@@ -21,6 +21,10 @@ In ROM builds (`image/taku-core.mk`), `TakuSurf` is packaged alongside `TakuSurf
 cmd role get-role-holders --user 0 android.app.role.BROWSER
 ```
 
+## Passkeys
+
+Where this WebView can pass WebAuthn to Android's Credential Manager and a credential provider is installed (Google Password Manager, a password manager app), Surf serves passkeys for any site as a browser (`WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER`, with `CREDENTIAL_MANAGER_SET_ORIGIN`). Where it cannot, as on an emulator image without a provider, the WebView would still show pages the API and fail every request ("Error connecting to Web Authentication service"), leaving a sign-in such as Instagram's stuck on its passkey step. Surf then hides WebAuthn from every frame before the page's scripts run (`SURF_NO_WEBAUTHN_SCRIPT`, `SurfWebAuthn.kt`), so sites offer their other ways to sign in; password and other credential requests are untouched.
+
 ## Links that leave the web
 
 A page can only navigate to `http` and `https`. The one exception is Taku's own return links, `taku://auth/callback` (the Taku account's Google sign-in; auth.taku.ai returns to no other address) and `taku-account://composio/callback`: when a sign-in that began in Taku (the Taku account's, or an outside app's on the Connector page) redirects the main frame to one, Surf hands it to `org.agentos.assistant` and to no other app. It does so only when the link comes straight from one of Taku's own services (`https` on `taku.ai` or a subdomain: the page shown, or the redirect just before the link), so no other site can send the browser into Taku. Every other non-web link is ignored.
@@ -52,4 +56,4 @@ Installing websites onto Taku Home also requires a matching platform-signed `Tak
 
 ## Host checks
 
-`bash system/taku-surf/test-host.sh` (JDK 17+, Android SDK platform, Kotlin compiler; no device) checks the Android-free rules in `SurfAccess.kt` and `SurfState.kt`: which callers reach which methods, which sessions an app or an off-display window reaches, and how address-bar input becomes an address or a search.
+`bash system/taku-surf/test-host.sh` (JDK 17+, Android SDK platform, Kotlin compiler, Node; no device) runs the passkey-hiding script in Node against a page that has WebAuthn (`tests/no-webauthn-harness.mjs`) and checks the Android-free rules in `SurfAccess.kt` and `SurfState.kt`: which callers reach which methods, which sessions an app or an off-display window reaches, and how address-bar input becomes an address or a search.
