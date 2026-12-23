@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withPermit
 import org.agentos.agent.home.feed.CardDraft
 import org.agentos.agent.home.feed.CardSize
 import org.agentos.agent.home.feed.WebPreview
@@ -145,8 +146,12 @@ private const val PRESS_MS = 2_000L
 private const val SAVE_MS = 1_000L
 /** The consent sheet for everything a card waits for. No source has this name. */
 private const val ALL = "*"
-/** Sources a plain page can have open at one time. The oldest gives way. */
-private const val SOURCES = 8
+/** Not a limit a card should meet, the directory holds fewer: it stops a page that asks without end. The oldest gives way. */
+private const val SOURCES = 64
+/** Every open source holds a thread that waits for its next line, so they are not taken from those that all of Home works with. */
+private val streams = Dispatchers.IO.limitedParallelism(128)
+/** The assistant makes three single readings at once and refuses more, see GatewayAdmission. The others wait here. */
+private val readings = kotlinx.coroutines.sync.Semaphore(3)
 
 /** How long a page may take to connect the behavior a card already has. Measured mounts take under a second. */
 private const val CONNECT_MS = 5_000L
@@ -301,7 +306,6 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
   private var incoming: Messenger? = null
   private var bound = false
   private var session: Job? = null
-  private val liveLeases = java.util.concurrent.CopyOnWriteArraySet<Job>()
   private var started = 0L
   private var mountMs: Long? = null
   private val ledger = JSONObject()
@@ -384,7 +388,11 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
         // host.js asks for no other, but what it runs on is the page's to change.
         if (!store.knows(message.getString("source"))) return true
         val name = message.getString("name")
-        if (sources.length() >= SOURCES && !sources.has(name)) forget(sources.keys().next())
+        if (sources.length() >= SOURCES && !sources.has(name)) {
+          val oldest = sources.keys().next()
+          send(MESSAGE,JSONObject().put("event","observation").put("name",oldest).put("value",unavailable(sources.getJSONObject(oldest).getString("source"))))
+          forget(oldest)
+        }
         val request = JSONObject().put("source",message.getString("source")).put("args",message.getJSONObject("args"))
         if (message.optBoolean("once")) request.put("snapshot",true)
         sources.put(name,request)
@@ -719,7 +727,6 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
     removeCallbacks(keepSources)
     following.values.forEach { it.cancel() }
     following.clear()
-    liveLeases.forEach { it.cancel() }
     send(CLOSE)
     incoming = null
     endpoint = null
@@ -869,26 +876,26 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
 
   private suspend fun follow(name: String, request: JSONObject) = coroutineScope {
     while (isActive) {
-      var lease: String? = null
+      var closing: Job? = null
       try {
         val method = "sources/"+store.sourceMode(request)
         val spec = store.source(request.getString("source"))
         if (method == "sources/stream" && !request.has("hz")) request.put("hz",spec.getInt("defaultHz"))
-        val result = gateway.call(method,request)
+        val result = if (method == "sources/read") readings.withPermit { gateway.call(method,request) } else gateway.call(method,request)
         if (!result.has("streamUri")) {
           withContext(Dispatchers.Main) { deliver(name,result) }
           break
         }
-        lease = result.getString("lease")
-        val uri = android.net.Uri.parse(result.getString("streamUri"))
-        require(uri.scheme == "content" && uri.authority == "org.agentos.assistant.agent-gateway" && uri.path == "/source-events/$lease")
-        val pipe = context.contentResolver.openInputStream(uri)!!
-        val closing = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.UNDISPATCHED) {
+        val lease = result.getString("lease")
+        // Closing the lease is also what ends a read that waits for the next line, so it cannot wait for that read.
+        closing = launch(start = CoroutineStart.UNDISPATCHED) {
           try { awaitCancellation() }
           finally { runCatching { gateway.call("sources/close",JSONObject().put("lease",lease)) } }
         }
-        liveLeases.add(closing)
-        try { runInterruptible {
+        val uri = android.net.Uri.parse(result.getString("streamUri"))
+        require(uri.scheme == "content" && uri.authority == "org.agentos.assistant.agent-gateway" && uri.path == "/source-events/$lease")
+        val pipe = context.contentResolver.openInputStream(uri)!!
+        runInterruptible(streams) {
           pipe.bufferedReader().use { reader ->
             while (isActive) {
               val line = reader.readLine() ?: break
@@ -896,22 +903,23 @@ internal class WebCardView(context: Context, val card: FeedCard, private val con
               post { if (isActive) deliver(name,o) }
             }
           }
-        } } finally { closing.cancel(); liveLeases.remove(closing) }
+        }
       } catch (e: CancellationException) { throw e }
       catch (error: Exception) {
         // A card from before arguments were checked asks for something the source does not have. The rest of it works.
-        val provider = runCatching { store.source(request.getString("source")).getString("provider") }.getOrNull()
-        if (provider != null && (plain || (error as? GatewayException)?.code == "INVALID_ARGUMENT")) {
-          val source = JSONObject().put("id",request.getString("source")).put("provider",provider)
-          withContext(Dispatchers.Main) { deliver(name,JSONObject().put("status","unavailable").put("value",JSONObject.NULL).put("observedAt",JSONObject.NULL).put("source",source)) }
-        } else withContext(Dispatchers.Main) { fail("数据源暂不可用") }
+        val nothing = runCatching { unavailable(request.getString("source")) }.getOrNull()
+        if (nothing != null && (plain || (error as? GatewayException)?.code == "INVALID_ARGUMENT")) withContext(Dispatchers.Main) { deliver(name,nothing) }
+        else withContext(Dispatchers.Main) { fail("数据源暂不可用") }
         break
       } finally {
-        lease?.let { runCatching { gateway.call("sources/close",JSONObject().put("lease",it)) } }
+        closing?.cancel()
       }
       delay(250)
     }
   }
+
+  private fun unavailable(id: String) = JSONObject().put("status","unavailable").put("value",JSONObject.NULL).put("observedAt",JSONObject.NULL)
+    .put("source",JSONObject().put("id",id).put("provider",store.source(id).getString("provider")))
 
   /** By name. Of a page those it has asked for since it started. */
   private val sources = document.getJSONObject("needs").let { if (plain) JSONObject() else it }

@@ -1147,6 +1147,101 @@ class WebCardsTest {
     assertTrue("never on the main thread",asked.none { it === android.os.Looper.getMainLooper().thread })
   }
 
+  /** The assistant's sources: any number of streams, and three single readings at once, as in GatewayAdmission. */
+  private class Sources : android.content.ContentProvider() {
+    val room = java.util.concurrent.Semaphore(3)
+    val open: MutableMap<String,java.io.PipedOutputStream> = java.util.concurrent.ConcurrentHashMap()
+    override fun call(method: String, arg: String?, extras: android.os.Bundle?): android.os.Bundle {
+      val p = JSONObject(arg!!)
+      val reading = JSONObject().put("status","ok").put("value",JSONObject().put("n",1)).put("observedAt",System.currentTimeMillis())
+        .put("source",JSONObject().put("id",p.optString("source")).put("provider","Android"))
+      val result = when (method) {
+        "sources/close" -> JSONObject().also { open.remove(p.getString("lease"))?.close() }
+        "sources/read" -> if (!room.tryAcquire()) null else try { Thread.sleep(20); reading } finally { room.release() }
+        "sources/watch" -> {
+          val lease = java.util.UUID.randomUUID().toString()
+          val out = java.io.PipedOutputStream()
+          val uri = android.net.Uri.parse("content://org.agentos.assistant.agent-gateway/source-events/$lease")
+          org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication().contentResolver).registerInputStream(uri,java.io.PipedInputStream(out,8192))
+          out.write((JSONObject().put("observation",reading).toString()+"\n").toByteArray())
+          out.flush()
+          open[lease] = out
+          JSONObject().put("lease",lease).put("streamUri",uri.toString())
+        }
+        // Home also asks for its conversations here.
+        else -> null
+      }
+      return android.os.Bundle().apply {
+        putString("result",(if (result == null) JSONObject().put("ok",false).put("code","BUSY") else JSONObject().put("ok",true).put("result",result)).toString())
+      }
+    }
+    override fun onCreate() = true
+    override fun query(a: android.net.Uri,b: Array<String>?,c: String?,d: Array<String>?,e: String?) = null
+    override fun getType(uri: android.net.Uri) = null
+    override fun insert(uri: android.net.Uri, values: android.content.ContentValues?) = null
+    override fun delete(uri: android.net.Uri, a: String?, b: Array<String>?) = 0
+    override fun update(uri: android.net.Uri, v: android.content.ContentValues?, a: String?, b: Array<String>?) = 0
+  }
+  private fun soon(what: String, now: () -> Any? = { "" }, until: () -> Boolean) {
+    val end = System.currentTimeMillis()+5000
+    while (!until()) {
+      if (System.currentTimeMillis() > end) throw AssertionError("$what ${now()}")
+      Thread.sleep(10)
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    }
+  }
+  /** A page on screen, on a phone whose directory holds this many sources. */
+  private fun watching(count: Int, scope: kotlinx.coroutines.CoroutineScope, run: () -> Unit): Pair<Sources,org.agentos.agent.home.ui.WebCardView> {
+    sources = JSONArray((1..count).map { JSONObject().put("id","s$it").put("provider","Android").put("label","S$it").put("modes",JSONArray(listOf("watch","read"))) })
+    val phone = Sources().also { org.robolectric.shadows.ShadowContentResolver.registerProviderInternal("org.agentos.assistant.agent-gateway",it) }
+    val view = mounted(scope,run).second
+    org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get().setContentView(view)
+    return phone to view
+  }
+  private fun org.agentos.agent.home.ui.WebCardView.field(name: String) = javaClass.getDeclaredField(name).apply { isAccessible = true }
+  private fun org.agentos.agent.home.ui.WebCardView.watch(n: Int, once: Boolean = false) =
+    page(JSONObject().put("event","watch").put("name","s$n").put("source","s$n").put("args",JSONObject()).put("once",once))
+  private fun org.agentos.agent.home.ui.WebCardView.heard(): Map<String,String> =
+    (field("ledger").get(this) as JSONObject).let { all -> all.keys().asSequence().associateWith { all.getJSONObject(it).getString("status") } }
+
+  @Test fun aPageMayWatchEverySourceThereIs() = runTest {
+    val (phone,view) = watching(27,backgroundScope) { testScheduler.runCurrent() }
+    (1..27).forEach { view.watch(it) }
+    soon("a reading of each",{ view.heard() }) { view.heard().size == 27 && view.heard().values.all { it == "ok" } }
+    assertEquals(27,phone.open.size)
+    view.stop()
+    soon("every stream is closed") { phone.open.isEmpty() }
+  }
+
+  @Test fun singleReadingsAskedForTogetherTakeTurns() = runTest {
+    val (_,view) = watching(12,backgroundScope) { testScheduler.runCurrent() }
+    (1..12).forEach { view.watch(it,true) }
+    soon("a reading of each") { view.heard().size == 12 }
+    assertEquals(setOf("ok"),view.heard().values.toSet())
+  }
+
+  @Test fun whatIsDroppedOrReplacedIsClosedWithoutWaitingForItsNextReading() = runTest {
+    val (phone,view) = watching(2,backgroundScope) { testScheduler.runCurrent() }
+    view.watch(1)
+    soon("open",{ "${phone.open.size} ${view.heard()} ${view.following}" }) { phone.open.size == 1 && view.heard()["s1"] == "ok" }
+    val first = phone.open.keys.single()
+    view.watch(1)
+    soon("replaced") { phone.open.size == 1 && first !in phone.open }
+    view.page(JSONObject().put("event","unwatch").put("name","s1"))
+    soon("dropped") { phone.open.isEmpty() }
+    assertTrue(view.following.isEmpty())
+  }
+
+  @Test fun aPageThatAsksWithoutEndIsToldWhatItLost() = runTest {
+    val (_,view) = watching(65,backgroundScope) { testScheduler.runCurrent() }
+    val told = mutableListOf<JSONObject>()
+    view.field("endpoint").set(view,android.os.Messenger(android.os.Handler(android.os.Looper.getMainLooper()) { m -> m.data.getString("json")?.let { told += JSONObject(it) }; true }))
+    (1..65).forEach { view.watch(it) }
+    assertEquals(64,view.following.size)
+    soon("it is told") { told.any { it.optString("name") == "s1" && it.getJSONObject("value").getString("status") == "unavailable" } }
+    view.stop()
+  }
+
   /** The assistant's gateway, as far as opening a conversation needs it. */
   private class Assistant : android.content.ContentProvider() {
     var main: String? = "main"
