@@ -1132,7 +1132,7 @@ public final class CodexAppServer implements AutoCloseable {
                             .put("taskId", request.getString("id"))
                             .put("threadId", activeThread)
                             .put("turnId", activeTurn)
-                            .put("runtime", "codex-0.161.0")
+                            .put("runtime", "codex-0.180.0")
                             .put("model", result.getString("model"))
                             .put("turnStarted", true)
                             .put("harnessAuditComplete", !HarnessContext.auditIncomplete)

@@ -2,7 +2,7 @@
 
 For current ROM release and device status, see [current status](../docs/current-status.md). Historical 2026-10-19 baseline: Codex 0.161.0 and Magpie gateway integration passed scoped acceptance on the development emulator and Pixel 9 v44; see [native device client](../docs/archive/native-codex-implementation-2026-10-15.md) and [Magpie acceptance](../docs/reviews/magpie-runtime-2026-10-19/README.md).
 
-The current phone model runtime is the image-pinned Codex CLI 0.161.0 App Server. The existing root TaskBroker is the only scheduler, and the task directory is the only entry point for task lifecycles; native App Server threads/turns/items are the conversation source of truth. The UI's `agent-view` is a disposable projection, not a second conversation database.
+The current phone model runtime is the image-pinned Codex CLI 0.180.0 App Server. The existing root TaskBroker is the only scheduler, and the task directory is the only entry point for task lifecycles; native App Server threads/turns/items are the conversation source of truth. The UI's `agent-view` is a disposable projection, not a second conversation database.
 
 `adapters/codex-runtime/` owns the pinned binary, bootstrap, and launcher; `system/assistant/broker/CodexAppServer` owns the persistent stdio connection, request/event correlation, native multiple conversations, and real interruption. Home-screen one-shot tasks and chat use the same App Server. Protocol fields must be checked against schemas generated for the actual phone version, not the version installed on a computer.
 

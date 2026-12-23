@@ -51,7 +51,7 @@ else
 fi
 exec 9>"$lockfile" || exit 1
 flock -x 9 9>&9 || exit 1
-runtime=$runtime_base/0.161.0-$codex_hash-$host_hash
+runtime=$runtime_base/0.180.0-$codex_hash-$host_hash
 # Only one launcher extracts at a time, so abandoned staging can be removed
 # after a crash without touching a live extraction.
 rm -rf "$runtime_base"/.extract-* || exit 1

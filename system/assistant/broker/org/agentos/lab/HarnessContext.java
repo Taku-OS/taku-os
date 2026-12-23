@@ -269,7 +269,7 @@ final class HarnessContext {
     }
     static JSONObject read(String thread) throws Exception {
         JSONObject result=new JSONObject().put("schema","taku.harness.inspect/1")
-                .put("runtimeSystemPromptVisible",false).put("runtime","Codex App Server 0.161.0")
+                .put("runtimeSystemPromptVisible",false).put("runtime","Codex App Server 0.180.0")
                 .put("cachePolicy","Stable context is fixed; dynamic context is appended. Upstream caching can only be confirmed by actual usage.")
                 .put("causalityBoundary","Associations between context and tools are not proof of causality inside the model.");
         if(!thread.matches("[a-f0-9-]{36}"))return result.put("modules",HarnessCatalog.modules()).put("events",new JSONArray());

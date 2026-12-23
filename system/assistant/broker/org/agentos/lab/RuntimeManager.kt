@@ -782,7 +782,7 @@ internal object RuntimeManager {
         if (profile.id == RuntimeRegistry.CODEX_ID) {
             running = CodexAppServer.shared != null
             ready = running
-            version = if (installed) "codex-0.161.0" else ""
+            version = if (installed) "codex-0.180.0" else ""
             caps = RuntimeCapabilities.CODEX
             authMethods = JSONArray()
         } else {

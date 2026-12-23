@@ -1,6 +1,6 @@
 {
   "schema": "taku.runtime-assets/1",
-  "version": "0.161.0",
+  "version": "0.180.0",
   "assets": [
     {
       "path": "system/web-preview/assets/three.core.min.js",
@@ -31,33 +31,19 @@
     },
     {
       "path": "adapters/codex-runtime/downloads/codex.tar.gz",
-      "sha256": "db210eab09391d218e948f173c39df350173c285fd0d9284a3289ea7e7851a71",
-      "bytes": 102398579,
-      "executableSha256": "41fa7b41b62e3f128177bcadd13f704e044db0807c41d77e66dcc580d8595f76",
-      "sourceCommit": "979011409de0a60b52f179721948e65531d26144",
-      "sourceInputs": {
-        "adapters/codex-runtime/build-source-experiment.sh": "715d712ee5ec69a5dd6c68badeb89e130806e7528cb1a6a7ab32621c095a72ee",
-        "adapters/codex-runtime/licenses/OpenAI-LICENSE.txt": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
-        "adapters/codex-runtime/licenses/OpenAI-NOTICE.txt": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
-        "adapters/codex-runtime/licenses/provenance.json": "41f05d6f3addde26e680b28b1e7f0154e9e05e8cac45db1e1f763238209270b9",
-        "adapters/codex-runtime/package-runtime.py": "d7ccfacd8654098bf31ff6731b97267ad65b48f51c28318301cd0757ae24bb95",
-        "adapters/codex-runtime/plugin-transaction/codex-0.161.0.patch": "4f1179767f02335cee595f7d9b6f128d7d3b6b29ecc26fe74dc4ce466d13e199",
-        "adapters/codex-runtime/plugin-transaction/transaction.rs": "2fed31d8a2834b58b5a5306c185689c43cb2f180e86cb6597763338b50eb1468",
-        "adapters/codex-runtime/retire-panel-tools.patch": "4a6b9379df31c6feff2f95aa7d72b23061b44e0e485ffd4be2c2624baaa14699",
-        "adapters/codex-runtime/source-build-container-experiment.sh": "4b3c2190c9f2098afc613d03ba89cd47aea34fe8c86dcc017eb627d95630f9f3"
-      },
-      "url": "https://github.com/Taku-OS/taku-os/releases/download/codex-runtime-0.161.0-repair-20261207/codex-0.161.0-panel-arm64.tar.gz",
-      "githubRelease": {
-        "repo": "Taku-OS/taku-os",
-        "tag": "codex-runtime-0.161.0-repair-20261207",
-        "asset": "codex-0.161.0-panel-arm64.tar.gz"
-      }
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "4ed8e88d543f90fb5d695303f739f3ec50a515cf1d8cf04f6c24e3d5c9b7409c",
+      "bytes": 128786008,
+      "executableSha256": "d18547f82cd1c96d6610efd397cf313a64da3803bc2ee037fe20002ff65d624e",
+      "sourceCommit": "cc8ab2ea5654c15673ca3095fee461c88429a0c3"
     },
     {
       "path": "adapters/codex-runtime/downloads/code-mode-host.tar.gz",
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.161.0/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz",
-      "sha256": "aaf902c8586ce82c201b5467042994efe89974a718d6079cd7ffc354ab4384ad",
-      "bytes": 26002031
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "e8bf862489d767f387807ddfd3b1c2c5fd51ecfba38d9fc432a35c83b92590e8",
+      "bytes": 23454562,
+      "executableSha256": "5b04ca9d454276596cfe9eae0b86122f6ce48cf999162dd72de374df59745773",
+      "sourceCommit": "cc8ab2ea5654c15673ca3095fee461c88429a0c3"
     },
     {
       "path": "adapters/multi-runtime/downloads/claude-bin",

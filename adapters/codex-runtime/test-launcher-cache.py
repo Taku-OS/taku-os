@@ -62,7 +62,7 @@ try:
             raise AssertionError('changed archive did not invalidate cache')
         codex_hash = hashlib.sha256((tmp / 'codex.tar.gz').read_bytes()).hexdigest()
         host_hash = hashlib.sha256((tmp / 'host.tar.gz').read_bytes()).hexdigest()
-        cache = remote + '/data/runtime-v2/0.161.0-' + codex_hash + '-' + host_hash
+        cache = remote + '/data/runtime-v2/0.180.0-' + codex_hash + '-' + host_hash
         adb('shell', 'test', '-x', cache + '/codex-code-mode-host')
         # An executable but modified cache must be rebuilt, not executed.
         adb('push', str(tmp / 'stale'), cache + '/codex-aarch64-unknown-linux-musl', stdout=subprocess.DEVNULL)
@@ -88,7 +88,7 @@ try:
         if invoke() != 'second':
             raise AssertionError('changed host archive broke launch')
         host_hash = hashlib.sha256((tmp / 'host.tar.gz').read_bytes()).hexdigest()
-        cache = remote + '/data/runtime-v2/0.161.0-' + codex_hash + '-' + host_hash
+        cache = remote + '/data/runtime-v2/0.180.0-' + codex_hash + '-' + host_hash
         host_contents = adb('exec-out', 'cat', cache + '/codex-code-mode-host', capture_output=True).stdout
         if b'new-host' not in host_contents:
             raise AssertionError('changed host archive did not invalidate cache')
