@@ -9,6 +9,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -66,6 +67,7 @@ public final class TakuSignInSyncTest {
         volatile IOException balanceFailure;
         /** Whose session each token refresh was for. */
         final List<String> refreshes = new CopyOnWriteArrayList<>();
+        volatile Gate nextRefresh;
         volatile IOException refreshFailure = new TransientAuthException("ERR_TRANSIENT_OFFLINE");
         volatile double aliceCredits = ALICE_CREDITS;
 
@@ -80,8 +82,13 @@ public final class TakuSignInSyncTest {
             String email = refreshToken.substring("refresh-".length());
             refreshes.add(email);
             IOException failure = refreshFailure;
+            Gate gate = nextRefresh;
+            nextRefresh = null;
+            if (gate != null) gate.pass();
             if (failure != null) throw failure;
-            return session(email);
+            SessionResult signedIn = session(email);
+            return new SessionResult(refreshedToken(email), signedIn.refreshToken, signedIn.expiresAtMs,
+                    signedIn.userId, signedIn.email);
         }
 
         @Override public UserInfo verifyUser(String accessToken) {
@@ -113,8 +120,11 @@ public final class TakuSignInSyncTest {
 
         private static String userId(String email) { return "id-" + email; }
 
+        /** The same account as its sign-in token, but not the same token. */
+        private static String refreshedToken(String email) { return session(email).accessToken + "-refreshed"; }
+
         private static String owner(String accessToken) {
-            return accessToken.equals(session(ALICE).accessToken) ? ALICE : BOB;
+            return accessToken.startsWith(session(ALICE).accessToken) ? ALICE : BOB;
         }
     }
 
@@ -187,6 +197,21 @@ public final class TakuSignInSyncTest {
             awaitPublished("Bob's sign-in completes", () -> registered() && credits() == BOB_CREDITS);
         }
 
+        void signInAsAliceAndFinish() throws Exception {
+            manager.loginWithPassword(ALICE, "pw");
+            awaitPublished("Alice's sign-in completes", () -> registered() && credits() == ALICE_CREDITS);
+        }
+
+        /** Starts a refresh whose balance request is held at [gate] and then answers 401. */
+        Future<JSONObject> startRejectedRefresh(Gate gate) throws Exception {
+            accounts.balanceGates.put(ALICE, gate);
+            accounts.balanceFailure = new TakuAccountClient.UnauthorizedException("ERR_UNAUTHORIZED");
+            Future<JSONObject> refresh = callers.submit(manager::refreshAccount);
+            gate.awaitEntered("refresh in flight");
+            accounts.balanceFailure = null;
+            return refresh;
+        }
+
         /** Every sign-in balance released so far has been handled, without starting another. */
         void awaitSignInBalances() throws Exception {
             Field worker = TakuAuthManager.class.getDeclaredField("balanceWorker");
@@ -209,6 +234,10 @@ public final class TakuSignInSyncTest {
         rejectedBalanceCannotRefreshAnotherAccount();
         newerBalanceWins();
         olderBalanceCannotHideANewerFailure();
+        olderTokenRefreshCannotHideANewerFailure();
+        olderTokenRefreshCannotHideANewerSuccess();
+        sharedTokenRefreshCountsForItsNewestCaller();
+        tokenRefreshOutranksAnOlderBalance();
         failuresKeepTheSignIn();
         System.out.println("TakuSignInSyncTest: PASS");
     }
@@ -431,6 +460,97 @@ public final class TakuSignInSyncTest {
                     check(!status.getBoolean("transientOffline") && status.getDouble("creditsBalance") == ALICE_CREDITS,
                             "the next refresh brings it back: " + scenario + " " + status);
                 }
+            }
+        }
+    }
+
+    /** The older request's token refresh works, but the newer request has already found the account offline. */
+    private static void olderTokenRefreshCannotHideANewerFailure() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.signInAsAliceAndFinish();
+            f.accounts.refreshFailure = null;
+            Gate older = new Gate();
+            Future<JSONObject> first = f.startRejectedRefresh(older);
+            f.accounts.balanceFailure = new TakuAccountClient.TransientAuthException("ERR_TRANSIENT_OFFLINE");
+            check("ERR_TRANSIENT_OFFLINE".equals(failureCode(callers.submit(f.manager::refreshAccount))), "the newer refresh fails");
+            check(f.manager.status().getBoolean("transientOffline"), "and marks the account offline");
+
+            older.release.countDown();
+            check("ERR_TRANSIENT_OFFLINE".equals(failureCode(first)), "the older retry fails too");
+            check(f.accounts.refreshes.equals(List.of(ALICE)), "after one token refresh: " + f.accounts.refreshes);
+            JSONObject status = f.manager.status();
+            check(status.getBoolean("transientOffline"), "the account still shows offline: " + status);
+            check("signed_in".equals(status.getString("authState"))
+                    && FakeAccounts.refreshedToken(ALICE).equals(f.store.read().accessToken)
+                    && FakeAccounts.refreshedToken(ALICE).equals(f.manager.getValidAccessToken(false)),
+                    "the new token is kept all the same");
+
+            f.accounts.balanceFailure = null;
+            check(!f.manager.refreshAccount().getBoolean("transientOffline"), "the next refresh brings it back");
+        }
+    }
+
+    /** The newer request gets its balance while the older one's token refresh is still failing. */
+    private static void olderTokenRefreshCannotHideANewerSuccess() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.signInAsAliceAndFinish();
+            Gate tokenRefresh = f.accounts.nextRefresh = new Gate();
+            Gate older = new Gate();
+            Future<JSONObject> first = f.startRejectedRefresh(older);
+            older.release.countDown();
+            tokenRefresh.awaitEntered("the older request refreshes the token");
+            f.accounts.aliceCredits = 5;
+            check(!f.manager.refreshAccount().getBoolean("transientOffline"), "the newer refresh succeeds");
+
+            tokenRefresh.release.countDown();
+            check("ERR_TRANSIENT_OFFLINE".equals(failureCode(first)), "the older one fails");
+            JSONObject status = f.manager.status();
+            check(!status.getBoolean("transientOffline") && status.getDouble("creditsBalance") == 5
+                    && "signed_in".equals(status.getString("authState")), "the account still shows online: " + status);
+        }
+    }
+
+    /** A token request that joins an older request's refresh gets the same answer, and it is the latest one. */
+    private static void sharedTokenRefreshCountsForItsNewestCaller() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.signInAsAliceAndFinish();
+            Gate tokenRefresh = f.accounts.nextRefresh = new Gate();
+            Gate older = new Gate();
+            Future<JSONObject> first = f.startRejectedRefresh(older);
+            older.release.countDown();
+            tokenRefresh.awaitEntered("the older request refreshes the token");
+            f.manager.refreshAccount();
+            CompletableFuture<Thread> joiner = new CompletableFuture<>();
+            Future<String> newest = callers.submit(() -> {
+                joiner.complete(Thread.currentThread());
+                return f.manager.getValidAccessToken(true);
+            });
+            f.awaitPublished("the token request joins", () -> joiner.get().getState() == Thread.State.WAITING);
+
+            tokenRefresh.release.countDown();
+            check("ERR_TRANSIENT_OFFLINE".equals(failureCode(newest)) && "ERR_TRANSIENT_OFFLINE".equals(failureCode(first)),
+                    "both callers learn of the failure");
+            check(f.accounts.refreshes.size() == 1, "they shared one refresh: " + f.accounts.refreshes);
+            check(f.manager.status().getBoolean("transientOffline"), "the newest caller's failure shows");
+        }
+    }
+
+    /** A newer token refresh decides whether the account shows offline; the older balance still counts. */
+    private static void tokenRefreshOutranksAnOlderBalance() throws Exception {
+        for (boolean refreshFails : new boolean[] {true, false}) {
+            try (Fixture f = new Fixture()) {
+                Gate balance = new Gate();
+                f.accounts.balanceGates.put(ALICE, balance);
+                f.manager.loginWithPassword(ALICE, "pw");
+                balance.awaitEntered("sign-in balance in flight");
+                if (!refreshFails) f.accounts.refreshFailure = null;
+                check(failureCode(callers.submit(() -> f.manager.getValidAccessToken(true)))
+                        .equals(refreshFails ? "ERR_TRANSIENT_OFFLINE" : ""), "token refresh, fails: " + refreshFails);
+                balance.release.countDown();
+                f.awaitSignInBalances();
+                JSONObject status = f.manager.status();
+                check(status.getBoolean("transientOffline") == refreshFails, "the newer outcome shows: " + status);
+                check(status.optDouble("creditsBalance", -1) == ALICE_CREDITS, "the balance is not lost: " + status);
             }
         }
     }

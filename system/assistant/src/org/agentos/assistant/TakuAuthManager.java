@@ -206,14 +206,19 @@ final class TakuAuthManager {
     private EmailCodeAttempt emailCode;
     private Double cachedCreditsBalance;
     private long creditsUpdatedAtMs;
-    /** Numbers balance requests in the order they start. */
-    private long lastBalanceRequest;
+    /** Numbers balance and token requests in the order they start; a session change takes one too. */
+    private long lastRequest;
     /**
      * Balance requests up to this number are settled: one of them or a later one answered or
      * failed, or the session they were made for ended. Their results are dropped, so no balance
-     * outlives its account and no older answer hides a newer failure.
+     * outlives its account.
      */
     private long settledBalanceRequest;
+    /**
+     * The request [transientOffline] comes from. Token refreshes move this but not
+     * [settledBalanceRequest]: they say whether the account is reachable, not what it holds.
+     */
+    private long settledConnectivityRequest;
     /** Names the current session: every sign-in, sign-out and expiry starts another. */
     private long sessionGeneration;
     private java.util.function.Consumer<TakuAccountStore.Session> relayRetirement = session -> {};
@@ -239,6 +244,8 @@ final class TakuAuthManager {
         if (currentSession != null) relayRetirement.accept(currentSession);
     }
     private CompletableFuture<String> refreshInFlight;
+    /** The newest request waiting on [refreshInFlight], whose outcome counts as that request's. */
+    private long refreshRequest;
 
     TakuAuthManager(
             TakuAccountStore store,
@@ -330,7 +337,7 @@ final class TakuAuthManager {
         transientOffline = false;
         if (needsRefreshLocked(loadedSession)) {
             authState = STATE_REFRESHING;
-            startRefreshFlightLocked();
+            startRefreshFlightLocked(++lastRequest);
         } else {
             authState = STATE_SIGNED_IN;
         }
@@ -616,8 +623,7 @@ final class TakuAuthManager {
                 authState = STATE_SIGNED_OUT;
                 currentSession = null;
                 providerRegistered = false;
-                transientOffline = false;
-                clearBalanceLocked();
+                clearAccountResultsLocked();
                 publishStateLocked();
             }
         }
@@ -645,21 +651,21 @@ final class TakuAuthManager {
         requireUnlocked();
         CompletableFuture<String> token;
         synchronized (lock) {
-            token = accessTokenLocked(forceRefresh);
+            token = accessTokenLocked(++lastRequest, forceRefresh);
         }
         return awaitRefresh(token);
     }
 
     /**
-     * The access token for work begun under session [generation]. Once that session has ended this
-     * fails, so work left over from one account neither uses nor refreshes the next one's session.
+     * The access token for [request], begun under session [generation]. Once that session has ended
+     * this fails, so work left over from one account neither uses nor refreshes the next one's session.
      */
-    private String sessionAccessToken(long generation, boolean forceRefresh) throws Exception {
+    private String sessionAccessToken(long generation, long request, boolean forceRefresh) throws Exception {
         CompletableFuture<String> token;
         synchronized (lock) {
             requireSignedInLocked();
             if (generation != sessionGeneration) throw new IOException("ERR_SESSION_REPLACED");
-            token = accessTokenLocked(forceRefresh);
+            token = accessTokenLocked(request, forceRefresh);
         }
         return awaitRefresh(token);
     }
@@ -670,17 +676,20 @@ final class TakuAuthManager {
     }
 
     /** The current session's token, or the refresh that will produce it; await it without [lock]. */
-    private CompletableFuture<String> accessTokenLocked(boolean forceRefresh) throws IOException {
+    private CompletableFuture<String> accessTokenLocked(long request, boolean forceRefresh) throws IOException {
         requireSignedInLocked();
         if (!forceRefresh && !needsRefreshLocked(currentSession)) {
             // Broker IPC never runs on a token request: the relay is waiting on this answer.
             if (brokerDirty) reconcileBrokerAsync();
             return CompletableFuture.completedFuture(currentSession.accessToken);
         }
-        if (refreshInFlight != null) return refreshInFlight;
+        if (refreshInFlight != null) {
+            refreshRequest = Math.max(refreshRequest, request);
+            return refreshInFlight;
+        }
         authState = STATE_REFRESHING;
         publishStateLocked();
-        return startRefreshFlightLocked();
+        return startRefreshFlightLocked(request);
     }
 
     JSONObject refreshAccount() throws Exception {
@@ -690,11 +699,11 @@ final class TakuAuthManager {
         synchronized (lock) {
             requireSignedInLocked();
             generation = sessionGeneration;
-            request = ++lastBalanceRequest;
+            request = ++lastRequest;
         }
         TakuAccountClient.BalanceInfo balance;
         try {
-            balance = fetchSessionBalance(generation);
+            balance = fetchSessionBalance(generation, request);
         } catch (IOException failure) {
             synchronized (lock) {
                 recordBalanceFailureLocked(request);
@@ -707,12 +716,12 @@ final class TakuAuthManager {
         }
     }
 
-    private TakuAccountClient.BalanceInfo fetchSessionBalance(long generation) throws Exception {
+    private TakuAccountClient.BalanceInfo fetchSessionBalance(long generation, long request) throws Exception {
         try {
-            return client.fetchBalance(sessionAccessToken(generation, false));
+            return client.fetchBalance(sessionAccessToken(generation, request, false));
         } catch (TakuAccountClient.UnauthorizedException unauthorized) {
             // Upstream worker/proxy returned 401: allow exactly one forced refresh & retry before failing.
-            String refreshed = sessionAccessToken(generation, true);
+            String refreshed = sessionAccessToken(generation, request, true);
             try {
                 return client.fetchBalance(refreshed);
             } catch (TakuAccountClient.UnauthorizedException stillUnauthorized) {
@@ -727,26 +736,38 @@ final class TakuAuthManager {
         settledBalanceRequest = request;
         cachedCreditsBalance = balance.availableCredits;
         creditsUpdatedAtMs = clock.getAsLong();
-        transientOffline = false;
+        recordConnectivityLocked(request, false);
+        publishStateLocked();
+    }
+
+    /** Settles [request] as failed, unless it is already settled. */
+    private void recordBalanceFailureLocked(long request) {
+        if (request <= settledBalanceRequest) return;
+        settledBalanceRequest = request;
+        recordConnectivityLocked(request, true);
         publishStateLocked();
     }
 
     /**
-     * Marks the account offline because [request] failed, unless that request is already settled.
-     * The end of a session settles its requests, so only the account that asked is ever marked.
+     * Shows whether [request] reached the account service, unless a newer request has already told.
+     * One request may report twice, its token refresh and then its balance; the later step stands.
      */
-    private void recordBalanceFailureLocked(long request) {
-        if (request <= settledBalanceRequest) return;
-        settledBalanceRequest = request;
-        transientOffline = true;
-        publishStateLocked();
+    private void recordConnectivityLocked(long request, boolean offline) {
+        if (request < settledConnectivityRequest) return;
+        settledConnectivityRequest = request;
+        transientOffline = offline;
     }
 
-    /** Every session change comes through here: the balance goes, and so does any still on its way. */
-    private void clearBalanceLocked() {
-        settledBalanceRequest = lastBalanceRequest;
+    /**
+     * Every session change comes through here: what the old session's requests showed goes, and
+     * so does any result still on its way.
+     */
+    private void clearAccountResultsLocked() {
+        long sessionChange = ++lastRequest;
+        settledBalanceRequest = sessionChange;
         cachedCreditsBalance = null;
         creditsUpdatedAtMs = 0L;
+        recordConnectivityLocked(sessionChange, false);
     }
 
     JSONObject logout() throws Exception {
@@ -763,9 +784,8 @@ final class TakuAuthManager {
             pendingPkce = null;
             emailCode = null;
             currentSession = null;
-            clearBalanceLocked();
+            clearAccountResultsLocked();
             brokerDirty = true;
-            transientOffline = false;
             authState = STATE_SIGNED_OUT;
             publishStateLocked();
         }
@@ -833,9 +853,8 @@ final class TakuAuthManager {
             providerRegistered = false;
             pendingPkce = null;
             emailCode = null;
-            transientOffline = false;
-            clearBalanceLocked();
-            balanceRequest = ++lastBalanceRequest;
+            clearAccountResultsLocked();
+            balanceRequest = ++lastRequest;
             authState = STATE_SIGNED_IN;
             publishStateLocked();
             signedIn = buildCallerStatusLocked();
@@ -863,9 +882,10 @@ final class TakuAuthManager {
         }
     }
 
-    private CompletableFuture<String> startRefreshFlightLocked() {
+    private CompletableFuture<String> startRefreshFlightLocked(long request) {
         CompletableFuture<String> flight = new CompletableFuture<>();
         refreshInFlight = flight;
+        refreshRequest = request;
         final long generation = sessionGeneration;
         final TakuAccountStore.Session baseSession = currentSession;
         Thread worker =
@@ -905,7 +925,7 @@ final class TakuAuthManager {
                 }
                 store.save(updated);
                 currentSession = updated;
-                transientOffline = false;
+                recordConnectivityLocked(refreshRequest, false);
                 authState = STATE_SIGNED_IN;
                 refreshInFlight = null;
                 publishStateLocked();
@@ -929,9 +949,8 @@ final class TakuAuthManager {
                 retireRelayLocked();
                 sessionGeneration++;
                 currentSession = null;
-                clearBalanceLocked();
+                clearAccountResultsLocked();
                 brokerDirty = true;
-                transientOffline = false;
                 authState = STATE_EXPIRED;
                 refreshInFlight = null;
                 publishStateLocked();
@@ -943,7 +962,7 @@ final class TakuAuthManager {
             // Preserve session.enc and taku-credits provider on offline/5xx/429/timeout.
             synchronized (lock) {
                 if (generation == sessionGeneration && refreshInFlight == flight) {
-                    transientOffline = true;
+                    recordConnectivityLocked(refreshRequest, true);
                     if (currentSession != null) {
                         authState = STATE_SIGNED_IN;
                     }
