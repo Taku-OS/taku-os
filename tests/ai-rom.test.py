@@ -100,6 +100,28 @@ class BackendEntries(unittest.TestCase):
             A: android:name="{category}"
 """)
 
+    def test_merged_backend_names(self):
+        for tag, short in (('activity', '.SystemAiActivity'), ('provider', '.SystemAiProvider')):
+            full = 'org.agentos.assistant' + short
+            for name in (short, full):
+                with self.subTest(tag=tag, name=name):
+                    app = self.manifest(name, tag=tag).find('application')
+                    app.find(tag).set('exported', 'true')
+                    self.assertIs(rom.declared(app, tag, short, exported='true'), app.find(tag))
+                    with self.assertRaises(ValueError):
+                        rom.declared(app, tag, short, exported='false')
+            wrong = self.manifest('other.package' + short, tag=tag).find('application')
+            with self.assertRaises(ValueError):
+                rom.declared(wrong, tag, short)
+            app.append(self.manifest(short, tag=tag).find('application').find(tag))
+            with self.assertRaises(ValueError):
+                rom.declared(app, tag, short)
+
+    def test_permission_names_are_exact(self):
+        app = self.manifest('org.agentos.assistant.PERMISSION', tag='permission').find('application')
+        with self.assertRaises(ValueError):
+            rom.declared(app, 'permission', '.PERMISSION')
+
     def test_bscreen_launcher_allowed(self):
         for name in ('.BScreenActivity', 'BScreenActivity', 'org.agentos.assistant.BScreenActivity'):
             with self.subTest(name=name):
