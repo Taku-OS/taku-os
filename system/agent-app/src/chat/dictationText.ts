@@ -1,16 +1,25 @@
 /** Pure pieces of the chat's dictation (Figma 1-5); see useDictation and DictationBar. */
 import type {VoicePhase, VoiceSnapshot} from '../native/voice';
+import type {ChatTextKey} from './chatText';
 
 /** Engine and session codes → a short reason for the toast. */
-export type DictationFailure = 'unavailable' | 'disabled' | 'busy' | 'draftChanged' | 'draftFull' | 'falKeyMissing';
+export type DictationFailure = 'unavailable' | 'disabled' | 'micPermission' | 'busy' | 'draftChanged' | 'draftFull' | 'falKeyMissing';
 
 export function failureOf(code: string | null | undefined): DictationFailure {
   // The chosen dictation backend runs on fal and no fal key is saved (engine code, or Home's session code).
   if (code === 'PROVIDER_NOT_CONFIGURED' || code === 'VOICE_FAL_KEY_MISSING') return 'falKeyMissing';
-  if (code === 'POLICY_DISABLED' || code === 'POLICY_REVOKED' || code === 'CONSUMER_NOT_AUTHORIZED' || code === 'PERMISSION_DENIED') return 'disabled';
+  if (code === 'POLICY_DISABLED' || code === 'POLICY_REVOKED' || code === 'CONSUMER_NOT_AUTHORIZED') return 'disabled';
+  // Voice input is on, but Android has not granted Taku Audio the microphone.
+  if (code === 'PERMISSION_DENIED') return 'micPermission';
   if (code === 'RESOURCE_BUSY' || code === 'VOICE_BUSY' || code === 'CAPTURE_SILENCED') return 'busy';
   return 'unavailable';
 }
+
+/** The toast for each failure; a missing fal key opens its own prompt instead. */
+export const dictationFailureText: Record<Exclude<DictationFailure, 'falKeyMissing'>, ChatTextKey> = {
+  disabled: 'voiceDisabled', micPermission: 'dictationMicPermission', busy: 'voiceBusy', unavailable: 'voiceUnavailable',
+  draftChanged: 'dictationDraftChanged', draftFull: 'dictationDraftFull',
+};
 
 export type DraftSelection = {start: number; end: number};
 
